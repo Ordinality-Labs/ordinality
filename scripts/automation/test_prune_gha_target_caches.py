@@ -186,6 +186,57 @@ else:
         self.assertIn("already deleted (404)", live.stdout)
         self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "10")
 
+    def test_keep_two_retains_two_newest_content_hashed_entries_per_lane(self) -> None:
+        caches = [
+            {
+                "id": 501,
+                "ref": "refs/heads/main",
+                "key": "rust-target-build-Linux-X64-tc1-lock1-srchash1",
+                "created_at": "2026-12-18T01:00:00Z",
+                "last_accessed_at": "2026-12-18T01:00:00Z",
+                "size_in_bytes": 140_000_000,
+            },
+            {
+                "id": 502,
+                "ref": "refs/heads/main",
+                "key": "rust-target-build-Linux-X64-tc1-lock1-srchash2",
+                "created_at": "2026-12-18T02:00:00Z",
+                "last_accessed_at": "2026-12-18T02:00:00Z",
+                "size_in_bytes": 140_000_000,
+            },
+            {
+                "id": 503,
+                "ref": "refs/heads/main",
+                "key": "rust-target-build-Linux-X64-tc1-lock1-srchash3",
+                "created_at": "2026-12-18T03:00:00Z",
+                "last_accessed_at": "2026-12-18T03:00:00Z",
+                "size_in_bytes": 140_000_000,
+            },
+            {
+                "id": 601,
+                "ref": "refs/heads/main",
+                "key": "rust-target-NoDefaultTests-Windows-X64-tc1-lock1-srchash1",
+                "created_at": "2026-12-18T01:00:00Z",
+                "last_accessed_at": "2026-12-18T01:00:00Z",
+                "size_in_bytes": 120_000_000,
+            },
+            {
+                "id": 602,
+                "ref": "refs/heads/main",
+                "key": "rust-target-NoDefaultTests-Windows-X64-tc1-lock1-srchash2",
+                "created_at": "2026-12-18T02:00:00Z",
+                "last_accessed_at": "2026-12-18T02:00:00Z",
+                "size_in_bytes": 120_000_000,
+            },
+        ]
+
+        env, deleted_log = self.make_gh_stub(caches)
+        proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "2")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(deleted_ids, ["501"])
+
 
 if __name__ == "__main__":
     unittest.main()

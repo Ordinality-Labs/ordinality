@@ -29,9 +29,10 @@ use crate::rec_codec::{
     check_record_size, put_b, put_id, put_n, put_u64, HashAlg, Reader, RecordError,
     RecordErrorKind, TypedId, MAX_RECORD_BYTES,
 };
+use crate::roster_transition::VerifiedRosterEpoch;
 use crate::storage::{
     read_bounded_object, BoundedReadError, BoundedReadOptions, PublishMode, PublishReceipt,
-    StorageFs, StoragePath,
+    StorageFs, StorageObjectMetadata, StoragePath,
 };
 use crate::time::TimeIntervalMs;
 
@@ -561,6 +562,83 @@ pub enum ProtectedWriteRefusal {
     CheckClockUnknown,
     /// The live monitor-check clock is definitely stale.
     CheckClockStale,
+}
+
+/// Decodes exact canonical reconciliation state bytes and replays the
+/// protected-write decision at a caller-supplied logical time.
+///
+/// This is the sans-I/O wire semantic for publication field 15: the bytes must
+/// be the canonical durable-state preimage themselves, not a producer verdict
+/// or diagnostic projection.  The returned evaluation is recomputed solely
+/// from those bytes.
+#[derive(Debug)]
+struct StateReplayStorage;
+
+impl StorageFs for StateReplayStorage {
+    fn read_at(
+        &mut self,
+        _path: &StoragePath,
+        _offset: u64,
+        _buf: &mut [u8],
+    ) -> Result<usize, StorageFailure> {
+        Err(StorageFailure::NotFound)
+    }
+
+    fn stat(&mut self, _path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        Err(StorageFailure::NotFound)
+    }
+
+    fn create_exclusive(
+        &mut self,
+        _path: &StoragePath,
+        _bytes: &[u8],
+    ) -> Result<(), StorageFailure> {
+        Err(StorageFailure::AlreadyExists)
+    }
+
+    fn publish(
+        &mut self,
+        _path: &StoragePath,
+        _bytes: &[u8],
+        _mode: PublishMode,
+    ) -> Result<PublishReceipt, StorageFailure> {
+        Err(StorageFailure::Corrupted)
+    }
+
+    fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
+        Ok(())
+    }
+}
+
+pub(crate) fn evaluate_canonical_state_bytes(
+    bytes: &[u8],
+    now: TimeIntervalMs,
+    expected_roster_digest: [u8; 48],
+    expected_roster_epoch: u64,
+) -> Result<ProtectedWriteEvaluation, ReconciliationError> {
+    let state = DurableState::decode(bytes)?;
+    if state.pin.roster_hash != expected_roster_digest
+        || state.pin.roster_epoch != expected_roster_epoch
+    {
+        return Err(ReconciliationError::ScopeMismatch);
+    }
+    let paths = ReconciliationPaths::new(
+        StoragePath::parse(b"witness-intake-reconciliation/state")
+            .map_err(|_| ReconciliationError::InvalidConfig("paths"))?,
+    )?;
+    let client = WitnessIntakeReconciliation {
+        storage: StateReplayStorage,
+        paths,
+        pin: state.pin,
+        state_head: None,
+        pending_state: None,
+        heads: state.heads,
+        pair_clock: state.pair_clock,
+        obligations: state.obligations,
+        obligation_clock: state.obligation_clock,
+        check_clock: state.check_clock,
+    };
+    Ok(client.evaluate_protected_write(now))
 }
 
 /// Complete protected-write evaluation.
@@ -1552,6 +1630,57 @@ impl<S: StorageFs> WitnessIntakeReconciliation<S> {
             .count()
     }
 
+    /// Rotates the witness roster pin to a verified successor epoch.
+    ///
+    /// Operator identities and quorum shape must be unchanged, as enforced for
+    /// the roster lineage by `VerifiedRosterEpoch`. Retained historical head
+    /// evidence, obligation records, obligation coverage and the complete-pair
+    /// clock carry forward because they are facts about exact native heads. The
+    /// live monitor-check clock does not carry forward: it names the old roster
+    /// digest and epoch, so a fresh successor-epoch check quorum is required
+    /// before any protected write can become affirmative. Repeating the same
+    /// verified rotation is inert; a gap, rollback, changed shape or changed
+    /// operator set is refused without mutation.
+    pub fn rotate_witness_roster(
+        &mut self,
+        verified: &VerifiedRosterEpoch,
+    ) -> Result<ReconciliationMutationOutcome, ReconciliationError> {
+        self.finish_pending_state()?;
+        let roster = verified.roster();
+        if self.pin.roster_epoch == roster.epoch && self.pin.roster_hash == verified.roster_digest()
+        {
+            return Ok(ReconciliationMutationOutcome::Replayed);
+        }
+        let expected_epoch = self
+            .pin
+            .roster_epoch
+            .checked_add(1)
+            .ok_or(ReconciliationError::Malformed("rosterEpochOverflow"))?;
+        let operators: Vec<[u8; 16]> = roster
+            .operators
+            .iter()
+            .map(|operator| operator.id)
+            .collect();
+        if roster.epoch != expected_epoch
+            || roster.origin != self.pin.origin
+            || roster.q != self.pin.quorum_q
+            || roster.f != self.pin.fault_f
+            || operators != self.pin.roster_operators
+        {
+            return Err(ReconciliationError::ScopeMismatch);
+        }
+        let mut next_pin = self.pin.clone();
+        next_pin.roster_hash = verified.roster_digest();
+        next_pin.roster_epoch = roster.epoch;
+        let mut candidate = self.current_state();
+        candidate.pin = next_pin.clone();
+        candidate.check_clock = None;
+        validate_persistent_relationships(&candidate)?;
+        self.publish_candidate(candidate)?;
+        self.pin = next_pin;
+        Ok(ReconciliationMutationOutcome::Recorded)
+    }
+
     /// Records one independently gossiped witness evidence object.
     ///
     /// The same immutable evidence ID replays inertly.  Independent objects for
@@ -2260,7 +2389,7 @@ fn validate_head_sequence(heads: &[HeadEvidence]) -> Result<(), ReconciliationEr
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::storage::{PublishMode, PublishReceipt, StorageObjectMetadata};
 
@@ -2458,6 +2587,10 @@ mod tests {
                 quorum: check_for(&head),
             }),
         }
+    }
+
+    pub(crate) fn affirmative_state_bytes() -> Vec<u8> {
+        populated_state().encode().expect("encode populated")
     }
 
     #[test]

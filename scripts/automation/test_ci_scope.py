@@ -1,7 +1,9 @@
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
+CODEQL_WORKFLOW = ROOT / ".github" / "workflows" / "codeql.yml"
 ZERO_OID = "0" * 40
 
 
@@ -520,8 +523,508 @@ class CiScopeTest(unittest.TestCase):
         )
         self.assertEqual(wf_out, {"rust": "true", "actions": "true"})
 
+    def install_gh_json_stub(self) -> tuple[Path, Path, Path]:
+        bin_dir = self.tmp_root / f"gh_bin_{len(list(self.tmp_root.iterdir()))}"
+        bin_dir.mkdir()
+        config_path = bin_dir / "config.json"
+        log_path = bin_dir / "calls.log"
+        stub_py = bin_dir / "gh_stub.py"
+        stub_py.write_text(
+            """import json
+import os
+import shutil
+import subprocess
+import sys
+
+args = sys.argv[1:]
+if len(args) < 2 or args[0] != "api":
+    sys.exit(2)
+
+endpoint = args[1]
+jq_expr = None
+i = 2
+while i < len(args):
+    if args[i] == "--jq" and i + 1 < len(args):
+        jq_expr = args[i + 1]
+        i += 2
+    else:
+        i += 1
+
+log_path = os.environ.get("GH_API_LOG")
+if log_path:
+    with open(log_path, "a", encoding="utf-8") as handle:
+        handle.write(endpoint + "\\n")
+
+with open(os.environ["GH_API_CONFIG"], "r", encoding="utf-8") as handle:
+    config = json.load(handle)
+
+entry = None
+for key, value in config.items():
+    if endpoint.startswith(key):
+        entry = value
+        break
+
+if entry is None:
+    sys.exit(1)
+
+exit_code = entry.get("exit_code", 0)
+if exit_code != 0:
+    sys.exit(exit_code)
+
+payload = entry.get("json", {})
+jq_bin = shutil.which("jq")
+if jq_expr is not None and jq_bin:
+    proc = subprocess.run(
+        [jq_bin, "-r", jq_expr],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+    )
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    sys.exit(proc.returncode)
+
+if "workflow_runs" in payload:
+    run_id = os.environ.get("CURRENT_RUN_ID", "")
+    selected = ""
+    for run in payload.get("workflow_runs") or []:
+        if (
+            run.get("conclusion") == "success"
+            and run.get("event") != "pull_request"
+            and str(run.get("id", "")) != run_id
+            and run.get("head_sha")
+        ):
+            selected = run["head_sha"]
+            break
+    sys.stdout.write(selected + "\\n")
+elif "files" in payload:
+    if endpoint.startswith("repos/") and "/compare/" in endpoint:
+        if os.environ.get("EVENT_NAME") == "push" and payload.get("status") != "ahead":
+            sys.exit(0)
+        for item in payload.get("files") or []:
+            sys.stdout.write(
+                f"{item.get('filename') or ''}\\t{item.get('previous_filename') or ''}\\n"
+            )
+""",
+            encoding="utf-8",
+        )
+        write_executable(
+            bin_dir / "gh",
+            f'#!/bin/sh\nexec "{sys.executable}" "{stub_py}" "$@"\n',
+        )
+        return bin_dir, config_path, log_path
+
+    def test_main_push_cumulative_diff_after_cancelled_rust_run(self) -> None:
+        repo, green_sha = self.init_repo()
+
+        rust_dir = repo / "crates" / "pqvcs-kernel" / "src"
+        rust_dir.mkdir(parents=True)
+        (rust_dir / "lib.rs").write_text("pub fn v1() {}\n", encoding="utf-8")
+        git(repo, "add", "crates/pqvcs-kernel/src/lib.rs")
+        git(repo, "commit", "-m", "rust change")
+        rust_sha = git(repo, "rev-parse", "HEAD")
+
+        docs_dir = repo / "docs"
+        docs_dir.mkdir(parents=True)
+        (docs_dir / "guide.md").write_text("docs change\n", encoding="utf-8")
+        git(repo, "add", "docs/guide.md")
+        git(repo, "commit", "-m", "docs change")
+        docs_sha = git(repo, "rev-parse", "HEAD")
+
+        bin_dir, config_path, log_path = self.install_gh_json_stub()
+        runs_payload = {
+            "workflow_runs": [
+                # Current run ID must be excluded even if marked success.
+                {
+                    "id": 200,
+                    "event": "push",
+                    "conclusion": "success",
+                    "head_sha": docs_sha,
+                },
+                # Cancelled in-progress run for rust_sha must be skipped.
+                {
+                    "id": 199,
+                    "event": "push",
+                    "conclusion": "cancelled",
+                    "head_sha": rust_sha,
+                },
+                # pull_request run must be excluded.
+                {
+                    "id": 198,
+                    "event": "pull_request",
+                    "conclusion": "success",
+                    "head_sha": rust_sha,
+                },
+                # Last verified green main run.
+                {
+                    "id": 197,
+                    "event": "push",
+                    "conclusion": "success",
+                    "head_sha": green_sha,
+                },
+            ]
+        }
+
+        for mode, workflow_file in (("check", "check.yml"), ("codeql", "codeql.yml")):
+            with self.subTest(mode=mode):
+                log_path.write_text("", encoding="utf-8")
+                config_path.write_text(
+                    json.dumps(
+                        {
+                            f"repos/danielrwhitaker/ordinality/actions/workflows/{workflow_file}/runs": {
+                                "json": runs_payload
+                            }
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                out = self.run_gha_mode(
+                    repo,
+                    {
+                        "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+                        "GH_API_CONFIG": str(config_path),
+                        "GH_API_LOG": str(log_path),
+                        "EVENT_NAME": "push",
+                        "EVENT_FORCED": "false",
+                        "BASE_SHA": rust_sha,
+                        "HEAD_SHA": docs_sha,
+                        "GH_REPO": "danielrwhitaker/ordinality",
+                        "WORKFLOW_FILE": workflow_file,
+                        "REF_NAME": "main",
+                        "CURRENT_RUN_ID": "200",
+                    },
+                    mode=mode,
+                )
+                self.assertEqual(out, {"rust": "true", "actions": "false"})
+                logged = log_path.read_text(encoding="utf-8").strip().splitlines()
+                self.assertEqual(len(logged), 1)
+                self.assertIn(
+                    f"repos/danielrwhitaker/ordinality/actions/workflows/{workflow_file}/runs?",
+                    logged[0],
+                )
+                self.assertIn("branch=main", logged[0])
+                self.assertIn("status=completed", logged[0])
+
+    def test_main_push_cumulative_diff_rust_after_cancelled_workflow_edit_in_codeql(
+        self,
+    ) -> None:
+        repo, green_sha = self.init_repo()
+
+        wf_dir = repo / ".github" / "workflows"
+        wf_dir.mkdir(parents=True)
+        (wf_dir / "check.yml").write_text("name: check\n", encoding="utf-8")
+        git(repo, "add", ".github/workflows/check.yml")
+        git(repo, "commit", "-m", "edit workflow")
+        wf_sha = git(repo, "rev-parse", "HEAD")
+
+        rust_dir = repo / "crates" / "pqvcs-kernel" / "src"
+        rust_dir.mkdir(parents=True)
+        (rust_dir / "lib.rs").write_text("pub fn v1() {}\n", encoding="utf-8")
+        git(repo, "add", "crates/pqvcs-kernel/src/lib.rs")
+        git(repo, "commit", "-m", "rust change")
+        rust_sha = git(repo, "rev-parse", "HEAD")
+
+        bin_dir, config_path, _ = self.install_gh_json_stub()
+        config_path.write_text(
+            json.dumps(
+                {
+                    "repos/danielrwhitaker/ordinality/actions/workflows/codeql.yml/runs": {
+                        "json": {
+                            "workflow_runs": [
+                                {
+                                    "id": 301,
+                                    "event": "push",
+                                    "conclusion": "cancelled",
+                                    "head_sha": wf_sha,
+                                },
+                                {
+                                    "id": 300,
+                                    "event": "schedule",
+                                    "conclusion": "success",
+                                    "head_sha": green_sha,
+                                },
+                            ]
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        out = self.run_gha_mode(
+            repo,
+            {
+                "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+                "GH_API_CONFIG": str(config_path),
+                "EVENT_NAME": "push",
+                "EVENT_FORCED": "false",
+                "BASE_SHA": wf_sha,
+                "HEAD_SHA": rust_sha,
+                "GH_REPO": "danielrwhitaker/ordinality",
+                "WORKFLOW_FILE": "codeql.yml",
+                "REF_NAME": "main",
+                "CURRENT_RUN_ID": "302",
+            },
+            mode="codeql",
+        )
+        self.assertEqual(out, {"rust": "true", "actions": "true"})
+
+    def test_main_push_cumulative_diff_skips_failed_run_and_allows_clean_docs_skip(
+        self,
+    ) -> None:
+        repo, green_sha = self.init_repo()
+
+        rust_dir = repo / "crates" / "pqvcs-kernel" / "src"
+        rust_dir.mkdir(parents=True)
+        (rust_dir / "lib.rs").write_text("pub fn v1() {}\n", encoding="utf-8")
+        git(repo, "add", "crates/pqvcs-kernel/src/lib.rs")
+        git(repo, "commit", "-m", "rust change")
+        rust_sha = git(repo, "rev-parse", "HEAD")
+
+        docs_dir = repo / "docs"
+        docs_dir.mkdir(parents=True)
+        (docs_dir / "notes.md").write_text("docs change\n", encoding="utf-8")
+        git(repo, "add", "docs/notes.md")
+        git(repo, "commit", "-m", "docs change")
+        docs_sha = git(repo, "rev-parse", "HEAD")
+
+        bin_dir, config_path, _ = self.install_gh_json_stub()
+
+        # Failed run on rust_sha is skipped; falls back to green_sha and runs Rust.
+        config_path.write_text(
+            json.dumps(
+                {
+                    "repos/danielrwhitaker/ordinality/actions/workflows/check.yml/runs": {
+                        "json": {
+                            "workflow_runs": [
+                                {
+                                    "id": 401,
+                                    "event": "push",
+                                    "conclusion": "failure",
+                                    "head_sha": rust_sha,
+                                },
+                                {
+                                    "id": 400,
+                                    "event": "push",
+                                    "conclusion": "success",
+                                    "head_sha": green_sha,
+                                },
+                            ]
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        after_failure = self.run_gha_mode(
+            repo,
+            {
+                "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+                "GH_API_CONFIG": str(config_path),
+                "EVENT_NAME": "push",
+                "EVENT_FORCED": "false",
+                "BASE_SHA": rust_sha,
+                "HEAD_SHA": docs_sha,
+                "GH_REPO": "danielrwhitaker/ordinality",
+                "WORKFLOW_FILE": "check.yml",
+                "REF_NAME": "main",
+                "CURRENT_RUN_ID": "402",
+            },
+            mode="check",
+        )
+        self.assertEqual(after_failure, {"rust": "true", "actions": "false"})
+
+        # Successful run on rust_sha allows docs-only push to skip heavy jobs.
+        for mode, workflow_file in (("check", "check.yml"), ("codeql", "codeql.yml")):
+            with self.subTest(clean_skip_mode=mode):
+                config_path.write_text(
+                    json.dumps(
+                        {
+                            f"repos/danielrwhitaker/ordinality/actions/workflows/{workflow_file}/runs": {
+                                "json": {
+                                    "workflow_runs": [
+                                        {
+                                            "id": 410,
+                                            "event": "push",
+                                            "conclusion": "success",
+                                            "head_sha": rust_sha,
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                clean_docs = self.run_gha_mode(
+                    repo,
+                    {
+                        "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+                        "GH_API_CONFIG": str(config_path),
+                        "EVENT_NAME": "push",
+                        "EVENT_FORCED": "false",
+                        "BASE_SHA": rust_sha,
+                        "HEAD_SHA": docs_sha,
+                        "GH_REPO": "danielrwhitaker/ordinality",
+                        "WORKFLOW_FILE": workflow_file,
+                        "REF_NAME": "main",
+                        "CURRENT_RUN_ID": "411",
+                    },
+                    mode=mode,
+                )
+                self.assertEqual(clean_docs, {"rust": "false", "actions": "false"})
+
+    def test_main_push_cumulative_diff_fail_open_conditions(self) -> None:
+        repo, base_sha = self.init_repo()
+
+        # Create a side branch commit that is NOT an ancestor of main's HEAD.
+        git(repo, "checkout", "-b", "unrelated")
+        (repo / "README.md").write_text("unrelated\n", encoding="utf-8")
+        git(repo, "add", "README.md")
+        git(repo, "commit", "-m", "unrelated")
+        non_ancestor_sha = git(repo, "rev-parse", "HEAD")
+
+        git(repo, "checkout", "main")
+        (repo / "README.md").write_text("docs change\n", encoding="utf-8")
+        git(repo, "add", "README.md")
+        git(repo, "commit", "-m", "docs")
+        head_sha = git(repo, "rev-parse", "HEAD")
+
+        bin_dir, config_path, _ = self.install_gh_json_stub()
+        base_env = {
+            "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+            "GH_API_CONFIG": str(config_path),
+            "EVENT_NAME": "push",
+            "EVENT_FORCED": "false",
+            "BASE_SHA": base_sha,
+            "HEAD_SHA": head_sha,
+            "GH_REPO": "danielrwhitaker/ordinality",
+            "WORKFLOW_FILE": "check.yml",
+            "REF_NAME": "main",
+            "CURRENT_RUN_ID": "500",
+        }
+        runs_key = "repos/danielrwhitaker/ordinality/actions/workflows/check.yml/runs"
+        remote_sha = "b" * 40
+
+        cases = [
+            ("api_failure", {runs_key: {"exit_code": 1}}),
+            ("no_successful_run", {runs_key: {"json": {"workflow_runs": [
+                {"id": 499, "event": "push", "conclusion": "failure", "head_sha": base_sha},
+                {"id": 498, "event": "push", "conclusion": "cancelled", "head_sha": base_sha},
+            ]}}}),
+            ("empty_runs", {runs_key: {"json": {"workflow_runs": []}}}),
+            ("zero_sha", {runs_key: {"json": {"workflow_runs": [
+                {"id": 497, "event": "push", "conclusion": "success", "head_sha": ZERO_OID},
+            ]}}}),
+            ("local_non_ancestor", {runs_key: {"json": {"workflow_runs": [
+                {"id": 496, "event": "push", "conclusion": "success", "head_sha": non_ancestor_sha},
+            ]}}}),
+            ("api_diverged_non_ancestor", {
+                runs_key: {"json": {"workflow_runs": [
+                    {"id": 495, "event": "push", "conclusion": "success", "head_sha": remote_sha},
+                ]}},
+                f"repos/danielrwhitaker/ordinality/compare/{remote_sha}...{head_sha}": {
+                    "json": {
+                        "status": "diverged",
+                        "files": [{"filename": "README.md"}],
+                    }
+                },
+            }),
+            ("api_300_file_ceiling", {
+                runs_key: {"json": {"workflow_runs": [
+                    {"id": 494, "event": "push", "conclusion": "success", "head_sha": remote_sha},
+                ]}},
+                f"repos/danielrwhitaker/ordinality/compare/{remote_sha}...{head_sha}": {
+                    "json": {
+                        "status": "ahead",
+                        "files": [{"filename": f"docs/f-{i}.md"} for i in range(300)],
+                    }
+                },
+            }),
+        ]
+
+        for label, cfg in cases:
+            with self.subTest(case=label):
+                config_path.write_text(json.dumps(cfg), encoding="utf-8")
+                out = self.run_gha_mode(repo, base_env, mode="check")
+                self.assertEqual(out, {"rust": "true", "actions": "true"})
+
+        # Shallow checkout where compare API reports status == "ahead" with docs-only files skips.
+        config_path.write_text(
+            json.dumps(
+                {
+                    runs_key: {
+                        "json": {
+                            "workflow_runs": [
+                                {
+                                    "id": 493,
+                                    "event": "push",
+                                    "conclusion": "success",
+                                    "head_sha": remote_sha,
+                                }
+                            ]
+                        }
+                    },
+                    f"repos/danielrwhitaker/ordinality/compare/{remote_sha}...{head_sha}": {
+                        "json": {
+                            "status": "ahead",
+                            "files": [{"filename": "docs/guide.md"}],
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        ahead_docs = self.run_gha_mode(repo, base_env, mode="check")
+        self.assertEqual(ahead_docs, {"rust": "false", "actions": "false"})
+
+    def test_pull_request_event_ignores_workflow_runs_api(self) -> None:
+        repo, base_sha = self.init_repo()
+        (repo / "README.md").write_text("pr docs\n", encoding="utf-8")
+        git(repo, "add", "README.md")
+        git(repo, "commit", "-m", "pr docs")
+        head_sha = git(repo, "rev-parse", "HEAD")
+
+        bin_dir, config_path, log_path = self.install_gh_json_stub()
+        config_path.write_text(json.dumps({}), encoding="utf-8")
+        log_path.write_text("", encoding="utf-8")
+
+        out = self.run_gha_mode(
+            repo,
+            {
+                "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+                "GH_API_CONFIG": str(config_path),
+                "GH_API_LOG": str(log_path),
+                "EVENT_NAME": "pull_request",
+                "EVENT_FORCED": "false",
+                "BASE_SHA": base_sha,
+                "HEAD_SHA": head_sha,
+                "GH_REPO": "danielrwhitaker/ordinality",
+                "WORKFLOW_FILE": "check.yml",
+                "REF_NAME": "main",
+                "CURRENT_RUN_ID": "600",
+            },
+            mode="check",
+        )
+        self.assertEqual(out, {"rust": "false", "actions": "false"})
+        self.assertEqual(log_path.read_text(encoding="utf-8").strip(), "")
+
     def test_check_workflow_scope_jobs_pass_push_env_inputs(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        top_permissions_match = re.search(
+            r"^permissions:\n(.*?)(?=^[A-Za-z0-9_-]+:|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(top_permissions_match, "missing top-level permissions in check.yml")
+        assert top_permissions_match is not None
+        top_perm_lines = {
+            line.strip()
+            for line in top_permissions_match.group(1).splitlines()
+            if line.strip()
+        }
+        self.assertEqual(top_perm_lines, {"contents: read"})
+
         expected_lines = (
             "EVENT_NAME: ${{ github.event_name }}",
             "EVENT_FORCED: ${{ github.event.forced }}",
@@ -529,6 +1032,9 @@ class CiScopeTest(unittest.TestCase):
             "HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}",
             "GH_REPO: ${{ github.repository }}",
             "GITHUB_TOKEN: ${{ github.token }}",
+            "WORKFLOW_FILE: check.yml",
+            "REF_NAME: ${{ github.ref_name }}",
+            "CURRENT_RUN_ID: ${{ github.run_id }}",
             "run: scripts/ci-scope.sh",
         )
 
@@ -541,9 +1047,25 @@ class CiScopeTest(unittest.TestCase):
                 )
                 self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
                 assert job_match is not None
+                job_body = job_match.group(1)
+
+                perm_match = re.search(
+                    r"^    permissions:\n(.*?)(?=^    [A-Za-z0-9_-]+:|\Z)",
+                    job_body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(perm_match, f"missing permissions in {job_name}")
+                assert perm_match is not None
+                perm_lines = {
+                    line.strip()
+                    for line in perm_match.group(1).splitlines()
+                    if line.strip()
+                }
+                self.assertEqual(perm_lines, {"actions: read", "contents: read"})
+
                 step_match = re.search(
                     r"^      - name: Classify changed paths\n(.*?)(?=^      - |\Z)",
-                    job_match.group(1),
+                    job_body,
                     flags=re.MULTILINE | re.DOTALL,
                 )
                 self.assertIsNotNone(
@@ -558,6 +1080,61 @@ class CiScopeTest(unittest.TestCase):
                         step_lines,
                         f"{job_name} Classify changed paths step missing: {expected}",
                     )
+
+    def test_codeql_workflow_scope_job_passes_push_env_inputs(self) -> None:
+        workflow_text = CODEQL_WORKFLOW.read_text(encoding="utf-8")
+        job_match = re.search(
+            r"^  codeql_scope:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(job_match, "missing job codeql_scope in codeql.yml")
+        assert job_match is not None
+        job_body = job_match.group(1)
+
+        perm_match = re.search(
+            r"^    permissions:\n(.*?)(?=^    [A-Za-z0-9_-]+:|\Z)",
+            job_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(perm_match, "missing permissions in codeql_scope")
+        assert perm_match is not None
+        perm_lines = {
+            line.strip()
+            for line in perm_match.group(1).splitlines()
+            if line.strip()
+        }
+        self.assertEqual(perm_lines, {"actions: read", "contents: read"})
+
+        step_match = re.search(
+            r"^      - name: Classify changed paths\n(.*?)(?=^      - |\Z)",
+            job_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(
+            step_match,
+            "missing Classify changed paths step in codeql_scope",
+        )
+        assert step_match is not None
+        step_lines = {line.strip() for line in step_match.group(1).splitlines()}
+        expected_lines = (
+            "EVENT_NAME: ${{ github.event_name }}",
+            "EVENT_FORCED: ${{ github.event.forced }}",
+            "BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}",
+            "HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}",
+            "GH_REPO: ${{ github.repository }}",
+            "GITHUB_TOKEN: ${{ github.token }}",
+            "WORKFLOW_FILE: codeql.yml",
+            "REF_NAME: ${{ github.ref_name }}",
+            "CURRENT_RUN_ID: ${{ github.run_id }}",
+            "run: scripts/ci-scope.sh --mode codeql",
+        )
+        for expected in expected_lines:
+            self.assertIn(
+                expected,
+                step_lines,
+                f"codeql_scope Classify changed paths step missing: {expected}",
+            )
 
 
 if __name__ == "__main__":

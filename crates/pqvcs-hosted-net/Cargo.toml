@@ -1,0 +1,20 @@
+[package]
+name = "pqvcs-hosted-net"
+description = "Authenticated bounded transport for hosted proof review"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+aws-lc-rs.workspace = true
+rustls.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+
+

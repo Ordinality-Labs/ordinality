@@ -24,8 +24,9 @@ first content byte of an object-ID algorithm name.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, NamedTuple
 
 try:
     from . import python_reader, python_trust
@@ -73,10 +74,10 @@ class ReplayError(Exception):
     kind: str
     position: int
     detail: str
-    offset: Optional[int] = None
+    offset: int | None = None
 
     def plain(self) -> Mapping[str, Any]:
-        out: Dict[str, Any] = {
+        out: dict[str, Any] = {
             "family": self.family,
             "kind": self.kind,
             "position": self.position,
@@ -108,7 +109,7 @@ def _need(data: bytes, end: int, field: str) -> None:
         raise ReplayError("decode", "Truncated", len(data), f"{field} extends beyond input", len(data))
 
 
-def _read_b(data: bytes, pos: int) -> Tuple[bytes, int, int]:
+def _read_b(data: bytes, pos: int) -> tuple[bytes, int, int]:
     _need(data, pos + 4, "B length")
     size = int.from_bytes(data[pos : pos + 4], "big")
     start = pos + 4
@@ -154,7 +155,7 @@ def _scan_list_copy_rows(data: bytes, pos: int) -> int:
     return pos
 
 
-def scan_field_spans(record_type: str, data: bytes) -> Dict[str, FieldSpan]:
+def scan_field_spans(record_type: str, data: bytes) -> dict[str, FieldSpan]:
     """Return byte spans for the scalar replay fields of a supported record.
 
     This scanner is small by design; it is not a second parser.  It follows
@@ -164,7 +165,7 @@ def scan_field_spans(record_type: str, data: bytes) -> Dict[str, FieldSpan]:
 
     spec = python_reader.spec_for(record_type)
     pos = len(python_reader.tag_bytes(spec))
-    spans: Dict[str, FieldSpan] = {}
+    spans: dict[str, FieldSpan] = {}
     for row in list(spec.get("layout", []))[1:]:
         name = str(row.get("field", "field"))
         encoding = " ".join(str(row.get("encoding", "")).split())
@@ -295,7 +296,7 @@ def _bytes(record: python_reader.DecodedRecord, name: str) -> bytes:
     return value.data
 
 
-def _object_id(value: python_reader.Value) -> Tuple[bytes, bytes]:
+def _object_id(value: python_reader.Value) -> tuple[bytes, bytes]:
     if not isinstance(value, python_reader.SequenceValue) or len(value.items) != 2:
         raise TypeError("value is not an object ID")
     alg, digest = value.items
@@ -304,15 +305,15 @@ def _object_id(value: python_reader.Value) -> Tuple[bytes, bytes]:
     return alg.data, digest.data
 
 
-def _object_id_field(record: python_reader.DecodedRecord, name: str) -> Tuple[bytes, bytes]:
+def _object_id_field(record: python_reader.DecodedRecord, name: str) -> tuple[bytes, bytes]:
     return _object_id(record.fields[name])
 
 
-def _list_bytes(record: python_reader.DecodedRecord, name: str) -> List[bytes]:
+def _list_bytes(record: python_reader.DecodedRecord, name: str) -> list[bytes]:
     value = record.fields[name]
     if not isinstance(value, python_reader.ListValue):
         raise TypeError(f"{name} is not a list")
-    out: List[bytes] = []
+    out: list[bytes] = []
     for item in value.items:
         if not isinstance(item, python_reader.BytesValue):
             raise TypeError(f"{name} item is not bytes")
@@ -320,7 +321,7 @@ def _list_bytes(record: python_reader.DecodedRecord, name: str) -> List[bytes]:
     return out
 
 
-def _list_object_ids(record: python_reader.DecodedRecord, name: str) -> List[Tuple[bytes, bytes]]:
+def _list_object_ids(record: python_reader.DecodedRecord, name: str) -> list[tuple[bytes, bytes]]:
     value = record.fields[name]
     if not isinstance(value, python_reader.ListValue):
         raise TypeError(f"{name} is not a list")
@@ -351,10 +352,10 @@ class PrefixPins:
     domain: bytes
     journal: bytes
     repo: bytes
-    seqs: Optional[Tuple[int, ...]] = None
-    identity_positions: Optional[Tuple[int, ...]] = None
-    identity_sizes: Optional[Tuple[int, ...]] = None
-    identity_roots: Optional[Tuple[bytes, ...]] = None
+    seqs: tuple[int, ...] | None = None
+    identity_positions: tuple[int, ...] | None = None
+    identity_sizes: tuple[int, ...] | None = None
+    identity_roots: tuple[bytes, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -379,9 +380,9 @@ class PrefixEntryOutcome:
 
 @dataclass(frozen=True)
 class PrefixOutcome:
-    entries: Tuple[PrefixEntryOutcome, ...]
+    entries: tuple[PrefixEntryOutcome, ...]
     head_envelope_hash: bytes
-    merge_positions: Tuple[int, ...]
+    merge_positions: tuple[int, ...]
 
     def plain(self) -> Mapping[str, Any]:
         return {
@@ -395,7 +396,7 @@ def replay_prefix(
     entries: Sequence[PrefixEntry],
     boundary: python_trust.PrimitiveBoundary,
     hash_algorithm: bytes = b"sha384",
-    pins: Optional[PrefixPins] = None,
+    pins: PrefixPins | None = None,
 ) -> PrefixOutcome:
     """Replay an envelope/v2 prefix and compare every committed hash.
 
@@ -408,8 +409,8 @@ def replay_prefix(
     if width is None:
         raise ValueError("hash_algorithm must be sha384 or sha512")
     seen: set[bytes] = set()
-    outcomes: List[PrefixEntryOutcome] = []
-    merge_positions: List[int] = []
+    outcomes: list[PrefixEntryOutcome] = []
+    merge_positions: list[int] = []
     previous_envelope_hash = bytes(width)
     head = bytes(width)
 
@@ -521,7 +522,7 @@ class IdentityPins:
 
     domain: bytes
     identity_log: bytes
-    epoch: Optional[int] = None
+    epoch: int | None = None
 
 
 @dataclass(frozen=True)
@@ -560,7 +561,7 @@ class ApprovalOutcome:
     position: int
     account: bytes
     approver: bytes
-    proposal: Tuple[bytes, bytes]
+    proposal: tuple[bytes, bytes]
     generation: int
     role: int
     decision: int
@@ -588,7 +589,7 @@ class _Lineage:
     principal_kind: int
     purposes: int
     not_after_ms: int
-    components: Tuple[bytes, ...]
+    components: tuple[bytes, ...]
 
     def outcome(self, lineage: bytes) -> LineageOutcome:
         return LineageOutcome(
@@ -599,8 +600,8 @@ class _Lineage:
 
 @dataclass(frozen=True)
 class IdentityReplayOutcome:
-    lineages: Tuple[LineageOutcome, ...]
-    approvals: Tuple[ApprovalOutcome, ...]
+    lineages: tuple[LineageOutcome, ...]
+    approvals: tuple[ApprovalOutcome, ...]
     verified_payloads: int
 
     def plain(self) -> Mapping[str, Any]:
@@ -618,8 +619,8 @@ class IdentityReplayer:
         self,
         boundary: python_trust.PrimitiveBoundary,
         typed_keys: Sequence[bytes],
-        role_pins: Optional[Mapping[bytes, int]] = None,
-        pins: Optional[IdentityPins] = None,
+        role_pins: Mapping[bytes, int] | None = None,
+        pins: IdentityPins | None = None,
         hash_algorithm: bytes = b"sha384",
         verify_signatures: bool = True,
     ):
@@ -631,9 +632,9 @@ class IdentityReplayer:
         self.verifier = python_trust.TrustVerifier(boundary)
         self.role_pins = dict(role_pins or {})
         self.pins = pins
-        self.keys_by_components: Dict[Tuple[bytes, ...], bytes] = {}
-        self.key_ids: Dict[bytes, bytes] = {}
-        self.component_owner: Dict[bytes, bytes] = {}
+        self.keys_by_components: dict[tuple[bytes, ...], bytes] = {}
+        self.key_ids: dict[bytes, bytes] = {}
+        self.component_owner: dict[bytes, bytes] = {}
         for typed in typed_keys:
             parsed = python_trust.parse_typed_public_key(typed)
             components = python_trust.component_key_ids(boundary, parsed)
@@ -642,13 +643,13 @@ class IdentityReplayer:
             self.key_ids[key_id] = typed
             for component in components:
                 self.component_owner[component] = key_id
-        self.lineages: Dict[bytes, _Lineage] = {}
-        self.by_key: Dict[bytes, bytes] = {}
+        self.lineages: dict[bytes, _Lineage] = {}
+        self.by_key: dict[bytes, bytes] = {}
         self.used_keys: set[bytes] = set()
         self.used_components: set[bytes] = set()
-        self.pending: Dict[bytes, Tuple[int, bytes, bytes]] = {}
-        self.proposal_lines: Dict[bytes, bytes] = {}
-        self.approvals: List[ApprovalOutcome] = []
+        self.pending: dict[bytes, tuple[int, bytes, bytes]] = {}
+        self.proposal_lines: dict[bytes, bytes] = {}
+        self.approvals: list[ApprovalOutcome] = []
         self.verified_payloads = 0
 
     def _typed_for_header(self, record: python_reader.DecodedRecord, position: int) -> bytes:
@@ -691,7 +692,7 @@ class IdentityReplayer:
     def _fail(self, kind: str, position: int, record_type: str, payload: bytes, field_name: str, detail: str) -> ReplayError:
         return ReplayError("identity", kind, position, detail, field_offset(record_type, payload, field_name))
 
-    def _active_signer(self, tx: python_reader.DecodedRecord, position: int, at_ms: int) -> Tuple[bytes, _Lineage]:
+    def _active_signer(self, tx: python_reader.DecodedRecord, position: int, at_ms: int) -> tuple[bytes, _Lineage]:
         try:
             _profile, _algorithm, components = python_trust.signed_header_parts(tx)
         except ValueError as exc:
@@ -717,8 +718,8 @@ class IdentityReplayer:
         self,
         tx: python_reader.DecodedRecord,
         position: int,
-        allow_existing_key: Optional[bytes] = None,
-    ) -> Tuple[bytes, Tuple[bytes, ...]]:
+        allow_existing_key: bytes | None = None,
+    ) -> tuple[bytes, tuple[bytes, ...]]:
         payload = python_reader.encode_record(tx)
         typed = _bytes(tx, "newTypedPK")
         principal = _uint(tx, "principalKind")
@@ -786,7 +787,7 @@ class IdentityReplayer:
         status: str,
         generation: int,
         position: int,
-        allow_existing_key: Optional[bytes] = None,
+        allow_existing_key: bytes | None = None,
     ) -> None:
         key, components = self._new_key(tx, position, allow_existing_key)
         target = _bytes(tx, "targetKeyID")
@@ -993,19 +994,19 @@ class MergeFacts:
     repo: bytes
     actual_head: bytes
     source: bytes
-    recomputed_bases: Tuple[bytes, ...]
+    recomputed_bases: tuple[bytes, ...]
     policy_id: bytes
-    resolution_ids: Tuple[Tuple[bytes, bytes], ...]
-    result_tree_id: Tuple[bytes, bytes]
+    resolution_ids: tuple[tuple[bytes, bytes], ...]
+    result_tree_id: tuple[bytes, bytes]
     engine_id: bytes = MERGE_ENGINE_ID
     engine_version: int = MERGE_ENGINE_VERSION
 
 
 @dataclass(frozen=True)
 class MergeOutcome:
-    bases: Tuple[bytes, ...]
-    resolution_ids: Tuple[Tuple[bytes, bytes], ...]
-    result_tree_id: Tuple[bytes, bytes]
+    bases: tuple[bytes, ...]
+    resolution_ids: tuple[tuple[bytes, bytes], ...]
+    result_tree_id: tuple[bytes, bytes]
 
     def plain(self) -> Mapping[str, Any]:
         return {
@@ -1021,7 +1022,7 @@ class MergeOutcome:
         }
 
 
-def _merge_error(kind: str, position_label: str, index: int, detail: str, offset: Optional[int] = None) -> ReplayError:
+def _merge_error(kind: str, position_label: str, index: int, detail: str, offset: int | None = None) -> ReplayError:
     return ReplayError("merge", kind, index, f"{position_label}: {detail}", offset)
 
 
@@ -1070,12 +1071,12 @@ def replay_merge(record_bytes: bytes, facts: MergeFacts) -> MergeOutcome:
 
 @dataclass(frozen=True)
 class RedactionStateOutcome:
-    original: Tuple[bytes, bytes]
+    original: tuple[bytes, bytes]
     original_seq: int
     generation: int
     phase: int
     status_digest: bytes
-    copy_outcomes: Tuple[int, ...]
+    copy_outcomes: tuple[int, ...]
 
     def plain(self) -> Mapping[str, Any]:
         return {
@@ -1090,7 +1091,7 @@ class RedactionStateOutcome:
 
 @dataclass(frozen=True)
 class RedactedOutcome:
-    original: Tuple[bytes, bytes]
+    original: tuple[bytes, bytes]
     generation: int
     status: int
     reason: int
@@ -1108,8 +1109,8 @@ class RedactedOutcome:
 
 @dataclass(frozen=True)
 class RedactionReplayOutcome:
-    states: Tuple[RedactionStateOutcome, ...]
-    markers: Tuple[RedactedOutcome, ...]
+    states: tuple[RedactionStateOutcome, ...]
+    markers: tuple[RedactedOutcome, ...]
 
     def plain(self) -> Mapping[str, Any]:
         return {
@@ -1128,7 +1129,7 @@ class _CopyRowFacts(NamedTuple):
 class _RedactionLifecycle:
     def __init__(
         self,
-        original: Tuple[bytes, bytes],
+        original: tuple[bytes, bytes],
         original_seq: int,
         generation: int,
         phase: int,
@@ -1173,30 +1174,30 @@ class RedactionReplayer:
         self,
         boundary: python_trust.PrimitiveBoundary,
         hash_algorithm: bytes = b"sha384",
-        original_headers: Optional[Mapping[bytes, Tuple[bytes, bytes]]] = None,
+        original_headers: Mapping[bytes, tuple[bytes, bytes]] | None = None,
     ):
         if hash_algorithm not in HASH_WIDTHS:
             raise ValueError("hash_algorithm must be sha384 or sha512")
         self.boundary = boundary
         self.hash_algorithm = hash_algorithm
         self.original_headers = dict(original_headers or {})
-        self.lifecycle: Dict[Tuple[bytes, bytes, int], _RedactionLifecycle] = {}
-        self.authorization_payloads: Dict[Tuple[bytes, bytes, int], bytes] = {}
-        self.markers: List[RedactedOutcome] = []
+        self.lifecycle: dict[tuple[bytes, bytes, int], _RedactionLifecycle] = {}
+        self.authorization_payloads: dict[tuple[bytes, bytes, int], bytes] = {}
+        self.markers: list[RedactedOutcome] = []
 
     @property
-    def states(self) -> Dict[Tuple[bytes, bytes], RedactionStateOutcome]:
+    def states(self) -> dict[tuple[bytes, bytes], RedactionStateOutcome]:
         """Latest public state by object ID, for exact vector inspection."""
         return {
             (key[0], key[1]): lifecycle.outcome()
             for key, lifecycle in self.lifecycle.items()
         }
 
-    def _copy_rows(self, record: python_reader.DecodedRecord) -> Tuple[_CopyRowFacts, ...]:
+    def _copy_rows(self, record: python_reader.DecodedRecord) -> tuple[_CopyRowFacts, ...]:
         value = record.fields["copyRows"]
         if not isinstance(value, python_reader.ListValue):
             raise TypeError("copyRows is not a list")
-        rows: List[_CopyRowFacts] = []
+        rows: list[_CopyRowFacts] = []
         for item in value.items:
             if not isinstance(item, python_reader.SequenceValue) or len(item.items) != 4:
                 raise TypeError("copy row is not the approved four-field sequence")

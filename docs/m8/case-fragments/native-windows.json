@@ -1,0 +1,443 @@
+{
+  "schema": "pqvcs/m8-case-fragment/v1",
+  "task": "M8-0.2",
+  "status": "registered-real-lane-fragment",
+  "suite": "native",
+  "nativeSet": "windows",
+  "mode": "real",
+  "ownerTask": "M8-4.4",
+  "verificationLabel": "NATIVE",
+  "cases": [
+    {
+      "caseId": "M8Q-NATIVE-WINDOWS-001",
+      "suite": "native",
+      "mode": "real",
+      "nativeSet": "windows",
+      "ownerTask": "M8-4.4",
+      "status": "registered-real-case",
+      "title": "native Windows AppContainer zero-network probe and fail-closed process semantics",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-10",
+        "AC-14"
+      ],
+      "verificationLabel": "NATIVE",
+      "command": "python scripts/m7-qualify.py native --mode real",
+      "expectedOutcome": "local-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-SECRET-REDACTION",
+        "PREREQ-NATIVE-ISOLATION"
+      ],
+      "topologyRefs": [],
+      "scope": {
+        "tenants": [],
+        "clients": [],
+        "roles": []
+      },
+      "inheritedM7Cases": [
+        "M7Q-NATIVE-WINDOWS-001"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly the native windows-appcontainer probe proves child and descendant network denial, filesystem boundary, spaced paths, process fidelity and fail-closed exit propagation on the current Windows host.",
+        "negativeControls": [
+          {
+            "id": "inherited-linux-probe",
+            "effect": "Linux or prior-host evidence cannot substitute for the actual current Windows AppContainer probe.",
+            "expectedOutcome": "blocked-external",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "network-pass-through",
+            "effect": "Any successful child or descendant network pass-through fails the isolation control.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "native-isolation-probe",
+          "state-before-after",
+          "durable-effect-count",
+          "offline-replay"
+        ],
+        "effectAccounting": {
+          "positive": "zero-service-mutations-and-exactly-one-native-control-result",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the native windows-appcontainer probe proves child and descendant network denial, filesystem boundary, spaced paths, process fidelity and fail-closed exit propagation on the current Windows host."
+        },
+        {
+          "id": "negative-inherited-linux-probe",
+          "expect": "Linux or prior-host evidence cannot substitute for the actual current Windows AppContainer probe."
+        },
+        {
+          "id": "negative-network-pass-through",
+          "expect": "Any successful child or descendant network pass-through fails the isolation control."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "probe JSON, windows-appcontainer backend identity and child/descendant network denial matrix",
+        "actual host-lane isolation probe evidence using the registered backend and exact source/binary/case digests",
+        "unchanged before/after filesystem snapshots, exact stdout and exit records, and redacted immutable run evidence"
+      ]
+    },
+    {
+      "caseId": "M8Q-NATIVE-WINDOWS-002",
+      "suite": "native",
+      "mode": "real",
+      "nativeSet": "windows",
+      "ownerTask": "M8-4.4",
+      "status": "registered-real-case",
+      "title": "native Windows M5 demo and M6 baseline copied-proof replay",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-10",
+        "AC-14"
+      ],
+      "verificationLabel": "NATIVE",
+      "command": "python scripts/m7-qualify.py native --mode real",
+      "expectedOutcome": "local-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-SECRET-REDACTION",
+        "PREREQ-NATIVE-ISOLATION"
+      ],
+      "topologyRefs": [],
+      "scope": {
+        "tenants": [],
+        "clients": [],
+        "roles": []
+      },
+      "inheritedM7Cases": [
+        "M7Q-NATIVE-WINDOWS-002"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly the native Windows M5 demo and four M6 local baselines replay copied proofs through real offline isolation with identical output and unchanged prompts.",
+        "negativeControls": [
+          {
+            "id": "copied-proof-differs",
+            "effect": "A copied proof that differs from the source evidence invalidates the Windows baseline.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "prompt-change",
+            "effect": "Any prompt, account, host or network dependency change fails the free-local-use control.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "native-isolation-probe",
+          "state-before-after",
+          "durable-effect-count",
+          "offline-replay"
+        ],
+        "effectAccounting": {
+          "positive": "zero-service-mutations-and-exactly-one-native-control-result",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the native Windows M5 demo and four M6 local baselines replay copied proofs through real offline isolation with identical output and unchanged prompts."
+        },
+        {
+          "id": "negative-copied-proof-differs",
+          "expect": "A copied proof that differs from the source evidence invalidates the Windows baseline."
+        },
+        {
+          "id": "negative-prompt-change",
+          "expect": "Any prompt, account, host or network dependency change fails the free-local-use control."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "demo summary digest, baseline summary digest and offline isolation label",
+        "actual host-lane isolation probe evidence using the registered backend and exact source/binary/case digests",
+        "unchanged before/after filesystem snapshots, exact stdout and exit records, and redacted immutable run evidence"
+      ]
+    },
+    {
+      "caseId": "M8Q-NATIVE-WINDOWS-003",
+      "suite": "native",
+      "mode": "real",
+      "nativeSet": "windows",
+      "ownerTask": "M8-4.4",
+      "status": "registered-real-case",
+      "title": "native Windows unenrolled disabled outage and cancelled local paths",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-10",
+        "AC-14"
+      ],
+      "verificationLabel": "NATIVE",
+      "command": "python scripts/m7-qualify.py native --mode real",
+      "expectedOutcome": "local-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-SECRET-REDACTION",
+        "PREREQ-NATIVE-ISOLATION"
+      ],
+      "topologyRefs": [],
+      "scope": {
+        "tenants": [],
+        "clients": [],
+        "roles": []
+      },
+      "inheritedM7Cases": [
+        "M7Q-NATIVE-WINDOWS-003"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly the native Windows unenrolled, disabled, outage and cancelled local paths preserve pins, identical traces and exact cutoff behavior without outbound connection.",
+        "negativeControls": [
+          {
+            "id": "outage-trace-differs",
+            "effect": "A differing outage or cancellation trace fails the native comparison.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "cancel-cutoff-error",
+            "effect": "An incorrect equality or plus-one-millisecond cancellation cutoff fails the control.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "native-isolation-probe",
+          "state-before-after",
+          "durable-effect-count",
+          "offline-replay"
+        ],
+        "effectAccounting": {
+          "positive": "zero-service-mutations-and-exactly-one-native-control-result",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the native Windows unenrolled, disabled, outage and cancelled local paths preserve pins, identical traces and exact cutoff behavior without outbound connection."
+        },
+        {
+          "id": "negative-outage-trace-differs",
+          "expect": "A differing outage or cancellation trace fails the native comparison."
+        },
+        {
+          "id": "negative-cancel-cutoff-error",
+          "expect": "An incorrect equality or plus-one-millisecond cancellation cutoff fails the control."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "journey transcript, pilot evidence and disable-sync comparison transcript",
+        "actual host-lane isolation probe evidence using the registered backend and exact source/binary/case digests",
+        "unchanged before/after filesystem snapshots, exact stdout and exit records, and redacted immutable run evidence"
+      ]
+    },
+    {
+      "caseId": "M8Q-NATIVE-WINDOWS-004",
+      "suite": "native",
+      "mode": "real",
+      "nativeSet": "windows",
+      "ownerTask": "M8-4.4",
+      "status": "registered-real-case",
+      "title": "native Windows protected journey lifecycle and exit rehearsals",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-07",
+        "AC-10",
+        "AC-14"
+      ],
+      "verificationLabel": "NATIVE",
+      "command": "python scripts/m7-qualify.py native --mode real",
+      "expectedOutcome": "host-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-SECRET-REDACTION",
+        "PREREQ-NATIVE-ISOLATION"
+      ],
+      "topologyRefs": [],
+      "scope": {
+        "tenants": [],
+        "clients": [],
+        "roles": []
+      },
+      "inheritedM7Cases": [
+        "M7Q-NATIVE-WINDOWS-004"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly the native Windows protected service journey, lifecycle recovery and exit rehearsals pass on the host platform while preserving the local synthetic boundary.",
+        "negativeControls": [
+          {
+            "id": "external-tenant-data",
+            "effect": "External tenant data or production access blocks the rehearsal before execution.",
+            "expectedOutcome": "blocked-external",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "lifecycle-drill-failure",
+            "effect": "A lifecycle or recovery drill failure cannot be filtered away in native evidence.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "native-isolation-probe",
+          "state-before-after",
+          "durable-effect-count",
+          "offline-replay"
+        ],
+        "effectAccounting": {
+          "positive": "zero-service-mutations-and-exactly-one-native-control-result",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly the native Windows protected service journey, lifecycle recovery and exit rehearsals pass on the host platform while preserving the local synthetic boundary."
+        },
+        {
+          "id": "negative-external-tenant-data",
+          "expect": "External tenant data or production access blocks the rehearsal before execution."
+        },
+        {
+          "id": "negative-lifecycle-drill-failure",
+          "expect": "A lifecycle or recovery drill failure cannot be filtered away in native evidence."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "cargo test transcripts, lifecycle drill evidence digest and exit drill transcript",
+        "actual host-lane isolation probe evidence using the registered backend and exact source/binary/case digests",
+        "unchanged before/after filesystem snapshots, exact stdout and exit records, and redacted immutable run evidence"
+      ]
+    },
+    {
+      "caseId": "M8Q-NATIVE-WINDOWS-005",
+      "suite": "native",
+      "mode": "real",
+      "nativeSet": "windows",
+      "ownerTask": "M8-4.4",
+      "status": "registered-real-case",
+      "title": "native Windows isolated export replay zero-write byte-identical and tamper-evident",
+      "acceptanceCriteria": [
+        "AC-02",
+        "AC-10",
+        "AC-14"
+      ],
+      "verificationLabel": "NATIVE",
+      "command": "python scripts/m7-qualify.py native --mode real",
+      "expectedOutcome": "local-accepted",
+      "prerequisites": [
+        "PREREQ-SYNTHETIC-BOUNDARY",
+        "PREREQ-CASE-REGISTRATION",
+        "PREREQ-CANDIDATE-PINS",
+        "PREREQ-SECRET-REDACTION",
+        "PREREQ-NATIVE-ISOLATION"
+      ],
+      "topologyRefs": [],
+      "scope": {
+        "tenants": [],
+        "clients": [],
+        "roles": []
+      },
+      "inheritedM7Cases": [
+        "M7Q-NATIVE-WINDOWS-005"
+      ],
+      "expectedEffect": {
+        "positive": "Exactly clean isolated Windows export replay is zero-write, byte-identical per proof and tamper-evident with the host stopped for both export forms.",
+        "negativeControls": [
+          {
+            "id": "write-during-replay",
+            "effect": "Any write during replay fails the zero-write control.",
+            "expectedOutcome": "FAIL",
+            "zeroDurableEffect": true
+          },
+          {
+            "id": "missing-or-altered-accepted",
+            "effect": "Missing or altered objects are rejected with the exact negative exit matrix.",
+            "expectedOutcome": "exit-1",
+            "zeroDurableEffect": true
+          }
+        ],
+        "requiredObservations": [
+          "independent-process",
+          "native-isolation-probe",
+          "state-before-after",
+          "durable-effect-count",
+          "offline-replay"
+        ],
+        "effectAccounting": {
+          "positive": "zero-service-mutations-and-exactly-one-native-control-result",
+          "negative": "zero-new-durable-effects",
+          "retryDelta": "zero-additional-durable-effects",
+          "uncertain": "authoritative-reread-before-any-repeat"
+        }
+      },
+      "assertions": [
+        {
+          "id": "positive-exact-effect",
+          "expect": "Exactly clean isolated Windows export replay is zero-write, byte-identical per proof and tamper-evident with the host stopped for both export forms."
+        },
+        {
+          "id": "negative-write-during-replay",
+          "expect": "Any write during replay fails the zero-write control."
+        },
+        {
+          "id": "negative-missing-or-altered-accepted",
+          "expect": "Missing or altered objects are rejected with the exact negative exit matrix."
+        },
+        {
+          "id": "effect-accounting",
+          "expect": "Positive effect accounting matches the registered effect exactly; every negative control and exact retry adds zero durable effects, and uncertainty resolves only through authoritative reread before any repeat."
+        }
+      ],
+      "evidenceRequirements": [
+        "offline replay stdout digest, before/after snapshot digest, negative replay matrix and pilot evidence digest",
+        "actual host-lane isolation probe evidence using the registered backend and exact source/binary/case digests",
+        "unchanged before/after filesystem snapshots, exact stdout and exit records, and redacted immutable run evidence"
+      ]
+    }
+  ]
+}

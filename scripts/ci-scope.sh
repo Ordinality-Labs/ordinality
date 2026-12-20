@@ -152,12 +152,53 @@ if [[ "$classify_stdin" == true ]]; then
     exit 0
 fi
 
+is_valid_oid() {
+    case "${1:-}" in
+        ""|*[!0-9a-fA-F]*) return 1 ;;
+    esac
+    [[ ${#1} -eq 40 || ${#1} -eq 64 ]]
+}
+
+resolve_main_push_base() {
+    local repo="$1"
+    local workflow_file="${WORKFLOW_FILE:-}"
+    local ref_name="${REF_NAME:-}"
+    local run_id="${CURRENT_RUN_ID:-}"
+
+    if [[ -z "$repo" || -z "$workflow_file" || -z "$ref_name" ]]; then
+        return 1
+    fi
+    if [[ -n "$run_id" && ! "$run_id" =~ ^[0-9]+$ ]]; then
+        return 1
+    fi
+    if ! command -v gh >/dev/null 2>&1; then
+        return 1
+    fi
+
+    local jq_filter
+    jq_filter="(.workflow_runs // []) | map(select(.conclusion == \"success\" and .event != \"pull_request\" and ((.id | tostring) != \"${run_id}\") and ((.head_sha // \"\") != \"\"))) | .[0].head_sha // \"\""
+
+    local resolved=""
+    if ! resolved="$(gh api "repos/${repo}/actions/workflows/${workflow_file}/runs?branch=${ref_name}&status=completed&per_page=100" --jq "$jq_filter" 2>/dev/null)"; then
+        return 1
+    fi
+    resolved="${resolved//$'\r'/}"
+    resolved="${resolved//$'\n'/}"
+
+    if [[ -z "$resolved" ]] || is_zero_oid "$resolved" || ! is_valid_oid "$resolved"; then
+        return 1
+    fi
+
+    printf '%s\n' "$resolved"
+}
+
 rust=true
 deps=true
 actions=true
 if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; then
     changed=""
     can_diff=true
+    repo="${GH_REPO:-${GITHUB_REPOSITORY:-}}"
 
     if [[ -z "${BASE_SHA:-}" || -z "${HEAD_SHA:-}" ]] || is_zero_oid "${BASE_SHA:-}" || is_zero_oid "${HEAD_SHA:-}"; then
         can_diff=false
@@ -166,20 +207,42 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         can_diff=false
     fi
 
+    if [[ "$can_diff" == true && "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" ]]; then
+        if resolved_base="$(resolve_main_push_base "$repo")"; then
+            BASE_SHA="$resolved_base"
+        else
+            can_diff=false
+        fi
+    fi
+
+    if [[ "$can_diff" == true && "${EVENT_NAME:-}" == "push" && "$BASE_SHA" == "$HEAD_SHA" ]]; then
+        can_diff=false
+    fi
+
     if [[ "$can_diff" == true ]]; then
         if [[ "${EVENT_NAME:-}" == "pull_request" ]]; then
             changed="$(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" 2>/dev/null || true)"
         else
-            changed="$(git diff --name-only --no-renames "$BASE_SHA..$HEAD_SHA" 2>/dev/null || true)"
+            if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+                if git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA" 2>/dev/null; then
+                    changed="$(git diff --name-only --no-renames "$BASE_SHA..$HEAD_SHA" 2>/dev/null || true)"
+                else
+                    can_diff=false
+                fi
+            fi
         fi
 
         # A shallow checkout normally cannot resolve the diff locally.
         # Ask GitHub for the comparison between the event's exact base and head commits;
         # unlike the pull-request files endpoint, this cannot drift to a newer head on rerun.
-        if [[ -z "$changed" ]]; then
-            repo="${GH_REPO:-${GITHUB_REPOSITORY:-}}"
+        if [[ "$can_diff" == true && -z "$changed" ]]; then
             if [[ -n "$repo" ]] && command -v gh >/dev/null 2>&1; then
-                if api_rows="$(gh api "repos/${repo}/compare/${BASE_SHA}...${HEAD_SHA}" --jq '.files[] | [(.filename // ""), (.previous_filename // "")] | @tsv' 2>/dev/null)" && [[ -n "$api_rows" ]]; then
+                if [[ "${EVENT_NAME:-}" == "push" ]]; then
+                    compare_jq='if .status == "ahead" then .files[] | [(.filename // ""), (.previous_filename // "")] | @tsv else empty end'
+                else
+                    compare_jq='.files[] | [(.filename // ""), (.previous_filename // "")] | @tsv'
+                fi
+                if api_rows="$(gh api "repos/${repo}/compare/${BASE_SHA}...${HEAD_SHA}" --jq "$compare_jq" 2>/dev/null)" && [[ -n "$api_rows" ]]; then
                     file_count="$(printf '%s\n' "$api_rows" | grep -c . || true)"
                     # The compare endpoint truncates its file list at 300 entries. Treat the
                     # ceiling as unknown rather than risk classifying a partial list.
