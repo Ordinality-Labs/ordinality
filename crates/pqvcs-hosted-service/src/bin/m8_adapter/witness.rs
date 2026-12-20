@@ -1955,16 +1955,15 @@ fn execute_wit_005(
     let floor_before = service.read_global_floor().map_err(|e| format!("{e}"))?;
 
     // Negative: forked-history (skipped epoch 0 -> 2).
-    let (epoch2_skip, pkg2_skip) = fixture.make_transition(
-        &epoch0,
-        2,
-        policy0,
-        policy2,
-        &art0.head,
-        &rep0.receipt.bytes,
-    )?;
-    let fork_err = service
-        .activate_successor(&epoch2_skip, &pkg2_skip, &rep0.receipt.bytes)
+    let fork_err = fixture
+        .make_transition(
+            &epoch0,
+            2,
+            policy0,
+            policy2,
+            &art0.head,
+            &rep0.receipt.bytes,
+        )
         .expect_err("skipped/forked epoch 0->2 must be refused");
 
     // Negative: stale-clock (component observed interval older than max_component_age_ms).
@@ -2000,8 +1999,7 @@ fn execute_wit_005(
     assertions.insert(
         "negative-forked-history".to_owned(),
         format!(
-            "forked/skipped history refused locally ({}) and over mTLS ({live_fork_code})",
-            fork_err.code()
+            "forked/skipped history refused locally ({fork_err}) and over mTLS ({live_fork_code})",
         ),
     );
     assertions.insert(
