@@ -4,10 +4,11 @@
 //! encoder, which refuses them, isn't needed to make them.
 
 use crate::reference;
+use crate::spec_records::alg_name;
 use crate::strategies;
 
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, Change, Conflict, Tree, View};
 use pqvcs_kernel::DecodeError;
 use proptest::prelude::*;
@@ -16,13 +17,6 @@ use reference::history as spec;
 use strategies::{
     alias_name, entry_name, hash_algorithm, history_record, invalid_entry_name, object_id_for,
 };
-
-fn alg_name(alg: HashAlgorithm) -> &'static str {
-    match alg {
-        HashAlgorithm::Sha384 => "sha384",
-        HashAlgorithm::Sha512 => "sha512",
-    }
-}
 
 fn id(id: &ObjectId) -> Vec<Field> {
     object_id(alg_name(id.alg()), id.digest())

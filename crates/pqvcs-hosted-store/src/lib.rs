@@ -44,6 +44,8 @@ pub const MAX_ID_BYTES: usize = 128;
 pub const MAX_RECORD_BYTES: usize = 16_777_216;
 /// Maximum outbox items attached to one commit.
 pub const MAX_OUTBOX_ITEMS: usize = 256;
+/// Default lease duration before an orphaned pending reservation may be reaped.
+pub const DEFAULT_PENDING_RESERVATION_TTL: Duration = Duration::from_secs(30);
 
 const SCHEMA_SQL: &str = "
 CREATE SCHEMA IF NOT EXISTS pqvcs_hosted_store;
@@ -55,7 +57,7 @@ CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.objects (
  scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), path BYTEA NOT NULL, digest BYTEA NOT NULL CHECK(octet_length(digest)=48),
  generation BYTEA NOT NULL CHECK(octet_length(generation)=8), fence BYTEA NOT NULL CHECK(octet_length(fence)=8),
  PRIMARY KEY(scope_key,path), FOREIGN KEY(scope_key,digest) REFERENCES pqvcs_hosted_store.chunks(scope_key,digest));
-CREATE INDEX IF NOT EXISTS objects_scope_path ON pqvcs_hosted_store.objects(scope_key,path);
+DROP INDEX IF EXISTS pqvcs_hosted_store.objects_scope_path;
 CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.barriers (barrier_id BIGSERIAL PRIMARY KEY, scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), prefix BYTEA NOT NULL);
 CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.state (
  scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), subject BYTEA NOT NULL, revision BYTEA NOT NULL CHECK(octet_length(revision)=8),
@@ -70,6 +72,8 @@ CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.pending (
 CREATE UNIQUE INDEX IF NOT EXISTS pending_scope_operation_subject
  ON pqvcs_hosted_store.pending(scope_key,operation,subject) WHERE status=0;
 ";
+
+const LIST_PREFIX_NON_EMPTY_SQL: &str = "SELECT path FROM ((SELECT path FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path=$2) UNION ALL (SELECT path FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path>=$3 AND path<$4 ORDER BY path LIMIT $5)) AS matched ORDER BY path LIMIT $5";
 
 const UNAVAILABLE: StorageFailure =
     StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable));
@@ -86,6 +90,7 @@ pub struct StoreConfig {
     leaf_certificate_pin: Option<[u8; 48]>,
     connect_timeout: Duration,
     statement_timeout: Duration,
+    pending_reservation_ttl: Duration,
     max_object_bytes: usize,
     max_read_bytes: usize,
 }
@@ -104,6 +109,7 @@ impl fmt::Debug for StoreConfig {
             )
             .field("connect_timeout", &self.connect_timeout)
             .field("statement_timeout", &self.statement_timeout)
+            .field("pending_reservation_ttl", &self.pending_reservation_ttl)
             .field("max_object_bytes", &self.max_object_bytes)
             .field("max_read_bytes", &self.max_read_bytes)
             .finish()
@@ -145,9 +151,20 @@ impl StoreConfig {
             leaf_certificate_pin: None,
             connect_timeout,
             statement_timeout,
+            pending_reservation_ttl: DEFAULT_PENDING_RESERVATION_TTL,
             max_object_bytes,
             max_read_bytes,
         })
+    }
+
+    /// Sets the lease duration after which an orphaned pending reservation may
+    /// be reaped by a subsequent reservation on the same `(operation, subject)`.
+    pub fn with_pending_reservation_ttl(mut self, ttl: Duration) -> Result<Self, StoreConfigError> {
+        if ttl.is_zero() {
+            return Err(StoreConfigError::Invalid);
+        }
+        self.pending_reservation_ttl = ttl;
+        Ok(self)
     }
 
     /// Adds a PEM root certificate while retaining platform trust roots.
@@ -232,6 +249,14 @@ impl PgHostedStore {
             scope,
             scope_key: sha384(&preimage),
         })
+    }
+
+    /// Returns the domain-separated partition key derived from the validated
+    /// hosted scope that scopes every durable row owned by this adapter. The
+    /// value is not a secret or tenant payload, and is suitable for comparing
+    /// scope-bound configuration or binding scoped operations evidence.
+    pub const fn scope_key(&self) -> [u8; 48] {
+        self.scope_key
     }
 
     /// Performs the real PostgreSQL SSLRequest upgrade on a fresh TCP
@@ -602,7 +627,13 @@ impl StorageFs for PgHostedStore {
         let rows = if prefix.is_empty() {
             fresh.query("SELECT path FROM pqvcs_hosted_store.objects WHERE scope_key=$1 ORDER BY path LIMIT $2", &[&&self.scope_key[..], &limit]).map_err(map_pg_error)?
         } else {
-            fresh.query("SELECT path FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND (path=$2 OR substring(path from 1 for octet_length($2)+1)=$2 || decode('2f','hex')) ORDER BY path LIMIT $3", &[&&self.scope_key[..], &prefix, &limit]).map_err(map_pg_error)?
+            let (lower, upper) = prefix_range_bounds(&prefix);
+            fresh
+                .query(
+                    LIST_PREFIX_NON_EMPTY_SQL,
+                    &[&&self.scope_key[..], &prefix, &lower, &upper, &limit],
+                )
+                .map_err(map_pg_error)?
         };
         if rows.len() > max_entries {
             return Err(StorageFailure::BoundsExceeded);
@@ -795,6 +826,15 @@ pub trait HostedStateStore {
         operation: &[u8],
         request_id: &[u8],
     ) -> Result<PendingResolution, StorageFailure>;
+}
+
+/// Audit payload replay boundary used when a service opens its transaction
+/// coordinator after restart. Rows are returned in durable insertion order for
+/// one audit subject. Interpreting their payload contract remains the service
+/// boundary's responsibility.
+pub trait HostedAuditReplay {
+    /// Reads the audit payloads recorded for one audit subject in insertion order.
+    fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure>;
 }
 
 impl HostedStateStore for PgHostedStore {
@@ -1001,6 +1041,33 @@ fn append_records(
     }
     Ok(())
 }
+impl HostedAuditReplay for PgHostedStore {
+    fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
+        check_record(subject)?;
+        let mut fresh = self.connect()?;
+        let rows = fresh
+            .query(
+                "SELECT payload FROM pqvcs_hosted_store.audit WHERE scope_key=$1 AND subject=$2 ORDER BY audit_id ASC",
+                &[&&self.scope_key[..], &subject],
+            )
+            .map_err(map_pg_error)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| row.get::<_, Vec<u8>>(0))
+            .collect())
+    }
+}
+
+fn prefix_range_bounds(prefix: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut lower = Vec::with_capacity(prefix.len() + 1);
+    lower.extend_from_slice(prefix);
+    lower.push(b'/');
+    let mut upper = Vec::with_capacity(prefix.len() + 1);
+    upper.extend_from_slice(prefix);
+    upper.push(b'0');
+    (lower, upper)
+}
+
 fn check_file(path: &StoragePath) -> Result<(), StorageFailure> {
     if path.is_root() {
         Err(StorageFailure::InvalidPath)
@@ -1215,5 +1282,73 @@ mod tests {
         let rendered = format!("{config:?}");
         assert!(rendered.contains("<configured>"));
         assert!(!rendered.contains("aa"));
+    }
+
+    #[test]
+    fn prefix_range_bounds_match_only_nested_paths_and_exclude_siblings() {
+        let prefix = b"ledger";
+        let (lower, upper) = prefix_range_bounds(prefix);
+        assert_eq!(lower, b"ledger/");
+        assert_eq!(upper, b"ledger0");
+        assert!(prefix.as_slice() < lower.as_slice());
+        assert!(lower < upper);
+
+        let in_range = |path: &[u8]| path >= lower.as_slice() && path < upper.as_slice();
+        let matches_union = |path: &[u8]| path == prefix || in_range(path);
+
+        // Exact match is handled solely by the equality branch (disjoint from range).
+        assert!(!in_range(b"ledger"));
+        assert!(matches_union(b"ledger"));
+
+        // Nested paths under `prefix/` fall strictly within [lower, upper).
+        for nested in [
+            b"ledger/a".as_slice(),
+            b"ledger/a/b",
+            b"ledger/-",
+            b"ledger/.hidden",
+            b"ledger/0",
+            b"ledger/zzz",
+        ] {
+            assert!(
+                in_range(nested),
+                "expected nested path in range: {nested:?}"
+            );
+            assert!(matches_union(nested));
+        }
+
+        // Sibling paths with bytes below 0x2f ('/') or at/above 0x30 ('0') are excluded.
+        for sibling in [
+            b"ledge".as_slice(),
+            b"ledger-1",
+            b"ledger.bak",
+            b"ledger0",
+            b"ledger0/a",
+            b"ledger_other",
+        ] {
+            assert!(
+                !in_range(sibling),
+                "expected sibling path excluded from range: {sibling:?}"
+            );
+            assert!(
+                !matches_union(sibling),
+                "expected sibling path excluded from union: {sibling:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn list_prefix_non_empty_query_uses_sargable_range_scan() {
+        assert!(!LIST_PREFIX_NON_EMPTY_SQL.contains("substring("));
+        assert!(LIST_PREFIX_NON_EMPTY_SQL.contains("UNION ALL"));
+        assert!(LIST_PREFIX_NON_EMPTY_SQL.contains("scope_key=$1 AND path=$2"));
+        assert!(LIST_PREFIX_NON_EMPTY_SQL
+            .contains("scope_key=$1 AND path>=$3 AND path<$4 ORDER BY path LIMIT $5"));
+    }
+
+    #[test]
+    fn schema_drops_duplicate_objects_scope_path_index() {
+        assert!(SCHEMA_SQL.contains("PRIMARY KEY(scope_key,path)"));
+        assert!(!SCHEMA_SQL.contains("CREATE INDEX IF NOT EXISTS objects_scope_path"));
+        assert!(SCHEMA_SQL.contains("DROP INDEX IF EXISTS pqvcs_hosted_store.objects_scope_path;"));
     }
 }

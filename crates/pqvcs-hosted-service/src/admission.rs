@@ -26,8 +26,6 @@ use pqvcs_server_core::hosted_terms::{
 };
 use pqvcs_server_core::time::TimeIntervalMs;
 
-/// Version identifier for this service admission contract.
-pub const SERVICE_ADMISSION_SCHEMA_VERSION: &str = "pqvcs-hosted-service-admission/v1";
 /// Domain separation tag for G1 approver signatures (`founder`, `operations`, `legal`).
 pub const G1_SIGNATURE_DOMAIN_TAG: &[u8] = b"pqvcs/hosted-terms/g1-signature/v1\0";
 /// Domain separation tag for tenant consent signatures.
@@ -420,8 +418,8 @@ impl ScopedServiceAdmission {
     /// The payload closure is invoked only after the fixture trust domain,
     /// scoped grant, exact pins, trusted time, revocation facts, independent
     /// approvals, tenant consent, G2 Continue and exact rollout authority pass.
-    /// `Enroll` is bootstrap input because the downstream reducer owns trusted
-    /// initial grants; every other operation must be currently authorized.
+    /// Every operation admitted at this boundary must be currently authorized
+    /// by an active scoped grant.
     pub fn admit_scoped_operation<T>(
         &self,
         service: &HostedScopeService,
@@ -446,9 +444,7 @@ impl ScopedServiceAdmission {
         if request.credential != ControlCredential::IsolatedFixture(expected_domain) {
             return Err(ServiceAdmissionError::WrongTrustDomain);
         }
-        if !matches!(request.operation, HostedOperation::Enroll)
-            && !service.authorized(request.caller, request.scope, request.operation)
-        {
+        if !service.authorized(request.caller, request.scope, request.operation) {
             return Err(ServiceAdmissionError::ScopedGrantDenied);
         }
         let trusted_time = request

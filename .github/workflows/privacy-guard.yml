@@ -24,60 +24,8 @@ jobs:
         with:
           fetch-depth: 0
       - name: Check tracked paths, local PII patterns, and commit author emails
-        run: |
-          python3 - << 'PY'
-          import os, re, subprocess, sys
-
-          errors = []
-
-          files = subprocess.check_output(["git", "ls-tree", "-r", "--name-only", "HEAD"]).decode().splitlines()
-          for f in files:
-              base = os.path.basename(f)
-              if f.startswith(".kiro/") or f.startswith("docs/research/pre-m4/"):
-                  errors.append(f"forbidden internal path: {f}")
-              if (base == ".env" or base.startswith(".env.")) and base not in (".env.example", ".env.template"):
-                  errors.append(f"forbidden env file: {f}")
-
-          home_re = re.compile(r"(?:/home/|/Users/|[A-Za-z]:\\Users\\)([A-Za-z0-9._-]+)")
-          gmail_re = re.compile(r"[A-Za-z0-9._%+-]+@gmail\.com", re.I)
-          safe_users = {"runner", "user", "alice", "bob", "example", "test", "ubuntu", "nobody", "root", "admin", "dev", "alex", "u", "jos"}
-
-          for f in files:
-              if f == ".github/workflows/privacy-guard.yml":
-                  continue
-              try:
-                  raw = open(f, "rb").read()
-              except OSError:
-                  continue
-              if b"\x00" in raw[:8192]:
-                  continue
-              text = raw.decode("utf-8", errors="ignore")
-              for m in home_re.finditer(text):
-                  if m.group(1).lower() not in safe_users:
-                      errors.append(f"local home path in {f}: {m.group(0)}")
-              if "@gmail.com" in text.lower():
-                  for m in gmail_re.finditer(text):
-                      errors.append(f"personal gmail in {f}: {m.group(0)}")
-
-          base_ref = os.environ.get("GITHUB_BASE_REF", "")
-          rev_range = f"origin/{base_ref}..HEAD" if base_ref else "HEAD~1..HEAD"
-          try:
-              emails = subprocess.check_output(["git", "log", rev_range, "--format=%h %ae"]).decode().splitlines()
-          except subprocess.CalledProcessError:
-              emails = subprocess.check_output(["git", "log", "-n", "1", "--format=%h %ae"]).decode().splitlines()
-          for line in emails:
-              parts = line.split(" ", 1)
-              if len(parts) != 2:
-                  continue
-              sha, email = parts[0], parts[1].lower()
-              if not (email.endswith("@users.noreply.github.com") or email.endswith("@github.com") or "mergify" in email or "[bot]" in email):
-                  errors.append(f"non-noreply commit author on {sha}: {email}")
-
-          if errors:
-              for e in errors[:50]:
-                  print(f"ERROR: {e}", file=sys.stderr)
-              sys.exit(1)
-          print(f"Privacy guard passed ({len(files)} tracked files checked).")
-          PY
+        env:
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+        run: python3 scripts/privacy-guard.py
       - name: Check GitHub Action commit SHA pins
         run: python3 scripts/check-action-pins.py

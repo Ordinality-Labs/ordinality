@@ -923,7 +923,7 @@ name = "pqvcs-wire"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = []
+features = ["test-utils"]
 
 [[package]]
 name = "proc-macro-crate"
