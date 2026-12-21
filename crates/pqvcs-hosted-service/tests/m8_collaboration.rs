@@ -3,11 +3,13 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_net::{
-    AuthenticatedClient, CancellationToken, Deadline, HostedRequest, HostedScope as WireScope,
-    HostedTransport, PeerCredential, ServiceConfig, ServiceListener,
+    AuthenticatedClient, CancellationToken, Deadline, HostedRequest, HostedResponse,
+    HostedScope as WireScope, HostedTransport, PeerCredential, PeerRole, ServiceConfig,
+    ServiceHandler, ServiceListener, TransportError,
 };
 use pqvcs_hosted_service::{payload, ControlPlaneService};
 use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
@@ -270,8 +272,30 @@ fn preview(key: &KeyPair, scope: &HostedScope) -> EnrollmentPreview {
     .unwrap()
 }
 
+struct SharedControlPlane(Arc<ControlPlaneService<FileStore>>);
+
+impl ServiceHandler for SharedControlPlane {
+    fn handle(
+        &self,
+        role: PeerRole,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.0.handle(role, request)
+    }
+
+    fn handle_authenticated(
+        &self,
+        role: PeerRole,
+        identity: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.0.handle_authenticated(role, identity, request)
+    }
+}
+
 struct Server {
     addr: std::net::SocketAddr,
+    service: Arc<ControlPlaneService<FileStore>>,
     cancel: CancellationToken,
     thread: Option<std::thread::JoinHandle<Result<(), pqvcs_hosted_net::TransportError>>>,
 }
@@ -299,14 +323,15 @@ fn start(dir: &Path) -> Server {
         service_identity: "service".to_owned(),
         peers,
     };
-    let service = ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap();
-    let listener = ServiceListener::bind(config, service).unwrap();
+    let service = Arc::new(ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap());
+    let listener = ServiceListener::bind(config, SharedControlPlane(Arc::clone(&service))).unwrap();
     let addr = listener.local_addr().unwrap();
     let cancel = CancellationToken::new();
     let thread_cancel = cancel.clone();
     let thread = std::thread::spawn(move || listener.serve_until(&thread_cancel));
     Server {
         addr,
+        service,
         cancel,
         thread: Some(thread),
     }
@@ -341,16 +366,11 @@ fn exchange(
         .unwrap()
 }
 fn enroll(server: &Server, scope: &HostedScope, key: &KeyPair) {
-    let wire = wire(scope);
     let preview = preview(key, scope).encode_vec().unwrap();
-    let alice = client(server, "alice");
-    let response = exchange(
-        &alice,
-        wire,
-        "enroll",
-        "enroll-1",
-        payload::enroll(&preview, &["alice", "bob"]),
-    );
+    let response = server
+        .service
+        .enroll_bootstrap("alice", b"enroll-1".to_vec(), &preview, &["alice", "bob"])
+        .unwrap();
     assert_eq!(response.outcome, "host-accepted");
 }
 fn release(

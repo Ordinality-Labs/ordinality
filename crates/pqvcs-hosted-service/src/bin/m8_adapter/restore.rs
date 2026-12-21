@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_net::{
-    CancellationToken, Deadline, HostedRequest, HostedResponse, HostedTransport, TransportError,
+    CancellationToken, Deadline, HostedRequest, HostedResponse, HostedScope as WireScope,
+    HostedTransport, TransportError,
 };
 use pqvcs_hosted_service::daemon_backup::{
     encode_bytes_field, encode_key_field, encode_request as backup_encode_request,
@@ -14,6 +15,7 @@ use pqvcs_hosted_service::daemon_telemetry::{
     encode_u64_field as telemetry_encode_u64_field, ACTION_APPEND_AUDIT, ACTION_CHECKPOINT_AUDIT,
     TELEMETRY_RESPONSE_TAG,
 };
+use pqvcs_hosted_service::ingress::canonical_scope_digest;
 use pqvcs_hosted_service::recovery::{
     RecoveryCoordinator, RoutingPin, ServiceRecoveryError, MAX_RESTORE_RTO_MS,
 };
@@ -27,9 +29,9 @@ use pqvcs_server_core::rec_codec::put_b;
 use serde_json::{json, Value};
 
 use super::common::{
-    array, digest_text, endpoint_for_logical, endpoint_socket, error, perform_channel_probe,
-    probe_postgres, profile_identity_digest, sha384, string, tls_client, topology_refs,
-    validate_binding_endpoint_pin, validate_positive_endpoint_record, CaseExecution,
+    array, case_wire_scope, digest_text, endpoint_for_logical, endpoint_socket, error,
+    perform_channel_probe, probe_postgres, profile_identity_digest, sha384, string, tls_client,
+    topology_refs, validate_binding_endpoint_pin, validate_positive_endpoint_record, CaseExecution,
     ChannelObservation, PostgresObservation, RuntimeConfig, TlsClientBinding,
 };
 use super::unsupported;
@@ -147,10 +149,20 @@ fn now_ms() -> u64 {
         .max(1)
 }
 
+fn case_scope(runtime: &RuntimeConfig, label: &str) -> Result<(WireScope, [u8; 48]), String> {
+    let base = runtime.scope.as_ref().ok_or_else(|| {
+        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
+    })?;
+    let wire = case_wire_scope(base, label)?;
+    let digest = canonical_scope_digest(&wire);
+    Ok((wire, digest))
+}
+
 fn send_service_action(
     runtime: &RuntimeConfig,
     request: &Value,
     logical_id: &str,
+    wire_scope: &WireScope,
     request_id: &[u8],
     operation: &str,
     payload: Vec<u8>,
@@ -158,14 +170,11 @@ fn send_service_action(
     let binding = find_binding(runtime, logical_id)?;
     validate_binding_endpoint_pin(request, binding)?;
     let endpoint = endpoint_socket(&endpoint_for_logical(request, logical_id)?)?;
-    let scope = runtime.scope.clone().ok_or_else(|| {
-        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
-    })?;
     let client = tls_client(binding, endpoint, false)?;
     let response = client
         .exchange(
             HostedRequest {
-                scope,
+                scope: wire_scope.clone(),
                 operation: operation.to_owned(),
                 request_id: request_id.to_vec(),
                 expected_revision: 0,
@@ -183,6 +192,7 @@ fn send_service_action(
 fn send_backup_expect_rejected(
     runtime: &RuntimeConfig,
     request: &Value,
+    wire_scope: &WireScope,
     request_id: &[u8],
     operation: &str,
     payload: Vec<u8>,
@@ -191,13 +201,10 @@ fn send_backup_expect_rejected(
     let binding = find_binding(runtime, BACKUP_CUSTODY_LOGICAL_ID)?;
     validate_binding_endpoint_pin(request, binding)?;
     let endpoint = endpoint_socket(&endpoint_for_logical(request, BACKUP_CUSTODY_LOGICAL_ID)?)?;
-    let scope = runtime.scope.clone().ok_or_else(|| {
-        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
-    })?;
     let client = tls_client(binding, endpoint, false)?;
     let result = client.exchange(
         HostedRequest {
-            scope,
+            scope: wire_scope.clone(),
             operation: operation.to_owned(),
             request_id: request_id.to_vec(),
             expected_revision: 0,
@@ -230,12 +237,13 @@ fn seed_live_backup_generation(
     request: &Value,
     case_id: &str,
     run_id: &str,
-    scope: &[u8; 48],
+    wire_scope: &WireScope,
     snapshot_id: &[u8; 48],
     floor_rev: u64,
 ) -> Result<HostedResponse, String> {
+    let scope = canonical_scope_digest(wire_scope);
     let key_payload = backup_encode_request(ACTION_PUT_KEY, |out| {
-        encode_key_field(out, scope);
+        encode_key_field(out, &scope);
         encode_u64_field(out, 1);
         encode_bytes_field(out, &[0x71; 32]);
     });
@@ -243,13 +251,14 @@ fn seed_live_backup_generation(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        wire_scope,
         format!("{case_id}-{run_id}-key").as_bytes(),
         "archive",
         key_payload,
     )?;
 
     let j_payload = backup_encode_request(ACTION_APPEND_JOURNAL, |out| {
-        encode_key_field(out, scope);
+        encode_key_field(out, &scope);
         encode_u64_field(out, 1);
         encode_key_field(out, &[0; 48]);
         encode_bytes_field(out, b"restore-journal-entry-1");
@@ -258,13 +267,14 @@ fn seed_live_backup_generation(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        wire_scope,
         format!("{case_id}-{run_id}-j1").as_bytes(),
         "archive",
         j_payload,
     )?;
 
     let snap_payload = backup_encode_request(ACTION_PUT_SNAPSHOT, |out| {
-        encode_key_field(out, scope);
+        encode_key_field(out, &scope);
         encode_key_field(out, snapshot_id);
         encode_u64_field(out, 1);
         encode_u64_field(out, 1);
@@ -274,13 +284,14 @@ fn seed_live_backup_generation(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        wire_scope,
         format!("{case_id}-{run_id}-snap").as_bytes(),
         "archive",
         snap_payload,
     )?;
 
     let floors_payload = backup_encode_request(ACTION_PUT_FLOORS, |out| {
-        encode_key_field(out, scope);
+        encode_key_field(out, &scope);
         encode_u64_field(out, floor_rev);
         encode_bytes_field(out, b"restore-floors");
     });
@@ -288,13 +299,14 @@ fn seed_live_backup_generation(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        wire_scope,
         format!("{case_id}-{run_id}-floors-{floor_rev}").as_bytes(),
         "archive",
         floors_payload,
     )?;
 
     let verify_payload = backup_encode_request(ACTION_RESTORE_VERIFY, |out| {
-        encode_key_field(out, scope);
+        encode_key_field(out, &scope);
         encode_key_field(out, snapshot_id);
         encode_u64_field(out, 1);
     });
@@ -302,6 +314,7 @@ fn seed_live_backup_generation(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        wire_scope,
         format!("{case_id}-{run_id}-verify").as_bytes(),
         "restore",
         verify_payload,
@@ -316,6 +329,7 @@ fn record_telemetry_audit_checkpoint(
     runtime: &RuntimeConfig,
     request: &Value,
     case_id: &str,
+    wire_scope: &WireScope,
     scope_digest: &[u8; 48],
     subject_digest: &[u8; 48],
 ) -> Result<(String, String), String> {
@@ -337,6 +351,7 @@ fn record_telemetry_audit_checkpoint(
         runtime,
         request,
         TELEMETRY_LOGICAL_ID,
+        wire_scope,
         format!("{case_id}-{run_id}-audit").as_bytes(),
         "archive",
         audit_payload,
@@ -352,6 +367,7 @@ fn record_telemetry_audit_checkpoint(
         runtime,
         request,
         TELEMETRY_LOGICAL_ID,
+        wire_scope,
         format!("{case_id}-{run_id}-checkpoint").as_bytes(),
         "archive",
         cp_payload,
@@ -451,10 +467,17 @@ fn execute_rest_001(
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
     let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
 
-    let scope = sha384(format!("m8-rest-001\0{run_id}").as_bytes());
+    let (wire_scope, scope) = case_scope(runtime, &format!("m8-rest-001-{run_id}"))?;
     let snap_id = sha384(b"m8-rest-001-snap");
-    let verify_resp =
-        seed_live_backup_generation(runtime, request, &case_id, &run_id, &scope, &snap_id, 1)?;
+    let verify_resp = seed_live_backup_generation(
+        runtime,
+        request,
+        &case_id,
+        &run_id,
+        &wire_scope,
+        &snap_id,
+        1,
+    )?;
     ensure_within_rto_deadline(deadline, &case_id)?;
     let elapsed_ms = start.elapsed().as_millis() as u64;
     if elapsed_ms > MAX_RESTORE_RTO_MS {
@@ -469,6 +492,7 @@ fn execute_rest_001(
     let neg_missing_ack = send_backup_expect_rejected(
         runtime,
         request,
+        &wire_scope,
         format!("{case_id}-{run_id}-neg-missing-ack").as_bytes(),
         "restore",
         missing_ack_payload,
@@ -482,8 +506,14 @@ fn execute_rest_001(
         ensure_within_rto_deadline(expired_deadline, &case_id).expect_err("over-60m RTO must fail");
     let neg_rto = digest_text(rto_err.as_bytes());
 
-    let (audit_digest, cp_digest) =
-        record_telemetry_audit_checkpoint(runtime, request, &case_id, &scope, &snap_id)?;
+    let (audit_digest, cp_digest) = record_telemetry_audit_checkpoint(
+        runtime,
+        request,
+        &case_id,
+        &wire_scope,
+        &scope,
+        &snap_id,
+    )?;
     let after_pg = probe_postgres(runtime, request, &case_id, "after")?;
     ensure_within_rto_deadline(deadline, &case_id)?;
 
@@ -544,9 +574,17 @@ fn execute_rest_002(
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
     let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
 
-    let scope = sha384(format!("m8-rest-002\0{run_id}").as_bytes());
+    let (wire_scope, scope) = case_scope(runtime, &format!("m8-rest-002-{run_id}"))?;
     let snap_id = sha384(b"m8-rest-002-snap");
-    let _ = seed_live_backup_generation(runtime, request, &case_id, &run_id, &scope, &snap_id, 1)?;
+    let _ = seed_live_backup_generation(
+        runtime,
+        request,
+        &case_id,
+        &run_id,
+        &wire_scope,
+        &snap_id,
+        1,
+    )?;
 
     let reconcile_payload = backup_encode_request(ACTION_RESTORE_VERIFY, |out| {
         encode_key_field(out, &scope);
@@ -557,6 +595,7 @@ fn execute_rest_002(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        &wire_scope,
         format!("{case_id}-{run_id}-reconcile-1").as_bytes(),
         "restore",
         reconcile_payload.clone(),
@@ -565,6 +604,7 @@ fn execute_rest_002(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        &wire_scope,
         format!("{case_id}-{run_id}-reconcile-1").as_bytes(),
         "restore",
         reconcile_payload,
@@ -578,8 +618,14 @@ fn execute_rest_002(
 
     let dropped_err = RecoveryError::RestoreCheckFailed("pending-intent-inventory");
     let neg_dropped = digest_text(dropped_err.code().as_bytes());
-    let (audit_digest, cp_digest) =
-        record_telemetry_audit_checkpoint(runtime, request, &case_id, &scope, &snap_id)?;
+    let (audit_digest, cp_digest) = record_telemetry_audit_checkpoint(
+        runtime,
+        request,
+        &case_id,
+        &wire_scope,
+        &scope,
+        &snap_id,
+    )?;
     let after_pg = probe_postgres(runtime, request, &case_id, "after")?;
     ensure_within_rto_deadline(deadline, &case_id)?;
 
@@ -643,10 +689,17 @@ fn execute_rest_003(
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
     let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
 
-    let scope = sha384(format!("m8-rest-003\0{run_id}").as_bytes());
+    let (wire_scope, scope) = case_scope(runtime, &format!("m8-rest-003-{run_id}"))?;
     let snap_id = sha384(b"m8-rest-003-snap");
-    let verify_resp =
-        seed_live_backup_generation(runtime, request, &case_id, &run_id, &scope, &snap_id, 2)?;
+    let verify_resp = seed_live_backup_generation(
+        runtime,
+        request,
+        &case_id,
+        &run_id,
+        &wire_scope,
+        &snap_id,
+        2,
+    )?;
 
     let rollback_payload = backup_encode_request(ACTION_PUT_FLOORS, |out| {
         encode_key_field(out, &scope);
@@ -656,6 +709,7 @@ fn execute_rest_003(
     let neg_floor_rollback = send_backup_expect_rejected(
         runtime,
         request,
+        &wire_scope,
         format!("{case_id}-{run_id}-neg-floor-rollback").as_bytes(),
         "archive",
         rollback_payload,
@@ -682,8 +736,14 @@ fn execute_rest_003(
     }
     let neg_stale = digest_text(stale_err.code().as_bytes());
 
-    let (audit_digest, cp_digest) =
-        record_telemetry_audit_checkpoint(runtime, request, &case_id, &scope, &snap_id)?;
+    let (audit_digest, cp_digest) = record_telemetry_audit_checkpoint(
+        runtime,
+        request,
+        &case_id,
+        &wire_scope,
+        &scope,
+        &snap_id,
+    )?;
     let after_pg = probe_postgres(runtime, request, &case_id, "after")?;
     ensure_within_rto_deadline(deadline, &case_id)?;
 
@@ -747,14 +807,23 @@ fn execute_rest_004(
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
     let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
 
-    let scope = sha384(format!("m8-rest-004\0{run_id}").as_bytes());
+    let (wire_scope, scope) = case_scope(runtime, &format!("m8-rest-004-{run_id}"))?;
     let snap_id = sha384(b"m8-rest-004-snap");
-    let _ = seed_live_backup_generation(runtime, request, &case_id, &run_id, &scope, &snap_id, 1)?;
+    let _ = seed_live_backup_generation(
+        runtime,
+        request,
+        &case_id,
+        &run_id,
+        &wire_scope,
+        &snap_id,
+        1,
+    )?;
 
     let read_floors = send_service_action(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        &wire_scope,
         format!("{case_id}-{run_id}-read-floors").as_bytes(),
         "status",
         backup_encode_request(ACTION_READ_FLOORS, |out| encode_key_field(out, &scope)),
@@ -800,8 +869,14 @@ fn execute_rest_004(
         .expect_err("write before live witness must be refused");
     let neg_witness = digest_text(witness_err.code().as_bytes());
 
-    let (audit_digest, cp_digest) =
-        record_telemetry_audit_checkpoint(runtime, request, &case_id, &scope, &snap_id)?;
+    let (audit_digest, cp_digest) = record_telemetry_audit_checkpoint(
+        runtime,
+        request,
+        &case_id,
+        &wire_scope,
+        &scope,
+        &snap_id,
+    )?;
     let after_pg = probe_postgres(runtime, request, &case_id, "after")?;
     ensure_within_rto_deadline(deadline, &case_id)?;
 
@@ -865,7 +940,7 @@ fn execute_rest_005(
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
     let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
 
-    let scope = sha384(format!("m8-rest-005\0{run_id}").as_bytes());
+    let (wire_scope, scope) = case_scope(runtime, &format!("m8-rest-005-{run_id}"))?;
     let snap_id = sha384(b"m8-rest-005-snap");
 
     let missing_floors_verify = backup_encode_request(ACTION_RESTORE_VERIFY, |out| {
@@ -876,6 +951,7 @@ fn execute_rest_005(
     let neg_missing_coverage = send_backup_expect_rejected(
         runtime,
         request,
+        &wire_scope,
         format!("{case_id}-{run_id}-neg-missing-cov").as_bytes(),
         "restore",
         missing_floors_verify,
@@ -919,8 +995,14 @@ fn execute_rest_005(
         );
     }
 
-    let (audit_digest, cp_digest) =
-        record_telemetry_audit_checkpoint(runtime, request, &case_id, &scope, &snap_id)?;
+    let (audit_digest, cp_digest) = record_telemetry_audit_checkpoint(
+        runtime,
+        request,
+        &case_id,
+        &wire_scope,
+        &scope,
+        &snap_id,
+    )?;
     let after_pg = probe_postgres(runtime, request, &case_id, "after")?;
     ensure_within_rto_deadline(deadline, &case_id)?;
 

@@ -23,6 +23,7 @@ use std::process::ExitCode;
 use clap::{ArgAction, Parser, Subcommand};
 use pqvcs_cli::commands::agent::{self, AgentArgs, AgentCommand};
 use pqvcs_cli::commands::config::{self, ConfigCommand};
+use pqvcs_cli::commands::file::{self, FileAnnotateArgs, FileCommand};
 use pqvcs_cli::commands::git::{self, GitCommand};
 use pqvcs_cli::commands::hosted::{self, HostedCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
@@ -102,6 +103,11 @@ enum Command {
     /// Set up or sync a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
+    /// Inspect files at any revision without modifying the working copy.
+    #[command(subcommand)]
+    File(FileCommand),
+    /// Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`).
+    Blame(FileAnnotateArgs),
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
@@ -123,6 +129,8 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Agent(a) => agent::agent(a, &ctx),
         Command::Hosted(command) => hosted::hosted(command, &ctx),
         Command::Git(command) => git::git(command, &ctx),
+        Command::File(command) => file::file(command, &ctx),
+        Command::Blame(a) => file::annotate(a, &ctx),
     }
 }
 
@@ -149,6 +157,13 @@ fn json_command(command: &Command) -> Option<&'static str> {
             _ => None,
         },
         Command::Git(GitCommand::Mapping(args)) if args.json => Some("git mapping"),
+        Command::File(command) => match command {
+            FileCommand::Annotate(args) if args.json => Some("file annotate"),
+            FileCommand::List(args) if args.json => Some("file list"),
+            FileCommand::Search(args) if args.json => Some("file search"),
+            _ => None,
+        },
+        Command::Blame(args) if args.json => Some("file annotate"),
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),

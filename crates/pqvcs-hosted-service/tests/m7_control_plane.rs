@@ -3,11 +3,13 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_net::{
-    AuthenticatedClient, CancellationToken, Deadline, HostedRequest, HostedScope as WireScope,
-    HostedTransport, PeerCredential, ServiceConfig, ServiceListener,
+    AuthenticatedClient, CancellationToken, Deadline, HostedRequest, HostedResponse,
+    HostedScope as WireScope, HostedTransport, OperatorClient, OperatorTransport, PeerCredential,
+    PeerRole, ServiceConfig, ServiceHandler, ServiceListener, TransportError,
 };
 use pqvcs_hosted_service::{payload, ControlPlaneService};
 use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
@@ -273,8 +275,30 @@ fn preview(key: &KeyPair, scope: &HostedScope) -> EnrollmentPreview {
     .unwrap()
 }
 
+struct SharedControlPlane(Arc<ControlPlaneService<FileStore>>);
+
+impl ServiceHandler for SharedControlPlane {
+    fn handle(
+        &self,
+        role: PeerRole,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.0.handle(role, request)
+    }
+
+    fn handle_authenticated(
+        &self,
+        role: PeerRole,
+        identity: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.0.handle_authenticated(role, identity, request)
+    }
+}
+
 struct Server {
     addr: std::net::SocketAddr,
+    service: Arc<ControlPlaneService<FileStore>>,
     cancel: CancellationToken,
     thread: Option<std::thread::JoinHandle<Result<(), pqvcs_hosted_net::TransportError>>>,
 }
@@ -302,14 +326,15 @@ fn start(dir: &Path) -> Server {
         service_identity: "service".to_owned(),
         peers,
     };
-    let service = ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap();
-    let listener = ServiceListener::bind(config, service).unwrap();
+    let service = Arc::new(ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap());
+    let listener = ServiceListener::bind(config, SharedControlPlane(Arc::clone(&service))).unwrap();
     let addr = listener.local_addr().unwrap();
     let cancel = CancellationToken::new();
     let thread_cancel = cancel.clone();
     let thread = std::thread::spawn(move || listener.serve_until(&thread_cancel));
     Server {
         addr,
+        service,
         cancel,
         thread: Some(thread),
     }
@@ -344,16 +369,11 @@ fn exchange(
         .unwrap()
 }
 fn enroll(server: &Server, scope: &HostedScope, key: &KeyPair) {
-    let wire = wire(scope);
     let preview = preview(key, scope).encode_vec().unwrap();
-    let alice = client(server, "alice");
-    let response = exchange(
-        &alice,
-        wire,
-        "enroll",
-        "enroll-1",
-        payload::enroll(&preview, &["alice", "bob"]),
-    );
+    let response = server
+        .service
+        .enroll_bootstrap("alice", b"enroll-1".to_vec(), &preview, &["alice", "bob"])
+        .unwrap();
     assert_eq!(response.outcome, "host-accepted");
 }
 fn release(
@@ -910,4 +930,138 @@ fn bootstrap_enrollment_is_durable_inert_and_visible_to_admission_state() {
         )
         .unwrap();
     assert_eq!(replayed_retry.outcome, "host-inert-retry");
+}
+
+#[test]
+fn network_self_enrollment_is_denied_for_client_and_operator_peers() {
+    let dir = tempdir("deny-self-enroll");
+    let scope_a = scope();
+    let wire_a = wire(&scope_a);
+    let key = KeyPair::generate(Profile::Strict).unwrap();
+    let preview_a = preview(&key, &scope_a).encode_vec().unwrap();
+
+    let peers = vec![
+        PeerCredential::client("low-priv-client", vec![b'l'; 32]),
+        PeerCredential::operator("witness-op", vec![b'w'; 32]),
+    ];
+    let config = ServiceConfig {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        challenge_lifetime: Duration::from_secs(30),
+        service_identity: "service".to_owned(),
+        peers,
+    };
+    let service = Arc::new(ControlPlaneService::open(FileStore::new(dir.clone())).unwrap());
+    let listener = ServiceListener::bind(config, SharedControlPlane(Arc::clone(&service))).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cancel = CancellationToken::new();
+    let thread_cancel = cancel.clone();
+    let thread = std::thread::spawn(move || listener.serve_until(&thread_cancel));
+
+    let low_priv = AuthenticatedClient::new(
+        addr,
+        PeerCredential::client("low-priv-client", vec![b'l'; 32]),
+    );
+    let enroll_resp = low_priv.exchange(
+        HostedRequest {
+            scope: wire_a.clone(),
+            operation: "enroll".to_owned(),
+            request_id: b"req-self-enroll-client".to_vec(),
+            expected_revision: 0,
+            payload: payload::enroll(&preview_a, &["low-priv-client", "colluding-peer"]),
+        },
+        Deadline::after(Duration::from_secs(5)),
+        &CancellationToken::new(),
+    );
+    match enroll_resp {
+        Err(TransportError::ScopeDenied) => {}
+        Ok(resp) => assert_eq!(resp.outcome, "host-deny-scope"),
+        other => panic!("expected ScopeDenied or host-deny-scope, got {other:?}"),
+    }
+
+    // State must remain completely unenrolled after denied client attempt.
+    let (_, enrolled) = service.admission_state().unwrap();
+    assert!(enrolled.is_empty());
+
+    // Low-privilege client must not be able to install trust anchors or publish policies.
+    let (pub_key, rel_bytes, _) = release(&key, &scope_a, 1, 1, None);
+    let trust_resp = exchange(
+        &low_priv,
+        wire_a.clone(),
+        "review",
+        "req-trust-anchors",
+        payload::trust_anchors(&wire_a, &[(b"ml-dsa-87", &pub_key)]),
+    );
+    assert_ne!(trust_resp.outcome, "host-accepted");
+
+    let pub_resp = exchange(
+        &low_priv,
+        wire_a.clone(),
+        "policy-publish",
+        "req-policy-publish",
+        payload::policy(&wire_a, &pub_key, &rel_bytes),
+    );
+    assert_ne!(pub_resp.outcome, "host-accepted");
+
+    // Operator peer sending "enroll" must receive ScopeDenied.
+    let op_client =
+        OperatorClient::new(addr, PeerCredential::operator("witness-op", vec![b'w'; 32])).unwrap();
+    let op_enroll = op_client.exchange_operator(
+        HostedRequest {
+            scope: wire_a.clone(),
+            operation: "enroll".to_owned(),
+            request_id: b"req-self-enroll-operator".to_vec(),
+            expected_revision: 0,
+            payload: payload::enroll(&preview_a, &["witness-op"]),
+        },
+        Deadline::after(Duration::from_secs(5)),
+        &CancellationToken::new(),
+    );
+    assert!(matches!(op_enroll, Err(TransportError::ScopeDenied)));
+
+    // Local bootstrap enrollment must still succeed cleanly without conflict.
+    let bootstrap = service
+        .enroll_bootstrap(
+            "legit-team-admin",
+            b"req-legit-bootstrap".to_vec(),
+            &preview_a,
+            &["legit-team-admin"],
+        )
+        .unwrap();
+    assert_eq!(bootstrap.outcome, "host-accepted");
+
+    // Operator peer must also be denied on all client control-plane routes even after enrollment.
+    for (op, id, body) in [
+        ("policy-fetch", "op-fetch", Vec::new()),
+        ("policy-sync", "op-sync", Vec::new()),
+        (
+            "policy-publish",
+            "op-pub",
+            payload::policy(&wire_a, &pub_key, &rel_bytes),
+        ),
+        (
+            "review",
+            "op-review",
+            payload::trust_anchors(&wire_a, &[(b"ml-dsa-87", &pub_key)]),
+        ),
+    ] {
+        let resp = op_client.exchange_operator(
+            HostedRequest {
+                scope: wire_a.clone(),
+                operation: op.to_owned(),
+                request_id: id.as_bytes().to_vec(),
+                expected_revision: 0,
+                payload: body,
+            },
+            Deadline::after(Duration::from_secs(5)),
+            &CancellationToken::new(),
+        );
+        assert!(
+            matches!(resp, Err(TransportError::ScopeDenied)),
+            "operator peer must be denied {op}, got {resp:?}"
+        );
+    }
+
+    cancel.cancel();
+    let _ = thread.join();
+    let _ = fs::remove_dir_all(&dir);
 }

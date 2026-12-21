@@ -727,6 +727,7 @@ impl<H: ServiceHandler> ServiceListener<H> {
             self.handler.as_ref(),
             &self.challenges,
             &self.redeemed_nonces,
+            None,
         )
     }
 }
@@ -737,6 +738,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
     handler: &H,
     challenge_table: &Mutex<BTreeMap<[u8; 16], ChallengeState>>,
     nonce_table: &Mutex<BTreeMap<RedeemedNonceKey, u64>>,
+    expected_peer: Option<(&str, PeerRole)>,
 ) -> Result<(), TransportError> {
     {
         let hello = read_frame(
@@ -758,6 +760,17 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
                 );
                 TransportError::AuthenticationFailed
             })?;
+        if let Some((expected_identity, expected_role)) = expected_peer {
+            if identity != expected_identity || peer.role != expected_role {
+                let _ = write_frame(
+                    stream,
+                    &encode_error(TransportError::AuthenticationFailed),
+                    Deadline::after(Duration::from_secs(5)),
+                    &CancellationToken::new(),
+                );
+                return Err(TransportError::AuthenticationFailed);
+            }
+        }
         if !peer.scopes.is_empty() && !peer.scopes.contains(&request.scope) {
             let _ = write_frame(
                 stream,
@@ -2047,5 +2060,53 @@ mod tests {
             TransportError::Cancelled
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn serve_framed_session_rejects_expected_peer_role_mismatch() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let peer = credential();
+        let config = ServiceConfig::loopback(peer.clone());
+        let expected_identity = peer.identity.clone();
+        let dispatch_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = dispatch_count.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(IO_POLL_INTERVAL))
+                .expect("read timeout");
+            stream
+                .set_write_timeout(Some(IO_POLL_INTERVAL))
+                .expect("write timeout");
+            let challenges = Mutex::new(BTreeMap::new());
+            let nonces = Mutex::new(BTreeMap::new());
+            let handler = move |_role: PeerRole, r: HostedRequest| {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                HostedResponse::accepted(r.request_id, b"ok".to_vec())
+            };
+            serve_framed_session(
+                &mut stream,
+                &config,
+                &handler,
+                &challenges,
+                &nonces,
+                Some((expected_identity.as_str(), PeerRole::Operator)),
+            )
+        });
+        let client = AuthenticatedClient::new(addr, peer);
+        let err = client
+            .exchange(
+                request(),
+                Deadline::after(Duration::from_secs(2)),
+                &CancellationToken::new(),
+            )
+            .unwrap_err();
+        assert_eq!(err, TransportError::AuthenticationFailed);
+        assert_eq!(
+            server.join().unwrap().unwrap_err(),
+            TransportError::AuthenticationFailed
+        );
+        assert_eq!(dispatch_count.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }

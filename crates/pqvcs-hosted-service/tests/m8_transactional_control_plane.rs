@@ -537,6 +537,27 @@ fn call(
     service.handle_authenticated(PeerRole::Client, "alice", request)
 }
 
+fn call_enroll_bootstrap(
+    service: &ControlPlaneService<SharedTxStore>,
+    request: &HostedRequest,
+) -> Result<HostedResponse, TransportError> {
+    assert_eq!(request.operation, "enroll");
+    let mut reader = pqvcs_server_core::rec_codec::Reader::new(&request.payload);
+    let preview_bytes = reader.b().unwrap().bytes;
+    let count = reader.n().unwrap() as usize;
+    let mut identities = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id = std::str::from_utf8(reader.b().unwrap().bytes).unwrap();
+        identities.push(id);
+    }
+    service.enroll_bootstrap(
+        "alice",
+        request.request_id.clone(),
+        preview_bytes,
+        &identities,
+    )
+}
+
 fn control_plane_request_digest(request: &HostedRequest) -> [u8; 48] {
     let mut preimage = b"pqvcs/hosted-control-plane-request/v1\0".to_vec();
     for bytes in [
@@ -601,7 +622,7 @@ fn approved_mutation_commits_state_result_and_audit_once_and_exact_retry_is_iner
     let key = KeyPair::generate(Profile::Strict).unwrap();
     let request = enroll_request_with_key(&key, &scope, b"enroll-tx-1");
 
-    let first = call(&service, request.clone()).unwrap();
+    let first = call_enroll_bootstrap(&service, &request).unwrap();
     assert_eq!(first.outcome, "host-accepted");
     let (commits, audits, state) = store.snapshot();
     assert_eq!(commits, 1);
@@ -630,7 +651,7 @@ fn approved_mutation_commits_state_result_and_audit_once_and_exact_retry_is_iner
     service
         .install_transaction_coordinator(store.clone(), retry_coverage.clone(), audit_binding())
         .unwrap();
-    let retry = call(&service, request).unwrap();
+    let retry = call_enroll_bootstrap(&service, &request).unwrap();
     assert_eq!(retry.outcome, "host-inert-retry");
     let (commits_after, audits_after, state_after) = store.snapshot();
     assert_eq!(commits_after, 1, "exact retry must not commit twice");
@@ -667,7 +688,7 @@ fn approved_mutation_commits_state_result_and_audit_once_and_exact_retry_is_iner
 fn storage_failure_before_commit_preserves_prior_effects_and_retry_saves_once() {
     let (service, store, coverage) = open_transactional();
     let first_request = enroll_request(&scope(), b"enroll-tx-base");
-    let first = call(&service, first_request).unwrap();
+    let first = call_enroll_bootstrap(&service, &first_request).unwrap();
     assert_eq!(first.outcome, "host-accepted");
     let baseline = store.snapshot();
     assert_eq!(baseline.0, 1);
@@ -681,7 +702,7 @@ fn storage_failure_before_commit_preserves_prior_effects_and_retry_saves_once() 
 
     store.fail_next_commit_before_write();
     let failed_request = enroll_request(&scope_with_team(6), b"enroll-tx-fail-before-commit");
-    let failed = call(&service, failed_request.clone()).unwrap();
+    let failed = call_enroll_bootstrap(&service, &failed_request).unwrap();
     assert_eq!(failed.outcome, "host-indeterminate");
     assert_eq!(
         store.snapshot(),
@@ -697,7 +718,7 @@ fn storage_failure_before_commit_preserves_prior_effects_and_retry_saves_once() 
     );
     assert_eq!(coverage.calls.load(Ordering::SeqCst), 1);
 
-    let retry = call(&service, failed_request).unwrap();
+    let retry = call_enroll_bootstrap(&service, &failed_request).unwrap();
     assert_eq!(retry.outcome, "host-accepted");
     let (commits, audits, state) = store.snapshot();
     assert_eq!(commits, 2, "retry must save exactly one new effect");
@@ -781,7 +802,7 @@ fn enroll_policy_publish_and_mutating_review_events_are_bound_and_chained() {
     let review = review_trust_anchors_request(&scope, &key, b"audit-review-1");
 
     assert_eq!(
-        call(&service, enroll.clone()).unwrap().outcome,
+        call_enroll_bootstrap(&service, &enroll).unwrap().outcome,
         "host-accepted"
     );
     assert_eq!(
@@ -826,7 +847,7 @@ fn mandatory_atomic_commit_failure_leaves_no_business_or_audit_partial_change() 
     let request = enroll_request(&scope, b"enroll-fails-1");
     store.fail_commits(true);
 
-    let response = call(&service, request.clone()).unwrap();
+    let response = call_enroll_bootstrap(&service, &request).unwrap();
     // The service cannot prove whether the atomic commit response was lost,
     // so it truthfully reports indeterminate even though this controlled store
     // rolls the whole unit back before commit.
@@ -840,7 +861,7 @@ fn mandatory_atomic_commit_failure_leaves_no_business_or_audit_partial_change() 
     // The pending reservation can resume the same deterministic intent after
     // durability returns; it does not create a second effect or audit event.
     store.fail_commits(false);
-    let retry = call(&service, request).unwrap();
+    let retry = call_enroll_bootstrap(&service, &request).unwrap();
     assert_eq!(retry.outcome, "host-accepted");
     let (commits, audits, state) = store.snapshot();
     assert_eq!(commits, 1);
@@ -853,7 +874,10 @@ fn restart_replay_refuses_a_wrongly_linked_audit_chain() {
     let (service, store, _coverage) = open_transactional();
     let scope = scope();
     let request = enroll_request(&scope, b"enroll-corrupt-chain-1");
-    assert_eq!(call(&service, request).unwrap().outcome, "host-accepted");
+    assert_eq!(
+        call_enroll_bootstrap(&service, &request).unwrap().outcome,
+        "host-accepted"
+    );
     drop(service);
 
     let mut corrupted = store.audit_payloads();
@@ -887,7 +911,10 @@ fn restart_replay_refuses_corrupted_audit_event_tag() {
     let (service, store, _coverage) = open_transactional();
     let scope = scope();
     let request = enroll_request(&scope, b"enroll-corrupt-tag-1");
-    assert_eq!(call(&service, request).unwrap().outcome, "host-accepted");
+    assert_eq!(
+        call_enroll_bootstrap(&service, &request).unwrap().outcome,
+        "host-accepted"
+    );
     drop(service);
 
     let mut corrupted = store.audit_payloads();
@@ -909,7 +936,10 @@ fn restart_replay_refuses_missing_audit_rows_for_committed_revision() {
     let (service, store, _coverage) = open_transactional();
     let scope = scope();
     let request = enroll_request(&scope, b"enroll-missing-audit-1");
-    assert_eq!(call(&service, request).unwrap().outcome, "host-accepted");
+    assert_eq!(
+        call_enroll_bootstrap(&service, &request).unwrap().outcome,
+        "host-accepted"
+    );
     drop(service);
 
     store.replace_audit_payloads(Vec::new());
@@ -932,7 +962,7 @@ fn lost_commit_acknowledgement_is_indeterminate_and_exact_retry_is_inert() {
     let request = enroll_request_with_key(&key, &scope, b"enroll-lost-1");
     coverage.set_covered(false);
 
-    let first = call(&service, request.clone()).unwrap();
+    let first = call_enroll_bootstrap(&service, &request).unwrap();
     assert_eq!(first.outcome, "host-indeterminate");
     assert!(first.result.is_empty());
     let (commits, audits, state) = store.snapshot();
@@ -941,7 +971,7 @@ fn lost_commit_acknowledgement_is_indeterminate_and_exact_retry_is_inert() {
     assert_eq!(state.map(|(revision, _, _)| revision), Some(1));
 
     coverage.set_covered(true);
-    let retry = call(&service, request.clone()).unwrap();
+    let retry = call_enroll_bootstrap(&service, &request).unwrap();
     assert_eq!(retry.outcome, "host-inert-retry");
     let (commits_after, audits_after, _) = store.snapshot();
     assert_eq!(
@@ -1028,8 +1058,8 @@ fn pending_resume_race_committed_by_peer_returns_inert_retry_and_resyncs() {
                 assert!(matches!(first_resolution, FencedResolution::Pending { .. }));
                 // Simulate a peer committing the exact same intent with a
                 // different commit timestamp before our execute() runs.
-                let peer_response =
-                    call(&self.peer, self.raced_request.clone()).expect("peer commit succeeds");
+                let peer_response = call_enroll_bootstrap(&self.peer, &self.raced_request)
+                    .expect("peer commit succeeds");
                 assert_eq!(peer_response.outcome, "host-accepted");
                 return Ok(first_resolution);
             }
@@ -1086,7 +1116,7 @@ fn pending_resume_race_committed_by_peer_returns_inert_retry_and_resyncs() {
     .unwrap();
     store.fail_commits(true);
     assert_eq!(
-        call(&peer, enroll.clone()).unwrap().outcome,
+        call_enroll_bootstrap(&peer, &enroll).unwrap().outcome,
         "host-indeterminate"
     );
     store.fail_commits(false);
@@ -1107,7 +1137,7 @@ fn pending_resume_race_committed_by_peer_returns_inert_retry_and_resyncs() {
         )
         .unwrap();
 
-    let raced = call(&service, enroll.clone()).unwrap();
+    let raced = call_enroll_bootstrap(&service, &enroll).unwrap();
     assert_eq!(raced.outcome, "host-inert-retry");
 
     // `service` must now be resynchronized with durable state and the peer's
@@ -1140,11 +1170,11 @@ fn multi_team_enrollments_bind_distinct_scope_digests_and_independent_chains() {
     let enroll2 = enroll_request_with_key(&key2, &team2_scope, b"team2-enroll-1");
 
     assert_eq!(
-        call(&service, enroll1.clone()).unwrap().outcome,
+        call_enroll_bootstrap(&service, &enroll1).unwrap().outcome,
         "host-accepted"
     );
     assert_eq!(
-        call(&service, enroll2.clone()).unwrap().outcome,
+        call_enroll_bootstrap(&service, &enroll2).unwrap().outcome,
         "host-accepted"
     );
 
@@ -1227,7 +1257,8 @@ fn multi_team_enrollments_bind_distinct_scope_digests_and_independent_chains() {
 fn resumed_pending_direct_denial_does_not_commit_or_increment_audit() {
     let (service, store, coverage) = open_transactional();
     let scope = scope();
-    let mut denied_request = enroll_request(&scope, b"enroll-pending-denied-1");
+    let key = KeyPair::generate(Profile::Strict).unwrap();
+    let mut denied_request = policy_request(&scope, &key, b"policy-pending-denied-1");
     denied_request.scope = WireScope::new(
         [9; 16],
         scope.repository.repository_id,
@@ -1249,7 +1280,7 @@ fn resumed_pending_direct_denial_does_not_commit_or_increment_audit() {
     );
     assert_eq!(coverage.calls.load(Ordering::SeqCst), 0);
     assert_eq!(
-        store.resolution(b"enroll", b"enroll-pending-denied-1"),
+        store.resolution(b"policy-publish", b"policy-pending-denied-1"),
         FencedResolution::Absent,
         "resumed pending denial must release pending reservation"
     );
@@ -1259,7 +1290,8 @@ fn resumed_pending_direct_denial_does_not_commit_or_increment_audit() {
 fn resumed_pending_no_journal_rejection_does_not_commit_or_increment_audit() {
     let (service, store, coverage) = open_transactional();
     let scope = scope();
-    let first = call(&service, enroll_request(&scope, b"enroll-base-1")).unwrap();
+    let first_req = enroll_request(&scope, b"enroll-base-1");
+    let first = call_enroll_bootstrap(&service, &first_req).unwrap();
     assert_eq!(first.outcome, "host-accepted");
     let baseline = store.snapshot();
     assert_eq!(baseline.0, 1);
@@ -1270,7 +1302,7 @@ fn resumed_pending_no_journal_rejection_does_not_commit_or_increment_audit() {
     let conflicting = enroll_request(&scope, b"enroll-pending-conflict-2");
     store.seed_pending_intent(pending_intent_for_request("alice", &conflicting));
 
-    let response = call(&service, conflicting).unwrap();
+    let response = call_enroll_bootstrap(&service, &conflicting).unwrap();
     assert_ne!(response.outcome, "host-accepted");
     assert_eq!(
         store.snapshot(),
@@ -1284,11 +1316,8 @@ fn resumed_pending_no_journal_rejection_does_not_commit_or_increment_audit() {
         "resumed pending rejection must release pending reservation"
     );
 
-    let follow_up = call(
-        &service,
-        enroll_request(&scope_with_team(7), b"enroll-next-3"),
-    )
-    .unwrap();
+    let follow_up_req = enroll_request(&scope_with_team(7), b"enroll-next-3");
+    let follow_up = call_enroll_bootstrap(&service, &follow_up_req).unwrap();
     assert_eq!(follow_up.outcome, "host-accepted");
     let (commits, audits, state) = store.snapshot();
     assert_eq!(commits, 2);

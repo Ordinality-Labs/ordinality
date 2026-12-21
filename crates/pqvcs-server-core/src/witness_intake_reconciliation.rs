@@ -301,10 +301,7 @@ impl<S: StorageFs> WitnessIntakeReconciliation<S> {
 
     /// Number of unresolved intake obligations.
     pub fn uncovered_obligation_count(&self) -> usize {
-        self.obligations
-            .values()
-            .filter(|record| record.coverage.is_none())
-            .count()
+        pqvcs_wire::witness_intake_reconciliation::uncovered_obligation_count(&self.obligations)
     }
 
     /// Rotates the witness roster pin to a verified successor epoch.
@@ -675,7 +672,12 @@ impl<S: StorageFs> WitnessIntakeReconciliation<S> {
                 unknown_reason: Some(HistoricalUnknownReason::QuorumNotMet),
             };
         }
-        let (status, intersection) = self.link_status_and_intersection(index);
+        let (status, intersection) =
+            pqvcs_wire::witness_intake_reconciliation::link_status_and_intersection(
+                &self.pin,
+                &self.heads,
+                index,
+            );
         let verified = matches!(
             status,
             QuorumLinkStatus::ChainRoot | QuorumLinkStatus::Linked
@@ -789,51 +791,13 @@ impl<S: StorageFs> WitnessIntakeReconciliation<S> {
             .position(|evidence| evidence.head.head == *head)
     }
 
-    fn quorum_head_indices(&self) -> Vec<usize> {
-        self.heads
-            .iter()
-            .enumerate()
-            .filter(|(_, evidence)| self.pin.quorum_size(&evidence.operators))
-            .map(|(index, _)| index)
-            .collect()
-    }
-
-    fn link_status_and_intersection(&self, index: usize) -> (QuorumLinkStatus, Option<u64>) {
-        let Some(evidence) = self.heads.get(index) else {
-            return (QuorumLinkStatus::QuorumNotMet, None);
-        };
-        if !self.pin.quorum_size(&evidence.operators) {
-            return (QuorumLinkStatus::QuorumNotMet, None);
-        }
-        let quorum_indices = self.quorum_head_indices();
-        let Some(position) = quorum_indices
-            .iter()
-            .position(|candidate| *candidate == index)
-        else {
-            return (QuorumLinkStatus::QuorumNotMet, None);
-        };
-        if position == 0 {
-            return (QuorumLinkStatus::ChainRoot, None);
-        }
-        let Some(previous_index) = quorum_indices.get(position.saturating_sub(1)) else {
-            return (QuorumLinkStatus::QuorumNotMet, None);
-        };
-        let Some(previous) = self.heads.get(*previous_index) else {
-            return (QuorumLinkStatus::QuorumNotMet, None);
-        };
-        let intersection = quorum_intersection_size(&previous.operators, &evidence.operators);
-        if intersection >= self.pin.required_intersection() {
-            (QuorumLinkStatus::Linked, Some(intersection))
-        } else {
-            (
-                QuorumLinkStatus::InsufficientIntersection,
-                Some(intersection),
-            )
-        }
-    }
-
     fn link_status_for_index(&self, index: usize) -> QuorumLinkStatus {
-        self.link_status_and_intersection(index).0
+        pqvcs_wire::witness_intake_reconciliation::link_status_and_intersection(
+            &self.pin,
+            &self.heads,
+            index,
+        )
+        .0
     }
 
     fn current_state(&self) -> DurableState {

@@ -966,6 +966,30 @@ impl HostedArchiveService {
         }
         let input_digest = export_input_digest(scope, proof_ids)?;
         let scope_entries = self.entries.get(scope);
+        if let Some(record) = self
+            .exports
+            .get(scope)
+            .and_then(|exports| exports.get(request_id.as_bytes()))
+        {
+            if record.input_digest != input_digest {
+                return Ok(HostOutcome::Conflict);
+            }
+            for proof_id in proof_ids {
+                if self.marker_expired(scope, proof_id) {
+                    return Ok(HostOutcome::RetentionExpired);
+                }
+                let Some(entry) = scope_entries.and_then(|entries| entries.get(proof_id)) else {
+                    return Ok(HostOutcome::Incomplete);
+                };
+                if Self::entry_expired(entry, now_ms) {
+                    return Ok(HostOutcome::RetentionExpired);
+                }
+                if entry.state == EntryState::Pending {
+                    return Ok(HostOutcome::Indeterminate);
+                }
+            }
+            return Ok(HostOutcome::InertRetry(record.artifact.clone()));
+        }
         let mut sets = Vec::new();
         let mut aggregate_bytes = 0_u64;
         let mut object_count = 0_usize;
@@ -1001,21 +1025,6 @@ impl HostedArchiveService {
             }
             sets.push(entry.proof.clone());
         }
-        if let Some(record) = self
-            .exports
-            .get(scope)
-            .and_then(|exports| exports.get(request_id.as_bytes()))
-        {
-            return if record.input_digest == input_digest {
-                if verify_export_inventory(&record.artifact).is_err() {
-                    Ok(HostOutcome::Incomplete)
-                } else {
-                    Ok(HostOutcome::InertRetry(record.artifact.clone()))
-                }
-            } else {
-                Ok(HostOutcome::Conflict)
-            };
-        }
         if object_count > MAX_EXPORT_OBJECTS {
             return Err(HostedArchiveError::ResourceLimit("export object count"));
         }
@@ -1032,7 +1041,6 @@ impl HostedArchiveService {
             export_digest: sha384(&bytes),
         };
         let artifact = ExportArtifact { receipt, bytes };
-        verify_export_inventory(&artifact)?;
         self.exports.entry(scope.clone()).or_default().insert(
             request_id.as_bytes().to_vec(),
             ExportRecord {
@@ -1076,9 +1084,6 @@ impl HostedArchiveService {
                     return HostOutcome::RetentionExpired;
                 }
             }
-        }
-        if verify_export_inventory(&record.artifact).is_err() {
-            return HostOutcome::Incomplete;
         }
         HostOutcome::InertRetry(record.artifact.clone())
     }
@@ -2782,6 +2787,378 @@ mod tests {
         assert!(
             matches!(outcome, HostOutcome::Incomplete),
             "create_export must return Incomplete for missing closure objects even when object_roots is empty, got {outcome:?}"
+        );
+    }
+
+    fn self_contained_proof_bytes_with_seq(seq: u64) -> Vec<u8> {
+        let mut source = SliceBundleBytes::new(POSITIVE_PROOF);
+        let bundle =
+            read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).unwrap();
+        let mut envelope =
+            decode_change_proof(&encode_change_proof(&bundle.envelope).unwrap()).unwrap();
+        let mut rebuilt_capsule = None;
+        for record in &mut envelope.records {
+            match record.kind {
+                RecordKind::Proposal => {
+                    for field in &mut record.fields {
+                        if field.id == 4 || field.id == 5 {
+                            field.value = PccValue::BytesList(Vec::new());
+                        }
+                    }
+                }
+                RecordKind::Policy => {
+                    for field in &mut record.fields {
+                        if field.id == 5 {
+                            field.value = PccValue::Bytes(Vec::new());
+                        }
+                    }
+                }
+                RecordKind::Capsule => {
+                    if let Some(PccValue::Bytes(bytes)) = record
+                        .fields
+                        .iter()
+                        .find(|field| field.id == 4)
+                        .map(|field| &field.value)
+                    {
+                        let capsule = crate::capsule::decode(bytes).unwrap();
+                        let m = &capsule.manifest;
+                        let mut manifest = Vec::new();
+                        put_u64(&mut manifest, 1); // SubjectKind::Land
+                        put_b(&mut manifest, &m.domain).unwrap();
+                        put_b(&mut manifest, &m.repo).unwrap();
+                        for (alg, digest) in [&m.subject, &m.result] {
+                            put_b(&mut manifest, alg).unwrap();
+                            put_b(&mut manifest, digest).unwrap();
+                        }
+                        put_u64(&mut manifest, seq);
+                        put_u64(&mut manifest, m.index);
+                        put_n(&mut manifest, 0).unwrap(); // objects = []
+                        put_n(&mut manifest, m.statements.len()).unwrap();
+                        for (alg, digest) in &m.statements {
+                            put_b(&mut manifest, alg).unwrap();
+                            put_b(&mut manifest, digest).unwrap();
+                        }
+                        let manifest_hash = sha384(&manifest);
+                        let mut out = Vec::new();
+                        out.extend_from_slice(crate::capsule::TAG);
+                        put_u64(&mut out, crate::capsule::KIND_PROVENANCE_RECEIPT);
+                        put_b(&mut out, &manifest).unwrap();
+                        put_b(&mut out, &manifest_hash).unwrap();
+                        let sections_offset = capsule.manifest_hash_at + 48;
+                        out.extend_from_slice(&bytes[sections_offset..]);
+                        let capsule_digest = sha384(&out);
+                        rebuilt_capsule = Some((manifest, out, manifest_hash, capsule_digest));
+                    }
+                    if let Some((new_manifest, new_bytes, new_manifest_hash, new_capsule_digest)) =
+                        rebuilt_capsule.take()
+                    {
+                        for field in &mut record.fields {
+                            match field.id {
+                                2 => field.value = PccValue::Bytes(new_manifest.clone()),
+                                3 => field.value = PccValue::Bytes(new_manifest_hash.to_vec()),
+                                4 => field.value = PccValue::Bytes(new_bytes.clone()),
+                                5 => field.value = PccValue::Bytes(new_capsule_digest.to_vec()),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let provisional = encode_change_proof(&envelope).unwrap();
+        let envelope_digest = decode_change_proof(&provisional).unwrap().transport_digest;
+        let capsule_digest = envelope
+            .record(RecordKind::Capsule)
+            .and_then(|record| record.bytes(5))
+            .unwrap()
+            .to_vec();
+        if let Some(result) = envelope
+            .records
+            .iter_mut()
+            .find(|record| record.kind == RecordKind::Result)
+        {
+            for field in &mut result.fields {
+                match field.id {
+                    6 => field.value = PccValue::Bytes(envelope_digest.to_vec()),
+                    14 => field.value = PccValue::Bytes(capsule_digest.clone()),
+                    _ => {}
+                }
+            }
+        }
+        encode_change_proof(&envelope).unwrap()
+    }
+
+    fn insert_valid_entry(
+        archive: &mut HostedArchiveService,
+        scope: &HostedScope,
+        seq: u64,
+        payload_bytes: usize,
+        expires_at_ms: u64,
+    ) -> [u8; 48] {
+        let proof_bytes = self_contained_proof_bytes_with_seq(seq);
+        let proof_id = sha384(&proof_bytes);
+        let mut objects = Vec::new();
+        if payload_bytes > 0 {
+            let mut dep = vec![0u8; payload_bytes];
+            for (i, b) in dep.iter_mut().enumerate() {
+                *b = ((i as u64).wrapping_add(seq) & 0xff) as u8;
+            }
+            let dep_id = sha384(&dep);
+            objects.push(ArchivedObject {
+                name: format!("objects/p{seq:04}-a-dep.bin"),
+                kind: ArchiveObjectKind::Dependency,
+                class: EvidenceClass::DependencyObjects,
+                object_id: dep_id,
+                bytes: dep,
+            });
+        }
+        objects.push(ArchivedObject {
+            name: format!("objects/p{seq:04}-z-proof.ocp"),
+            kind: ArchiveObjectKind::Proof,
+            class: EvidenceClass::AcceptedProofBytes,
+            object_id: proof_id,
+            bytes: proof_bytes,
+        });
+        let revision = archive.next_revision(scope);
+        let proof_set = ArchivedProofSet {
+            scope: scope.clone(),
+            target: scope.target.clone(),
+            proof_id,
+            proof_digest: [9; 48],
+            inventory_revision: revision,
+            intake_time_ms: 1_000,
+            expires_at_ms,
+            evaluation_time_ms: None,
+            object_roots: Vec::new(),
+            objects,
+        };
+        let package_digest = verify_archive_inventory(&proof_set).expect("valid proof set");
+        let package_len = u64_len(encode_archive_package(&proof_set).unwrap().len()).unwrap();
+        archive.entries.entry(scope.clone()).or_default().insert(
+            proof_id,
+            ArchiveEntry {
+                state: EntryState::Stored,
+                proof: proof_set,
+                input_digest: sha384(&seq.to_le_bytes()),
+                package_digest,
+                package_len,
+                receipt: ArchiveReceipt {
+                    proof_id,
+                    proof_digest: [9; 48],
+                    inventory_revision: revision,
+                    package_digest,
+                    expires_at_ms,
+                },
+            },
+        );
+        proof_id
+    }
+
+    #[test]
+    #[ignore = "manual multi-MiB latency benchmark"]
+    fn benchmark_export_create_retry_download_multi_mib() {
+        let (scopes, scope, caller) = scope_service();
+        let mut archive = HostedArchiveService::new();
+        let mut proof_ids = BTreeSet::new();
+        // 8 proofs * 4 MiB = 32 MiB export package
+        for seq in 1..=8_u64 {
+            let id = insert_valid_entry(&mut archive, &scope, seq, 4 * 1024 * 1024, 101_000);
+            proof_ids.insert(id);
+        }
+        let req_id = HostedRequestId::new(b"bench-export-32mib".to_vec()).unwrap();
+
+        let t0 = std::time::Instant::now();
+        let created = archive
+            .create_export(caller, &req_id, &scope, &proof_ids, 1_000, &scopes)
+            .unwrap();
+        let create_elapsed = t0.elapsed();
+        assert!(matches!(created, HostOutcome::Accepted(_)));
+
+        let iters = 5_u32;
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let retry = archive
+                .create_export(caller, &req_id, &scope, &proof_ids, 1_000, &scopes)
+                .unwrap();
+            assert!(matches!(retry, HostOutcome::InertRetry(_)));
+        }
+        let retry_avg = t1.elapsed() / iters;
+
+        let t2 = std::time::Instant::now();
+        for _ in 0..iters {
+            let dl = archive.download_export(caller, &scope, &req_id, 1_000, &scopes);
+            assert!(matches!(dl, HostOutcome::InertRetry(_)));
+        }
+        let download_avg = t2.elapsed() / iters;
+
+        eprintln!(
+            "32 MiB export benchmark: create={create_elapsed:?}, retry_avg={retry_avg:?}, download_avg={download_avg:?}"
+        );
+    }
+
+    #[test]
+    fn create_export_idempotent_retry_and_conflict() {
+        let (scopes, scope, caller) = scope_service();
+        let mut archive = HostedArchiveService::new();
+        let p1 = insert_valid_entry(&mut archive, &scope, 1, 1024, 101_000);
+        let p2 = insert_valid_entry(&mut archive, &scope, 2, 1024, 101_000);
+        let req_id = HostedRequestId::new(b"export-retry-conflict".to_vec()).unwrap();
+
+        let selected_1 = BTreeSet::from([p1]);
+        let HostOutcome::Accepted(first) = archive
+            .create_export(caller, &req_id, &scope, &selected_1, 1_000, &scopes)
+            .unwrap()
+        else {
+            panic!("expected initial export creation to be accepted");
+        };
+        assert!(verify_export_inventory(&first).is_ok());
+
+        let HostOutcome::InertRetry(retried) = archive
+            .create_export(caller, &req_id, &scope, &selected_1, 1_000, &scopes)
+            .unwrap()
+        else {
+            panic!("expected idempotent retry to return InertRetry");
+        };
+        assert_eq!(retried, first);
+
+        // Conflicting request with a different proof set (including an unarchived proof ID)
+        // must short-circuit with Conflict before scanning proof sets.
+        let selected_conflict = BTreeSet::from([p1, p2]);
+        let conflict = archive
+            .create_export(caller, &req_id, &scope, &selected_conflict, 1_000, &scopes)
+            .unwrap();
+        assert!(
+            matches!(conflict, HostOutcome::Conflict),
+            "expected Conflict for different proof selection, got {conflict:?}"
+        );
+
+        let selected_missing_conflict = BTreeSet::from([[0xee; 48]]);
+        let conflict_missing = archive
+            .create_export(
+                caller,
+                &req_id,
+                &scope,
+                &selected_missing_conflict,
+                1_000,
+                &scopes,
+            )
+            .unwrap();
+        assert!(
+            matches!(conflict_missing, HostOutcome::Conflict),
+            "expected Conflict before scanning missing proofs, got {conflict_missing:?}"
+        );
+    }
+
+    #[test]
+    fn create_export_retry_rejects_expired_missing_or_pending_proof() {
+        let (scopes, scope, caller) = scope_service();
+        let mut archive = HostedArchiveService::new();
+        let p1 = insert_valid_entry(&mut archive, &scope, 10, 512, 50_000);
+        let selected = BTreeSet::from([p1]);
+        let req_id = HostedRequestId::new(b"export-retry-guard".to_vec()).unwrap();
+
+        assert!(matches!(
+            archive
+                .create_export(caller, &req_id, &scope, &selected, 1_000, &scopes)
+                .unwrap(),
+            HostOutcome::Accepted(_)
+        ));
+
+        // 1. Expired by entry expires_at_ms (strictly greater than expires_at_ms)
+        let expired = archive
+            .create_export(caller, &req_id, &scope, &selected, 50_001, &scopes)
+            .unwrap();
+        assert!(
+            matches!(expired, HostOutcome::RetentionExpired),
+            "expected RetentionExpired on retry after expiry, got {expired:?}"
+        );
+
+        // 2. Entry transitions to Pending
+        archive
+            .entries
+            .get_mut(&scope)
+            .unwrap()
+            .get_mut(&p1)
+            .unwrap()
+            .state = EntryState::Pending;
+        let pending = archive
+            .create_export(caller, &req_id, &scope, &selected, 1_000, &scopes)
+            .unwrap();
+        assert!(
+            matches!(pending, HostOutcome::Indeterminate),
+            "expected Indeterminate on retry for Pending proof, got {pending:?}"
+        );
+
+        // 3. Entry missing/purged without deletion marker
+        archive.entries.get_mut(&scope).unwrap().remove(&p1);
+        let missing = archive
+            .create_export(caller, &req_id, &scope, &selected, 1_000, &scopes)
+            .unwrap();
+        assert!(
+            matches!(missing, HostOutcome::Incomplete),
+            "expected Incomplete on retry when proof entry is missing, got {missing:?}"
+        );
+
+        // 4. Deletion marker present -> RetentionExpired
+        archive.deletion_markers.insert(
+            (scope.clone(), p1),
+            DeletionMarker {
+                expires_at_ms: 50_000,
+                deleted_at_ms: 50_001,
+            },
+        );
+        let marker_expired = archive
+            .create_export(caller, &req_id, &scope, &selected, 1_000, &scopes)
+            .unwrap();
+        assert!(
+            matches!(marker_expired, HostOutcome::RetentionExpired),
+            "expected RetentionExpired on retry when deletion marker exists, got {marker_expired:?}"
+        );
+    }
+
+    #[test]
+    fn download_export_after_snapshot_restore_and_rejects_tampered_snapshot() {
+        let (scopes, scope, caller) = scope_service();
+        let mut archive = HostedArchiveService::new();
+        let p1 = insert_valid_entry(&mut archive, &scope, 20, 2048, 101_000);
+        let p2 = insert_valid_entry(&mut archive, &scope, 21, 2048, 101_000);
+        let selected = BTreeSet::from([p1, p2]);
+        let req_id = HostedRequestId::new(b"export-snapshot".to_vec()).unwrap();
+
+        let HostOutcome::Accepted(created) = archive
+            .create_export(caller, &req_id, &scope, &selected, 1_000, &scopes)
+            .unwrap()
+        else {
+            panic!("expected export creation to succeed");
+        };
+
+        let snapshot = encode_state_snapshot(&archive).unwrap();
+        let restored = decode_state_snapshot(&snapshot).unwrap();
+
+        let HostOutcome::InertRetry(downloaded) =
+            restored.download_export(caller, &scope, &req_id, 1_000, &scopes)
+        else {
+            panic!("expected download_export after snapshot restore to succeed");
+        };
+        assert_eq!(downloaded, created);
+        assert!(verify_export_inventory(&downloaded).is_ok());
+
+        // Tampering with the export package bytes inside the snapshot must still be rejected
+        // by decode_state_snapshot.
+        let mut tampered_archive = archive;
+        tampered_archive
+            .exports
+            .get_mut(&scope)
+            .unwrap()
+            .get_mut(req_id.as_bytes())
+            .unwrap()
+            .artifact
+            .bytes[0] ^= 0xff;
+        let tampered_snapshot = encode_state_snapshot(&tampered_archive).unwrap();
+        assert!(
+            decode_state_snapshot(&tampered_snapshot).is_err(),
+            "decode_state_snapshot must reject tampered export package bytes"
         );
     }
 }

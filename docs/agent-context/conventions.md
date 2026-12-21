@@ -30,6 +30,7 @@ cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keysto
 cargo clippy --locked -p pqvcs-cli --lib --features hosted-client -- -D warnings
 cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
 cargo deny --locked --all-features check
+python3 scripts/privacy-guard.py
 python3 scripts/check-action-pins.py
 python3 -m unittest discover -s scripts/automation
 python3 -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
@@ -38,6 +39,8 @@ bash scripts/onramp-action-test.sh [default|strict]   # Linux, offline
 bash scripts/experiment-2/selftest.sh
 gitleaks detect --redact --verbose
 ```
+
+Tracked hooks (`.githooks/pre-commit` and `.githooks/pre-push`) run `scripts/privacy-guard.py` on all staged or non-delete pushed paths, including `docs/`-only changes.
 
 Doctests: pass doctest-enabled packages explicitly (`cargo test --locked --doc -p <pkg>...`); avoid bare `--workspace` (runs rustdoc on `doctest = false` crates). Full suites: `scripts/check.sh` / `pwsh scripts/check.ps1`. Worker loop: `bash scripts/check.sh --worker -p <pkg> -E '<nextest filter>'`.
 

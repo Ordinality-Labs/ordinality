@@ -1322,21 +1322,78 @@ impl DurableState {
     }
 }
 
+/// Counts unresolved intake obligations whose coverage is still `None`.
+#[doc(hidden)]
+pub fn uncovered_obligation_count(
+    obligations: &BTreeMap<ObligationKey, ObligationRecord>,
+) -> usize {
+    obligations
+        .values()
+        .filter(|record| record.coverage.is_none())
+        .count()
+}
+
+/// Returns the indices of retained witnessed heads that meet the pinned quorum.
+#[doc(hidden)]
+pub fn quorum_head_indices(
+    pin: &WitnessIntakeReconciliationPin,
+    heads: &[HeadEvidence],
+) -> Vec<usize> {
+    heads
+        .iter()
+        .enumerate()
+        .filter(|(_, evidence)| pin.quorum_size(&evidence.operators))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Evaluates the quorum chain-link status and previous-quorum intersection for `heads[index]`.
+#[doc(hidden)]
+pub fn link_status_and_intersection(
+    pin: &WitnessIntakeReconciliationPin,
+    heads: &[HeadEvidence],
+    index: usize,
+) -> (QuorumLinkStatus, Option<u64>) {
+    let Some(evidence) = heads.get(index) else {
+        return (QuorumLinkStatus::QuorumNotMet, None);
+    };
+    if !pin.quorum_size(&evidence.operators) {
+        return (QuorumLinkStatus::QuorumNotMet, None);
+    }
+    let quorum_indices = quorum_head_indices(pin, heads);
+    let Some(position) = quorum_indices
+        .iter()
+        .position(|candidate| *candidate == index)
+    else {
+        return (QuorumLinkStatus::QuorumNotMet, None);
+    };
+    if position == 0 {
+        return (QuorumLinkStatus::ChainRoot, None);
+    }
+    let Some(previous_index) = quorum_indices.get(position.saturating_sub(1)) else {
+        return (QuorumLinkStatus::QuorumNotMet, None);
+    };
+    let Some(previous) = heads.get(*previous_index) else {
+        return (QuorumLinkStatus::QuorumNotMet, None);
+    };
+    let intersection = quorum_intersection_size(&previous.operators, &evidence.operators);
+    if intersection >= pin.required_intersection() {
+        (QuorumLinkStatus::Linked, Some(intersection))
+    } else {
+        (
+            QuorumLinkStatus::InsufficientIntersection,
+            Some(intersection),
+        )
+    }
+}
+
 impl DurableState {
     fn uncovered_obligation_count(&self) -> usize {
-        self.obligations
-            .values()
-            .filter(|record| record.coverage.is_none())
-            .count()
+        uncovered_obligation_count(&self.obligations)
     }
 
     fn quorum_head_indices(&self) -> Vec<usize> {
-        self.heads
-            .iter()
-            .enumerate()
-            .filter(|(_, evidence)| self.pin.quorum_size(&evidence.operators))
-            .map(|(index, _)| index)
-            .collect()
+        quorum_head_indices(&self.pin, &self.heads)
     }
 
     fn newest_quorum_head(&self) -> Option<(usize, &BTreeSet<[u8; 16]>)> {
@@ -1348,37 +1405,7 @@ impl DurableState {
     }
 
     fn link_status_and_intersection(&self, index: usize) -> (QuorumLinkStatus, Option<u64>) {
-        let Some(evidence) = self.heads.get(index) else {
-            return (QuorumLinkStatus::QuorumNotMet, None);
-        };
-        if !self.pin.quorum_size(&evidence.operators) {
-            return (QuorumLinkStatus::QuorumNotMet, None);
-        }
-        let quorum_indices = self.quorum_head_indices();
-        let Some(position) = quorum_indices
-            .iter()
-            .position(|candidate| *candidate == index)
-        else {
-            return (QuorumLinkStatus::QuorumNotMet, None);
-        };
-        if position == 0 {
-            return (QuorumLinkStatus::ChainRoot, None);
-        }
-        let Some(previous_index) = quorum_indices.get(position.saturating_sub(1)) else {
-            return (QuorumLinkStatus::QuorumNotMet, None);
-        };
-        let Some(previous) = self.heads.get(*previous_index) else {
-            return (QuorumLinkStatus::QuorumNotMet, None);
-        };
-        let intersection = quorum_intersection_size(&previous.operators, &evidence.operators);
-        if intersection >= self.pin.required_intersection() {
-            (QuorumLinkStatus::Linked, Some(intersection))
-        } else {
-            (
-                QuorumLinkStatus::InsufficientIntersection,
-                Some(intersection),
-            )
-        }
+        link_status_and_intersection(&self.pin, &self.heads, index)
     }
 
     /// Evaluates a protected write fail-closed against the three independent clocks.

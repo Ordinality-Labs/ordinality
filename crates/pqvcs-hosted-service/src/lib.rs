@@ -1038,6 +1038,7 @@ impl<S: HostedStateStore> Plane<S> {
         &mut self,
         actor: &str,
         request: &HostedRequest,
+        allow_bootstrap_enroll: bool,
     ) -> (Result<Evaluation, TransportError>, TrialReducerState) {
         let cloned_scopes = self.scopes.clone();
         let cloned_queue = self.queue.clone();
@@ -1045,7 +1046,7 @@ impl<S: HostedStateStore> Plane<S> {
         let original_scopes = std::mem::replace(&mut self.scopes, cloned_scopes);
         let original_queue = std::mem::replace(&mut self.queue, cloned_queue);
         let original_core_scopes = std::mem::replace(&mut self.core_scopes, cloned_core_scopes);
-        let evaluation = self.evaluate_inner(actor, request);
+        let evaluation = self.evaluate_inner(actor, request, allow_bootstrap_enroll);
         let trial_scopes = std::mem::replace(&mut self.scopes, original_scopes);
         let trial_queue = std::mem::replace(&mut self.queue, original_queue);
         let trial_core_scopes = std::mem::replace(&mut self.core_scopes, original_core_scopes);
@@ -1182,6 +1183,7 @@ impl<S: HostedStateStore> Plane<S> {
         actor: &str,
         request: HostedRequest,
         _kind: u64,
+        allow_bootstrap_enroll: bool,
     ) -> Result<HostedResponse, TransportError> {
         if self.transaction_executor.is_none() {
             return Err(rej("transactional control-plane executor absent"));
@@ -1274,7 +1276,8 @@ impl<S: HostedStateStore> Plane<S> {
             }
         }
 
-        let (evaluation, trial) = self.evaluate_on_trial_state(actor, &request);
+        let (evaluation, trial) =
+            self.evaluate_on_trial_state(actor, &request, allow_bootstrap_enroll);
         let evaluation = evaluation?;
         let (kind, outcome, result) = match evaluation {
             Evaluation::Direct(response) => {
@@ -1429,8 +1432,16 @@ impl<S: HostedStateStore> Plane<S> {
         &mut self,
         actor: &str,
         request: &HostedRequest,
+        allow_bootstrap_enroll: bool,
     ) -> Result<Evaluation, TransportError> {
         let (kind, applied) = match request.operation.as_str() {
+            "enroll" if !allow_bootstrap_enroll => {
+                return Ok(Evaluation::Direct(HostedResponse::new(
+                    request.request_id.clone(),
+                    "host-deny-scope",
+                    Vec::new(),
+                )?));
+            }
             "enroll" => {
                 let mut r = Reader::new(&request.payload);
                 let preview_bytes = rb(&mut r)?;
@@ -1532,8 +1543,9 @@ impl<S: HostedStateStore> Plane<S> {
         &mut self,
         actor: &str,
         request: HostedRequest,
+        allow_bootstrap_enroll: bool,
     ) -> Result<HostedResponse, TransportError> {
-        match self.evaluate_inner(actor, &request)? {
+        match self.evaluate_inner(actor, &request, allow_bootstrap_enroll)? {
             Evaluation::Direct(response) => Ok(response),
             Evaluation::Mutation { kind, applied } => {
                 let (outcome, result) = self.persist(kind, actor, &request, applied)?;
@@ -1542,9 +1554,14 @@ impl<S: HostedStateStore> Plane<S> {
         }
     }
 
-    fn durable_kind(&self, request: &HostedRequest) -> Result<Option<u64>, TransportError> {
+    fn durable_kind(
+        &self,
+        request: &HostedRequest,
+        allow_bootstrap_enroll: bool,
+    ) -> Result<Option<u64>, TransportError> {
         match request.operation.as_str() {
-            "enroll" => Ok(Some(EV_ENROLL)),
+            "enroll" if allow_bootstrap_enroll => Ok(Some(EV_ENROLL)),
+            "enroll" => Ok(None),
             "policy-publish" => Ok(Some(EV_POLICY)),
             "review" => {
                 let mut r = Reader::new(&request.payload);
@@ -1592,14 +1609,31 @@ impl<S: HostedStateStore> Plane<S> {
         actor: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
+        self.handle_with_mode(actor, request, false)
+    }
+
+    fn enroll_bootstrap(
+        &mut self,
+        actor: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.handle_with_mode(actor, request, true)
+    }
+
+    fn handle_with_mode(
+        &mut self,
+        actor: &str,
+        request: HostedRequest,
+        allow_bootstrap_enroll: bool,
+    ) -> Result<HostedResponse, TransportError> {
         if self.durable_failure {
             return HostedResponse::new(request.request_id, "host-unavailable", Vec::new());
         }
-        let Some(kind) = self.durable_kind(&request)? else {
-            return self.handle_inner(actor, request);
+        let Some(kind) = self.durable_kind(&request, allow_bootstrap_enroll)? else {
+            return self.handle_inner(actor, request, allow_bootstrap_enroll);
         };
         if self.transaction_executor.is_some() {
-            return self.handle_transactional(actor, request, kind);
+            return self.handle_transactional(actor, request, kind, allow_bootstrap_enroll);
         }
         let digest = Self::request_digest(&request);
         match self
@@ -1655,7 +1689,7 @@ impl<S: HostedStateStore> Plane<S> {
             .map_err(store_err)?;
         let operation = request.operation.clone().into_bytes();
         let request_id = request.request_id.clone();
-        let response = self.handle_inner(actor, request)?;
+        let response = self.handle_inner(actor, request, allow_bootstrap_enroll)?;
         let stored = encode_stored_result(&response.outcome, &response.result);
         let mut audit = Vec::new();
         let _ = put_b(&mut audit, &operation);
@@ -1820,16 +1854,19 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
         self.inner
             .lock()
             .map_err(|_| rej("control-plane lock poisoned"))?
-            .handle(actor, request)
+            .enroll_bootstrap(actor, request)
     }
 }
 
 impl<S: HostedStateStore + Send + 'static> ServiceHandler for ControlPlaneService<S> {
     fn handle(
         &self,
-        _role: PeerRole,
+        role: PeerRole,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
+        if role != PeerRole::Client {
+            return Err(TransportError::ScopeDenied);
+        }
         let identity =
             current_peer_identity().ok_or_else(|| rej("missing authenticated peer identity"))?;
         self.inner
@@ -1840,10 +1877,13 @@ impl<S: HostedStateStore + Send + 'static> ServiceHandler for ControlPlaneServic
 
     fn handle_authenticated(
         &self,
-        _role: PeerRole,
+        role: PeerRole,
         identity: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
+        if role != PeerRole::Client {
+            return Err(TransportError::ScopeDenied);
+        }
         self.inner
             .lock()
             .map_err(|_| rej("control-plane lock poisoned"))?
@@ -2306,15 +2346,6 @@ pub mod payload {
         } else {
             Ok((false, subject, ru(&mut r)?, Vec::new()))
         }
-    }
-
-    /// Reads one bounded field from an item projection.
-    pub fn item_field(bytes: &[u8], index: usize) -> Result<Vec<u8>, TransportError> {
-        let mut r = Reader::new(bytes);
-        for _ in 0..index {
-            let _ = rb(&mut r)?;
-        }
-        rb(&mut r)
     }
 }
 
@@ -3875,20 +3906,6 @@ pub fn decode_archive_payload(
             aggregate_bytes,
         },
     ))
-}
-
-fn encode_id_list(ids: &[[u8; 48]]) -> Result<Vec<u8>, LifecycleError> {
-    let mut out = Vec::new();
-    put_n(&mut out, ids.len()).map_err(|_| malformed("proof id count"))?;
-    for id in ids {
-        put_b(&mut out, id).map_err(|_| malformed("proof id"))?;
-    }
-    Ok(out)
-}
-
-/// Encodes an export transport payload.
-pub fn encode_export_payload(proof_ids: &[[u8; 48]]) -> Result<Vec<u8>, LifecycleError> {
-    encode_id_list(proof_ids)
 }
 
 /// Decodes an export transport payload.

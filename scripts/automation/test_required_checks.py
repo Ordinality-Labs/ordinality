@@ -1,19 +1,25 @@
+import io
+import os
 import re
+import sys
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
+
+AUTOMATION_DIR = Path(__file__).resolve().parent
+if str(AUTOMATION_DIR) not in sys.path:
+    sys.path.insert(0, str(AUTOMATION_DIR))
+
+import ruleset_sync  # noqa: E402
+from ruleset_sync import EXPECTED_REQUIRED_CHECKS  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 MERGIFY_CONFIG = ROOT / ".mergify.yml"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 GITLEAKS_WORKFLOW = ROOT / ".github" / "workflows" / "gitleaks.yml"
 PRIVACY_GUARD_WORKFLOW = ROOT / ".github" / "workflows" / "privacy-guard.yml"
-
-EXPECTED_REQUIRED_CHECKS = (
-    "check (linux)",
-    "check (windows)",
-    "Gitleaks secret scan",
-    "Privacy & hygiene guard",
-)
+RULESET_DRIFT_WORKFLOW = ROOT / ".github" / "workflows" / "ruleset-drift.yml"
 
 
 def strip_yaml_scalar(raw: str) -> str:
@@ -239,6 +245,241 @@ class RequiredChecksContractTest(unittest.TestCase):
         self.assertEqual(
             extract_job_property(job_block, "if"),
             "github.event.pull_request.draft == false",
+        )
+
+
+def _sample_compliant_ruleset() -> dict:
+    return {
+        "id": ruleset_sync.DEFAULT_RULESET_ID,
+        "node_id": "RRS_example",
+        "name": "main",
+        "target": "branch",
+        "source_type": "Repository",
+        "source": ruleset_sync.DEFAULT_REPO,
+        "enforcement": "active",
+        "bypass_actors": [
+            {
+                "actor_id": 5,
+                "actor_type": "RepositoryRole",
+                "bypass_mode": "always",
+            }
+        ],
+        "conditions": {
+            "ref_name": {
+                "include": ["~DEFAULT_BRANCH"],
+                "exclude": [],
+            }
+        },
+        "rules": [
+            {"type": "deletion"},
+            {"type": "non_fast_forward"},
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "strict_required_status_checks_policy": False,
+                    "do_not_enforce_on_create": False,
+                    "required_status_checks": [
+                        {
+                            "context": name,
+                            "integration_id": ruleset_sync.GITHUB_ACTIONS_INTEGRATION_ID,
+                        }
+                        for name in EXPECTED_REQUIRED_CHECKS
+                    ],
+                },
+            },
+        ],
+        "_links": {"self": {"href": "https://api.github.com/repos/danielrwhitaker/ordinality/rulesets/29454572"}},
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-12-20T00:00:00Z",
+    }
+
+
+class RulesetSyncContractTest(unittest.TestCase):
+    def test_compliant_ruleset_has_no_drift(self) -> None:
+        ruleset = _sample_compliant_ruleset()
+        self.assertEqual(ruleset_sync.find_ruleset_drift(ruleset), [])
+
+    def test_drift_detected_for_missing_checks_and_missing_integration_id(self) -> None:
+        drifted = _sample_compliant_ruleset()
+        drifted["rules"][2]["parameters"]["required_status_checks"] = [
+            {"context": "check (linux)"},
+            {"context": "check (windows)", "integration_id": None},
+        ]
+
+        drift = ruleset_sync.find_ruleset_drift(drifted)
+        joined = "\n".join(drift)
+        self.assertIn("check (linux)", joined)
+        self.assertIn("check (windows)", joined)
+        self.assertIn("integration_id=None", joined)
+        self.assertIn("missing check 'Gitleaks secret scan'", joined)
+        self.assertIn("missing check 'Privacy & hygiene guard'", joined)
+
+    def test_drift_detected_for_wrong_integration_id_and_extra_checks(self) -> None:
+        drifted = _sample_compliant_ruleset()
+        drifted["rules"][2]["parameters"]["required_status_checks"][0]["integration_id"] = 99999
+        drifted["rules"][2]["parameters"]["required_status_checks"].append(
+            {"context": "CodeQL", "integration_id": 15368}
+        )
+
+        drift = ruleset_sync.find_ruleset_drift(drifted)
+        joined = "\n".join(drift)
+        self.assertIn("integration_id=99999", joined)
+        self.assertIn("unexpected check 'CodeQL'", joined)
+
+    def test_drift_detected_for_enforcement_target_and_non_check_rules(self) -> None:
+        drifted = _sample_compliant_ruleset()
+        drifted["enforcement"] = "evaluate"
+        drifted["conditions"]["ref_name"]["include"] = ["refs/heads/release"]
+        drifted["rules"] = [drifted["rules"][2]]
+
+        drift = ruleset_sync.find_ruleset_drift(drifted)
+        joined = "\n".join(drift)
+        self.assertIn("enforcement", joined)
+        self.assertIn("~DEFAULT_BRANCH", joined)
+        self.assertIn("missing required rule type 'deletion'", joined)
+        self.assertIn("missing required rule type 'non_fast_forward'", joined)
+
+    def test_build_payload_updates_checks_and_preserves_non_check_rules(self) -> None:
+        live = _sample_compliant_ruleset()
+        live["enforcement"] = "evaluate"
+        live["conditions"]["ref_name"]["include"] = ["refs/heads/main"]
+        live["rules"] = [
+            {"type": "deletion"},
+            {"type": "non_fast_forward"},
+            {"type": "required_linear_history"},
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "strict_required_status_checks_policy": True,
+                    "do_not_enforce_on_create": True,
+                    "required_status_checks": [
+                        {"context": "check (linux)"},
+                        {"context": "check (windows)"},
+                    ],
+                },
+            },
+        ]
+
+        payload = ruleset_sync.build_ruleset_update_payload(live)
+
+        # Read-only response keys are omitted from PUT payload
+        for readonly_key in ("id", "node_id", "source_type", "source", "_links", "created_at", "updated_at"):
+            self.assertNotIn(readonly_key, payload)
+
+        self.assertEqual(payload["name"], "main")
+        self.assertEqual(payload["target"], "branch")
+        self.assertEqual(payload["enforcement"], "active")
+        self.assertEqual(payload["bypass_actors"], live["bypass_actors"])
+        self.assertIn("~DEFAULT_BRANCH", payload["conditions"]["ref_name"]["include"])
+
+        rule_types = [r["type"] for r in payload["rules"]]
+        self.assertIn("deletion", rule_types)
+        self.assertIn("non_fast_forward", rule_types)
+        self.assertIn("required_linear_history", rule_types)
+
+        status_rule = next(r for r in payload["rules"] if r["type"] == "required_status_checks")
+        self.assertTrue(status_rule["parameters"]["strict_required_status_checks_policy"])
+        self.assertTrue(status_rule["parameters"]["do_not_enforce_on_create"])
+        self.assertEqual(
+            status_rule["parameters"]["required_status_checks"],
+            [
+                {"context": "check (linux)", "integration_id": 15368},
+                {"context": "check (windows)", "integration_id": 15368},
+                {"context": "Gitleaks secret scan", "integration_id": 15368},
+                {"context": "Privacy & hygiene guard", "integration_id": 15368},
+            ],
+        )
+        # Resulting payload satisfies drift check
+        self.assertEqual(ruleset_sync.find_ruleset_drift(payload), [])
+
+    def test_cli_verify_fails_clearly_when_required_token_env_missing(self) -> None:
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with redirect_stderr(stderr):
+                exit_code = ruleset_sync.main(
+                    ["--verify", "--token-env", "RULESET_AUDIT_TOKEN"]
+                )
+
+        self.assertEqual(exit_code, 1)
+        output = stderr.getvalue()
+        self.assertIn("RULESET_AUDIT_TOKEN", output)
+        self.assertIn("administration: read", output)
+
+    def test_cli_verify_reports_drift_and_repair_command(self) -> None:
+        drifted = _sample_compliant_ruleset()
+        drifted["rules"][2]["parameters"]["required_status_checks"] = [
+            {"context": "check (linux)"},
+            {"context": "check (windows)"},
+        ]
+        stderr = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"RULESET_AUDIT_TOKEN": "test-token"}, clear=True),
+            mock.patch.object(ruleset_sync, "github_ruleset_request", return_value=drifted),
+            redirect_stderr(stderr),
+        ):
+            exit_code = ruleset_sync.main(
+                ["--verify", "--token-env", "RULESET_AUDIT_TOKEN"]
+            )
+
+        self.assertEqual(exit_code, 1)
+        output = stderr.getvalue()
+        self.assertIn("Gitleaks secret scan", output)
+        self.assertIn("Privacy & hygiene guard", output)
+        self.assertIn("python3 scripts/automation/ruleset_sync.py --apply", output)
+
+    def test_cli_verify_passes_for_compliant_ruleset(self) -> None:
+        compliant = _sample_compliant_ruleset()
+        stdout = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"RULESET_AUDIT_TOKEN": "test-token"}, clear=True),
+            mock.patch.object(ruleset_sync, "github_ruleset_request", return_value=compliant),
+            redirect_stdout(stdout),
+        ):
+            exit_code = ruleset_sync.main(
+                ["--verify", "--token-env", "RULESET_AUDIT_TOKEN"]
+            )
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("matches contract", stdout.getvalue())
+
+    def test_cli_apply_sends_put_payload_and_verifies_result(self) -> None:
+        drifted = _sample_compliant_ruleset()
+        drifted["rules"][2]["parameters"]["required_status_checks"] = [
+            {"context": "check (linux)"},
+            {"context": "check (windows)"},
+        ]
+        updated = _sample_compliant_ruleset()
+        captured_calls: list[tuple[str, dict | None]] = []
+
+        def fake_request(method, **kwargs):
+            captured_calls.append((method, kwargs.get("payload")))
+            return drifted if method == "GET" else updated
+
+        stdout = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"GH_TOKEN": "write-token"}, clear=True),
+            mock.patch.object(ruleset_sync, "github_ruleset_request", side_effect=fake_request),
+            redirect_stdout(stdout),
+        ):
+            exit_code = ruleset_sync.main(["--apply"])
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual([method for method, _ in captured_calls], ["GET", "PUT"])
+        put_payload = captured_calls[1][1]
+        self.assertIsNotNone(put_payload)
+        self.assertEqual(ruleset_sync.find_ruleset_drift(put_payload), [])
+
+    def test_ruleset_drift_workflow_is_read_only_and_uses_audit_token(self) -> None:
+        text = RULESET_DRIFT_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("schedule:", text)
+        self.assertIn("workflow_dispatch:", text)
+        self.assertIn("contents: read", text)
+        self.assertNotIn("administration: write", text)
+        self.assertNotIn("--apply", text)
+        self.assertIn("secrets.RULESET_AUDIT_TOKEN", text)
+        self.assertIn(
+            "python3 scripts/automation/ruleset_sync.py --verify --token-env RULESET_AUDIT_TOKEN",
+            text,
         )
 
 
