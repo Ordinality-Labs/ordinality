@@ -1,10 +1,11 @@
 #!/usr/bin/env sh
-# Pre-commit hook: classifies staged paths with scripts/ci-scope.sh, runs
-# workflow action-pin and automation unit-test checks when relevant paths
-# change, and loads scripts/cargo-env.sh to run formatting, build-firewall,
-# lint, and dependency-policy guardrails as needed. Fails open on any
-# classification error, initial commit, or detached HEAD. Exits non-zero on
-# the first failure.
+# Pre-commit hook: runs privacy and hygiene checks on all staged paths,
+# classifies staged paths with scripts/ci-scope.sh, runs workflow action-pin
+# and automation unit-test checks when relevant paths change, and loads
+# scripts/cargo-env.sh to run formatting, build-firewall, lint, and
+# dependency-policy guardrails as needed. Fails open on any classification
+# error, initial commit, or detached HEAD. Exits non-zero on the first
+# failure.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -31,7 +32,7 @@ resolve_python() {
 }
 
 without_hook_git_environment() {
-    "$1" -c 'import os,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; os.execvp(sys.argv[1], sys.argv[1:])' "$@"
+    "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
 }
 
 # Fail open by default so initial commits, detached HEAD, or classification
@@ -68,16 +69,21 @@ if git rev-parse --verify HEAD >/dev/null 2>&1 \
     fi
 fi
 
+if ! python_bin="$(resolve_python)"; then
+    printf 'FAILED [pre-commit]: Python (python3 or python) is required for privacy, action-pin, and automation checks but was not found on PATH.\n' >&2
+    exit 1
+fi
+
+# Preserve GIT_INDEX_FILE (and other hook Git env) so partial commits
+# (`git commit <path>`, `git add -p`) scan the exact staged index.
+step "privacy and hygiene guard" "$python_bin" scripts/privacy-guard.py --staged
+
 if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ]; then
-    printf '==> [pre-commit] no Rust, dependency, workflow, or automation files changed; skipping checks\n'
+    printf '==> [pre-commit] no Rust, dependency, workflow, or automation files changed; skipping remaining checks\n'
     exit 0
 fi
 
 if [ "$action_pins" = "true" ] || [ "$automation" = "true" ]; then
-    if ! python_bin="$(resolve_python)"; then
-        printf 'FAILED [pre-commit]: Python (python3 or python) is required for action-pin and automation checks but was not found on PATH.\n' >&2
-        exit 1
-    fi
     if [ "$action_pins" = "true" ]; then
         step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
     fi

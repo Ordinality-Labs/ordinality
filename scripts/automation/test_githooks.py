@@ -10,6 +10,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 ZERO_OID = "0" * 40
 PINNED_SHA = "a" * 40
+NOREPLY_EMAIL = "12345+hook-test@users.noreply.github.com"
+BAD_EMAIL = "hook-test@example.invalid"
+BAD_LINUX_HOME = "/" + "home" + "/" + "jdoe/work"
 
 
 def write_executable(path, content):
@@ -55,7 +58,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "init")
         git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
         git(self.repo, "config", "user.name", "Hook Test")
-        git(self.repo, "config", "user.email", "hook-test@example.invalid")
+        git(self.repo, "config", "user.email", NOREPLY_EMAIL)
         git(self.repo, "config", "commit.gpgsign", "false")
         git(self.repo, "config", "diff.renames", "true")
         with open(self.repo / "deny.toml", "w", encoding="utf-8", newline="\n") as handle:
@@ -73,6 +76,7 @@ class GitHooksTest(unittest.TestCase):
             ".githooks/pre-push",
             "scripts/ci-scope.sh",
             "scripts/cargo-env.sh",
+            "scripts/privacy-guard.py",
         ):
             source = ROOT / relative
             target = self.repo / relative
@@ -174,7 +178,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "init")
         git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
         git(self.repo, "config", "user.name", "Hook Test")
-        git(self.repo, "config", "user.email", "hook-test@example.invalid")
+        git(self.repo, "config", "user.email", NOREPLY_EMAIL)
         git(self.repo, "config", "commit.gpgsign", "false")
         self.copy_hook_support()
         shutil.copy2(
@@ -290,6 +294,10 @@ class GitHooksTest(unittest.TestCase):
         )
         self.assertEqual(
             classify("scripts/ci-scope.sh\n")["automation"],
+            "true",
+        )
+        self.assertEqual(
+            classify("scripts/privacy-guard.py\n")["automation"],
             "true",
         )
         self.assertEqual(
@@ -653,35 +661,173 @@ class GitHooksTest(unittest.TestCase):
         # Empty stdin fails open and runs action-pin check, automation tests, and check.sh.
         res = self.run_hook(".githooks/pre-push", env, "", "origin")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("privacy and hygiene guard", res.stdout)
         self.assertIn("GitHub Actions SHA pinning", res.stdout)
         self.assertIn("automation unit tests", res.stdout)
         self.assertEqual(check_log.read_text(encoding="utf-8").strip(), "ran")
 
+    def test_pre_commit_blocks_privacy_and_author_email_violations_on_docs_only_changes(self):
+        self.init_hook_repo(cargo_env_fails=True)
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+
+        # Clean docs-only edit runs privacy guard and skips remaining checks.
+        write_text(self.repo / "docs" / "guide.md", "clean documentation\n")
+        git(self.repo, "add", "docs/guide.md")
+        clean = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+        self.assertIn("privacy and hygiene guard", clean.stdout)
+        self.assertFalse(cargo_log.exists())
+
+        # Local home path in docs-only edit fails pre-commit before early exit.
+        write_text(self.repo / "docs" / "guide.md", f"leaked path: {BAD_LINUX_HOME}\n")
+        git(self.repo, "add", "docs/guide.md")
+        bad_home = self.run_hook(".githooks/pre-commit", env)
+        self.assertNotEqual(bad_home.returncode, 0)
+        self.assertIn("local home path in docs/guide.md:", bad_home.stderr)
+        self.assertIn("FAILED [pre-commit]: privacy and hygiene guard", bad_home.stderr)
+        self.assertFalse(cargo_log.exists())
+
+        # Partial commit index via GIT_INDEX_FILE is honored by pre-commit.
+        write_text(self.repo / "docs" / "guide.md", "clean documentation\n")
+        git(self.repo, "add", "docs/guide.md")
+        alt_index = self.tmp_root / "partial.index"
+        shutil.copy2(self.repo / ".git" / "index", alt_index)
+        write_text(self.repo / "docs" / "guide.md", f"partial leak: {BAD_LINUX_HOME}\n")
+        alt_env = env.copy()
+        alt_env["GIT_INDEX_FILE"] = str(alt_index)
+        subprocess.run(
+            ["git", "-C", str(self.repo), "add", "docs/guide.md"],
+            check=True,
+            capture_output=True,
+            env=alt_env,
+        )
+        partial_fail = self.run_hook(".githooks/pre-commit", alt_env)
+        self.assertNotEqual(partial_fail.returncode, 0)
+        self.assertIn("local home path in docs/guide.md:", partial_fail.stderr)
+
+        # Non-noreply user.email fails pre-commit on a clean docs-only edit.
+        write_text(self.repo / "docs" / "guide.md", "clean documentation\n")
+        git(self.repo, "add", "docs/guide.md")
+        git(self.repo, "config", "user.email", BAD_EMAIL)
+        bad_email = self.run_hook(".githooks/pre-commit", env)
+        self.assertNotEqual(bad_email.returncode, 0)
+        self.assertIn(f"non-noreply git author email: {BAD_EMAIL}", bad_email.stderr)
+        self.assertIn("FAILED [pre-commit]: privacy and hygiene guard", bad_email.stderr)
+        self.assertFalse(cargo_log.exists())
+
+    def test_pre_push_blocks_docs_only_privacy_and_multi_commit_author_violations(self):
+        base_sha = self.init_hook_repo()
+        bin_dir = self.tmp_root / "docs_push_bin"
+        bin_dir.mkdir()
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        check_log = self.tmp_root / "check.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+
+        # Pure ref deletion skips privacy guard and exits 0.
+        delete_res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"(delete) {ZERO_OID} refs/heads/old-branch {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(delete_res.returncode, 0, delete_res.stdout + delete_res.stderr)
+        self.assertNotIn("privacy and hygiene guard", delete_res.stdout)
+        self.assertFalse(check_log.exists())
+
+        # Docs-only branch with a local home path fails pre-push before early exit.
+        git(self.repo, "checkout", "-b", "docs-leak", base_sha)
+        write_text(self.repo / "docs" / "leak.md", f"leaked: {BAD_LINUX_HOME}\n")
+        git(self.repo, "add", "docs/leak.md")
+        git(self.repo, "commit", "-m", "docs leak")
+        leak_sha = git(self.repo, "rev-parse", "HEAD")
+
+        leak_res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/docs-leak {leak_sha} refs/heads/docs-leak {base_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(leak_res.returncode, 0)
+        self.assertIn("local home path in docs/leak.md:", leak_res.stderr)
+        self.assertIn("FAILED [pre-push]: privacy and hygiene guard", leak_res.stderr)
+        self.assertFalse(check_log.exists())
+
+        # Multi-commit docs-only push where an earlier commit has a non-noreply email
+        # and HEAD has a valid noreply email must fail pre-push.
+        git(self.repo, "checkout", "-b", "docs-multi", base_sha)
+        write_text(self.repo / "docs" / "one.md", "first doc\n")
+        git(self.repo, "add", "docs/one.md")
+        bad_author_env = env.copy()
+        bad_author_env["GIT_AUTHOR_EMAIL"] = BAD_EMAIL
+        bad_author_env["GIT_COMMITTER_EMAIL"] = BAD_EMAIL
+        subprocess.run(
+            ["git", "-C", str(self.repo), "commit", "-m", "earlier bad email"],
+            check=True,
+            capture_output=True,
+            env=bad_author_env,
+        )
+        bad_commit_sha = git(self.repo, "rev-parse", "HEAD")
+
+        write_text(self.repo / "docs" / "two.md", "second doc\n")
+        git(self.repo, "add", "docs/two.md")
+        git(self.repo, "commit", "-m", "clean tip commit")
+        tip_sha = git(self.repo, "rev-parse", "HEAD")
+
+        multi_res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/docs-multi {tip_sha} refs/heads/docs-multi {base_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(multi_res.returncode, 0)
+        self.assertIn(
+            f"non-noreply commit author on {bad_commit_sha[:7]}: {BAD_EMAIL}",
+            multi_res.stderr,
+        )
+        self.assertIn("FAILED [pre-push]: privacy and hygiene guard", multi_res.stderr)
+        self.assertFalse(check_log.exists())
+
 
 class PrePushLauncherTest(unittest.TestCase):
-    def extract_python_snippet(self, function_name):
-        hook_text = (ROOT / ".githooks" / "pre-push").read_text(encoding="utf-8")
+    def extract_python_snippet(self, function_name, hook_name="pre-push"):
+        hook_text = (ROOT / ".githooks" / hook_name).read_text(encoding="utf-8")
         pattern = rf"{function_name}\(\) \{{.*?-c '([^']+)'"
         match = re.search(pattern, hook_text, re.DOTALL)
-        self.assertIsNotNone(match, f"missing python snippet for {function_name}")
+        self.assertIsNotNone(match, f"missing python snippet for {hook_name}:{function_name}")
         return match.group(1)
+
+    def _write_child_script(self, temp_dir):
+        child_script = Path(temp_dir) / "child.py"
+        child_script.write_text(
+            "import json, os, sys, time\n"
+            "from pathlib import Path\n"
+            "time.sleep(0.2)\n"
+            "leaked = sorted(k for k in os.environ if k.startswith('GIT_'))\n"
+            "payload = {'leaked': leaked, 'args': sys.argv[2:]}\n"
+            "Path(sys.argv[1]).write_text(json.dumps(payload), encoding='utf-8')\n"
+            "print('child-stdout-line')\n"
+            "print('child-stderr-line', file=sys.stderr)\n"
+            "sys.exit(42)\n",
+            encoding="utf-8",
+        )
+        return child_script
+
+    def _git_polluted_env(self, temp_dir):
+        env = os.environ.copy()
+        env["GIT_DIR"] = str(Path(temp_dir) / "fake.git")
+        env["GIT_WORK_TREE"] = str(temp_dir)
+        return env
 
     def test_pre_push_launchers_block_strip_git_env_and_propagate_exit_code(self):
         with tempfile.TemporaryDirectory() as temp:
             marker = Path(temp) / "finished.txt"
-            child_script = Path(temp) / "child.py"
-            child_script.write_text(
-                "import os, sys, time\n"
-                "from pathlib import Path\n"
-                "time.sleep(0.2)\n"
-                "leaked = sorted(k for k in os.environ if k.startswith('GIT_'))\n"
-                "Path(sys.argv[1]).write_text(','.join(leaked), encoding='utf-8')\n"
-                "sys.exit(42)\n",
-                encoding="utf-8",
-            )
-            env = os.environ.copy()
-            env["GIT_DIR"] = str(Path(temp) / "fake.git")
-            env["GIT_WORK_TREE"] = str(temp)
+            child_script = self._write_child_script(temp)
+            env = self._git_polluted_env(temp)
 
             for func_name, extra_args in (
                 ("without_hook_git_environment", []),
@@ -690,7 +836,7 @@ class PrePushLauncherTest(unittest.TestCase):
                 with self.subTest(function=func_name):
                     if marker.exists():
                         marker.unlink()
-                    snippet = self.extract_python_snippet(func_name)
+                    snippet = self.extract_python_snippet(func_name, hook_name="pre-push")
                     result = subprocess.run(
                         [
                             sys.executable,
@@ -700,12 +846,106 @@ class PrePushLauncherTest(unittest.TestCase):
                             sys.executable,
                             str(child_script),
                             str(marker),
+                            "-m",
+                            "unittest",
                         ],
                         env=env,
                         capture_output=True,
                         text=True,
                     )
                     self.assertTrue(marker.exists(), "launcher returned before child finished")
-                    self.assertEqual(marker.read_text(encoding="utf-8"), "")
+                    self.assertEqual(
+                        marker.read_text(encoding="utf-8"),
+                        '{"leaked": [], "args": ["-m", "unittest"]}',
+                    )
+                    self.assertIn("child-stdout-line", result.stdout)
+                    self.assertIn("child-stderr-line", result.stderr)
+                    self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
+
+    def test_pre_commit_launcher_blocks_strips_git_env_and_propagates_exit_code(self):
+        with tempfile.TemporaryDirectory() as temp:
+            marker = Path(temp) / "finished.txt"
+            child_script = self._write_child_script(temp)
+            env = self._git_polluted_env(temp)
+            snippet = self.extract_python_snippet(
+                "without_hook_git_environment", hook_name="pre-commit"
+            )
+            forwarded = ["-m", "unittest", "discover", "-s", "scripts/automation"]
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    snippet,
+                    sys.executable,
+                    str(child_script),
+                    str(marker),
+                    *forwarded,
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertTrue(marker.exists(), "launcher returned before child finished")
+            self.assertEqual(
+                marker.read_text(encoding="utf-8"),
+                '{"leaked": [], "args": ["-m", "unittest", "discover", "-s", "scripts/automation"]}',
+            )
+            self.assertIn("child-stdout-line", result.stdout)
+            self.assertIn("child-stderr-line", result.stderr)
+            self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
+
+    def test_hook_launchers_windows_branch_uses_subprocess_run_and_propagates_exit_code(self):
+        windows_harness = (
+            "import os, subprocess, sys\n"
+            "snippet = sys.argv[1]\n"
+            "sys.argv = ['-c', *sys.argv[2:]]\n"
+            "os.name = 'nt'\n"
+            "def _forbid_execvp(*_args, **_kwargs):\n"
+            "    raise AssertionError('os.execvp must not be called when os.name == \"nt\"')\n"
+            "os.execvp = _forbid_execvp\n"
+            "exec(compile(snippet, '<hook-launcher>', 'exec'), {})\n"
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            marker = Path(temp) / "finished.txt"
+            child_script = self._write_child_script(temp)
+            env = self._git_polluted_env(temp)
+
+            cases = (
+                ("pre-commit", "without_hook_git_environment", []),
+                ("pre-push", "without_hook_git_environment", []),
+                ("pre-push", "without_hook_git_environment_command", ["hook-environment-launcher"]),
+            )
+            for hook_name, func_name, extra_args in cases:
+                with self.subTest(hook=hook_name, function=func_name):
+                    if marker.exists():
+                        marker.unlink()
+                    snippet = self.extract_python_snippet(func_name, hook_name=hook_name)
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            "-c",
+                            windows_harness,
+                            snippet,
+                            *extra_args,
+                            sys.executable,
+                            str(child_script),
+                            str(marker),
+                            "-m",
+                            "unittest",
+                        ],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertTrue(
+                        marker.exists(),
+                        f"{hook_name}:{func_name} Windows branch returned before child finished",
+                    )
+                    self.assertEqual(
+                        marker.read_text(encoding="utf-8"),
+                        '{"leaked": [], "args": ["-m", "unittest"]}',
+                    )
+                    self.assertIn("child-stdout-line", result.stdout)
+                    self.assertIn("child-stderr-line", result.stderr)
                     self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
 

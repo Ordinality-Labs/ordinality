@@ -96,7 +96,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            scripts/automation/*|scripts/m8-lab/*|.githooks/*|scripts/ci-scope.sh|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py)
+            scripts/automation/*|scripts/m8-lab/*|.githooks/*|scripts/ci-scope.sh|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py)
                 automation=true
                 ;;
         esac
@@ -113,7 +113,12 @@ classify_paths() {
                     rust=true
                     ;;
                 .github/workflows/*|.github/actions/*|actions/*|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|scripts/*|LICENSE*|NOTICE|.gitignore|.mergify.yml) ;;
-                *) rust=true ;;
+                crates/pqvcs-server-sim/*|crates/pqvcs-bench/*|crates/pqvcs-e5-test-adapter/*|crates/pqvcs-feature-qualification-adapter/*|crates/pqvcs-nextest-adapter-common/*|crates/pqvcs-evidence-gate-adapter/*) ;;
+                *)
+                    if [[ ! "$path" =~ ^crates/[^/]+/tests/ ]]; then
+                        rust=true
+                    fi
+                    ;;
             esac
         else
             case "$path" in

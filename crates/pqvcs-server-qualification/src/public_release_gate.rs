@@ -1041,10 +1041,9 @@ pub fn evaluate_public_release_gate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::freeze;
 
     // Feature: m4-server-core, Property 17.7/G-23: public-release evidence closure and exact mutants
-    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
-    const TREE: &str = "89abcdef0123456789abcdef0123456789abcdef";
     const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const SHA_C: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
@@ -1069,12 +1068,6 @@ mod tests {
     const NAMING_DECISION: &str =
         "789a789a789a789a789a789a789a789a789a789a789a789a789a789a789a789a";
 
-    fn freeze() -> FreezeTree<'static> {
-        FreezeTree {
-            commit: COMMIT,
-            tree: TREE,
-        }
-    }
     fn platform(
         host: HostPlatform,
         producer: &'static str,
