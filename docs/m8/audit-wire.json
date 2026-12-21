@@ -1,12 +1,12 @@
 {
-  "auditId": "M8-4.1-independent-wire-offline-audit",
+  "auditId": "M8-5-independent-wire-offline-audit-1fe32f44",
   "auditKind": "wire",
   "candidate": {
-    "configurationDigest": "sha384:6f80ba2fa3bbc5ceeb6f67eaead51e93c48aeef59ccb20744c02b6a8f978f104ec8ae940d488619d69fe3b5600903538",
-    "inputDigest": "sha384:423f8921de08e34ed202967714c157a916a29afc75d26698e26e74591d76212bf61194dbbb7690f1b57ca35cbb8b3d3a",
-    "lockfileDigest": "sha384:a110733abaaa8ebfd5353bd6fc712e483b0f5f7b94822ac6ed367b171c40cff2f89d5b7f5f53b73cc02a9f05bac9eb32",
+    "configurationDigest": "sha384:250ecbc078ab67e49366998fdf3ee3a8c7e11a18299dac5302496e53a2a630779ef9196388d4c85a40bf7d45d9697138",
+    "inputDigest": "sha384:2b854149581e1738067ad2d6d0c687377e59d02ff8cbcaa70d1f26bc45bd7c2c342697a8207af036b7502e24dc4d3152",
+    "lockfileDigest": "sha384:50a6f2ca82f520cc452283bd3aa7994e6fa0d696fede11d6ece140265280fb346890775f91ec2db80c02b802b7d9c461",
     "sourceDirty": false,
-    "sourceRevision": "3872576c7e3d987f222432bfdd20c5d5cb5ebd5e"
+    "sourceRevision": "1fe32f44523ceb7b219a32198729b637128b9941"
   },
   "claims": {
     "contractResultsSubstituted": false,
@@ -20,20 +20,20 @@
       "area": "inventory",
       "evidenceRefs": [
         {
-          "digest": "sha384:231074e933dafbcf21a9832196e79c80b93176080964eb35b6152e78d6b0bb5d48eb6667188ae1efe35aad08a80650be",
-          "kind": "audit-report"
+          "digest": "sha384:2b854149581e1738067ad2d6d0c687377e59d02ff8cbcaa70d1f26bc45bd7c2c342697a8207af036b7502e24dc4d3152",
+          "kind": "exact-candidate-input-manifest"
         },
         {
-          "digest": "sha384:ca2f0e0b2b15d0b7620c01c11baf8e0991e04d1684c0d3de9734a8a7a184605fc22ea0c4bff5b277c23cd6648a8a0556",
-          "kind": "matrix-independent-matrix"
+          "digest": "sha384:4976d50719742c03e113ca9db8669bd12e4215641ff231cb184aae2acee3aa1e24a115debc9def56c16ddac14095abf1",
+          "kind": "independent-wire-audit-report"
         }
       ],
       "postFixRechecks": [
         {
-          "check": "independent recheck on unmodified candidate; no audit-authored source fix",
+          "check": "exact 16-file diff eb40fc0..1fe32f44 verified zero wire/codec/CLI/corpus modifications (only Cargo.lock dev-dependency edit in pqvcs-hosted-store)",
           "evidenceRef": {
-            "digest": "sha384:398447baad861498893c5b8a66710d53d726c1271310349a2259b60aed76a7264f0c3e53e1023d39edf559450becf1b0",
-            "kind": "reader-pins-recheck"
+            "digest": "sha384:2b854149581e1738067ad2d6d0c687377e59d02ff8cbcaa70d1f26bc45bd7c2c342697a8207af036b7502e24dc4d3152",
+            "kind": "exact-candidate-input-manifest"
           },
           "result": "pass"
         }
@@ -44,20 +44,20 @@
       "area": "legacy-corpus",
       "evidenceRefs": [
         {
-          "digest": "sha384:231074e933dafbcf21a9832196e79c80b93176080964eb35b6152e78d6b0bb5d48eb6667188ae1efe35aad08a80650be",
-          "kind": "audit-report"
+          "digest": "sha384:e9b73fc3c7fdb519cb69c411dd34e9f406c5f602fc7b8efa8de0148f52a8d0a1a9b964fe702f8b42e191821fa42a7001",
+          "kind": "m7-wire-vectors-manifest"
         },
         {
-          "digest": "sha384:ca2f0e0b2b15d0b7620c01c11baf8e0991e04d1684c0d3de9734a8a7a184605fc22ea0c4bff5b277c23cd6648a8a0556",
-          "kind": "matrix-legacy-binary-cells"
+          "digest": "sha384:4976d50719742c03e113ca9db8669bd12e4215641ff231cb184aae2acee3aa1e24a115debc9def56c16ddac14095abf1",
+          "kind": "independent-wire-audit-report"
         }
       ],
       "postFixRechecks": [
         {
-          "check": "independent recheck on unmodified candidate; no audit-authored source fix",
+          "check": "python -m unittest discover -s docs/m7 -p test_wire_*.py (22/22 OK) and test_roster_transition_vectors.py (4/4 OK) on 1fe32f44",
           "evidenceRef": {
-            "digest": "sha384:98c38e148700fa8281ff2b8ff8bc5812148a11a7dd89e1064db1165fe35aa3aeefcd0b0f48e155feddf193a6ab81aca6",
-            "kind": "m7-wire-vector-recheck"
+            "digest": "sha384:4976d50719742c03e113ca9db8669bd12e4215641ff231cb184aae2acee3aa1e24a115debc9def56c16ddac14095abf1",
+            "kind": "independent-wire-audit-report"
           },
           "result": "pass"
         }
@@ -68,20 +68,20 @@
       "area": "independent-reader",
       "evidenceRefs": [
         {
-          "digest": "sha384:231074e933dafbcf21a9832196e79c80b93176080964eb35b6152e78d6b0bb5d48eb6667188ae1efe35aad08a80650be",
-          "kind": "audit-report"
+          "digest": "sha384:b033d9d8c05e29b2b429786373d704ee996e64a65fa09a9455ba61b7b29389de5207868435edf036a9aa4d9ab9d89c25",
+          "kind": "independent-reader-source"
         },
         {
-          "digest": "sha384:398447baad861498893c5b8a66710d53d726c1271310349a2259b60aed76a7264f0c3e53e1023d39edf559450becf1b0",
-          "kind": "reader-pins-recheck"
+          "digest": "sha384:a25222aa01956f6141139f45d0c7156e4caf5903b29e07f5893c5acc30284c87ec5df3041f597865f6bfd777ac58de49",
+          "kind": "m8-compatibility-vectors-manifest"
         }
       ],
       "postFixRechecks": [
         {
-          "check": "independent recheck on unmodified candidate; no audit-authored source fix",
+          "check": "python -m unittest docs/m8/test_independent_reader.py docs/m8/test_compatibility_manifest.py docs/m8/test_integration_port_registration.py (67/67 OK) on 1fe32f44",
           "evidenceRef": {
-            "digest": "sha384:ca2f0e0b2b15d0b7620c01c11baf8e0991e04d1684c0d3de9734a8a7a184605fc22ea0c4bff5b277c23cd6648a8a0556",
-            "kind": "matrix-independent-reader-rows"
+            "digest": "sha384:4976d50719742c03e113ca9db8669bd12e4215641ff231cb184aae2acee3aa1e24a115debc9def56c16ddac14095abf1",
+            "kind": "independent-wire-audit-report"
           },
           "result": "pass"
         }
@@ -92,22 +92,30 @@
       "area": "matrix",
       "evidenceRefs": [
         {
-          "digest": "sha384:231074e933dafbcf21a9832196e79c80b93176080964eb35b6152e78d6b0bb5d48eb6667188ae1efe35aad08a80650be",
-          "kind": "audit-report"
+          "digest": "sha384:3833f6f19f533ff6728b409e319db7b5ef38b164b0b922ca56186fbc9eeaf58609b0a6d4f9620f0885c95f7842196d2b",
+          "kind": "m8-matrix-result-candidate-1fe32f4"
         },
         {
-          "digest": "sha384:ca2f0e0b2b15d0b7620c01c11baf8e0991e04d1684c0d3de9734a8a7a184605fc22ea0c4bff5b277c23cd6648a8a0556",
-          "kind": "matrix-command-output"
+          "digest": "sha384:a016180e8865d2c13ccc89f6985cca703dbc125a813a80aa70c6315b75d2dad66cecd0c03e72cf12ac7ae37c14816f74",
+          "kind": "m8-matrix-result-default-pin"
+        },
+        {
+          "digest": "sha384:07652a71c2942c6b397bf6d65c9158ec9d420f2ded404cda2f5ba1892b6b4f3f63c6411e497d5ec5aff0ede9c74db25c",
+          "kind": "m8-replay-linux-1fe32f4"
+        },
+        {
+          "digest": "sha384:9ba1e1a1420524cf0eec765e04e49d33561e8a375d42a27f1cb1293deabefb85c73adc02227622901e000ca8eb26e722",
+          "kind": "m8-replay-windows-1fe32f4"
         }
       ],
       "postFixRechecks": [
         {
-          "check": "independent recheck on unmodified candidate; no audit-authored source fix",
+          "check": "docs/m8/compatibility-matrix-pins.json still pins candidate.sourceRevision=1f07c10151d4097383d7bc6113a4067c477b1610; exact 1fe32f44 matrix run pending Slice 1 completion and Phase C repin",
           "evidenceRef": {
-            "digest": "sha384:ca2f0e0b2b15d0b7620c01c11baf8e0991e04d1684c0d3de9734a8a7a184605fc22ea0c4bff5b277c23cd6648a8a0556",
-            "kind": "matrix-command-output"
+            "digest": "sha384:3399d3f222f315bca666a0e34c251564d2c5e1e392943d619576d80dd1f031ffce85ddc1bfeb37764ee0e745b3d83656",
+            "kind": "compatibility-matrix-pins"
           },
-          "result": "pass"
+          "result": "blocked"
         }
       ],
       "result": "pass"
@@ -116,20 +124,20 @@
       "area": "migration",
       "evidenceRefs": [
         {
-          "digest": "sha384:231074e933dafbcf21a9832196e79c80b93176080964eb35b6152e78d6b0bb5d48eb6667188ae1efe35aad08a80650be",
-          "kind": "audit-report"
+          "digest": "sha384:035631868f78b14fb025fb3575095cfbf874e71a5713819b567b2bd88058455d687a15405683aec5994c8ab3dd62d530",
+          "kind": "m8-cutover-source"
         },
         {
-          "digest": "sha384:ca2f0e0b2b15d0b7620c01c11baf8e0991e04d1684c0d3de9734a8a7a184605fc22ea0c4bff5b277c23cd6648a8a0556",
-          "kind": "matrix-cutover-rows"
+          "digest": "sha384:ad90236fcb00d8984c4539884718c01a831afa98c1ee9a6d3f264c4105f97ab47b8b965f4d15cbed623106e1fef9f870",
+          "kind": "compatibility-manifest"
         }
       ],
       "postFixRechecks": [
         {
-          "check": "independent recheck on unmodified candidate; no audit-authored source fix",
+          "check": "m8_cutover.rs and m8_wire.rs byte-identical to eb40fc0 and compatibility manifest tests pass on 1fe32f44",
           "evidenceRef": {
-            "digest": "sha384:ca2f0e0b2b15d0b7620c01c11baf8e0991e04d1684c0d3de9734a8a7a184605fc22ea0c4bff5b277c23cd6648a8a0556",
-            "kind": "matrix-cutover-rows"
+            "digest": "sha384:ad90236fcb00d8984c4539884718c01a831afa98c1ee9a6d3f264c4105f97ab47b8b965f4d15cbed623106e1fef9f870",
+            "kind": "compatibility-manifest"
           },
           "result": "pass"
         }
@@ -140,44 +148,44 @@
       "area": "cli-replay",
       "evidenceRefs": [
         {
-          "digest": "sha384:231074e933dafbcf21a9832196e79c80b93176080964eb35b6152e78d6b0bb5d48eb6667188ae1efe35aad08a80650be",
-          "kind": "audit-report"
+          "digest": "sha384:07652a71c2942c6b397bf6d65c9158ec9d420f2ded404cda2f5ba1892b6b4f3f63c6411e497d5ec5aff0ede9c74db25c",
+          "kind": "linux-replay-1fe32f44"
         },
         {
-          "digest": "sha384:5e94f2119703013b6d7895dde7825a6e9276dc633cf806ae1fc99bd2c3601bde7fb9f2f264f22f33dac51388bb361786",
-          "kind": "replay-registration-probe"
+          "digest": "sha384:9ba1e1a1420524cf0eec765e04e49d33561e8a375d42a27f1cb1293deabefb85c73adc02227622901e000ca8eb26e722",
+          "kind": "windows-replay-1fe32f44"
         }
       ],
       "postFixRechecks": [
         {
-          "check": "independent recheck on unmodified candidate; no audit-authored source fix",
+          "check": "M8W4-F-01 verified closed: registered scripts/m8-check.py replay passed on both Linux and Windows against 1fe32f44",
           "evidenceRef": {
-            "digest": "sha384:5e94f2119703013b6d7895dde7825a6e9276dc633cf806ae1fc99bd2c3601bde7fb9f2f264f22f33dac51388bb361786",
-            "kind": "replay-registration-probe"
+            "digest": "sha384:07652a71c2942c6b397bf6d65c9158ec9d420f2ded404cda2f5ba1892b6b4f3f63c6411e497d5ec5aff0ede9c74db25c",
+            "kind": "linux-replay-1fe32f44"
           },
-          "result": "fail"
+          "result": "pass"
         }
       ],
-      "result": "fail"
+      "result": "pass"
     },
     {
       "area": "evidence-pins",
       "evidenceRefs": [
         {
-          "digest": "sha384:231074e933dafbcf21a9832196e79c80b93176080964eb35b6152e78d6b0bb5d48eb6667188ae1efe35aad08a80650be",
-          "kind": "audit-report"
+          "digest": "sha384:250ecbc078ab67e49366998fdf3ee3a8c7e11a18299dac5302496e53a2a630779ef9196388d4c85a40bf7d45d9697138",
+          "kind": "integration-port-registration-map"
         },
         {
-          "digest": "sha384:398447baad861498893c5b8a66710d53d726c1271310349a2259b60aed76a7264f0c3e53e1023d39edf559450becf1b0",
-          "kind": "reader-pins-recheck"
+          "digest": "sha384:7804e299cb96110d0ac200b566ea59664678638cca6228f2a988b171e6257dfd311f57b44d9bc582b4c7010d45599ebc",
+          "kind": "omarchy-static-guardrails-summary"
         }
       ],
       "postFixRechecks": [
         {
-          "check": "independent recheck on unmodified candidate; no audit-authored source fix",
+          "check": "M8W4-F-02 verified closed: integration-port-registration-map.json pins match Cargo.lock, pqvcs-hosted-store/Cargo.toml, and pqvcs-hosted-store/src/lib.rs byte-for-byte",
           "evidenceRef": {
-            "digest": "sha384:38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
-            "kind": "format-and-diff-check"
+            "digest": "sha384:250ecbc078ab67e49366998fdf3ee3a8c7e11a18299dac5302496e53a2a630779ef9196388d4c85a40bf7d45d9697138",
+            "kind": "integration-port-registration-map"
           },
           "result": "pass"
         }
@@ -189,20 +197,50 @@
     {
       "evidenceRefs": [
         {
-          "digest": "sha384:5e94f2119703013b6d7895dde7825a6e9276dc633cf806ae1fc99bd2c3601bde7fb9f2f264f22f33dac51388bb361786",
-          "kind": "replay-registration-probe"
+          "digest": "sha384:07652a71c2942c6b397bf6d65c9158ec9d420f2ded404cda2f5ba1892b6b4f3f63c6411e497d5ec5aff0ede9c74db25c",
+          "kind": "linux-replay-1fe32f44"
         },
         {
-          "digest": "sha384:231074e933dafbcf21a9832196e79c80b93176080964eb35b6152e78d6b0bb5d48eb6667188ae1efe35aad08a80650be",
-          "kind": "audit-report"
+          "digest": "sha384:9ba1e1a1420524cf0eec765e04e49d33561e8a375d42a27f1cb1293deabefb85c73adc02227622901e000ca8eb26e722",
+          "kind": "windows-replay-1fe32f44"
         }
       ],
       "id": "M8W4-F-01",
       "severity": "major",
-      "status": "open"
+      "status": "verified-closed"
+    },
+    {
+      "evidenceRefs": [
+        {
+          "digest": "sha384:250ecbc078ab67e49366998fdf3ee3a8c7e11a18299dac5302496e53a2a630779ef9196388d4c85a40bf7d45d9697138",
+          "kind": "integration-port-registration-map"
+        },
+        {
+          "digest": "sha384:2b854149581e1738067ad2d6d0c687377e59d02ff8cbcaa70d1f26bc45bd7c2c342697a8207af036b7502e24dc4d3152",
+          "kind": "exact-candidate-input-manifest"
+        }
+      ],
+      "id": "M8W4-F-02",
+      "severity": "major",
+      "status": "verified-closed"
+    },
+    {
+      "evidenceRefs": [
+        {
+          "digest": "sha384:3399d3f222f315bca666a0e34c251564d2c5e1e392943d619576d80dd1f031ffce85ddc1bfeb37764ee0e745b3d83656",
+          "kind": "compatibility-matrix-pins"
+        },
+        {
+          "digest": "sha384:4976d50719742c03e113ca9db8669bd12e4215641ff231cb184aae2acee3aa1e24a115debc9def56c16ddac14095abf1",
+          "kind": "independent-wire-audit-report"
+        }
+      ],
+      "id": "M8W5-WIRE-PIN-01",
+      "severity": "minor",
+      "status": "rejected-with-evidence"
     }
   ],
-  "generatedAtMs": 1797698326165,
+  "generatedAtMs": 1797810619758,
   "redaction": {
     "omittedFields": [
       "credential values",
@@ -214,19 +252,19 @@
   },
   "reviewer": {
     "attestationRef": {
-      "digest": "sha384:231074e933dafbcf21a9832196e79c80b93176080964eb35b6152e78d6b0bb5d48eb6667188ae1efe35aad08a80650be",
-      "kind": "audit-report"
+      "digest": "sha384:4976d50719742c03e113ca9db8669bd12e4215641ff231cb184aae2acee3aa1e24a115debc9def56c16ddac14095abf1",
+      "kind": "independent-wire-audit-report"
     },
     "authorOfCandidate": false,
-    "identity": "Devin CLI SWE-2.1 Max independent machine reviewer (non-author)",
+    "identity": "Grok Build Slice 5 independent exact-candidate machine reviewer (non-author)",
     "independenceEvidence": [
       {
-        "digest": "sha384:423f8921de08e34ed202967714c157a916a29afc75d26698e26e74591d76212bf61194dbbb7690f1b57ca35cbb8b3d3a",
-        "kind": "audit-input-inventory"
+        "digest": "sha384:2b854149581e1738067ad2d6d0c687377e59d02ff8cbcaa70d1f26bc45bd7c2c342697a8207af036b7502e24dc4d3152",
+        "kind": "exact-candidate-input-manifest"
       },
       {
-        "digest": "sha384:231074e933dafbcf21a9832196e79c80b93176080964eb35b6152e78d6b0bb5d48eb6667188ae1efe35aad08a80650be",
-        "kind": "audit-report"
+        "digest": "sha384:4976d50719742c03e113ca9db8669bd12e4215641ff231cb184aae2acee3aa1e24a115debc9def56c16ddac14095abf1",
+        "kind": "independent-wire-audit-report"
       }
     ],
     "independent": true

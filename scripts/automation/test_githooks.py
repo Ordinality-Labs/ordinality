@@ -567,29 +567,40 @@ class GitHooksTest(unittest.TestCase):
 
 
 class PrePushLauncherTest(unittest.TestCase):
-    def extract_python_snippet(self, function_name):
-        hook_text = (ROOT / ".githooks" / "pre-push").read_text(encoding="utf-8")
+    def extract_python_snippet(self, function_name, hook_name="pre-push"):
+        hook_text = (ROOT / ".githooks" / hook_name).read_text(encoding="utf-8")
         pattern = rf"{function_name}\(\) \{{.*?-c '([^']+)'"
         match = re.search(pattern, hook_text, re.DOTALL)
-        self.assertIsNotNone(match, f"missing python snippet for {function_name}")
+        self.assertIsNotNone(match, f"missing python snippet for {hook_name}:{function_name}")
         return match.group(1)
+
+    def _write_child_script(self, temp_dir):
+        child_script = Path(temp_dir) / "child.py"
+        child_script.write_text(
+            "import json, os, sys, time\n"
+            "from pathlib import Path\n"
+            "time.sleep(0.2)\n"
+            "leaked = sorted(k for k in os.environ if k.startswith('GIT_'))\n"
+            "payload = {'leaked': leaked, 'args': sys.argv[2:]}\n"
+            "Path(sys.argv[1]).write_text(json.dumps(payload), encoding='utf-8')\n"
+            "print('child-stdout-line')\n"
+            "print('child-stderr-line', file=sys.stderr)\n"
+            "sys.exit(42)\n",
+            encoding="utf-8",
+        )
+        return child_script
+
+    def _git_polluted_env(self, temp_dir):
+        env = os.environ.copy()
+        env["GIT_DIR"] = str(Path(temp_dir) / "fake.git")
+        env["GIT_WORK_TREE"] = str(temp_dir)
+        return env
 
     def test_pre_push_launchers_block_strip_git_env_and_propagate_exit_code(self):
         with tempfile.TemporaryDirectory() as temp:
             marker = Path(temp) / "finished.txt"
-            child_script = Path(temp) / "child.py"
-            child_script.write_text(
-                "import os, sys, time\n"
-                "from pathlib import Path\n"
-                "time.sleep(0.2)\n"
-                "leaked = sorted(k for k in os.environ if k.startswith('GIT_'))\n"
-                "Path(sys.argv[1]).write_text(','.join(leaked), encoding='utf-8')\n"
-                "sys.exit(42)\n",
-                encoding="utf-8",
-            )
-            env = os.environ.copy()
-            env["GIT_DIR"] = str(Path(temp) / "fake.git")
-            env["GIT_WORK_TREE"] = str(temp)
+            child_script = self._write_child_script(temp)
+            env = self._git_polluted_env(temp)
 
             for func_name, extra_args in (
                 ("without_hook_git_environment", []),
@@ -598,7 +609,7 @@ class PrePushLauncherTest(unittest.TestCase):
                 with self.subTest(function=func_name):
                     if marker.exists():
                         marker.unlink()
-                    snippet = self.extract_python_snippet(func_name)
+                    snippet = self.extract_python_snippet(func_name, hook_name="pre-push")
                     result = subprocess.run(
                         [
                             sys.executable,
@@ -608,12 +619,106 @@ class PrePushLauncherTest(unittest.TestCase):
                             sys.executable,
                             str(child_script),
                             str(marker),
+                            "-m",
+                            "unittest",
                         ],
                         env=env,
                         capture_output=True,
                         text=True,
                     )
                     self.assertTrue(marker.exists(), "launcher returned before child finished")
-                    self.assertEqual(marker.read_text(encoding="utf-8"), "")
+                    self.assertEqual(
+                        marker.read_text(encoding="utf-8"),
+                        '{"leaked": [], "args": ["-m", "unittest"]}',
+                    )
+                    self.assertIn("child-stdout-line", result.stdout)
+                    self.assertIn("child-stderr-line", result.stderr)
+                    self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
+
+    def test_pre_commit_launcher_blocks_strips_git_env_and_propagates_exit_code(self):
+        with tempfile.TemporaryDirectory() as temp:
+            marker = Path(temp) / "finished.txt"
+            child_script = self._write_child_script(temp)
+            env = self._git_polluted_env(temp)
+            snippet = self.extract_python_snippet(
+                "without_hook_git_environment", hook_name="pre-commit"
+            )
+            forwarded = ["-m", "unittest", "discover", "-s", "scripts/automation"]
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    snippet,
+                    sys.executable,
+                    str(child_script),
+                    str(marker),
+                    *forwarded,
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertTrue(marker.exists(), "launcher returned before child finished")
+            self.assertEqual(
+                marker.read_text(encoding="utf-8"),
+                '{"leaked": [], "args": ["-m", "unittest", "discover", "-s", "scripts/automation"]}',
+            )
+            self.assertIn("child-stdout-line", result.stdout)
+            self.assertIn("child-stderr-line", result.stderr)
+            self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
+
+    def test_hook_launchers_windows_branch_uses_subprocess_run_and_propagates_exit_code(self):
+        windows_harness = (
+            "import os, subprocess, sys\n"
+            "snippet = sys.argv[1]\n"
+            "sys.argv = ['-c', *sys.argv[2:]]\n"
+            "os.name = 'nt'\n"
+            "def _forbid_execvp(*_args, **_kwargs):\n"
+            "    raise AssertionError('os.execvp must not be called when os.name == \"nt\"')\n"
+            "os.execvp = _forbid_execvp\n"
+            "exec(compile(snippet, '<hook-launcher>', 'exec'), {})\n"
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            marker = Path(temp) / "finished.txt"
+            child_script = self._write_child_script(temp)
+            env = self._git_polluted_env(temp)
+
+            cases = (
+                ("pre-commit", "without_hook_git_environment", []),
+                ("pre-push", "without_hook_git_environment", []),
+                ("pre-push", "without_hook_git_environment_command", ["hook-environment-launcher"]),
+            )
+            for hook_name, func_name, extra_args in cases:
+                with self.subTest(hook=hook_name, function=func_name):
+                    if marker.exists():
+                        marker.unlink()
+                    snippet = self.extract_python_snippet(func_name, hook_name=hook_name)
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            "-c",
+                            windows_harness,
+                            snippet,
+                            *extra_args,
+                            sys.executable,
+                            str(child_script),
+                            str(marker),
+                            "-m",
+                            "unittest",
+                        ],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertTrue(
+                        marker.exists(),
+                        f"{hook_name}:{func_name} Windows branch returned before child finished",
+                    )
+                    self.assertEqual(
+                        marker.read_text(encoding="utf-8"),
+                        '{"leaked": [], "args": ["-m", "unittest"]}',
+                    )
+                    self.assertIn("child-stdout-line", result.stdout)
+                    self.assertIn("child-stderr-line", result.stderr)
                     self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
 

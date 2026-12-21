@@ -1,22 +1,15 @@
 //! Property tests for the object stores (design.md Properties 6 and 7).
 
 use crate::reference;
+use crate::spec_records::alg_name;
 use crate::strategies;
 use crate::test_dir;
 
-use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::store::{FsStore, MemoryStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 use proptest::prelude::*;
 use strategies::*;
 use test_dir::TestDir;
-
-fn alg_name(alg: HashAlgorithm) -> &'static str {
-    match alg {
-        HashAlgorithm::Sha384 => "sha384",
-        HashAlgorithm::Sha512 => "sha512",
-    }
-}
 
 /// Canonical bytes of any object kind a store accepts.
 fn object_bytes() -> impl Strategy<Value = Vec<u8>> {

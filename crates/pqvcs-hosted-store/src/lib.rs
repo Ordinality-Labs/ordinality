@@ -44,6 +44,8 @@ pub const MAX_ID_BYTES: usize = 128;
 pub const MAX_RECORD_BYTES: usize = 16_777_216;
 /// Maximum outbox items attached to one commit.
 pub const MAX_OUTBOX_ITEMS: usize = 256;
+/// Default lease duration before an orphaned pending reservation may be reaped.
+pub const DEFAULT_PENDING_RESERVATION_TTL: Duration = Duration::from_secs(30);
 
 const SCHEMA_SQL: &str = "
 CREATE SCHEMA IF NOT EXISTS pqvcs_hosted_store;
@@ -86,6 +88,7 @@ pub struct StoreConfig {
     leaf_certificate_pin: Option<[u8; 48]>,
     connect_timeout: Duration,
     statement_timeout: Duration,
+    pending_reservation_ttl: Duration,
     max_object_bytes: usize,
     max_read_bytes: usize,
 }
@@ -104,6 +107,7 @@ impl fmt::Debug for StoreConfig {
             )
             .field("connect_timeout", &self.connect_timeout)
             .field("statement_timeout", &self.statement_timeout)
+            .field("pending_reservation_ttl", &self.pending_reservation_ttl)
             .field("max_object_bytes", &self.max_object_bytes)
             .field("max_read_bytes", &self.max_read_bytes)
             .finish()
@@ -145,9 +149,20 @@ impl StoreConfig {
             leaf_certificate_pin: None,
             connect_timeout,
             statement_timeout,
+            pending_reservation_ttl: DEFAULT_PENDING_RESERVATION_TTL,
             max_object_bytes,
             max_read_bytes,
         })
+    }
+
+    /// Sets the lease duration after which an orphaned pending reservation may
+    /// be reaped by a subsequent reservation on the same `(operation, subject)`.
+    pub fn with_pending_reservation_ttl(mut self, ttl: Duration) -> Result<Self, StoreConfigError> {
+        if ttl.is_zero() {
+            return Err(StoreConfigError::Invalid);
+        }
+        self.pending_reservation_ttl = ttl;
+        Ok(self)
     }
 
     /// Adds a PEM root certificate while retaining platform trust roots.
@@ -232,6 +247,14 @@ impl PgHostedStore {
             scope,
             scope_key: sha384(&preimage),
         })
+    }
+
+    /// Returns the domain-separated partition key derived from the validated
+    /// hosted scope that scopes every durable row owned by this adapter. The
+    /// value is not a secret or tenant payload, and is suitable for comparing
+    /// scope-bound configuration or binding scoped operations evidence.
+    pub const fn scope_key(&self) -> [u8; 48] {
+        self.scope_key
     }
 
     /// Performs the real PostgreSQL SSLRequest upgrade on a fresh TCP
@@ -797,6 +820,15 @@ pub trait HostedStateStore {
     ) -> Result<PendingResolution, StorageFailure>;
 }
 
+/// Audit payload replay boundary used when a service opens its transaction
+/// coordinator after restart. Rows are returned in durable insertion order for
+/// one audit subject. Interpreting their payload contract remains the service
+/// boundary's responsibility.
+pub trait HostedAuditReplay {
+    /// Reads the audit payloads recorded for one audit subject in insertion order.
+    fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure>;
+}
+
 impl HostedStateStore for PgHostedStore {
     fn load(&mut self, subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
         check_record(subject)?;
@@ -1001,6 +1033,23 @@ fn append_records(
     }
     Ok(())
 }
+impl HostedAuditReplay for PgHostedStore {
+    fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
+        check_record(subject)?;
+        let mut fresh = self.connect()?;
+        let rows = fresh
+            .query(
+                "SELECT payload FROM pqvcs_hosted_store.audit WHERE scope_key=$1 AND subject=$2 ORDER BY audit_id ASC",
+                &[&&self.scope_key[..], &subject],
+            )
+            .map_err(map_pg_error)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| row.get::<_, Vec<u8>>(0))
+            .collect())
+    }
+}
+
 fn check_file(path: &StoragePath) -> Result<(), StorageFailure> {
     if path.is_root() {
         Err(StorageFailure::InvalidPath)
