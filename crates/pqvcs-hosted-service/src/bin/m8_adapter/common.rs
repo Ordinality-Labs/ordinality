@@ -398,7 +398,7 @@ pub(crate) fn tls_client_for_server(
         credential,
         &material,
         trust,
-        &binding.service_identity,
+        &server_binding.service_identity,
     )
     .map_err(|error| format!("ERR_M8_ADAPTER_PREREQUISITE: TLS client pin invalid: {error}"))
 }
@@ -446,13 +446,34 @@ pub(crate) fn validate_positive_endpoint_record(
     Ok((digest_text(fact.as_bytes()), fact))
 }
 
+pub(crate) fn case_wire_scope(base: &WireScope, label: &str) -> Result<WireScope, String> {
+    let candidate = format!("{}/{label}", base.target);
+    let target = if candidate.len() <= 256 {
+        candidate
+    } else {
+        format!(
+            "case/{}",
+            hex_lower(&sha384(candidate.as_bytes()))[..32].to_owned()
+        )
+    };
+    WireScope::new(
+        base.team,
+        base.repository,
+        base.authority_journal,
+        base.target_log,
+        target,
+    )
+    .map_err(|err| format!("ERR_M8_ADAPTER_CASE: invalid case scope: {err}"))
+}
+
 pub(crate) fn probe_payload(
     logical_id: &str,
+    wire_scope: &WireScope,
 ) -> Result<(&'static str, Vec<u8>, &'static str), String> {
     match logical_id {
         "SVC-HOSTED-01" => Ok(("policy-fetch", Vec::new(), "hosted-control-plane-reread")),
         "BACKUP-CUSTODY-01" => {
-            let scope = sha384(b"m8-network-backup-journal-head-scope");
+            let scope = pqvcs_hosted_service::ingress::canonical_scope_digest(wire_scope);
             Ok((
                 "status",
                 backup_encode_request(ACTION_JOURNAL_HEAD, |out| {
@@ -536,7 +557,7 @@ pub(crate) fn perform_channel_probe(
     let scope = runtime.scope.clone().ok_or_else(|| {
         "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
     })?;
-    let (operation, payload, kind) = probe_payload(&binding.logical_id)?;
+    let (operation, payload, kind) = probe_payload(&binding.logical_id, &scope)?;
     let request_id = format!(
         "{case_id}-{}-{}",
         binding.logical_id,

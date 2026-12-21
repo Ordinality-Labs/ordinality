@@ -978,10 +978,12 @@ name = "pqvcs-hosted-store"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "hex",
  "native-tls",
  "postgres",
  "postgres-native-tls",
  "pqvcs-server-core",
+ "serde_json",
 ]
 
 [[package]]

@@ -663,6 +663,7 @@ fn decode_store_export(bytes: &[u8]) -> TestStore {
             revision,
             fence: FenceToken::new(fence),
         }),
+        journal: BTreeMap::new(),
         pending,
         ..TestStore::default()
     }

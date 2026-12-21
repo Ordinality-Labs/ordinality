@@ -6,23 +6,17 @@
 //! `tests/reference/history.rs`.
 
 use crate::reference;
+use crate::spec_records::alg_name;
 use crate::strategies;
 
 use pqvcs_kernel::crypto::{PublicKey, SigAlgorithm};
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{ConflictOrigin, ConflictSide, EntryKind};
 use proptest::prelude::*;
 use reference::encoding::{object_id, Field};
 use reference::history as spec;
 use reference::keys as spec_keys;
 use strategies::{history_record, HistoryRecord};
-
-fn alg_name(alg: HashAlgorithm) -> &'static str {
-    match alg {
-        HashAlgorithm::Sha384 => "sha384",
-        HashAlgorithm::Sha512 => "sha512",
-    }
-}
 
 fn id(id: &ObjectId) -> Vec<Field> {
     object_id(alg_name(id.alg()), id.digest())
