@@ -1470,3 +1470,361 @@ fn text_conflict_edit_then_save_auto_resolution_still_works() {
     let verify = sor.run(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
+
+#[cfg(unix)]
+#[test]
+fn resolve_tool_releases_lock_so_concurrent_commands_succeed() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let sor = Sor::new("resolve-tool-concurrent-lock");
+    create_two_text_conflicts(&sor);
+
+    let tool_dir = TestDir::new("resolve-tool-lock-script");
+    let ready_file = tool_dir.path().join("ready");
+    let proceed_file = tool_dir.path().join("proceed");
+    let script = tool_dir.path().join("pause-merge.sh");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nset -e\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ \"$i\" -lt 200 ]; do\n  sleep 0.05\n  i=$((i + 1))\ndone\ntest -f '{}'\nprintf 'merged-concurrent\\n' > \"$4\"\n",
+            ready_file.display(),
+            proceed_file.display(),
+            proceed_file.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let template = format!("{} $BASE $LOCAL $REMOTE $MERGED", script.display());
+    let mut child = sor
+        .command(["resolve", "--tool", "custom", "a.txt"])
+        .env("ORD_MERGETOOL", &template)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready_file.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for merge tool script to start"
+        );
+        if let Some(status) = child.try_wait().unwrap() {
+            let out = child.wait_with_output().unwrap();
+            panic!(
+                "merge tool exited early ({status}): stdout={}, stderr={}",
+                text(&out.stdout),
+                text(&out.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Concurrent read and write commands must succeed immediately while the merge tool is open.
+    for args in [
+        vec!["log"],
+        vec!["status"],
+        vec!["who"],
+        vec!["verify"],
+        vec!["resolve", "--list"],
+    ] {
+        let out = sor.run(args.clone());
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "concurrent `ord {}` failed: {}",
+            args.join(" "),
+            text(&out.stderr)
+        );
+        assert!(
+            !text(&out.stderr).contains("locked"),
+            "concurrent `ord {}` hit lock error: {}",
+            args.join(" "),
+            text(&out.stderr)
+        );
+    }
+
+    fs::write(&proceed_file, b"go").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        fs::read(sor.work().join("a.txt")).unwrap(),
+        b"merged-concurrent\n"
+    );
+    assert_eq!(root_entry_kind(&sor, b"a.txt"), Some(EntryKind::File));
+    assert_eq!(root_entry_kind(&sor, b"b.txt"), Some(EntryKind::Conflict));
+
+    let verify = sor.run(["verify"]);
+    assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
+}
+
+#[cfg(unix)]
+#[test]
+fn resolve_tool_multi_file_abort_preserves_earlier_committed_resolutions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sor = Sor::new("resolve-tool-multi-abort");
+    create_two_text_conflicts(&sor);
+    let orig_b = fs::read(sor.work().join("b.txt")).unwrap();
+    let ops_before = op_count(&sor);
+
+    let tool_dir = TestDir::new("resolve-tool-abort-script");
+    let marker_file = tool_dir.path().join("first_done");
+    let script = tool_dir.path().join("abort-second.sh");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nset -e\nif [ ! -f '{}' ]; then\n  touch '{}'\n  printf 'resolved-first\\n' > \"$4\"\n  exit 0\nfi\nexit 1\n",
+            marker_file.display(),
+            marker_file.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let template = format!("{} $BASE $LOCAL $REMOTE $MERGED", script.display());
+    let out = sor
+        .command(["resolve", "--tool", "custom", "--all"])
+        .env("ORD_MERGETOOL", &template)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+
+    let stdout = text(&out.stdout);
+    let stderr = text(&out.stderr);
+    assert!(stdout.contains("[1/2]"), "{stdout}");
+    assert!(stdout.contains("[2/2]"), "{stdout}");
+    assert!(stdout.contains("resolved a.txt"), "{stdout}");
+    assert!(
+        stdout.contains("saved 1 resolved file(s): a.txt"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("remaining conflict(s) (1): b.txt"),
+        "{stdout}"
+    );
+    assert!(stderr.contains("exit status 1"), "{stderr}");
+
+    // First file is committed on disk and in the operation log; second stays conflicted.
+    assert_eq!(
+        fs::read(sor.work().join("a.txt")).unwrap(),
+        b"resolved-first\n"
+    );
+    assert_eq!(root_entry_kind(&sor, b"a.txt"), Some(EntryKind::File));
+    assert_eq!(root_entry_kind(&sor, b"b.txt"), Some(EntryKind::Conflict));
+    assert_eq!(fs::read(sor.work().join("b.txt")).unwrap(), orig_b);
+    assert!(op_count(&sor) > ops_before);
+
+    let verify = sor.run(["verify"]);
+    assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
+
+    // Undoing the per-file commit cleanly restores the first conflict.
+    let undo = sor.run(["undo"]);
+    assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
+    assert_eq!(root_entry_kind(&sor, b"a.txt"), Some(EntryKind::Conflict));
+    assert_eq!(root_entry_kind(&sor, b"b.txt"), Some(EntryKind::Conflict));
+
+    let verify_after_undo = sor.run(["verify"]);
+    assert_eq!(
+        verify_after_undo.status.code(),
+        Some(0),
+        "{}",
+        text(&verify_after_undo.stderr)
+    );
+}
+
+#[test]
+fn resolve_tool_preflight_rejects_unknown_tool_and_non_text_on_dirty_tree_without_snapshotting() {
+    let sor = Sor::new("resolve-tool-preflight");
+    init_repo(&sor);
+    write_work(&sor, "a.txt", b"before\n");
+    write_work(&sor, "blob.bin", b"\x00before");
+    write_work(&sor, "dirty.txt", b"clean\n");
+    with_write_repo(&sor, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+    let run_hex = record_agent_run(&sor, [0x93; 16], || {
+        write_work(&sor, "a.txt", b"after\n");
+        write_work(&sor, "blob.bin", b"\x00after");
+    });
+    write_work(&sor, "a.txt", b"current\n");
+    write_work(&sor, "blob.bin", b"\x00current");
+    with_write_repo(&sor, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+    let undo = sor.run(["undo", "--run", &run_hex, "--yes"]);
+    assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
+
+    // Dirty an unrelated file on disk before testing preflight rejections.
+    write_work(&sor, "dirty.txt", b"uncommitted edit\n");
+    let ops_before = op_count(&sor);
+
+    // Unknown tool name must fail even when $ORD_MERGETOOL is set, recording no snapshot.
+    let unknown = sor
+        .command(["resolve", "--tool", "unknown_name", "a.txt"])
+        .env("ORD_MERGETOOL", "mymerge $BASE $LOCAL $REMOTE $MERGED")
+        .output()
+        .unwrap();
+    assert_eq!(unknown.status.code(), Some(1));
+    let unknown_err = text(&unknown.stderr);
+    assert!(
+        unknown_err.contains("unknown merge tool 'unknown_name'"),
+        "{unknown_err}"
+    );
+    assert!(!unknown_err.contains("recorded operation"), "{unknown_err}");
+    assert_eq!(op_count(&sor), ops_before);
+
+    // Explicit `custom` and `env` without $ORD_MERGETOOL must fail with zero ops recorded.
+    for selector in ["custom", "env"] {
+        let missing_env = sor
+            .command(["resolve", "--tool", selector, "a.txt"])
+            .env_remove("ORD_MERGETOOL")
+            .output()
+            .unwrap();
+        assert_eq!(missing_env.status.code(), Some(1));
+        let err = text(&missing_env.stderr);
+        assert!(err.contains("ORD_MERGETOOL"), "{err}");
+        assert!(!err.contains("recorded operation"), "{err}");
+        assert_eq!(op_count(&sor), ops_before);
+    }
+
+    // Non-text conflict on a dirty working copy must fail before snapshotting (no RecordedThenFailed).
+    let binary = sor.run(["resolve", "--tool", "vimdiff", "blob.bin"]);
+    assert_eq!(binary.status.code(), Some(1));
+    let binary_err = text(&binary.stderr);
+    assert!(binary_err.contains("binary"), "{binary_err}");
+    assert!(!binary_err.contains("recorded operation"), "{binary_err}");
+    assert!(!binary_err.contains("ord undo"), "{binary_err}");
+    assert_eq!(op_count(&sor), ops_before);
+
+    assert_eq!(
+        fs::read(sor.work().join("dirty.txt")).unwrap(),
+        b"uncommitted edit\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn resolve_tool_preserves_prior_manual_on_disk_edits_and_includes_filename_stem() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sor = Sor::new("resolve-tool-manual-edits");
+    create_two_text_conflicts(&sor);
+
+    // User makes partial manual edits to `a.txt` on disk before launching a merge tool.
+    write_work(&sor, "a.txt", b"partial manual edit\n");
+
+    let tool_dir = TestDir::new("resolve-tool-manual-script");
+    let captured_initial = tool_dir.path().join("initial_output.txt");
+    let captured_names = tool_dir.path().join("temp_names.txt");
+    let script = tool_dir.path().join("inspect-merge.sh");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nset -e\ncp \"$4\" '{}'\nprintf '%s\\n%s\\n%s\\n%s\\n' \"$(basename \"$1\")\" \"$(basename \"$2\")\" \"$(basename \"$3\")\" \"$(basename \"$4\")\" > '{}'\nprintf 'final-after-manual\\n' > \"$4\"\n",
+            captured_initial.display(),
+            captured_names.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let template = format!("{} $BASE $LOCAL $REMOTE $MERGED", script.display());
+    let out = sor
+        .command(["resolve", "--tool", "env", "a.txt"])
+        .env("ORD_MERGETOOL", &template)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+
+    // Initial output file passed to merge tool must contain the user's on-disk edits.
+    assert_eq!(
+        fs::read(&captured_initial).unwrap(),
+        b"partial manual edit\n"
+    );
+
+    // Temporary merge filenames must include the sanitized filename stem.
+    let names = fs::read_to_string(&captured_names).unwrap();
+    let lines: Vec<&str> = names.lines().collect();
+    assert_eq!(
+        lines,
+        vec!["a.base.txt", "a.current.txt", "a.other.txt", "a.output.txt"]
+    );
+
+    assert_eq!(
+        fs::read(sor.work().join("a.txt")).unwrap(),
+        b"final-after-manual\n"
+    );
+    assert_eq!(root_entry_kind(&sor, b"a.txt"), Some(EntryKind::File));
+
+    let verify = sor.run(["verify"]);
+    assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
+}
+
+#[cfg(unix)]
+#[test]
+fn resolve_tool_refuses_to_overwrite_concurrent_resolution() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let sor = Sor::new("resolve-tool-concurrent-conflict");
+    create_two_text_conflicts(&sor);
+
+    let tool_dir = TestDir::new("resolve-tool-conflict-script");
+    let ready_file = tool_dir.path().join("ready");
+    let proceed_file = tool_dir.path().join("proceed");
+    let script = tool_dir.path().join("pause-conflict.sh");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nset -e\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ \"$i\" -lt 200 ]; do\n  sleep 0.05\n  i=$((i + 1))\ndone\ntest -f '{}'\nprintf 'stale-tool-output\\n' > \"$4\"\n",
+            ready_file.display(),
+            proceed_file.display(),
+            proceed_file.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let template = format!("{} $BASE $LOCAL $REMOTE $MERGED", script.display());
+    let child = sor
+        .command(["resolve", "--tool", "custom", "a.txt"])
+        .env("ORD_MERGETOOL", &template)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready_file.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for merge tool script to start"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Concurrently resolve `a.txt` with `--take current` while the merge tool is open.
+    let take = sor.run(["resolve", "--take", "current", "a.txt"]);
+    assert_eq!(take.status.code(), Some(0), "{}", text(&take.stderr));
+    let taken_content = fs::read(sor.work().join("a.txt")).unwrap();
+
+    // Let the merge tool exit 0 with stale merged output.
+    fs::write(&proceed_file, b"go").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("already resolved or modified by another command"),
+        "{stderr}"
+    );
+
+    // The concurrent `--take current` resolution must remain intact.
+    assert_eq!(fs::read(sor.work().join("a.txt")).unwrap(), taken_content);
+    assert_eq!(root_entry_kind(&sor, b"a.txt"), Some(EntryKind::File));
+
+    let verify = sor.run(["verify"]);
+    assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
+}

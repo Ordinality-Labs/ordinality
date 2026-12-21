@@ -10,8 +10,15 @@ from authority or evidence replay.
 
 from __future__ import annotations
 
-import hashlib
+import sys
+from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+
+_DOCS_DIR = str(Path(__file__).resolve().parents[1])
+if _DOCS_DIR not in sys.path:
+    sys.path.insert(0, _DOCS_DIR)
+
+from wire_cursor_common import ByteCursor, OffsetError, sha384_digest as sha384  # noqa: E402
 
 ZERO48 = b"\x00" * 48
 CHANGE_PROOF_V1_TAG = b"pqvcs/change-proof/v1\x00"
@@ -73,10 +80,6 @@ EVIDENCE_KIND_NAMES = {
 }
 
 
-def sha384(data: bytes) -> bytes:
-    return hashlib.sha384(data).digest()
-
-
 def u32(value: int) -> bytes:
     return value.to_bytes(4, "big", signed=False)
 
@@ -93,12 +96,8 @@ def domain_digest(domain: bytes, preimage: bytes) -> bytes:
     return sha384(domain + preimage)
 
 
-class PrimitiveError(Exception):
-    def __init__(self, kind: str, field: str, offset: int):
-        super().__init__(f"{kind} at {field} byte {offset}")
-        self.kind = kind
-        self.field = field
-        self.offset = offset
+class PrimitiveError(OffsetError):
+    pass
 
 
 class WireError(Exception):
@@ -115,26 +114,15 @@ class WireError(Exception):
         self.detail = detail
 
 
-class TransitionVectorError(Exception):
+class TransitionVectorError(OffsetError):
     """Roster-transition vector refusal in the M7 kind/field/offset vocabulary."""
-
-    def __init__(self, kind: str, field: str, offset: int):
-        super().__init__(f"{kind} at {field} byte {offset}")
-        self.kind = kind
-        self.field = field
-        self.offset = offset
 
 
 def transition_error(kind: str, field: str, offset: int) -> TransitionVectorError:
     return TransitionVectorError(kind, field, offset)
 
 
-class Cursor:
-    def __init__(self, data: bytes, base: int = 0):
-        self.data = data
-        self.pos = 0
-        self.base = base
-
+class Cursor(ByteCursor):
     def absolute(self) -> int:
         return self.base + self.pos
 

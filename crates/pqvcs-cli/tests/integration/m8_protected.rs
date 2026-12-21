@@ -55,9 +55,27 @@ fn run_evidence_helper(
 fn compose_with_ord(
     v1_proof: &Path,
     artifact: &Path,
-    trust_anchors: &Path,
+    signer_anchors: &Path,
     output: &Path,
     external: bool,
+) -> Output {
+    compose_with_ord_anchors(
+        v1_proof,
+        artifact,
+        signer_anchors,
+        output,
+        external,
+        Some(&artifact.join("trust-anchors.bin")),
+    )
+}
+
+fn compose_with_ord_anchors(
+    v1_proof: &Path,
+    artifact: &Path,
+    signer_anchors: &Path,
+    output: &Path,
+    external: bool,
+    witness_anchors: Option<&Path>,
 ) -> Output {
     let mut command = Command::new(binary());
     command
@@ -70,20 +88,26 @@ fn compose_with_ord(
         .arg("--evaluation-time")
         .arg("150")
         .arg("--trust-anchors")
-        .arg(trust_anchors)
+        .arg(signer_anchors)
         .arg("--output")
         .arg(output);
+    if let Some(anchors) = witness_anchors {
+        command.arg("--witness-trust-anchors").arg(anchors);
+    }
     if external {
         command.arg("--object-root").arg(artifact.join("objects"));
     }
     command.output().unwrap()
 }
 
-fn verify_proof(proof: &Path, objects: Option<&Path>) -> Output {
+fn verify_proof(proof: &Path, objects: Option<&Path>, trust_anchors: Option<&Path>) -> Output {
     let mut command = Command::new(binary());
     command.args(["proof", "verify"]).arg(proof);
     if let Some(objects) = objects {
         command.arg("--object-root").arg(objects);
+    }
+    if let Some(anchors) = trust_anchors {
+        command.arg("--witness-trust-anchors").arg(anchors);
     }
     command
         .arg("--evaluation-time")
@@ -113,10 +137,12 @@ fn write_replay_export(
     name: &str,
     proof: &Path,
     object_source: Option<&Path>,
+    trust_anchors: &Path,
 ) -> PathBuf {
     let export = dir.join(name);
     fs::create_dir(&export).unwrap();
     fs::copy(proof, export.join("change.ocp")).unwrap();
+    fs::copy(trust_anchors, export.join("trust-anchors.bin")).unwrap();
     if let Some(object_source) = object_source {
         let objects = export.join("objects");
         fs::create_dir(&objects).unwrap();
@@ -239,14 +265,23 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
         fs::copy(&entry, replay_objects.join(entry.file_name().unwrap())).unwrap();
     }
     let before = tree_snapshot(&replay_dir);
-    let first = verify_proof(&replay_proof, Some(&replay_objects));
+    let external_anchors = external_artifact.join("trust-anchors.bin");
+    let first = verify_proof(
+        &replay_proof,
+        Some(&replay_objects),
+        Some(&external_anchors),
+    );
     assert!(
         first.status.success(),
         "external verify stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&first.stdout),
         String::from_utf8_lossy(&first.stderr)
     );
-    let second = verify_proof(&replay_proof, Some(&replay_objects));
+    let second = verify_proof(
+        &replay_proof,
+        Some(&replay_objects),
+        Some(&external_anchors),
+    );
     assert!(second.status.success());
     assert_eq!(first.stdout, second.stdout);
     assert!(String::from_utf8_lossy(&first.stdout).contains("\"accepted\":true"));
@@ -268,14 +303,15 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
         String::from_utf8_lossy(&compose.stdout),
         String::from_utf8_lossy(&compose.stderr)
     );
-    let first = verify_proof(&inline_proof, None);
+    let inline_anchors = inline_artifact.join("trust-anchors.bin");
+    let first = verify_proof(&inline_proof, None, Some(&inline_anchors));
     assert!(
         first.status.success(),
         "inline verify stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&first.stdout),
         String::from_utf8_lossy(&first.stderr)
     );
-    let second = verify_proof(&inline_proof, None);
+    let second = verify_proof(&inline_proof, None, Some(&inline_anchors));
     assert!(second.status.success());
     assert_eq!(first.stdout, second.stdout);
 
@@ -285,8 +321,15 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
             "external-export",
             &external_proof,
             Some(&external_artifact.join("objects")),
+            &external_anchors,
         ),
-        write_replay_export(dir.path(), "inline-export", &inline_proof, None),
+        write_replay_export(
+            dir.path(),
+            "inline-export",
+            &inline_proof,
+            None,
+            &inline_anchors,
+        ),
     ];
     let replay = run_replay_runner(&workspace_root(), &exports);
     assert!(
@@ -314,10 +357,35 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
 #[test]
 fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
     let dir = TestDir::new("m8-protected-negatives");
-    let (v1, base, base_anchors) = prepare_case(&dir, "base", false, b"base witness evidence");
+    let (v1, base, base_signer_anchors) =
+        prepare_case(&dir, "base", false, b"base witness evidence");
+    let base_witness_anchors = base.join("trust-anchors.bin");
     let protected = dir.path().join("protected.ocp");
-    let compose = compose_with_ord(&v1, &base, &base_anchors, &protected, true);
+    let compose = compose_with_ord(&v1, &base, &base_signer_anchors, &protected, true);
     assert!(compose.status.success(), "{compose:?}");
+
+    // Without witness trust anchors, both `ord proof protect` and `ord proof verify` must fail closed.
+    let no_anchor_out = dir.path().join("no-anchor.ocp");
+    let no_anchor_compose =
+        compose_with_ord_anchors(&v1, &base, &base_signer_anchors, &no_anchor_out, true, None);
+    assert!(
+        !no_anchor_compose.status.success(),
+        "protect without trust anchors must fail closed: {no_anchor_compose:?}"
+    );
+    assert!(!no_anchor_out.exists());
+
+    let no_anchor_verify = verify_proof(&protected, Some(&base.join("objects")), None);
+    assert_eq!(
+        no_anchor_verify.status.code(),
+        Some(1),
+        "{no_anchor_verify:?}"
+    );
+    let no_anchor_text = String::from_utf8_lossy(&no_anchor_verify.stdout);
+    assert!(
+        no_anchor_text.contains("\"code\":\"ERR_PCC_WITNESS_MISMATCH\""),
+        "{no_anchor_text}"
+    );
+    assert!(!no_anchor_text.contains("\"accepted\":true"));
 
     let missing_dir = dir.path().join("missing-objects");
     fs::create_dir(&missing_dir).unwrap();
@@ -330,7 +398,7 @@ fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
     let start = metadata.find(key).unwrap() + key.len();
     let receipt = metadata[start..start + 96].to_owned();
     fs::remove_file(missing_dir.join(receipt)).unwrap();
-    let missing = verify_proof(&protected, Some(&missing_dir));
+    let missing = verify_proof(&protected, Some(&missing_dir), Some(&base_witness_anchors));
     assert_eq!(missing.status.code(), Some(2), "{missing:?}");
     assert!(String::from_utf8_lossy(&missing.stdout).contains("\"status\":\"incomplete\""));
 
@@ -397,6 +465,7 @@ fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
     let mismatch = verify_proof(
         &substituted.join("proof.ocp"),
         Some(&substituted.join("objects")),
+        Some(&substituted.join("trust-anchors.bin")),
     );
     assert_eq!(mismatch.status.code(), Some(1), "{mismatch:?}");
     let text = String::from_utf8_lossy(&mismatch.stdout);
@@ -422,6 +491,8 @@ fn m8_protected_refuses_forged_signatures_and_missing_trust_anchors() {
         .arg(artifact.join("descriptor.bin"))
         .arg("--reconciliation")
         .arg(artifact.join("reconciliation.bin"))
+        .arg("--witness-trust-anchors")
+        .arg(artifact.join("trust-anchors.bin"))
         .arg("--evaluation-time")
         .arg("150")
         .arg("--output")

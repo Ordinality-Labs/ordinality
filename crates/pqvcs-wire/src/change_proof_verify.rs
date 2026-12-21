@@ -14,12 +14,12 @@ use aws_lc_rs::digest;
 use aws_lc_rs::signature::{ParsedPublicKey, UnparsedPublicKey, ECDSA_P384_SHA384_ASN1, ML_DSA_87};
 
 use crate::change_proof::{
-    bool_field, bytes_field, decode, evaluate_decoded, explicit_human_warrant_absence, list_field,
-    refusal, sha384, uint_field, Digest384, PccRefusal, ProofEnvelope, ProofVerdict, RecordKind,
-    RefusalCode, A_DELEGATION_BYTES, A_DELEGATION_ID, H_REPOSITORY_ID, PCC_MAX_FRAMED_ITEMS,
-    PCC_MAX_PATHS, P_AGENT_RUN_ID, W_DELEGATION_ID, W_EXPIRY, W_ID, W_NOT_BEFORE, W_PATHS,
-    W_POLICY_DIGEST, W_POLICY_EPOCH, W_PRESENT, W_PREVIOUS_REVISION, W_PREVIOUS_TREE,
-    W_PROPOSAL_DIGEST, W_REPOSITORY_ID, W_RUN_ID, W_USE_KEY,
+    bool_field, bytes_field, decode, evaluate_decoded_with_witness, explicit_human_warrant_absence,
+    list_field, refusal, sha384, uint_field, Digest384, PccRefusal, ProofEnvelope, ProofVerdict,
+    ProofVersion, RecordKind, RefusalCode, A_DELEGATION_BYTES, A_DELEGATION_ID, H_REPOSITORY_ID,
+    PCC_MAX_FRAMED_ITEMS, PCC_MAX_PATHS, P_AGENT_RUN_ID, W_DELEGATION_ID, W_EXPIRY, W_ID,
+    W_NOT_BEFORE, W_PATHS, W_POLICY_DIGEST, W_POLICY_EPOCH, W_PRESENT, W_PREVIOUS_REVISION,
+    W_PREVIOUS_TREE, W_PROPOSAL_DIGEST, W_REPOSITORY_ID, W_RUN_ID, W_USE_KEY,
 };
 use crate::config::Profile;
 use crate::rec_codec::{HashAlg, Reader, RecordError, RecordErrorKind, SignedHeader, TypedId};
@@ -242,6 +242,7 @@ impl ProofSignatureVerifier for DefaultProofSignatureVerifier {
 pub struct ProofTrustAnchors {
     device_keys: BTreeMap<Digest384, TrustedProofKey>,
     verifier: Option<Arc<dyn ProofSignatureVerifier>>,
+    witness_anchors: Option<crate::protected_proof::WitnessTrustAnchors>,
 }
 
 impl ProofTrustAnchors {
@@ -262,6 +263,7 @@ impl ProofTrustAnchors {
         Ok(Self {
             device_keys,
             verifier: None,
+            witness_anchors: None,
         })
     }
 
@@ -270,6 +272,20 @@ impl ProofTrustAnchors {
     pub fn with_verifier(mut self, verifier: Arc<dyn ProofSignatureVerifier>) -> Self {
         self.verifier = Some(verifier);
         self
+    }
+
+    /// Attaches pinned witness trust anchors required for protected v2 witness replay.
+    pub fn with_witness_anchors(
+        mut self,
+        anchors: crate::protected_proof::WitnessTrustAnchors,
+    ) -> Self {
+        self.witness_anchors = Some(anchors);
+        self
+    }
+
+    /// Returns the pinned witness trust anchors, if configured.
+    pub fn witness_anchors(&self) -> Option<&crate::protected_proof::WitnessTrustAnchors> {
+        self.witness_anchors.as_ref()
     }
 
     /// Returns whether no trusted device keys are enrolled.
@@ -1022,7 +1038,35 @@ pub fn evaluate_verified_with_objects(
         Ok(envelope) => envelope,
         Err(error) => return ProofVerdict::Refused(error),
     };
-    match evaluate_decoded(&envelope, Some(evaluation_time), Some(objects)) {
+    let verdict = match envelope.version {
+        ProofVersion::V1 => {
+            evaluate_decoded_with_witness(&envelope, Some(evaluation_time), Some(objects), None)
+        }
+        ProofVersion::V2 => {
+            let Some(witness_anchors) = trust_anchors.witness_anchors() else {
+                return ProofVerdict::Refused(refusal(
+                    RefusalCode::PccWitnessMismatch,
+                    "publication.evidenceDescriptor.trustAnchors",
+                ));
+            };
+            let sig_cb = |alg: &[u8], pk: &[u8], payload: &[u8], sig: &[u8]| {
+                trust_anchors
+                    .verify_signature(alg, pk, payload, sig)
+                    .is_ok()
+            };
+            let witness_verifiers =
+                crate::protected_proof::AwsLcWitnessVerifiers::new(witness_anchors)
+                    .with_signature_verifier(&sig_cb);
+            let witness_context = witness_verifiers.context();
+            evaluate_decoded_with_witness(
+                &envelope,
+                Some(evaluation_time),
+                Some(objects),
+                Some(&witness_context),
+            )
+        }
+    };
+    match verdict {
         ProofVerdict::Refused(error) => ProofVerdict::Refused(error),
         ProofVerdict::Accepted(accepted) => {
             if let Err(error) =

@@ -46,6 +46,9 @@ pub struct ProofProtectArgs {
     /// Output path for the protected v2 proof; must not already exist.
     #[arg(long)]
     pub output: PathBuf,
+    /// Pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
+    #[arg(long = "witness-trust-anchors", value_name = "PATH")]
+    pub witness_trust_anchors: Option<PathBuf>,
     /// Compose non-strict protected evidence when policy permits it.
     #[arg(long)]
     pub non_strict_witness: bool,
@@ -232,11 +235,19 @@ pub fn protect(args: &ProofProtectArgs, ctx: &RunContext) -> Result<(), CliError
     let descriptor = read_bounded(&descriptor_path, "witness evidence descriptor")?;
     let reconciliation = read_bounded(&reconciliation_path, "reconciliation state")?;
     let objects = super::proof_verify::objects_from_roots(&object_roots)?;
+    let witness_anchors = match &args.witness_trust_anchors {
+        Some(path) => {
+            let resolved = ctx.resolve_external(path);
+            Some(super::proof_verify::load_witness_trust_anchors(&resolved)?)
+        }
+        None => None,
+    };
     let protected = compose_protected_v2(
         ProtectedComposeInput {
             v1_proof: &v1,
             witness_descriptor: &descriptor,
             reconciliation: &reconciliation,
+            witness_trust_anchors: witness_anchors.as_ref(),
             evaluation_time: args.evaluation_time,
             strict_witness: !args.non_strict_witness,
         },

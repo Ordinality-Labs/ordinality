@@ -27,8 +27,6 @@ use pqvcs_server_core::hosted_incident::{
     RolloutControlFacts,
 };
 
-/// Version identifier for the M8 service recovery-coordinator contract.
-pub const SERVICE_RECOVERY_SCHEMA_VERSION: &str = "pqvcs-hosted-service-recovery/v1";
 /// Maximum permitted interval from declared loss to independently verified readiness.
 pub const MAX_RESTORE_RTO_MS: u64 = 3_600_000;
 

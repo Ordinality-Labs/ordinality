@@ -13,6 +13,7 @@ use pqvcs_wire::change_proof::{
     self, canonical_digest_preimage, domain_digest, evaluate_verified_with_objects, DigestDomain,
     PccValue, ProofEnvelope, ProofTrustAnchors, ProofVerdict, ProofVersion, RecordKind,
 };
+use pqvcs_wire::protected_proof::WitnessTrustAnchors;
 
 /// Inputs needed to protect one already verified v1 proof.
 #[derive(Debug, Clone, Copy)]
@@ -23,6 +24,8 @@ pub struct ProtectedComposeInput<'a> {
     pub witness_descriptor: &'a [u8],
     /// Canonical `pqvcs/witness-intake-reconciliation/v1` state bytes.
     pub reconciliation: &'a [u8],
+    /// Pinned witness trust anchors required to verify the composed v2 proof.
+    pub witness_trust_anchors: Option<&'a WitnessTrustAnchors>,
     /// Explicit logical evaluation time used for reconciliation replay.
     pub evaluation_time: u64,
     /// Whether the active policy requires strict witness evidence.
@@ -179,8 +182,12 @@ pub fn compose_protected_v2(
     )?;
     let encoded = change_proof::encode(&envelope)
         .map_err(|error| format!("protected encode: {} at {}", error.code_str(), error.field))?;
+    let v2_trust_anchors = match input.witness_trust_anchors {
+        Some(anchors) => trust_anchors.clone().with_witness_anchors(anchors.clone()),
+        None => trust_anchors.clone(),
+    };
     let protected_verdict =
-        evaluate_verified_with_objects(&encoded, input.evaluation_time, objects, trust_anchors);
+        evaluate_verified_with_objects(&encoded, input.evaluation_time, objects, &v2_trust_anchors);
     if !matches!(protected_verdict, ProofVerdict::Accepted(_)) {
         return Err(verdict_error(
             "protected proof did not verify",

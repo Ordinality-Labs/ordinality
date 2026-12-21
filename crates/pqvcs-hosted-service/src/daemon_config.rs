@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use pqvcs_hosted_net::tls::PeerPin;
 use pqvcs_hosted_net::tls::{cert_digest, TlsIdentityMaterial, TlsServiceConfig, TlsTrust};
-use pqvcs_hosted_net::{PeerCredential, PeerRole, ServiceConfig, TransportError};
+use pqvcs_hosted_net::{HostedScope, PeerCredential, PeerRole, ServiceConfig, TransportError};
 
 /// Exact configuration schema accepted by the three daemon binaries.
 pub const DAEMON_CONFIG_SCHEMA: &str = "pqvcs/m8-daemon-config/v1";
@@ -391,6 +391,29 @@ impl DaemonTls {
     }
 }
 
+fn parse_peer_scope(value: &str) -> Result<HostedScope, DaemonError> {
+    let mut parts = value.splitn(5, ':');
+    let team = hex_array::<16>(
+        parts.next().ok_or_else(|| config_error("peer scope"))?,
+        "peer scope",
+    )?;
+    let repository = hex_array::<16>(
+        parts.next().ok_or_else(|| config_error("peer scope"))?,
+        "peer scope",
+    )?;
+    let authority_journal = hex_array::<16>(
+        parts.next().ok_or_else(|| config_error("peer scope"))?,
+        "peer scope",
+    )?;
+    let target_log = hex_array::<16>(
+        parts.next().ok_or_else(|| config_error("peer scope"))?,
+        "peer scope",
+    )?;
+    let target = parts.next().ok_or_else(|| config_error("peer scope"))?;
+    HostedScope::new(team, repository, authority_journal, target_log, target)
+        .map_err(|_| config_error("peer scope"))
+}
+
 fn parse_leaf_digests(
     values: &[&str],
     field: &'static str,
@@ -503,11 +526,23 @@ fn load_tls(config: &TextConfig, root: &Path) -> Result<DaemonTls, DaemonError> 
         if secret.len() < 32 {
             return Err(config_error("peer secret length"));
         }
-        let credential = match role_text {
+        let mut credential = match role_text {
             "client" => PeerCredential::client(identity.clone(), secret),
             "operator" => PeerCredential::operator(identity.clone(), secret),
             _ => return Err(config_error("peer role")),
         };
+        let scope_values = config.repeated(&format!("{prefix}scope"));
+        if scope_values.len() > 64 {
+            return Err(config_error("peer scope"));
+        }
+        let mut seen_scopes = BTreeSet::new();
+        for scope_value in scope_values {
+            let scope = parse_peer_scope(scope_value)?;
+            if !seen_scopes.insert(scope.clone()) {
+                return Err(config_error("peer scope"));
+            }
+            credential = credential.allow_scope(scope);
+        }
         let leaf_values = config.repeated(&format!("{prefix}leaf_digest"));
         let leaf_digests = parse_leaf_digests(&leaf_values, "peer leaf digest")?;
         pins.insert(
@@ -695,5 +730,26 @@ mod tests {
         let text = "logical_id=TELEMETRY-01\nadministration=a\naccess=b\nfailure_domain=c\nkey_custody=c\n";
         let parsed = TextConfig::parse(text).unwrap();
         assert!(DaemonIndependence::parse(&parsed).is_err());
+    }
+
+    #[test]
+    fn peer_scope_parser_accepts_canonical_format_and_rejects_malformed() {
+        let team = hex_encode(&[1; 16]);
+        let repo = hex_encode(&[2; 16]);
+        let authority = hex_encode(&[3; 16]);
+        let log = hex_encode(&[4; 16]);
+        let raw = format!("{team}:{repo}:{authority}:{log}:refs/heads/main");
+        let parsed = parse_peer_scope(&raw).expect("valid peer scope");
+        assert_eq!(
+            parsed,
+            HostedScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main").unwrap()
+        );
+        // Targets containing colons are preserved intact.
+        let colon_target = format!("{team}:{repo}:{authority}:{log}:ns:target");
+        assert_eq!(parse_peer_scope(&colon_target).unwrap().target, "ns:target");
+        // Missing fields, short hex, or empty target are refused.
+        assert!(parse_peer_scope(&format!("{team}:{repo}:{authority}:{log}:")).is_err());
+        assert!(parse_peer_scope(&format!("{team}:{repo}:{authority}")).is_err());
+        assert!(parse_peer_scope("00:00:00:00:target").is_err());
     }
 }
