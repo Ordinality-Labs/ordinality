@@ -1,0 +1,46 @@
+{
+  "candidateRevision": "1fe32f44523ceb7b219a32198729b637128b9941",
+  "decision": "approved",
+  "decisionDate": "2026-12-20",
+  "decisionId": "M8-5.2-gate-decision-1fe32f44",
+  "decisionMaker": "Daniel Whitaker",
+  "exactPacketDigest": "sha384:06472c764f0529fab72807a30954537c517b545d6ee1f25bb49275ce76462489eb827208ea0672984936d9b8784182d2",
+  "gateBoundaries": {
+    "freeze": "approved",
+    "g1": "closed",
+    "g2": "continue",
+    "g3": "ineligible"
+  },
+  "notedUnfixedFindings": [
+    {
+      "id": "M8W5-WIRE-PIN-01",
+      "location": "docs/m8/compatibility-matrix-pins.json:10-12",
+      "severity": "minor",
+      "status": "accepted-with-note",
+      "summary": "candidate.sourceRevision still pins 1f07c10151d4097383d7bc6113a4067c477b1610 instead of 1fe32f44. Exact 1fe32f44 release ord binary passed 15/15 matrix rows against historical 2e211afb via explicit binary pin in scripts/m8_matrix.py."
+    },
+    {
+      "id": "M8W5-SVC-OBS-01",
+      "location": "crates/pqvcs-hosted-service/src/lib.rs:492,503,1578,2862-2890; src/bin/pqvcs_m8_production_service.rs:344-367,1315,1425; src/daemon_backup.rs:560-565",
+      "severity": "minor",
+      "status": "accepted-with-note",
+      "summary": "Four non-blocking defense-in-depth / hygiene items: literal 0x00 bytes in b\"...\" literals in lib.rs; malformed 'review' / commit_time_ms==0 asymmetry on unreachable direct ProductionMutationGate constructors; missing double-install check in LifecycleWorker::install_transaction_coordinator; ACTION_RESTORE_VERIFY not in is_read_only_action."
+    },
+    {
+      "id": "M8W5-WIN-TEST-01",
+      "location": "docs/m8/test_adapter_runner.py",
+      "severity": "minor",
+      "status": "accepted-with-note",
+      "summary": "6/19 tests in docs/m8/test_adapter_runner.py assume POSIX shebang execution (WinError 193) and chmod(0o644) clearing os.X_OK on NTFS. All 107/107 docs/m8 tests pass on Linux; Windows native (5/5) and Windows offline replay (5/5) pass."
+    },
+    {
+      "id": "M8W5-LAB-ERGONOMICS-01",
+      "location": "scripts/m8-lab/m8_lab.py",
+      "severity": "minor",
+      "status": "accepted-with-note",
+      "summary": "m8_lab.py assumes docker CLI, hardcoded container name pqvcs-m8-lab-pg, host-owned server.key bind-mount, and single-instance PG without streaming synchronous standby; live lanes ran cleanly on rootless Podman sync primary+standby PG."
+    }
+  ],
+  "schema": "local/m8-founder-freeze-approval-record/v1",
+  "statement": "Founder Daniel Whitaker approved M8 freeze on 2026-12-20 for exact candidate 1fe32f44523ceb7b219a32198729b637128b9941 and freeze packet sha384:06472c764f0529fab72807a30954537c517b545d6ee1f25bb49275ce76462489eb827208ea0672984936d9b8784182d2, explicitly accepting and noting the four minor/non-blocking unfixed findings listed below. G1 remains closed and G3 remains ineligible."
+}

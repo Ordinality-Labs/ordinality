@@ -1,1 +1,297 @@
-{"binaryPins":{"candidate":{"buildCommand":"cargo build --locked -p pqvcs-cli --target-dir <repo-root>/target/m8-matrix/build/candidate","buildOutputSha384":{"stderr":"sha384:449ecbb849307573f2ed656075e760fc5567412ef6e546918670a192acc4d991db6cc44982f6cd671527d5915b9651cb","stdout":"sha384:38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b"},"bytes":35939424,"path":"<repo-root>/target/m8-matrix/bin/candidate-ord","sha384":"sha384:8760b75cc253649c47408e6bb3c84c0a52abc2aa6d2d0c15e9404211e00de04e4c751342c8280f64ddea0ebf56a9b65a","source":"pinned local git-archive build","sourceRevision":"9f0886ce53eb259909a0f9100a83adf1fcd40a73"},"historical":{"buildCommand":"cargo build --locked -p pqvcs-cli --target-dir <repo-root>/target/m8-matrix/build/historical","buildOutputSha384":{"stderr":"sha384:e10a999490850115f227f26e410a489294690fe7d391fbf06ab44cfe44a6671623d139c70afa2cc86cc9a4170fcf0946","stdout":"sha384:38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b"},"bytes":57751280,"path":"<repo-root>/target/m8-matrix/bin/historical-ord","sha384":"sha384:8d63d9a024c07c7777ead389ddfd7bc4a2d8c3c161682ef3347120a69b9bcd25584cfe1a475f8fe4054b84a1a4566294","source":"pinned local git-archive build","sourceRevision":"2e211afb2597bed7be01506a45f5795f6ca7d705"},"sourcePins":"docs/m8/compatibility-matrix-pins.json"},"boundary":"synthetic local compatibility evidence only; G1 closed; no external tenant data; no 1.0 freeze claim","generatedAtMs":1797756052688,"independentReader":"docs/m8/independent_reader.py","matrixPins":"docs/m8/compatibility-matrix-pins.json","rows":[{"detail":"byte-exact; transportDigest==envelopeDigest","id":"original-v1-independent-reader","readerOrTarget":"independent dual reader","status":"pass","writerOrInput":"original v1"},{"detail":"ERR_PCC_SCHEMA_VERSION at offset 0","id":"original-v1-to-v2-only","readerOrTarget":"independent v2-only parser","status":"pass","writerOrInput":"original v1"},{"detail":"ERR_PCC_SCHEMA_VERSION at offset 0","id":"protected-v2-to-v1-only","readerOrTarget":"independent v1-only parser","status":"pass","writerOrInput":"protected v2"},{"detail":"6/6 exact re-encodes; 6/6 empty field-15 semantic refusals: strict/epoch0,strict/epoch1,strict/epoch2,composite/epoch0,composite/epoch1,composite/epoch2","id":"protected-v2-exact-and-empty-field15","readerOrTarget":"independent v2/dual reader","status":"pass","writerOrInput":"protected v2 (both profiles, epochs 0-2)"},{"detail":"14 pinned unknown/mixed/stripped/malformed vectors refused","id":"unknown-mixed-stripped-malformed-refusals","readerOrTarget":"independent reader","status":"pass","writerOrInput":"negative mutation corpus"},{"detail":"independent and vector authority agree on 3 valid paths and 25 refusals","id":"transition-authority-agreement","readerOrTarget":"independent authority reader","status":"pass","writerOrInput":"valid transition packages"},{"detail":"64 accepted inclusive; index 64 (65th) refused with ERR_TRANSITION_CHAIN_BOUND","id":"transition-chain-64-65","readerOrTarget":"independent authority reader","status":"pass","writerOrInput":"64/65 transition path"},{"evidence":{"command":"cargo test --locked -p pqvcs-wire m7_roster_transition -- --test-threads=1","exitCode":0,"requiredTests":["m7_roster_transition_sixty_four_transitions_are_the_path_bound","m7_roster_transition_frozen_vectors_agree_with_python_reader","m7_roster_transition_positive_chain_exposes_continuity_and_pin"]},"id":"m7-roster-transition-rust-authority","readerOrTarget":"Rust production authority","status":"pass","writerOrInput":"pinned wire/cutover cases"},{"evidence":{"command":"cargo test --locked -p pqvcs-server-core m8_wire -- --test-threads=1","exitCode":0,"requiredTests":["m8_wire_v2_reduced_preimage_actual_prefix_and_three_hashes_match","m8_wire_transition_vectors_pin_64_65_and_v1_behavior_is_unchanged"]},"id":"m8-wire-corpus-rust-authority","readerOrTarget":"Rust production authority","status":"pass","writerOrInput":"pinned wire/cutover cases"},{"evidence":{"command":"cargo test --locked -p pqvcs-server-core m8_cutover -- --test-threads=1","exitCode":0,"requiredTests":["m8_cutover_transition_path_bound_checkpoint_overlap_and_reanchor","m8_cutover_failed_partial_peer_and_conflicting_cas_leave_state_unchanged","m8_cutover_readers_first_laggard_deadline_and_reviewed_retry","m8_cutover_activation_commit_is_atomic_irreversible_and_fences_writers","m8_cutover_restore_and_uncertain_commit_are_forward_only","m8_cutover_cross_profile_rotation_is_refused"]},"id":"m8-cutover-rollout-state-machine","readerOrTarget":"Rust production authority","status":"pass","writerOrInput":"pinned wire/cutover cases"},{"evidence":{"commands":["cargo test --locked -p pqvcs-kernel interim_signature_labeled_with_the_rfc_id_is_rejected -- --test-threads=1","cargo test --locked -p pqvcs-kernel --no-default-features a_backend_without_context_support_never_signs_under_the_rfc_id -- --test-threads=1"],"exitCodes":[0,0]},"id":"interim-rfc-composite-build-cells","readerOrTarget":"default and no-default-feature Rust builds","status":"pass","writerOrInput":"interim and RFC composite inputs"},{"evidence":{"command":"cargo test --locked -p pqvcs-hosted-service --test m8_operators m8_operators_cutover_crash_before_or_after_cas_recovers_without_double_activation -- --test-threads=1","exitCode":0},"id":"restart-before-after-cas","readerOrTarget":"hosted-service integration authority","status":"pass","writerOrInput":"cutover restart before and after activation CAS"},{"detail":"byte-identical accepted=true code=OK verdicts under both unchanged binaries","id":"original-v1-legacy-and-dual","readerOrTarget":"pinned historical and candidate proof verifiers","status":"pass","writerOrInput":"original v1"},{"detail":"historical unchanged v1-only consumer refused both profiles without writes (strict:exit1,composite:exit1)","id":"protected-v2-historical-consumer","readerOrTarget":"pinned unchanged historical v1 consumer","status":"pass","writerOrInput":"protected v2"},{"detail":"candidate recognizes v2 shape but does not falsely accept missing closure (strict:exit2,composite:exit2)","id":"protected-v2-candidate-boundary","readerOrTarget":"pinned candidate proof verifier","status":"pass","writerOrInput":"protected v2"}],"rustEvidence":[{"filter":"m7_roster_transition","list":{"command":"cargo test --locked -p pqvcs-wire m7_roster_transition -- --list","cwd":"<repo-root>","durationMs":3038,"exitCode":0,"stderrSha384":"sha384:0f1114622395555d40e25617b00e0c8b7ab850c6905b851e96a20b79de771b7c902b33fc8ab33c62702378e314c631c4","stderrTail":"   Compiling pqvcs-wire v0.1.0 (<repo-root>/crates/pqvcs-wire)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.98s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-wire/cd8490384315b069/out/pqvcs_wire-cd8490384315b069)\n","stdoutSha384":"sha384:721ddfd4abb70bf413e4d9497813b16965b4ccf976d30b589f2b6420cc4d95efb5db9623498590507be334630b2c4882","stdoutTail":"sition::tests::m7_roster_transition_decoding_is_exact_bounded_and_offsets_are_stable: test\nroster_transition::tests::m7_roster_transition_digest_scope_and_signature_binding_fail_closed: test\nroster_transition::tests::m7_roster_transition_duplicate_key_inside_successor_is_refused_at_key: test\nroster_transition::tests::m7_roster_transition_evidence_mismatch_and_missing_evidence_fail_closed: test\nroster_transition::tests::m7_roster_transition_frozen_vectors_agree_with_python_reader: test\nroster_transition::tests::m7_roster_transition_gap_overflow_and_fork_are_refused: test\nroster_transition::tests::m7_roster_transition_nonzero_genesis_and_naked_nonzero_pin_are_refused: test\nroster_transition::tests::m7_roster_transition_operator_shape_and_retired_key_reintroduction_refuse: test\nroster_transition::tests::m7_roster_transition_positive_chain_exposes_continuity_and_pin: test\nroster_transition::tests::m7_roster_transition_sixty_four_transitions_are_the_path_bound: test\n\n10 tests, 0 benchmarks\n"},"requiredTests":["m7_roster_transition_sixty_four_transitions_are_the_path_bound","m7_roster_transition_frozen_vectors_agree_with_python_reader","m7_roster_transition_positive_chain_exposes_continuity_and_pin"],"run":{"command":"cargo test --locked -p pqvcs-wire m7_roster_transition -- --test-threads=1","cwd":"<repo-root>","durationMs":133,"exitCode":0,"stderrSha384":"sha384:8045925e76fe410b113940222b604a02fc635915958811ced0b6215612a2c0826bdd330e5b99250edd3ae283fb9e38ba","stderrTail":"    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-wire/cd8490384315b069/out/pqvcs_wire-cd8490384315b069)\n","stdoutSha384":"sha384:06acd7c271197cbd4eea41e858cb91da5322902d4e8e63fbac267a81567f5eb66ab5453e3326a4dcacd7007419ac64d6","stdoutTail":"ter_transition_digest_scope_and_signature_binding_fail_closed ... ok\ntest roster_transition::tests::m7_roster_transition_duplicate_key_inside_successor_is_refused_at_key ... ok\ntest roster_transition::tests::m7_roster_transition_evidence_mismatch_and_missing_evidence_fail_closed ... ok\ntest roster_transition::tests::m7_roster_transition_frozen_vectors_agree_with_python_reader ... ok\ntest roster_transition::tests::m7_roster_transition_gap_overflow_and_fork_are_refused ... ok\ntest roster_transition::tests::m7_roster_transition_nonzero_genesis_and_naked_nonzero_pin_are_refused ... ok\ntest roster_transition::tests::m7_roster_transition_operator_shape_and_retired_key_reintroduction_refuse ... ok\ntest roster_transition::tests::m7_roster_transition_positive_chain_exposes_continuity_and_pin ... ok\ntest roster_transition::tests::m7_roster_transition_sixty_four_transitions_are_the_path_bound ... ok\n\ntest result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 66 filtered out; finished in 0.05s\n\n"},"suite":"m7-roster-transition-rust-authority"},{"filter":"m8_wire","list":{"command":"cargo test --locked -p pqvcs-server-core m8_wire -- --list","cwd":"<repo-root>","durationMs":93,"exitCode":0,"stderrSha384":"sha384:d3b3ac00047fd91bd50b0e1733c5b98ec772799ec5204473c304ed4a94c3f6e6e4e8d4c16df4769df26f05922595d8f0","stderrTail":"    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-server-core/b26a5157614b054d/out/pqvcs_server_core-b26a5157614b054d)\n","stdoutSha384":"sha384:9e82f8c7b3515d141d15227182cc9230869011e8b0f1afc03c5bc953883fc44d20737dd4fac99461cb7fe135959193c2","stdoutTail":"m8_wire::m8_wire_field13_exact_shape_and_descriptor_canonicality_are_enforced: test\nm8_wire::m8_wire_field15_nonempty_canonical_reconciliation_is_replayed: test\nm8_wire::m8_wire_inclusive_codec_bounds_are_exact_and_one_over: test\nm8_wire::m8_wire_malformed_outer_wire_refuses_before_field15_semantics: test\nm8_wire::m8_wire_package_layers_and_change_proof_ceiling_are_inclusive: test\nm8_wire::m8_wire_reconciliation_state_and_pin_bounds_are_inclusive: test\nm8_wire::m8_wire_transition_nested_field_bounds_are_inclusive: test\nm8_wire::m8_wire_transition_vectors_pin_64_65_and_v1_behavior_is_unchanged: test\nm8_wire::m8_wire_v2_digest_domains_and_result_projection_are_enforced: test\nm8_wire::m8_wire_v2_reduced_preimage_actual_prefix_and_three_hashes_match: test\n\n10 tests, 0 benchmarks\n"},"requiredTests":["m8_wire_v2_reduced_preimage_actual_prefix_and_three_hashes_match","m8_wire_transition_vectors_pin_64_65_and_v1_behavior_is_unchanged"],"run":{"command":"cargo test --locked -p pqvcs-server-core m8_wire -- --test-threads=1","cwd":"<repo-root>","durationMs":654,"exitCode":0,"stderrSha384":"sha384:d3b3ac00047fd91bd50b0e1733c5b98ec772799ec5204473c304ed4a94c3f6e6e4e8d4c16df4769df26f05922595d8f0","stderrTail":"    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-server-core/b26a5157614b054d/out/pqvcs_server_core-b26a5157614b054d)\n","stdoutSha384":"sha384:46c5036c83d54f4022379ae8fe0a452d023c43dcfb02bbb9da7f2a5def4d6684b10542037b1e3185185d83da149990b6","stdoutTail":"\nrunning 10 tests\ntest m8_wire::m8_wire_field13_exact_shape_and_descriptor_canonicality_are_enforced ... ok\ntest m8_wire::m8_wire_field15_nonempty_canonical_reconciliation_is_replayed ... ok\ntest m8_wire::m8_wire_inclusive_codec_bounds_are_exact_and_one_over ... ok\ntest m8_wire::m8_wire_malformed_outer_wire_refuses_before_field15_semantics ... ok\ntest m8_wire::m8_wire_package_layers_and_change_proof_ceiling_are_inclusive ... ok\ntest m8_wire::m8_wire_reconciliation_state_and_pin_bounds_are_inclusive ... ok\ntest m8_wire::m8_wire_transition_nested_field_bounds_are_inclusive ... ok\ntest m8_wire::m8_wire_transition_vectors_pin_64_65_and_v1_behavior_is_unchanged ... ok\ntest m8_wire::m8_wire_v2_digest_domains_and_result_projection_are_enforced ... ok\ntest m8_wire::m8_wire_v2_reduced_preimage_actual_prefix_and_three_hashes_match ... ok\n\ntest result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 1846 filtered out; finished in 0.55s\n\n"},"suite":"m8-wire-corpus-rust-authority"},{"filter":"m8_cutover","list":{"command":"cargo test --locked -p pqvcs-server-core m8_cutover -- --list","cwd":"<repo-root>","durationMs":93,"exitCode":0,"stderrSha384":"sha384:d3b3ac00047fd91bd50b0e1733c5b98ec772799ec5204473c304ed4a94c3f6e6e4e8d4c16df4769df26f05922595d8f0","stderrTail":"    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-server-core/b26a5157614b054d/out/pqvcs_server_core-b26a5157614b054d)\n","stdoutSha384":"sha384:01e0c2ce14b998f5e9bc2b277c3b7825e42c6ebade118e5cc7db0cd577dcc8a738f579620d5d2c3dbd16cd2fb67e1977","stdoutTail":"_cutover::tests::m8_cutover_exact_drain_fence_retry_is_inert_even_after_deadline: test\nm8_cutover::tests::m8_cutover_failed_partial_peer_and_conflicting_cas_leave_state_unchanged: test\nm8_cutover::tests::m8_cutover_finalized_review_digest_cannot_be_reused_after_later_attempt: test\nm8_cutover::tests::m8_cutover_history_floor_requires_public_genesis_closure: test\nm8_cutover::tests::m8_cutover_readers_first_laggard_deadline_and_reviewed_retry: test\nm8_cutover::tests::m8_cutover_restore_and_uncertain_commit_are_forward_only: test\nm8_cutover::tests::m8_cutover_shadow_admits_mixed_readers_but_blocks_nonreader_leapfrog: test\nm8_cutover::tests::m8_cutover_shadow_reads_are_readers_first_and_writes_stay_pre_cut: test\nm8_cutover::tests::m8_cutover_transition_chain_refuses_link_policy_and_cut_mismatch: test\nm8_cutover::tests::m8_cutover_transition_path_bound_checkpoint_overlap_and_reanchor: test\nm8_cutover::tests::m8_cutover_unit_is_all_or_none_and_profiles_are_exact: test\n\n16 tests, 0 benchmarks\n"},"requiredTests":["m8_cutover_transition_path_bound_checkpoint_overlap_and_reanchor","m8_cutover_failed_partial_peer_and_conflicting_cas_leave_state_unchanged","m8_cutover_readers_first_laggard_deadline_and_reviewed_retry","m8_cutover_activation_commit_is_atomic_irreversible_and_fences_writers","m8_cutover_restore_and_uncertain_commit_are_forward_only","m8_cutover_cross_profile_rotation_is_refused"],"run":{"command":"cargo test --locked -p pqvcs-server-core m8_cutover -- --test-threads=1","cwd":"<repo-root>","durationMs":128,"exitCode":0,"stderrSha384":"sha384:d3b3ac00047fd91bd50b0e1733c5b98ec772799ec5204473c304ed4a94c3f6e6e4e8d4c16df4769df26f05922595d8f0","stderrTail":"    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-server-core/b26a5157614b054d/out/pqvcs_server_core-b26a5157614b054d)\n","stdoutSha384":"sha384:0e483d0920cc56db57b21adb0b45c6aec5b3b08f53a3bd176e8bffef94ef9e4a6c38b28b7963e89d1e45d5b36c8384b8","stdoutTail":"_peer_and_conflicting_cas_leave_state_unchanged ... ok\ntest m8_cutover::tests::m8_cutover_finalized_review_digest_cannot_be_reused_after_later_attempt ... ok\ntest m8_cutover::tests::m8_cutover_history_floor_requires_public_genesis_closure ... ok\ntest m8_cutover::tests::m8_cutover_readers_first_laggard_deadline_and_reviewed_retry ... ok\ntest m8_cutover::tests::m8_cutover_restore_and_uncertain_commit_are_forward_only ... ok\ntest m8_cutover::tests::m8_cutover_shadow_admits_mixed_readers_but_blocks_nonreader_leapfrog ... ok\ntest m8_cutover::tests::m8_cutover_shadow_reads_are_readers_first_and_writes_stay_pre_cut ... ok\ntest m8_cutover::tests::m8_cutover_transition_chain_refuses_link_policy_and_cut_mismatch ... ok\ntest m8_cutover::tests::m8_cutover_transition_path_bound_checkpoint_overlap_and_reanchor ... ok\ntest m8_cutover::tests::m8_cutover_unit_is_all_or_none_and_profiles_are_exact ... ok\n\ntest result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 1840 filtered out; finished in 0.03s\n\n"},"suite":"m8-cutover-rollout-state-machine"},{"runs":[{"command":"cargo test --locked -p pqvcs-kernel interim_signature_labeled_with_the_rfc_id_is_rejected -- --test-threads=1","cwd":"<repo-root>","durationMs":24945,"exitCode":0,"stderrSha384":"sha384:79b1118e8e5fa09aa90783685f0fe8d34d09c686916619897c9e538af6f9b84b9db1df4dff27e11f10abc30671569252","stderrTail":"\n   Compiling pqvcs-kernel v0.1.0 (<repo-root>/crates/pqvcs-kernel)\n   Compiling rusty-fork v0.3.1\n   Compiling proptest v1.12.0\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 24.84s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-kernel/a607345d5c4f6cb7/out/pqvcs_kernel-a607345d5c4f6cb7)\n     Running tests/golden_git.rs (target/debug/build/pqvcs-kernel/2ae6d424d333f525/out/golden_git-2ae6d424d333f525)\n     Running tests/integration/main.rs (target/debug/build/pqvcs-kernel/48b34f9598eb4a4e/out/integration-48b34f9598eb4a4e)\n     Running tests/prop_git_malformed.rs (target/debug/build/pqvcs-kernel/5d6a3f724b64f7b9/out/prop_git_malformed-5d6a3f724b64f7b9)\n     Running tests/prop_git_reference.rs (target/debug/build/pqvcs-kernel/71e3ed4afc06cb57/out/prop_git_reference-71e3ed4afc06cb57)\n     Running tests/prop_git_roundtrip.rs (target/debug/build/pqvcs-kernel/eded0ff0d99c493f/out/prop_git_roundtrip-eded0ff0d99c493f)\n","stdoutSha384":"sha384:6871137918a81df89f6f7ab8d33c4e2b5d68593adbb274199ec2cf638e6fe1261a6e335f89de978ce8a41d2b867ea8dc","stdoutTail":"\nrunning 1 test\ntest crypto::sign::backend_tests::interim_signature_labeled_with_the_rfc_id_is_rejected ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 357 filtered out; finished in 0.05s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n"},{"command":"cargo test --locked -p pqvcs-kernel --no-default-features a_backend_without_context_support_never_signs_under_the_rfc_id -- --test-threads=1","cwd":"<repo-root>","durationMs":21912,"exitCode":0,"stderrSha384":"sha384:2637db139dc7ae543f354740e17c879a0898a812503d8e16ea15fd15d05fb4b9d6497b2ff844cc9e2322147f7a004a33","stderrTail":"   Compiling pqvcs-kernel v0.1.0 (<repo-root>/crates/pqvcs-kernel)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 21.81s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-kernel/4277ce3afe74e4d9/out/pqvcs_kernel-4277ce3afe74e4d9)\n     Running tests/golden_git.rs (target/debug/build/pqvcs-kernel/70a4d1bffc5bf902/out/golden_git-70a4d1bffc5bf902)\n     Running tests/integration/main.rs (target/debug/build/pqvcs-kernel/1fcea195f2c2e02d/out/integration-1fcea195f2c2e02d)\n     Running tests/prop_git_malformed.rs (target/debug/build/pqvcs-kernel/d59b0a65c7679088/out/prop_git_malformed-d59b0a65c7679088)\n     Running tests/prop_git_reference.rs (target/debug/build/pqvcs-kernel/f5e1e951eb6cfd23/out/prop_git_reference-f5e1e951eb6cfd23)\n     Running tests/prop_git_roundtrip.rs (target/debug/build/pqvcs-kernel/962acab0f07d2e6e/out/prop_git_roundtrip-962acab0f07d2e6e)\n","stdoutSha384":"sha384:9524b73255fed3b992462fb8e815ca6aa49216669f590a070b4a340c9c9ae853fdd0ab8c877286e231b0bf54f256cba1","stdoutTail":"\nrunning 1 test\ntest crypto::sign::backend_tests::a_backend_without_context_support_never_signs_under_the_rfc_id ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 342 filtered out; finished in 0.04s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n"}],"suite":"interim-rfc-composite-builds"},{"run":{"command":"cargo test --locked -p pqvcs-hosted-service --test m8_operators m8_operators_cutover_crash_before_or_after_cas_recovers_without_double_activation -- --test-threads=1","cwd":"<repo-root>","durationMs":6035,"exitCode":0,"stderrSha384":"sha384:55ae8598d256571ad268f8cd89f052fea13b44396c3751eb7efcc2e2810927ed071568d09e2b56853fc3f04076af146b","stderrTail":"   Compiling pqvcs-hosted-service v0.1.0 (<repo-root>/crates/pqvcs-hosted-service)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.92s\n     Running tests/m8_operators.rs (target/debug/build/pqvcs-hosted-service/72fa7a26cda6b467/out/m8_operators-72fa7a26cda6b467)\n","stdoutSha384":"sha384:7cfb02cdd5257f76d8435a654c9e91878f09217c04adbe8969c7814085bec40bac4235084c8a9da203bede23509aeaff","stdoutTail":"\nrunning 1 test\ntest m8_operators_cutover_crash_before_or_after_cas_recovers_without_double_activation ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.06s\n\n"},"suite":"restart-before-after-cas"}],"schema":"pqvcs/m8-matrix-result/v1","status":"passed","vectorCorpus":"docs/m8/compatibility-vectors/manifest.json"}
+{
+  "binaryPins": {
+    "candidate": {
+      "bytes": 53077040,
+      "path": "<evidence-root>/release-bins/ord",
+      "sha384": "sha384:15fc146d60ff5ea82c6f7adacf54bf5391ff452192a2aad776e4c2685aecebdaaa42571cb45f4f9e4b5712a6fb49d712",
+      "source": "explicit caller pin"
+    },
+    "historical": {
+      "bytes": 57751368,
+      "path": "<evidence-root>/matrix/default-pin/historical-ord",
+      "sha384": "sha384:51e1891ed37e8ab7642baba3b887a65a6e512ab72c8c656784ec4cd3ad95a95f5a4fffde48bd36685807c16a011f8213",
+      "source": "explicit caller pin"
+    }
+  },
+  "boundary": "synthetic local compatibility evidence only; G1 closed; no external tenant data; no 1.0 freeze claim",
+  "generatedAtMs": 1797806625077,
+  "independentReader": "docs/m8/independent_reader.py",
+  "matrixPins": "docs/m8/compatibility-matrix-pins.json",
+  "rows": [
+    {
+      "detail": "byte-exact; transportDigest==envelopeDigest",
+      "id": "original-v1-independent-reader",
+      "readerOrTarget": "independent dual reader",
+      "status": "pass",
+      "writerOrInput": "original v1"
+    },
+    {
+      "detail": "ERR_PCC_SCHEMA_VERSION at offset 0",
+      "id": "original-v1-to-v2-only",
+      "readerOrTarget": "independent v2-only parser",
+      "status": "pass",
+      "writerOrInput": "original v1"
+    },
+    {
+      "detail": "ERR_PCC_SCHEMA_VERSION at offset 0",
+      "id": "protected-v2-to-v1-only",
+      "readerOrTarget": "independent v1-only parser",
+      "status": "pass",
+      "writerOrInput": "protected v2"
+    },
+    {
+      "detail": "6/6 exact re-encodes; 6/6 empty field-15 semantic refusals: strict/epoch0,strict/epoch1,strict/epoch2,composite/epoch0,composite/epoch1,composite/epoch2",
+      "id": "protected-v2-exact-and-empty-field15",
+      "readerOrTarget": "independent v2/dual reader",
+      "status": "pass",
+      "writerOrInput": "protected v2 (both profiles, epochs 0-2)"
+    },
+    {
+      "detail": "14 pinned unknown/mixed/stripped/malformed vectors refused",
+      "id": "unknown-mixed-stripped-malformed-refusals",
+      "readerOrTarget": "independent reader",
+      "status": "pass",
+      "writerOrInput": "negative mutation corpus"
+    },
+    {
+      "detail": "independent and vector authority agree on 3 valid paths and 25 refusals",
+      "id": "transition-authority-agreement",
+      "readerOrTarget": "independent authority reader",
+      "status": "pass",
+      "writerOrInput": "valid transition packages"
+    },
+    {
+      "detail": "64 accepted inclusive; index 64 (65th) refused with ERR_TRANSITION_CHAIN_BOUND",
+      "id": "transition-chain-64-65",
+      "readerOrTarget": "independent authority reader",
+      "status": "pass",
+      "writerOrInput": "64/65 transition path"
+    },
+    {
+      "evidence": {
+        "command": "cargo test --locked -p pqvcs-wire m7_roster_transition -- --test-threads=1",
+        "exitCode": 0,
+        "requiredTests": [
+          "m7_roster_transition_sixty_four_transitions_are_the_path_bound",
+          "m7_roster_transition_frozen_vectors_agree_with_python_reader",
+          "m7_roster_transition_positive_chain_exposes_continuity_and_pin"
+        ]
+      },
+      "id": "m7-roster-transition-rust-authority",
+      "readerOrTarget": "Rust production authority",
+      "status": "pass",
+      "writerOrInput": "pinned wire/cutover cases"
+    },
+    {
+      "evidence": {
+        "command": "cargo test --locked -p pqvcs-server-core m8_wire -- --test-threads=1",
+        "exitCode": 0,
+        "requiredTests": [
+          "m8_wire_v2_reduced_preimage_actual_prefix_and_three_hashes_match",
+          "m8_wire_transition_vectors_pin_64_65_and_v1_behavior_is_unchanged"
+        ]
+      },
+      "id": "m8-wire-corpus-rust-authority",
+      "readerOrTarget": "Rust production authority",
+      "status": "pass",
+      "writerOrInput": "pinned wire/cutover cases"
+    },
+    {
+      "evidence": {
+        "command": "cargo test --locked -p pqvcs-server-core m8_cutover -- --test-threads=1",
+        "exitCode": 0,
+        "requiredTests": [
+          "m8_cutover_transition_path_bound_checkpoint_overlap_and_reanchor",
+          "m8_cutover_failed_partial_peer_and_conflicting_cas_leave_state_unchanged",
+          "m8_cutover_readers_first_laggard_deadline_and_reviewed_retry",
+          "m8_cutover_activation_commit_is_atomic_irreversible_and_fences_writers",
+          "m8_cutover_restore_and_uncertain_commit_are_forward_only",
+          "m8_cutover_cross_profile_rotation_is_refused"
+        ]
+      },
+      "id": "m8-cutover-rollout-state-machine",
+      "readerOrTarget": "Rust production authority",
+      "status": "pass",
+      "writerOrInput": "pinned wire/cutover cases"
+    },
+    {
+      "evidence": {
+        "commands": [
+          "cargo test --locked -p pqvcs-kernel interim_signature_labeled_with_the_rfc_id_is_rejected -- --test-threads=1",
+          "cargo test --locked -p pqvcs-kernel --no-default-features a_backend_without_context_support_never_signs_under_the_rfc_id -- --test-threads=1"
+        ],
+        "exitCodes": [
+          0,
+          0
+        ]
+      },
+      "id": "interim-rfc-composite-build-cells",
+      "readerOrTarget": "default and no-default-feature Rust builds",
+      "status": "pass",
+      "writerOrInput": "interim and RFC composite inputs"
+    },
+    {
+      "evidence": {
+        "command": "cargo test --locked -p pqvcs-hosted-service --test m8_operators m8_operators_cutover_crash_before_or_after_cas_recovers_without_double_activation -- --test-threads=1",
+        "exitCode": 0
+      },
+      "id": "restart-before-after-cas",
+      "readerOrTarget": "hosted-service integration authority",
+      "status": "pass",
+      "writerOrInput": "cutover restart before and after activation CAS"
+    },
+    {
+      "detail": "byte-identical accepted=true code=OK verdicts under both unchanged binaries",
+      "id": "original-v1-legacy-and-dual",
+      "readerOrTarget": "pinned historical and candidate proof verifiers",
+      "status": "pass",
+      "writerOrInput": "original v1"
+    },
+    {
+      "detail": "historical unchanged v1-only consumer refused both profiles without writes (strict:exit1,composite:exit1)",
+      "id": "protected-v2-historical-consumer",
+      "readerOrTarget": "pinned unchanged historical v1 consumer",
+      "status": "pass",
+      "writerOrInput": "protected v2"
+    },
+    {
+      "detail": "candidate recognizes v2 shape but does not falsely accept missing closure (strict:exit2,composite:exit2)",
+      "id": "protected-v2-candidate-boundary",
+      "readerOrTarget": "pinned candidate proof verifier",
+      "status": "pass",
+      "writerOrInput": "protected v2"
+    }
+  ],
+  "rustEvidence": [
+    {
+      "filter": "m7_roster_transition",
+      "list": {
+        "command": "cargo test --locked -p pqvcs-wire m7_roster_transition -- --list",
+        "cwd": "<repo-root>",
+        "durationMs": 92,
+        "exitCode": 0,
+        "stderrSha384": "sha384:8045925e76fe410b113940222b604a02fc635915958811ced0b6215612a2c0826bdd330e5b99250edd3ae283fb9e38ba",
+        "stderrTail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-wire/cd8490384315b069/out/pqvcs_wire-cd8490384315b069)\n",
+        "stdoutSha384": "sha384:721ddfd4abb70bf413e4d9497813b16965b4ccf976d30b589f2b6420cc4d95efb5db9623498590507be334630b2c4882",
+        "stdoutTail": "sition::tests::m7_roster_transition_decoding_is_exact_bounded_and_offsets_are_stable: test\nroster_transition::tests::m7_roster_transition_digest_scope_and_signature_binding_fail_closed: test\nroster_transition::tests::m7_roster_transition_duplicate_key_inside_successor_is_refused_at_key: test\nroster_transition::tests::m7_roster_transition_evidence_mismatch_and_missing_evidence_fail_closed: test\nroster_transition::tests::m7_roster_transition_frozen_vectors_agree_with_python_reader: test\nroster_transition::tests::m7_roster_transition_gap_overflow_and_fork_are_refused: test\nroster_transition::tests::m7_roster_transition_nonzero_genesis_and_naked_nonzero_pin_are_refused: test\nroster_transition::tests::m7_roster_transition_operator_shape_and_retired_key_reintroduction_refuse: test\nroster_transition::tests::m7_roster_transition_positive_chain_exposes_continuity_and_pin: test\nroster_transition::tests::m7_roster_transition_sixty_four_transitions_are_the_path_bound: test\n\n10 tests, 0 benchmarks\n"
+      },
+      "requiredTests": [
+        "m7_roster_transition_sixty_four_transitions_are_the_path_bound",
+        "m7_roster_transition_frozen_vectors_agree_with_python_reader",
+        "m7_roster_transition_positive_chain_exposes_continuity_and_pin"
+      ],
+      "run": {
+        "command": "cargo test --locked -p pqvcs-wire m7_roster_transition -- --test-threads=1",
+        "cwd": "<repo-root>",
+        "durationMs": 154,
+        "exitCode": 0,
+        "stderrSha384": "sha384:8045925e76fe410b113940222b604a02fc635915958811ced0b6215612a2c0826bdd330e5b99250edd3ae283fb9e38ba",
+        "stderrTail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-wire/cd8490384315b069/out/pqvcs_wire-cd8490384315b069)\n",
+        "stdoutSha384": "sha384:199ef5282a80e54803ae0df1b10aedf6407ac569b13a1b691796ad0f915d0be818fd1ef42cdd23d21c377c8fc2e97312",
+        "stdoutTail": "ter_transition_digest_scope_and_signature_binding_fail_closed ... ok\ntest roster_transition::tests::m7_roster_transition_duplicate_key_inside_successor_is_refused_at_key ... ok\ntest roster_transition::tests::m7_roster_transition_evidence_mismatch_and_missing_evidence_fail_closed ... ok\ntest roster_transition::tests::m7_roster_transition_frozen_vectors_agree_with_python_reader ... ok\ntest roster_transition::tests::m7_roster_transition_gap_overflow_and_fork_are_refused ... ok\ntest roster_transition::tests::m7_roster_transition_nonzero_genesis_and_naked_nonzero_pin_are_refused ... ok\ntest roster_transition::tests::m7_roster_transition_operator_shape_and_retired_key_reintroduction_refuse ... ok\ntest roster_transition::tests::m7_roster_transition_positive_chain_exposes_continuity_and_pin ... ok\ntest roster_transition::tests::m7_roster_transition_sixty_four_transitions_are_the_path_bound ... ok\n\ntest result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 66 filtered out; finished in 0.06s\n\n"
+      },
+      "suite": "m7-roster-transition-rust-authority"
+    },
+    {
+      "filter": "m8_wire",
+      "list": {
+        "command": "cargo test --locked -p pqvcs-server-core m8_wire -- --list",
+        "cwd": "<repo-root>",
+        "durationMs": 100,
+        "exitCode": 0,
+        "stderrSha384": "sha384:d3b3ac00047fd91bd50b0e1733c5b98ec772799ec5204473c304ed4a94c3f6e6e4e8d4c16df4769df26f05922595d8f0",
+        "stderrTail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-server-core/b26a5157614b054d/out/pqvcs_server_core-b26a5157614b054d)\n",
+        "stdoutSha384": "sha384:9e82f8c7b3515d141d15227182cc9230869011e8b0f1afc03c5bc953883fc44d20737dd4fac99461cb7fe135959193c2",
+        "stdoutTail": "m8_wire::m8_wire_field13_exact_shape_and_descriptor_canonicality_are_enforced: test\nm8_wire::m8_wire_field15_nonempty_canonical_reconciliation_is_replayed: test\nm8_wire::m8_wire_inclusive_codec_bounds_are_exact_and_one_over: test\nm8_wire::m8_wire_malformed_outer_wire_refuses_before_field15_semantics: test\nm8_wire::m8_wire_package_layers_and_change_proof_ceiling_are_inclusive: test\nm8_wire::m8_wire_reconciliation_state_and_pin_bounds_are_inclusive: test\nm8_wire::m8_wire_transition_nested_field_bounds_are_inclusive: test\nm8_wire::m8_wire_transition_vectors_pin_64_65_and_v1_behavior_is_unchanged: test\nm8_wire::m8_wire_v2_digest_domains_and_result_projection_are_enforced: test\nm8_wire::m8_wire_v2_reduced_preimage_actual_prefix_and_three_hashes_match: test\n\n10 tests, 0 benchmarks\n"
+      },
+      "requiredTests": [
+        "m8_wire_v2_reduced_preimage_actual_prefix_and_three_hashes_match",
+        "m8_wire_transition_vectors_pin_64_65_and_v1_behavior_is_unchanged"
+      ],
+      "run": {
+        "command": "cargo test --locked -p pqvcs-server-core m8_wire -- --test-threads=1",
+        "cwd": "<repo-root>",
+        "durationMs": 660,
+        "exitCode": 0,
+        "stderrSha384": "sha384:8d36fcf9a80d5f959764f09927738c72a39afd26e01cdf4b3bff859cd0969b773b73cd3f34b4ca117b9db1d52bf01e51",
+        "stderrTail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-server-core/b26a5157614b054d/out/pqvcs_server_core-b26a5157614b054d)\n",
+        "stdoutSha384": "sha384:59cd58a64f33c6ac733fa08ed37374c79eda0af921b43cd83b8f9019f3837d4a1075eda58524f79f715126abcfc7cecd",
+        "stdoutTail": "\nrunning 10 tests\ntest m8_wire::m8_wire_field13_exact_shape_and_descriptor_canonicality_are_enforced ... ok\ntest m8_wire::m8_wire_field15_nonempty_canonical_reconciliation_is_replayed ... ok\ntest m8_wire::m8_wire_inclusive_codec_bounds_are_exact_and_one_over ... ok\ntest m8_wire::m8_wire_malformed_outer_wire_refuses_before_field15_semantics ... ok\ntest m8_wire::m8_wire_package_layers_and_change_proof_ceiling_are_inclusive ... ok\ntest m8_wire::m8_wire_reconciliation_state_and_pin_bounds_are_inclusive ... ok\ntest m8_wire::m8_wire_transition_nested_field_bounds_are_inclusive ... ok\ntest m8_wire::m8_wire_transition_vectors_pin_64_65_and_v1_behavior_is_unchanged ... ok\ntest m8_wire::m8_wire_v2_digest_domains_and_result_projection_are_enforced ... ok\ntest m8_wire::m8_wire_v2_reduced_preimage_actual_prefix_and_three_hashes_match ... ok\n\ntest result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 1846 filtered out; finished in 0.56s\n\n"
+      },
+      "suite": "m8-wire-corpus-rust-authority"
+    },
+    {
+      "filter": "m8_cutover",
+      "list": {
+        "command": "cargo test --locked -p pqvcs-server-core m8_cutover -- --list",
+        "cwd": "<repo-root>",
+        "durationMs": 105,
+        "exitCode": 0,
+        "stderrSha384": "sha384:d3b3ac00047fd91bd50b0e1733c5b98ec772799ec5204473c304ed4a94c3f6e6e4e8d4c16df4769df26f05922595d8f0",
+        "stderrTail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-server-core/b26a5157614b054d/out/pqvcs_server_core-b26a5157614b054d)\n",
+        "stdoutSha384": "sha384:01e0c2ce14b998f5e9bc2b277c3b7825e42c6ebade118e5cc7db0cd577dcc8a738f579620d5d2c3dbd16cd2fb67e1977",
+        "stdoutTail": "_cutover::tests::m8_cutover_exact_drain_fence_retry_is_inert_even_after_deadline: test\nm8_cutover::tests::m8_cutover_failed_partial_peer_and_conflicting_cas_leave_state_unchanged: test\nm8_cutover::tests::m8_cutover_finalized_review_digest_cannot_be_reused_after_later_attempt: test\nm8_cutover::tests::m8_cutover_history_floor_requires_public_genesis_closure: test\nm8_cutover::tests::m8_cutover_readers_first_laggard_deadline_and_reviewed_retry: test\nm8_cutover::tests::m8_cutover_restore_and_uncertain_commit_are_forward_only: test\nm8_cutover::tests::m8_cutover_shadow_admits_mixed_readers_but_blocks_nonreader_leapfrog: test\nm8_cutover::tests::m8_cutover_shadow_reads_are_readers_first_and_writes_stay_pre_cut: test\nm8_cutover::tests::m8_cutover_transition_chain_refuses_link_policy_and_cut_mismatch: test\nm8_cutover::tests::m8_cutover_transition_path_bound_checkpoint_overlap_and_reanchor: test\nm8_cutover::tests::m8_cutover_unit_is_all_or_none_and_profiles_are_exact: test\n\n16 tests, 0 benchmarks\n"
+      },
+      "requiredTests": [
+        "m8_cutover_transition_path_bound_checkpoint_overlap_and_reanchor",
+        "m8_cutover_failed_partial_peer_and_conflicting_cas_leave_state_unchanged",
+        "m8_cutover_readers_first_laggard_deadline_and_reviewed_retry",
+        "m8_cutover_activation_commit_is_atomic_irreversible_and_fences_writers",
+        "m8_cutover_restore_and_uncertain_commit_are_forward_only",
+        "m8_cutover_cross_profile_rotation_is_refused"
+      ],
+      "run": {
+        "command": "cargo test --locked -p pqvcs-server-core m8_cutover -- --test-threads=1",
+        "cwd": "<repo-root>",
+        "durationMs": 123,
+        "exitCode": 0,
+        "stderrSha384": "sha384:8d36fcf9a80d5f959764f09927738c72a39afd26e01cdf4b3bff859cd0969b773b73cd3f34b4ca117b9db1d52bf01e51",
+        "stderrTail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-server-core/b26a5157614b054d/out/pqvcs_server_core-b26a5157614b054d)\n",
+        "stdoutSha384": "sha384:0e483d0920cc56db57b21adb0b45c6aec5b3b08f53a3bd176e8bffef94ef9e4a6c38b28b7963e89d1e45d5b36c8384b8",
+        "stdoutTail": "_peer_and_conflicting_cas_leave_state_unchanged ... ok\ntest m8_cutover::tests::m8_cutover_finalized_review_digest_cannot_be_reused_after_later_attempt ... ok\ntest m8_cutover::tests::m8_cutover_history_floor_requires_public_genesis_closure ... ok\ntest m8_cutover::tests::m8_cutover_readers_first_laggard_deadline_and_reviewed_retry ... ok\ntest m8_cutover::tests::m8_cutover_restore_and_uncertain_commit_are_forward_only ... ok\ntest m8_cutover::tests::m8_cutover_shadow_admits_mixed_readers_but_blocks_nonreader_leapfrog ... ok\ntest m8_cutover::tests::m8_cutover_shadow_reads_are_readers_first_and_writes_stay_pre_cut ... ok\ntest m8_cutover::tests::m8_cutover_transition_chain_refuses_link_policy_and_cut_mismatch ... ok\ntest m8_cutover::tests::m8_cutover_transition_path_bound_checkpoint_overlap_and_reanchor ... ok\ntest m8_cutover::tests::m8_cutover_unit_is_all_or_none_and_profiles_are_exact ... ok\n\ntest result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 1840 filtered out; finished in 0.03s\n\n"
+      },
+      "suite": "m8-cutover-rollout-state-machine"
+    },
+    {
+      "runs": [
+        {
+          "command": "cargo test --locked -p pqvcs-kernel interim_signature_labeled_with_the_rfc_id_is_rejected -- --test-threads=1",
+          "cwd": "<repo-root>",
+          "durationMs": 160,
+          "exitCode": 0,
+          "stderrSha384": "sha384:2e4344b1d5f6aa9cbca5531399a2af92be6008967936244b1a19176a9e3727ab50477427ed55ad433f4ab8bb15178369",
+          "stderrTail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-kernel/a607345d5c4f6cb7/out/pqvcs_kernel-a607345d5c4f6cb7)\n     Running tests/golden_git.rs (target/debug/build/pqvcs-kernel/2ae6d424d333f525/out/golden_git-2ae6d424d333f525)\n     Running tests/integration/main.rs (target/debug/build/pqvcs-kernel/48b34f9598eb4a4e/out/integration-48b34f9598eb4a4e)\n     Running tests/prop_git_malformed.rs (target/debug/build/pqvcs-kernel/5d6a3f724b64f7b9/out/prop_git_malformed-5d6a3f724b64f7b9)\n     Running tests/prop_git_reference.rs (target/debug/build/pqvcs-kernel/71e3ed4afc06cb57/out/prop_git_reference-71e3ed4afc06cb57)\n     Running tests/prop_git_roundtrip.rs (target/debug/build/pqvcs-kernel/eded0ff0d99c493f/out/prop_git_roundtrip-eded0ff0d99c493f)\n",
+          "stdoutSha384": "sha384:a6912f32a333825e4a830ee870d0b09c60608eae428c5b97fd1034e501dbc0a3610a2c7e5d528c899ab065fd354de689",
+          "stdoutTail": "\nrunning 1 test\ntest crypto::sign::backend_tests::interim_signature_labeled_with_the_rfc_id_is_rejected ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 357 filtered out; finished in 0.04s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n"
+        },
+        {
+          "command": "cargo test --locked -p pqvcs-kernel --no-default-features a_backend_without_context_support_never_signs_under_the_rfc_id -- --test-threads=1",
+          "cwd": "<repo-root>",
+          "durationMs": 147,
+          "exitCode": 0,
+          "stderrSha384": "sha384:be0b4f0548ea67ac1aed8ad0020bacccf701830f0be5973cdde36d61848c02727fff6f4c8f83d296c1805b64ebcda710",
+          "stderrTail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n     Running unittests src/lib.rs (target/debug/build/pqvcs-kernel/4277ce3afe74e4d9/out/pqvcs_kernel-4277ce3afe74e4d9)\n     Running tests/golden_git.rs (target/debug/build/pqvcs-kernel/70a4d1bffc5bf902/out/golden_git-70a4d1bffc5bf902)\n     Running tests/integration/main.rs (target/debug/build/pqvcs-kernel/1fcea195f2c2e02d/out/integration-1fcea195f2c2e02d)\n     Running tests/prop_git_malformed.rs (target/debug/build/pqvcs-kernel/d59b0a65c7679088/out/prop_git_malformed-d59b0a65c7679088)\n     Running tests/prop_git_reference.rs (target/debug/build/pqvcs-kernel/f5e1e951eb6cfd23/out/prop_git_reference-f5e1e951eb6cfd23)\n     Running tests/prop_git_roundtrip.rs (target/debug/build/pqvcs-kernel/962acab0f07d2e6e/out/prop_git_roundtrip-962acab0f07d2e6e)\n",
+          "stdoutSha384": "sha384:9524b73255fed3b992462fb8e815ca6aa49216669f590a070b4a340c9c9ae853fdd0ab8c877286e231b0bf54f256cba1",
+          "stdoutTail": "\nrunning 1 test\ntest crypto::sign::backend_tests::a_backend_without_context_support_never_signs_under_the_rfc_id ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 342 filtered out; finished in 0.04s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n"
+        }
+      ],
+      "suite": "interim-rfc-composite-builds"
+    },
+    {
+      "run": {
+        "command": "cargo test --locked -p pqvcs-hosted-service --test m8_operators m8_operators_cutover_crash_before_or_after_cas_recovers_without_double_activation -- --test-threads=1",
+        "cwd": "<repo-root>",
+        "durationMs": 187,
+        "exitCode": 0,
+        "stderrSha384": "sha384:4def3192aacef7ba3ad26389210af1e3c000ccdb2e1530687f4a302e3951b235f2960fb192d9148fa0ded7ae6f30b4ce",
+        "stderrTail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s\n     Running tests/m8_operators.rs (target/debug/build/pqvcs-hosted-service/72fa7a26cda6b467/out/m8_operators-72fa7a26cda6b467)\n",
+        "stdoutSha384": "sha384:7cfb02cdd5257f76d8435a654c9e91878f09217c04adbe8969c7814085bec40bac4235084c8a9da203bede23509aeaff",
+        "stdoutTail": "\nrunning 1 test\ntest m8_operators_cutover_crash_before_or_after_cas_recovers_without_double_activation ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.06s\n\n"
+      },
+      "suite": "restart-before-after-cas"
+    }
+  ],
+  "schema": "pqvcs/m8-matrix-result/v1",
+  "status": "passed",
+  "vectorCorpus": "docs/m8/compatibility-vectors/manifest.json"
+}
