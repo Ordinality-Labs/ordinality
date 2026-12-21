@@ -71,6 +71,17 @@ fn assert_not_verified(out: &Output, reason: &str) {
     assert!(!stdout(out).contains("verified"));
 }
 
+/// Asserts a pre-verification setup error formatted with `pqvcs-sign:`.
+fn assert_setup_error(out: &Output, reason: &str) {
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(out));
+    let err = stderr(out);
+    assert!(err.starts_with("pqvcs-sign: "), "{err}");
+    assert!(!err.contains("NOT VERIFIED"), "{err}");
+    assert!(err.contains(reason), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(stdout(out).is_empty(), "{}", stdout(out));
+}
+
 #[test]
 fn success_prints_digest_key_profile_statement_and_labelled_claims() {
     let s = signed(
@@ -97,14 +108,51 @@ fn success_prints_digest_key_profile_statement_and_labelled_claims() {
         s.key_id
     );
     assert!(text.starts_with(&expected_head), "{text}");
-    assert!(text.contains("\nclaims made by the signer (not checked by anyone):\n"));
-    assert!(text.contains("\n  name       \"app.tar.gz\"\n"));
-    assert!(text.contains("\n  repository \"https://github.com/o/n\"\n"));
-    assert!(text.contains("\n  revision   (none)\n"));
+    let checked_banner =
+        "\nclaims checked (matched against your inputs; not attested by a third-party log):\n";
+    let unchecked_banner = "\nunchecked signer claims (not checked by anyone):\n";
+    let checked_pos = text.find(checked_banner).expect(&text);
+    let unchecked_pos = text.find(unchecked_banner).expect(&text);
+    assert!(checked_pos < unchecked_pos, "{text}");
+    let checked_section = &text[checked_pos..=unchecked_pos];
+    let unchecked_section = &text[unchecked_pos..];
+
+    assert!(
+        checked_section.contains("\n  name       \"app.tar.gz\"\n"),
+        "{checked_section}"
+    );
+    assert!(!checked_section.contains("repository"), "{checked_section}");
+    assert!(!checked_section.contains("revision"), "{checked_section}");
+    assert!(!checked_section.contains("tag"), "{checked_section}");
+    assert!(!checked_section.contains("run"), "{checked_section}");
+    assert!(!checked_section.contains("signed at"), "{checked_section}");
+
+    assert!(
+        unchecked_section.contains("\n  repository \"https://github.com/o/n\"\n"),
+        "{unchecked_section}"
+    );
+    assert!(
+        unchecked_section.contains("\n  revision   (none)\n"),
+        "{unchecked_section}"
+    );
     // Control bytes from the file are escaped (Requirement 10.3).
-    assert!(text.contains("\n  tag        \"v1\\x1b[2J\"\n"), "{text}");
+    assert!(
+        unchecked_section.contains("\n  tag        \"v1\\x1b[2J\"\n"),
+        "{unchecked_section}"
+    );
+    assert!(
+        unchecked_section.contains("\n  run        (none)\n"),
+        "{unchecked_section}"
+    );
     assert!(!text.contains('\x1b'));
-    assert!(text.contains(" (UTC)\n"));
+    assert!(
+        unchecked_section.contains("  signed at  "),
+        "{unchecked_section}"
+    );
+    assert!(
+        unchecked_section.contains(" (UTC)\n"),
+        "{unchecked_section}"
+    );
     assert!(text.ends_with("Pin the digest and the key, not the .pqsig file.\n"));
     assert!(stderr(&out).is_empty());
 }
@@ -298,6 +346,10 @@ fn inspect_shows_the_file_without_trusting_it() {
     assert!(text.contains(&format!("\n  digest     {digest}\n")));
     assert!(text.contains("\n  length     3\n"));
     assert!(text.contains("\n  statement  sha384:"));
+    assert!(
+        text.contains("\nclaims made by the signer (not checked by anyone):\n"),
+        "{text}"
+    );
     assert!(text.contains("\n  revision   \"deadbeef\"\n"));
     assert!(text.contains("\n  run        \"r\\x0a1\"\n"), "{text}");
     assert!(text.contains("not the one above"));
@@ -421,12 +473,12 @@ fn fifo_and_directory_inputs_are_rejected_without_blocking() {
         stderr(&out)
     );
 
-    // `verify --key-file <fifo>` must fail fast without hanging.
+    // `verify --key-file <fifo>` must fail fast without hanging, with a setup error prefix.
     let out = run_with_timeout(
         s.tool.command(["verify", "a", "--key-file", "sig.fifo"]),
         timeout,
     );
-    assert_not_verified(&out, "not a regular file");
+    assert_setup_error(&out, "not a regular file");
 
     // `verify <fifo>` must fail fast without hanging.
     let out = run_with_timeout(
@@ -534,7 +586,8 @@ fn key_file_loads_pins_ignores_comments_and_rejects_invalid_before_reading_artif
         .run(["verify", "--key-file", "other.txt", "--key", &s.key_id, "a"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 
-    // Invalid hex or empty key file fails before reading any artifact (even a missing one).
+    // Invalid hex, empty, or missing key file fails before reading any artifact
+    // (even a missing one), using the `pqvcs-sign:` setup error prefix.
     let bad_keys = s.tool.dir().join("bad-keys.txt");
     std::fs::write(&bad_keys, "# comment\nnot-hex\n").unwrap();
     let out = s.tool.run([
@@ -543,7 +596,7 @@ fn key_file_loads_pins_ignores_comments_and_rejects_invalid_before_reading_artif
         "bad-keys.txt",
         "does-not-exist.tar.gz",
     ]);
-    assert_not_verified(&out, "bad-keys.txt");
+    assert_setup_error(&out, "bad-keys.txt");
     assert!(stderr(&out).contains("line 2"), "{}", stderr(&out));
 
     let empty_keys = s.tool.dir().join("empty-keys.txt");
@@ -554,7 +607,15 @@ fn key_file_loads_pins_ignores_comments_and_rejects_invalid_before_reading_artif
         "empty-keys.txt",
         "does-not-exist.tar.gz",
     ]);
-    assert_not_verified(&out, "no Key_IDs");
+    assert_setup_error(&out, "no Key_IDs");
+
+    let out = s.tool.run([
+        "verify",
+        "--key-file",
+        "missing-keys.txt",
+        "does-not-exist.tar.gz",
+    ]);
+    assert_setup_error(&out, "missing-keys.txt");
 }
 
 #[test]
@@ -663,8 +724,14 @@ fn batch_verify_and_sig_dir_work_in_human_and_quiet_modes() {
         fail_err.contains("NOT VERIFIED dist/two.tar.gz: digest mismatch"),
         "{fail_err}"
     );
+    let err_lines: Vec<&str> = fail_err.lines().collect();
+    assert_eq!(err_lines.len(), 2, "{fail_err}");
     assert!(
-        fail_err.contains("1 of 3 files failed verification"),
+        err_lines[0].starts_with("NOT VERIFIED dist/two.tar.gz: digest mismatch"),
+        "{fail_err}"
+    );
+    assert_eq!(
+        err_lines[1], "1 of 3 files failed verification",
         "{fail_err}"
     );
 
@@ -682,7 +749,213 @@ fn batch_verify_and_sig_dir_work_in_human_and_quiet_modes() {
     ]);
     assert_eq!(q_fail.status.code(), Some(1));
     assert!(q_fail.stdout.is_empty());
-    assert!(stderr(&q_fail).contains("NOT VERIFIED dist/two.tar.gz: digest mismatch"));
+    let q_err = stderr(&q_fail);
+    let q_err_lines: Vec<&str> = q_err.lines().collect();
+    assert_eq!(q_err_lines.len(), 2, "{q_err}");
+    assert!(q_err_lines[0].starts_with("NOT VERIFIED dist/two.tar.gz: digest mismatch"));
+    assert_eq!(q_err_lines[1], "1 of 3 files failed verification");
+}
+
+#[test]
+fn verify_claim_flags_move_matching_claims_into_checked_section() {
+    let repo = "https://github.com/o/n";
+    let rev = "0123456789abcdef";
+    let tag = "v1.0";
+    let run = "https://github.com/o/n/actions/runs/42";
+    let s = signed(
+        Profile::Strict,
+        "app.tar.gz",
+        b"release-bytes",
+        &[
+            "--repo",
+            repo,
+            "--revision",
+            rev,
+            "--tag",
+            tag,
+            "--run",
+            run,
+        ],
+    );
+
+    let checked_banner =
+        "\nclaims checked (matched against your inputs; not attested by a third-party log):\n";
+    let unchecked_banner = "\nunchecked signer claims (not checked by anyone):\n";
+
+    // Supplying --repo and --tag marks name, repository, and tag as checked,
+    // leaving revision, run, and signed at unchecked.
+    let out = s.verify("app.tar.gz", &["--repo", repo, "--tag", tag]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    let checked_pos = text.find(checked_banner).expect(&text);
+    let unchecked_pos = text.find(unchecked_banner).expect(&text);
+    let checked = &text[checked_pos..=unchecked_pos];
+    let unchecked = &text[unchecked_pos..];
+
+    assert!(
+        checked.contains("\n  name       \"app.tar.gz\"\n"),
+        "{checked}"
+    );
+    assert!(
+        checked.contains(&format!("\n  repository \"{repo}\"\n")),
+        "{checked}"
+    );
+    assert!(
+        checked.contains(&format!("\n  tag        \"{tag}\"\n")),
+        "{checked}"
+    );
+    assert!(!checked.contains("revision"), "{checked}");
+    assert!(!checked.contains("run"), "{checked}");
+    assert!(!checked.contains("signed at"), "{checked}");
+
+    assert!(
+        unchecked.contains(&format!("\n  revision   \"{rev}\"\n")),
+        "{unchecked}"
+    );
+    assert!(
+        unchecked.contains(&format!("\n  run        \"{run}\"\n")),
+        "{unchecked}"
+    );
+    assert!(unchecked.contains("\n  signed at  "), "{unchecked}");
+    assert!(!unchecked.contains("repository"), "{unchecked}");
+    assert!(!unchecked.contains("tag"), "{unchecked}");
+
+    // Supplying all four optional claim flags leaves only signed at unchecked.
+    let out_all = s.verify(
+        "app.tar.gz",
+        &[
+            "--repo",
+            repo,
+            "--revision",
+            rev,
+            "--tag",
+            tag,
+            "--run",
+            run,
+        ],
+    );
+    assert_eq!(out_all.status.code(), Some(0), "{}", stderr(&out_all));
+    let text_all = stdout(&out_all);
+    let checked_pos = text_all.find(checked_banner).expect(&text_all);
+    let unchecked_pos = text_all.find(unchecked_banner).expect(&text_all);
+    let checked_all = &text_all[checked_pos..=unchecked_pos];
+    let unchecked_all = &text_all[unchecked_pos..];
+
+    assert!(
+        checked_all.contains("\n  name       \"app.tar.gz\"\n"),
+        "{checked_all}"
+    );
+    assert!(
+        checked_all.contains(&format!("\n  repository \"{repo}\"\n")),
+        "{checked_all}"
+    );
+    assert!(
+        checked_all.contains(&format!("\n  revision   \"{rev}\"\n")),
+        "{checked_all}"
+    );
+    assert!(
+        checked_all.contains(&format!("\n  tag        \"{tag}\"\n")),
+        "{checked_all}"
+    );
+    assert!(
+        checked_all.contains(&format!("\n  run        \"{run}\"\n")),
+        "{checked_all}"
+    );
+    assert!(unchecked_all.contains("\n  signed at  "), "{unchecked_all}");
+    assert!(!unchecked_all.contains("repository"), "{unchecked_all}");
+    assert!(!unchecked_all.contains("revision"), "{unchecked_all}");
+    assert!(!unchecked_all.contains("tag"), "{unchecked_all}");
+    assert!(!unchecked_all.contains("run"), "{unchecked_all}");
+}
+
+#[test]
+fn sig_dir_preflight_rejects_missing_and_non_directory_before_reading_files() {
+    let tool = Tool::new("verify-sig-dir-preflight");
+    let key_id = other_key_id();
+    let regular = tool.dir().join("regular_file");
+    std::fs::write(&regular, b"not a directory").unwrap();
+
+    // Missing --sig-dir in human mode: single setup error before any file loop.
+    let out = tool.run([
+        "verify",
+        "--key",
+        &key_id,
+        "--sig-dir",
+        "missing_dir",
+        "a",
+        "b",
+        "c",
+    ]);
+    assert_setup_error(&out, "missing_dir");
+
+    // Missing --sig-dir in --json mode: single error envelope, no per-file `failed` entries.
+    let out_json = tool.run([
+        "verify",
+        "--json",
+        "--key",
+        &key_id,
+        "--sig-dir",
+        "missing_dir",
+        "a",
+        "b",
+        "c",
+    ]);
+    assert_eq!(out_json.status.code(), Some(1));
+    assert!(out_json.stdout.is_empty(), "{}", stdout(&out_json));
+    let json_err = stderr(&out_json);
+    assert_eq!(json_err.lines().count(), 1, "{json_err}");
+    assert!(
+        json_err.contains("\"kind\":\"sig_dir_error\""),
+        "{json_err}"
+    );
+    assert!(!json_err.contains("\"failed\""), "{json_err}");
+
+    // Regular file as --sig-dir in human mode: fails fast with non-directory error.
+    let out_file = tool.run([
+        "verify",
+        "--key",
+        &key_id,
+        "--sig-dir",
+        "regular_file",
+        "a",
+        "b",
+    ]);
+    assert_setup_error(&out_file, "not a directory");
+    assert!(
+        stderr(&out_file).contains("regular_file"),
+        "{}",
+        stderr(&out_file)
+    );
+
+    // Regular file as --sig-dir in --json mode: single error envelope, no per-file `failed` entries.
+    let out_file_json = tool.run([
+        "verify",
+        "--json",
+        "--key",
+        &key_id,
+        "--sig-dir",
+        "regular_file",
+        "a",
+        "b",
+    ]);
+    assert_eq!(out_file_json.status.code(), Some(1));
+    assert!(
+        out_file_json.stdout.is_empty(),
+        "{}",
+        stdout(&out_file_json)
+    );
+    let file_json_err = stderr(&out_file_json);
+    assert_eq!(file_json_err.lines().count(), 1, "{file_json_err}");
+    assert!(
+        file_json_err.contains("\"kind\":\"sig_dir_error\""),
+        "{file_json_err}"
+    );
+    assert!(file_json_err.contains("not a directory"), "{file_json_err}");
+    assert!(!file_json_err.contains("\"failed\""), "{file_json_err}");
+
+    // Single-file verify with invalid --sig-dir also uses the setup error prefix.
+    let out_single = tool.run(["verify", "--key", &key_id, "--sig-dir", "regular_file", "a"]);
+    assert_setup_error(&out_single, "not a directory");
 }
 
 #[test]
