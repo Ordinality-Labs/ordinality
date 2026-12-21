@@ -1,5 +1,4 @@
 //! M8-2.5 independently operated witness rotation integration tests.
-#![allow(dead_code, unused_imports)]
 
 use aws_lc_rs::digest;
 use pqvcs_server_core::checkpoint_v2::{self, CheckpointKind, CheckpointPin};
@@ -28,13 +27,12 @@ use pqvcs_server_core::strict_heads::StrictWitnessSignatureVerifier;
 use pqvcs_server_core::strict_witness::{self, StrictWitnessV1};
 use pqvcs_server_core::time::TimeIntervalMs;
 use pqvcs_server_core::witness_intake_reconciliation::{
-    IntakeObligation, MonitorCheckQuorum, ProtectedWriteRefusal, ReconciliationMutationOutcome,
-    ReconciliationPaths, WitnessIntakeReconciliation, WitnessIntakeReconciliationPin,
+    IntakeObligation, ProtectedWriteRefusal, ReconciliationMutationOutcome, ReconciliationPaths,
+    WitnessIntakeReconciliation, WitnessIntakeReconciliationPin,
 };
-use pqvcs_server_core::witness_quorum::{WitnessQuorumInput, WitnessQuorumVerifiers};
+use pqvcs_server_core::witness_quorum::WitnessQuorumVerifiers;
 use pqvcs_server_core::witness_quorum_v2::{
-    WitnessQuorumPublisherV2, WitnessQuorumV2Error, WitnessQuorumV2Outcome, WitnessQuorumV2Paths,
-    WitnessQuorumV2Pins,
+    WitnessQuorumV2Outcome, WitnessQuorumV2Paths, WitnessQuorumV2Pins,
 };
 use pqvcs_server_core::{ProfileSet, PublicationCut, StoragePath};
 use pqvcs_server_sim::SimFs;
@@ -293,9 +291,6 @@ fn v2_pins() -> WitnessQuorumV2Pins {
         publication: publication_pins(),
         publisher_note_key: PUBLISHER.to_vec(),
     }
-}
-fn v2_publisher(fs: &mut SimFs) -> WitnessQuorumPublisherV2<&mut SimFs> {
-    WitnessQuorumPublisherV2::new(fs, v2_paths(), v2_pins()).expect("valid v2 publisher")
 }
 
 fn policy(fill: u8, epoch: u64) -> RosterPolicyPin {
@@ -574,46 +569,6 @@ fn publish_frame(fs: &mut SimFs, serial: u64, anchor_position: u64) -> Frame {
     }
 }
 
-fn signed_note(size: u64, root: &[u8], signers: &[&str]) -> Vec<u8> {
-    let mut text = ORIGIN.to_vec();
-    text.extend_from_slice(b"\n");
-    text.extend_from_slice(size.to_string().as_bytes());
-    text.extend_from_slice(b"\n");
-    text.extend_from_slice(&base64_encode(root));
-    text.extend_from_slice(b"\n");
-    let mut out = text.clone();
-    out.extend_from_slice(b"\n");
-    for signer in signers {
-        let key = signer_key(signer);
-        out.extend_from_slice("— ".as_bytes());
-        out.extend_from_slice(signer.as_bytes());
-        out.extend_from_slice(b" ");
-        out.extend_from_slice(&base64_encode(&note_signature(&key, &text)));
-        out.extend_from_slice(b"\n");
-    }
-    out
-}
-fn signer_names(ops: &[u8], epoch: u64) -> Vec<&'static str> {
-    let mut out = vec!["pub"];
-    for op in ops {
-        match op {
-            1 => out.extend(["op1a", "op1b"]),
-            2 => out.extend(["op2a", "op2b"]),
-            3 => out.extend(["op3a", "op3b"]),
-            4 => {
-                out.push("op4a");
-                out.push(match epoch {
-                    0 => "op4b",
-                    1 => "op4c",
-                    _ => "op4d",
-                });
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
 fn sh_strict_key(key: [u8; 48]) -> Vec<u8> {
     [
         b(STRICT),
@@ -675,15 +630,6 @@ fn strict_items(frame: &Frame, note: &[u8], operators: &[u8], epoch: u64) -> Vec
     }
     out
 }
-fn input<'a>(frame: &'a Frame, note: &'a [u8], strict: &'a [&'a [u8]]) -> WitnessQuorumInput<'a> {
-    WitnessQuorumInput {
-        head: &frame.head,
-        anchor_payload: &frame.anchor,
-        dependent_payload: &frame.dependent,
-        signed_note: note,
-        strict_items: strict,
-    }
-}
 fn verifiers<'a>(notes: &'a Notes) -> WitnessQuorumVerifiers<'a> {
     WitnessQuorumVerifiers {
         notes,
@@ -691,21 +637,6 @@ fn verifiers<'a>(notes: &'a Notes) -> WitnessQuorumVerifiers<'a> {
         native: &Hasher,
         keys: &TestKeys,
     }
-}
-fn publish(
-    frame: &Frame,
-    epoch: &VerifiedRosterEpoch,
-    operators: &[u8],
-    fs: &mut SimFs,
-) -> (WitnessQuorumV2Outcome, Vec<u8>, Vec<Vec<u8>>) {
-    let names = signer_names(operators, epoch.roster().epoch);
-    let note = signed_note(frame.head.tree_size, &frame.head.tree_root, &names);
-    let strict = strict_items(frame, &note, operators, epoch.roster().epoch);
-    let strict_refs: Vec<&[u8]> = strict.iter().map(Vec::as_slice).collect();
-    let outcome = v2_publisher(fs)
-        .publish_signed_note(epoch, input(frame, &note, &strict_refs), verifiers(&Notes))
-        .expect("witness publication");
-    (outcome, note, strict)
 }
 
 fn published_receipt(outcome: WitnessQuorumV2Outcome) -> Vec<u8> {
@@ -801,8 +732,7 @@ fn coordinator_paths() -> HostedWitnessPaths {
 }
 
 use pqvcs_hosted_net::{
-    CancellationToken, Deadline, HostedResponse, HostedScope as WireHostedScope,
-    OperatorTransport as _, TransportError,
+    CancellationToken, Deadline, HostedResponse, HostedScope as WireHostedScope, TransportError,
 };
 use pqvcs_hosted_service::operators::{
     collect_operator_components, exchange_operator_component, IndependentOperatorBinding,
