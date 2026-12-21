@@ -1134,60 +1134,6 @@ pub fn stream_encode_capsule<S: OfflineBundleChunkSink + ?Sized>(
 }
 
 #[doc(hidden)]
-pub fn proof_bundle_integrity(
-    bytes: &[u8],
-    profile: Profile,
-) -> Result<([u8; 48], [u8; 48]), OfflineBundleError> {
-    if profile != Profile::Strict {
-        return Err(OfflineBundleError::InvalidInput(
-            "M5 proof bundles require the strict profile",
-        ));
-    }
-    let envelope = crate::change_proof::decode(bytes)
-        .map_err(|_| OfflineBundleError::InvalidInput("invalid change-proof envelope"))?;
-    match crate::change_proof::evaluate(bytes) {
-        crate::change_proof::ProofVerdict::Accepted(_) => {}
-        crate::change_proof::ProofVerdict::Refused(refusal) => {
-            return Err(OfflineBundleError::Proof(refusal));
-        }
-        crate::change_proof::ProofVerdict::Incomplete(_) => {
-            return Err(OfflineBundleError::IncompleteEvidence {
-                field: "proof.result",
-                offset: 0,
-            });
-        }
-    }
-    let capsule_record = envelope
-        .record(crate::change_proof::RecordKind::Capsule)
-        .ok_or(OfflineBundleError::InvalidInput("missing capsule record"))?;
-    let capsule_bytes = capsule_record
-        .bytes(4)
-        .ok_or(OfflineBundleError::InvalidInput("missing capsule bytes"))?;
-    let mut capsule_source = SliceBundleBytes::new(capsule_bytes);
-    let capsule = read_offline_capsule(
-        &mut capsule_source,
-        profile,
-        &OfflineBundleBudget::default(),
-    )?;
-    let result = envelope
-        .record(crate::change_proof::RecordKind::Result)
-        .ok_or(OfflineBundleError::InvalidInput("missing result record"))?;
-    if capsule_record.bytes(3) != Some(capsule.manifest_hash.as_slice())
-        || capsule_record.bytes(5) != Some(capsule.bundle_digest.as_slice())
-        || capsule_record.uint(1) != Some(KIND_PROVENANCE_RECEIPT)
-        || capsule_record.bytes(2) != Some(capsule.manifest_bytes.as_slice())
-        || capsule_record.bytes(6) != Some(crate::change_proof::STRICT_PROFILE)
-        || result.bytes(6) != Some(envelope.transport_digest.as_slice())
-        || result.bytes(14) != Some(capsule.bundle_digest.as_slice())
-    {
-        return Err(OfflineBundleError::InvalidInput(
-            "capsule integrity binding mismatch",
-        ));
-    }
-    Ok((sha384(bytes), capsule.manifest_hash))
-}
-
-#[doc(hidden)]
 pub fn artifact_hex(bytes: &[u8]) -> String {
     fn digit(nibble: u8) -> char {
         let byte = if nibble < 10 {
