@@ -32,8 +32,6 @@ use crate::admission::{
     ServiceAdmissionError,
 };
 
-/// Schema identifier for the M8-2.3 ingress dispatch boundary.
-pub const INGRESS_SCHEMA_VERSION: &str = "pqvcs-hosted-service-ingress/v1";
 /// Uniform public denial outcome returned before disclosure or effect.
 pub const DENY_SCOPE_OUTCOME: &str = "host-deny-scope";
 /// Maximum number of active redeemed nonce entries tracked in memory.
@@ -398,11 +396,6 @@ impl<H, P, E> ProductionDispatcher<H, P, E> {
     /// Returns a snapshot of redacted ingress enforcement counters.
     pub fn counters(&self) -> IngressCounters {
         self.counters.lock().map(|c| c.clone()).unwrap_or_default()
-    }
-
-    /// Accesses the shared nonce guard.
-    pub fn nonce_guard(&self) -> &IdentityBoundNonceGuard {
-        &self.nonces
     }
 
     fn bump(&self, f: impl FnOnce(&mut IngressCounters)) {
