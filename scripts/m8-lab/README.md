@@ -13,8 +13,12 @@ authority.
 - Python 3 standard library only (Linux or Windows).
 - `openssl` on `PATH` (or bundled with Git for Windows) for `init` to generate
   ephemeral self-signed ECDSA P-256 TLS 1.3 leaf certificates.
-- Built service binaries (`pqvcs_m8_production_service`, `witness_operator`,
-  `backup_custody`, `telemetry_server`, `pqvcs_m8_production_adapter`) for `up`.
+- Built service binaries (`pqvcs-m8-production-service` and
+  `pqvcs-m8-production-adapter` from `pqvcs-m8-production`, plus
+  `witness_operator`, `backup_custody`, and `telemetry_server` from
+  `pqvcs-hosted-service`) for `up`, e.g.:
+  `cargo build --locked -p pqvcs-m8-production -p pqvcs-hosted-service` (or with
+  `--release` for `target/release`).
 - Optional: `docker` for `--with-docker-pg` (PostgreSQL 16+ over TLS 1.3).
 
 ## Subcommands

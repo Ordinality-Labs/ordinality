@@ -8,9 +8,7 @@
 //! intake remains closed; startup requires `syntheticOnly: true` and a numeric
 //! loopback bind address.
 
-#![forbid(unsafe_code)]
-
-mod m8_service_ext;
+use crate::m8_service_ext;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -2182,7 +2180,7 @@ fn usage() -> String {
     "ERR_M8_SERVICE_ARGS: usage: pqvcs-m8-production-service --config <json>".to_owned()
 }
 
-fn main() -> ExitCode {
+pub fn run_main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
     let result = match args.as_slice() {
         [flag, path] if flag == "--config" => run(Path::new(path)),

@@ -1015,6 +1015,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pqvcs-m8-production"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-hosted-net",
+ "pqvcs-hosted-service",
+ "pqvcs-hosted-store",
+ "pqvcs-kernel",
+ "pqvcs-server-core",
+ "serde_json",
+]
+
+[[package]]
 name = "pqvcs-nextest-adapter-common"
 version = "0.1.0"
 dependencies = [

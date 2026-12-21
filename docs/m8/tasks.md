@@ -195,7 +195,7 @@ command in a sequence. No skipped, filtered-away or self-test substitute.
 | `FIXTURES` | `python scripts/m7-qualify.py fixtures --mode contract` |
 | `LEGACY` | `python docs/m4/gen_wire_table.py --check` then `python -m unittest docs/m4/test_standalone_format.py docs/m5/test_proof_fixtures.py docs/m5/test_demo_contract.py docs/m5/test_verifier_contract.py docs/m6/test_local_baseline.py` |
 | `VECTORS` | `python -m unittest discover -s docs/m7 -p 'test_wire_*.py'` then `python -m unittest docs/m7/test_roster_transition_vectors.py` |
-| `BUILD` | `cargo build --locked -p pqvcs-hosted-service` then `cargo build --locked -p pqvcs-cli --features hosted-client --target-dir target/m8-client` then `cargo build --locked -p pqvcs-cli` |
+| `BUILD` | `cargo build --locked -p pqvcs-hosted-service -p pqvcs-m8-production` then `cargo build --locked -p pqvcs-cli --features hosted-client --target-dir target/m8-client` then `cargo build --locked -p pqvcs-cli` |
 | `FIREWALL` | `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .` then `cargo deny --locked --all-features check` then `cargo build --locked -p pqvcs-cli --no-default-features --target-dir target/m8-interim` |
 | `GUARDS` | `python scripts/check-action-pins.py` then `python -m unittest discover -s scripts/automation` then `git log -1 --format="%H %ae"` plus the required status checks below. |
 | `LINUX-SELECT` | `bash scripts/check.sh --ci-lane NoDefaultBackend --evidence-dir target/m8-linux-selector` |

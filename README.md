@@ -41,10 +41,11 @@ has no daemon and no server component.
   vectors.
 - `pqvcs-bench`: a benchmark harness used during kernel development.
 
-The source tree also contains optional M7/M8 `pqvcs-hosted-service` service,
-adapter, and daemon binaries (`pqvcs-m8-production-service`,
-`pqvcs-m8-production-adapter`, `backup_custody`, `telemetry_server`, and
-`witness_operator`) for synthetic, local-only hosted-transport qualification.
+The source tree also contains optional M7/M8 `pqvcs-m8-production` and
+`pqvcs-hosted-service` service, adapter, and daemon binaries
+(`pqvcs-m8-production-service`, `pqvcs-m8-production-adapter`,
+`backup_custody`, `telemetry_server`, and `witness_operator`) for synthetic,
+local-only hosted-transport qualification.
 They are not part of the default `ord` preview or a production service;
 G1 remains closed and no external tenant data is in scope.
 

@@ -8,9 +8,7 @@
 //! is absent. It never substitutes a simulator, mock, in-process harness or
 //! fabricated PASS result for real evidence.
 
-#![forbid(unsafe_code)]
-
-mod m8_adapter;
+use crate::m8_adapter;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -1314,7 +1312,7 @@ fn run(request_path: &Path, output_path: &Path) -> Result<(), String> {
     write_evidence(output_path, &evidence)
 }
 
-fn main() -> ExitCode {
+pub fn run_main() -> ExitCode {
     let result = parse_args().and_then(|(request, output)| run(&request, &output));
     match result {
         Ok(()) => ExitCode::SUCCESS,

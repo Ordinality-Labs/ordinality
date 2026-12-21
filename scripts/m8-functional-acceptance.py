@@ -366,7 +366,7 @@ def main():
     env.setdefault("CARGO_NET_OFFLINE", "true")
 
     build_started = time.monotonic()
-    build = run(["cargo", "build", "--locked", "-p", "pqvcs-hosted-service", "--bin", "pqvcs-m8-production-service"], env=env)
+    build = run(["cargo", "build", "--locked", "-p", "pqvcs-m8-production", "--bin", "pqvcs-m8-production-service"], env=env)
     build_seconds = round(time.monotonic() - build_started, 3)
     (root / "build.stdout").write_text(build.stdout, encoding="utf-8")
     (root / "build.stderr").write_text(build.stderr, encoding="utf-8")

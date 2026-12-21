@@ -1,0 +1,29 @@
+[package]
+name = "pqvcs-m8-production"
+description = "M8 synthetic local-only production service and qualification adapter binaries"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "pqvcs-m8-production-service"
+path = "src/bin/pqvcs_m8_production_service.rs"
+test = false
+
+[[bin]]
+name = "pqvcs-m8-production-adapter"
+path = "src/bin/pqvcs_m8_production_adapter.rs"
+test = false
+
+[dependencies]
+aws-lc-rs.workspace = true
+pqvcs-hosted-net.workspace = true
+pqvcs-hosted-service = { path = "../pqvcs-hosted-service" }
+pqvcs-hosted-store.workspace = true
+pqvcs-kernel.workspace = true
+pqvcs-server-core.workspace = true
+serde_json.workspace = true
