@@ -258,7 +258,7 @@ impl PayloadScopeExtractor for ControlPlaneScopeExtractor {
         payload: &[u8],
     ) -> Result<Option<WireScope>, PayloadScopeError> {
         match operation {
-            "enroll" | "policy-fetch" | "policy-sync" => Ok(None),
+            "policy-fetch" | "policy-sync" => Ok(None),
             "policy-publish" => {
                 let mut reader = Reader::new(payload);
                 let key = reader.b().map_err(|_| PayloadScopeError::Malformed)?.bytes;
@@ -341,7 +341,7 @@ fn is_mutating_request(request: &HostedRequest) -> bool {
         return m8_service_ext::w3_life_exit::is_mutating_operation(&request.operation);
     }
     match request.operation.as_str() {
-        "enroll" | "policy-publish" => true,
+        "policy-publish" => true,
         "review" => {
             let mut reader = Reader::new(&request.payload);
             match reader.u64() {
@@ -1486,15 +1486,14 @@ impl IngressContextProvider for ControlPlaneAdmissionProvider {
             .service
             .admission_state()
             .map_err(|_| IngressError::InternalError)?;
-        let mut enrolled_scopes = self.configured_scopes.clone();
+        let mut enrolled_scopes = BTreeMap::new();
         for (wire, core) in replayed_scopes {
-            if let Some(configured) = enrolled_scopes.get(&wire) {
+            if let Some(configured) = self.configured_scopes.get(&wire) {
                 if configured != &core {
                     return Err(IngressError::InternalError);
                 }
-            } else {
-                enrolled_scopes.insert(wire, core);
             }
+            enrolled_scopes.insert(wire, core);
         }
         let snapshot = IngressEvaluationSnapshot {
             scope_service,
@@ -2075,14 +2074,27 @@ fn run(config_path: &Path) -> Result<(), String> {
         );
     }
 
-    if let Some(bootstrap_value) = config.get("bootstrapEnrollment") {
-        if !bootstrap_value.is_object() {
+    let bootstrap_entries: Vec<&Value> = match config.get("bootstrapEnrollment") {
+        None => Vec::new(),
+        Some(value) if value.is_object() => vec![value],
+        Some(value) if value.is_array() => {
+            let items = value.as_array().expect("checked array");
+            if items.iter().any(|item| !item.is_object()) {
+                return fail(
+                    "ERR_M8_SERVICE_CONFIG",
+                    "bootstrapEnrollment entries must be objects",
+                );
+            }
+            items.iter().collect()
+        }
+        Some(_) => {
             return fail(
                 "ERR_M8_SERVICE_CONFIG",
-                "bootstrapEnrollment must be an object",
+                "bootstrapEnrollment must be an object or array of objects",
             );
         }
-        let bootstrap = bootstrap_value;
+    };
+    for bootstrap in bootstrap_entries {
         let preview_file = string(bootstrap, "previewFile")?;
         let preview = read_file(&base, &preview_file, "bootstrapEnrollment.previewFile")?;
         let actor = string(bootstrap, "actor")?;
@@ -2126,6 +2138,10 @@ fn run(config_path: &Path) -> Result<(), String> {
             );
         }
     }
+    let (_, enrolled_scopes) = control_plane
+        .admission_state()
+        .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: control-plane admission state".to_owned())?;
+    ensure_configured_scopes_enrolled(&configured_scopes, &enrolled_scopes)?;
 
     let ops_dr_recovery = Arc::new(Mutex::new(recovery.clone()));
     let ops_dr_rollout = Arc::new(Mutex::new(
@@ -2195,6 +2211,21 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn ensure_configured_scopes_enrolled(
+    configured_scopes: &BTreeMap<WireScope, CoreScope>,
+    enrolled_scopes: &BTreeMap<WireScope, CoreScope>,
+) -> Result<(), String> {
+    for (wire, core) in configured_scopes {
+        if enrolled_scopes.get(wire) != Some(core) {
+            return fail(
+                "ERR_M8_SERVICE_CONFIG",
+                "every configured scope must be pre-enrolled or enrolled via bootstrapEnrollment",
+            );
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2967,6 +2998,68 @@ mod tests {
             assert!(err.to_string().contains("ERR_M8_CUSTODY_INDETERMINATE"));
             let _ = fs::remove_dir_all(&dir);
         }
+
+        #[test]
+        fn configured_scopes_require_bootstrap_or_pre_enrolled_state() {
+            let repo =
+                HostedRepositoryIdentity::new([2u8; 16], 1, b"strict".to_vec(), b"sha384".to_vec())
+                    .expect("repo");
+            let core_a = CoreScope::new(
+                [1u8; 16],
+                repo.clone(),
+                [3u8; 16],
+                [4u8; 16],
+                b"refs/heads/main".to_vec(),
+            )
+            .expect("core_a");
+            let wire_a = WireScope::new(
+                [1u8; 16],
+                [2u8; 16],
+                [3u8; 16],
+                [4u8; 16],
+                "refs/heads/main",
+            )
+            .expect("wire_a");
+            let core_b = CoreScope::new(
+                [1u8; 16],
+                repo,
+                [3u8; 16],
+                [5u8; 16],
+                b"refs/heads/release".to_vec(),
+            )
+            .expect("core_b");
+            let wire_b = WireScope::new(
+                [1u8; 16],
+                [2u8; 16],
+                [3u8; 16],
+                [5u8; 16],
+                "refs/heads/release",
+            )
+            .expect("wire_b");
+
+            let configured = BTreeMap::from([
+                (wire_a.clone(), core_a.clone()),
+                (wire_b.clone(), core_b.clone()),
+            ]);
+
+            // Empty enrolled state must be rejected.
+            let empty = BTreeMap::new();
+            let err = ensure_configured_scopes_enrolled(&configured, &empty)
+                .expect_err("unenrolled configured scopes must fail startup");
+            assert!(err.contains("ERR_M8_SERVICE_CONFIG"));
+
+            // Partial enrollment (missing wire_b) must be rejected.
+            let partial = BTreeMap::from([(wire_a.clone(), core_a.clone())]);
+            let err = ensure_configured_scopes_enrolled(&configured, &partial)
+                .expect_err("partially enrolled configured scopes must fail startup");
+            assert!(err.contains("ERR_M8_SERVICE_CONFIG"));
+
+            // All configured scopes enrolled must succeed.
+            let full = BTreeMap::from([(wire_a, core_a), (wire_b, core_b)]);
+            ensure_configured_scopes_enrolled(&configured, &full)
+                .expect("fully enrolled configured scopes must pass");
+        }
+
         #[derive(Clone, Default)]
         struct SharedMemRecoveryStore {
             inner: Arc<Mutex<Vec<SealedJournalEntry>>>,
@@ -3329,6 +3422,8 @@ mod tests {
                 HostedAuditReplay, PendingResolution, StateCommit, StateSnapshot,
             };
             use pqvcs_kernel::crypto::{KeyPair, Profile};
+            use pqvcs_kernel::record::{HostedPolicyRelease, SignedRecord, StoredRecord};
+            use pqvcs_server_core::change_proof::canonical_policy_digest;
             use pqvcs_server_core::hosted_enrollment::{
                 EvidenceClass, HostedGrant, RetentionTerms, TransferChoices, TransferKind,
             };
@@ -3560,7 +3655,7 @@ mod tests {
                 .with(TransferKind::PolicyDistribution)
                 .with(TransferKind::ReviewSharing);
             let preview = EnrollmentPreview::new(
-                core_scope,
+                core_scope.clone(),
                 *key.key_id().as_bytes(),
                 BTreeSet::from([
                     HostedGrant::EnrolledReader,
@@ -3583,12 +3678,32 @@ mod tests {
             .unwrap()
             .encode_vec()
             .unwrap();
-            let enroll_req = HostedRequest {
-                scope: wire,
-                operation: "enroll".to_owned(),
-                request_id: b"req-sev1-enroll".to_vec(),
+            let policy_bytes = b"sev1-policy-0".to_vec();
+            let policy_digest = canonical_policy_digest(&policy_bytes);
+            let policy_record = HostedPolicyRelease {
+                team_id: core_scope.team_id.to_vec(),
+                repository: core_scope.repository.repository_id.to_vec(),
+                branch_or_target: core_scope.target.clone(),
+                policy_id: vec![8; 48],
+                epoch: 0,
+                version: 0,
+                policy_digest: policy_digest.to_vec(),
+                predecessor_policy_digest: Vec::new(),
+                policy_bytes,
+            };
+            let signed_policy = SignedRecord::sign(&policy_record, &key, Profile::Strict).unwrap();
+            let policy_release = StoredRecord::from_signed(&signed_policy).encode().unwrap();
+            let key_file = PublicKeyFile {
+                key: key.public().clone(),
+            }
+            .encode()
+            .unwrap();
+            let policy_req = HostedRequest {
+                scope: wire.clone(),
+                operation: "policy-publish".to_owned(),
+                request_id: b"req-sev1-policy".to_vec(),
                 expected_revision: 0,
-                payload: payload::enroll(&preview, &["alice"]),
+                payload: payload::policy(&wire, &key_file, &policy_release),
             };
 
             let store = InMemCpStore::default();
@@ -3600,6 +3715,17 @@ mod tests {
                     ControlPlaneOperationsAudit::new(scope_digest, 1_500).expect("audit binding"),
                 )
                 .unwrap();
+            let bootstrap_resp = control_plane
+                .enroll_bootstrap(
+                    "alice",
+                    b"req-sev1-bootstrap".to_vec(),
+                    &preview,
+                    &["alice"],
+                )
+                .expect("bootstrap enroll");
+            assert_eq!(bootstrap_resp.outcome, "host-accepted");
+            assert_eq!(store.commits(), 1);
+            assert_eq!(store.audits(), 1);
 
             let (mut ops, outer_audit_commits) = test_ops_and_committer();
             let incident_digest = [0x44; 48];
@@ -3630,18 +3756,18 @@ mod tests {
             .with_audit_source(Arc::new(move || cp_source.audit_chains()))
             .unwrap();
 
-            // 1. Active SEV1 write freeze must refuse "enroll" before any durable commit.
+            // 1. Active SEV1 write freeze must refuse inline policy-publish before any durable commit.
             let frozen_err = gate
-                .handle_authenticated(PeerRole::Client, "alice", enroll_req.clone())
-                .expect_err("SEV1 write freeze must refuse inline enroll");
+                .handle_authenticated(PeerRole::Client, "alice", policy_req.clone())
+                .expect_err("SEV1 write freeze must refuse inline policy-publish");
             assert!(
                 frozen_err.to_string().contains("ERR_M8_WRITE_FROZEN"),
                 "unexpected error: {frozen_err}"
             );
-            assert_eq!(store.commits(), 0, "frozen enroll must not commit state");
-            assert_eq!(store.audits(), 0, "frozen enroll must not commit audit");
+            assert_eq!(store.commits(), 1, "frozen mutation must not commit state");
+            assert_eq!(store.audits(), 1, "frozen mutation must not commit audit");
 
-            // 2. Lift write freeze with dual approval, then enroll and capture AuditCheckpoint.
+            // 2. Lift write freeze with dual approval, then publish policy and capture AuditCheckpoint.
             let approvals = [
                 RecoveryApproval {
                     incident_digest,
@@ -3681,11 +3807,11 @@ mod tests {
                 .expect("lift SEV1 write freeze");
 
             let accepted = gate
-                .handle_authenticated(PeerRole::Client, "alice", enroll_req)
-                .expect("enroll after freeze lift");
+                .handle_authenticated(PeerRole::Client, "alice", policy_req)
+                .expect("policy-publish after freeze lift");
             assert_eq!(accepted.outcome, "host-accepted");
-            assert_eq!(store.commits(), 1);
-            assert_eq!(store.audits(), 1);
+            assert_eq!(store.commits(), 2);
+            assert_eq!(store.audits(), 2);
             assert_eq!(outer_audit_commits.commits(), 0);
 
             let checkpoint = gate
@@ -3693,9 +3819,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .audit_checkpoint(scope_digest, 2_000)
-                .expect("capture independent AuditCheckpoint after inline enroll");
+                .expect("capture independent AuditCheckpoint after inline mutation");
             assert_eq!(checkpoint.scope_digest(), &scope_digest);
-            assert_eq!(checkpoint.event_count(), 1);
+            assert_eq!(checkpoint.event_count(), 2);
 
             drop(gate);
             drop(control_plane);
@@ -4492,15 +4618,11 @@ mod tests {
                 (core, wire, digest)
             };
 
-            let make_enroll = |core: &CoreScope,
-                               wire: &WireScope,
-                               key: &KeyPair,
-                               req_id: &[u8]|
-             -> HostedRequest {
+            let make_enroll_preview = |core: &CoreScope, key: &KeyPair| -> Vec<u8> {
                 let transfers = TransferChoices::none()
                     .with(TransferKind::PolicyDistribution)
                     .with(TransferKind::ReviewSharing);
-                let preview = EnrollmentPreview::new(
+                EnrollmentPreview::new(
                     core.clone(),
                     *key.key_id().as_bytes(),
                     BTreeSet::from([
@@ -4523,14 +4645,7 @@ mod tests {
                 )
                 .unwrap()
                 .encode_vec()
-                .unwrap();
-                HostedRequest {
-                    scope: wire.clone(),
-                    operation: "enroll".to_owned(),
-                    request_id: req_id.to_vec(),
-                    expected_revision: 0,
-                    payload: payload::enroll(&preview, &["alice"]),
-                }
+                .unwrap()
             };
 
             let make_policy = |core: &CoreScope,
@@ -4643,14 +4758,15 @@ mod tests {
             let gate = open_gate(&cp_store, &audit_committer, &tx_store, &lc_writes);
 
             // 1. Team 1 enroll (control-plane only so far): unqualified checkpoint works.
+            let preview1 = make_enroll_preview(&core1, &key1);
             let r1 = gate
-                .handle_authenticated(
-                    PeerRole::Client,
-                    "alice",
-                    make_enroll(&core1, &wire1, &key1, b"req-t1-enroll"),
-                )
+                .inner
+                .cp
+                .enroll_bootstrap("alice", b"req-t1-enroll".to_vec(), &preview1, &["alice"])
                 .expect("team 1 enroll");
             assert_eq!(r1.outcome, "host-accepted");
+            gate.sync_inline_audit_chains()
+                .expect("sync team 1 enroll audit");
             let cp_t1_cp_initial = gate
                 .operations
                 .lock()
@@ -4681,14 +4797,15 @@ mod tests {
             assert_eq!(r3.outcome, "host-accepted");
 
             // 4. Team 2 enroll + lifecycle archive + export (multi-team mixed + lifecycle).
+            let preview2 = make_enroll_preview(&core2, &key2);
             let r4 = gate
-                .handle_authenticated(
-                    PeerRole::Client,
-                    "alice",
-                    make_enroll(&core2, &wire2, &key2, b"req-t2-enroll"),
-                )
+                .inner
+                .cp
+                .enroll_bootstrap("alice", b"req-t2-enroll".to_vec(), &preview2, &["alice"])
                 .expect("team 2 enroll");
             assert_eq!(r4.outcome, "host-accepted");
+            gate.sync_inline_audit_chains()
+                .expect("sync team 2 enroll audit");
             let r5 = gate
                 .handle_authenticated(
                     PeerRole::Client,

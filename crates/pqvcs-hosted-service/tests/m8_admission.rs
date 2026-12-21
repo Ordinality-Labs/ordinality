@@ -563,6 +563,24 @@ fn m8_admission_revoked_grant_is_rechecked_at_each_boundary() {
     assert_eq!(error.public_outcome(), "host-deny-scope");
 }
 
+#[test]
+fn m8_admission_enroll_requires_active_scoped_grant() {
+    let inputs = valid_inputs();
+    let admission = control(&inputs);
+    let service = HostedScopeService::new();
+    let revoked = BTreeSet::new();
+    let mut enroll_req = request(
+        &inputs,
+        &inputs.terms().scope,
+        &revoked,
+        ControlCredential::IsolatedFixture(domain()),
+    );
+    enroll_req.operation = HostedOperation::Enroll;
+    let error = deny(&admission, &service, enroll_req);
+    assert_eq!(error, ServiceAdmissionError::ScopedGrantDenied);
+    assert_eq!(error.public_outcome(), "host-deny-scope");
+}
+
 fn signed_g1(terms_digest: [u8; 48], role: &str, identity: &[u8], key: &KeyPair) -> G1Signature {
     let signer_key_id = *key.key_id().as_bytes();
     let msg = g1_signature_message(role, &signer_key_id, &terms_digest);

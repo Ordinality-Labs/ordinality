@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest;
@@ -413,7 +413,42 @@ fn exchange(
     exchange_result(client, scope, operation, id, payload).unwrap()
 }
 
-fn start_control(dir: &Path) -> Server {
+struct SharedControlPlane(Arc<ControlPlaneService<FileStore>>);
+
+impl ServiceHandler for SharedControlPlane {
+    fn handle(
+        &self,
+        role: PeerRole,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.0.handle(role, request)
+    }
+
+    fn handle_authenticated(
+        &self,
+        role: PeerRole,
+        identity: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.0.handle_authenticated(role, identity, request)
+    }
+}
+
+struct ControlServer {
+    addr: SocketAddr,
+    service: Arc<ControlPlaneService<FileStore>>,
+    cancel: CancellationToken,
+    thread: Option<std::thread::JoinHandle<Result<(), TransportError>>>,
+}
+
+impl ControlServer {
+    fn stop(mut self) {
+        self.cancel.cancel();
+        let _ = self.thread.take().unwrap().join();
+    }
+}
+
+fn start_control(dir: &Path) -> ControlServer {
     let peers = vec![
         PeerCredential::client("alice", vec![b'a'; 32]),
         PeerCredential::client("bob", vec![b'b'; 32]),
@@ -424,14 +459,15 @@ fn start_control(dir: &Path) -> Server {
         service_identity: "service".to_owned(),
         peers,
     };
-    let service = ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap();
-    let listener = ServiceListener::bind(config, service).unwrap();
+    let service = Arc::new(ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap());
+    let listener = ServiceListener::bind(config, SharedControlPlane(Arc::clone(&service))).unwrap();
     let addr = listener.local_addr().unwrap();
     let cancel = CancellationToken::new();
     let thread_cancel = cancel.clone();
     let thread = std::thread::spawn(move || listener.serve_until(&thread_cancel));
-    Server {
+    ControlServer {
         addr,
+        service,
         cancel,
         thread: Some(thread),
     }
@@ -1051,16 +1087,12 @@ fn enrollment_preview(key: &KeyPair, scope: &HostedScope) -> EnrollmentPreview {
     .unwrap()
 }
 
-fn control_enroll(addr: SocketAddr, scope: &HostedScope, key: &KeyPair) {
-    let alice = client(addr, "alice", b'a');
+fn control_enroll(control: &ControlServer, scope: &HostedScope, key: &KeyPair) {
     let preview = enrollment_preview(key, scope).encode_vec().unwrap();
-    let response = exchange(
-        &alice,
-        control_wire(scope),
-        "enroll",
-        "enroll-1",
-        payload::enroll(&preview, &["alice", "bob"]),
-    );
+    let response = control
+        .service
+        .enroll_bootstrap("alice", b"enroll-1".to_vec(), &preview, &["alice", "bob"])
+        .unwrap();
     assert_eq!(response.outcome, "host-accepted");
 }
 
@@ -1728,7 +1760,7 @@ fn protected_agent_journey_across_two_roster_rotation_cuts() {
     let hosted_scope = hosted_scope_from_proof(&first_v1);
     let (trust_anchors, trust_keys) = load_repo_trust_anchors(&sor.work());
     let policy_key = KeyPair::generate(Profile::Strict).unwrap();
-    control_enroll(control.addr, &hosted_scope, &policy_key);
+    control_enroll(&control, &hosted_scope, &policy_key);
     control_trust_anchors(control.addr, &hosted_scope, &trust_keys);
     let (policy_id, policy_version, initial_policy_bytes, initial_policy_digest) =
         proof_policy_material(&first_v1);
