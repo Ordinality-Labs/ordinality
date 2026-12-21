@@ -182,6 +182,9 @@ pub enum CliError {
         "cannot colocate with Git: {0}; use a regular Git clone or keep using ord without Git"
     )]
     NotColocatable(&'static str),
+    /// `ord git sync` was run in a repository without Git colocation.
+    #[error("repository is not colocated with Git; run 'ord git colocate' to set it up")]
+    NotColocated,
     /// Hosted enrollment preview, pinning or local sync-state handling failed.
     #[error("hosted enrollment failed: {0}")]
     HostedEnrollment(String),
@@ -254,6 +257,7 @@ impl CliError {
             Self::GitBusy => "git_busy",
             Self::GitInProgress(_) => "git_in_progress",
             Self::NotColocatable(_) => "not_colocatable",
+            Self::NotColocated => "not_colocated",
             Self::HostedEnrollment(_) => "hosted_enrollment_failed",
             Self::Io { .. } => "io_error",
             Self::ProofCreate { .. } => "proof_creation_failed",
@@ -325,5 +329,13 @@ mod tests {
         assert_eq!(shown, "path not found: line\\x0afeed\\x1b[31m");
         assert!(!shown.contains(['\n', '\x1b']));
         assert_eq!(err.stable_kind(), "path_not_found");
+    }
+
+    #[test]
+    fn not_colocated_guides_user_and_has_stable_kind() {
+        let err = CliError::NotColocated;
+        let shown = err.to_string();
+        assert!(shown.contains("ord git colocate"), "{shown}");
+        assert_eq!(err.stable_kind(), "not_colocated");
     }
 }

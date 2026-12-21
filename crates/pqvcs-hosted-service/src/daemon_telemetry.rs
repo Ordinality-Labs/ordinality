@@ -20,6 +20,7 @@ use pqvcs_server_core::hosted_operations::{
 use pqvcs_server_core::rec_codec::{put_b, put_u64, Reader};
 
 use crate::daemon_config::{hex_encode, read_bounded, write_immutable, write_private_atomic};
+use crate::ingress::canonical_scope_digest;
 use crate::operations::FileOperationsSink;
 
 /// Daemon discriminator accepted in `daemon`.
@@ -31,6 +32,7 @@ pub const TELEMETRY_RESPONSE_TAG: &[u8] = b"pqvcs/m8/telemetry-response/v1\0";
 /// Canonical redacted observation record tag (same shape as FileOperationsSink).
 pub const OBSERVATION_TAG: &[u8] = b"pqvcs/hosted-service/telemetry-record/v1\0";
 const RETRY_TAG: &[u8] = b"pqvcs/m8/telemetry-retry/v1\0";
+const RETRY_KEY_TAG: &[u8] = b"pqvcs/m8/telemetry-retry-key/v1\0";
 const AUDIT_HEAD_TAG: &[u8] = b"pqvcs/m8/telemetry-audit-head/v1\0";
 
 pub const ACTION_EMIT_OBSERVATION: u64 = 1;
@@ -324,20 +326,25 @@ impl TelemetryDaemon {
             telemetry_capacity: 16 * 1024 * 1024,
         })
     }
-    fn retry_path(&self, request_id: &[u8]) -> PathBuf {
-        self.storage_dir
-            .join("retries")
-            .join(hex_encode(&sha384(request_id)))
+    fn retry_key(identity: &str, expected_scope: &[u8; 48], request_id: &[u8]) -> [u8; 48] {
+        let mut preimage = Vec::from(RETRY_KEY_TAG);
+        let _ = put_b(&mut preimage, identity.as_bytes());
+        let _ = put_b(&mut preimage, expected_scope);
+        let _ = put_b(&mut preimage, request_id);
+        sha384(&preimage)
+    }
+    fn retry_path(&self, retry_key: &[u8; 48]) -> PathBuf {
+        self.storage_dir.join("retries").join(hex_encode(retry_key))
     }
     fn audit_dir(&self, scope: &[u8; 48]) -> PathBuf {
         self.storage_dir.join("audit").join(hex_encode(scope))
     }
     fn read_retry(
         &self,
-        request_id: &[u8],
+        retry_key: &[u8; 48],
         payload: &[u8],
     ) -> Result<Option<Vec<u8>>, TransportError> {
-        let bytes = match read_bounded(&self.retry_path(request_id), 1_048_576) {
+        let bytes = match read_bounded(&self.retry_path(retry_key), 1_048_576) {
             Ok(bytes) => bytes,
             Err(_) => return Ok(None),
         };
@@ -355,14 +362,14 @@ impl TelemetryDaemon {
     }
     fn write_retry(
         &self,
-        request_id: &[u8],
+        retry_key: &[u8; 48],
         payload: &[u8],
         response: &[u8],
     ) -> Result<(), TransportError> {
         let mut record = Vec::from(RETRY_TAG);
         pb(&mut record, &sha384(payload))?;
         pb(&mut record, response)?;
-        write_immutable(&self.retry_path(request_id), &record, true)
+        write_immutable(&self.retry_path(retry_key), &record, true)
             .map_err(|_| rejected("ERR_M8_TELEMETRY_RETRY_STORE_UNAVAILABLE"))?;
         Ok(())
     }
@@ -410,9 +417,38 @@ impl TelemetryDaemon {
         Ok(chain)
     }
 
-    fn append_audit(&self, reader: &mut Reader<'_>) -> Result<Vec<u8>, TransportError> {
+    fn check_payload_scope(
+        payload: &[u8],
+        expected_scope: &[u8; 48],
+    ) -> Result<(), TransportError> {
+        let mut reader = Reader::new(payload);
+        if reader.tag(TELEMETRY_REQUEST_TAG).is_err() {
+            return Ok(());
+        }
+        let Ok(action) = reader.u64() else {
+            return Ok(());
+        };
+        if matches!(action, ACTION_APPEND_AUDIT | ACTION_CHECKPOINT_AUDIT) {
+            if let Ok(scope) = reader.k() {
+                if scope != *expected_scope {
+                    return Err(TransportError::ScopeDenied);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn append_audit(
+        &self,
+        reader: &mut Reader<'_>,
+        expected_scope: &[u8; 48],
+    ) -> Result<Vec<u8>, TransportError> {
+        let scope_digest = rk(reader, "scopeDigest")?;
+        if scope_digest != *expected_scope {
+            return Err(TransportError::ScopeDenied);
+        }
         let fact = AuditEventFact {
-            scope_digest: rk(reader, "scopeDigest")?,
+            scope_digest,
             actor_alias: rd(reader, "actorAlias")?,
             request_digest: rk(reader, "requestDigest")?,
             action: match ru(reader, "action")? {
@@ -474,8 +510,15 @@ impl TelemetryDaemon {
         Ok(out)
     }
 
-    fn checkpoint_audit(&self, reader: &mut Reader<'_>) -> Result<Vec<u8>, TransportError> {
+    fn checkpoint_audit(
+        &self,
+        reader: &mut Reader<'_>,
+        expected_scope: &[u8; 48],
+    ) -> Result<Vec<u8>, TransportError> {
         let scope = rk(reader, "scopeDigest")?;
+        if scope != *expected_scope {
+            return Err(TransportError::ScopeDenied);
+        }
         let checkpoint_time = ru(reader, "checkpointTime")?;
         let chain = self.read_audit_chain(&scope)?;
         let checkpoint = chain.checkpoint(checkpoint_time).map_err(op_error)?;
@@ -517,7 +560,11 @@ impl TelemetryDaemon {
         Ok(out)
     }
 
-    fn dispatch(&self, payload: &[u8]) -> Result<Vec<u8>, TransportError> {
+    fn dispatch(
+        &self,
+        payload: &[u8],
+        expected_scope: &[u8; 48],
+    ) -> Result<Vec<u8>, TransportError> {
         let mut reader = Reader::new(payload);
         reader
             .tag(TELEMETRY_REQUEST_TAG)
@@ -525,8 +572,8 @@ impl TelemetryDaemon {
         let action = ru(&mut reader, "action")?;
         let result = match action {
             ACTION_EMIT_OBSERVATION => self.emit_observation(&mut reader),
-            ACTION_APPEND_AUDIT => self.append_audit(&mut reader),
-            ACTION_CHECKPOINT_AUDIT => self.checkpoint_audit(&mut reader),
+            ACTION_APPEND_AUDIT => self.append_audit(&mut reader, expected_scope),
+            ACTION_CHECKPOINT_AUDIT => self.checkpoint_audit(&mut reader, expected_scope),
             ACTION_READ_STATUS => self.status(),
             _ => Err(malformed("action")),
         }?;
@@ -534,12 +581,19 @@ impl TelemetryDaemon {
         Ok(result)
     }
 
-    fn handle_request(&self, request: &HostedRequest) -> Result<HostedResponse, TransportError> {
-        if let Some(response) = self.read_retry(&request.request_id, &request.payload)? {
+    fn handle_request(
+        &self,
+        identity: &str,
+        request: &HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        let expected_scope = canonical_scope_digest(&request.scope);
+        Self::check_payload_scope(&request.payload, &expected_scope)?;
+        let retry_key = Self::retry_key(identity, &expected_scope, &request.request_id);
+        if let Some(response) = self.read_retry(&retry_key, &request.payload)? {
             return HostedResponse::new(request.request_id.clone(), "host-inert-retry", response);
         }
-        let response = self.dispatch(&request.payload)?;
-        self.write_retry(&request.request_id, &request.payload, &response)?;
+        let response = self.dispatch(&request.payload, &expected_scope)?;
+        self.write_retry(&retry_key, &request.payload, &response)?;
         HostedResponse::accepted(request.request_id.clone(), response)
     }
 }
@@ -563,7 +617,7 @@ impl ServiceHandler for TelemetryService {
     fn handle_authenticated(
         &self,
         role: PeerRole,
-        _identity: &str,
+        identity: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
         if role != PeerRole::Client {
@@ -574,7 +628,7 @@ impl ServiceHandler for TelemetryService {
                 .0
                 .lock()
                 .map_err(|_| rejected("ERR_M8_TELEMETRY_STORE_UNAVAILABLE"))?
-                .handle_request(&request),
+                .handle_request(identity, &request),
             _ => Err(TransportError::UnknownFrame),
         }
     }
@@ -605,9 +659,11 @@ mod tests {
     #[test]
     fn audit_chain_persists_and_checkpoint_verifies() {
         let dir = std::env::temp_dir().join(format!("pqvcs-telemetry-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         let daemon = TelemetryDaemon::new(dir.clone()).unwrap();
+        let scope = [1; 48];
         let payload = encode_request(ACTION_APPEND_AUDIT, |out| {
-            encode_key_field(out, &[1; 48]);
+            encode_key_field(out, &scope);
             let _ = put_b(out, &[2; 16]);
             encode_key_field(out, &[3; 48]);
             encode_u64_field(out, AuditAction::Archive.code());
@@ -616,13 +672,119 @@ mod tests {
             encode_u64_field(out, AuditOutcome::Accepted.code());
             encode_u64_field(out, 100);
         });
-        let response = daemon.dispatch(&payload).unwrap();
+        let response = daemon.dispatch(&payload, &scope).unwrap();
         assert!(response.starts_with(TELEMETRY_RESPONSE_TAG));
         let checkpoint = encode_request(ACTION_CHECKPOINT_AUDIT, |out| {
-            encode_key_field(out, &[1; 48]);
+            encode_key_field(out, &scope);
             encode_u64_field(out, 100);
         });
-        assert!(daemon.dispatch(&checkpoint).is_ok());
+        assert!(daemon.dispatch(&checkpoint, &scope).is_ok());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn mismatched_audit_payload_scope_is_denied_before_storage_or_retry() {
+        let dir =
+            std::env::temp_dir().join(format!("pqvcs-telemetry-scope-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let daemon = TelemetryDaemon::new(dir.clone()).unwrap();
+        let scope_a =
+            pqvcs_hosted_net::HostedScope::new([1; 16], [1; 16], [1; 16], [1; 16], "scope-a")
+                .unwrap();
+        let scope_b =
+            pqvcs_hosted_net::HostedScope::new([2; 16], [2; 16], [2; 16], [2; 16], "scope-b")
+                .unwrap();
+        let digest_a = canonical_scope_digest(&scope_a);
+        let digest_b = canonical_scope_digest(&scope_b);
+        assert_ne!(digest_a, digest_b);
+
+        let append_b = encode_request(ACTION_APPEND_AUDIT, |out| {
+            encode_key_field(out, &digest_b);
+            let _ = put_b(out, &[2; 16]);
+            encode_key_field(out, &[3; 48]);
+            encode_u64_field(out, AuditAction::Archive.code());
+            encode_key_field(out, &[4; 48]);
+            encode_u64_field(out, 1);
+            encode_u64_field(out, AuditOutcome::Accepted.code());
+            encode_u64_field(out, 100);
+        });
+        let accepted_b = daemon
+            .handle_request(
+                "tenant-b",
+                &HostedRequest {
+                    scope: scope_b.clone(),
+                    operation: "archive".into(),
+                    request_id: b"shared-audit-req".to_vec(),
+                    expected_revision: 0,
+                    payload: append_b.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(accepted_b.outcome, "host-accepted");
+
+        // Tenant A using the same request_id on Scope A succeeds (retry key is namespaced).
+        let append_a = encode_request(ACTION_APPEND_AUDIT, |out| {
+            encode_key_field(out, &digest_a);
+            let _ = put_b(out, &[5; 16]);
+            encode_key_field(out, &[6; 48]);
+            encode_u64_field(out, AuditAction::Archive.code());
+            encode_key_field(out, &[7; 48]);
+            encode_u64_field(out, 1);
+            encode_u64_field(out, AuditOutcome::Accepted.code());
+            encode_u64_field(out, 100);
+        });
+        let accepted_a = daemon
+            .handle_request(
+                "tenant-a",
+                &HostedRequest {
+                    scope: scope_a.clone(),
+                    operation: "archive".into(),
+                    request_id: b"shared-audit-req".to_vec(),
+                    expected_revision: 0,
+                    payload: append_a,
+                },
+            )
+            .unwrap();
+        assert_eq!(accepted_a.outcome, "host-accepted");
+
+        // Cross-scope append and checkpoint from tenant-a (authenticated with Scope A, targeting Scope B)
+        // must both return ScopeDenied before retry lookup or storage access.
+        let checkpoint_b = encode_request(ACTION_CHECKPOINT_AUDIT, |out| {
+            encode_key_field(out, &digest_b);
+            encode_u64_field(out, 100);
+        });
+        for (req_id, payload) in [
+            (b"cross-append".as_slice(), append_b.clone()),
+            (b"shared-audit-req".as_slice(), append_b),
+            (b"cross-checkpoint".as_slice(), checkpoint_b.clone()),
+            (b"shared-audit-req".as_slice(), checkpoint_b),
+        ] {
+            let err = daemon
+                .handle_request(
+                    "tenant-a",
+                    &HostedRequest {
+                        scope: scope_a.clone(),
+                        operation: "archive".into(),
+                        request_id: req_id.to_vec(),
+                        expected_revision: 0,
+                        payload,
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(err, TransportError::ScopeDenied);
+        }
+        assert!(
+            !daemon
+                .retry_path(&TelemetryDaemon::retry_key(
+                    "tenant-a",
+                    &digest_a,
+                    b"cross-append"
+                ))
+                .exists(),
+            "mismatched audit request must not write retry cache"
+        );
+        // Scope B's audit chain remains untouched (count == 1).
+        assert_eq!(daemon.read_audit_chain(&digest_b).unwrap().event_count(), 1);
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -10,9 +10,15 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import json
 import re
+import sys
 from pathlib import Path
+
+_M8_DIR = str(Path(__file__).resolve().parent)
+if _M8_DIR not in sys.path:
+    sys.path.insert(0, _M8_DIR)
+
+from manifest_common import bind_manifest_helpers, sha384_bytes  # noqa: E402
 
 MANIFEST_REL = Path("docs/m8/compatibility-manifest.json")
 PIN_DIGEST_RE = re.compile(r"^sha384:[0-9a-f]{96}$")
@@ -84,39 +90,16 @@ class ManifestError(ValueError):
     """Raised when the compatibility manifest or one of its pins is invalid."""
 
 
-def fail(message: str) -> None:
-    raise ManifestError(message)
-
-
-def require(condition: bool, message: str) -> None:
-    if not condition:
-        fail(message)
-
-
-def load_json(path: Path) -> dict:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        fail(f"missing JSON input: {path}")
-    except json.JSONDecodeError as exc:
-        fail(f"invalid JSON input {path}: {exc}")
-
-
-def load_manifest(root: Path) -> dict:
-    return load_json(root / MANIFEST_REL)
-
-
-def sha384_bytes(data: bytes) -> str:
-    return hashlib.sha384(data).hexdigest()
-
-
-def _validate_relative_path(path: object, context: str) -> str:
-    require(isinstance(path, str) and path, f"{context}: pin path must be a nonempty string")
-    require(not path.startswith("/"), f"{context}: absolute pin path refused: {path}")
-    parts = Path(path).parts
-    require(".." not in parts, f"{context}: parent traversal in pin path refused: {path}")
-    require("\\" not in path, f"{context}: backslash pin path refused: {path}")
-    return path
+_MANIFEST_HELPERS = bind_manifest_helpers(
+    manifest_rel=MANIFEST_REL,
+    error_cls=ManifestError,
+    path_label="pin path",
+)
+fail = _MANIFEST_HELPERS["fail"]
+require = _MANIFEST_HELPERS["require"]
+load_json = _MANIFEST_HELPERS["load_json"]
+load_manifest = _MANIFEST_HELPERS["load_manifest"]
+_validate_relative_path = _MANIFEST_HELPERS["_validate_relative_path"]
 
 
 def validate_pin(root: Path, pin: dict, section: str) -> None:
