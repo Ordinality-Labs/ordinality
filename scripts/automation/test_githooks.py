@@ -198,6 +198,10 @@ class GitHooksTest(unittest.TestCase):
             self.repo / "scripts" / "automation" / "test_sample.py",
             "import subprocess\nimport tempfile\nimport unittest\nfrom pathlib import Path\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        with tempfile.TemporaryDirectory() as temp:\n            subprocess.run([\"git\", \"-C\", temp, \"init\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.name\", \"Sample\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.email\", \"sample@example.invalid\"], check=True, capture_output=True)\n            Path(temp, \"ok.txt\").write_text(\"ok\\n\")\n            subprocess.run([\"git\", \"-C\", temp, \"add\", \"ok.txt\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"commit\", \"-m\", \"sample\"], check=True, capture_output=True)\n",
         )
+        write_text(
+            self.repo / "scripts" / "m8-lab" / "test_sample.py",
+            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
+        )
         write_executable(
             self.repo / "scripts" / "check.sh",
             "#!/usr/bin/env bash\n"
@@ -270,6 +274,20 @@ class GitHooksTest(unittest.TestCase):
                 "automation": "true",
             },
         )
+        for m8_lab_path in (
+            "scripts/m8-lab/m8_lab.py",
+            "scripts/m8-lab/test_m8_lab.py",
+        ):
+            self.assertEqual(
+                classify(f"{m8_lab_path}\n"),
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "false",
+                    "automation": "true",
+                },
+            )
         self.assertEqual(
             classify(".githooks/pre-commit\n")["automation"],
             "true",
@@ -349,6 +367,36 @@ class GitHooksTest(unittest.TestCase):
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("FAILED [pre-commit]: automation unit tests", failed.stderr)
+        self.assertFalse(cargo_log.exists())
+
+    def test_pre_commit_m8_lab_only_passes_and_fails_without_cargo(self):
+        self.init_hook_repo(cargo_env_fails=True)
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+
+        # Passing m8-lab edit runs m8-lab tests and skips Cargo.
+        write_text(
+            self.repo / "scripts" / "m8-lab" / "test_sample.py",
+            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
+        )
+        git(self.repo, "add", "scripts/m8-lab/test_sample.py")
+        passed = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+        self.assertIn("automation unit tests", passed.stdout)
+        self.assertIn("M8 lab unit tests", passed.stdout)
+        self.assertNotIn("GitHub Actions SHA pinning", passed.stdout)
+        self.assertFalse(cargo_log.exists())
+
+        # Failing m8-lab test fails pre-commit and skips Cargo.
+        write_text(
+            self.repo / "scripts" / "m8-lab" / "test_sample.py",
+            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_broken_m8_lab_case(self):\n        self.assertEqual(1, 2)\n",
+        )
+        git(self.repo, "add", "scripts/m8-lab/test_sample.py")
+        failed = self.run_hook(".githooks/pre-commit", env)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("FAILED [pre-commit]: M8 lab unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_python_fallback_and_missing_python_failure(self):
@@ -484,6 +532,50 @@ class GitHooksTest(unittest.TestCase):
         )
         self.assertNotEqual(res_bad_auto.returncode, 0)
         self.assertIn("FAILED [pre-push]: automation unit tests", res_bad_auto.stderr)
+        self.assertFalse(check_log.exists())
+
+        # Restore automation test and verify standalone m8-lab-only push passes and fails without check.sh.
+        write_text(
+            self.repo / "scripts" / "automation" / "test_sample.py",
+            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
+        )
+        git(self.repo, "add", "scripts/automation/test_sample.py")
+        git(self.repo, "commit", "-m", "restore automation test")
+        restored_sha = git(self.repo, "rev-parse", "HEAD")
+
+        write_text(
+            self.repo / "scripts" / "m8-lab" / "test_sample.py",
+            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(3 + 3, 6)\n",
+        )
+        git(self.repo, "add", "scripts/m8-lab/test_sample.py")
+        git(self.repo, "commit", "-m", "update m8-lab test")
+        m8_lab_sha = git(self.repo, "rev-parse", "HEAD")
+        res_m8_lab = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {m8_lab_sha} refs/heads/main {restored_sha}\n",
+        )
+        self.assertEqual(res_m8_lab.returncode, 0, res_m8_lab.stdout + res_m8_lab.stderr)
+        self.assertIn("automation unit tests", res_m8_lab.stdout)
+        self.assertIn("M8 lab unit tests", res_m8_lab.stdout)
+        self.assertNotIn("GitHub Actions SHA pinning", res_m8_lab.stdout)
+        self.assertIn("skipping full check suite", res_m8_lab.stdout)
+        self.assertFalse(check_log.exists())
+
+        write_text(
+            self.repo / "scripts" / "m8-lab" / "test_sample.py",
+            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_fail(self):\n        self.assertTrue(False)\n",
+        )
+        git(self.repo, "add", "scripts/m8-lab/test_sample.py")
+        git(self.repo, "commit", "-m", "break m8-lab test")
+        bad_m8_lab_sha = git(self.repo, "rev-parse", "HEAD")
+        res_bad_m8_lab = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {bad_m8_lab_sha} refs/heads/main {m8_lab_sha}\n",
+        )
+        self.assertNotEqual(res_bad_m8_lab.returncode, 0)
+        self.assertIn("FAILED [pre-push]: M8 lab unit tests", res_bad_m8_lab.stderr)
         self.assertFalse(check_log.exists())
 
     def test_pre_push_mixed_and_multi_ref_runs_python_checks_before_check_sh(self):

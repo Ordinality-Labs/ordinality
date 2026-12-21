@@ -6,7 +6,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::LazyLock;
 
 use super::Sor;
 
@@ -59,7 +59,22 @@ static RESOLVED_GIT: LazyLock<PathBuf> = LazyLock::new(|| {
         std::path::absolute(&path).unwrap_or(path)
     }
 });
-static GIT_VERSION_VERIFIED: OnceLock<()> = OnceLock::new();
+static GIT_VERSION_VERIFIED: LazyLock<()> = LazyLock::new(|| {
+    let version = Command::new(git_executable())
+        .arg("version")
+        .env("LC_ALL", "C")
+        .output()
+        .expect("run Git version check");
+    assert!(version.status.success(), "{version:?}");
+    let text = String::from_utf8_lossy(&version.stdout);
+    let mut parts = text
+        .strip_prefix("git version ")
+        .expect("Git version prefix")
+        .split('.');
+    let major: u32 = parts.next().expect("Git major version").parse().unwrap();
+    let minor: u32 = parts.next().expect("Git minor version").parse().unwrap();
+    assert!((major, minor) >= (2, 34), "Git 2.34 required: {text}");
+});
 
 /// Resolves the system Git executable on `PATH` once per test binary, reusing
 /// `pqvcs_cli::git::binary::find_on_path` so Windows unwraps `Git\cmd\git.exe`.
@@ -77,18 +92,7 @@ pub fn git(sor: &Sor, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Outp
 
 /// Initializes the scratch Git repository and sets its local core.autocrlf.
 pub fn init_git(sor: &Sor, autocrlf: &str) {
-    GIT_VERSION_VERIFIED.get_or_init(|| {
-        let version = git(sor, ["version"]);
-        assert!(version.status.success(), "{version:?}");
-        let text = String::from_utf8_lossy(&version.stdout);
-        let mut parts = text
-            .strip_prefix("git version ")
-            .expect("Git version prefix")
-            .split('.');
-        let major: u32 = parts.next().expect("Git major version").parse().unwrap();
-        let minor: u32 = parts.next().expect("Git minor version").parse().unwrap();
-        assert!((major, minor) >= (2, 34), "Git 2.34 required: {text}");
-    });
+    LazyLock::force(&GIT_VERSION_VERIFIED);
 
     for args in [
         &["init", "--quiet", "--template="][..],
