@@ -327,7 +327,7 @@ pub(super) fn record_saved_revision(
         branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
         branches.push((branch, saved_revision.clone()));
     }
-    let next_view = View::new(next.clone(), branches)?;
+    let next_view = View::new_with_tags(next.clone(), branches, view.tags().to_vec())?;
     batch.put(&next_view.encode()?)?;
     batch.finish()?;
     let op = record(

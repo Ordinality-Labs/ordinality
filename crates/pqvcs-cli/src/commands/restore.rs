@@ -92,7 +92,11 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         time: SystemClock.now(),
     };
     let restored = repo.store().put(&restored_change.encode()?)?;
-    let next_view = View::new(restored.clone(), view.branches().to_vec())?;
+    let next_view = View::new_with_tags(
+        restored.clone(),
+        view.branches().to_vec(),
+        view.tags().to_vec(),
+    )?;
 
     checkout::begin(&repo, &current.tree, &target_tree)?;
     let op = record(

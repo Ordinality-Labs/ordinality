@@ -1001,6 +1001,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
         op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => {
             (1, CreatedCount::AtLeast(1), None)
         }
+        op_type::TAG => (1, CreatedCount::Exact(&[0]), None),
         _ => return Err(format!("unknown operation type {t}")),
     };
     if (position == 0) != (t == op_type::INIT) {
@@ -1197,6 +1198,7 @@ fn children(kind: Option<ObjectKind>, bytes: &[u8]) -> Result<Vec<(ObjectId, Exp
             let view = View::decode(bytes).map_err(decode_failed)?;
             std::iter::once(view.working_copy.clone())
                 .chain(view.branches().iter().map(|(_, id)| id.clone()))
+                .chain(view.tags().iter().map(|(_, id)| id.clone()))
                 .map(|id| (id, Expect::Change))
                 .collect()
         }
