@@ -954,7 +954,7 @@ fn strip_comment(value: &str) -> &str {
     for (i, c) in value.char_indices() {
         if escaped {
             escaped = false;
-        } else if quoted && c == '\\' {
+        } else if c == '\\' {
             escaped = true;
         } else if c == '"' {
             quoted = !quoted;
@@ -966,14 +966,11 @@ fn strip_comment(value: &str) -> &str {
     value
 }
 
-/// Removes Git's double quotes around a value and the escapes inside them.
+/// Removes Git's double quotes and backslash escapes from a config value.
 fn unquote(value: &str) -> String {
-    let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
-        return value.to_string();
-    };
-    let mut out = String::with_capacity(inner.len());
+    let mut out = String::with_capacity(value.len());
     let mut escaped = false;
-    for c in inner.chars() {
+    for c in value.chars() {
         if escaped {
             out.push(match c {
                 'n' => '\n',
@@ -984,6 +981,8 @@ fn unquote(value: &str) -> String {
             escaped = false;
         } else if c == '\\' {
             escaped = true;
+        } else if c == '"' {
+            // Git strips unescaped double quotes anywhere in a value.
         } else {
             out.push(c);
         }
@@ -1622,6 +1621,17 @@ mod tests {
         let value = r#""file\" #name" # trailing comment"#;
         let stripped = strip_comment(value);
         assert_eq!(unquote(stripped.trim()), "file\" #name");
+    }
+
+    #[test]
+    fn unquoted_windows_excludes_file_path_unescapes_backslashes() {
+        let cfg = b"[core]\n\texcludesFile = C:\\\\tmp\\\\work\\\\global.ignore\n";
+        assert_eq!(
+            excludes_value(cfg),
+            Some(ExcludesSetting::File(PathBuf::from(
+                r"C:\tmp\work\global.ignore"
+            )))
+        );
     }
 
     #[test]

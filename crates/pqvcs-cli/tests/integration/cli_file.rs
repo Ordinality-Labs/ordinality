@@ -787,14 +787,14 @@ fn file_check_ignore_reports_provenance_exit_codes_and_colocated_git_excludes() 
     ]);
     assert_eq!(verbose.status.code(), Some(0), "{}", stderr(&verbose));
     let out = stdout(&verbose);
+    let escaped_global_ignore = global_ignore.display().to_string().replace('\\', "\\\\");
     let expected = format!(
         ".gitignore:2:*.log\tapp.log\n\
          sub/.gitignore:1:!keep.log\tsub/keep.log\n\
          .gitignore:3:build/\tbuild/output.log\n\
          .git/info/exclude:1:local.secret\tlocal.secret\n\
-         {}:2:*.global\tfoo.global\n\
+         {escaped_global_ignore}:2:*.global\tfoo.global\n\
          ::\tnotes.txt\n",
-        global_ignore.display()
     );
     assert_eq!(out, expected);
 
