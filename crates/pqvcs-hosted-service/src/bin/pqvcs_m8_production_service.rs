@@ -714,8 +714,9 @@ fn seed_backup_custody(
             "backupCustody.floorRevision must be nonzero",
         );
     }
+    let daemon_scope = pqvcs_hosted_service::ingress::canonical_scope_digest(wire_scope);
     let key_payload = encode_backup_request(ACTION_PUT_KEY, |out| {
-        encode_key_field(out, &scope_digest);
+        encode_key_field(out, &daemon_scope);
         encode_u64_field(out, key_version);
         encode_bytes_field(out, recovery_key);
     });
@@ -741,7 +742,7 @@ fn seed_backup_custody(
     };
     signed.signature = floor_auth.sign(&signed.signing_bytes());
     let floor_payload = encode_backup_request(ACTION_PUT_FLOORS, |out| {
-        encode_key_field(out, &scope_digest);
+        encode_key_field(out, &daemon_scope);
         encode_u64_field(out, floor_revision);
         encode_bytes_field(out, &encode_signed_safety_floors(&signed));
     });
@@ -2740,9 +2741,10 @@ mod tests {
             let secret = [7u8; 32];
             let daemon = BackupCustodyDaemon::new(dir.clone(), &secret).expect("daemon");
             let service = Arc::new(BackupCustodyService::new(daemon));
-            let scope_digest = [9u8; 48];
             let wire = WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main")
                 .expect("wire");
+            let scope_digest = [9u8; 48];
+            let daemon_scope = pqvcs_hosted_service::ingress::canonical_scope_digest(&wire);
 
             // Seed signed safety floors in the backup custody daemon.
             let mut signed = SignedSafetyFloors {
@@ -2752,7 +2754,7 @@ mod tests {
             };
             signed.signature = sha384(&signed.signing_bytes()).to_vec();
             let floor_payload = encode_request(ACTION_PUT_FLOORS, |out| {
-                encode_key_field(out, &scope_digest);
+                encode_key_field(out, &daemon_scope);
                 encode_u64_field(out, 1);
                 encode_bytes_field(out, &encode_signed_safety_floors(&signed));
             });
@@ -2929,9 +2931,10 @@ mod tests {
             let _ = fs::remove_dir_all(&dir);
             let daemon = BackupCustodyDaemon::new(dir.clone(), &[7u8; 32]).expect("daemon");
             let service = Arc::new(BackupCustodyService::new(daemon));
-            let scope_digest = [9u8; 48];
             let wire = WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main")
                 .expect("wire");
+            let scope_digest = [9u8; 48];
+            let daemon_scope = pqvcs_hosted_service::ingress::canonical_scope_digest(&wire);
 
             let mut signed = SignedSafetyFloors {
                 scope: scope_digest,
@@ -2940,7 +2943,7 @@ mod tests {
             };
             signed.signature = sha384(&signed.signing_bytes()).to_vec();
             let floor_payload = encode_request(ACTION_PUT_FLOORS, |out| {
-                encode_key_field(out, &scope_digest);
+                encode_key_field(out, &daemon_scope);
                 encode_u64_field(out, 1);
                 encode_bytes_field(out, &encode_signed_safety_floors(&signed));
             });
@@ -3154,6 +3157,7 @@ mod tests {
             wire: &WireScope,
             scope: [u8; 48],
         ) {
+            let daemon_scope = pqvcs_hosted_service::ingress::canonical_scope_digest(wire);
             let mut signed = SignedSafetyFloors {
                 scope,
                 floors: SafetyFloors::zero(),
@@ -3161,7 +3165,7 @@ mod tests {
             };
             signed.signature = sha384(&signed.signing_bytes()).to_vec();
             let floor_payload = encode_request(ACTION_PUT_FLOORS, |out| {
-                encode_key_field(out, &scope);
+                encode_key_field(out, &daemon_scope);
                 encode_u64_field(out, 1);
                 encode_bytes_field(out, &encode_signed_safety_floors(&signed));
             });
