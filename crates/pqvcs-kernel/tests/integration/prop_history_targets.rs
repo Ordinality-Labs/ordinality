@@ -2,24 +2,18 @@
 //! "Correctness Properties").
 
 use crate::reference;
+use crate::spec_records::alg_name;
 use crate::strategies;
 use crate::test_dir;
 
 use pqvcs_kernel::encoding::{Canonical, DomainTag};
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::store::{FsStore, MemoryStore, ObjectStore};
 use pqvcs_kernel::{DecodeError, KernelError};
 use proptest::prelude::*;
 use strategies::{change_for, conflict_for, hash_algorithm, tree_for, view_for};
 use test_dir::TestDir;
-
-fn alg_name(alg: HashAlgorithm) -> &'static str {
-    match alg {
-        HashAlgorithm::Sha384 => "sha384",
-        HashAlgorithm::Sha512 => "sha512",
-    }
-}
 
 /// The tags of the object kinds a store accepts (M1 Requirement 4.4, M2
 /// Requirement 2.11, M3 Requirement 2.9 and M5 R17/R18), from the spec.

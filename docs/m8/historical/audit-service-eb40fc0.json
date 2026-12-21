@@ -1,0 +1,545 @@
+{
+  "auditId": "M8-4.2-service-custody-3872576c-2026-12-19",
+  "auditKind": "service",
+  "candidate": {
+    "configurationDigest": "sha384:c14d9800a58a09b8cf9b125144dc68fea05e4e3bc078a4675108db740c72723b0b3f7e66fe4407a24a19f56146a34abd",
+    "inputDigest": "sha384:68231cc1f7f8db4ef46eb8d3a96b2b12f6fc808e38e5a0d7500dedac4a73d2f69061f66b184c485444a023a1156505a6",
+    "lockfileDigest": "sha384:a110733abaaa8ebfd5353bd6fc712e483b0f5f7b94822ac6ed367b171c40cff2f89d5b7f5f53b73cc02a9f05bac9eb32",
+    "sourceDirty": false,
+    "sourceRevision": "3872576c7e3d987f222432bfdd20c5d5cb5ebd5e"
+  },
+  "claims": {
+    "contractResultsSubstituted": false,
+    "externalAdmission": "closed",
+    "freezeApproval": "not-claimed",
+    "g3": "ineligible",
+    "simulatedRealResults": false
+  },
+  "coverage": [
+    {
+      "area": "admission",
+      "evidenceRefs": [
+        {
+          "digest": "sha384:c279f206497b4e42814ef3c919ed63eea60b6b4d53b11c174dd8a46c79f9fd65f039a73353c4534f5420f77e51ba633d",
+          "kind": "admission-source"
+        },
+        {
+          "digest": "sha384:985efefce22da6f4ceed8814a3b7a91841d1112d5466cb3d9e35e4816fd151ee75c5fc53b77b411fdeb15a1f7691fd08",
+          "kind": "ingress-source"
+        },
+        {
+          "digest": "sha384:68231cc1f7f8db4ef46eb8d3a96b2b12f6fc808e38e5a0d7500dedac4a73d2f69061f66b184c485444a023a1156505a6",
+          "kind": "complete-service-custody-delta-input-manifest"
+        }
+      ],
+      "postFixRechecks": [
+        {
+          "check": "independent source trace of admission-before-payload and signer/scope/time checks",
+          "evidenceRef": {
+            "digest": "sha384:c279f206497b4e42814ef3c919ed63eea60b6b4d53b11c174dd8a46c79f9fd65f039a73353c4534f5420f77e51ba633d",
+            "kind": "admission-source"
+          },
+          "result": "fail"
+        }
+      ],
+      "result": "fail"
+    },
+    {
+      "area": "transport",
+      "evidenceRefs": [
+        {
+          "digest": "sha384:3e856f02d2616ce5f277b1d29c6b3d8f7ed01eec4e4fdd31ac41f50e2a49e85a98134fdf52a0d9b3e88082ace1037441",
+          "kind": "tls13-source"
+        },
+        {
+          "digest": "sha384:c555dda27b939e89e34b91eee987a53729f633517673f6cb2fbfa64f5d8a3fcd53c8508b26332aa4c32112cfa155e34f",
+          "kind": "daemon-config-source"
+        },
+        {
+          "digest": "sha384:8adf68c74d2798e5a49b23969ca47aa5b5acc6769428b604234d68cfc12cd57f764db869fc6a5f55a2bd6effb0530e64",
+          "kind": "production-service-source"
+        },
+        {
+          "digest": "sha384:68231cc1f7f8db4ef46eb8d3a96b2b12f6fc808e38e5a0d7500dedac4a73d2f69061f66b184c485444a023a1156505a6",
+          "kind": "complete-service-custody-delta-input-manifest"
+        }
+      ],
+      "postFixRechecks": [
+        {
+          "check": "independent source trace of TLS 1.3 service transport and actual backend channel wiring",
+          "evidenceRef": {
+            "digest": "sha384:3e856f02d2616ce5f277b1d29c6b3d8f7ed01eec4e4fdd31ac41f50e2a49e85a98134fdf52a0d9b3e88082ace1037441",
+            "kind": "tls13-source"
+          },
+          "result": "fail"
+        }
+      ],
+      "result": "fail"
+    },
+    {
+      "area": "store",
+      "evidenceRefs": [
+        {
+          "digest": "sha384:95e1a21db0520375a357d1abd2d2ffe3150dfc7e30312cc53048e985a0b5982ac6c124c3442d79e1f84c37ddf2a4af88",
+          "kind": "fenced-transaction-source"
+        },
+        {
+          "digest": "sha384:45e79ea9230cd49aa1db465a1d6e75ffc052001f02216cdb4b719d91aa3fa812cb2aca55baf65a084fec78852af1765f",
+          "kind": "postgres-store-source"
+        },
+        {
+          "digest": "sha384:68231cc1f7f8db4ef46eb8d3a96b2b12f6fc808e38e5a0d7500dedac4a73d2f69061f66b184c485444a023a1156505a6",
+          "kind": "complete-service-custody-delta-input-manifest"
+        }
+      ],
+      "postFixRechecks": [
+        {
+          "check": "independent source trace of PostgreSQL store, fenced transactions, retry and production composition",
+          "evidenceRef": {
+            "digest": "sha384:95e1a21db0520375a357d1abd2d2ffe3150dfc7e30312cc53048e985a0b5982ac6c124c3442d79e1f84c37ddf2a4af88",
+            "kind": "fenced-transaction-source"
+          },
+          "result": "fail"
+        }
+      ],
+      "result": "fail"
+    },
+    {
+      "area": "custody",
+      "evidenceRefs": [
+        {
+          "digest": "sha384:a0bb02add898ba3e53e6c02ca5e70d18ca837ffdc27425345e44280ab791197423c232a02ab67265fd3a2155e349e77c",
+          "kind": "custody-coverage-source"
+        },
+        {
+          "digest": "sha384:ab28c310ad489fb864d5a3c08fb4444a0665f68dda4e464a0ab10e31ab8bda34e0a9e05ef34038b0aa3a1ce651802a14",
+          "kind": "sealed-recovery-store-source"
+        },
+        {
+          "digest": "sha384:94a42c2060510a8ceec16e171f86bff5e2c917f14560b76921ba5bd7930a7ba24f23557fed0a31176b408a1d975b01cd",
+          "kind": "backup-daemon-source"
+        },
+        {
+          "digest": "sha384:68231cc1f7f8db4ef46eb8d3a96b2b12f6fc808e38e5a0d7500dedac4a73d2f69061f66b184c485444a023a1156505a6",
+          "kind": "complete-service-custody-delta-input-manifest"
+        }
+      ],
+      "postFixRechecks": [
+        {
+          "check": "independent source trace of independent custody coverage before acknowledgement",
+          "evidenceRef": {
+            "digest": "sha384:a0bb02add898ba3e53e6c02ca5e70d18ca837ffdc27425345e44280ab791197423c232a02ab67265fd3a2155e349e77c",
+            "kind": "custody-coverage-source"
+          },
+          "result": "fail"
+        }
+      ],
+      "result": "fail"
+    },
+    {
+      "area": "operations",
+      "evidenceRefs": [
+        {
+          "digest": "sha384:073210e05275b1640564fb23c23eb27dec22fe9d9075aff72d82b611bebb3dff82b2a8f5404494fbaf9172cce66e776f",
+          "kind": "operations-adapter-source"
+        },
+        {
+          "digest": "sha384:efd73b5035dfd92f405434df3d2d2de8b2b8a0c3f381cca66f5948572f11d3713ea5fb931aecc3953a15654f29293937",
+          "kind": "telemetry-daemon-source"
+        },
+        {
+          "digest": "sha384:68231cc1f7f8db4ef46eb8d3a96b2b12f6fc808e38e5a0d7500dedac4a73d2f69061f66b184c485444a023a1156505a6",
+          "kind": "complete-service-custody-delta-input-manifest"
+        }
+      ],
+      "postFixRechecks": [
+        {
+          "check": "independent source trace of audit/telemetry operations integration and privacy bounds",
+          "evidenceRef": {
+            "digest": "sha384:073210e05275b1640564fb23c23eb27dec22fe9d9075aff72d82b611bebb3dff82b2a8f5404494fbaf9172cce66e776f",
+            "kind": "operations-adapter-source"
+          },
+          "result": "fail"
+        }
+      ],
+      "result": "fail"
+    },
+    {
+      "area": "recovery",
+      "evidenceRefs": [
+        {
+          "digest": "sha384:a50b8e271a49a87264af9788f7b9ad1e4852e2e3b545d3735d83cb78a6aacca3daf0193793519d3d3c7526f082817a2c",
+          "kind": "service-recovery-source"
+        },
+        {
+          "digest": "sha384:ab28c310ad489fb864d5a3c08fb4444a0665f68dda4e464a0ab10e31ab8bda34e0a9e05ef34038b0aa3a1ce651802a14",
+          "kind": "store-recovery-source"
+        },
+        {
+          "digest": "sha384:68231cc1f7f8db4ef46eb8d3a96b2b12f6fc808e38e5a0d7500dedac4a73d2f69061f66b184c485444a023a1156505a6",
+          "kind": "complete-service-custody-delta-input-manifest"
+        }
+      ],
+      "postFixRechecks": [
+        {
+          "check": "independent source trace of quarantined restore, dual approval and production recovery routing",
+          "evidenceRef": {
+            "digest": "sha384:a50b8e271a49a87264af9788f7b9ad1e4852e2e3b545d3735d83cb78a6aacca3daf0193793519d3d3c7526f082817a2c",
+            "kind": "service-recovery-source"
+          },
+          "result": "fail"
+        }
+      ],
+      "result": "fail"
+    },
+    {
+      "area": "native",
+      "evidenceRefs": [
+        {
+          "digest": "sha384:bdb06fcfa10bab5435765417fe63427fe8cd194181c305de8f40ff77c93205cdf98e01156f6e9717c8af5a6b7d24926c",
+          "kind": "case-registry"
+        },
+        {
+          "digest": "sha384:68231cc1f7f8db4ef46eb8d3a96b2b12f6fc808e38e5a0d7500dedac4a73d2f69061f66b184c485444a023a1156505a6",
+          "kind": "complete-service-custody-delta-input-manifest"
+        },
+        {
+          "digest": "sha384:e30a06fd8b0b5b5a7f3e7ae268dbb0df945bd2e53a51aae1a15753ce9864a9e2260be769334b458df897e45f7fe52742",
+          "kind": "verification-command-summary"
+        }
+      ],
+      "postFixRechecks": [
+        {
+          "check": "read-only check for landed native lane evidence on the measured candidate",
+          "evidenceRef": {
+            "digest": "sha384:bdb06fcfa10bab5435765417fe63427fe8cd194181c305de8f40ff77c93205cdf98e01156f6e9717c8af5a6b7d24926c",
+            "kind": "case-registry"
+          },
+          "result": "blocked"
+        }
+      ],
+      "result": "blocked"
+    },
+    {
+      "area": "real-lanes",
+      "evidenceRefs": [
+        {
+          "digest": "sha384:92c48e716e78a5f1371135e8068ce52edd4b4482908fd76f8c7050f20c28ca709e262115ff4ef531d22e32fc0af162f6",
+          "kind": "production-adapter-source"
+        },
+        {
+          "digest": "sha384:a60e58d9d4076fc008c0501c89910028d6a6f8728071433c545e95ccc2ec65ea3090accb5d1876738bc17435464c0820",
+          "kind": "real-lane-harness-source"
+        },
+        {
+          "digest": "sha384:bdb06fcfa10bab5435765417fe63427fe8cd194181c305de8f40ff77c93205cdf98e01156f6e9717c8af5a6b7d24926c",
+          "kind": "case-registry"
+        },
+        {
+          "digest": "sha384:68231cc1f7f8db4ef46eb8d3a96b2b12f6fc808e38e5a0d7500dedac4a73d2f69061f66b184c485444a023a1156505a6",
+          "kind": "complete-service-custody-delta-input-manifest"
+        },
+        {
+          "digest": "sha384:e30a06fd8b0b5b5a7f3e7ae268dbb0df945bd2e53a51aae1a15753ce9864a9e2260be769334b458df897e45f7fe52742",
+          "kind": "verification-command-summary"
+        }
+      ],
+      "postFixRechecks": [
+        {
+          "check": "independent source trace of the pinned production adapter case execution entrypoint",
+          "evidenceRef": {
+            "digest": "sha384:92c48e716e78a5f1371135e8068ce52edd4b4482908fd76f8c7050f20c28ca709e262115ff4ef531d22e32fc0af162f6",
+            "kind": "production-adapter-source"
+          },
+          "result": "fail"
+        }
+      ],
+      "result": "fail"
+    },
+    {
+      "area": "privacy-redaction",
+      "evidenceRefs": [
+        {
+          "digest": "sha384:073210e05275b1640564fb23c23eb27dec22fe9d9075aff72d82b611bebb3dff82b2a8f5404494fbaf9172cce66e776f",
+          "kind": "operations-redaction-source"
+        },
+        {
+          "digest": "sha384:efd73b5035dfd92f405434df3d2d2de8b2b8a0c3f381cca66f5948572f11d3713ea5fb931aecc3953a15654f29293937",
+          "kind": "telemetry-daemon-source"
+        },
+        {
+          "digest": "sha384:92c48e716e78a5f1371135e8068ce52edd4b4482908fd76f8c7050f20c28ca709e262115ff4ef531d22e32fc0af162f6",
+          "kind": "adapter-redaction-source"
+        },
+        {
+          "digest": "sha384:a9ef6b14977d23cee00445faf4403a1a5b764c804648991a24787795dbdeb38368468c4923dc23baa3e64dc5c3f6699c",
+          "kind": "harness-redaction-source"
+        },
+        {
+          "digest": "sha384:68231cc1f7f8db4ef46eb8d3a96b2b12f6fc808e38e5a0d7500dedac4a73d2f69061f66b184c485444a023a1156505a6",
+          "kind": "complete-service-custody-delta-input-manifest"
+        }
+      ],
+      "postFixRechecks": [
+        {
+          "check": "independent source and artifact scan for fixed-shape redaction and secret-shaped output",
+          "evidenceRef": {
+            "digest": "sha384:073210e05275b1640564fb23c23eb27dec22fe9d9075aff72d82b611bebb3dff82b2a8f5404494fbaf9172cce66e776f",
+            "kind": "operations-redaction-source"
+          },
+          "result": "pass"
+        }
+      ],
+      "result": "blocked"
+    }
+  ],
+  "findings": [
+    {
+      "evidenceRefs": [
+        {
+          "digest": "sha384:92c48e716e78a5f1371135e8068ce52edd4b4482908fd76f8c7050f20c28ca709e262115ff4ef531d22e32fc0af162f6",
+          "kind": "production-adapter-source"
+        },
+        {
+          "digest": "sha384:a60e58d9d4076fc008c0501c89910028d6a6f8728071433c545e95ccc2ec65ea3090accb5d1876738bc17435464c0820",
+          "kind": "real-lane-harness-source"
+        },
+        {
+          "digest": "sha384:e30a06fd8b0b5b5a7f3e7ae268dbb0df945bd2e53a51aae1a15753ce9864a9e2260be769334b458df897e45f7fe52742",
+          "kind": "verification-command-summary"
+        }
+      ],
+      "id": "M8-4.2-F-001",
+      "severity": "critical",
+      "status": "rejected-with-evidence"
+    },
+    {
+      "evidenceRefs": [
+        {
+          "digest": "sha384:8adf68c74d2798e5a49b23969ca47aa5b5acc6769428b604234d68cfc12cd57f764db869fc6a5f55a2bd6effb0530e64",
+          "kind": "production-service-source"
+        },
+        {
+          "digest": "sha384:95e1a21db0520375a357d1abd2d2ffe3150dfc7e30312cc53048e985a0b5982ac6c124c3442d79e1f84c37ddf2a4af88",
+          "kind": "fenced-transaction-source"
+        },
+        {
+          "digest": "sha384:a0bb02add898ba3e53e6c02ca5e70d18ca837ffdc27425345e44280ab791197423c232a02ab67265fd3a2155e349e77c",
+          "kind": "custody-coverage-source"
+        },
+        {
+          "digest": "sha384:073210e05275b1640564fb23c23eb27dec22fe9d9075aff72d82b611bebb3dff82b2a8f5404494fbaf9172cce66e776f",
+          "kind": "operations-adapter-source"
+        },
+        {
+          "digest": "sha384:a50b8e271a49a87264af9788f7b9ad1e4852e2e3b545d3735d83cb78a6aacca3daf0193793519d3d3c7526f082817a2c",
+          "kind": "service-recovery-source"
+        }
+      ],
+      "id": "M8-4.2-F-002",
+      "severity": "critical",
+      "status": "rejected-with-evidence"
+    },
+    {
+      "evidenceRefs": [
+        {
+          "digest": "sha384:c279f206497b4e42814ef3c919ed63eea60b6b4d53b11c174dd8a46c79f9fd65f039a73353c4534f5420f77e51ba633d",
+          "kind": "admission-source"
+        },
+        {
+          "digest": "sha384:985efefce22da6f4ceed8814a3b7a91841d1112d5466cb3d9e35e4816fd151ee75c5fc53b77b411fdeb15a1f7691fd08",
+          "kind": "ingress-source"
+        }
+      ],
+      "id": "M8-4.2-F-003",
+      "severity": "major",
+      "status": "rejected-with-evidence"
+    },
+    {
+      "evidenceRefs": [
+        {
+          "digest": "sha384:45e79ea9230cd49aa1db465a1d6e75ffc052001f02216cdb4b719d91aa3fa812cb2aca55baf65a084fec78852af1765f",
+          "kind": "postgres-store-source"
+        },
+        {
+          "digest": "sha384:3e856f02d2616ce5f277b1d29c6b3d8f7ed01eec4e4fdd31ac41f50e2a49e85a98134fdf52a0d9b3e88082ace1037441",
+          "kind": "tls13-source"
+        },
+        {
+          "digest": "sha384:c555dda27b939e89e34b91eee987a53729f633517673f6cb2fbfa64f5d8a3fcd53c8508b26332aa4c32112cfa155e34f",
+          "kind": "daemon-config-source"
+        }
+      ],
+      "id": "M8-4.2-F-004",
+      "severity": "major",
+      "status": "rejected-with-evidence"
+    },
+    {
+      "evidenceRefs": [
+        {
+          "digest": "sha384:e30a06fd8b0b5b5a7f3e7ae268dbb0df945bd2e53a51aae1a15753ce9864a9e2260be769334b458df897e45f7fe52742",
+          "kind": "verification-command-summary"
+        }
+      ],
+      "id": "M8-4.2-F-005",
+      "severity": "major",
+      "status": "rejected-with-evidence"
+    },
+    {
+      "evidenceRefs": [
+        {
+          "digest": "sha384:3e856f02d2616ce5f277b1d29c6b3d8f7ed01eec4e4fdd31ac41f50e2a49e85a98134fdf52a0d9b3e88082ace1037441",
+          "kind": "tls13-source"
+        },
+        {
+          "digest": "sha384:8adf68c74d2798e5a49b23969ca47aa5b5acc6769428b604234d68cfc12cd57f764db869fc6a5f55a2bd6effb0530e64",
+          "kind": "production-service-source"
+        },
+        {
+          "digest": "sha384:c555dda27b939e89e34b91eee987a53729f633517673f6cb2fbfa64f5d8a3fcd53c8508b26332aa4c32112cfa155e34f",
+          "kind": "daemon-config-source"
+        }
+      ],
+      "id": "M7A-F-01",
+      "severity": "major",
+      "status": "verified-closed"
+    },
+    {
+      "evidenceRefs": [
+        {
+          "digest": "sha384:92c48e716e78a5f1371135e8068ce52edd4b4482908fd76f8c7050f20c28ca709e262115ff4ef531d22e32fc0af162f6",
+          "kind": "production-adapter-source"
+        },
+        {
+          "digest": "sha384:a60e58d9d4076fc008c0501c89910028d6a6f8728071433c545e95ccc2ec65ea3090accb5d1876738bc17435464c0820",
+          "kind": "real-lane-harness-source"
+        }
+      ],
+      "id": "M7A-F-02",
+      "severity": "critical",
+      "status": "rejected-with-evidence"
+    },
+    {
+      "evidenceRefs": [
+        {
+          "digest": "sha384:985efefce22da6f4ceed8814a3b7a91841d1112d5466cb3d9e35e4816fd151ee75c5fc53b77b411fdeb15a1f7691fd08",
+          "kind": "ingress-source"
+        },
+        {
+          "digest": "sha384:c279f206497b4e42814ef3c919ed63eea60b6b4d53b11c174dd8a46c79f9fd65f039a73353c4534f5420f77e51ba633d",
+          "kind": "admission-source"
+        }
+      ],
+      "id": "M7A-F-03",
+      "severity": "major",
+      "status": "rejected-with-evidence"
+    },
+    {
+      "evidenceRefs": [
+        {
+          "digest": "sha384:95e1a21db0520375a357d1abd2d2ffe3150dfc7e30312cc53048e985a0b5982ac6c124c3442d79e1f84c37ddf2a4af88",
+          "kind": "fenced-transaction-source"
+        },
+        {
+          "digest": "sha384:a0bb02add898ba3e53e6c02ca5e70d18ca837ffdc27425345e44280ab791197423c232a02ab67265fd3a2155e349e77c",
+          "kind": "custody-coverage-source"
+        },
+        {
+          "digest": "sha384:45e79ea9230cd49aa1db465a1d6e75ffc052001f02216cdb4b719d91aa3fa812cb2aca55baf65a084fec78852af1765f",
+          "kind": "postgres-store-source"
+        }
+      ],
+      "id": "M7A-F-04",
+      "severity": "critical",
+      "status": "rejected-with-evidence"
+    },
+    {
+      "evidenceRefs": [
+        {
+          "digest": "sha384:bdb06fcfa10bab5435765417fe63427fe8cd194181c305de8f40ff77c93205cdf98e01156f6e9717c8af5a6b7d24926c",
+          "kind": "case-registry"
+        },
+        {
+          "digest": "sha384:e30a06fd8b0b5b5a7f3e7ae268dbb0df945bd2e53a51aae1a15753ce9864a9e2260be769334b458df897e45f7fe52742",
+          "kind": "verification-command-summary"
+        }
+      ],
+      "id": "M7A-F-05",
+      "severity": "major",
+      "status": "rejected-with-evidence"
+    },
+    {
+      "evidenceRefs": [
+        {
+          "digest": "sha384:bdb06fcfa10bab5435765417fe63427fe8cd194181c305de8f40ff77c93205cdf98e01156f6e9717c8af5a6b7d24926c",
+          "kind": "case-registry"
+        },
+        {
+          "digest": "sha384:e30a06fd8b0b5b5a7f3e7ae268dbb0df945bd2e53a51aae1a15753ce9864a9e2260be769334b458df897e45f7fe52742",
+          "kind": "verification-command-summary"
+        }
+      ],
+      "id": "M7A-F-06",
+      "severity": "major",
+      "status": "rejected-with-evidence"
+    },
+    {
+      "evidenceRefs": [
+        {
+          "digest": "sha384:68231cc1f7f8db4ef46eb8d3a96b2b12f6fc808e38e5a0d7500dedac4a73d2f69061f66b184c485444a023a1156505a6",
+          "kind": "complete-service-custody-delta-input-manifest"
+        },
+        {
+          "digest": "sha384:e30a06fd8b0b5b5a7f3e7ae268dbb0df945bd2e53a51aae1a15753ce9864a9e2260be769334b458df897e45f7fe52742",
+          "kind": "verification-command-summary"
+        }
+      ],
+      "id": "M7A-F-07",
+      "severity": "critical",
+      "status": "rejected-with-evidence"
+    },
+    {
+      "evidenceRefs": [
+        {
+          "digest": "sha384:e30a06fd8b0b5b5a7f3e7ae268dbb0df945bd2e53a51aae1a15753ce9864a9e2260be769334b458df897e45f7fe52742",
+          "kind": "verification-command-summary"
+        }
+      ],
+      "id": "FULL-LINUX-CHECK",
+      "severity": "major",
+      "status": "rejected-with-evidence"
+    }
+  ],
+  "generatedAtMs": 1797698487041,
+  "redaction": {
+    "omittedFields": [
+      "raw-command-logs",
+      "operator-profile",
+      "process-environment",
+      "filesystem-paths-outside-repository"
+    ],
+    "scanner": "m8-secret-scan/v1",
+    "secretsFound": false
+  },
+  "reviewer": {
+    "attestationRef": {
+      "digest": "sha384:11b7dde349b8697cd6d53f320f314da738a58d431704b1b5e9cbbfe9789cd4d864c91b40898854e6e9d7c3d788a6f642",
+      "kind": "reviewer-attestation"
+    },
+    "authorOfCandidate": false,
+    "identity": "devin-cli/swe-2-1-max session m8-4.2 (non-author machine reviewer)",
+    "independenceEvidence": [
+      {
+        "digest": "sha384:68231cc1f7f8db4ef46eb8d3a96b2b12f6fc808e38e5a0d7500dedac4a73d2f69061f66b184c485444a023a1156505a6",
+        "kind": "complete-service-custody-delta-input-manifest"
+      },
+      {
+        "digest": "sha384:c14d9800a58a09b8cf9b125144dc68fea05e4e3bc078a4675108db740c72723b0b3f7e66fe4407a24a19f56146a34abd",
+        "kind": "verification-config"
+      }
+    ],
+    "independent": true
+  },
+  "schema": "pqvcs/m8-independent-audit/v1",
+  "status": "complete"
+}

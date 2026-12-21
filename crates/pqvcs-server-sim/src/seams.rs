@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use pqvcs_server_core::scheduler::splitmix64;
 use pqvcs_server_core::{
     AdapterKind, BackendError, BackendErrorKind, Clock, ClockError, CompositeRootSecret,
     DomainError, Entropy, EntropyError, OutboundMessage, Remaining, SchedulerSeed, SeamAdapter,
@@ -15,13 +16,6 @@ use pqvcs_server_core::{
 use crate::scheduler::SimScheduler;
 use crate::signing::{SimLogSigner, SimRootSignerV2};
 use crate::simfs::SimFs;
-
-fn splitmix64(input: u64) -> u64 {
-    let mut z = input.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
 
 fn derive_seed(seed: u64, domain: u64) -> u64 {
     splitmix64(seed ^ domain)
