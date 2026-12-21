@@ -22,8 +22,8 @@ use pqvcs_hosted_store::custody::{
     CoverageArtifact, CoverageCustodian, CoverageReceiptVerifier, CoverageStatement,
 };
 use pqvcs_hosted_store::recovery::{
-    CustodyReceipt, IndependentRecoveryCustodian, RecoveryError, RecoveryJournalHead, SafetyFloors,
-    SealedJournalEntry, SealedSnapshot, SignedSafetyFloors,
+    recovery_genesis, CustodyReceipt, IndependentRecoveryCustodian, RecoveryError,
+    RecoveryJournalHead, SafetyFloors, SealedJournalEntry, SealedSnapshot, SignedSafetyFloors,
 };
 use pqvcs_server_core::rec_codec::{put_b, put_u64, Reader};
 use std::sync::Arc;
@@ -240,15 +240,30 @@ impl BackupCustodyDaemon {
         self.receipt(ACTION_APPEND_JOURNAL, statement)
     }
 
+    fn read_optional_bounded(
+        path: &Path,
+        maximum: u64,
+        err_code: &'static str,
+    ) -> Result<Option<Vec<u8>>, TransportError> {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(rejected(err_code)),
+            Ok(_) => read_bounded(path, maximum)
+                .map(Some)
+                .map_err(|_| rejected(err_code)),
+        }
+    }
+
     fn read_retry(
         &self,
         identity: &str,
         request: &HostedRequest,
     ) -> Result<Option<Vec<u8>>, TransportError> {
         let path = self.retry_path(identity, request);
-        let bytes = match read_bounded(&path, MAX_READ_BYTES) {
-            Ok(bytes) => bytes,
-            Err(_) => return Ok(None),
+        let Some(bytes) =
+            Self::read_optional_bounded(&path, MAX_READ_BYTES, "ERR_M8_BACKUP_RETRY_CORRUPT")?
+        else {
+            return Ok(None);
         };
         let mut reader = Reader::new(&bytes);
         reader
@@ -314,10 +329,15 @@ impl BackupCustodyDaemon {
     }
 
     fn read_head(&self, scope: &[u8; 48]) -> Result<Option<JournalHead>, TransportError> {
-        match read_bounded(&self.journal_head_path(scope), 256) {
-            Ok(bytes) => JournalHead::decode(&bytes).map(Some),
-            Err(_) => Ok(None),
-        }
+        let Some(bytes) = Self::read_optional_bounded(
+            &self.journal_head_path(scope),
+            256,
+            "ERR_M8_BACKUP_HEAD_CORRUPT",
+        )?
+        else {
+            return Ok(None);
+        };
+        JournalHead::decode(&bytes).map(Some)
     }
 
     fn put_key(&self, reader: &mut Reader<'_>) -> Result<Vec<u8>, TransportError> {
@@ -450,7 +470,9 @@ impl BackupCustodyDaemon {
             return Err(malformed("putFloors"));
         }
         let path = self.floors_path(&scope);
-        if let Ok(existing) = read_bounded(&path, MAX_READ_BYTES) {
+        if let Some(existing) =
+            Self::read_optional_bounded(&path, MAX_READ_BYTES, "ERR_M8_BACKUP_FLOORS_CORRUPT")?
+        {
             let mut existing_reader = Reader::new(&existing);
             existing_reader
                 .tag(b"pqvcs/m8/backup-floors/v1\0")
@@ -539,16 +561,42 @@ impl BackupCustodyDaemon {
         Ok(result)
     }
 
+    fn peek_action(payload: &[u8]) -> Result<u64, TransportError> {
+        let mut reader = Reader::new(payload);
+        reader
+            .tag(BACKUP_REQUEST_TAG)
+            .map_err(|_| malformed("tag"))?;
+        ru(&mut reader, "action")
+    }
+
+    fn is_read_only_action(action: u64) -> bool {
+        matches!(
+            action,
+            ACTION_JOURNAL_HEAD | ACTION_READ_JOURNAL | ACTION_READ_FLOORS
+        )
+    }
+
     fn handle_request(
         &self,
         identity: &str,
         request: &HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
-        if let Some(response) = self.read_retry(identity, request)? {
-            return HostedResponse::new(request.request_id.clone(), "host-inert-retry", response);
+        let read_only = Self::peek_action(&request.payload)
+            .map(Self::is_read_only_action)
+            .unwrap_or(false);
+        if !read_only {
+            if let Some(response) = self.read_retry(identity, request)? {
+                return HostedResponse::new(
+                    request.request_id.clone(),
+                    "host-inert-retry",
+                    response,
+                );
+            }
         }
         let response = self.dispatch(&request.payload)?;
-        self.write_retry(identity, request, &response)?;
+        if !read_only {
+            self.write_retry(identity, request, &response)?;
+        }
         HostedResponse::accepted(request.request_id.clone(), response)
     }
 }
@@ -678,7 +726,6 @@ pub struct BackupCustodyCoverageCustodian {
     service: Arc<BackupCustodyService>,
     wire_scope: WireScope,
     actor: String,
-    request_counter: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl fmt::Debug for BackupCustodyCoverageCustodian {
@@ -697,7 +744,6 @@ impl BackupCustodyCoverageCustodian {
             service,
             wire_scope,
             actor,
-            request_counter: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         }
     }
 
@@ -707,11 +753,11 @@ impl BackupCustodyCoverageCustodian {
         expected_action: u64,
         payload: Vec<u8>,
     ) -> Result<Vec<u8>, RecoveryError> {
-        let seq = self
-            .request_counter
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut request_id = b"custody-".to_vec();
-        request_id.extend_from_slice(&seq.to_be_bytes());
+        let mut request_id = Vec::with_capacity(48);
+        request_id.extend_from_slice(b"custody-v2-");
+        request_id.extend_from_slice(&expected_action.to_be_bytes()[4..]);
+        request_id.push(b'-');
+        request_id.extend_from_slice(&sha384(&payload)[..32]);
         let request = HostedRequest {
             scope: self.wire_scope.clone(),
             operation: operation.to_owned(),
@@ -777,10 +823,16 @@ impl IndependentRecoveryCustodian for BackupCustodyCoverageCustodian {
         entry: &SealedJournalEntry,
     ) -> Result<CustodyReceipt, RecoveryError> {
         let encoded = entry.canonical_bytes();
+        let daemon_previous_hash =
+            if entry.sequence == 1 && entry.previous_hash == recovery_genesis(&entry.scope) {
+                [0; 48]
+            } else {
+                entry.previous_hash
+            };
         let payload = encode_request(ACTION_APPEND_JOURNAL, |out| {
             encode_key_field(out, &entry.scope);
             encode_u64_field(out, entry.sequence);
-            encode_key_field(out, &entry.previous_hash);
+            encode_key_field(out, &daemon_previous_hash);
             encode_bytes_field(out, &encoded);
         });
         let rest = self.dispatch_action("archive", ACTION_APPEND_JOURNAL, payload)?;
@@ -841,11 +893,17 @@ impl IndependentRecoveryCustodian for BackupCustodyCoverageCustodian {
         let hash = reader
             .k()
             .map_err(|_| RecoveryError::Malformed("journal head digest"))?;
-        let _count = reader
+        let count = reader
             .u64()
             .map_err(|_| RecoveryError::Malformed("journal head count"))?;
         if reader.pos() != rest.len() {
             return Err(RecoveryError::Malformed("journal head trailing"));
+        }
+        if sequence == 0 && hash == [0; 48] && count == 0 {
+            return Ok(RecoveryJournalHead {
+                sequence,
+                hash: recovery_genesis(scope),
+            });
         }
         Ok(RecoveryJournalHead { sequence, hash })
     }
@@ -1021,8 +1079,11 @@ mod tests {
             encode_key_field(out, &[0; 48]);
             encode_bytes_field(out, b"entry-a");
         });
-        let payload_b_status = encode_request(ACTION_JOURNAL_HEAD, |out| {
+        let payload_b_poison = encode_request(ACTION_APPEND_JOURNAL, |out| {
             encode_key_field(out, &scope_b);
+            encode_u64_field(out, 1);
+            encode_key_field(out, &[0; 48]);
+            encode_bytes_field(out, b"entry-b-poison");
         });
 
         // 1. peer-a archives with req-replay-001 -> host-accepted
@@ -1057,17 +1118,17 @@ mod tests {
             .unwrap();
         assert_eq!(res2.outcome, "host-accepted");
 
-        // 3. peer-b pre-uses req-poison-002 with a different payload -> host-accepted
+        // 3. peer-b pre-uses req-poison-002 with a different mutating payload -> host-accepted
         let poison = service
             .handle_authenticated(
                 PeerRole::Client,
                 "peer-b",
                 HostedRequest {
                     scope: wire_b.clone(),
-                    operation: "status".into(),
+                    operation: "archive".into(),
                     request_id: b"req-poison-002".to_vec(),
                     expected_revision: 0,
-                    payload: payload_b_status.clone(),
+                    payload: payload_b_poison.clone(),
                 },
             )
             .unwrap();
@@ -1089,7 +1150,7 @@ mod tests {
                     operation: "archive".into(),
                     request_id: b"req-poison-002".to_vec(),
                     expected_revision: 0,
-                    payload: payload_a2,
+                    payload: payload_a2.clone(),
                 },
             )
             .unwrap();
@@ -1112,7 +1173,7 @@ mod tests {
         assert_eq!(same_retry.outcome, "host-inert-retry");
         assert_eq!(same_retry.result, res1.result);
 
-        // Same peer + same op + same scope + same request_id + different payload still conflicts
+        // Same peer + same op + same scope + same request_id + different mutating payload still conflicts
         let conflict = service
             .handle_authenticated(
                 PeerRole::Client,
@@ -1122,11 +1183,136 @@ mod tests {
                     operation: "archive".into(),
                     request_id: b"req-replay-001".to_vec(),
                     expected_revision: 0,
-                    payload: payload_b_status,
+                    payload: payload_a2,
                 },
             )
             .unwrap_err();
         assert_eq!(conflict.code(), "ERR_NET_REJECTED");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn oversized_head_retry_and_floors_files_fail_closed() {
+        let dir = root("fail-closed-reads");
+        let _ = fs::remove_dir_all(&dir);
+        let daemon = BackupCustodyDaemon::new(dir.clone(), &[7; 32]).unwrap();
+        let scope = [4; 48];
+        let wire = pqvcs_hosted_net::HostedScope::new([1; 16], [1; 16], [1; 16], [1; 16], "target")
+            .unwrap();
+
+        // Replace journal/<scope>/head with >256 bytes; ACTION_JOURNAL_HEAD must fail closed.
+        let head_path = daemon.journal_head_path(&scope);
+        fs::create_dir_all(head_path.parent().unwrap()).unwrap();
+        fs::write(&head_path, vec![0xABu8; 300]).unwrap();
+        let head_payload = encode_request(ACTION_JOURNAL_HEAD, |out| {
+            encode_key_field(out, &scope);
+        });
+        let head_err = daemon
+            .handle_request(
+                "peer-a",
+                &HostedRequest {
+                    scope: wire.clone(),
+                    operation: "status".into(),
+                    request_id: b"head-check".to_vec(),
+                    expected_revision: 0,
+                    payload: head_payload,
+                },
+            )
+            .expect_err("oversized head file must fail closed");
+        assert!(matches!(head_err, TransportError::Rejected(_)));
+
+        // Replace retries/<scoped-key> with >MAX_READ_BYTES; mutating request must fail closed.
+        let put_key_payload = encode_request(ACTION_PUT_KEY, |out| {
+            encode_key_field(out, &scope);
+            encode_u64_field(out, 1);
+            encode_bytes_field(out, &[9; 32]);
+        });
+        let retry_req = HostedRequest {
+            scope: wire.clone(),
+            operation: "archive".into(),
+            request_id: b"oversized-retry-req".to_vec(),
+            expected_revision: 0,
+            payload: put_key_payload,
+        };
+        let retry_path = daemon.retry_path("peer-a", &retry_req);
+        fs::create_dir_all(retry_path.parent().unwrap()).unwrap();
+        fs::write(&retry_path, vec![0xCDu8; (MAX_READ_BYTES as usize) + 1]).unwrap();
+        let retry_err = daemon
+            .handle_request("peer-a", &retry_req)
+            .expect_err("oversized retry file must fail closed");
+        assert!(matches!(retry_err, TransportError::Rejected(_)));
+
+        // Replace floors/<scope> with >MAX_READ_BYTES; ACTION_PUT_FLOORS must fail closed.
+        let floors_path = daemon.floors_path(&scope);
+        fs::create_dir_all(floors_path.parent().unwrap()).unwrap();
+        fs::write(&floors_path, vec![0xEFu8; (MAX_READ_BYTES as usize) + 1]).unwrap();
+        let put_floors_payload = encode_request(ACTION_PUT_FLOORS, |out| {
+            encode_key_field(out, &scope);
+            encode_u64_field(out, 1);
+            encode_bytes_field(out, b"floors-bytes");
+        });
+        let floors_err = daemon
+            .handle_request(
+                "peer-a",
+                &HostedRequest {
+                    scope: wire,
+                    operation: "archive".into(),
+                    request_id: b"put-floors-corrupt".to_vec(),
+                    expected_revision: 0,
+                    payload: put_floors_payload,
+                },
+            )
+            .expect_err("oversized floors file must fail closed");
+        assert!(matches!(floors_err, TransportError::Rejected(_)));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn journal_head_read_is_live_and_never_serves_stale_retry_cache() {
+        let dir = root("live-head");
+        let _ = fs::remove_dir_all(&dir);
+        let daemon = BackupCustodyDaemon::new(dir.clone(), &[7; 32]).unwrap();
+        let scope = [5; 48];
+        let wire = pqvcs_hosted_net::HostedScope::new([1; 16], [1; 16], [1; 16], [1; 16], "target")
+            .unwrap();
+
+        let head_payload = encode_request(ACTION_JOURNAL_HEAD, |out| {
+            encode_key_field(out, &scope);
+        });
+        let head_req = HostedRequest {
+            scope: wire.clone(),
+            operation: "status".into(),
+            request_id: b"same-read-id".to_vec(),
+            expected_revision: 0,
+            payload: head_payload,
+        };
+        let before = daemon.handle_request("peer-a", &head_req).unwrap();
+        assert_eq!(before.outcome, "host-accepted");
+
+        let append_payload = encode_request(ACTION_APPEND_JOURNAL, |out| {
+            encode_key_field(out, &scope);
+            encode_u64_field(out, 1);
+            encode_key_field(out, &[0; 48]);
+            encode_bytes_field(out, b"entry-one");
+        });
+        daemon
+            .handle_request(
+                "peer-a",
+                &HostedRequest {
+                    scope: wire,
+                    operation: "archive".into(),
+                    request_id: b"append-1".to_vec(),
+                    expected_revision: 0,
+                    payload: append_payload,
+                },
+            )
+            .unwrap();
+
+        // Reusing the same request_id for ACTION_JOURNAL_HEAD must return live seq=1, not stale seq=0.
+        let after = daemon.handle_request("peer-a", &head_req).unwrap();
+        assert_eq!(after.outcome, "host-accepted");
+        assert_ne!(after.result, before.result);
         let _ = fs::remove_dir_all(dir);
     }
 }

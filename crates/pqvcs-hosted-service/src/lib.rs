@@ -49,7 +49,12 @@ use pqvcs_hosted_net::{
     current_peer_identity, HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole,
     ServiceHandler, TransportError,
 };
-use pqvcs_hosted_store::{HostedStateStore, PendingResolution};
+use pqvcs_hosted_store::transaction::{
+    CommitInput, FencedResolution, FencedTransactionStore, OperationIntent, OperationRequest,
+    TransactionCoordinator, TransactionCoverage, TransactionDisposition, TransactionFailure,
+    TransactionSuccess,
+};
+use pqvcs_hosted_store::{HostedAuditReplay, HostedStateStore, PendingResolution};
 use pqvcs_kernel::crypto::keys::{Profile, PublicKey, SigAlgorithm};
 use pqvcs_kernel::crypto::{verify_signature, Signature};
 use pqvcs_kernel::encoding::Canonical;
@@ -67,6 +72,11 @@ use pqvcs_server_core::hosted_enrollment::{
     EnrollmentPreview, HostedGrant, HostedScope, HostedScope as CoreScope,
 };
 use pqvcs_server_core::hosted_exit::TrustedServiceTime;
+use pqvcs_server_core::hosted_operations::{
+    commit_scoped_mutation, verify_audit_checkpoint, AuditAction, AuditAtomicCommitter, AuditChain,
+    AuditCheckpoint, AuditEvent, AuditEventFact, AuditOutcome, HostedOperationsError,
+    ScopedMutationFact,
+};
 use pqvcs_server_core::hosted_review::{
     FailureProjection, IngestOutcome, ProofIngest, QueueFilter, QueueItem, QueueItemKind,
     QueueOutcome, RefusalReportSubmission, ReviewPolicyPin, ServiceProjection,
@@ -293,6 +303,333 @@ impl Applied {
         }
     }
 }
+/// Operations-audit binding for the transactional control plane.
+///
+/// `scope_digest` must be the same scoped storage boundary that owns the
+/// transaction rows. `commit_time_ms` is the service's checked nonzero upper
+/// time bound; zero timestamps are rejected fail-closed rather than fabricated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControlPlaneOperationsAudit {
+    scope_digest: [u8; 48],
+    commit_time_ms: u64,
+}
+
+impl ControlPlaneOperationsAudit {
+    /// Creates a binding after validating both the scoped store digest and a
+    /// nonzero trusted-time upper bound.
+    pub fn new(scope_digest: [u8; 48], commit_time_ms: u64) -> Result<Self, TransportError> {
+        if scope_digest == [0u8; 48] {
+            return Err(rej("control-plane operations audit scope invalid"));
+        }
+        if commit_time_ms == 0 {
+            return Err(rej(
+                "control-plane operations audit commit_time_ms must be nonzero",
+            ));
+        }
+        Ok(Self {
+            scope_digest,
+            commit_time_ms,
+        })
+    }
+
+    const fn event_time_ms(&self) -> u64 {
+        self.commit_time_ms
+    }
+}
+
+/// Returns the domain-separated digest for one canonical hosted scope.
+///
+/// Matches `PgHostedStore::scope_key()` byte-for-byte so per-scope operations
+/// audit chains and incident controls share the exact same tenancy boundary.
+pub fn hosted_scope_digest(scope: &CoreScope) -> Result<[u8; 48], TransportError> {
+    let encoded = scope
+        .encode_vec()
+        .map_err(|_| rej("hosted scope encoding"))?;
+    if encoded.is_empty() {
+        return Err(rej("hosted scope empty"));
+    }
+    let mut preimage = b"pqvcs/hosted-store/scope/v1\0".to_vec();
+    preimage.extend_from_slice(&encoded);
+    Ok(sha384(&preimage))
+}
+
+struct ControlPlaneAuditState {
+    binding: ControlPlaneOperationsAudit,
+    chains: BTreeMap<[u8; 48], AuditChain>,
+}
+
+struct ControlPlaneAtomicCommitter<'a> {
+    executor: &'a mut dyn FencedOperationExecutor,
+    intent: OperationIntent,
+    expected_revision: u64,
+    expected_fence: FenceToken,
+    state: Vec<u8>,
+    result: Vec<u8>,
+    effect_digest: [u8; 48],
+    success: Option<TransactionSuccess>,
+    inert_retry_success: Option<TransactionSuccess>,
+}
+
+impl AuditAtomicCommitter for ControlPlaneAtomicCommitter<'_> {
+    fn commit_mutation_with_audit(
+        &mut self,
+        mutation: &ScopedMutationFact,
+        audit_event: &AuditEvent,
+    ) -> Result<pqvcs_server_core::hosted_operations::AuditCommitReceipt, HostedOperationsError>
+    {
+        if self.success.is_some() || self.inert_retry_success.is_some() {
+            return Err(HostedOperationsError::InvalidInput(
+                "duplicate atomic commit",
+            ));
+        }
+        if mutation.subject_digest != sha384(SUBJECT)
+            || mutation.effect_digest != self.effect_digest
+        {
+            return Err(HostedOperationsError::InvalidInput(
+                "mutation effect binding",
+            ));
+        }
+        let audit = audit_event.payload().to_vec();
+        let expected_audit_digest = sha384(&audit);
+        let tx_request = OperationRequest {
+            intent: self.intent.clone(),
+            objects: Vec::new(),
+            commit: CommitInput {
+                expected_revision: self.expected_revision,
+                expected_fence: self.expected_fence,
+                state: self.state.clone(),
+                result: self.result.clone(),
+                audit,
+                outbox: Vec::new(),
+                quota: Vec::new(),
+            },
+        };
+        let success = self
+            .executor
+            .execute(tx_request)
+            .map_err(control_plane_operations_failure)?;
+        if success.disposition == TransactionDisposition::InertRetry {
+            // Another commit already finalized this exact intent (possibly at a
+            // different revision or timestamp). Return early so
+            // `commit_scoped_mutation` does not advance the in-memory chain
+            // with our speculative event; the caller reloads durable state and
+            // replays the authoritative audit chain before replying.
+            self.inert_retry_success = Some(success);
+            return Err(HostedOperationsError::AuditIndeterminate);
+        }
+        if success.receipt.revision != mutation.revision
+            || success.receipt.audit_digest != expected_audit_digest
+            || success.receipt.state_digest != sha384(&self.state)
+            || success.receipt.result != self.result
+        {
+            return Err(HostedOperationsError::AuditChainMismatchAfterCommit);
+        }
+        let receipt = pqvcs_server_core::hosted_operations::AuditCommitReceipt {
+            commit_sequence: success.receipt.revision,
+        };
+        self.success = Some(success);
+        Ok(receipt)
+    }
+}
+
+fn control_plane_operations_failure(error: TransactionFailure) -> HostedOperationsError {
+    match error {
+        TransactionFailure::Conflict(_) => HostedOperationsError::AuditConflict,
+        TransactionFailure::Indeterminate => HostedOperationsError::AuditIndeterminate,
+        TransactionFailure::QuotaExceeded | TransactionFailure::Unavailable => {
+            HostedOperationsError::AuditUnavailable
+        }
+        TransactionFailure::InvalidInput(_) => {
+            HostedOperationsError::InvalidInput("control-plane transaction input")
+        }
+        TransactionFailure::Corrupted => HostedOperationsError::AuditChainMismatchAfterCommit,
+    }
+}
+
+fn operations_audit_response(
+    request_id: Vec<u8>,
+    error: HostedOperationsError,
+) -> Result<HostedResponse, TransportError> {
+    match error {
+        HostedOperationsError::AuditConflict => {
+            HostedResponse::new(request_id, "host-conflict", Vec::new())
+        }
+        HostedOperationsError::AuditIndeterminate => {
+            HostedResponse::new(request_id, "host-indeterminate", Vec::new())
+        }
+        HostedOperationsError::AuditUnavailable | HostedOperationsError::CapacityExceeded(_) => {
+            HostedResponse::new(request_id, "host-unavailable", Vec::new())
+        }
+        HostedOperationsError::AuditChainMismatchAfterCommit => Err(rej(
+            "control-plane atomic transaction/audit reread mismatch",
+        )),
+        HostedOperationsError::InvalidInput(detail) => Err(rej(format!(
+            "control-plane operations audit input: {detail}"
+        ))),
+        HostedOperationsError::Record(_) => Err(rej("control-plane audit encoding failure")),
+    }
+}
+
+fn operations_audit_action(kind: u64) -> Result<AuditAction, TransportError> {
+    match kind {
+        EV_ENROLL => Ok(AuditAction::Enroll),
+        EV_POLICY => Ok(AuditAction::PolicyPublish),
+        EV_REVIEW => Ok(AuditAction::EvidenceWrite),
+        _ => Err(rej("unknown control-plane audit action")),
+    }
+}
+
+fn operations_audit_outcome(outcome: &str) -> Result<AuditOutcome, TransportError> {
+    Ok(match outcome {
+        "host-accepted" => AuditOutcome::Accepted,
+        "host-inert-retry" => AuditOutcome::InertRetry,
+        "host-conflict" => AuditOutcome::Conflict,
+        "host-deny-scope" => AuditOutcome::DenyScope,
+        "host-incomplete" => AuditOutcome::Incomplete,
+        "host-indeterminate" => AuditOutcome::Indeterminate,
+        "host-unavailable" => AuditOutcome::Unavailable,
+        "host-retention-expired" => AuditOutcome::RetentionExpired,
+        _ => return Err(rej("unknown control-plane audit outcome")),
+    })
+}
+
+fn operations_actor_alias(scope_digest: &[u8; 48], actor: &str) -> [u8; 16] {
+    let mut preimage = b"pqvcs/hosted-control-plane-operations-actor/v1\0".to_vec();
+    preimage.extend_from_slice(scope_digest);
+    put_u64(&mut preimage, actor.len() as u64);
+    preimage.extend_from_slice(actor.as_bytes());
+    let digest = sha384(&preimage);
+    let mut alias = [0u8; 16];
+    alias.copy_from_slice(&digest[..16]);
+    alias
+}
+
+fn control_plane_effect_digest(state: &[u8], result: &[u8]) -> [u8; 48] {
+    let mut preimage = b"pqvcs/hosted-control-plane-effect/v1\0".to_vec();
+    for bytes in [state, result] {
+        put_u64(&mut preimage, bytes.len() as u64);
+        preimage.extend_from_slice(bytes);
+    }
+    sha384(&preimage)
+}
+
+fn replay_control_plane_audit_chains(
+    binding: ControlPlaneOperationsAudit,
+    payloads: &[Vec<u8>],
+    expected_revision: u64,
+) -> Result<BTreeMap<[u8; 48], AuditChain>, TransportError> {
+    let _ = AuditChain::new(binding.scope_digest)
+        .map_err(|_| rej("control-plane audit scope invalid"))?;
+    let expected_subject = sha384(SUBJECT);
+    let mut grouped: BTreeMap<[u8; 48], Vec<AuditEvent>> = BTreeMap::new();
+    for (index, payload) in payloads.iter().enumerate() {
+        let event = AuditEvent::decode(payload)
+            .map_err(|_| rej("control-plane audit replay decode failure"))?;
+        let expected_event_revision = (index as u64) + 1;
+        if event.fact().subject_digest != expected_subject {
+            return Err(rej("control-plane audit replay subject mismatch"));
+        }
+        if event.fact().revision != expected_event_revision {
+            return Err(rej("control-plane audit replay revision mismatch"));
+        }
+        grouped
+            .entry(event.fact().scope_digest)
+            .or_default()
+            .push(event);
+    }
+    if payloads.is_empty() {
+        if expected_revision != 0 {
+            return Err(rej(
+                "control-plane audit replay missing events for committed revision",
+            ));
+        }
+        return Ok(BTreeMap::new());
+    }
+    if (payloads.len() as u64) != expected_revision {
+        return Err(rej(
+            "control-plane audit replay event count does not match state revision",
+        ));
+    }
+    let mut chains = BTreeMap::new();
+    for (scope_digest, events) in grouped {
+        let chain = AuditChain::replay(&events)
+            .map_err(|_| rej("control-plane audit replay linkage failure"))?;
+        if chain.scope_digest() != &scope_digest {
+            return Err(rej("control-plane audit scope mismatch"));
+        }
+        chains.insert(scope_digest, chain);
+    }
+    Ok(chains)
+}
+
+trait FencedOperationExecutor {
+    fn resolve_operation(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+    ) -> Result<FencedResolution, TransactionFailure>;
+    fn execute(
+        &mut self,
+        request: OperationRequest,
+    ) -> Result<TransactionSuccess, TransactionFailure>;
+    fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure>;
+    fn abort_pending_operation(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+        reservation_fence: u64,
+    ) -> Result<(), TransactionFailure>;
+}
+
+impl<S, C> FencedOperationExecutor for TransactionCoordinator<S, C>
+where
+    S: FencedTransactionStore + HostedAuditReplay,
+    C: TransactionCoverage,
+{
+    fn resolve_operation(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+    ) -> Result<FencedResolution, TransactionFailure> {
+        TransactionCoordinator::resolve_operation(self, operation, request_id)
+    }
+
+    fn execute(
+        &mut self,
+        request: OperationRequest,
+    ) -> Result<TransactionSuccess, TransactionFailure> {
+        TransactionCoordinator::execute(self, request)
+    }
+    fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
+        TransactionCoordinator::read_audit_payloads(self, subject)
+    }
+
+    fn abort_pending_operation(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+        reservation_fence: u64,
+    ) -> Result<(), TransactionFailure> {
+        TransactionCoordinator::abort_pending_operation(
+            self,
+            operation,
+            request_id,
+            reservation_fence,
+        )
+    }
+}
+
+enum Evaluation {
+    Direct(HostedResponse),
+    Mutation { kind: u64, applied: Applied },
+}
+
+struct TrialReducerState {
+    scopes: HostedScopeService,
+    queue: SharedExceptionQueue,
+    core_scopes: BTreeMap<Vec<u8>, CoreScope>,
+}
+
 struct Plane<S> {
     store: S,
     scopes: HostedScopeService,
@@ -302,6 +639,8 @@ struct Plane<S> {
     revision: u64,
     fence: u64,
     durable_failure: bool,
+    transaction_executor: Option<Box<dyn FencedOperationExecutor + Send>>,
+    operations_audit: Option<ControlPlaneAuditState>,
 }
 impl<S: HostedStateStore> Plane<S> {
     fn open(mut store: S) -> Result<Self, TransportError> {
@@ -319,6 +658,8 @@ impl<S: HostedStateStore> Plane<S> {
             revision,
             fence,
             durable_failure: false,
+            transaction_executor: None,
+            operations_audit: None,
         };
         for event in plane.events.clone() {
             let (kind, actor, _scope_key, request, payload, _, _) = parse_event(&event)?;
@@ -706,21 +1047,424 @@ impl<S: HostedStateStore> Plane<S> {
         Ok((applied.outcome.to_owned(), applied.result))
     }
 
-    fn handle_inner(
+    fn evaluate_on_trial_state(
+        &mut self,
+        actor: &str,
+        request: &HostedRequest,
+    ) -> (Result<Evaluation, TransportError>, TrialReducerState) {
+        let cloned_scopes = self.scopes.clone();
+        let cloned_queue = self.queue.clone();
+        let cloned_core_scopes = self.core_scopes.clone();
+        let original_scopes = std::mem::replace(&mut self.scopes, cloned_scopes);
+        let original_queue = std::mem::replace(&mut self.queue, cloned_queue);
+        let original_core_scopes = std::mem::replace(&mut self.core_scopes, cloned_core_scopes);
+        let evaluation = self.evaluate_inner(actor, request);
+        let trial_scopes = std::mem::replace(&mut self.scopes, original_scopes);
+        let trial_queue = std::mem::replace(&mut self.queue, original_queue);
+        let trial_core_scopes = std::mem::replace(&mut self.core_scopes, original_core_scopes);
+        (
+            evaluation,
+            TrialReducerState {
+                scopes: trial_scopes,
+                queue: trial_queue,
+                core_scopes: trial_core_scopes,
+            },
+        )
+    }
+
+    fn transaction_actor(actor: &str) -> Vec<u8> {
+        let mut preimage = b"pqvcs/hosted-control-plane-actor/v1\0".to_vec();
+        preimage.extend_from_slice(actor.as_bytes());
+        sha384(&preimage).to_vec()
+    }
+
+    fn transaction_audit(
+        actor: &str,
+        request: &HostedRequest,
+        outcome: &str,
+        state: &[u8],
+    ) -> Vec<u8> {
+        let mut out = b"pqvcs/hosted-control-plane-transaction-audit/v1\0".to_vec();
+        let _ = put_b(&mut out, Self::transaction_actor(actor).as_slice());
+        let _ = put_b(&mut out, request.operation.as_bytes());
+        let _ = put_b(&mut out, &request.request_id);
+        let _ = put_b(&mut out, outcome.as_bytes());
+        let _ = put_b(&mut out, &sha384(state));
+        out
+    }
+
+    fn transaction_failure_response(
+        request_id: Vec<u8>,
+        failure: TransactionFailure,
+    ) -> Result<HostedResponse, TransportError> {
+        match failure {
+            TransactionFailure::Conflict(_) => {
+                HostedResponse::new(request_id, "host-conflict", Vec::new())
+            }
+            TransactionFailure::Indeterminate => {
+                HostedResponse::new(request_id, "host-indeterminate", Vec::new())
+            }
+            TransactionFailure::QuotaExceeded | TransactionFailure::Unavailable => {
+                HostedResponse::new(request_id, "host-unavailable", Vec::new())
+            }
+            TransactionFailure::InvalidInput(detail) => Err(rej(format!(
+                "fenced control-plane transaction input: {detail}"
+            ))),
+            TransactionFailure::Corrupted => Err(rej("fenced control-plane transaction corrupt")),
+        }
+    }
+
+    fn reload_durable_state_and_audit(&mut self) -> Result<(), TransportError> {
+        let loaded = self.store.load(SUBJECT).map_err(store_err)?;
+        let (events, revision, fence) = match loaded {
+            None => (Vec::new(), 0, 0),
+            Some(s) => (parse_snap(&s.bytes)?, s.revision, s.fence.get()),
+        };
+        let replayed_chains = if let Some(audit_state) = self.operations_audit.as_ref() {
+            let audit_payloads = self
+                .transaction_executor
+                .as_mut()
+                .ok_or_else(|| rej("transactional control-plane executor absent"))?
+                .read_audit_payloads(SUBJECT)
+                .map_err(store_err)?;
+            Some(replay_control_plane_audit_chains(
+                audit_state.binding,
+                &audit_payloads,
+                revision,
+            )?)
+        } else {
+            None
+        };
+        let original_scopes = std::mem::replace(&mut self.scopes, HostedScopeService::new());
+        let original_queue = std::mem::replace(&mut self.queue, SharedExceptionQueue::new());
+        let original_core_scopes = std::mem::take(&mut self.core_scopes);
+        let mut replay_result = Ok(());
+        for event in &events {
+            match parse_event(event).and_then(
+                |(kind, actor, _scope_key, request, payload, _, _)| {
+                    self.apply(kind, &actor, &request, &payload).map(|_| ())
+                },
+            ) {
+                Ok(()) => {}
+                Err(error) => {
+                    replay_result = Err(error);
+                    break;
+                }
+            }
+        }
+        if let Err(error) = replay_result {
+            self.scopes = original_scopes;
+            self.queue = original_queue;
+            self.core_scopes = original_core_scopes;
+            return Err(error);
+        }
+        self.events = events;
+        self.revision = revision;
+        self.fence = fence;
+        if let (Some(audit_state), Some(chains)) = (self.operations_audit.as_mut(), replayed_chains)
+        {
+            audit_state.chains = chains;
+        }
+        Ok(())
+    }
+
+    fn resolve_audit_scope(
+        &self,
+        trial: &TrialReducerState,
+        request: &HostedRequest,
+    ) -> Result<CoreScope, TransportError> {
+        let scope_key = key(&request.scope);
+        if let Some(scope) = trial
+            .core_scopes
+            .get(&scope_key)
+            .or_else(|| self.core_scopes.get(&scope_key))
+        {
+            return Ok(scope.clone());
+        }
+        if request.operation == "enroll" {
+            let mut r = Reader::new(&request.payload);
+            let preview_bytes = rb(&mut r)?;
+            let preview = EnrollmentPreview::decode(&preview_bytes).map_err(|_| bad())?;
+            if matches_wire(&request.scope, &preview.scope) {
+                return Ok(preview.scope);
+            }
+        }
+        Err(rej("control-plane audit scope unknown"))
+    }
+    #[allow(clippy::too_many_lines)]
+    fn handle_transactional(
         &mut self,
         actor: &str,
         request: HostedRequest,
+        _kind: u64,
     ) -> Result<HostedResponse, TransportError> {
+        if self.transaction_executor.is_none() {
+            return Err(rej("transactional control-plane executor absent"));
+        }
+        let scoped_id = Self::pending_key(actor, &request);
+        let digest = Self::request_digest(actor, &request);
+        let intent = OperationIntent {
+            operation: request.operation.clone().into_bytes(),
+            request_id: scoped_id.to_vec(),
+            subject: SUBJECT.to_vec(),
+            actor: Self::transaction_actor(actor),
+            request_digest: digest,
+        };
+        let operation = request.operation.clone().into_bytes();
+        let resolution = self
+            .transaction_executor
+            .as_mut()
+            .expect("executor presence checked")
+            .resolve_operation(&operation, &scoped_id);
+        let mut pending_fence = None;
+        match resolution {
+            Ok(FencedResolution::Committed {
+                intent: stored,
+                receipt,
+            }) => {
+                if stored != intent {
+                    return HostedResponse::new(request.request_id, "host-conflict", Vec::new());
+                }
+                // The committed resolution is final. Supply a valid deterministic
+                // acknowledgement request; execute resolves the committed receipt
+                // before using this input and still requires fresh custody coverage.
+                let state = snap(&self.events);
+                let audit = Self::transaction_audit(actor, &request, "host-acknowledged", &state);
+                let tx_request = OperationRequest {
+                    intent,
+                    objects: Vec::new(),
+                    commit: CommitInput {
+                        expected_revision: self.revision,
+                        expected_fence: FenceToken::new(self.fence),
+                        state,
+                        result: receipt.result.clone(),
+                        audit,
+                        outbox: Vec::new(),
+                        quota: Vec::new(),
+                    },
+                };
+                let success = match self
+                    .transaction_executor
+                    .as_mut()
+                    .expect("executor presence checked")
+                    .execute(tx_request)
+                {
+                    Ok(success) => success,
+                    Err(failure) => {
+                        return Self::transaction_failure_response(request.request_id, failure)
+                    }
+                };
+                if self.revision < success.receipt.revision
+                    || self.fence < success.receipt.fence.get()
+                    || self.operations_audit.as_ref().is_some_and(|audit| {
+                        audit
+                            .chains
+                            .values()
+                            .map(AuditChain::event_count)
+                            .sum::<u64>()
+                            < success.receipt.revision
+                    })
+                {
+                    self.reload_durable_state_and_audit()?;
+                }
+                let (stored_outcome, stored_result) =
+                    decode_stored_result(&success.receipt.result)?;
+                return HostedResponse::new(
+                    request.request_id,
+                    retry_outcome(stored_outcome),
+                    stored_result,
+                );
+            }
+            Ok(FencedResolution::Pending {
+                intent: stored,
+                reservation_fence,
+            }) => {
+                if stored != intent {
+                    return HostedResponse::new(request.request_id, "host-conflict", Vec::new());
+                }
+                pending_fence = Some(reservation_fence);
+            }
+            Ok(FencedResolution::Absent) => {}
+            Err(failure) => {
+                return Self::transaction_failure_response(request.request_id, failure);
+            }
+        }
+
+        let (evaluation, trial) = self.evaluate_on_trial_state(actor, &request);
+        let evaluation = evaluation?;
+        let (kind, outcome, result) = match evaluation {
+            Evaluation::Direct(response) => {
+                if let Some(reservation_fence) = pending_fence {
+                    if let Err(failure) = self
+                        .transaction_executor
+                        .as_mut()
+                        .expect("executor presence checked")
+                        .abort_pending_operation(&operation, &scoped_id, reservation_fence)
+                    {
+                        return Self::transaction_failure_response(request.request_id, failure);
+                    }
+                }
+                return Ok(response);
+            }
+            Evaluation::Mutation {
+                kind: evaluated_kind,
+                applied,
+            } => {
+                if !applied.journal {
+                    if let Some(reservation_fence) = pending_fence {
+                        if let Err(failure) = self
+                            .transaction_executor
+                            .as_mut()
+                            .expect("executor presence checked")
+                            .abort_pending_operation(&operation, &scoped_id, reservation_fence)
+                        {
+                            return Self::transaction_failure_response(request.request_id, failure);
+                        }
+                    }
+                    return HostedResponse::new(
+                        request.request_id,
+                        applied.outcome,
+                        applied.result,
+                    );
+                }
+                (
+                    evaluated_kind,
+                    applied.outcome.to_owned(),
+                    applied.result.clone(),
+                )
+            }
+        };
+
+        let mut committed_events = self.events.clone();
+        if committed_events.len() >= MAX_EVENTS {
+            return HostedResponse::new(request.request_id, "host-unavailable", Vec::new());
+        }
+        committed_events.push(event(
+            kind,
+            actor,
+            &key(&request.scope),
+            &request.request_id,
+            &request.payload,
+            &outcome,
+            &result,
+        ));
+        let state = snap(&committed_events);
+        let stored_result = encode_stored_result(&outcome, &result);
+        let next_revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(TransportError::FrameTooLarge)?;
+        let effect_digest = control_plane_effect_digest(&state, &stored_result);
+        let audit_scope = self.resolve_audit_scope(&trial, &request)?;
+        let scope_digest = hosted_scope_digest(&audit_scope)?;
+        let Some(audit_state) = self.operations_audit.as_mut() else {
+            return Err(rej("control-plane operations audit chain absent"));
+        };
+        let mut scope_chain = match audit_state.chains.get(&scope_digest) {
+            Some(chain) => chain.clone(),
+            None => AuditChain::new(scope_digest)
+                .map_err(|_| rej("control-plane audit scope invalid"))?,
+        };
+        let fact = AuditEventFact {
+            scope_digest,
+            actor_alias: operations_actor_alias(&scope_digest, actor),
+            request_digest: digest,
+            action: operations_audit_action(kind)?,
+            subject_digest: sha384(SUBJECT),
+            revision: next_revision,
+            outcome: operations_audit_outcome(&outcome)?,
+            time_ms: audit_state.binding.event_time_ms(),
+        };
+        let mutation = ScopedMutationFact {
+            subject_digest: fact.subject_digest,
+            revision: next_revision,
+            effect_digest,
+        };
+        enum CommitOutcome {
+            Accepted(TransactionSuccess),
+            InertRetry(TransactionSuccess),
+        }
+        let commit_outcome = {
+            let executor = self
+                .transaction_executor
+                .as_mut()
+                .expect("executor presence checked");
+            let mut committer = ControlPlaneAtomicCommitter {
+                executor: &mut **executor,
+                intent,
+                expected_revision: self.revision,
+                expected_fence: FenceToken::new(self.fence),
+                state: state.clone(),
+                result: stored_result.clone(),
+                effect_digest,
+                success: None,
+                inert_retry_success: None,
+            };
+            let commit_result =
+                commit_scoped_mutation(&mut scope_chain, &mut committer, fact, mutation);
+            if let Some(inert_success) = committer.inert_retry_success.take() {
+                CommitOutcome::InertRetry(inert_success)
+            } else {
+                if let Err(error) = commit_result {
+                    return operations_audit_response(request.request_id, error);
+                }
+                audit_state.chains.insert(scope_digest, scope_chain);
+                CommitOutcome::Accepted(
+                    committer
+                        .success
+                        .take()
+                        .expect("successful atomic commit returns success"),
+                )
+            }
+        };
+        match commit_outcome {
+            CommitOutcome::InertRetry(success) => {
+                self.reload_durable_state_and_audit()?;
+                let (stored_outcome, stored_result) =
+                    decode_stored_result(&success.receipt.result)?;
+                HostedResponse::new(
+                    request.request_id,
+                    retry_outcome(stored_outcome),
+                    stored_result,
+                )
+            }
+            CommitOutcome::Accepted(success) => {
+                let (stored_outcome, stored_result) =
+                    decode_stored_result(&success.receipt.result)?;
+                self.scopes = trial.scopes;
+                self.queue = trial.queue;
+                self.core_scopes = trial.core_scopes;
+                self.events = committed_events;
+                self.revision = success.receipt.revision;
+                self.fence = success.receipt.fence.get();
+                HostedResponse::new(request.request_id, stored_outcome, stored_result)
+            }
+        }
+    }
+
+    fn evaluate_inner(
+        &mut self,
+        actor: &str,
+        request: &HostedRequest,
+    ) -> Result<Evaluation, TransportError> {
         let (kind, applied) = match request.operation.as_str() {
             "enroll" => {
                 let mut r = Reader::new(&request.payload);
                 let preview_bytes = rb(&mut r)?;
                 let preview = EnrollmentPreview::decode(&preview_bytes).map_err(|_| bad())?;
                 if !matches_wire(&request.scope, &preview.scope) {
-                    return HostedResponse::new(request.request_id, "host-deny-scope", Vec::new());
+                    return Ok(Evaluation::Direct(HostedResponse::new(
+                        request.request_id.clone(),
+                        "host-deny-scope",
+                        Vec::new(),
+                    )?));
                 }
-                if let Some((outcome, result)) = self.cached(EV_ENROLL, actor, &request)? {
-                    return HostedResponse::new(request.request_id, outcome, result);
+                if let Some((outcome, result)) = self.cached(EV_ENROLL, actor, request)? {
+                    return Ok(Evaluation::Direct(HostedResponse::new(
+                        request.request_id.clone(),
+                        outcome,
+                        result,
+                    )?));
                 }
                 let applied = self.apply_enroll(actor, &request.request_id, &request.payload)?;
                 (EV_ENROLL, applied)
@@ -729,17 +1473,29 @@ impl<S: HostedStateStore> Plane<S> {
                 let mut r = Reader::new(&request.payload);
                 let payload_key = rb(&mut r)?;
                 if payload_key != key(&request.scope) {
-                    return HostedResponse::new(request.request_id, "host-deny-scope", Vec::new());
+                    return Ok(Evaluation::Direct(HostedResponse::new(
+                        request.request_id.clone(),
+                        "host-deny-scope",
+                        Vec::new(),
+                    )?));
                 }
-                if let Some((outcome, result)) = self.cached(EV_POLICY, actor, &request)? {
-                    return HostedResponse::new(request.request_id, outcome, result);
+                if let Some((outcome, result)) = self.cached(EV_POLICY, actor, request)? {
+                    return Ok(Evaluation::Direct(HostedResponse::new(
+                        request.request_id.clone(),
+                        outcome,
+                        result,
+                    )?));
                 }
                 let applied = self.apply_policy(actor, &request.request_id, &request.payload)?;
                 (EV_POLICY, applied)
             }
             "policy-fetch" | "policy-sync" => {
                 let Some(scope) = self.scope(&request.scope) else {
-                    return HostedResponse::new(request.request_id, "host-incomplete", Vec::new());
+                    return Ok(Evaluation::Direct(HostedResponse::new(
+                        request.request_id.clone(),
+                        "host-incomplete",
+                        Vec::new(),
+                    )?));
                 };
                 let result = self.scopes.read_policy(Self::caller(actor, &scope), &scope);
                 let bytes = match &result {
@@ -748,34 +1504,59 @@ impl<S: HostedStateStore> Plane<S> {
                     }
                     _ => Vec::new(),
                 };
-                return HostedResponse::new(request.request_id, outcome(&result), bytes);
+                return Ok(Evaluation::Direct(HostedResponse::new(
+                    request.request_id.clone(),
+                    outcome(&result),
+                    bytes,
+                )?));
             }
             "review" => {
                 let mut r = Reader::new(&request.payload);
                 let op = ru(&mut r)?;
                 let payload_key = rb(&mut r)?;
                 if payload_key != key(&request.scope) {
-                    return HostedResponse::new(request.request_id, "host-deny-scope", Vec::new());
+                    return Ok(Evaluation::Direct(HostedResponse::new(
+                        request.request_id.clone(),
+                        "host-deny-scope",
+                        Vec::new(),
+                    )?));
                 }
                 if !matches!(op, R_GET | R_LIST) {
-                    if let Some((outcome, result)) = self.cached(EV_REVIEW, actor, &request)? {
-                        return HostedResponse::new(request.request_id, outcome, result);
+                    if let Some((outcome, result)) = self.cached(EV_REVIEW, actor, request)? {
+                        return Ok(Evaluation::Direct(HostedResponse::new(
+                            request.request_id.clone(),
+                            outcome,
+                            result,
+                        )?));
                     }
                 }
                 let applied = self.apply_review(actor, &request.payload)?;
                 if matches!(op, R_GET | R_LIST) {
-                    return HostedResponse::new(
-                        request.request_id,
+                    return Ok(Evaluation::Direct(HostedResponse::new(
+                        request.request_id.clone(),
                         applied.outcome,
                         applied.result,
-                    );
+                    )?));
                 }
                 (EV_REVIEW, applied)
             }
             _ => return Err(TransportError::UnknownFrame),
         };
-        let (outcome, result) = self.persist(kind, actor, &request, applied)?;
-        HostedResponse::new(request.request_id, outcome, result)
+        Ok(Evaluation::Mutation { kind, applied })
+    }
+
+    fn handle_inner(
+        &mut self,
+        actor: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        match self.evaluate_inner(actor, &request)? {
+            Evaluation::Direct(response) => Ok(response),
+            Evaluation::Mutation { kind, applied } => {
+                let (outcome, result) = self.persist(kind, actor, &request, applied)?;
+                HostedResponse::new(request.request_id, outcome, result)
+            }
+        }
     }
 
     fn durable_kind(&self, request: &HostedRequest) -> Result<Option<u64>, TransportError> {
@@ -925,6 +1706,9 @@ impl<S: HostedStateStore> Plane<S> {
         if let Some(denied) = self.authorize_durable(actor, &request)? {
             return HostedResponse::new(request.request_id, denied, Vec::new());
         }
+        if self.transaction_executor.is_some() {
+            return self.handle_transactional(actor, request, kind);
+        }
         let scoped_id = Self::pending_key(actor, &request);
         let digest = Self::request_digest(actor, &request);
         match self
@@ -997,6 +1781,103 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
     pub fn open(store: S) -> Result<Self, TransportError> {
         Ok(Self {
             inner: Mutex::new(Plane::open(store)?),
+        })
+    }
+
+    /// Installs the fenced transaction executor before the service starts
+    /// handling requests. The transaction store must be another handle to the
+    /// same authoritative scoped store; the executor owns reservation, atomic
+    /// state/result/audit commit, authoritative reread and custody coverage.
+    /// Installing a second executor fails closed rather than replacing a live
+    /// durability boundary.
+    pub fn install_transaction_coordinator<St, C>(
+        &self,
+        mut transaction_store: St,
+        coverage: C,
+        operations_audit: ControlPlaneOperationsAudit,
+    ) -> Result<(), TransportError>
+    where
+        St: FencedTransactionStore + HostedAuditReplay + Send + 'static,
+        C: TransactionCoverage + Send + 'static,
+    {
+        let mut plane = self
+            .inner
+            .lock()
+            .map_err(|_| rej("control-plane lock poisoned"))?;
+        if plane.transaction_executor.is_some() {
+            return Err(rej("control-plane transaction executor already installed"));
+        }
+        let audit_payloads = transaction_store
+            .read_audit_payloads(SUBJECT)
+            .map_err(store_err)?;
+        let chains =
+            replay_control_plane_audit_chains(operations_audit, &audit_payloads, plane.revision)?;
+        plane.transaction_executor = Some(Box::new(TransactionCoordinator::new(
+            transaction_store,
+            coverage,
+        )));
+        plane.operations_audit = Some(ControlPlaneAuditState {
+            binding: operations_audit,
+            chains,
+        });
+        Ok(())
+    }
+
+    /// Returns a snapshot of all replayed and live scoped operations-audit chains.
+    pub fn audit_chains(&self) -> Result<BTreeMap<[u8; 48], AuditChain>, TransportError> {
+        let plane = self
+            .inner
+            .lock()
+            .map_err(|_| rej("control-plane lock poisoned"))?;
+        let Some(audit_state) = plane.operations_audit.as_ref() else {
+            return Ok(BTreeMap::new());
+        };
+        Ok(audit_state.chains.clone())
+    }
+
+    /// Returns an independently transportable audit checkpoint for one scope.
+    pub fn audit_checkpoint(
+        &self,
+        scope_digest: [u8; 48],
+        checkpoint_time_ms: u64,
+    ) -> Result<AuditCheckpoint, TransportError> {
+        let plane = self
+            .inner
+            .lock()
+            .map_err(|_| rej("control-plane lock poisoned"))?;
+        let Some(audit_state) = plane.operations_audit.as_ref() else {
+            return Err(rej("control-plane operations audit chain absent"));
+        };
+        let chain = audit_state
+            .chains
+            .get(&scope_digest)
+            .ok_or_else(|| rej("control-plane audit scope absent"))?;
+        chain
+            .checkpoint(checkpoint_time_ms)
+            .map_err(|error| rej(format!("control-plane audit checkpoint: {error}")))
+    }
+
+    /// Verifies an independently transported checkpoint against the replayed
+    /// control-plane chain for that scope.
+    pub fn verify_audit_checkpoint(
+        &self,
+        checkpoint: &AuditCheckpoint,
+    ) -> Result<(), TransportError> {
+        let plane = self
+            .inner
+            .lock()
+            .map_err(|_| rej("control-plane lock poisoned"))?;
+        let Some(audit_state) = plane.operations_audit.as_ref() else {
+            return Err(rej("control-plane operations audit chain absent"));
+        };
+        let chain = audit_state
+            .chains
+            .get(checkpoint.scope_digest())
+            .ok_or_else(|| rej("control-plane audit scope absent"))?;
+        verify_audit_checkpoint(chain, checkpoint).map_err(|error| {
+            rej(format!(
+                "control-plane audit checkpoint verification: {error}"
+            ))
         })
     }
 
@@ -1900,10 +2781,166 @@ pub fn inventory_matches(
 type LifecycleWork<'a, S, T> =
     dyn Fn(&mut HostedArchiveService, &mut S) -> Result<HostOutcome<T>, LifecycleError> + 'a;
 
+/// Request-scoped audit and transaction context for [`LifecycleWorker`] when
+/// backed by an inline M8 [`TransactionCoordinator`].
+#[derive(Debug, Clone)]
+pub struct LifecycleTransactionContext {
+    /// Authenticated caller identity bound into the transaction intent and
+    /// scoped audit actor alias.
+    pub actor: String,
+    /// Exact hosted scope for the lifecycle mutation.
+    pub scope: HostedScope,
+    /// SHA-384 digest of the authenticated request payload.
+    pub request_digest: [u8; 48],
+}
+
+fn lifecycle_audit_action(operation: &[u8]) -> Result<AuditAction, LifecycleError> {
+    match operation {
+        b"archive" => Ok(AuditAction::Archive),
+        b"export" => Ok(AuditAction::Export),
+        b"download" => Ok(AuditAction::Download),
+        b"cancel" => Ok(AuditAction::Lifecycle),
+        b"purge" => Ok(AuditAction::Purge),
+        _ => Err(malformed("lifecycle audit action")),
+    }
+}
+
+fn lifecycle_effect_digest(state: &[u8], result: &[u8]) -> [u8; 48] {
+    let mut preimage = b"pqvcs/hosted-lifecycle-effect/v1\0".to_vec();
+    put_u64(&mut preimage, state.len() as u64);
+    preimage.extend_from_slice(state);
+    put_u64(&mut preimage, result.len() as u64);
+    preimage.extend_from_slice(result);
+    sha384(&preimage)
+}
+
+fn replay_lifecycle_audit_chains(
+    subject: &[u8],
+    binding: ControlPlaneOperationsAudit,
+    payloads: &[Vec<u8>],
+    expected_revision: u64,
+) -> Result<BTreeMap<[u8; 48], AuditChain>, LifecycleError> {
+    let _ =
+        AuditChain::new(binding.scope_digest).map_err(|_| malformed("lifecycle audit scope"))?;
+    let expected_subject = sha384(subject);
+    let mut grouped: BTreeMap<[u8; 48], Vec<AuditEvent>> = BTreeMap::new();
+    for (index, payload) in payloads.iter().enumerate() {
+        let event =
+            AuditEvent::decode(payload).map_err(|_| malformed("lifecycle audit replay decode"))?;
+        let expected_event_revision = (index as u64) + 1;
+        if event.fact().subject_digest != expected_subject {
+            return Err(malformed("lifecycle audit replay subject mismatch"));
+        }
+        if event.fact().revision != expected_event_revision {
+            return Err(malformed("lifecycle audit replay revision mismatch"));
+        }
+        grouped
+            .entry(event.fact().scope_digest)
+            .or_default()
+            .push(event);
+    }
+    if payloads.is_empty() {
+        if expected_revision != 0 {
+            return Err(malformed(
+                "lifecycle audit replay missing events for committed revision",
+            ));
+        }
+        return Ok(BTreeMap::new());
+    }
+    if (payloads.len() as u64) != expected_revision {
+        return Err(malformed(
+            "lifecycle audit replay event count does not match state revision",
+        ));
+    }
+    let mut chains = BTreeMap::new();
+    for (scope_digest, events) in grouped {
+        let chain =
+            AuditChain::replay(&events).map_err(|_| malformed("lifecycle audit replay linkage"))?;
+        if chain.scope_digest() != &scope_digest {
+            return Err(malformed("lifecycle audit replay scope mismatch"));
+        }
+        chains.insert(scope_digest, chain);
+    }
+    Ok(chains)
+}
+
+struct LifecycleAtomicCommitter<'a> {
+    executor: &'a mut dyn FencedOperationExecutor,
+    subject_digest: [u8; 48],
+    intent: OperationIntent,
+    expected_revision: u64,
+    expected_fence: FenceToken,
+    state: Vec<u8>,
+    result: Vec<u8>,
+    effect_digest: [u8; 48],
+    success: Option<TransactionSuccess>,
+    inert_retry_success: Option<TransactionSuccess>,
+}
+
+impl AuditAtomicCommitter for LifecycleAtomicCommitter<'_> {
+    fn commit_mutation_with_audit(
+        &mut self,
+        mutation: &ScopedMutationFact,
+        audit_event: &AuditEvent,
+    ) -> Result<pqvcs_server_core::hosted_operations::AuditCommitReceipt, HostedOperationsError>
+    {
+        if self.success.is_some() || self.inert_retry_success.is_some() {
+            return Err(HostedOperationsError::InvalidInput(
+                "duplicate atomic lifecycle commit",
+            ));
+        }
+        if mutation.subject_digest != self.subject_digest
+            || mutation.effect_digest != self.effect_digest
+        {
+            return Err(HostedOperationsError::InvalidInput(
+                "lifecycle mutation effect binding",
+            ));
+        }
+        let audit = audit_event.payload().to_vec();
+        let expected_audit_digest = sha384(&audit);
+        let tx_request = OperationRequest {
+            intent: self.intent.clone(),
+            objects: Vec::new(),
+            commit: CommitInput {
+                expected_revision: self.expected_revision,
+                expected_fence: self.expected_fence,
+                state: self.state.clone(),
+                result: self.result.clone(),
+                audit,
+                outbox: Vec::new(),
+                quota: Vec::new(),
+            },
+        };
+        let success = self
+            .executor
+            .execute(tx_request)
+            .map_err(control_plane_operations_failure)?;
+        if success.disposition == TransactionDisposition::InertRetry {
+            self.inert_retry_success = Some(success);
+            return Err(HostedOperationsError::AuditIndeterminate);
+        }
+        if success.receipt.revision != mutation.revision
+            || success.receipt.audit_digest != expected_audit_digest
+            || success.receipt.state_digest != sha384(&self.state)
+            || success.receipt.result != self.result
+        {
+            return Err(HostedOperationsError::AuditChainMismatchAfterCommit);
+        }
+        let receipt = pqvcs_server_core::hosted_operations::AuditCommitReceipt {
+            commit_sequence: success.receipt.revision,
+        };
+        self.success = Some(success);
+        Ok(receipt)
+    }
+}
+
 /// Durable archive/export lifecycle worker over a scoped state and object store.
 pub struct LifecycleWorker<S> {
     store: S,
     subject: Vec<u8>,
+    transaction_executor: Option<Box<dyn FencedOperationExecutor + Send>>,
+    operations_audit: Option<ControlPlaneAuditState>,
+    pending_context: Option<LifecycleTransactionContext>,
 }
 
 impl<S> LifecycleWorker<S>
@@ -1915,7 +2952,65 @@ where
         Self {
             store,
             subject: ARCHIVE_STATE_SUBJECT.to_vec(),
+            transaction_executor: None,
+            operations_audit: None,
+            pending_context: None,
         }
+    }
+
+    /// Installs the M8 fenced transaction coordinator, mandatory custody
+    /// coverage, and canonical operations-audit chain onto this lifecycle
+    /// worker. Every accepted lifecycle mutation then commits its reducer
+    /// state, encoded outcome, and canonical `AuditEvent` in one atomic
+    /// `commit_operation` transaction gated by custody coverage.
+    pub fn install_transaction_coordinator<T, C>(
+        &mut self,
+        store: T,
+        coverage: C,
+        operations_audit: ControlPlaneOperationsAudit,
+    ) -> Result<(), LifecycleError>
+    where
+        T: FencedTransactionStore + HostedAuditReplay + Send + 'static,
+        C: TransactionCoverage + Send + 'static,
+    {
+        let mut coordinator = TransactionCoordinator::new(store, coverage);
+        let expected_revision = self
+            .store
+            .load(&self.subject)?
+            .map_or(0, |snapshot| snapshot.revision);
+        let payloads = coordinator.read_audit_payloads(&self.subject)?;
+        let chains = replay_lifecycle_audit_chains(
+            &self.subject,
+            operations_audit,
+            &payloads,
+            expected_revision,
+        )?;
+        self.transaction_executor = Some(Box::new(coordinator));
+        self.operations_audit = Some(ControlPlaneAuditState {
+            binding: operations_audit,
+            chains,
+        });
+        Ok(())
+    }
+
+    /// Sets request-scoped actor, scope, and payload digest metadata for the
+    /// next transactional lifecycle mutation.
+    pub fn set_transaction_context(&mut self, context: LifecycleTransactionContext) {
+        self.pending_context = Some(context);
+    }
+
+    /// Clears any unconsumed transaction context after a dispatched request.
+    pub fn clear_transaction_context(&mut self) {
+        self.pending_context = None;
+    }
+
+    /// Returns a snapshot of the replayed/committed canonical lifecycle audit
+    /// chains keyed by scope digest.
+    pub fn audit_chains(&self) -> BTreeMap<[u8; 48], AuditChain> {
+        self.operations_audit
+            .as_ref()
+            .map(|state| state.chains.clone())
+            .unwrap_or_default()
     }
 
     /// Borrows the backing store for test fault injection and inspection.
@@ -2001,6 +3096,253 @@ where
         Err(LifecycleError::Store(StorageFailure::Busy))
     }
 
+    fn reload_durable_audit_chains(&mut self) -> Result<(), LifecycleError> {
+        let Some(audit_state) = self.operations_audit.as_mut() else {
+            return Ok(());
+        };
+        let binding = audit_state.binding;
+        let expected_revision = self
+            .store
+            .load(&self.subject)?
+            .map_or(0, |snapshot| snapshot.revision);
+        let payloads = self
+            .transaction_executor
+            .as_mut()
+            .ok_or_else(|| malformed("lifecycle transaction executor absent"))?
+            .read_audit_payloads(&self.subject)?;
+        let chains =
+            replay_lifecycle_audit_chains(&self.subject, binding, &payloads, expected_revision)?;
+        if let Some(audit_state) = self.operations_audit.as_mut() {
+            audit_state.chains = chains;
+        }
+        Ok(())
+    }
+
+    fn map_tx_outcome<T>(error: TransactionFailure) -> Result<HostOutcome<T>, LifecycleError> {
+        match error {
+            TransactionFailure::Conflict(_) => Ok(HostOutcome::Conflict),
+            TransactionFailure::Indeterminate => Ok(HostOutcome::Indeterminate),
+            TransactionFailure::QuotaExceeded | TransactionFailure::Unavailable => {
+                Ok(HostOutcome::Unavailable)
+            }
+            TransactionFailure::InvalidInput(message) => Err(malformed(message)),
+            TransactionFailure::Corrupted => Err(LifecycleError::Store(StorageFailure::Corrupted)),
+        }
+    }
+
+    fn mutation_transactional<T>(
+        &mut self,
+        operation: &[u8],
+        request_id: &HostedRequestId,
+        logical_input: &[u8],
+        work: &LifecycleWork<'_, S, T>,
+        encode: &dyn Fn(&T) -> Result<Vec<u8>, LifecycleError>,
+        decode: &dyn Fn(&[u8]) -> Result<T, LifecycleError>,
+    ) -> Result<HostOutcome<T>, LifecycleError> {
+        let context = self.pending_context.take();
+        let default_scope_digest = self
+            .operations_audit
+            .as_ref()
+            .ok_or_else(|| malformed("lifecycle operations audit absent"))?
+            .binding
+            .scope_digest;
+        let (actor, scope_digest, request_digest) = match context {
+            Some(ctx) => {
+                let scope_digest = hosted_scope_digest(&ctx.scope)
+                    .map_err(|_| malformed("lifecycle scope digest"))?;
+                (ctx.actor, scope_digest, ctx.request_digest)
+            }
+            None => (
+                "lifecycle-worker".to_owned(),
+                default_scope_digest,
+                logical_digest(operation, logical_input),
+            ),
+        };
+        let intent = OperationIntent {
+            operation: operation.to_vec(),
+            request_id: request_id.as_bytes().to_vec(),
+            subject: self.subject.clone(),
+            actor: actor.as_bytes().to_vec(),
+            request_digest,
+        };
+
+        let resolution = self
+            .transaction_executor
+            .as_mut()
+            .expect("transactional executor checked")
+            .resolve_operation(operation, request_id.as_bytes());
+        let mut pending_fence = None;
+        match resolution {
+            Ok(FencedResolution::Committed {
+                intent: stored,
+                receipt,
+            }) => {
+                if stored != intent {
+                    return Ok(HostOutcome::Conflict);
+                }
+                let (_, snapshot) = self.load_service()?;
+                let (expected_revision, expected_fence) = snapshot
+                    .as_ref()
+                    .map_or((0, FenceToken::new(0)), |s| (s.revision, s.fence));
+                let retry_request = OperationRequest {
+                    intent,
+                    objects: Vec::new(),
+                    commit: CommitInput {
+                        expected_revision,
+                        expected_fence,
+                        state: receipt.state_digest.to_vec(),
+                        result: receipt.result.clone(),
+                        audit: receipt.audit_digest.to_vec(),
+                        outbox: Vec::new(),
+                        quota: Vec::new(),
+                    },
+                };
+                let success = match self
+                    .transaction_executor
+                    .as_mut()
+                    .expect("transactional executor checked")
+                    .execute(retry_request)
+                {
+                    Ok(success) => success,
+                    Err(failure) => return Self::map_tx_outcome(failure),
+                };
+                let local_audit_count = self
+                    .operations_audit
+                    .as_ref()
+                    .map(|audit| {
+                        audit
+                            .chains
+                            .values()
+                            .map(AuditChain::event_count)
+                            .sum::<u64>()
+                    })
+                    .unwrap_or(0);
+                if local_audit_count < success.receipt.revision {
+                    self.reload_durable_audit_chains()?;
+                }
+                return decode_stored_outcome(&success.receipt.result, decode);
+            }
+            Ok(FencedResolution::Pending {
+                intent: stored,
+                reservation_fence,
+            }) => {
+                if stored != intent {
+                    return Ok(HostOutcome::Conflict);
+                }
+                pending_fence = Some(reservation_fence);
+            }
+            Ok(FencedResolution::Absent) => {}
+            Err(failure) => return Self::map_tx_outcome(failure),
+        }
+
+        let (mut service, snapshot) = self.load_service()?;
+        let outcome = work(&mut service, &mut self.store)?;
+        if !matches!(outcome, HostOutcome::Accepted(_)) {
+            if let Some(reservation_fence) = pending_fence {
+                if let Err(failure) = self
+                    .transaction_executor
+                    .as_mut()
+                    .expect("transactional executor checked")
+                    .abort_pending_operation(operation, request_id.as_bytes(), reservation_fence)
+                {
+                    return Self::map_tx_outcome(failure);
+                }
+            }
+            return Ok(outcome);
+        }
+
+        let after = service.encode_state_snapshot()?;
+        let encoded_result = encode_stored_outcome(&outcome, encode)?;
+        let (expected_revision, expected_fence) = snapshot
+            .as_ref()
+            .map_or((0, FenceToken::new(0)), |s| (s.revision, s.fence));
+        let next_revision = expected_revision
+            .checked_add(1)
+            .ok_or_else(|| malformed("lifecycle revision overflow"))?;
+        let subject_digest = sha384(&self.subject);
+        let effect_digest = lifecycle_effect_digest(&after, &encoded_result);
+        let action = lifecycle_audit_action(operation)?;
+
+        let Some(audit_state) = self.operations_audit.as_mut() else {
+            return Err(malformed("lifecycle operations audit absent"));
+        };
+        let mut scope_chain = match audit_state.chains.get(&scope_digest) {
+            Some(chain) => chain.clone(),
+            None => {
+                AuditChain::new(scope_digest).map_err(|_| malformed("lifecycle audit scope"))?
+            }
+        };
+        let fact = AuditEventFact {
+            scope_digest,
+            actor_alias: operations_actor_alias(&scope_digest, &actor),
+            request_digest,
+            action,
+            subject_digest,
+            revision: next_revision,
+            outcome: AuditOutcome::Accepted,
+            time_ms: audit_state.binding.event_time_ms(),
+        };
+        let mutation = ScopedMutationFact {
+            subject_digest,
+            revision: next_revision,
+            effect_digest,
+        };
+
+        enum CommitOutcome {
+            Accepted,
+            InertRetry(Box<TransactionSuccess>),
+        }
+        let commit_outcome = {
+            let executor = self
+                .transaction_executor
+                .as_mut()
+                .expect("transactional executor checked");
+            let mut committer = LifecycleAtomicCommitter {
+                executor: &mut **executor,
+                subject_digest,
+                intent,
+                expected_revision,
+                expected_fence,
+                state: after,
+                result: encoded_result,
+                effect_digest,
+                success: None,
+                inert_retry_success: None,
+            };
+            let commit_result =
+                commit_scoped_mutation(&mut scope_chain, &mut committer, fact, mutation);
+            if let Some(inert_success) = committer.inert_retry_success.take() {
+                CommitOutcome::InertRetry(Box::new(inert_success))
+            } else {
+                if let Err(error) = commit_result {
+                    return match error {
+                        HostedOperationsError::AuditConflict => Ok(HostOutcome::Conflict),
+                        HostedOperationsError::AuditIndeterminate => Ok(HostOutcome::Indeterminate),
+                        HostedOperationsError::AuditUnavailable
+                        | HostedOperationsError::CapacityExceeded(_) => {
+                            Ok(HostOutcome::Unavailable)
+                        }
+                        HostedOperationsError::AuditChainMismatchAfterCommit => {
+                            Err(LifecycleError::Store(StorageFailure::Corrupted))
+                        }
+                        HostedOperationsError::InvalidInput(msg) => Err(malformed(msg)),
+                        _ => Err(malformed("lifecycle atomic audit commit failure")),
+                    };
+                }
+                audit_state.chains.insert(scope_digest, scope_chain);
+                CommitOutcome::Accepted
+            }
+        };
+
+        match commit_outcome {
+            CommitOutcome::InertRetry(success) => {
+                self.reload_durable_audit_chains()?;
+                decode_stored_outcome(&success.receipt.result, decode)
+            }
+            CommitOutcome::Accepted => Ok(outcome),
+        }
+    }
+
     fn mutation<T>(
         &mut self,
         operation: &[u8],
@@ -2010,6 +3352,16 @@ where
         encode: &dyn Fn(&T) -> Result<Vec<u8>, LifecycleError>,
         decode: &dyn Fn(&[u8]) -> Result<T, LifecycleError>,
     ) -> Result<HostOutcome<T>, LifecycleError> {
+        if self.transaction_executor.is_some() {
+            return self.mutation_transactional(
+                operation,
+                request_id,
+                logical_input,
+                work,
+                encode,
+                decode,
+            );
+        }
         let input_digest = logical_digest(operation, logical_input);
         let key_input = logical_input.to_vec();
         let mut reserved = false;
@@ -2153,7 +3505,7 @@ where
                     scope_service,
                     store,
                 )?;
-                if matches!(first, HostOutcome::Indeterminate) {
+                let final_outcome = if matches!(first, HostOutcome::Indeterminate) {
                     let recovered = service.reconcile_archive(
                         caller,
                         &input.scope,
@@ -2163,10 +3515,19 @@ where
                         store,
                     )?;
                     if !matches!(recovered, HostOutcome::Incomplete) {
-                        return Ok(recovered);
+                        recovered
+                    } else {
+                        first
                     }
-                }
-                Ok(first)
+                } else {
+                    first
+                };
+                Ok(match final_outcome {
+                    HostOutcome::Accepted(receipt) if now_ms > receipt.expires_at_ms => {
+                        HostOutcome::RetentionExpired
+                    }
+                    other => other,
+                })
             },
             &encode_archive_receipt,
             &decode_archive_receipt,
