@@ -21,7 +21,7 @@ use exit_harness::{
     admitted_exit_terms, artifact_from, default_exit_client_grants, exit_fixture, retain_at,
     EXIT_CANCEL_EXPORT_LONG, EXIT_CANCEL_EXPORT_SHORT, EXIT_EXPORTER, EXIT_NOW, EXIT_RETENTION,
 };
-use test_store::{input, request, worker, CLIENT};
+use test_store::{input, produced, request, worker, CLIENT};
 
 #[test]
 fn m7exit_cutoff_before_expiry_exit_drill() {
