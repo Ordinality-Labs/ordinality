@@ -39,7 +39,7 @@ pub mod daemon_witness;
 /// M8 quarantined recovery coordination and canary rollout controls.
 pub mod recovery;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -90,6 +90,7 @@ use pqvcs_server_core::storage::FenceToken;
 
 const SUBJECT: &[u8] = b"hosted-control-plane";
 const TAG: &[u8] = b"pqvcs/hosted-control-plane/v1\0";
+const JOURNAL_HEAD_TAG: &[u8] = b"pqvcs/hosted-control-plane/v2\0";
 const MAX_EVENTS: usize = 65_536;
 const EV_ENROLL: u64 = 1;
 const EV_POLICY: u64 = 2;
@@ -247,6 +248,18 @@ fn snap(events: &[Vec<u8>]) -> Vec<u8> {
     }
     out
 }
+fn journal_head(event_count: u64) -> Vec<u8> {
+    let mut out = JOURNAL_HEAD_TAG.to_vec();
+    put_u64(&mut out, event_count);
+    out
+}
+fn parse_journal_head(bytes: &[u8]) -> Result<u64, TransportError> {
+    let mut r = Reader::new(bytes);
+    r.tag(JOURNAL_HEAD_TAG).map_err(|_| bad())?;
+    let count = ru(&mut r)?;
+    done(&r, bytes.len())?;
+    Ok(count)
+}
 fn parse_snap(bytes: &[u8]) -> Result<Vec<Vec<u8>>, TransportError> {
     let mut r = Reader::new(bytes);
     r.tag(TAG).map_err(|_| bad())?;
@@ -298,6 +311,12 @@ impl Applied {
         }
     }
 }
+struct IndexedEvent {
+    payload: Vec<u8>,
+    outcome: String,
+    result: Vec<u8>,
+}
+
 /// Operations-audit binding for the transactional control plane.
 ///
 /// `scope_digest` must be the same scoped storage boundary that owns the
@@ -630,7 +649,9 @@ struct Plane<S> {
     scopes: HostedScopeService,
     queue: SharedExceptionQueue,
     core_scopes: BTreeMap<Vec<u8>, CoreScope>,
-    events: Vec<Vec<u8>>,
+    request_index: HashMap<(u64, Vec<u8>), IndexedEvent>,
+    event_count: usize,
+    transactional_events: Vec<Vec<u8>>,
     revision: u64,
     fence: u64,
     durable_failure: bool,
@@ -638,27 +659,72 @@ struct Plane<S> {
     operations_audit: Option<ControlPlaneAuditState>,
 }
 impl<S: HostedStateStore> Plane<S> {
+    fn load_journal_events(store: &mut S) -> Result<(u64, u64, Vec<Vec<u8>>), TransportError> {
+        let loaded = store.load_journal(SUBJECT).map_err(store_err)?;
+        match loaded {
+            None => Ok((0, 0, Vec::new())),
+            Some(snapshot) => {
+                let revision = snapshot.head.revision;
+                let fence = snapshot.head.fence.get();
+                if snapshot.entries.is_empty() {
+                    if snapshot.head.bytes.starts_with(TAG) {
+                        Ok((revision, fence, parse_snap(&snapshot.head.bytes)?))
+                    } else if parse_journal_head(&snapshot.head.bytes)? == 0 {
+                        Ok((revision, fence, Vec::new()))
+                    } else {
+                        Err(bad())
+                    }
+                } else {
+                    let expected_count = parse_journal_head(&snapshot.head.bytes)?;
+                    if expected_count != snapshot.entries.len() as u64 {
+                        return Err(bad());
+                    }
+                    if snapshot.entries.len() > MAX_EVENTS {
+                        return Err(TransportError::FrameTooLarge);
+                    }
+                    let mut last_seq = 0u64;
+                    let mut events = Vec::with_capacity(snapshot.entries.len());
+                    for entry in snapshot.entries {
+                        if entry.sequence <= last_seq {
+                            return Err(bad());
+                        }
+                        last_seq = entry.sequence;
+                        events.push(entry.payload);
+                    }
+                    Ok((revision, fence, events))
+                }
+            }
+        }
+    }
+
     fn open(mut store: S) -> Result<Self, TransportError> {
-        let loaded = store.load(SUBJECT).map_err(store_err)?;
-        let (events, revision, fence) = match loaded {
-            None => (Vec::new(), 0, 0),
-            Some(s) => (parse_snap(&s.bytes)?, s.revision, s.fence.get()),
-        };
+        let (revision, fence, raw_events) = Self::load_journal_events(&mut store)?;
         let mut plane = Self {
             store,
             scopes: HostedScopeService::new(),
             queue: SharedExceptionQueue::new(),
             core_scopes: BTreeMap::new(),
-            events,
+            request_index: HashMap::with_capacity(raw_events.len()),
+            event_count: 0,
+            transactional_events: Vec::new(),
             revision,
             fence,
             durable_failure: false,
             transaction_executor: None,
             operations_audit: None,
         };
-        for event in plane.events.clone() {
-            let (kind, actor, request, payload, _, _) = parse_event(&event)?;
-            plane.apply(kind, &actor, &request, &payload)?;
+        for raw_event in raw_events {
+            let (kind, actor, request_id, payload, outcome, result) = parse_event(&raw_event)?;
+            plane.apply(kind, &actor, &request_id, &payload)?;
+            plane
+                .request_index
+                .entry((kind, request_id))
+                .or_insert(IndexedEvent {
+                    payload,
+                    outcome,
+                    result,
+                });
+            plane.event_count += 1;
         }
         Ok(plane)
     }
@@ -966,21 +1032,15 @@ impl<S: HostedStateStore> Plane<S> {
         }
     }
 
-    fn cached(
-        &self,
-        kind: u64,
-        request: &HostedRequest,
-    ) -> Result<Option<(String, Vec<u8>)>, TransportError> {
-        for event in &self.events {
-            let (event_kind, _, request_id, payload, outcome, result) = parse_event(event)?;
-            if event_kind == kind && request_id == request.request_id {
-                if payload == request.payload {
-                    return Ok(Some((retry_outcome(outcome), result)));
-                }
-                return Ok(Some(("host-conflict".to_owned(), Vec::new())));
-            }
+    fn cached(&self, kind: u64, request: &HostedRequest) -> Option<(String, Vec<u8>)> {
+        let entry = self
+            .request_index
+            .get(&(kind, request.request_id.clone()))?;
+        if entry.payload == request.payload {
+            Some((retry_outcome(entry.outcome.clone()), entry.result.clone()))
+        } else {
+            Some(("host-conflict".to_owned(), Vec::new()))
         }
-        Ok(None)
     }
 
     fn persist(
@@ -991,18 +1051,22 @@ impl<S: HostedStateStore> Plane<S> {
         applied: Applied,
     ) -> Result<(String, Vec<u8>), TransportError> {
         if applied.journal {
-            if self.events.len() >= MAX_EVENTS {
+            if self.event_count >= MAX_EVENTS {
                 return Ok(("host-unavailable".to_owned(), Vec::new()));
             }
-            self.events.push(event(
+            let next_count = self
+                .event_count
+                .checked_add(1)
+                .ok_or(TransportError::FrameTooLarge)?;
+            let raw_event = event(
                 kind,
                 actor,
                 &request.request_id,
                 &request.payload,
                 applied.outcome,
                 &applied.result,
-            ));
-            let bytes = snap(&self.events);
+            );
+            let head = journal_head(next_count as u64);
             let next_fence = self
                 .fence
                 .checked_add(1)
@@ -1010,12 +1074,13 @@ impl<S: HostedStateStore> Plane<S> {
             let mut audit = Vec::new();
             let _ = put_b(&mut audit, request.operation.as_bytes());
             let _ = put_b(&mut audit, &request.request_id);
-            let committed = self.store.commit(
+            let committed = self.store.append_journal(
                 SUBJECT,
                 self.revision,
                 FenceToken::new(self.fence),
                 FenceToken::new(next_fence),
-                &bytes,
+                &head,
+                &raw_event,
                 &audit,
                 &[],
             );
@@ -1023,9 +1088,16 @@ impl<S: HostedStateStore> Plane<S> {
                 Ok(commit) => {
                     self.revision = commit.revision;
                     self.fence = commit.fence.get();
+                    self.event_count = next_count;
+                    self.request_index
+                        .entry((kind, request.request_id.clone()))
+                        .or_insert(IndexedEvent {
+                            payload: request.payload.clone(),
+                            outcome: applied.outcome.to_owned(),
+                            result: applied.result.clone(),
+                        });
                 }
                 Err(error) => {
-                    self.events.pop();
                     self.durable_failure = true;
                     return Err(store_err(error));
                 }
@@ -1038,6 +1110,7 @@ impl<S: HostedStateStore> Plane<S> {
         &mut self,
         actor: &str,
         request: &HostedRequest,
+        allow_bootstrap_enroll: bool,
     ) -> (Result<Evaluation, TransportError>, TrialReducerState) {
         let cloned_scopes = self.scopes.clone();
         let cloned_queue = self.queue.clone();
@@ -1045,7 +1118,7 @@ impl<S: HostedStateStore> Plane<S> {
         let original_scopes = std::mem::replace(&mut self.scopes, cloned_scopes);
         let original_queue = std::mem::replace(&mut self.queue, cloned_queue);
         let original_core_scopes = std::mem::replace(&mut self.core_scopes, cloned_core_scopes);
-        let evaluation = self.evaluate_inner(actor, request);
+        let evaluation = self.evaluate_inner(actor, request, allow_bootstrap_enroll);
         let trial_scopes = std::mem::replace(&mut self.scopes, original_scopes);
         let trial_queue = std::mem::replace(&mut self.queue, original_queue);
         let trial_core_scopes = std::mem::replace(&mut self.core_scopes, original_core_scopes);
@@ -1102,11 +1175,7 @@ impl<S: HostedStateStore> Plane<S> {
     }
 
     fn reload_durable_state_and_audit(&mut self) -> Result<(), TransportError> {
-        let loaded = self.store.load(SUBJECT).map_err(store_err)?;
-        let (events, revision, fence) = match loaded {
-            None => (Vec::new(), 0, 0),
-            Some(s) => (parse_snap(&s.bytes)?, s.revision, s.fence.get()),
-        };
+        let (revision, fence, events) = Self::load_journal_events(&mut self.store)?;
         let replayed_chains = if let Some(audit_state) = self.operations_audit.as_ref() {
             let audit_payloads = self
                 .transaction_executor
@@ -1125,11 +1194,20 @@ impl<S: HostedStateStore> Plane<S> {
         let original_scopes = std::mem::replace(&mut self.scopes, HostedScopeService::new());
         let original_queue = std::mem::replace(&mut self.queue, SharedExceptionQueue::new());
         let original_core_scopes = std::mem::take(&mut self.core_scopes);
+        let mut new_index = HashMap::with_capacity(events.len());
         let mut replay_result = Ok(());
         for event in &events {
-            match parse_event(event).and_then(|(kind, actor, request, payload, _, _)| {
-                self.apply(kind, &actor, &request, &payload).map(|_| ())
-            }) {
+            match parse_event(event).and_then(
+                |(kind, actor, request_id, payload, outcome, result)| {
+                    self.apply(kind, &actor, &request_id, &payload)?;
+                    new_index.entry((kind, request_id)).or_insert(IndexedEvent {
+                        payload,
+                        outcome,
+                        result,
+                    });
+                    Ok(())
+                },
+            ) {
                 Ok(()) => {}
                 Err(error) => {
                     replay_result = Err(error);
@@ -1143,7 +1221,13 @@ impl<S: HostedStateStore> Plane<S> {
             self.core_scopes = original_core_scopes;
             return Err(error);
         }
-        self.events = events;
+        self.event_count = events.len();
+        self.request_index = new_index;
+        self.transactional_events = if self.transaction_executor.is_some() {
+            events
+        } else {
+            Vec::new()
+        };
         self.revision = revision;
         self.fence = fence;
         if let (Some(audit_state), Some(chains)) = (self.operations_audit.as_mut(), replayed_chains)
@@ -1182,6 +1266,7 @@ impl<S: HostedStateStore> Plane<S> {
         actor: &str,
         request: HostedRequest,
         _kind: u64,
+        allow_bootstrap_enroll: bool,
     ) -> Result<HostedResponse, TransportError> {
         if self.transaction_executor.is_none() {
             return Err(rej("transactional control-plane executor absent"));
@@ -1212,7 +1297,7 @@ impl<S: HostedStateStore> Plane<S> {
                 // The committed resolution is final. Supply a valid deterministic
                 // acknowledgement request; execute resolves the committed receipt
                 // before using this input and still requires fresh custody coverage.
-                let state = snap(&self.events);
+                let state = snap(&self.transactional_events);
                 let audit = Self::transaction_audit(actor, &request, "host-acknowledged", &state);
                 let tx_request = OperationRequest {
                     intent,
@@ -1274,7 +1359,8 @@ impl<S: HostedStateStore> Plane<S> {
             }
         }
 
-        let (evaluation, trial) = self.evaluate_on_trial_state(actor, &request);
+        let (evaluation, trial) =
+            self.evaluate_on_trial_state(actor, &request, allow_bootstrap_enroll);
         let evaluation = evaluation?;
         let (kind, outcome, result) = match evaluation {
             Evaluation::Direct(response) => {
@@ -1319,7 +1405,7 @@ impl<S: HostedStateStore> Plane<S> {
             }
         };
 
-        let mut committed_events = self.events.clone();
+        let mut committed_events = self.transactional_events.clone();
         if committed_events.len() >= MAX_EVENTS {
             return HostedResponse::new(request.request_id, "host-unavailable", Vec::new());
         }
@@ -1417,7 +1503,15 @@ impl<S: HostedStateStore> Plane<S> {
                 self.scopes = trial.scopes;
                 self.queue = trial.queue;
                 self.core_scopes = trial.core_scopes;
-                self.events = committed_events;
+                self.event_count = committed_events.len();
+                self.transactional_events = committed_events;
+                self.request_index
+                    .entry((kind, request.request_id.clone()))
+                    .or_insert(IndexedEvent {
+                        payload: request.payload,
+                        outcome,
+                        result,
+                    });
                 self.revision = success.receipt.revision;
                 self.fence = success.receipt.fence.get();
                 HostedResponse::new(request.request_id, stored_outcome, stored_result)
@@ -1429,8 +1523,16 @@ impl<S: HostedStateStore> Plane<S> {
         &mut self,
         actor: &str,
         request: &HostedRequest,
+        allow_bootstrap_enroll: bool,
     ) -> Result<Evaluation, TransportError> {
         let (kind, applied) = match request.operation.as_str() {
+            "enroll" if !allow_bootstrap_enroll => {
+                return Ok(Evaluation::Direct(HostedResponse::new(
+                    request.request_id.clone(),
+                    "host-deny-scope",
+                    Vec::new(),
+                )?));
+            }
             "enroll" => {
                 let mut r = Reader::new(&request.payload);
                 let preview_bytes = rb(&mut r)?;
@@ -1442,7 +1544,7 @@ impl<S: HostedStateStore> Plane<S> {
                         Vec::new(),
                     )?));
                 }
-                if let Some((outcome, result)) = self.cached(EV_ENROLL, request)? {
+                if let Some((outcome, result)) = self.cached(EV_ENROLL, request) {
                     return Ok(Evaluation::Direct(HostedResponse::new(
                         request.request_id.clone(),
                         outcome,
@@ -1462,7 +1564,7 @@ impl<S: HostedStateStore> Plane<S> {
                         Vec::new(),
                     )?));
                 }
-                if let Some((outcome, result)) = self.cached(EV_POLICY, request)? {
+                if let Some((outcome, result)) = self.cached(EV_POLICY, request) {
                     return Ok(Evaluation::Direct(HostedResponse::new(
                         request.request_id.clone(),
                         outcome,
@@ -1505,7 +1607,7 @@ impl<S: HostedStateStore> Plane<S> {
                     )?));
                 }
                 if !matches!(op, R_GET | R_LIST) {
-                    if let Some((outcome, result)) = self.cached(EV_REVIEW, request)? {
+                    if let Some((outcome, result)) = self.cached(EV_REVIEW, request) {
                         return Ok(Evaluation::Direct(HostedResponse::new(
                             request.request_id.clone(),
                             outcome,
@@ -1532,8 +1634,9 @@ impl<S: HostedStateStore> Plane<S> {
         &mut self,
         actor: &str,
         request: HostedRequest,
+        allow_bootstrap_enroll: bool,
     ) -> Result<HostedResponse, TransportError> {
-        match self.evaluate_inner(actor, &request)? {
+        match self.evaluate_inner(actor, &request, allow_bootstrap_enroll)? {
             Evaluation::Direct(response) => Ok(response),
             Evaluation::Mutation { kind, applied } => {
                 let (outcome, result) = self.persist(kind, actor, &request, applied)?;
@@ -1542,9 +1645,14 @@ impl<S: HostedStateStore> Plane<S> {
         }
     }
 
-    fn durable_kind(&self, request: &HostedRequest) -> Result<Option<u64>, TransportError> {
+    fn durable_kind(
+        &self,
+        request: &HostedRequest,
+        allow_bootstrap_enroll: bool,
+    ) -> Result<Option<u64>, TransportError> {
         match request.operation.as_str() {
-            "enroll" => Ok(Some(EV_ENROLL)),
+            "enroll" if allow_bootstrap_enroll => Ok(Some(EV_ENROLL)),
+            "enroll" => Ok(None),
             "policy-publish" => Ok(Some(EV_POLICY)),
             "review" => {
                 let mut r = Reader::new(&request.payload);
@@ -1555,23 +1663,15 @@ impl<S: HostedStateStore> Plane<S> {
         }
     }
 
-    fn journal_entry(
-        &self,
-        kind: u64,
-        request: &HostedRequest,
-    ) -> Result<Option<(String, Vec<u8>)>, TransportError> {
-        for event in &self.events {
-            let (event_kind, _, request_id, payload, outcome, result) = parse_event(event)?;
-            if event_kind == kind && request_id == request.request_id {
-                return (payload == request.payload)
-                    .then_some((outcome, result))
-                    .map_or_else(
-                        || Ok(Some(("host-conflict".to_owned(), Vec::new()))),
-                        |value| Ok(Some(value)),
-                    );
-            }
+    fn journal_entry(&self, kind: u64, request: &HostedRequest) -> Option<(String, Vec<u8>)> {
+        let entry = self
+            .request_index
+            .get(&(kind, request.request_id.clone()))?;
+        if entry.payload == request.payload {
+            Some((entry.outcome.clone(), entry.result.clone()))
+        } else {
+            Some(("host-conflict".to_owned(), Vec::new()))
         }
-        Ok(None)
     }
 
     fn request_digest(request: &HostedRequest) -> [u8; 48] {
@@ -1592,14 +1692,31 @@ impl<S: HostedStateStore> Plane<S> {
         actor: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
+        self.handle_with_mode(actor, request, false)
+    }
+
+    fn enroll_bootstrap(
+        &mut self,
+        actor: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.handle_with_mode(actor, request, true)
+    }
+
+    fn handle_with_mode(
+        &mut self,
+        actor: &str,
+        request: HostedRequest,
+        allow_bootstrap_enroll: bool,
+    ) -> Result<HostedResponse, TransportError> {
         if self.durable_failure {
             return HostedResponse::new(request.request_id, "host-unavailable", Vec::new());
         }
-        let Some(kind) = self.durable_kind(&request)? else {
-            return self.handle_inner(actor, request);
+        let Some(kind) = self.durable_kind(&request, allow_bootstrap_enroll)? else {
+            return self.handle_inner(actor, request, allow_bootstrap_enroll);
         };
         if self.transaction_executor.is_some() {
-            return self.handle_transactional(actor, request, kind);
+            return self.handle_transactional(actor, request, kind, allow_bootstrap_enroll);
         }
         let digest = Self::request_digest(&request);
         match self
@@ -1621,7 +1738,7 @@ impl<S: HostedStateStore> Plane<S> {
                 if request_digest != digest {
                     return HostedResponse::new(request.request_id, "host-conflict", Vec::new());
                 }
-                let Some((outcome, result)) = self.journal_entry(kind, &request)? else {
+                let Some((outcome, result)) = self.journal_entry(kind, &request) else {
                     return HostedResponse::new(
                         request.request_id,
                         "host-indeterminate",
@@ -1655,7 +1772,7 @@ impl<S: HostedStateStore> Plane<S> {
             .map_err(store_err)?;
         let operation = request.operation.clone().into_bytes();
         let request_id = request.request_id.clone();
-        let response = self.handle_inner(actor, request)?;
+        let response = self.handle_inner(actor, request, allow_bootstrap_enroll)?;
         let stored = encode_stored_result(&response.outcome, &response.result);
         let mut audit = Vec::new();
         let _ = put_b(&mut audit, &operation);
@@ -1708,6 +1825,10 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
             .map_err(store_err)?;
         let chains =
             replay_control_plane_audit_chains(operations_audit, &audit_payloads, plane.revision)?;
+        if plane.event_count > 0 && plane.transactional_events.is_empty() {
+            let (_, _, raw_events) = Plane::load_journal_events(&mut plane.store)?;
+            plane.transactional_events = raw_events;
+        }
         plane.transaction_executor = Some(Box::new(TransactionCoordinator::new(
             transaction_store,
             coverage,
@@ -1836,16 +1957,19 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
         self.inner
             .lock()
             .map_err(|_| rej("control-plane lock poisoned"))?
-            .handle(actor, request)
+            .enroll_bootstrap(actor, request)
     }
 }
 
 impl<S: HostedStateStore + Send + 'static> ServiceHandler for ControlPlaneService<S> {
     fn handle(
         &self,
-        _role: PeerRole,
+        role: PeerRole,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
+        if role != PeerRole::Client {
+            return Err(TransportError::ScopeDenied);
+        }
         let identity =
             current_peer_identity().ok_or_else(|| rej("missing authenticated peer identity"))?;
         self.inner
@@ -1856,10 +1980,13 @@ impl<S: HostedStateStore + Send + 'static> ServiceHandler for ControlPlaneServic
 
     fn handle_authenticated(
         &self,
-        _role: PeerRole,
+        role: PeerRole,
         identity: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
+        if role != PeerRole::Client {
+            return Err(TransportError::ScopeDenied);
+        }
         self.inner
             .lock()
             .map_err(|_| rej("control-plane lock poisoned"))?
@@ -2322,15 +2449,6 @@ pub mod payload {
         } else {
             Ok((false, subject, ru(&mut r)?, Vec::new()))
         }
-    }
-
-    /// Reads one bounded field from an item projection.
-    pub fn item_field(bytes: &[u8], index: usize) -> Result<Vec<u8>, TransportError> {
-        let mut r = Reader::new(bytes);
-        for _ in 0..index {
-            let _ = rb(&mut r)?;
-        }
-        rb(&mut r)
     }
 }
 
@@ -3893,20 +4011,6 @@ pub fn decode_archive_payload(
     ))
 }
 
-fn encode_id_list(ids: &[[u8; 48]]) -> Result<Vec<u8>, LifecycleError> {
-    let mut out = Vec::new();
-    put_n(&mut out, ids.len()).map_err(|_| malformed("proof id count"))?;
-    for id in ids {
-        put_b(&mut out, id).map_err(|_| malformed("proof id"))?;
-    }
-    Ok(out)
-}
-
-/// Encodes an export transport payload.
-pub fn encode_export_payload(proof_ids: &[[u8; 48]]) -> Result<Vec<u8>, LifecycleError> {
-    encode_id_list(proof_ids)
-}
-
 /// Decodes an export transport payload.
 pub fn decode_export_payload(bytes: &[u8]) -> Result<Vec<[u8; 48]>, LifecycleError> {
     let mut reader = Reader::new(bytes);
@@ -4086,5 +4190,480 @@ where
             }
             _ => Err(pqvcs_hosted_net::TransportError::UnknownFrame),
         }
+    }
+}
+
+#[cfg(test)]
+mod journal_regression_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    use pqvcs_hosted_store::{
+        JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
+        MAX_RECORD_BYTES,
+    };
+    use pqvcs_server_core::hosted_enrollment::{
+        EvidenceClass, HostedRepositoryIdentity, RetentionTerms, TransferChoices, TransferKind,
+    };
+
+    type PendingKey = (Vec<u8>, Vec<u8>);
+    type PendingEntry = ([u8; 48], Option<Vec<u8>>);
+
+    #[derive(Default)]
+    struct TrackingStoreInner {
+        head: Option<StateSnapshot>,
+        journal: Vec<JournalEntry>,
+        pending: BTreeMap<PendingKey, PendingEntry>,
+        commit_calls: usize,
+        append_bytes: Vec<(usize, usize)>,
+    }
+
+    #[derive(Clone, Default)]
+    struct TrackingStore {
+        inner: Arc<Mutex<TrackingStoreInner>>,
+    }
+
+    impl HostedStateStore for TrackingStore {
+        fn load(&mut self, _subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
+            Ok(self.inner.lock().unwrap().head.clone())
+        }
+
+        fn commit(
+            &mut self,
+            _subject: &[u8],
+            expected_revision: u64,
+            expected_fence: FenceToken,
+            next_fence: FenceToken,
+            state: &[u8],
+            audit: &[u8],
+            _outbox: &[Vec<u8>],
+        ) -> Result<StateCommit, StorageFailure> {
+            if state.is_empty()
+                || state.len() > MAX_RECORD_BYTES
+                || audit.is_empty()
+                || audit.len() > MAX_RECORD_BYTES
+            {
+                return Err(StorageFailure::BoundsExceeded);
+            }
+            let mut guard = self.inner.lock().unwrap();
+            guard.commit_calls += 1;
+            let actual_rev = guard.head.as_ref().map_or(0, |s| s.revision);
+            let actual_fence = guard.head.as_ref().map_or(0, |s| s.fence.get());
+            if actual_rev != expected_revision {
+                return Err(StorageFailure::GenerationMismatch {
+                    expected: expected_revision,
+                    actual: actual_rev,
+                });
+            }
+            if actual_fence != expected_fence.get() {
+                return Err(StorageFailure::FenceMismatch {
+                    expected: expected_fence.get(),
+                    actual: actual_fence,
+                });
+            }
+            let revision = expected_revision
+                .checked_add(1)
+                .ok_or(StorageFailure::BoundsExceeded)?;
+            guard.head = Some(StateSnapshot {
+                bytes: state.to_vec(),
+                revision,
+                fence: next_fence,
+            });
+            Ok(StateCommit {
+                revision,
+                fence: next_fence,
+            })
+        }
+
+        fn load_journal(
+            &mut self,
+            _subject: &[u8],
+        ) -> Result<Option<JournalSnapshot>, StorageFailure> {
+            let guard = self.inner.lock().unwrap();
+            let Some(head) = guard.head.clone() else {
+                return if guard.journal.is_empty() {
+                    Ok(None)
+                } else {
+                    Err(StorageFailure::Corrupted)
+                };
+            };
+            Ok(Some(JournalSnapshot {
+                head,
+                entries: guard.journal.clone(),
+            }))
+        }
+
+        fn append_journal(
+            &mut self,
+            _subject: &[u8],
+            expected_revision: u64,
+            expected_fence: FenceToken,
+            next_fence: FenceToken,
+            head: &[u8],
+            event: &[u8],
+            audit: &[u8],
+            _outbox: &[Vec<u8>],
+        ) -> Result<StateCommit, StorageFailure> {
+            if head.is_empty()
+                || head.len() > MAX_RECORD_BYTES
+                || event.is_empty()
+                || event.len() > MAX_RECORD_BYTES
+                || audit.is_empty()
+                || audit.len() > MAX_RECORD_BYTES
+            {
+                return Err(StorageFailure::BoundsExceeded);
+            }
+            let mut guard = self.inner.lock().unwrap();
+            let actual_rev = guard.head.as_ref().map_or(0, |s| s.revision);
+            let actual_fence = guard.head.as_ref().map_or(0, |s| s.fence.get());
+            if actual_rev != expected_revision {
+                return Err(StorageFailure::GenerationMismatch {
+                    expected: expected_revision,
+                    actual: actual_rev,
+                });
+            }
+            if actual_fence != expected_fence.get() {
+                return Err(StorageFailure::FenceMismatch {
+                    expected: expected_fence.get(),
+                    actual: actual_fence,
+                });
+            }
+            let revision = expected_revision
+                .checked_add(1)
+                .ok_or(StorageFailure::BoundsExceeded)?;
+            guard.head = Some(StateSnapshot {
+                bytes: head.to_vec(),
+                revision,
+                fence: next_fence,
+            });
+            guard.journal.push(JournalEntry {
+                sequence: revision,
+                payload: event.to_vec(),
+            });
+            guard.append_bytes.push((head.len(), event.len()));
+            Ok(StateCommit {
+                revision,
+                fence: next_fence,
+            })
+        }
+
+        fn reserve_pending(
+            &mut self,
+            operation: &[u8],
+            request_id: &[u8],
+            _subject: &[u8],
+            request_digest: [u8; 48],
+        ) -> Result<(), StorageFailure> {
+            let mut guard = self.inner.lock().unwrap();
+            let key = (operation.to_vec(), request_id.to_vec());
+            if let Some((existing, _)) = guard.pending.get(&key) {
+                return if *existing == request_digest {
+                    Ok(())
+                } else {
+                    Err(StorageFailure::AlreadyExists)
+                };
+            }
+            guard.pending.insert(key, (request_digest, None));
+            Ok(())
+        }
+
+        fn complete_pending(
+            &mut self,
+            operation: &[u8],
+            request_id: &[u8],
+            request_digest: [u8; 48],
+            result: &[u8],
+            _audit: &[u8],
+            _outbox: &[Vec<u8>],
+        ) -> Result<(), StorageFailure> {
+            let mut guard = self.inner.lock().unwrap();
+            let key = (operation.to_vec(), request_id.to_vec());
+            let Some((existing, stored)) = guard.pending.get_mut(&key) else {
+                return Err(StorageFailure::NotFound);
+            };
+            if *existing != request_digest {
+                return Err(StorageFailure::AlreadyExists);
+            }
+            *stored = Some(result.to_vec());
+            Ok(())
+        }
+
+        fn resolve(
+            &mut self,
+            operation: &[u8],
+            request_id: &[u8],
+        ) -> Result<PendingResolution, StorageFailure> {
+            let guard = self.inner.lock().unwrap();
+            Ok(
+                match guard
+                    .pending
+                    .get(&(operation.to_vec(), request_id.to_vec()))
+                {
+                    None => PendingResolution::Absent,
+                    Some((request_digest, None)) => PendingResolution::Pending {
+                        request_digest: *request_digest,
+                    },
+                    Some((request_digest, Some(result))) => PendingResolution::Completed {
+                        request_digest: *request_digest,
+                        result: result.clone(),
+                    },
+                },
+            )
+        }
+    }
+
+    fn sample_scope() -> (CoreScope, WireScope, EnrollmentPreview) {
+        let scope = CoreScope::new(
+            [1; 16],
+            HostedRepositoryIdentity::new([2; 16], 1, b"sha-384".to_vec(), b"ed25519".to_vec())
+                .unwrap(),
+            [3; 16],
+            [4; 16],
+            b"refs/heads/main".to_vec(),
+        )
+        .unwrap();
+        let wire = WireScope::new(
+            scope.team_id,
+            scope.repository.repository_id,
+            scope.authority_journal_id,
+            scope.target_log_id,
+            "refs/heads/main",
+        )
+        .unwrap();
+        let preview = EnrollmentPreview::new(
+            scope.clone(),
+            [9; 48],
+            BTreeSet::from([
+                HostedGrant::EnrolledReader,
+                HostedGrant::PolicyPublisher,
+                HostedGrant::Reviewer,
+            ]),
+            TransferChoices::none()
+                .with(TransferKind::PolicyDistribution)
+                .with(TransferKind::ReviewSharing),
+            BTreeSet::from([
+                EvidenceClass::PolicyReleases,
+                EvidenceClass::AcceptedProofBytes,
+                EvidenceClass::RefusalReports,
+                EvidenceClass::ReviewEvents,
+            ]),
+            RetentionTerms {
+                retention_ms: 30_000,
+                cancellation_export_ms: 5_000,
+            },
+            [5; 48],
+        )
+        .unwrap();
+        (scope, wire, preview)
+    }
+
+    #[test]
+    fn append_only_journal_writes_constant_bytes_per_commit_and_exceeds_16mib_cumulative() {
+        let (_, wire, preview) = sample_scope();
+        let store = TrackingStore::default();
+        let mut plane = Plane::open(store.clone()).unwrap();
+
+        let enroll_resp = plane
+            .handle(
+                "alice",
+                HostedRequest {
+                    scope: wire.clone(),
+                    operation: "enroll".to_owned(),
+                    request_id: b"enroll-0".to_vec(),
+                    expected_revision: 0,
+                    payload: payload::enroll(&preview.encode_vec().unwrap(), &["alice"]),
+                },
+            )
+            .unwrap();
+        assert_eq!(enroll_resp.outcome, "host-accepted");
+
+        // Use a 16 KiB report payload per refusal report so 1,100 sequential
+        // mutations exceed 16 MiB (16_777_216 bytes) of cumulative history.
+        let large_detail = vec![b'x'; 16_000];
+        let count = 1_100usize;
+        for i in 0..count {
+            let req = HostedRequest {
+                scope: wire.clone(),
+                operation: "review".to_owned(),
+                request_id: format!("report-{i:05}").into_bytes(),
+                expected_revision: 0,
+                payload: payload::report(
+                    &wire,
+                    format!("attempt-{i:05}").as_bytes(),
+                    &large_detail,
+                    format!("run-{i:05}").as_bytes(),
+                    b"refs/heads/review-report",
+                    ([0x76; 48], 8, 1, [0x77; 48]),
+                    b"ERR_ACW_SCOPE",
+                    b"demo/out-of-scope.txt",
+                    b"narrow the delegation and rerun",
+                    100 + i as u64,
+                ),
+            };
+            let resp = plane.handle("alice", req).unwrap();
+            assert_eq!(resp.outcome, "host-accepted");
+        }
+
+        let guard = store.inner.lock().unwrap();
+        assert_eq!(
+            guard.commit_calls, 0,
+            "control-plane mutations must use append_journal, not full-blob commit"
+        );
+        assert_eq!(guard.append_bytes.len(), count + 1);
+        let first_report = guard.append_bytes[1];
+        let last_report = *guard.append_bytes.last().unwrap();
+        assert_eq!(
+            first_report.0,
+            JOURNAL_HEAD_TAG.len() + 8,
+            "head record must remain fixed-size"
+        );
+        assert_eq!(
+            first_report.0, last_report.0,
+            "head record size must not grow with event count"
+        );
+        assert_eq!(
+            first_report.1, last_report.1,
+            "event bytes written per commit must stay constant O(B) instead of growing linearly"
+        );
+        let cumulative_event_bytes: usize = guard.append_bytes.iter().map(|(_, ev)| *ev).sum();
+        assert!(
+            cumulative_event_bytes > MAX_RECORD_BYTES,
+            "cumulative history ({cumulative_event_bytes} bytes) must exceed MAX_RECORD_BYTES ({MAX_RECORD_BYTES})"
+        );
+    }
+
+    #[test]
+    fn restart_from_append_only_journal_and_legacy_v1_snapshot_reproduce_identical_state() {
+        let (_, wire, preview) = sample_scope();
+        let store = TrackingStore::default();
+        let mut plane = Plane::open(store.clone()).unwrap();
+
+        let enroll_req = HostedRequest {
+            scope: wire.clone(),
+            operation: "enroll".to_owned(),
+            request_id: b"enroll-1".to_vec(),
+            expected_revision: 0,
+            payload: payload::enroll(&preview.encode_vec().unwrap(), &["alice", "bob"]),
+        };
+        assert_eq!(
+            plane.handle("alice", enroll_req.clone()).unwrap().outcome,
+            "host-accepted"
+        );
+
+        let report_req = HostedRequest {
+            scope: wire.clone(),
+            operation: "review".to_owned(),
+            request_id: b"report-1".to_vec(),
+            expected_revision: 0,
+            payload: payload::report(
+                &wire,
+                b"attempt-1",
+                b"ERR_ACW_SCOPE demo/out-of-scope.txt",
+                b"run-1",
+                b"refs/heads/review-report",
+                ([0x76; 48], 8, 1, [0x77; 48]),
+                b"ERR_ACW_SCOPE",
+                b"demo/out-of-scope.txt",
+                b"narrow the delegation and rerun",
+                110,
+            ),
+        };
+        let report_resp = plane.handle("alice", report_req.clone()).unwrap();
+        assert_eq!(report_resp.outcome, "host-accepted");
+        let (_, subject, _, _) = payload::ingest_result(&report_resp.result).unwrap();
+
+        let claim_req = HostedRequest {
+            scope: wire.clone(),
+            operation: "review".to_owned(),
+            request_id: b"claim-1".to_vec(),
+            expected_revision: 0,
+            payload: payload::claim(&wire, subject, 0, 120),
+        };
+        let claim_resp = plane.handle("alice", claim_req.clone()).unwrap();
+        assert_eq!(claim_resp.outcome, "host-accepted");
+
+        // Construct an equivalent legacy v1 monolithic snapshot from the exact
+        // same journaled events with zero rows in the journal table.
+        let v1_store = TrackingStore::default();
+        {
+            let src = store.inner.lock().unwrap();
+            let raw_events: Vec<Vec<u8>> = src.journal.iter().map(|e| e.payload.clone()).collect();
+            let v1_blob = snap(&raw_events);
+            let mut dst = v1_store.inner.lock().unwrap();
+            dst.head = Some(StateSnapshot {
+                bytes: v1_blob,
+                revision: src.head.as_ref().unwrap().revision,
+                fence: src.head.as_ref().unwrap().fence,
+            });
+        }
+
+        let plane_v2 = Plane::open(store.clone()).unwrap();
+        let plane_v1 = Plane::open(v1_store.clone()).unwrap();
+
+        assert_eq!(
+            format!("{:?}", plane_v2.scopes),
+            format!("{:?}", plane_v1.scopes)
+        );
+        assert_eq!(
+            format!("{:?}", plane_v2.queue),
+            format!("{:?}", plane_v1.queue)
+        );
+        assert_eq!(plane_v2.core_scopes, plane_v1.core_scopes);
+        assert_eq!(plane_v2.event_count, plane_v1.event_count);
+
+        // Verify cached() and journal_entry() return identical outcomes for
+        // retries, conflicts, and missing entries on both v2 and legacy v1.
+        let conflict_req = HostedRequest {
+            scope: wire.clone(),
+            operation: "review".to_owned(),
+            request_id: b"claim-1".to_vec(),
+            expected_revision: 0,
+            payload: payload::claim(&wire, subject, 0, 999),
+        };
+        let missing_req = HostedRequest {
+            scope: wire.clone(),
+            operation: "review".to_owned(),
+            request_id: b"missing-1".to_vec(),
+            expected_revision: 0,
+            payload: payload::claim(&wire, subject, 0, 120),
+        };
+
+        assert_eq!(
+            plane_v2.cached(EV_REVIEW, &claim_req),
+            Some(("host-inert-retry".to_owned(), claim_resp.result.clone()))
+        );
+        assert_eq!(
+            plane_v1.cached(EV_REVIEW, &claim_req),
+            plane_v2.cached(EV_REVIEW, &claim_req)
+        );
+        assert_eq!(
+            plane_v2.cached(EV_REVIEW, &conflict_req),
+            Some(("host-conflict".to_owned(), Vec::new()))
+        );
+        assert_eq!(
+            plane_v1.cached(EV_REVIEW, &conflict_req),
+            plane_v2.cached(EV_REVIEW, &conflict_req)
+        );
+        assert_eq!(plane_v2.cached(EV_REVIEW, &missing_req), None);
+        assert_eq!(plane_v1.cached(EV_REVIEW, &missing_req), None);
+
+        assert_eq!(
+            plane_v2.journal_entry(EV_REVIEW, &claim_req),
+            Some(("host-accepted".to_owned(), claim_resp.result.clone()))
+        );
+        assert_eq!(
+            plane_v1.journal_entry(EV_REVIEW, &claim_req),
+            plane_v2.journal_entry(EV_REVIEW, &claim_req)
+        );
+        assert_eq!(
+            plane_v2.journal_entry(EV_REVIEW, &conflict_req),
+            Some(("host-conflict".to_owned(), Vec::new()))
+        );
+        assert_eq!(
+            plane_v1.journal_entry(EV_REVIEW, &conflict_req),
+            plane_v2.journal_entry(EV_REVIEW, &conflict_req)
+        );
+        assert_eq!(plane_v2.journal_entry(EV_REVIEW, &missing_req), None);
+        assert_eq!(plane_v1.journal_entry(EV_REVIEW, &missing_req), None);
     }
 }

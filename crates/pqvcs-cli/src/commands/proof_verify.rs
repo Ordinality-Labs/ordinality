@@ -7,10 +7,13 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use pqvcs_wire::change_proof::{
-    evaluate_at_with_objects, missing_dependencies, sha384, IncompleteProof, MissingDependency,
-    PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode,
+    evaluate_at_with_objects_and_witness, missing_dependencies, sha384, IncompleteProof,
+    MissingDependency, PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode,
 };
 use pqvcs_wire::offline_bundle::{read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes};
+use pqvcs_wire::protected_proof::{
+    AwsLcWitnessVerifiers, WitnessTrustAnchors, MAX_TRUST_ANCHORS_BYTES,
+};
 
 use super::proof_output;
 use super::RunContext;
@@ -28,6 +31,9 @@ pub struct ProofVerifyArgs {
     /// Explicit read-only content-addressed object root.
     #[arg(long = "object-root", value_name = "PATH")]
     pub object_roots: Vec<PathBuf>,
+    /// Pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
+    #[arg(long = "witness-trust-anchors", value_name = "PATH")]
+    pub witness_trust_anchors: Option<PathBuf>,
     /// Logical evaluation time for warrant predicates.
     #[arg(long)]
     pub evaluation_time: Option<u64>,
@@ -40,6 +46,28 @@ const MAX_OBJECT_ROOT_FILE_BYTES: u64 = 256 << 20;
 const MAX_OBJECT_ROOT_FILES: usize = 4_096;
 const MAX_OBJECT_ROOT_TOTAL_BYTES: u64 = 256 << 20;
 const MAX_REPO_CONFIG_BYTES: u64 = 4096;
+
+/// Reads and decodes a bounded canonical `pqvcs/witness-trust-anchors/v1` file.
+pub(crate) fn load_witness_trust_anchors(path: &Path) -> Result<WitnessTrustAnchors, CliError> {
+    let file = fs::File::open(path).map_err(|source| CliError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut bytes = Vec::new();
+    file.take((MAX_TRUST_ANCHORS_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|source| CliError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if bytes.len() > MAX_TRUST_ANCHORS_BYTES {
+        return Err(CliError::Proof(
+            "witness trust anchors file exceeds maximum byte limit".to_owned(),
+        ));
+    }
+    WitnessTrustAnchors::decode(&bytes)
+        .map_err(|err| CliError::Proof(format!("invalid witness trust anchors: {err:?}")))
+}
 
 fn validate_read_only(path: &Path) -> Result<(), CliError> {
     let metadata = fs::metadata(path).map_err(|source| CliError::Io {
@@ -534,7 +562,25 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             resolve_objects_from_roots(&effective_roots, &required)?
         }
     };
-    let mut verdict = evaluate_at_with_objects(&bytes, args.evaluation_time, &objects);
+    let loaded_witness_anchors = match &args.witness_trust_anchors {
+        Some(path) => {
+            let resolved = ctx.resolve_external(path);
+            Some(load_witness_trust_anchors(&resolved)?)
+        }
+        None => None,
+    };
+    let witness_verifiers = loaded_witness_anchors
+        .as_ref()
+        .map(AwsLcWitnessVerifiers::new);
+    let witness_context = witness_verifiers
+        .as_ref()
+        .map(AwsLcWitnessVerifiers::context);
+    let mut verdict = evaluate_at_with_objects_and_witness(
+        &bytes,
+        args.evaluation_time,
+        &objects,
+        witness_context.as_ref(),
+    );
     if matches!(verdict, ProofVerdict::Accepted(_))
         && (resolved_repo.is_some() || !effective_roots.is_empty())
     {

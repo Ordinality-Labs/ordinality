@@ -269,6 +269,7 @@ fn m8_ingress_route_allowlist_and_unknown_route_denied_before_body() {
         route_operation("policy-publish"),
         Some(HostedOperation::PublishPolicy)
     );
+    assert_eq!(route_operation("enroll"), None);
     assert_eq!(route_operation("unknown-route"), None);
 
     let ws = wire_scope(0x01, 0x02, "refs/heads/main");
@@ -295,9 +296,13 @@ fn m8_ingress_route_allowlist_and_unknown_route_denied_before_body() {
         )
         .unwrap();
     assert_eq!(resp.outcome, DENY_SCOPE_OUTCOME);
+    let enroll_resp = dispatcher
+        .handle_authenticated(PeerRole::Client, "client-a1", req(&ws, "enroll", b"r2"))
+        .unwrap();
+    assert_eq!(enroll_resp.outcome, DENY_SCOPE_OUTCOME);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let counters = dispatcher.counters();
-    assert_eq!(counters.denied_route, 1);
+    assert_eq!(counters.denied_route, 2);
     assert_eq!(counters.payload_loads, 0);
     assert_eq!(counters.dispatched_effects, 0);
 }
@@ -870,6 +875,7 @@ type PendingEntry = ([u8; 48], Option<Vec<u8>>);
 #[derive(Default)]
 struct MemHostedStateStore {
     snapshots: BTreeMap<Vec<u8>, StateSnapshot>,
+    journals: BTreeMap<Vec<u8>, Vec<pqvcs_hosted_store::JournalEntry>>,
     pending: BTreeMap<(Vec<u8>, Vec<u8>), PendingEntry>,
 }
 
@@ -912,6 +918,68 @@ impl HostedStateStore for MemHostedStateStore {
                 fence: next_fence,
             },
         );
+        Ok(StateCommit {
+            revision,
+            fence: next_fence,
+        })
+    }
+
+    fn load_journal(
+        &mut self,
+        subject: &[u8],
+    ) -> Result<Option<pqvcs_hosted_store::JournalSnapshot>, StorageFailure> {
+        Ok(self
+            .snapshots
+            .get(subject)
+            .cloned()
+            .map(|head| pqvcs_hosted_store::JournalSnapshot {
+                head,
+                entries: self.journals.get(subject).cloned().unwrap_or_default(),
+            }))
+    }
+
+    fn append_journal(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        head: &[u8],
+        event: &[u8],
+        _audit: &[u8],
+        _outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        let current = self.snapshots.get(subject);
+        let actual_revision = current.map_or(0, |s| s.revision);
+        let actual_fence = current.map_or(0, |s| s.fence.get());
+        if actual_revision != expected_revision {
+            return Err(StorageFailure::GenerationMismatch {
+                expected: expected_revision,
+                actual: actual_revision,
+            });
+        }
+        if actual_fence != expected_fence.get() {
+            return Err(StorageFailure::FenceMismatch {
+                expected: expected_fence.get(),
+                actual: actual_fence,
+            });
+        }
+        let revision = expected_revision + 1;
+        self.snapshots.insert(
+            subject.to_vec(),
+            StateSnapshot {
+                bytes: head.to_vec(),
+                revision,
+                fence: next_fence,
+            },
+        );
+        self.journals
+            .entry(subject.to_vec())
+            .or_default()
+            .push(pqvcs_hosted_store::JournalEntry {
+                sequence: revision,
+                payload: event.to_vec(),
+            });
         Ok(StateCommit {
             revision,
             fence: next_fence,

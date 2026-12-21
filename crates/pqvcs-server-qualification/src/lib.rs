@@ -32,5 +32,7 @@ pub mod m4_experiment2;
 pub mod m5_handoff;
 pub mod public_release_gate;
 pub mod storage_performance;
+#[cfg(test)]
+pub(crate) mod test_fixtures;
 pub(crate) mod validation;
 pub mod verifier_admission_checkpoint;
