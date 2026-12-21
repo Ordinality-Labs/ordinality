@@ -21,18 +21,20 @@ import time
 from pathlib import Path
 from typing import Any
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from qualify_common import CodedPathError  # noqa: E402
+
 RESULT_SCHEMA = "pqvcs/m8-replay-result/v1"
 ERROR_SCHEMA = "pqvcs/m8-replay-error/v1"
 PIN_RE = re.compile(r"^sha384:[0-9a-f]{96}$")
 BOUNDARY = "synthetic local compatibility evidence only; G1 closed; no external tenant data; no 1.0 freeze claim"
 
 
-class ReplayError(Exception):
-    def __init__(self, code: str, message: str, path: str = "$"):
-        super().__init__(f"{code}: {message} at {path}")
-        self.code = code
-        self.message = message
-        self.path = path
+class ReplayError(CodedPathError):
+    pass
 
 
 def fail(code: str, message: str, path: str = "$") -> None:
@@ -72,6 +74,9 @@ def snapshot_tree(root: Path) -> list[tuple[str, bytes]]:
 def copy_export(source: Path, target: Path) -> None:
     target.mkdir(parents=True)
     shutil.copy2(source / "change.ocp", target / "change.ocp")
+    trust_anchors = source / "trust-anchors.bin"
+    if trust_anchors.is_file():
+        shutil.copy2(trust_anchors, target / "trust-anchors.bin")
     objects = source / "objects"
     if objects.is_dir():
         shutil.copytree(objects, target / "objects")
@@ -82,6 +87,8 @@ def verify(binary: Path, cwd: Path, object_root: bool, evaluation_time: int | No
     command = [str(binary), "proof", "verify", "change.ocp"]
     if object_root:
         command += ["--object-root", "objects"]
+    if (cwd / "trust-anchors.bin").is_file():
+        command += ["--witness-trust-anchors", "trust-anchors.bin"]
     if evaluation_time is not None:
         command += ["--evaluation-time", str(evaluation_time)]
     command.append("--json")

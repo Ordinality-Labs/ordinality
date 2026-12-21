@@ -140,8 +140,17 @@ fn main() -> ExitCode {
             output::write_raw_err(&json::error(command_name, &e));
             ExitCode::FAILURE
         }
-        // Requirement 9.8: one typed reason, on standard error.
-        Err(e) if matches!(cli.command, Some(Command::Verify(_))) => {
+        // Batch verification already printed one `NOT VERIFIED <file>: <reason>`
+        // line per failed input; print only the summary line without repeating
+        // `NOT VERIFIED:`.
+        Err(e @ ToolError::BatchVerify { .. }) => {
+            errln!("{e}");
+            ExitCode::FAILURE
+        }
+        // Requirement 9.8: one typed reason on standard error for single-file
+        // verification failures; pre-verification setup errors fall through to
+        // the `pqvcs-sign:` prefix.
+        Err(e) if matches!(cli.command, Some(Command::Verify(_))) && !e.is_verify_setup_error() => {
             errln!("NOT VERIFIED: {e}");
             ExitCode::FAILURE
         }

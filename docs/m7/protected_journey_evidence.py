@@ -9,7 +9,10 @@ v2 protected PCC and a content-addressed object root for the offline verifier.
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -18,10 +21,417 @@ sys.path.insert(0, str(HERE))
 
 import m7_wire as wire  # noqa: E402
 
+# ---------------------------------------------------------------------------
+# Minimal stdlib-only RFC 8032 Ed25519 and FIPS 204 ML-DSA-87 test signers.
+# Test fixture tooling only: avoids third-party Python dependencies on CI
+# runners while producing real signatures verified by aws-lc-rs in Rust.
+# ---------------------------------------------------------------------------
+
+_ED_P = (1 << 255) - 19
+_ED_L = (1 << 252) + 27742317777372353535851937790883648493
+_ED_D = (-121665 * pow(121666, -1, _ED_P)) % _ED_P
+_ED_BY = (4 * pow(5, -1, _ED_P)) % _ED_P
+_ED_BX = 15112221349535400772501151409588531511454012693041857206046113283949847762202
+_ED_B = (_ED_BX, _ED_BY, 1, (_ED_BX * _ED_BY) % _ED_P)
+
+
+def _ed_add(p1: tuple[int, int, int, int], p2: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    x1, y1, z1, t1 = p1
+    x2, y2, z2, t2 = p2
+    a = ((y1 - x1) * (y2 - x2)) % _ED_P
+    b = ((y1 + x1) * (y2 + x2)) % _ED_P
+    c = (2 * t1 * t2 * _ED_D) % _ED_P
+    d = (2 * z1 * z2) % _ED_P
+    e = (b - a) % _ED_P
+    f = (d - c) % _ED_P
+    g = (d + c) % _ED_P
+    h = (b + a) % _ED_P
+    return ((e * f) % _ED_P, (g * h) % _ED_P, (f * g) % _ED_P, (e * h) % _ED_P)
+
+
+def _ed_scalarmult(point: tuple[int, int, int, int], scalar: int) -> tuple[int, int, int, int]:
+    acc = (0, 1, 1, 0)
+    cur = point
+    while scalar > 0:
+        if scalar & 1:
+            acc = _ed_add(acc, cur)
+        cur = _ed_add(cur, cur)
+        scalar >>= 1
+    return acc
+
+
+def _ed_encode_point(point: tuple[int, int, int, int]) -> bytes:
+    x, y, z, _ = point
+    zi = pow(z, -1, _ED_P)
+    x = (x * zi) % _ED_P
+    y = (y * zi) % _ED_P
+    bits = y | ((x & 1) << 255)
+    return bits.to_bytes(32, "little")
+
+
+class Ed25519PrivateKey:
+    """Minimal deterministic RFC 8032 Ed25519 signer using Python stdlib."""
+
+    def __init__(self, seed: bytes) -> None:
+        if len(seed) != 32:
+            raise ValueError("Ed25519 seed must be 32 bytes")
+        digest = hashlib.sha512(seed).digest()
+        scalar_bytes = bytearray(digest[:32])
+        scalar_bytes[0] &= 248
+        scalar_bytes[31] &= 127
+        scalar_bytes[31] |= 64
+        self._scalar = int.from_bytes(scalar_bytes, "little")
+        self._prefix = digest[32:]
+        self._public = _ed_encode_point(_ed_scalarmult(_ED_B, self._scalar))
+
+    @classmethod
+    def from_private_bytes(cls, seed: bytes) -> Ed25519PrivateKey:
+        return cls(seed)
+
+    def public_bytes_raw(self) -> bytes:
+        return self._public
+
+    def sign(self, message: bytes) -> bytes:
+        r = int.from_bytes(hashlib.sha512(self._prefix + message).digest(), "little") % _ED_L
+        r_enc = _ed_encode_point(_ed_scalarmult(_ED_B, r))
+        k = int.from_bytes(hashlib.sha512(r_enc + self._public + message).digest(), "little") % _ED_L
+        s = (r + k * self._scalar) % _ED_L
+        return r_enc + s.to_bytes(32, "little")
+
+
+# FIPS 204 ML-DSA-87 parameters.
+_ML_Q = 8380417
+_ML_N = 256
+_ML_D = 13
+_ML_TAU = 60
+_ML_GAMMA1 = 1 << 19
+_ML_GAMMA2 = (_ML_Q - 1) // 32  # 261888
+_ML_K = 8
+_ML_L = 7
+_ML_ETA = 2
+_ML_BETA = _ML_TAU * _ML_ETA  # 120
+_ML_OMEGA = 75
+_ML_F_INV_N = 8347681  # 256^-1 mod q
+_ML_HALF_Q = (_ML_Q - 1) // 2
+
+
+def _bitrev8(x: int) -> int:
+    return int(f"{x:08b}"[::-1], 2)
+
+
+_ML_ZETAS = [pow(1753, _bitrev8(i), _ML_Q) for i in range(_ML_N)]
+
+
+def _ml_ntt(poly: list[int]) -> list[int]:
+    w = list(poly)
+    q = _ML_Q
+    zetas = _ML_ZETAS
+    m = 0
+    length = 128
+    while length >= 1:
+        for start in range(0, 256, 2 * length):
+            m += 1
+            z = zetas[m]
+            for j in range(start, start + length):
+                t = (z * w[j + length]) % q
+                wj = w[j]
+                w[j + length] = (wj - t) % q
+                w[j] = (wj + t) % q
+        length >>= 1
+    return w
+
+
+def _ml_inv_ntt(poly: list[int]) -> list[int]:
+    w = list(poly)
+    q = _ML_Q
+    zetas = _ML_ZETAS
+    m = 256
+    length = 1
+    while length < 256:
+        for start in range(0, 256, 2 * length):
+            m -= 1
+            z = q - zetas[m]
+            for j in range(start, start + length):
+                t = w[j]
+                wjl = w[j + length]
+                w[j] = (t + wjl) % q
+                w[j + length] = (z * (t - wjl)) % q
+        length <<= 1
+    f = _ML_F_INV_N
+    return [(c * f) % q for c in w]
+
+
+def _ml_poly_mul_ntt(a: list[int], b: list[int]) -> list[int]:
+    q = _ML_Q
+    return [(x * y) % q for x, y in zip(a, b)]
+
+
+def _ml_poly_add(a: list[int], b: list[int]) -> list[int]:
+    q = _ML_Q
+    return [(x + y) % q for x, y in zip(a, b)]
+
+
+def _ml_poly_sub(a: list[int], b: list[int]) -> list[int]:
+    q = _ML_Q
+    return [(x - y) % q for x, y in zip(a, b)]
+
+
+def _ml_mat_vec_mul_ntt(mat: list[list[list[int]]], vec: list[list[int]]) -> list[list[int]]:
+    q = _ML_Q
+    out: list[list[int]] = []
+    for row in mat:
+        acc = [0] * _ML_N
+        for a_ij, v_j in zip(row, vec):
+            for idx in range(_ML_N):
+                acc[idx] = (acc[idx] + a_ij[idx] * v_j[idx]) % q
+        out.append(acc)
+    return out
+
+
+def _ml_rej_ntt_poly(rho: bytes, s: int, r: int) -> list[int]:
+    # Sample 256 uniform coefficients in [0, q-1] via SHAKE128.
+    # 256 * 3 * (2^23 / q) ~= 769 bytes on average; 1024 bytes is almost always enough.
+    xof = hashlib.shake_128(rho + bytes([s, r]))
+    size = 1024
+    while True:
+        buf = xof.digest(size)
+        coeffs: list[int] = []
+        for off in range(0, len(buf) - 2, 3):
+            val = buf[off] | (buf[off + 1] << 8) | ((buf[off + 2] & 0x7F) << 16)
+            if val < _ML_Q:
+                coeffs.append(val)
+                if len(coeffs) == _ML_N:
+                    return coeffs
+        size *= 2
+
+
+def _ml_rej_bounded_poly(rho_prime: bytes, nonce: int) -> list[int]:
+    # eta = 2: accept nibbles < 15, map to 2 - (z mod 5) mod q.
+    xof = hashlib.shake_256(rho_prime + nonce.to_bytes(2, "little"))
+    size = 256
+    while True:
+        buf = xof.digest(size)
+        coeffs: list[int] = []
+        for byte in buf:
+            z0 = byte & 0x0F
+            if z0 < 15:
+                coeffs.append((2 - (z0 % 5)) % _ML_Q)
+                if len(coeffs) == _ML_N:
+                    return coeffs
+            z1 = byte >> 4
+            if z1 < 15:
+                coeffs.append((2 - (z1 % 5)) % _ML_Q)
+                if len(coeffs) == _ML_N:
+                    return coeffs
+        size *= 2
+
+
+def _ml_power2round(poly: list[int]) -> tuple[list[int], list[int]]:
+    t1: list[int] = []
+    t0: list[int] = []
+    mask = (1 << _ML_D) - 1
+    half = 1 << (_ML_D - 1)
+    for r in poly:
+        r0 = r & mask
+        if r0 > half:
+            r0 -= 1 << _ML_D
+        t1.append((r - r0) >> _ML_D)
+        t0.append(r0 % _ML_Q)
+    return t1, t0
+
+
+def _ml_pack_t1(t1: list[list[int]]) -> bytes:
+    # 10 bits per coefficient -> 4 coefficients into 5 bytes.
+    out = bytearray()
+    for poly in t1:
+        for i in range(0, _ML_N, 4):
+            a, b, c, d = poly[i], poly[i + 1], poly[i + 2], poly[i + 3]
+            out.append(a & 0xFF)
+            out.append(((a >> 8) | (b << 2)) & 0xFF)
+            out.append(((b >> 6) | (c << 4)) & 0xFF)
+            out.append(((c >> 4) | (d << 6)) & 0xFF)
+            out.append((d >> 2) & 0xFF)
+    return bytes(out)
+
+
+def _ml_expand_mask(rho_pp: bytes, kappa: int) -> list[list[int]]:
+    # gamma1 = 2^19 -> 20 bits per coefficient -> 2 coefficients per 5 bytes (640 bytes/poly).
+    vec: list[list[int]] = []
+    for r in range(_ML_L):
+        buf = hashlib.shake_256(rho_pp + (kappa + r).to_bytes(2, "little")).digest(640)
+        poly: list[int] = []
+        for off in range(0, 640, 5):
+            b0, b1, b2, b3, b4 = buf[off : off + 5]
+            v0 = b0 | (b1 << 8) | ((b2 & 0x0F) << 16)
+            v1 = (b2 >> 4) | (b3 << 4) | (b4 << 12)
+            poly.append((_ML_GAMMA1 - v0) % _ML_Q)
+            poly.append((_ML_GAMMA1 - v1) % _ML_Q)
+        vec.append(poly)
+    return vec
+
+
+def _ml_decompose(r: int) -> tuple[int, int]:
+    r_plus = r % _ML_Q
+    two_g2 = 2 * _ML_GAMMA2
+    r0 = r_plus % two_g2
+    if r0 > _ML_GAMMA2:
+        r0 -= two_g2
+    if r_plus - r0 == _ML_Q - 1:
+        return 0, r0 - 1
+    return (r_plus - r0) // two_g2, r0
+
+
+def _ml_w1_encode(w1: list[list[int]]) -> bytes:
+    # gamma2 = (q-1)/32 -> r1 in [0, 15] -> 4 bits per coefficient (128 bytes/poly).
+    out = bytearray()
+    for poly in w1:
+        for i in range(0, _ML_N, 2):
+            out.append((poly[i] & 0x0F) | ((poly[i + 1] & 0x0F) << 4))
+    return bytes(out)
+
+
+def _ml_sample_in_ball(c_tilde: bytes) -> list[int]:
+    xof = hashlib.shake_256(c_tilde)
+    size = 256
+    while True:
+        buf = xof.digest(size)
+        signs = int.from_bytes(buf[:8], "little")
+        c = [0] * _ML_N
+        pos = 8
+        ok = True
+        for i in range(_ML_N - _ML_TAU, _ML_N):
+            while pos < len(buf) and buf[pos] > i:
+                pos += 1
+            if pos >= len(buf):
+                ok = False
+                break
+            j = buf[pos]
+            pos += 1
+            c[i] = c[j]
+            c[j] = (_ML_Q - 1) if (signs & 1) else 1
+            signs >>= 1
+        if ok:
+            return c
+        size *= 2
+
+
+def _ml_center(val: int) -> int:
+    v = val % _ML_Q
+    return v - _ML_Q if v > _ML_HALF_Q else v
+
+
+def _ml_max_inf(vec: list[list[int]]) -> int:
+    return max(abs(_ml_center(c)) for poly in vec for c in poly)
+
+
+def _ml_pack_z(z_vec: list[list[int]]) -> bytes:
+    out = bytearray()
+    for poly in z_vec:
+        for i in range(0, _ML_N, 2):
+            v0 = _ML_GAMMA1 - _ml_center(poly[i])
+            v1 = _ML_GAMMA1 - _ml_center(poly[i + 1])
+            out.append(v0 & 0xFF)
+            out.append((v0 >> 8) & 0xFF)
+            out.append(((v0 >> 16) & 0x0F) | ((v1 & 0x0F) << 4))
+            out.append((v1 >> 4) & 0xFF)
+            out.append((v1 >> 12) & 0xFF)
+    return bytes(out)
+
+
+def _ml_pack_hint(h_vec: list[list[int]]) -> bytes:
+    out = bytearray(_ML_OMEGA + _ML_K)
+    idx = 0
+    for i, poly in enumerate(h_vec):
+        for j, bit in enumerate(poly):
+            if bit:
+                out[idx] = j
+                idx += 1
+        out[_ML_OMEGA + i] = idx
+    return bytes(out)
+
+
+class MLDSA87PrivateKey:
+    """Minimal deterministic FIPS 204 ML-DSA-87 signer using Python stdlib."""
+
+    def __init__(self, seed: bytes) -> None:
+        if len(seed) != 32:
+            raise ValueError("ML-DSA-87 seed must be 32 bytes")
+        expanded = hashlib.shake_256(seed + bytes([_ML_K, _ML_L])).digest(128)
+        rho = expanded[:32]
+        rho_prime = expanded[32:96]
+        self._k_seed = expanded[96:128]
+        self._a_hat = [
+            [_ml_rej_ntt_poly(rho, s, r) for s in range(_ML_L)]
+            for r in range(_ML_K)
+        ]
+        s1 = [_ml_rej_bounded_poly(rho_prime, r) for r in range(_ML_L)]
+        s2 = [_ml_rej_bounded_poly(rho_prime, _ML_L + r) for r in range(_ML_K)]
+        self._s1_hat = [_ml_ntt(p) for p in s1]
+        self._s2_hat = [_ml_ntt(p) for p in s2]
+        as1_hat = _ml_mat_vec_mul_ntt(self._a_hat, self._s1_hat)
+        t = [_ml_poly_add(_ml_inv_ntt(p), s2_i) for p, s2_i in zip(as1_hat, s2)]
+        t1_vec: list[list[int]] = []
+        t0_vec: list[list[int]] = []
+        for poly in t:
+            p1, p0 = _ml_power2round(poly)
+            t1_vec.append(p1)
+            t0_vec.append(p0)
+        self._t0_hat = [_ml_ntt(p) for p in t0_vec]
+        self._public = rho + _ml_pack_t1(t1_vec)
+        self._tr = hashlib.shake_256(self._public).digest(64)
+
+    @classmethod
+    def from_seed_bytes(cls, seed: bytes) -> MLDSA87PrivateKey:
+        return cls(seed)
+
+    def public_bytes_raw(self) -> bytes:
+        return self._public
+
+    def sign(self, message: bytes) -> bytes:
+        # Pure ML-DSA-87 (FIPS 204 Algorithm 2 with empty context string).
+        m_prime = b"\x00\x00" + message
+        mu = hashlib.shake_256(self._tr + m_prime).digest(64)
+        rho_pp = hashlib.shake_256(self._k_seed + bytes(32) + mu).digest(64)
+        kappa = 0
+        while True:
+            y = _ml_expand_mask(rho_pp, kappa)
+            kappa += _ML_L
+            y_hat = [_ml_ntt(p) for p in y]
+            w = [_ml_inv_ntt(p) for p in _ml_mat_vec_mul_ntt(self._a_hat, y_hat)]
+            w1 = [[_ml_decompose(c)[0] for c in poly] for poly in w]
+            c_tilde = hashlib.shake_256(mu + _ml_w1_encode(w1)).digest(64)
+            c_hat = _ml_ntt(_ml_sample_in_ball(c_tilde))
+            cs1 = [_ml_inv_ntt(_ml_poly_mul_ntt(c_hat, p)) for p in self._s1_hat]
+            z = [_ml_poly_add(y_i, cs1_i) for y_i, cs1_i in zip(y, cs1)]
+            if _ml_max_inf(z) >= _ML_GAMMA1 - _ML_BETA:
+                continue
+            cs2 = [_ml_inv_ntt(_ml_poly_mul_ntt(c_hat, p)) for p in self._s2_hat]
+            w_minus_cs2 = [_ml_poly_sub(w_i, cs2_i) for w_i, cs2_i in zip(w, cs2)]
+            r0_max = max(abs(_ml_decompose(c)[1]) for poly in w_minus_cs2 for c in poly)
+            if r0_max >= _ML_GAMMA2 - _ML_BETA:
+                continue
+            ct0 = [_ml_inv_ntt(_ml_poly_mul_ntt(c_hat, p)) for p in self._t0_hat]
+            if _ml_max_inf(ct0) >= _ML_GAMMA2:
+                continue
+            h_vec: list[list[int]] = []
+            hint_weight = 0
+            for wm_i, ct0_i in zip(w_minus_cs2, ct0):
+                h_poly: list[int] = []
+                for r_val, ct0_val in zip(wm_i, ct0_i):
+                    r1, _ = _ml_decompose((r_val + ct0_val) % _ML_Q)
+                    v1, _ = _ml_decompose(r_val)
+                    bit = 1 if r1 != v1 else 0
+                    h_poly.append(bit)
+                    hint_weight += bit
+                h_vec.append(h_poly)
+            if hint_weight > _ML_OMEGA:
+                continue
+            return c_tilde + _ml_pack_z(z) + _ml_pack_hint(h_vec)
+
+
 ZERO = bytes(48)
 PROFILE = wire.PROFILE_STRICT
 ALG = b"ML-DSA-87"
-SIGNER = bytes([77]) * 48
 DOMAIN = bytes([0xD0]) * 16
 JOURNAL = bytes([0x33]) * 16
 REPOSITORY = bytes([0x44]) * 16
@@ -32,6 +442,52 @@ ORIGIN = b"m7-protected-journey/publication-log"
 POLICY_ID = bytes([31]) * 48
 POLICY_BYTES = b"m7 protected journey policy: witness evidence required\n"
 POLICY_DIGEST = wire.canonical_policy_digest(POLICY_BYTES)
+ANCHOR_BYTES = b"pqvcs/m7-journey-anchor/v1\x00pinned"
+PUBLISHER_NOTE_KEY_NAME = b"m7-journey-publisher"
+WITNESS_TRUST_ANCHORS_TAG = b"pqvcs/witness-trust-anchors/v1\x00"
+STRICT_WITNESS_TAG = b"pqvcs/strict-witness/v1\x00"
+NOTE_ALG_ED25519 = 1
+
+
+def seed32(label: str) -> bytes:
+    return hashlib.sha256(b"pqvcs/m7-journey-key-seed/v1\x00" + label.encode("ascii")).digest()
+
+
+_MLDSA_KEY_CACHE: dict[str, tuple[MLDSA87PrivateKey, bytes]] = {}
+_ED25519_KEY_CACHE: dict[str, tuple[Ed25519PrivateKey, bytes]] = {}
+
+
+def mldsa_keypair(label: str) -> tuple[MLDSA87PrivateKey, bytes]:
+    cached = _MLDSA_KEY_CACHE.get(label)
+    if cached is not None:
+        return cached
+    sk = MLDSA87PrivateKey.from_seed_bytes(seed32(label))
+    pk = sk.public_bytes_raw()
+    _MLDSA_KEY_CACHE[label] = (sk, pk)
+    return sk, pk
+
+
+def ed25519_keypair(label: str) -> tuple[Ed25519PrivateKey, bytes]:
+    cached = _ED25519_KEY_CACHE.get(label)
+    if cached is not None:
+        return cached
+    sk = Ed25519PrivateKey.from_private_bytes(seed32(label))
+    pk = sk.public_bytes_raw()
+    _ED25519_KEY_CACHE[label] = (sk, pk)
+    return sk, pk
+
+
+def component_key_id(alg: bytes, pk: bytes) -> bytes:
+    return wire.sha384(wire.b_bytes(alg) + wire.b_bytes(pk))
+
+
+def typed_pk(alg: bytes, pk: bytes) -> bytes:
+    return wire.b_bytes(alg) + wire.b_bytes(pk)
+
+
+POLICY_PUBLISHER_SK, POLICY_PUBLISHER_PK = mldsa_keypair("policy-publisher")
+SIGNER = component_key_id(ALG, POLICY_PUBLISHER_PK)
+PUBLISHER_NOTE_SK, PUBLISHER_NOTE_PK = ed25519_keypair("publisher-note")
 
 
 def put_obj(root: Path, data: bytes) -> str:
@@ -44,33 +500,38 @@ def put_obj(root: Path, data: bytes) -> str:
     return name
 
 
-def corpus_operator_keys() -> list[tuple[bytes, bytes]]:
-    """Reuse valid typed public keys from the pinned strict corpus roster."""
-    manifest = HERE / "wire-vectors" / "manifest.json"
-    data = json.loads(manifest.read_text(encoding="utf-8"))
-    roster = bytes.fromhex(data["objects"]["strict/roster/epoch0"]["bytesHex"])
-    decoded = wire.decode_roster(roster)
-    return [(bytes(x["strictTypedPK"]), bytes(x["monitorTypedPK"])) for x in decoded["operators"]]
+def operator_version(index: int, epoch: int) -> int:
+    # Rotate operator 4 at epoch 1 and operator 2 at epoch 2.
+    if index == 4 and epoch >= 1:
+        return 1
+    if index == 2 and epoch >= 2:
+        return 1
+    return 0
+
+
+def operator_note_key_name(index: int, version: int) -> bytes:
+    return f"note-op{index}-v{version}".encode("ascii")
+
+
+def operator_keys(index: int, version: int) -> tuple[MLDSA87PrivateKey, bytes, bytes, Ed25519PrivateKey, bytes]:
+    strict_sk, strict_pk = mldsa_keypair(f"op{index}-strict-v{version}")
+    _, monitor_pk = mldsa_keypair(f"op{index}-monitor-v{version}")
+    note_sk, note_pk = ed25519_keypair(f"op{index}-note-v{version}")
+    return strict_sk, strict_pk, monitor_pk, note_sk, note_pk
 
 
 def operators(epoch: int) -> list[dict[str, object]]:
     out = []
-    keys = corpus_operator_keys()
     for index in range(1, 5):
-        # Rotate operator 4's note key at epoch 1 and operator 2's at epoch 2.
-        version = 0
-        if index == 4 and epoch >= 1:
-            version = 1
-        if index == 2 and epoch >= 2:
-            version = 1
+        version = operator_version(index, epoch)
         operator_id = bytes([0xA0 + index]) + bytes(15)
-        strict_pk, monitor_pk = keys[index - 1]
+        _, strict_pk, monitor_pk, _, _ = operator_keys(index, version)
         out.append(
             {
                 "operatorID": operator_id,
-                "strictTypedPK": strict_pk,
-                "monitorTypedPK": monitor_pk,
-                "c2spNoteKeys": [f"note-op{index}-v{version}".encode("ascii")],
+                "strictTypedPK": typed_pk(ALG, strict_pk),
+                "monitorTypedPK": typed_pk(ALG, monitor_pk),
+                "c2spNoteKeys": [operator_note_key_name(index, version)],
                 "quorum": 3,
                 "faultF": 1,
             }
@@ -80,6 +541,78 @@ def operators(epoch: int) -> list[dict[str, object]]:
 
 def operator_ids() -> list[bytes]:
     return [bytes([0xA0 + index]) + bytes(15) for index in range(1, 5)]
+
+
+def sign_c2sp_note(
+    origin: bytes,
+    tree_size: int,
+    tree_root: bytes,
+    signers: list[tuple[bytes, Ed25519PrivateKey, bytes]],
+) -> tuple[bytes, bytes]:
+    root_b64 = base64.b64encode(tree_root).decode("ascii")
+    note_text = f"{origin.decode('ascii')}\n{tree_size}\n{root_b64}\n".encode("utf-8")
+    out = bytearray(note_text)
+    out += b"\n"
+    for key_name, sk, pk in signers:
+        key_hash = hashlib.sha256(key_name + b"\n\x01" + pk).digest()[:4]
+        sig = sk.sign(note_text)
+        sig_b64 = base64.b64encode(key_hash + sig).decode("ascii")
+        out += f"\u2014 {key_name.decode('ascii')} {sig_b64}\n".encode("utf-8")
+    return note_text, bytes(out)
+
+
+def encode_strict_item(
+    *,
+    operator_id: bytes,
+    strict_sk: MLDSA87PrivateKey,
+    strict_pk: bytes,
+    roster_epoch: int,
+    tree_size: int,
+    strict_head: bytes,
+    note_text: bytes,
+) -> bytes:
+    key_id = component_key_id(ALG, strict_pk)
+    payload = bytearray(STRICT_WITNESS_TAG)
+    payload += wire.signed_header(PROFILE, ALG, [key_id])
+    payload += wire.d16(operator_id)
+    payload += wire.u64(roster_epoch)
+    payload += wire.d16(DOMAIN)
+    payload += wire.d16(PUBLICATION_LOG)
+    payload += wire.u64(1)
+    payload += wire.u64(tree_size)
+    payload += wire.id384(wire.SHA384_ALG, strict_head)
+    payload += wire.u64(0)
+    payload += wire.id384(wire.SHA384_ALG, ZERO)
+    payload += wire.id384(wire.SHA384_ALG, strict_head)
+    payload += wire.b_bytes(ORIGIN)
+    payload += wire.u64(tree_size)
+    payload += wire.b_bytes(wire.sha384(note_text))
+    payload_bytes = bytes(payload)
+    signature = strict_sk.sign(payload_bytes)
+    return wire.signature_carrier(payload_bytes, ALG, signature)
+
+
+def encode_witness_trust_anchors(genesis_roster_digest: bytes) -> bytes:
+    note_keys: dict[bytes, bytes] = {PUBLISHER_NOTE_KEY_NAME: PUBLISHER_NOTE_PK}
+    for index in range(1, 5):
+        for version in (0, 1):
+            _, _, _, _, note_pk = operator_keys(index, version)
+            note_keys[operator_note_key_name(index, version)] = note_pk
+
+    out = bytearray(WITNESS_TRUST_ANCHORS_TAG)
+    out += wire.k48(genesis_roster_digest)
+    out += wire.k48(wire.sha384(ANCHOR_BYTES))
+    out += wire.u64(2)  # Profile::Strict
+    out += wire.n32(1)
+    out += wire.b_bytes(ALG) + wire.b_bytes(POLICY_PUBLISHER_PK)
+    out += wire.b_bytes(PUBLISHER_NOTE_KEY_NAME)
+    sorted_names = sorted(note_keys.keys())
+    out += wire.n32(len(sorted_names))
+    for name in sorted_names:
+        out += wire.b_bytes(name)
+        out += wire.u64(NOTE_ALG_ED25519)
+        out += wire.b_bytes(note_keys[name])
+    return bytes(out)
 
 
 def build(args: argparse.Namespace) -> dict[str, object]:
@@ -112,7 +645,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     rosters = [wire.encode_roster(x, operators(x), publication_log=PUBLICATION_LOG, origin=ORIGIN) for x in range(epoch + 1)]
     roster_digests = [wire.sha384(x) for x in rosters]
 
-    transitions: list[bytes] = []
+    transition_payloads: list[bytes] = []
     transition_ids = [ZERO]
     previous_transition = ZERO
     for to_epoch in range(1, epoch + 1):
@@ -140,18 +673,11 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             repository=REPOSITORY,
             target_log=PUBLICATION_LOG,
         )
-        package = wire.encode_transition_package(
-            payload,
-            ALG,
-            b"journey-transition-signature",
-            b"journey-authority-evidence",
-            b"journey-policy-commit-evidence",
-        )
-        transitions.append(package)
+        transition_payloads.append(payload)
         previous_transition = wire.sha384(payload)
         transition_ids.append(previous_transition)
 
-    policy_releases = []
+    policy_releases: list[bytes] = []
     predecessor = ZERO
     for policy_epoch in range(epoch + 1):
         payload = wire.encode_policy_release_payload(
@@ -174,17 +700,32 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             repository=REPOSITORY,
             target_log=PUBLICATION_LOG,
         )
-        policy_releases.append(wire.encode_policy_release_package(payload, ALG, b"journey-policy-signature"))
+        policy_sig = POLICY_PUBLISHER_SK.sign(payload)
+        policy_releases.append(wire.encode_policy_release_package(payload, ALG, policy_sig))
         predecessor = POLICY_DIGEST
+
+    transitions: list[bytes] = []
+    for to_epoch in range(1, epoch + 1):
+        payload = transition_payloads[to_epoch - 1]
+        transition_sig = POLICY_PUBLISHER_SK.sign(payload)
+        package = wire.encode_transition_package(
+            payload,
+            ALG,
+            transition_sig,
+            prior_receipts[to_epoch - 1],
+            policy_releases[to_epoch],
+        )
+        transitions.append(package)
 
     ids = operator_ids()
     policy_pin = {"policyID": POLICY_ID, "policyDigest": POLICY_DIGEST, "epoch": epoch, "version": epoch + 1}
     roster_pin = {"rosterDigest": roster_digests[epoch], "epoch": epoch, "quorum": 3, "faultF": 1, "operators": ids}
     strict_head = wire.sha384(b"strict-head-" + git_evidence)
+    tree_root = wire.sha256(git_evidence)
     publication_pin = {
         "origin": ORIGIN,
         "treeSize": args.tree_size,
-        "treeRoot": wire.sha256(git_evidence),
+        "treeRoot": tree_root,
         "strictHeads": [strict_head],
     }
     request = wire.encode_witness_request(
@@ -193,6 +734,29 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         roster_pin=roster_pin,
         publication_pin=publication_pin,
     )
+    note_signers: list[tuple[bytes, Ed25519PrivateKey, bytes]] = [
+        (PUBLISHER_NOTE_KEY_NAME, PUBLISHER_NOTE_SK, PUBLISHER_NOTE_PK)
+    ]
+    strict_items: list[bytes] = []
+    for index in range(1, 4):
+        version = operator_version(index, epoch)
+        _, _, _, note_sk, note_pk = operator_keys(index, version)
+        note_signers.append((operator_note_key_name(index, version), note_sk, note_pk))
+    note_text, signed_note = sign_c2sp_note(ORIGIN, args.tree_size, tree_root, note_signers)
+    for index in range(1, 4):
+        version = operator_version(index, epoch)
+        strict_sk, strict_pk, _, _, _ = operator_keys(index, version)
+        strict_items.append(
+            encode_strict_item(
+                operator_id=ids[index - 1],
+                strict_sk=strict_sk,
+                strict_pk=strict_pk,
+                roster_epoch=epoch,
+                tree_size=args.tree_size,
+                strict_head=strict_head,
+                note_text=note_text,
+            )
+        )
     chain_links = prior_receipts[-1:] if epoch else []
     receipt = wire.encode_witness_receipt(
         request_bytes=request,
@@ -200,8 +764,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         roster_pin=roster_pin,
         publication_pin=publication_pin,
         counted_operators=ids[:3],
-        signed_note=b"journey note " + git_evidence,
-        strict_items=[b"journey strict item " + git_evidence],
+        signed_note=signed_note,
+        strict_items=strict_items,
         chain_link_evidence=chain_links,
     )
 
@@ -215,14 +779,15 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         return {"kind": wire.EVIDENCE_KIND[kind], "index": index, "contentID": wire.sha384(data), "inline": data}
 
     entries = [
-        inline("anchor", 0, b"journey trust anchor epoch " + str(epoch).encode("ascii")),
-        inline("checkpoint", 0, b"journey checkpoint " + git_evidence),
-        inline("strict-item", 0, b"journey strict item " + git_evidence),
+        inline("anchor", 0, ANCHOR_BYTES),
+        inline("checkpoint", 0, signed_note),
         inline("git-mapping", 0, git_evidence),
         inline("live-check", 0, b"journey live check " + git_evidence),
         external("request", 0, request),
         external("receipt", 0, receipt),
     ]
+    for index, item in enumerate(strict_items):
+        entries.append(inline("strict-item", index, item))
     for index, data in enumerate(policy_releases):
         entries.append(external("policy-chain", index, data))
     for index, data in enumerate(rosters):
@@ -260,11 +825,13 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         strict=True,
         reconciliation=reconciliation,
     )
+    trust_anchors = encode_witness_trust_anchors(roster_digests[0])
     (outdir / "proof.ocp").write_bytes(proof)
     (outdir / "descriptor.bin").write_bytes(descriptor)
     (outdir / "reconciliation.bin").write_bytes(reconciliation)
     (outdir / "request.bin").write_bytes(request)
     (outdir / "receipt.bin").write_bytes(receipt)
+    (outdir / "trust-anchors.bin").write_bytes(trust_anchors)
     metadata = {
         "epoch": epoch,
         "treeSize": args.tree_size,
@@ -273,6 +840,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         "publicationDigest": digests["publicationDigest"].hex(),
         "envelopeDigest": digests["envelopeDigest"].hex(),
         "gitEvidenceDigest": wire.sha384(git_evidence).hex(),
+        "trustAnchorsDigest": wire.sha384(trust_anchors).hex(),
         "evaluationTimeMs": args.evaluation_time,
         "objectCount": len(list(objects.iterdir())),
     }
@@ -328,6 +896,9 @@ def build_substituted(args: argparse.Namespace) -> dict[str, object]:
     put_obj(objects, donor_receipt)
     (outdir / "proof.ocp").write_bytes(proof)
     (outdir / "descriptor.bin").write_bytes(descriptor)
+    base_trust_anchors = Path(args.base_descriptor).parent / "trust-anchors.bin"
+    if base_trust_anchors.is_file():
+        shutil.copy2(base_trust_anchors, outdir / "trust-anchors.bin")
     metadata = {
         "substituted": True,
         "evaluationTimeMs": args.evaluation_time,

@@ -1,0 +1,180 @@
+{
+  "auditRange": {
+    "baseline": "eb40fc0fcc5f58a5babf68b003487a28010100af",
+    "candidate": "1fe32f44523ceb7b219a32198729b637128b9941"
+  },
+  "boundary": "synthetic-local-only; G1 closed; G3 ineligible; no external tenant data; no 1.0 freeze claim",
+  "changedFiles": [
+    "Cargo.lock",
+    "crates/pqvcs-hosted-service/src/bin/m8_service_ext/w3_life_exit.rs",
+    "crates/pqvcs-hosted-service/src/bin/pqvcs_m8_production_service.rs",
+    "crates/pqvcs-hosted-service/src/daemon_backup.rs",
+    "crates/pqvcs-hosted-service/src/lib.rs",
+    "crates/pqvcs-hosted-service/src/operations.rs",
+    "crates/pqvcs-hosted-service/tests/m8_functional_acceptance.rs",
+    "crates/pqvcs-hosted-service/tests/m8_lifecycle.rs",
+    "crates/pqvcs-hosted-service/tests/m8_transactional_control_plane.rs",
+    "crates/pqvcs-hosted-store/Cargo.toml",
+    "crates/pqvcs-hosted-store/src/lib.rs",
+    "crates/pqvcs-hosted-store/src/transaction.rs",
+    "crates/pqvcs-hosted-store/tests/m8_transaction_live_postgres.rs",
+    "docs/m8/integration-port-registration-map.json",
+    "scripts/m8-functional-acceptance.py",
+    "scripts/m8-store-rollback-prequal.py"
+  ],
+  "generatedAtMs": 1797806751930,
+  "inputs": [
+    {
+      "bytes": 48636,
+      "changedInRange": true,
+      "path": "Cargo.lock",
+      "sha384": "sha384:50a6f2ca82f520cc452283bd3aa7994e6fa0d696fede11d6ece140265280fb346890775f91ec2db80c02b802b7d9c461"
+    },
+    {
+      "bytes": 4727,
+      "changedInRange": false,
+      "path": "Cargo.toml",
+      "sha384": "sha384:3c2c51b7a979d644463a876ba8720e123b7cade52a44ecd1b7c30a42707aea35b9a8f5fdceed996876585b57bb6310f4"
+    },
+    {
+      "bytes": 11913,
+      "changedInRange": true,
+      "path": "crates/pqvcs-hosted-service/src/bin/m8_service_ext/w3_life_exit.rs",
+      "sha384": "sha384:b3d5396e3eba8e359badb77457dff6331936b6522f5b76ccffd5ba5d83de0de6c12f59f48f21ed316831cdef33c45a92"
+    },
+    {
+      "bytes": 219917,
+      "changedInRange": true,
+      "path": "crates/pqvcs-hosted-service/src/bin/pqvcs_m8_production_service.rs",
+      "sha384": "sha384:af6c12ec922370e4119774c6502279c8e33803c604594dc4cf1a189e491d8091a3fcb534928bea7bdb1d2f0dfcf7c3a1"
+    },
+    {
+      "bytes": 44777,
+      "changedInRange": true,
+      "path": "crates/pqvcs-hosted-service/src/daemon_backup.rs",
+      "sha384": "sha384:2fbfb8d77581ad85fb28f83790a1bf58415f3114cea6eb6bc9af675ac1b84108f74d0a5925342cea4147f334219e2e90"
+    },
+    {
+      "bytes": 153522,
+      "changedInRange": true,
+      "path": "crates/pqvcs-hosted-service/src/lib.rs",
+      "sha384": "sha384:534275e912de5fd156218dca9050a3294c97bfc378ca370a3d5ab6af59e2142541b17bbf11e04f63cdf10f7e5daa4201"
+    },
+    {
+      "bytes": 36065,
+      "changedInRange": true,
+      "path": "crates/pqvcs-hosted-service/src/operations.rs",
+      "sha384": "sha384:24f15a295ee4c3a91b9e0dee1ba71f3f3138f0387734b1193ac6a39cc504a5789942285de4073ec9a5a191b39eb8b055"
+    },
+    {
+      "bytes": 83363,
+      "changedInRange": true,
+      "path": "crates/pqvcs-hosted-service/tests/m8_functional_acceptance.rs",
+      "sha384": "sha384:7a5cf62be7b09f5b443d7c3e4646dccfccc27afd9c10822d425f75f6643b606711cb3ec7be7e469af165c5bc1055f676"
+    },
+    {
+      "bytes": 62160,
+      "changedInRange": true,
+      "path": "crates/pqvcs-hosted-service/tests/m8_lifecycle.rs",
+      "sha384": "sha384:2755f698cea636f5aaa3db3f990b700c53feeaaaf0288be915d0ba56d1043bd55ac8d22c27c55f6bf1cc151da82ee21a"
+    },
+    {
+      "bytes": 44612,
+      "changedInRange": true,
+      "path": "crates/pqvcs-hosted-service/tests/m8_transactional_control_plane.rs",
+      "sha384": "sha384:67a5f150c0b6ab4df272435105f7c6660d84b9a4b0186fbab84bae3e9562928e174a56a0ee7ca9ccf553bbd5974f03a8"
+    },
+    {
+      "bytes": 458,
+      "changedInRange": true,
+      "path": "crates/pqvcs-hosted-store/Cargo.toml",
+      "sha384": "sha384:59955687b4f70de3cc92027035e6df8ccb4fa405268d383eac78e07e31439b9cbb316de21fd67936f6da29dc80821ca1"
+    },
+    {
+      "bytes": 50589,
+      "changedInRange": true,
+      "path": "crates/pqvcs-hosted-store/src/lib.rs",
+      "sha384": "sha384:3dc975f3eefb199bcbddaa653af020e960ac65fcee62f56963662bfae2df856cbcc40b0b131e722fdb89b470c58b5694"
+    },
+    {
+      "bytes": 80036,
+      "changedInRange": true,
+      "path": "crates/pqvcs-hosted-store/src/transaction.rs",
+      "sha384": "sha384:1d467d2a3ee22808db883eaf011929da7a0cb3642a9f82bb50225e2bc56589854082d68e5123ec32de7ac5d65a7288d3"
+    },
+    {
+      "bytes": 24128,
+      "changedInRange": true,
+      "path": "crates/pqvcs-hosted-store/tests/m8_transaction_live_postgres.rs",
+      "sha384": "sha384:057d8ae8e4207ddecec558f97d85ea78fb88f1e4a00ea0675b35d1a1e71d125a6abe34684d6b6e8a6200526b46f6144a"
+    },
+    {
+      "bytes": 4612,
+      "changedInRange": false,
+      "path": "deny.toml",
+      "sha384": "sha384:6ee6a683575f8a2f6af8148493d31d123f54d82aa9dcc4922d0436d23fa9158fcfb88eb8e79c949154bec810472a2b23"
+    },
+    {
+      "bytes": 11127,
+      "changedInRange": false,
+      "path": "docs/m8/audit-wire-input-manifest.json",
+      "sha384": "sha384:423f8921de08e34ed202967714c157a916a29afc75d26698e26e74591d76212bf61194dbbb7690f1b57ca35cbb8b3d3a"
+    },
+    {
+      "bytes": 154903,
+      "changedInRange": false,
+      "path": "docs/m8/compatibility-manifest.json",
+      "sha384": "sha384:ad90236fcb00d8984c4539884718c01a831afa98c1ee9a6d3f264c4105f97ab47b8b965f4d15cbed623106e1fef9f870"
+    },
+    {
+      "bytes": 962,
+      "changedInRange": false,
+      "path": "docs/m8/compatibility-matrix-pins.json",
+      "sha384": "sha384:3399d3f222f315bca666a0e34c251564d2c5e1e392943d619576d80dd1f031ffce85ddc1bfeb37764ee0e745b3d83656"
+    },
+    {
+      "bytes": 150845,
+      "changedInRange": false,
+      "path": "docs/m8/compatibility-vectors/manifest.json",
+      "sha384": "sha384:a25222aa01956f6141139f45d0c7156e4caf5903b29e07f5893c5acc30284c87ec5df3041f597865f6bfd777ac58de49"
+    },
+    {
+      "bytes": 89229,
+      "changedInRange": false,
+      "path": "docs/m8/independent_reader.py",
+      "sha384": "sha384:b033d9d8c05e29b2b429786373d704ee996e64a65fa09a9455ba61b7b29389de5207868435edf036a9aa4d9ab9d89c25"
+    },
+    {
+      "bytes": 37441,
+      "changedInRange": true,
+      "path": "docs/m8/integration-port-registration-map.json",
+      "sha384": "sha384:250ecbc078ab67e49366998fdf3ee3a8c7e11a18299dac5302496e53a2a630779ef9196388d4c85a40bf7d45d9697138"
+    },
+    {
+      "bytes": 123636,
+      "changedInRange": false,
+      "path": "scripts/m8-check.py",
+      "sha384": "sha384:7473725865536fc9decf62a74ebe883bf373954dedb8d6b825ca18225d5b03d78128593df0bbfdf974288f905f4a2e96"
+    },
+    {
+      "bytes": 20347,
+      "changedInRange": true,
+      "path": "scripts/m8-functional-acceptance.py",
+      "sha384": "sha384:6de78de0fa999ec1db65eedfc5d8e78438f466e3ab24597e1550179a9a068be734611fdd00342ac8cd9a8ebf5b2b5fa1"
+    },
+    {
+      "bytes": 23255,
+      "changedInRange": true,
+      "path": "scripts/m8-store-rollback-prequal.py",
+      "sha384": "sha384:f5683c9ca44740093d7ae9e2765c5d9491ab3ec6b24b865f3a856db883ee3db969644c369efdd37dea772e56208bb59f"
+    },
+    {
+      "bytes": 46731,
+      "changedInRange": false,
+      "path": "supply-chain/approved-graph.toml",
+      "sha384": "sha384:010050e24adef32a199fadb0a238747f52e4412f88046d5aee7265156a4e6bb8b0b3747908ec04e609c94f8bc97d7505"
+    }
+  ],
+  "schema": "pqvcs/m8-audit-exact-candidate-input-manifest/v1",
+  "sourceDirty": false
+}

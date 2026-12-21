@@ -144,11 +144,96 @@ fn safe_extension(repo_path: &[u8]) -> Option<&str> {
     std::str::from_utf8(ext).ok()
 }
 
-fn temp_file_name(stem: &str, ext: Option<&str>) -> String {
-    match ext {
-        Some(ext) => format!("{stem}.{ext}"),
-        None => stem.to_owned(),
+/// Extracts a sanitized ASCII filename stem (up to 48 bytes) from a
+/// repository-relative path so temporary merge files preserve file context in
+/// editor tab titles without introducing unsafe path characters.
+fn safe_stem(repo_path: &[u8]) -> Option<String> {
+    let leaf = repo_path.rsplit(|&b| b == b'/').next()?;
+    let raw_stem = match safe_extension(repo_path) {
+        Some(_) => {
+            let dot = leaf.iter().rposition(|&b| b == b'.')?;
+            leaf.get(..dot)?
+        }
+        None => leaf,
+    };
+
+    let mut out = String::new();
+    let mut prev_underscore = false;
+    for &b in raw_stem {
+        if out.len() >= 48 {
+            break;
+        }
+        if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {
+            let is_underscore = b == b'_';
+            if is_underscore && (out.is_empty() || prev_underscore) {
+                continue;
+            }
+            out.push(char::from(b));
+            prev_underscore = is_underscore;
+        } else if !out.is_empty() && !prev_underscore {
+            out.push('_');
+            prev_underscore = true;
+        }
     }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() || is_windows_reserved_stem(&out) {
+        return None;
+    }
+    Some(out)
+}
+
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn temp_file_name(stem: Option<&str>, role: &str, ext: Option<&str>) -> String {
+    match (stem, ext) {
+        (Some(stem), Some(ext)) => format!("{stem}.{role}.{ext}"),
+        (Some(stem), None) => format!("{stem}.{role}"),
+        (None, Some(ext)) => format!("{role}.{ext}"),
+        (None, None) => role.to_owned(),
+    }
+}
+
+/// Validates `--tool <tool>` and `$ORD_MERGETOOL` up front without creating
+/// temporary files or mutating repository state.
+pub(crate) fn validate_tool(tool: &str) -> Result<(), CliError> {
+    let env_template = crate::env::var(MERGETOOL_ENV).ok();
+    let dummy = MergePaths {
+        base: PathBuf::from("base"),
+        current: PathBuf::from("current"),
+        other: PathBuf::from("other"),
+        output: PathBuf::from("output"),
+    };
+    let _ = build_launch_spec(tool, env_template.as_deref(), &dummy)?;
+    Ok(())
 }
 
 /// Resolves `--tool <tool>` and optional `$ORD_MERGETOOL` into a concrete
@@ -161,7 +246,7 @@ pub(crate) fn build_launch_spec(
     let trimmed = tool.trim();
     if trimmed.is_empty() {
         return Err(CliError::Resolve(format!(
-            "merge tool name cannot be empty; supported presets: {} (or set ${MERGETOOL_ENV})",
+            "merge tool name cannot be empty; supported presets: {}, or use 'custom'/'env' with ${MERGETOOL_ENV}",
             PRESET_NAMES.join(", ")
         )));
     }
@@ -170,18 +255,17 @@ pub(crate) fn build_launch_spec(
         return Ok(spec);
     }
 
-    if let Some(template) = env_template.map(str::trim).filter(|s| !s.is_empty()) {
-        return parse_template_spec(template, paths);
-    }
-
     if matches!(trimmed, "custom" | "env") {
+        if let Some(template) = env_template.map(str::trim).filter(|s| !s.is_empty()) {
+            return parse_template_spec(template, paths);
+        }
         return Err(CliError::Resolve(format!(
             "--tool {trimmed} requires ${MERGETOOL_ENV} to be set (for example: ORD_MERGETOOL='mytool $BASE $LOCAL $REMOTE $MERGED')"
         )));
     }
 
     Err(CliError::Resolve(format!(
-        "unknown merge tool '{}'; supported presets: {} (or set ${MERGETOOL_ENV})",
+        "unknown merge tool '{}'; supported presets: {}, or use 'custom'/'env' with ${MERGETOOL_ENV}",
         escape(trimmed.as_bytes()),
         PRESET_NAMES.join(", ")
     )))
@@ -436,11 +520,13 @@ pub(crate) fn run_merge_tool(
     let env_template = crate::env::var(MERGETOOL_ENV).ok();
     let tmp = TempMergeDir::create()?;
     let ext = safe_extension(repo_path);
+    let stem = safe_stem(repo_path);
+    let stem = stem.as_deref();
     let paths = MergePaths {
-        base: tmp.path().join(temp_file_name("base", ext)),
-        current: tmp.path().join(temp_file_name("current", ext)),
-        other: tmp.path().join(temp_file_name("other", ext)),
-        output: tmp.path().join(temp_file_name("output", ext)),
+        base: tmp.path().join(temp_file_name(stem, "base", ext)),
+        current: tmp.path().join(temp_file_name(stem, "current", ext)),
+        other: tmp.path().join(temp_file_name(stem, "other", ext)),
+        output: tmp.path().join(temp_file_name(stem, "output", ext)),
     };
 
     // Validate the tool specification before writing temp files or spawning.
@@ -548,7 +634,7 @@ mod tests {
     #[test]
     fn env_template_without_placeholders_appends_positional_paths() {
         let p = sample_paths();
-        let spec = build_launch_spec("mytool", Some("/usr/local/bin/mymerge"), &p).unwrap();
+        let spec = build_launch_spec("env", Some("/usr/local/bin/mymerge"), &p).unwrap();
         assert_eq!(spec.program, OsString::from("/usr/local/bin/mymerge"));
         assert_eq!(
             spec.args,
@@ -568,6 +654,28 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("vimdiff"), "{msg}");
         assert!(msg.contains("ORD_MERGETOOL"), "{msg}");
+        assert!(msg.contains("custom"), "{msg}");
+    }
+
+    #[test]
+    fn unknown_tool_with_env_set_still_fails_fast() {
+        let p = sample_paths();
+        let err = build_launch_spec("vimdif", Some("/usr/local/bin/mymerge"), &p).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("unknown merge tool 'vimdif'"), "{msg}");
+        assert!(msg.contains("custom"), "{msg}");
+        assert!(msg.contains("ORD_MERGETOOL"), "{msg}");
+    }
+
+    #[test]
+    fn custom_and_env_without_env_var_fail_actionably() {
+        let p = sample_paths();
+        for selector in ["custom", "env"] {
+            let err = build_launch_spec(selector, None, &p).unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains(selector), "{msg}");
+            assert!(msg.contains("ORD_MERGETOOL"), "{msg}");
+        }
     }
 
     #[test]
@@ -577,5 +685,24 @@ mod tests {
         assert_eq!(safe_extension(b"foo.tar.gz"), Some("gz"));
         assert_eq!(safe_extension(b"weird.a/b"), None);
         assert_eq!(safe_extension(b"bad.ex!"), None);
+    }
+
+    #[test]
+    fn safe_stem_and_temp_file_name_include_sanitized_repo_context() {
+        assert_eq!(safe_stem(b"src/main.rs").as_deref(), Some("main"));
+        assert_eq!(safe_stem(b"Makefile").as_deref(), Some("Makefile"));
+        assert_eq!(safe_stem(b"foo.tar.gz").as_deref(), Some("foo_tar"));
+        assert_eq!(safe_stem(b"dir/my file!.txt").as_deref(), Some("my_file"));
+        assert_eq!(safe_stem(b".gitignore"), None);
+        assert_eq!(safe_stem(b"CON.txt"), None);
+        assert_eq!(
+            temp_file_name(safe_stem(b"src/main.rs").as_deref(), "output", Some("rs")),
+            "main.output.rs"
+        );
+        assert_eq!(
+            temp_file_name(safe_stem(b"Makefile").as_deref(), "base", None),
+            "Makefile.base"
+        );
+        assert_eq!(temp_file_name(None, "base", Some("rs")), "base.rs");
     }
 }
