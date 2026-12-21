@@ -4,6 +4,7 @@
 pub mod agent;
 pub mod config;
 pub mod duplicate;
+pub mod evolog;
 pub mod file;
 pub(crate) mod file_diff;
 pub(crate) mod file_search;
@@ -15,6 +16,7 @@ pub mod log;
 pub(crate) mod log_graph;
 pub mod merge;
 pub(crate) mod mergetool;
+pub mod op;
 pub mod proof_create;
 pub(crate) mod proof_output;
 pub mod proof_protect;

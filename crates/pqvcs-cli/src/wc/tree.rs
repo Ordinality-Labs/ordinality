@@ -474,6 +474,22 @@ impl<'a> TreeCache<'a> {
         Ok(out)
     }
 
+    /// Structurally diffs an empty tree against `new_root` under
+    /// [`EmptyDirs::Keep`] semantics and [`TreeBudget`] limits, without
+    /// requiring an empty tree object in the store.
+    pub(crate) fn diff_from_empty(
+        &mut self,
+        new_root: &ObjectId,
+    ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
+        let mut out = BTreeMap::new();
+        let new = self.load(new_root)?;
+        let budget = TreeBudget::default();
+        self.collect_tree_leaves(&new, b"", 0, true, &budget, &mut |path, diff| {
+            out.insert(path, diff);
+        })?;
+        Ok(out)
+    }
+
     /// Structurally diffs two root trees under [`EmptyDirs::Keep`] semantics,
     /// inserting every changed path into `out`.
     pub(crate) fn diff_paths_into(

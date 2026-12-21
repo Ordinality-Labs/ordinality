@@ -2,6 +2,7 @@
 
 mod cli_agent_inspect;
 mod cli_context_and_config;
+mod cli_evolog_op;
 mod cli_file;
 mod cli_git_colocate;
 mod cli_git_export;

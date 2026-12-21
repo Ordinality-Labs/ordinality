@@ -20,6 +20,8 @@ pub(crate) struct GraphNode {
     pub is_working_copy: bool,
     /// Formatted revision metadata line (without leading graph prefix).
     pub row: String,
+    /// Optional detail lines (such as `--stat` paths) rendered beneath `row`.
+    pub extra_lines: Vec<String>,
 }
 
 /// Renders `nodes` (in topological order, children before parents) with an
@@ -52,6 +54,21 @@ pub(crate) fn render(nodes: &[GraphNode]) -> String {
             }
         }
         let _ = writeln!(out, "{prefix}{}", node.row);
+
+        if !node.extra_lines.is_empty() {
+            let mut cont_prefix = String::with_capacity(lanes.len().saturating_mul(2));
+            let col_continues = !is_last && !node.parents.is_empty();
+            for c in 0..lanes.len() {
+                if c == col && !col_continues {
+                    cont_prefix.push_str("  ");
+                } else {
+                    cont_prefix.push_str("| ");
+                }
+            }
+            for extra in &node.extra_lines {
+                let _ = writeln!(out, "{cont_prefix}  {extra}");
+            }
+        }
 
         if is_last {
             break;
@@ -229,6 +246,7 @@ mod tests {
             parents: parents.iter().map(|p| id(p)).collect(),
             is_working_copy: wc,
             row: label.to_owned(),
+            extra_lines: Vec::new(),
         }
     }
 

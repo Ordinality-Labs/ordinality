@@ -149,6 +149,15 @@ pub(crate) fn open_index(repo: &Repo) -> Result<OpIndex, CliError> {
     Ok(idx)
 }
 
+/// Revision tag for rescue or run-closed Operations.
+pub(crate) fn revision_tag(t: u64) -> &'static str {
+    match t {
+        op_type::RESCUE => " [rescue]",
+        op_type::RUN_CLOSED => " [run closed]",
+        _ => "",
+    }
+}
+
 /// What an Operation type is called in listings.
 pub(crate) fn type_name(t: u64) -> String {
     match t {
@@ -525,13 +534,14 @@ impl<'a> Listing<'a> {
                 parents,
                 is_working_copy: working_copy.as_ref() == Some(id),
                 row,
+                extra_lines: Vec::new(),
             });
         }
         Ok(log_graph::render(&nodes))
     }
 
     /// Every Operation, newest first, at most `limit`.
-    fn operations(&mut self, limit: usize) -> String {
+    pub(crate) fn operations(&mut self, limit: usize) -> String {
         let mut out = String::new();
         for op in self.idx.ops().iter().rev().take(limit) {
             let time = self.time(op);
@@ -620,12 +630,30 @@ impl<'a> Listing<'a> {
         let Some(op) = self.idx.creator(id) else {
             return (change.time, "unknown signer".to_owned(), "");
         };
-        let tag = match op.op_type {
-            op_type::RESCUE => " [rescue]",
-            op_type::RUN_CLOSED => " [run closed]",
-            _ => "",
-        };
+        let tag = revision_tag(op.op_type);
         (change.time, self.signer(op), tag)
+    }
+
+    /// Human-readable Git sync summary for `op`, if it is a Git import/export.
+    pub(crate) fn git_operation_summary(&self, op: &IndexedOp) -> Option<String> {
+        self.git_operations
+            .get(&op.position)
+            .map(|info| render_git_operation(op.op_type, info))
+    }
+
+    /// Structured Git sync metadata `(commit_count, refs_since_previous_sync)`
+    /// for `op`, if it is a Git import/export.
+    pub(crate) fn git_operation_info(&self, op: &IndexedOp) -> Option<(usize, &[Vec<u8>])> {
+        self.git_operations
+            .get(&op.position)
+            .map(|info| (info.commits, info.refs_since_previous_sync.as_slice()))
+    }
+
+    /// The workload ID for an agent-signed Operation, if its Delegation can
+    /// vouch for one.
+    pub(crate) fn workload_for(&mut self, op: &IndexedOp) -> Option<Vec<u8>> {
+        let run = op.run.as_deref()?;
+        self.workload(op, run)
     }
 
     /// An Operation's signer as listings show it (Requirement 15.2).

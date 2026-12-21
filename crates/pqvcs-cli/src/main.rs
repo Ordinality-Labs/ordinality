@@ -24,12 +24,14 @@ use clap::{ArgAction, Parser, Subcommand};
 use pqvcs_cli::commands::agent::{self, AgentArgs, AgentCommand};
 use pqvcs_cli::commands::config::{self, ConfigCommand};
 use pqvcs_cli::commands::duplicate::{self, DuplicateArgs};
+use pqvcs_cli::commands::evolog::{self, EvologArgs};
 use pqvcs_cli::commands::file::{self, FileAnnotateArgs, FileCommand};
 use pqvcs_cli::commands::git::{self, GitCommand};
 use pqvcs_cli::commands::hosted::{self, HostedCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
 use pqvcs_cli::commands::log::{self, LogArgs};
 use pqvcs_cli::commands::merge::{self, MergeArgs};
+use pqvcs_cli::commands::op::{self, OpCommand};
 use pqvcs_cli::commands::proof_show::{self, ProofCommand};
 use pqvcs_cli::commands::rebase::{self, RebaseArgs};
 use pqvcs_cli::commands::resolve::{self, ResolveArgs};
@@ -92,6 +94,11 @@ enum Command {
     Undo(UndoArgs),
     /// List revisions or operations.
     Log(LogArgs),
+    /// Show how a change evolved across rewrites.
+    Evolog(EvologArgs),
+    /// Inspect the operation log (`log`, `show`, `diff`).
+    #[command(subcommand)]
+    Op(OpCommand),
     /// Show this computer's key, or who changed a path.
     Who(WhoArgs),
     /// Check the whole repository offline.
@@ -133,6 +140,8 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),
         Command::Undo(a) => undo::undo(a, &ctx),
         Command::Log(a) => log::log(a, &ctx),
+        Command::Evolog(a) => evolog::evolog(a, &ctx),
+        Command::Op(command) => op::op(command, &ctx),
         Command::Who(a) => who::who(a, &ctx),
         Command::Verify(a) => verify::verify(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
@@ -150,6 +159,13 @@ fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
+        Command::Evolog(args) if args.json => Some("evolog"),
+        Command::Op(command) => match command {
+            OpCommand::Log(args) if args.json => Some("op log"),
+            OpCommand::Show(args) if args.json => Some("op show"),
+            OpCommand::Diff(args) if args.json => Some("op diff"),
+            _ => None,
+        },
         Command::Config(command) => match command {
             ConfigCommand::List(args) if args.json => Some("config list"),
             ConfigCommand::Get(args) if args.json => Some("config get"),
