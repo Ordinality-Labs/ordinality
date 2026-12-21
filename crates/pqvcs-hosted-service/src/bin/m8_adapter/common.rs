@@ -398,7 +398,7 @@ pub(crate) fn tls_client_for_server(
         credential,
         &material,
         trust,
-        &binding.service_identity,
+        &server_binding.service_identity,
     )
     .map_err(|error| format!("ERR_M8_ADAPTER_PREREQUISITE: TLS client pin invalid: {error}"))
 }
