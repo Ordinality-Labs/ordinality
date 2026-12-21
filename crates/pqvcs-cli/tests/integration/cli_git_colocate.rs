@@ -821,4 +821,80 @@ mod tests {
             "explicit 'ord git sync' must not silently resurrect a branch deleted in Git"
         );
     }
+
+    #[test]
+    fn git_sync_fails_without_colocation_and_leaves_repo_unchanged() {
+        let sor = Sor::new("colocate-sync-without-git");
+        ok(sor_command(&sor, &["init", "--no-git"]));
+        fs::write(sor.work().join("dirty.txt"), b"unsnapshotted\n").unwrap();
+        let oplog_path = sor.work().join(".sor/oplog");
+        let oplog_before = fs::read(&oplog_path).unwrap();
+
+        let out = sor_command(&sor, &["git", "sync"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("ord git colocate"),
+            "expected 'ord git colocate' hint in stderr: {stderr}"
+        );
+        assert_eq!(
+            fs::read(&oplog_path).unwrap(),
+            oplog_before,
+            "ord git sync without colocation must not snapshot or modify the oplog"
+        );
+    }
+
+    #[test]
+    fn git_sync_reports_import_export_refs_and_noop() {
+        let sor = Sor::new("colocate-sync-stats");
+        ok(sor_command(&sor, &["init"]));
+
+        // 1. Report imported commits from Git.
+        fs::write(sor.work().join("from-git.txt"), b"from git\n").unwrap();
+        git_ok(&sor, &["add", "from-git.txt"]);
+        git_ok(&sor, &["commit", "-q", "-m", "git commit"]);
+
+        let imported = ok(sor_command(&sor, &["git", "sync"]));
+        let imported_stdout = String::from_utf8_lossy(&imported.stdout);
+        assert!(
+            imported_stdout.contains("Imported 1 commit from Git."),
+            "{imported_stdout}"
+        );
+
+        // 2. Report no changes when already synchronized.
+        let noop = ok(sor_command(&sor, &["git", "sync"]));
+        let noop_stdout = String::from_utf8_lossy(&noop.stdout);
+        assert_eq!(noop_stdout, "Git sync: nothing changed.\n");
+
+        // 3. Report exported commits and updated branch refs when an ord save
+        //    could not export while Git was unavailable.
+        fs::write(sor.work().join("from-ord.txt"), b"from ord\n").unwrap();
+        let missing_git = sor.dir().join("missing-git");
+        let mut save_cmd = sor_command(&sor, &["save", "-m", "ord commit"]);
+        save_cmd.env("ORD_GIT", &missing_git);
+        let save_out = save_cmd.output().unwrap();
+        assert!(save_out.status.success(), "{save_out:?}");
+
+        let exported = ok(sor_command(&sor, &["git", "sync"]));
+        let exported_stdout = String::from_utf8_lossy(&exported.stdout);
+        assert!(
+            exported_stdout.contains("Exported 1 commit to Git."),
+            "{exported_stdout}"
+        );
+        assert!(
+            exported_stdout.contains("Updated refs:"),
+            "{exported_stdout}"
+        );
+        assert!(
+            exported_stdout.contains("updated refs/heads/main"),
+            "{exported_stdout}"
+        );
+
+        // 4. Report no changes again once synchronized.
+        let noop_after = ok(sor_command(&sor, &["git", "sync"]));
+        assert_eq!(
+            String::from_utf8_lossy(&noop_after.stdout),
+            "Git sync: nothing changed.\n"
+        );
+    }
 }

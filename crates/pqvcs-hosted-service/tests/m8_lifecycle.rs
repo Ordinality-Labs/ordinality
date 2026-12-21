@@ -2,10 +2,12 @@
 //! All timestamps are logical fixture time; no test sleeps or reads a wall clock.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_hosted_service::{ExpectedArchiveInventory, LifecycleWorker};
-use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
+use pqvcs_hosted_store::{
+    HostedStateStore, JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
+};
 use pqvcs_server_core::change_proof::{decode, RecordKind};
 use pqvcs_server_core::error::StorageFailure;
 use pqvcs_server_core::hosted_archive::{
@@ -25,8 +27,9 @@ use pqvcs_server_sim::SimArchiveStore;
 mod real_proof;
 
 fn produced() -> &'static real_proof::ProducedProof {
-    static PROOF: OnceLock<real_proof::ProducedProof> = OnceLock::new();
-    PROOF.get_or_init(real_proof::produce_real_proof)
+    static PROOF: LazyLock<real_proof::ProducedProof> =
+        LazyLock::new(real_proof::produce_real_proof);
+    &PROOF
 }
 
 const ADMIN: [u8; 16] = [10; 16];
@@ -40,6 +43,7 @@ struct TestStore {
     archive: SimArchiveStore,
     state: Option<StateSnapshot>,
     time_state: Option<StateSnapshot>,
+    journal: BTreeMap<Vec<u8>, Vec<JournalEntry>>,
     pending: BTreeMap<PendingKey, PendingValue>,
     fail_commit_once: bool,
     fail_delete_after_apply_once: bool,
@@ -168,6 +172,48 @@ impl HostedStateStore for TestStore {
             revision,
             fence: next_fence,
         })
+    }
+
+    fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        let entries = self.journal.get(subject).cloned().unwrap_or_default();
+        let Some(head) = self.load(subject)? else {
+            return if entries.is_empty() {
+                Ok(None)
+            } else {
+                Err(StorageFailure::Corrupted)
+            };
+        };
+        Ok(Some(JournalSnapshot { head, entries }))
+    }
+
+    fn append_journal(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        head: &[u8],
+        event: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        let commit = self.commit(
+            subject,
+            expected_revision,
+            expected_fence,
+            next_fence,
+            head,
+            audit,
+            outbox,
+        )?;
+        self.journal
+            .entry(subject.to_vec())
+            .or_default()
+            .push(JournalEntry {
+                sequence: commit.revision,
+                payload: event.to_vec(),
+            });
+        Ok(commit)
     }
 
     fn reserve_pending(
@@ -1227,6 +1273,30 @@ mod f2_transactional_lifecycle {
                 revision: next_rev,
                 fence: next_fence,
             })
+        }
+
+        fn load_journal(
+            &mut self,
+            subject: &[u8],
+        ) -> Result<Option<JournalSnapshot>, StorageFailure> {
+            Ok(self.load(subject)?.map(|head| JournalSnapshot {
+                head,
+                entries: Vec::new(),
+            }))
+        }
+
+        fn append_journal(
+            &mut self,
+            _subject: &[u8],
+            _expected_revision: u64,
+            _expected_fence: FenceToken,
+            _next_fence: FenceToken,
+            _head: &[u8],
+            _event: &[u8],
+            _audit: &[u8],
+            _outbox: &[Vec<u8>],
+        ) -> Result<StateCommit, StorageFailure> {
+            Err(StorageFailure::PermissionDenied)
         }
 
         fn resolve(

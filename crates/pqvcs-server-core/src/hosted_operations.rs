@@ -54,8 +54,6 @@ pub const OPERATION_OUTCOME_COUNT: usize = 8;
 pub const DEPLOYMENT_COUNT: usize = 5;
 /// Number of fixed severity labels.
 pub const SEVERITY_COUNT: usize = 4;
-/// Unique prefix used by Rust tests implementing the SIGNALS contract cases.
-pub const M7_SIGNAL_TEST_PREFIX: &str = "m7sig";
 
 fn sha384(bytes: &[u8]) -> [u8; 48] {
     let digest = digest::digest(&digest::SHA384, bytes);

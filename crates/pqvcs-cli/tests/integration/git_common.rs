@@ -111,7 +111,7 @@ mod tests {
         let out = run_sor(&sor, &["git", "sync"]);
         assert!(out.status.success(), "{out:?}");
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(stdout.contains("ran the Git bridge sync"), "{stdout}");
+        assert!(stdout.contains("Git sync: nothing changed."), "{stdout}");
         let after = op_types(&sor);
         assert_eq!(after.len(), before.len() + 1, "{before:?} -> {after:?}");
         assert_eq!(after.last(), Some(&op_type::SNAPSHOT));

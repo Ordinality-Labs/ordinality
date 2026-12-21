@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_net::{
-    CancellationToken, Deadline, HostedRequest, HostedResponse, HostedTransport, TransportError,
+    CancellationToken, Deadline, HostedRequest, HostedResponse, HostedScope as WireScope,
+    HostedTransport, TransportError,
 };
 use pqvcs_hosted_service::daemon_backup::{
     encode_bytes_field, encode_key_field, encode_request as backup_encode_request,
@@ -15,6 +16,7 @@ use pqvcs_hosted_service::daemon_telemetry::{
     encode_u64_field as telemetry_encode_u64_field, ACTION_APPEND_AUDIT, ACTION_CHECKPOINT_AUDIT,
     TELEMETRY_RESPONSE_TAG,
 };
+use pqvcs_hosted_service::ingress::canonical_scope_digest;
 use pqvcs_hosted_store::custody::{
     CoverageArtifact, CoverageStatement, CustodyOperator, CustodyOperatorSeparation,
 };
@@ -26,9 +28,9 @@ use pqvcs_server_core::rec_codec::{put_b, Reader};
 use serde_json::{json, Value};
 
 use super::common::{
-    array, digest_text, endpoint_for_logical, endpoint_socket, error, perform_channel_probe,
-    probe_postgres, profile_identity_digest, sha384, string, tls_client, topology_refs,
-    validate_binding_endpoint_pin, validate_positive_endpoint_record, CaseExecution,
+    array, case_wire_scope, digest_text, endpoint_for_logical, endpoint_socket, error,
+    perform_channel_probe, probe_postgres, profile_identity_digest, sha384, string, tls_client,
+    topology_refs, validate_binding_endpoint_pin, validate_positive_endpoint_record, CaseExecution,
     ChannelObservation, PostgresObservation, RuntimeConfig, TlsClientBinding,
 };
 use super::unsupported;
@@ -132,10 +134,20 @@ fn now_ms() -> u64 {
         .max(1)
 }
 
+fn case_scope(runtime: &RuntimeConfig, label: &str) -> Result<(WireScope, [u8; 48]), String> {
+    let base = runtime.scope.as_ref().ok_or_else(|| {
+        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
+    })?;
+    let wire = case_wire_scope(base, label)?;
+    let digest = canonical_scope_digest(&wire);
+    Ok((wire, digest))
+}
+
 fn send_service_action(
     runtime: &RuntimeConfig,
     request: &Value,
     logical_id: &str,
+    wire_scope: &WireScope,
     request_id: &[u8],
     operation: &str,
     payload: Vec<u8>,
@@ -143,14 +155,11 @@ fn send_service_action(
     let binding = find_binding(runtime, logical_id)?;
     validate_binding_endpoint_pin(request, binding)?;
     let endpoint = endpoint_socket(&endpoint_for_logical(request, logical_id)?)?;
-    let scope = runtime.scope.clone().ok_or_else(|| {
-        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
-    })?;
     let client = tls_client(binding, endpoint, false)?;
     let response = client
         .exchange(
             HostedRequest {
-                scope,
+                scope: wire_scope.clone(),
                 operation: operation.to_owned(),
                 request_id: request_id.to_vec(),
                 expected_revision: 0,
@@ -168,6 +177,7 @@ fn send_service_action(
 fn send_backup_expect_rejected(
     runtime: &RuntimeConfig,
     request: &Value,
+    wire_scope: &WireScope,
     request_id: &[u8],
     operation: &str,
     payload: Vec<u8>,
@@ -176,13 +186,10 @@ fn send_backup_expect_rejected(
     let binding = find_binding(runtime, BACKUP_CUSTODY_LOGICAL_ID)?;
     validate_binding_endpoint_pin(request, binding)?;
     let endpoint = endpoint_socket(&endpoint_for_logical(request, BACKUP_CUSTODY_LOGICAL_ID)?)?;
-    let scope = runtime.scope.clone().ok_or_else(|| {
-        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
-    })?;
     let client = tls_client(binding, endpoint, false)?;
     let result = client.exchange(
         HostedRequest {
-            scope,
+            scope: wire_scope.clone(),
             operation: operation.to_owned(),
             request_id: request_id.to_vec(),
             expected_revision: 0,
@@ -215,6 +222,7 @@ fn read_backup_journal_head(
     request: &Value,
     case_id: &str,
     suffix: &str,
+    wire_scope: &WireScope,
     scope_digest: &[u8; 48],
 ) -> Result<(u64, [u8; 48], u64, String), String> {
     let run_id = string(request, "runId", "$")?;
@@ -226,6 +234,7 @@ fn read_backup_journal_head(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        wire_scope,
         &req_id,
         "status",
         payload,
@@ -266,6 +275,7 @@ fn record_telemetry_audit_checkpoint(
     runtime: &RuntimeConfig,
     request: &Value,
     case_id: &str,
+    wire_scope: &WireScope,
     scope_digest: &[u8; 48],
     subject_digest: &[u8; 48],
 ) -> Result<(String, String), String> {
@@ -287,6 +297,7 @@ fn record_telemetry_audit_checkpoint(
         runtime,
         request,
         TELEMETRY_LOGICAL_ID,
+        wire_scope,
         format!("{case_id}-{run_id}-audit").as_bytes(),
         "archive",
         audit_payload,
@@ -303,6 +314,7 @@ fn record_telemetry_audit_checkpoint(
         runtime,
         request,
         TELEMETRY_LOGICAL_ID,
+        wire_scope,
         format!("{case_id}-{run_id}-checkpoint").as_bytes(),
         "archive",
         cp_payload,
@@ -402,7 +414,7 @@ fn execute_back_001(
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
     let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
 
-    let scope = sha384(format!("m8-back-001\0{run_id}").as_bytes());
+    let (wire_scope, scope) = case_scope(runtime, &format!("m8-back-001-{run_id}"))?;
     let key_payload = backup_encode_request(ACTION_PUT_KEY, |out| {
         encode_key_field(out, &scope);
         encode_u64_field(out, 1);
@@ -412,6 +424,7 @@ fn execute_back_001(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        &wire_scope,
         format!("{case_id}-{run_id}-put-key").as_bytes(),
         "archive",
         key_payload,
@@ -437,6 +450,7 @@ fn execute_back_001(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        &wire_scope,
         format!("{case_id}-{run_id}-append-j1").as_bytes(),
         "archive",
         j_payload,
@@ -465,6 +479,7 @@ fn execute_back_001(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        &wire_scope,
         format!("{case_id}-{run_id}-put-snap").as_bytes(),
         "archive",
         snap_payload.clone(),
@@ -473,6 +488,7 @@ fn execute_back_001(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        &wire_scope,
         format!("{case_id}-{run_id}-put-snap").as_bytes(),
         "archive",
         snap_payload,
@@ -490,6 +506,7 @@ fn execute_back_001(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        &wire_scope,
         format!("{case_id}-{run_id}-put-floors").as_bytes(),
         "archive",
         floors_payload,
@@ -504,6 +521,7 @@ fn execute_back_001(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        &wire_scope,
         format!("{case_id}-{run_id}-verify").as_bytes(),
         "restore",
         verify_payload,
@@ -519,6 +537,7 @@ fn execute_back_001(
     let neg_missing = send_backup_expect_rejected(
         runtime,
         request,
+        &wire_scope,
         format!("{case_id}-{run_id}-neg-missing").as_bytes(),
         "archive",
         missing_field_payload,
@@ -535,6 +554,7 @@ fn execute_back_001(
     let neg_wrong_key = send_backup_expect_rejected(
         runtime,
         request,
+        &wire_scope,
         format!("{case_id}-{run_id}-neg-wrong-key").as_bytes(),
         "archive",
         wrong_key_payload,
@@ -542,12 +562,18 @@ fn execute_back_001(
     )?;
 
     let (seq, _, count, head_reread) =
-        read_backup_journal_head(runtime, request, &case_id, "after", &scope)?;
+        read_backup_journal_head(runtime, request, &case_id, "after", &wire_scope, &scope)?;
     if seq != 1 || count != 1 {
         return error("ERR_M8_ADAPTER_CASE", "unexpected backup journal head");
     }
-    let (audit_digest, cp_digest) =
-        record_telemetry_audit_checkpoint(runtime, request, &case_id, &scope, &snapshot_id)?;
+    let (audit_digest, cp_digest) = record_telemetry_audit_checkpoint(
+        runtime,
+        request,
+        &case_id,
+        &wire_scope,
+        &scope,
+        &snapshot_id,
+    )?;
     let after_pg = probe_postgres(runtime, request, &case_id, "after")?;
 
     let mut known = BTreeMap::new();
@@ -613,7 +639,7 @@ fn execute_back_002(
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
     let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
 
-    let scope = sha384(format!("m8-back-002\0{run_id}").as_bytes());
+    let (wire_scope, scope) = case_scope(runtime, &format!("m8-back-002-{run_id}"))?;
     let mut prior = [0u8; 48];
     for seq in 1..=3u64 {
         let entry = format!("ordered-journal-entry-{seq}").into_bytes();
@@ -628,6 +654,7 @@ fn execute_back_002(
             runtime,
             request,
             BACKUP_CUSTODY_LOGICAL_ID,
+            &wire_scope,
             format!("{case_id}-{run_id}-j-{seq}").as_bytes(),
             "archive",
             payload.clone(),
@@ -640,6 +667,7 @@ fn execute_back_002(
                 runtime,
                 request,
                 BACKUP_CUSTODY_LOGICAL_ID,
+                &wire_scope,
                 format!("{case_id}-{run_id}-j-{seq}").as_bytes(),
                 "archive",
                 payload,
@@ -660,6 +688,7 @@ fn execute_back_002(
             runtime,
             request,
             BACKUP_CUSTODY_LOGICAL_ID,
+            &wire_scope,
             format!("{case_id}-{run_id}-read-{seq}").as_bytes(),
             "restore",
             read_payload,
@@ -678,6 +707,7 @@ fn execute_back_002(
     let neg_gap = send_backup_expect_rejected(
         runtime,
         request,
+        &wire_scope,
         format!("{case_id}-{run_id}-neg-gap").as_bytes(),
         "archive",
         gap_payload,
@@ -685,7 +715,7 @@ fn execute_back_002(
     )?;
 
     let (head_seq, head_digest, count, head_reread) =
-        read_backup_journal_head(runtime, request, &case_id, "after", &scope)?;
+        read_backup_journal_head(runtime, request, &case_id, "after", &wire_scope, &scope)?;
     if head_seq != 3 || count != 3 || head_digest != prior {
         return error("ERR_M8_ADAPTER_CASE", "journal head mismatch after gap");
     }
@@ -710,8 +740,14 @@ fn execute_back_002(
     }
     let neg_after_fact = digest_text(&after_the_fact_stmt.canonical_bytes());
 
-    let (audit_digest, cp_digest) =
-        record_telemetry_audit_checkpoint(runtime, request, &case_id, &scope, &head_digest)?;
+    let (audit_digest, cp_digest) = record_telemetry_audit_checkpoint(
+        runtime,
+        request,
+        &case_id,
+        &wire_scope,
+        &scope,
+        &head_digest,
+    )?;
     let after_pg = probe_postgres(runtime, request, &case_id, "after")?;
 
     let mut known = BTreeMap::new();
@@ -789,8 +825,9 @@ fn execute_back_003(
     )
     .map_err(|err| format!("ERR_M8_ADAPTER_CASE: operator separation failed: {err}"))?;
 
-    let scope_alpha = sha384(format!("m8-back-003-alpha\0{run_id}").as_bytes());
-    let scope_beta = sha384(format!("m8-back-003-beta\0{run_id}").as_bytes());
+    let (wire_scope_alpha, scope_alpha) =
+        case_scope(runtime, &format!("m8-back-003-alpha-{run_id}"))?;
+    let (wire_scope_beta, scope_beta) = case_scope(runtime, &format!("m8-back-003-beta-{run_id}"))?;
 
     let key_payload = backup_encode_request(ACTION_PUT_KEY, |out| {
         encode_key_field(out, &scope_alpha);
@@ -801,6 +838,7 @@ fn execute_back_003(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        &wire_scope_alpha,
         format!("{case_id}-{run_id}-put-key-alpha").as_bytes(),
         "archive",
         key_payload,
@@ -816,6 +854,7 @@ fn execute_back_003(
     let neg_cross_scope = send_backup_expect_rejected(
         runtime,
         request,
+        &wire_scope_beta,
         format!("{case_id}-{run_id}-neg-cross-scope").as_bytes(),
         "archive",
         cross_scope_payload,
@@ -838,6 +877,7 @@ fn execute_back_003(
         runtime,
         request,
         &case_id,
+        &wire_scope_alpha,
         &scope_alpha,
         &separation.digest(),
     )?;
@@ -904,7 +944,7 @@ fn execute_back_004(
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
     let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
 
-    let scope = sha384(format!("m8-back-004\0{run_id}").as_bytes());
+    let (wire_scope, scope) = case_scope(runtime, &format!("m8-back-004-{run_id}"))?;
     let key_payload = backup_encode_request(ACTION_PUT_KEY, |out| {
         encode_key_field(out, &scope);
         encode_u64_field(out, 1);
@@ -914,6 +954,7 @@ fn execute_back_004(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        &wire_scope,
         format!("{case_id}-{run_id}-put-key").as_bytes(),
         "archive",
         key_payload,
@@ -931,6 +972,7 @@ fn execute_back_004(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        &wire_scope,
         format!("{case_id}-{run_id}-put-snap").as_bytes(),
         "archive",
         valid_snap,
@@ -946,6 +988,7 @@ fn execute_back_004(
     let neg_corrupt = send_backup_expect_rejected(
         runtime,
         request,
+        &wire_scope,
         format!("{case_id}-{run_id}-neg-corrupt").as_bytes(),
         "archive",
         corrupt_snap,
@@ -961,6 +1004,7 @@ fn execute_back_004(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        &wire_scope,
         format!("{case_id}-{run_id}-floors-v2").as_bytes(),
         "archive",
         floor_v2,
@@ -974,6 +1018,7 @@ fn execute_back_004(
     let neg_stale_floor = send_backup_expect_rejected(
         runtime,
         request,
+        &wire_scope,
         format!("{case_id}-{run_id}-neg-stale-floor").as_bytes(),
         "archive",
         stale_floor_v1,
@@ -987,6 +1032,7 @@ fn execute_back_004(
         runtime,
         request,
         BACKUP_CUSTODY_LOGICAL_ID,
+        &wire_scope,
         format!("{case_id}-{run_id}-read-floors").as_bytes(),
         "status",
         read_floors_payload,
@@ -1002,6 +1048,7 @@ fn execute_back_004(
     let neg_missing_key = send_backup_expect_rejected(
         runtime,
         request,
+        &wire_scope,
         format!("{case_id}-{run_id}-neg-missing-key").as_bytes(),
         "archive",
         missing_key_snap,
@@ -1016,8 +1063,14 @@ fn execute_back_004(
         ..SafetyFloors::zero()
     };
 
-    let (audit_digest, cp_digest) =
-        record_telemetry_audit_checkpoint(runtime, request, &case_id, &scope, &snap_id)?;
+    let (audit_digest, cp_digest) = record_telemetry_audit_checkpoint(
+        runtime,
+        request,
+        &case_id,
+        &wire_scope,
+        &scope,
+        &snap_id,
+    )?;
     let after_pg = probe_postgres(runtime, request, &case_id, "after")?;
 
     let mut known = BTreeMap::new();
