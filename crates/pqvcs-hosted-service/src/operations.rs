@@ -25,9 +25,10 @@ use pqvcs_server_core::hosted_incident::{
 use pqvcs_server_core::hosted_operations::{
     commit_scoped_mutation, emit_operations_observation, evaluate_readiness,
     verify_audit_checkpoint, AlarmDetector, AlarmKind, AlarmTransition, AuditAtomicCommitter,
-    AuditChain, AuditCheckpoint, AuditEventFact, CommittedAuditMutation, DependencyHealth,
-    DetectorConfig, DetectorUpdate, HostedOperationsError, OperationsObservation, OperationsSink,
-    OperationsSinkError, ReadinessProbe, SampleWindow, ScopedMutationFact, ServiceReadiness,
+    AuditChain, AuditCheckpoint, AuditEvent, AuditEventFact, CommittedAuditMutation,
+    DependencyHealth, DetectorConfig, DetectorUpdate, HostedOperationsError, OperationsObservation,
+    OperationsSink, OperationsSinkError, ReadinessProbe, SampleWindow, ScopedMutationFact,
+    ServiceReadiness,
 };
 
 /// Version identifier for this service-side operations adapter contract.
@@ -388,6 +389,17 @@ impl IncidentPort {
     }
 }
 
+/// Selects which durable audit chain stream a scoped checkpoint binds to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditChainStream {
+    /// Committer-backed operations audit stream (`commit_mutation`).
+    Operations,
+    /// Inline-committed control-plane audit stream synchronized via `sync_audit_chain`.
+    Synced,
+    /// Inline-committed lifecycle audit stream synchronized via `sync_lifecycle_audit_chain`.
+    Lifecycle,
+}
+
 /// Hosted-service adapter connecting mandatory audit, optional telemetry,
 /// readiness/alert clocks and incident containment.
 ///
@@ -398,6 +410,8 @@ impl IncidentPort {
 pub struct ServiceOperationsAdapter<C, S> {
     committer: C,
     audit_chains: BTreeMap<[u8; 48], AuditChain>,
+    synced_audit_chains: BTreeMap<[u8; 48], AuditChain>,
+    lifecycle_audit_chains: BTreeMap<[u8; 48], AuditChain>,
     telemetry: TelemetryPort<S>,
     detector: AlarmDetector,
     incidents: IncidentPort,
@@ -418,6 +432,8 @@ where
         Ok(Self {
             committer,
             audit_chains: BTreeMap::new(),
+            synced_audit_chains: BTreeMap::new(),
+            lifecycle_audit_chains: BTreeMap::new(),
             telemetry: TelemetryPort::new(telemetry_sink),
             detector: AlarmDetector::new(detector_config)?,
             incidents: IncidentPort::new(schedule),
@@ -450,6 +466,136 @@ where
         self.telemetry.emit(observation)
     }
 
+    /// Evaluates whether a scoped write is blocked by an active incident freeze
+    /// at the supplied checked commit time.
+    pub fn check_scoped_write(
+        &self,
+        scope_digest: [u8; 48],
+        commit_time_ms: u64,
+    ) -> Result<(), ServiceOperationsError> {
+        if commit_time_ms == 0 {
+            return Err(ServiceOperationsError::InvalidInput("commit time"));
+        }
+        match evaluate_scoped_write(&self.incidents.freezes, &scope_digest, commit_time_ms)? {
+            ScopedAccessDecision::NotBlockedByFreeze => Ok(()),
+            ScopedAccessDecision::WriteFrozen { .. } => Err(ServiceOperationsError::Incident(
+                HostedIncidentError::WriteFrozen,
+            )),
+            ScopedAccessDecision::UnsafeReadFrozen { .. } => {
+                Err(ServiceOperationsError::InvalidInput("read freeze on write"))
+            }
+        }
+    }
+
+    /// Synchronizes an already-committed or durably replayed scoped audit chain
+    /// (for example from an inline atomic control-plane commit) into the
+    /// synced stream so independent checkpoint generation and verification
+    /// observe the exact committed head without colliding with committer-backed
+    /// operations or inline lifecycle audit chains.
+    pub fn sync_audit_chain(&mut self, chain: AuditChain) -> Result<(), ServiceOperationsError> {
+        Self::sync_stream_chain(&mut self.synced_audit_chains, chain)
+    }
+
+    /// Synchronizes an already-committed or durably replayed inline lifecycle
+    /// audit chain into the lifecycle stream so independent checkpoint
+    /// generation and verification observe the exact committed lifecycle head
+    /// without colliding with control-plane or committer-backed operations
+    /// audit chains.
+    pub fn sync_lifecycle_audit_chain(
+        &mut self,
+        chain: AuditChain,
+    ) -> Result<(), ServiceOperationsError> {
+        Self::sync_stream_chain(&mut self.lifecycle_audit_chains, chain)
+    }
+
+    fn sync_stream_chain(
+        target: &mut BTreeMap<[u8; 48], AuditChain>,
+        chain: AuditChain,
+    ) -> Result<(), ServiceOperationsError> {
+        if chain.event_count() == 0 {
+            return Err(ServiceOperationsError::InvalidInput(
+                "empty audit chain sync",
+            ));
+        }
+        let scope = *chain.scope_digest();
+        if let Some(existing) = target.get(&scope) {
+            if chain.event_count() < existing.event_count()
+                || chain.last_time_ms() < existing.last_time_ms()
+                || (chain.event_count() == existing.event_count()
+                    && chain.head_digest() != existing.head_digest())
+            {
+                return Err(ServiceOperationsError::InvalidInput(
+                    "audit chain sync regression",
+                ));
+            }
+        }
+        target.insert(scope, chain);
+        Ok(())
+    }
+
+    /// Replays durable canonical audit events for one scope into this adapter
+    /// before serving after restart.
+    ///
+    /// Fails closed if the scope is already initialized, if any event fails
+    /// chain linkage, or if the replayed chain's scope does not match
+    /// `scope_digest`.
+    pub fn replay_audit_events(
+        &mut self,
+        scope_digest: [u8; 48],
+        events: &[AuditEvent],
+    ) -> Result<(), ServiceOperationsError> {
+        if self.audit_chains.contains_key(&scope_digest) {
+            return Err(ServiceOperationsError::InvalidInput(
+                "audit scope already initialized",
+            ));
+        }
+        let chain = if events.is_empty() {
+            AuditChain::new(scope_digest)?
+        } else {
+            let replayed = AuditChain::replay(events)?;
+            if replayed.scope_digest() != &scope_digest {
+                return Err(ServiceOperationsError::InvalidInput("audit scope mismatch"));
+            }
+            replayed
+        };
+        self.audit_chains.insert(scope_digest, chain);
+        Ok(())
+    }
+
+    /// Replays durable canonical operations/lifecycle audit events across all
+    /// scopes stored in one durable audit subject before serving after restart.
+    ///
+    /// Events are grouped by `AuditEventFact::scope_digest` in stored order and
+    /// each scope is replayed independently from genesis. Fails closed without
+    /// partial state mutation if any scope is already initialized or if any
+    /// scope's chain linkage, digest, or timestamp ordering is invalid.
+    pub fn replay_scoped_audit_events(
+        &mut self,
+        events: &[AuditEvent],
+    ) -> Result<(), ServiceOperationsError> {
+        let mut grouped: BTreeMap<[u8; 48], Vec<AuditEvent>> = BTreeMap::new();
+        for event in events {
+            grouped
+                .entry(event.fact().scope_digest)
+                .or_default()
+                .push(event.clone());
+        }
+        let mut replayed_chains = BTreeMap::new();
+        for (scope_digest, scope_events) in grouped {
+            if self.audit_chains.contains_key(&scope_digest) {
+                return Err(ServiceOperationsError::InvalidInput(
+                    "audit scope already initialized",
+                ));
+            }
+            let chain = AuditChain::replay(&scope_events)?;
+            if chain.scope_digest() != &scope_digest {
+                return Err(ServiceOperationsError::InvalidInput("audit scope mismatch"));
+            }
+            replayed_chains.insert(scope_digest, chain);
+        }
+        self.audit_chains.extend(replayed_chains);
+        Ok(())
+    }
     /// Commits one scoped mutation with its mandatory audit event, unless an
     /// active incident freeze blocks the write at the supplied checked commit
     /// time. Audit commit failure propagates before chain advancement, so
@@ -463,17 +609,7 @@ where
         if commit_time_ms == 0 || commit_time_ms < fact.time_ms {
             return Err(ServiceOperationsError::InvalidInput("commit time"));
         }
-        match evaluate_scoped_write(&self.incidents.freezes, &fact.scope_digest, commit_time_ms)? {
-            ScopedAccessDecision::NotBlockedByFreeze => {}
-            ScopedAccessDecision::WriteFrozen { .. } => {
-                return Err(ServiceOperationsError::Incident(
-                    HostedIncidentError::WriteFrozen,
-                ));
-            }
-            ScopedAccessDecision::UnsafeReadFrozen { .. } => {
-                return Err(ServiceOperationsError::InvalidInput("read freeze on write"));
-            }
-        }
+        self.check_scoped_write(fact.scope_digest, commit_time_ms)?;
         let scope = fact.scope_digest;
         let chain =
             match self.audit_chains.get_mut(&scope) {
@@ -493,28 +629,96 @@ where
         )?)
     }
 
-    /// Returns the current independently transportable checkpoint for one scope.
+    fn resolve_unique_nonempty_chain(
+        &self,
+        scope_digest: &[u8; 48],
+    ) -> Result<&AuditChain, ServiceOperationsError> {
+        let ops_chain = self
+            .audit_chains
+            .get(scope_digest)
+            .filter(|chain| chain.event_count() > 0);
+        let synced_chain = self
+            .synced_audit_chains
+            .get(scope_digest)
+            .filter(|chain| chain.event_count() > 0);
+        let lifecycle_chain = self
+            .lifecycle_audit_chains
+            .get(scope_digest)
+            .filter(|chain| chain.event_count() > 0);
+        match (ops_chain, synced_chain, lifecycle_chain) {
+            (Some(chain), None, None) | (None, Some(chain), None) | (None, None, Some(chain)) => {
+                Ok(chain)
+            }
+            (None, None, None) => Err(ServiceOperationsError::InvalidInput("audit scope absent")),
+            _ => Err(ServiceOperationsError::InvalidInput(
+                "ambiguous audit stream for scope",
+            )),
+        }
+    }
+
+    fn resolve_stream_chain(
+        &self,
+        stream: AuditChainStream,
+        scope_digest: &[u8; 48],
+    ) -> Result<&AuditChain, ServiceOperationsError> {
+        let map = match stream {
+            AuditChainStream::Operations => &self.audit_chains,
+            AuditChainStream::Synced => &self.synced_audit_chains,
+            AuditChainStream::Lifecycle => &self.lifecycle_audit_chains,
+        };
+        map.get(scope_digest)
+            .filter(|chain| chain.event_count() > 0)
+            .ok_or(ServiceOperationsError::InvalidInput("audit scope absent"))
+    }
+
+    /// Returns the current independently transportable checkpoint for one scope
+    /// when exactly one audit stream is populated for that scope.
+    ///
+    /// Fails closed if both operations and synced streams are populated for the
+    /// scope; callers on mixed scopes must use [`Self::audit_checkpoint_for_stream`].
     pub fn audit_checkpoint(
         &self,
         scope_digest: [u8; 48],
         checkpoint_time_ms: u64,
     ) -> Result<AuditCheckpoint, ServiceOperationsError> {
-        let chain = self
-            .audit_chains
-            .get(&scope_digest)
-            .ok_or(ServiceOperationsError::InvalidInput("audit scope absent"))?;
+        let chain = self.resolve_unique_nonempty_chain(&scope_digest)?;
         Ok(chain.checkpoint(checkpoint_time_ms)?)
     }
 
-    /// Verifies an independently transported checkpoint against the exact local head.
+    /// Returns the current independently transportable checkpoint for one scope
+    /// on an explicit audit stream (`Operations` or `Synced`).
+    pub fn audit_checkpoint_for_stream(
+        &self,
+        stream: AuditChainStream,
+        scope_digest: [u8; 48],
+        checkpoint_time_ms: u64,
+    ) -> Result<AuditCheckpoint, ServiceOperationsError> {
+        let chain = self.resolve_stream_chain(stream, &scope_digest)?;
+        Ok(chain.checkpoint(checkpoint_time_ms)?)
+    }
+
+    /// Verifies an independently transported checkpoint against the exact local
+    /// head when exactly one audit stream is populated for that scope.
+    ///
+    /// Fails closed if both operations and synced streams are populated for the
+    /// scope; callers on mixed scopes must use
+    /// [`Self::verify_independent_audit_checkpoint_for_stream`].
     pub fn verify_independent_audit_checkpoint(
         &self,
         checkpoint: &AuditCheckpoint,
     ) -> Result<(), ServiceOperationsError> {
-        let chain = self
-            .audit_chains
-            .get(checkpoint.scope_digest())
-            .ok_or(ServiceOperationsError::InvalidInput("audit scope absent"))?;
+        let chain = self.resolve_unique_nonempty_chain(checkpoint.scope_digest())?;
+        Ok(verify_audit_checkpoint(chain, checkpoint)?)
+    }
+
+    /// Verifies an independently transported checkpoint against the exact local
+    /// head of an explicit audit stream (`Operations` or `Synced`).
+    pub fn verify_independent_audit_checkpoint_for_stream(
+        &self,
+        stream: AuditChainStream,
+        checkpoint: &AuditCheckpoint,
+    ) -> Result<(), ServiceOperationsError> {
+        let chain = self.resolve_stream_chain(stream, checkpoint.scope_digest())?;
         Ok(verify_audit_checkpoint(chain, checkpoint)?)
     }
 
