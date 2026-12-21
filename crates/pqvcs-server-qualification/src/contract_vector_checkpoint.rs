@@ -1020,18 +1020,11 @@ pub fn evaluate_checkpoint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::freeze;
 
-    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
-    const TREE: &str = "89abcdef0123456789abcdef0123456789abcdef";
     const SHA64: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const SHA64B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    fn freeze() -> FreezeTree<'static> {
-        FreezeTree {
-            commit: COMMIT,
-            tree: TREE,
-        }
-    }
     fn producer() -> IndependentProducer<'static> {
         IndependentProducer {
             identity: FD15_GENERATOR_IDENTITY,
