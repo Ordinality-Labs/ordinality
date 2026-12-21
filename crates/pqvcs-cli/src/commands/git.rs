@@ -1,11 +1,17 @@
 //! `ord git colocate` and `ord git sync` (M3 Requirement 4), and the
 //! machine-readable `ord git mapping`.
 
+use std::fmt::Write as _;
+
 use clap::{Args, Subcommand};
 use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::git::HeadState;
 use pqvcs_keystore::KeyStore;
 
 use super::RunContext;
+use crate::display::escape;
+use crate::git::import::ImportSummary;
+use crate::git::sync::{ExportSummary, RefChangeKind};
 use crate::json::{self, Json};
 use crate::keys::current_signer;
 use crate::ops::OpIndex;
@@ -102,16 +108,144 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
 
 fn sync(ctx: &RunContext) -> Result<(), CliError> {
     let (repo, mut idx, signer, key_store) = open_write(ctx)?;
-    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    if !crate::git::colocate::is_colocated(&repo) {
+        return Err(CliError::NotColocated);
+    }
+    let (report, import_summary) = super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
     super::save::print_snapshot_warnings(&report);
-    super::finish_sync(&repo, &mut idx, &signer)?;
-    if crate::git::colocate::is_colocated(&repo) {
-        super::save::write_stdout(
-            "ran the Git bridge sync; continue with the next ord or Git command\n",
-        )
+    let export_summary = super::finish_sync(&repo, &mut idx, &signer)?;
+    let output = format_sync_summary(&import_summary, &export_summary);
+    super::save::write_stdout(&output)
+}
+
+fn commit_noun(count: usize) -> &'static str {
+    if count == 1 {
+        "commit"
     } else {
-        super::save::write_stdout(
-            "snapshotted the working copy; no colocated Git repository is configured, so the bridge did not run; run 'ord git colocate' to set it up\n",
-        )
+        "commits"
+    }
+}
+
+fn format_sync_summary(import: &ImportSummary, export: &ExportSummary) -> String {
+    let mut combined_import = import.clone();
+    combined_import.extend(export.reimported.clone());
+
+    if combined_import.is_empty()
+        && export.commits == 0
+        && export.updates.is_empty()
+        && export.head.is_none()
+        && export.warnings.is_empty()
+    {
+        return "Git sync: nothing changed.\n".to_owned();
+    }
+
+    let mut out = String::new();
+    if combined_import.commits > 0 {
+        let _ = writeln!(
+            out,
+            "Imported {} {} from Git.",
+            combined_import.commits,
+            commit_noun(combined_import.commits)
+        );
+    }
+    if !combined_import.parked_refs.is_empty() {
+        let _ = writeln!(out, "Parked refs:");
+        for git_ref in &combined_import.parked_refs {
+            let _ = writeln!(out, "  {}", escape(git_ref));
+        }
+    }
+    if export.commits > 0 {
+        let _ = writeln!(
+            out,
+            "Exported {} {} to Git.",
+            export.commits,
+            commit_noun(export.commits)
+        );
+    }
+    if !export.updates.is_empty() {
+        let _ = writeln!(out, "Updated refs:");
+        for update in &export.updates {
+            let action = match update.kind {
+                RefChangeKind::Created => "created",
+                RefChangeKind::Updated => "updated",
+                RefChangeKind::Deleted => "deleted",
+            };
+            let _ = writeln!(out, "  {action} {}", escape(&update.name));
+        }
+    }
+    if let Some(head) = &export.head {
+        match head {
+            HeadState::Attached(name) => {
+                let _ = writeln!(out, "Updated HEAD: {}", escape(name));
+            }
+            HeadState::Detached(id) => {
+                let _ = writeln!(out, "Updated HEAD: detached at {}", hex::encode(id.bytes()));
+            }
+            HeadState::Unborn(name) => {
+                let _ = writeln!(out, "Updated HEAD: unborn {}", escape(name));
+            }
+        }
+    }
+    if !export.warnings.is_empty() {
+        let _ = writeln!(out, "Warnings ({}):", export.warnings.len());
+        for warning in &export.warnings {
+            let _ = writeln!(out, "  {warning}");
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::sync::ExportRefChange;
+
+    #[test]
+    fn format_sync_summary_reports_nothing_changed_when_empty() {
+        let out = format_sync_summary(&ImportSummary::default(), &ExportSummary::default());
+        assert_eq!(out, "Git sync: nothing changed.\n");
+    }
+
+    #[test]
+    fn format_sync_summary_reports_imports_exports_refs_head_and_warnings() {
+        let import = ImportSummary {
+            commits: 2,
+            parked_refs: vec![b"refs/sor/parked/main/1".to_vec()],
+        };
+        let export = ExportSummary {
+            commits: 1,
+            updates: vec![
+                ExportRefChange {
+                    name: b"refs/heads/main".to_vec(),
+                    kind: RefChangeKind::Updated,
+                },
+                ExportRefChange {
+                    name: b"refs/heads/old".to_vec(),
+                    kind: RefChangeKind::Deleted,
+                },
+            ],
+            head: Some(HeadState::Attached(b"refs/heads/main".to_vec())),
+            warnings: vec!["could not export parent".to_owned()],
+            reimported: ImportSummary {
+                commits: 1,
+                parked_refs: Vec::new(),
+            },
+        };
+        let out = format_sync_summary(&import, &export);
+        assert_eq!(
+            out,
+            concat!(
+                "Imported 3 commits from Git.\n",
+                "Parked refs:\n",
+                "  refs/sor/parked/main/1\n",
+                "Exported 1 commit to Git.\n",
+                "Updated refs:\n",
+                "  updated refs/heads/main\n",
+                "  deleted refs/heads/old\n",
+                "Updated HEAD: refs/heads/main\n",
+                "Warnings (1):\n",
+                "  could not export parent\n",
+            )
+        );
     }
 }

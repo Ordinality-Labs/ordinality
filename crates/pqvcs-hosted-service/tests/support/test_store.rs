@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_hosted_service::{ExpectedArchiveInventory, LifecycleWorker};
 use pqvcs_hosted_store::{
@@ -14,8 +14,9 @@ use pqvcs_server_core::storage::FenceToken;
 use pqvcs_server_sim::SimArchiveStore;
 
 pub(crate) fn produced() -> &'static crate::real_proof::ProducedProof {
-    static PROOF: OnceLock<crate::real_proof::ProducedProof> = OnceLock::new();
-    PROOF.get_or_init(crate::real_proof::produce_real_proof)
+    static PROOF: LazyLock<crate::real_proof::ProducedProof> =
+        LazyLock::new(crate::real_proof::produce_real_proof);
+    &PROOF
 }
 
 pub(crate) const ADMIN: [u8; 16] = [10; 16];

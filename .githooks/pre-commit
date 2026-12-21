@@ -89,6 +89,7 @@ if [ "$action_pins" = "true" ] || [ "$automation" = "true" ]; then
     fi
     if [ "$automation" = "true" ]; then
         step "automation unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation
+        step "M8 lab unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
     fi
 fi
 

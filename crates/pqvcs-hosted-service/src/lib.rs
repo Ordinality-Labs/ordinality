@@ -4448,7 +4448,7 @@ mod journal_regression_tests {
         let mut plane = Plane::open(store.clone()).unwrap();
 
         let enroll_resp = plane
-            .handle(
+            .enroll_bootstrap(
                 "alice",
                 HostedRequest {
                     scope: wire.clone(),
@@ -4530,7 +4530,10 @@ mod journal_regression_tests {
             payload: payload::enroll(&preview.encode_vec().unwrap(), &["alice", "bob"]),
         };
         assert_eq!(
-            plane.handle("alice", enroll_req.clone()).unwrap().outcome,
+            plane
+                .enroll_bootstrap("alice", enroll_req.clone())
+                .unwrap()
+                .outcome,
             "host-accepted"
         );
 
