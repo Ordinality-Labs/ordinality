@@ -14,13 +14,22 @@ use pqvcs_hosted_net::{
 };
 use pqvcs_hosted_service::{
     decode_archive_payload, decode_export_payload, encode_archive_receipt, encode_cancel_receipt,
-    encode_deletion_report, encode_export_artifact, ControlPlaneService, LifecycleWorker,
+    encode_deletion_report, encode_export_artifact, ControlPlaneOperationsAudit,
+    ControlPlaneService, LifecycleTransactionContext, LifecycleWorker,
 };
-use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
+use pqvcs_hosted_store::transaction::{FencedTransactionStore, TransactionCoverage};
+use pqvcs_hosted_store::{HostedAuditReplay, PgHostedStore, StoreConfig};
 use pqvcs_server_core::hosted_enrollment::HostedScope as CoreScope;
 use pqvcs_server_core::hosted_exit::TrustedServiceTime;
 use pqvcs_server_core::hosted_scope::{HostOutcome, HostedCaller, HostedRequestId};
 use pqvcs_server_core::time::TimeIntervalMs;
+
+fn sha384(bytes: &[u8]) -> [u8; 48] {
+    let d = digest(&SHA384, bytes);
+    let mut out = [0u8; 48];
+    out.copy_from_slice(d.as_ref());
+    out
+}
 
 fn principal_id(identity: &str) -> [u8; 16] {
     let mut preimage = b"pqvcs/hosted-principal/v1\0".to_vec();
@@ -107,6 +116,43 @@ impl LifecycleExitHandler {
         })
     }
 
+    /// Installs the M8 fenced transaction coordinator, mandatory custody
+    /// coverage, and canonical operations-audit chain onto the underlying
+    /// [`LifecycleWorker`] so accepted lifecycle effects, canonical audit
+    /// events, and custody coverage commit atomically.
+    pub fn install_transaction_coordinator<T, C>(
+        &self,
+        store: T,
+        coverage: C,
+        operations_audit: ControlPlaneOperationsAudit,
+    ) -> Result<(), String>
+    where
+        T: FencedTransactionStore + HostedAuditReplay + Send + 'static,
+        C: TransactionCoverage + Send + 'static,
+    {
+        let mut worker = self.worker.lock().map_err(|_| {
+            "ERR_M8_SERVICE_PREREQUISITE: lifecycle worker lock poisoned".to_owned()
+        })?;
+        worker
+            .install_transaction_coordinator(store, coverage, operations_audit)
+            .map_err(|_| {
+                "ERR_M8_SERVICE_PREREQUISITE: lifecycle transaction coordinator".to_owned()
+            })
+    }
+
+    /// Returns a snapshot of the durably replayed/committed inline lifecycle
+    /// audit chains keyed by scope digest.
+    pub fn audit_chains(
+        &self,
+    ) -> Result<BTreeMap<[u8; 48], pqvcs_server_core::hosted_operations::AuditChain>, TransportError>
+    {
+        let worker = self
+            .worker
+            .lock()
+            .map_err(|_| TransportError::Rejected("lifecycle worker lock poisoned".into()))?;
+        Ok(worker.audit_chains())
+    }
+
     /// Dispatches one authenticated lifecycle/exit request using the configured
     /// logical `TrustedServiceTime`.
     pub fn handle_authenticated(
@@ -155,6 +201,13 @@ impl LifecycleExitHandler {
             .lock()
             .map_err(|_| TransportError::Rejected("lifecycle worker lock poisoned".into()))?;
 
+        let request_digest = sha384(&request.payload);
+        let tx_context = LifecycleTransactionContext {
+            actor: identity.to_owned(),
+            scope: core_scope.clone(),
+            request_digest,
+        };
+
         match request.operation.as_str() {
             "archive" => {
                 let (input, expected) = decode_archive_payload(&request.payload)
@@ -162,31 +215,35 @@ impl LifecycleExitHandler {
                 if input.scope != core_scope {
                     return HostedResponse::new(request.request_id, "host-deny-scope", Vec::new());
                 }
-                let outcome = worker
-                    .retain_proof_set_checked(
-                        caller,
-                        &request_id,
-                        &input,
-                        logical_time,
-                        &scope_service,
-                        &expected,
-                    )
-                    .map_err(|error| TransportError::Rejected(error.to_string()))?;
+                worker.set_transaction_context(tx_context);
+                let result = worker.retain_proof_set_checked(
+                    caller,
+                    &request_id,
+                    &input,
+                    logical_time,
+                    &scope_service,
+                    &expected,
+                );
+                worker.clear_transaction_context();
+                let outcome =
+                    result.map_err(|error| TransportError::Rejected(error.to_string()))?;
                 encode_outcome(request.request_id, outcome, encode_archive_receipt)
             }
             "export" => {
                 let ids = decode_export_payload(&request.payload)
                     .map_err(|error| TransportError::Rejected(error.to_string()))?;
-                let outcome = worker
-                    .create_export_checked(
-                        caller,
-                        &request_id,
-                        &core_scope,
-                        &ids,
-                        logical_time,
-                        &scope_service,
-                    )
-                    .map_err(|error| TransportError::Rejected(error.to_string()))?;
+                worker.set_transaction_context(tx_context);
+                let result = worker.create_export_checked(
+                    caller,
+                    &request_id,
+                    &core_scope,
+                    &ids,
+                    logical_time,
+                    &scope_service,
+                );
+                worker.clear_transaction_context();
+                let outcome =
+                    result.map_err(|error| TransportError::Rejected(error.to_string()))?;
                 encode_outcome(request.request_id, outcome, encode_export_artifact)
             }
             "download" => {
@@ -204,24 +261,28 @@ impl LifecycleExitHandler {
                 encode_outcome(request.request_id, outcome, encode_export_artifact)
             }
             "cancel" => {
-                let outcome = worker
-                    .cancel_exports_checked(
-                        caller,
-                        &request_id,
-                        &core_scope,
-                        logical_time,
-                        &scope_service,
-                    )
-                    .map_err(|error| TransportError::Rejected(error.to_string()))?;
+                worker.set_transaction_context(tx_context);
+                let result = worker.cancel_exports_checked(
+                    caller,
+                    &request_id,
+                    &core_scope,
+                    logical_time,
+                    &scope_service,
+                );
+                worker.clear_transaction_context();
+                let outcome =
+                    result.map_err(|error| TransportError::Rejected(error.to_string()))?;
                 encode_outcome(request.request_id, outcome, encode_cancel_receipt)
             }
             "purge" => {
                 if role != PeerRole::Operator {
                     return Err(TransportError::ScopeDenied);
                 }
-                let outcome = worker
-                    .run_purge_checked(&request_id, &core_scope, logical_time)
-                    .map_err(|error| TransportError::Rejected(error.to_string()))?;
+                worker.set_transaction_context(tx_context);
+                let result = worker.run_purge_checked(&request_id, &core_scope, logical_time);
+                worker.clear_transaction_context();
+                let outcome =
+                    result.map_err(|error| TransportError::Rejected(error.to_string()))?;
                 encode_outcome(request.request_id, outcome, encode_deletion_report)
             }
             _ => Err(TransportError::UnknownFrame),

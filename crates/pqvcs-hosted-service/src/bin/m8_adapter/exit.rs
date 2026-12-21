@@ -232,6 +232,14 @@ fn build_live_export_bundles(request: &Value, case_id: &str) -> Result<LiveExpor
         fs::create_dir_all(dir)
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: create dir failed: {err}"))?;
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for dir in [&keys, &sign_keys] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+                .map_err(|err| format!("ERR_M8_ADAPTER_CASE: chmod key dir failed: {err}"))?;
+        }
+    }
 
     run_git(&work, &["init"])?;
     run_git(&work, &["config", "user.name", "M8 Exit Qualifier"])?;
