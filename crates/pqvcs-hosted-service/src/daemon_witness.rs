@@ -18,8 +18,8 @@ use pqvcs_kernel::crypto::{KeyPair, SecretKey, SigAlgorithm};
 use pqvcs_server_core::rec_codec::{put_b, put_n, put_u64, Reader};
 
 use crate::daemon_config::{
-    hex_array, hex_encode, load_text_config, read_bounded, write_immutable, write_private_atomic,
-    DaemonError, TextConfig,
+    create_private_dir_all, hex_array, hex_encode, load_text_config, read_bounded, write_immutable,
+    write_private_atomic, DaemonError, TextConfig,
 };
 use crate::operators::{
     OperatorNoteComponent, OperatorNoteSignature, OperatorWitnessChallenge,
@@ -487,12 +487,7 @@ impl WitnessOperatorDaemon {
         for epoch in 0..=2u64 {
             epochs.insert(epoch, parse_epoch_keys(&config, &root, epoch)?);
         }
-        fs::create_dir_all(&storage_dir).map_err(|error| {
-            DaemonError::new(
-                "ERR_M8_DAEMON_IO",
-                format!("{}: {}", storage_dir.display(), error.kind()),
-            )
-        })?;
+        create_private_dir_all(&storage_dir)?;
         let state_path = storage_dir.join(STATE_FILE);
         let state = match read_bounded(&state_path, MAX_STATE_BYTES) {
             Ok(bytes) => {
