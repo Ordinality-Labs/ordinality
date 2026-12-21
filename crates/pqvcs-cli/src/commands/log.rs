@@ -164,6 +164,9 @@ pub(crate) fn type_name(t: u64) -> String {
         op_type::RUN_CLOSED => "run closed",
         op_type::GIT_IMPORT => "git import",
         op_type::GIT_EXPORT => "git export",
+        op_type::REBASE => "rebase",
+        op_type::MERGE => "merge",
+        op_type::DUPLICATE => "duplicate",
         other => return format!("type {other}"),
     }
     .to_owned()

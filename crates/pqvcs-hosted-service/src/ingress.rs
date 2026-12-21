@@ -303,6 +303,30 @@ pub struct IngressEvaluationSnapshot {
     pub enrolled_scopes: BTreeMap<WireScope, CoreScope>,
 }
 
+/// Borrowed view of live authorization, scope, pin, and clock facts for one
+/// operation boundary.
+#[derive(Debug)]
+pub struct IngressEvaluationView<'a> {
+    /// Current scoped grant service.
+    pub scope_service: &'a HostedScopeService,
+    /// Resolved core scope for the requested wire scope.
+    pub core_scope: &'a CoreScope,
+    /// Trust-domain credential selected by service configuration.
+    pub credential: ControlCredential,
+    /// Exact tenant pin.
+    pub tenant_id: [u8; 16],
+    /// Exact terms revision pin.
+    pub terms_revision: u64,
+    /// Exact terms digest pin.
+    pub terms_digest: Option<[u8; 48]>,
+    /// Exact build digest pin.
+    pub build_digest: Option<[u8; 48]>,
+    /// Checked trusted service-time interval; `None` denies as unknown time.
+    pub trusted_time: Option<TimeIntervalMs>,
+    /// Currently revoked signer keys.
+    pub revoked_signer_keys: &'a BTreeSet<[u8; 48]>,
+}
+
 /// Supplies live admission context at every intake, retry, effect and job boundary.
 pub trait IngressContextProvider: Send + Sync + 'static {
     /// Borrows the current admission evaluation snapshot without cloning it.
@@ -310,6 +334,33 @@ pub trait IngressContextProvider: Send + Sync + 'static {
         &self,
         f: impl FnOnce(&IngressEvaluationSnapshot) -> Result<R, IngressError>,
     ) -> Result<R, IngressError>;
+
+    /// Borrows the admission evaluation view for a single requested wire scope
+    /// without requiring providers to clone full scope maps or `HostedScopeService`.
+    fn with_scope_admission<R>(
+        &self,
+        wire_scope: &WireScope,
+        f: impl FnOnce(&IngressEvaluationView<'_>) -> Result<R, IngressError>,
+    ) -> Result<R, IngressError> {
+        self.with_snapshot(|snap| {
+            let core_scope = snap
+                .enrolled_scopes
+                .get(wire_scope)
+                .ok_or(IngressError::UnknownScope)?;
+            let view = IngressEvaluationView {
+                scope_service: &snap.scope_service,
+                core_scope,
+                credential: snap.credential,
+                tenant_id: snap.tenant_id,
+                terms_revision: snap.terms_revision,
+                terms_digest: snap.terms_digest,
+                build_digest: snap.build_digest,
+                trusted_time: snap.trusted_time,
+                revoked_signer_keys: &snap.revoked_signer_keys,
+            };
+            f(&view)
+        })
+    }
 }
 
 /// Thread-safe mutable provider useful for local qualification and negative controls.
@@ -419,30 +470,26 @@ where
         operation: HostedOperation,
         wire_scope: &WireScope,
     ) -> Result<ScopedAdmissionReceipt, IngressError> {
-        self.provider.with_snapshot(|snap| {
-            let core_scope = snap
-                .enrolled_scopes
-                .get(wire_scope)
-                .ok_or(IngressError::UnknownScope)?;
+        self.provider.with_scope_admission(wire_scope, |view| {
             let caller = HostedCaller {
-                team_id: Some(core_scope.team_id),
+                team_id: Some(view.core_scope.team_id),
                 principal_id: principal_id(identity),
             };
             let req = ScopedAdmissionRequest {
-                credential: snap.credential,
+                credential: view.credential,
                 caller,
-                scope: core_scope,
+                scope: view.core_scope,
                 operation,
-                tenant_id: snap.tenant_id,
-                terms_revision: snap.terms_revision,
-                terms_digest: snap.terms_digest,
-                build_digest: snap.build_digest,
-                trusted_time: snap.trusted_time,
-                revoked_signer_keys: &snap.revoked_signer_keys,
+                tenant_id: view.tenant_id,
+                terms_revision: view.terms_revision,
+                terms_digest: view.terms_digest,
+                build_digest: view.build_digest,
+                trusted_time: view.trusted_time,
+                revoked_signer_keys: view.revoked_signer_keys,
             };
             let admitted = self
                 .admission
-                .admit_scoped_operation(&snap.scope_service, req, || ())
+                .admit_scoped_operation(view.scope_service, req, || ())
                 .map_err(IngressError::Admission)?;
             Ok(*admitted.receipt())
         })
@@ -561,30 +608,26 @@ where
         let extractor = &self.extractor;
         let op_str = request.operation.as_str();
         let payload_ref = request.payload.as_slice();
-        let decoded_scope = match self.provider.with_snapshot(|snap| {
-            let core_scope = snap
-                .enrolled_scopes
-                .get(&request.scope)
-                .ok_or(IngressError::UnknownScope)?;
+        let decoded_scope = match self.provider.with_scope_admission(&request.scope, |view| {
             let caller = HostedCaller {
-                team_id: Some(core_scope.team_id),
+                team_id: Some(view.core_scope.team_id),
                 principal_id: principal_id(identity),
             };
             let admission_req = ScopedAdmissionRequest {
-                credential: snap.credential,
+                credential: view.credential,
                 caller,
-                scope: core_scope,
+                scope: view.core_scope,
                 operation,
-                tenant_id: snap.tenant_id,
-                terms_revision: snap.terms_revision,
-                terms_digest: snap.terms_digest,
-                build_digest: snap.build_digest,
-                trusted_time: snap.trusted_time,
-                revoked_signer_keys: &snap.revoked_signer_keys,
+                tenant_id: view.tenant_id,
+                terms_revision: view.terms_revision,
+                terms_digest: view.terms_digest,
+                build_digest: view.build_digest,
+                trusted_time: view.trusted_time,
+                revoked_signer_keys: view.revoked_signer_keys,
             };
             let admitted = self
                 .admission
-                .admit_scoped_operation(&snap.scope_service, admission_req, || {
+                .admit_scoped_operation(view.scope_service, admission_req, || {
                     if let Ok(mut c) = counters.lock() {
                         c.payload_loads = c.payload_loads.saturating_add(1);
                     }

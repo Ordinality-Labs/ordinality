@@ -8,7 +8,10 @@
 
 use std::ops::Range;
 
-use crate::wc::conflict::{BASE_MARKER, CURRENT_MARKER, END_MARKER, OTHER_MARKER};
+use crate::wc::conflict::{
+    MarkerSet, BASE_MARKER, CURRENT_MARKER, END_MARKER, MERGE_MARKERS, REBASE_MARKERS,
+    UNDO_RUN_MARKERS,
+};
 
 /// Maximum edit distance explored by the Myers middle-snake search on a single
 /// subproblem before falling back to a whole-subproblem replacement hunk.
@@ -51,12 +54,16 @@ pub fn contains_conflict_markers(bytes: &[u8]) -> bool {
     let current_trimmed = strip_line_ending(CURRENT_MARKER);
     let base_trimmed = strip_line_ending(BASE_MARKER);
     let end_trimmed = strip_line_ending(END_MARKER);
+    let merge_base_trimmed = strip_line_ending(MERGE_MARKERS.base);
+    let rebase_base_trimmed = strip_line_ending(REBASE_MARKERS.base);
 
     for line in split_lines(bytes) {
         let trimmed = strip_line_ending(line);
         if trimmed == current_trimmed
             || trimmed == base_trimmed
             || trimmed == end_trimmed
+            || trimmed == merge_base_trimmed
+            || trimmed == rebase_base_trimmed
             || trimmed == b"<<<<<<<"
             || trimmed.starts_with(b"<<<<<<< ")
             || trimmed == b">>>>>>>"
@@ -107,11 +114,22 @@ struct DiffHunk {
 }
 
 /// Performs a deterministic line-level 3-way merge of `current` and `other`
-/// against their common `base`.
+/// against their common `base`, using undo-run conflict marker labels.
 ///
 /// For `ord undo --run`, `base` is the after-run state, `current` is the
 /// working-copy state, and `other` is the before-run state.
 pub fn merge_text(current: &[u8], base: &[u8], other: &[u8]) -> MergeOutcome {
+    merge_text_with_markers(current, base, other, UNDO_RUN_MARKERS)
+}
+
+/// Performs a deterministic line-level 3-way merge of `current` and `other`
+/// against their common `base`, emitting conflict hunks with `markers`.
+pub fn merge_text_with_markers(
+    current: &[u8],
+    base: &[u8],
+    other: &[u8],
+    markers: MarkerSet,
+) -> MergeOutcome {
     if current == other {
         return MergeOutcome::Clean(current.to_vec());
     }
@@ -236,7 +254,7 @@ pub fn merge_text(current: &[u8], base: &[u8], other: &[u8]) -> MergeOutcome {
             append_lines(&mut out, c_slice);
         } else {
             has_conflict = true;
-            emit_conflict_hunk(&mut out, c_slice, b_slice, o_slice);
+            emit_conflict_hunk(&mut out, c_slice, b_slice, o_slice, markers);
         }
 
         b_pos = cluster_base.end;
@@ -297,11 +315,17 @@ fn append_lines(out: &mut Vec<u8>, lines: &[&[u8]]) {
     }
 }
 
-fn emit_conflict_hunk(out: &mut Vec<u8>, current: &[&[u8]], base: &[&[u8]], other: &[&[u8]]) {
+fn emit_conflict_hunk(
+    out: &mut Vec<u8>,
+    current: &[&[u8]],
+    base: &[&[u8]],
+    other: &[&[u8]],
+    markers: MarkerSet,
+) {
     for (marker, lines) in [
-        (CURRENT_MARKER, current),
-        (BASE_MARKER, base),
-        (OTHER_MARKER, other),
+        (markers.current, current),
+        (markers.base, base),
+        (markers.other, other),
     ] {
         out.extend_from_slice(marker);
         append_lines(out, lines);
@@ -311,7 +335,7 @@ fn emit_conflict_hunk(out: &mut Vec<u8>, current: &[&[u8]], base: &[&[u8]], othe
             }
         }
     }
-    out.extend_from_slice(END_MARKER);
+    out.extend_from_slice(markers.end);
 }
 
 /// Computes sorted, disjoint edit hunks transforming `base` into `side`.

@@ -24,14 +24,16 @@ use pqvcs_hosted_service::admission::{
 };
 use pqvcs_hosted_service::ingress::{
     route_operation, DynamicIngressContext, EncryptedIntakeListener, IdentityBoundNonceGuard,
-    IngressError, IngressEvaluationSnapshot, PayloadScopeError, PayloadScopeExtractor,
-    ProductionDispatcher, DENY_SCOPE_OUTCOME,
+    IngressContextProvider, IngressError, IngressEvaluationSnapshot, IngressEvaluationView,
+    PayloadScopeError, PayloadScopeExtractor, ProductionDispatcher, DENY_SCOPE_OUTCOME,
 };
+use pqvcs_hosted_service::ControlPlaneService;
 use pqvcs_hosted_store::transaction::{
     CommitInput, FencedCommitReceipt, FencedResolution, FencedTransactionStore, ImmutableObject,
     ImmutableWriteReceipt, OperationIntent, OperationRequest, TransactionCoordinator,
     TransactionCoverage, TransactionDisposition, TransactionFailure,
 };
+use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
 use pqvcs_server_core::error::StorageFailure;
 use pqvcs_server_core::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
@@ -866,4 +868,444 @@ fn m8_ingress_tls13_end_to_end_dispatch() {
     assert!(c_rec[0].pin_match);
     assert_eq!(c_rec[0].reached, TlsPhase::FrameExchange);
     assert_eq!(c_rec[0].failure_phase, None);
+}
+
+type PendingEntry = ([u8; 48], Option<Vec<u8>>);
+
+#[derive(Default)]
+struct MemHostedStateStore {
+    snapshots: BTreeMap<Vec<u8>, StateSnapshot>,
+    journals: BTreeMap<Vec<u8>, Vec<pqvcs_hosted_store::JournalEntry>>,
+    pending: BTreeMap<(Vec<u8>, Vec<u8>), PendingEntry>,
+}
+
+impl HostedStateStore for MemHostedStateStore {
+    fn load(&mut self, subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
+        Ok(self.snapshots.get(subject).cloned())
+    }
+
+    fn commit(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        state: &[u8],
+        _audit: &[u8],
+        _outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        let current = self.snapshots.get(subject);
+        let actual_revision = current.map_or(0, |s| s.revision);
+        let actual_fence = current.map_or(0, |s| s.fence.get());
+        if actual_revision != expected_revision {
+            return Err(StorageFailure::GenerationMismatch {
+                expected: expected_revision,
+                actual: actual_revision,
+            });
+        }
+        if actual_fence != expected_fence.get() {
+            return Err(StorageFailure::FenceMismatch {
+                expected: expected_fence.get(),
+                actual: actual_fence,
+            });
+        }
+        let revision = expected_revision + 1;
+        self.snapshots.insert(
+            subject.to_vec(),
+            StateSnapshot {
+                bytes: state.to_vec(),
+                revision,
+                fence: next_fence,
+            },
+        );
+        Ok(StateCommit {
+            revision,
+            fence: next_fence,
+        })
+    }
+
+    fn load_journal(
+        &mut self,
+        subject: &[u8],
+    ) -> Result<Option<pqvcs_hosted_store::JournalSnapshot>, StorageFailure> {
+        Ok(self
+            .snapshots
+            .get(subject)
+            .cloned()
+            .map(|head| pqvcs_hosted_store::JournalSnapshot {
+                head,
+                entries: self.journals.get(subject).cloned().unwrap_or_default(),
+            }))
+    }
+
+    fn append_journal(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        head: &[u8],
+        event: &[u8],
+        _audit: &[u8],
+        _outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        let current = self.snapshots.get(subject);
+        let actual_revision = current.map_or(0, |s| s.revision);
+        let actual_fence = current.map_or(0, |s| s.fence.get());
+        if actual_revision != expected_revision {
+            return Err(StorageFailure::GenerationMismatch {
+                expected: expected_revision,
+                actual: actual_revision,
+            });
+        }
+        if actual_fence != expected_fence.get() {
+            return Err(StorageFailure::FenceMismatch {
+                expected: expected_fence.get(),
+                actual: actual_fence,
+            });
+        }
+        let revision = expected_revision + 1;
+        self.snapshots.insert(
+            subject.to_vec(),
+            StateSnapshot {
+                bytes: head.to_vec(),
+                revision,
+                fence: next_fence,
+            },
+        );
+        self.journals
+            .entry(subject.to_vec())
+            .or_default()
+            .push(pqvcs_hosted_store::JournalEntry {
+                sequence: revision,
+                payload: event.to_vec(),
+            });
+        Ok(StateCommit {
+            revision,
+            fence: next_fence,
+        })
+    }
+
+    fn reserve_pending(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+        _subject: &[u8],
+        request_digest: [u8; 48],
+    ) -> Result<(), StorageFailure> {
+        let key = (operation.to_vec(), request_id.to_vec());
+        if let Some((existing, _)) = self.pending.get(&key) {
+            return if *existing == request_digest {
+                Ok(())
+            } else {
+                Err(StorageFailure::AlreadyExists)
+            };
+        }
+        self.pending.insert(key, (request_digest, None));
+        Ok(())
+    }
+
+    fn complete_pending(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+        request_digest: [u8; 48],
+        result: &[u8],
+        _audit: &[u8],
+        _outbox: &[Vec<u8>],
+    ) -> Result<(), StorageFailure> {
+        let key = (operation.to_vec(), request_id.to_vec());
+        let Some((existing, _)) = self.pending.get(&key) else {
+            return Err(StorageFailure::NotFound);
+        };
+        if *existing != request_digest {
+            return Err(StorageFailure::Corrupted);
+        }
+        self.pending
+            .insert(key, (request_digest, Some(result.to_vec())));
+        Ok(())
+    }
+
+    fn resolve(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+    ) -> Result<PendingResolution, StorageFailure> {
+        let key = (operation.to_vec(), request_id.to_vec());
+        match self.pending.get(&key) {
+            None => Ok(PendingResolution::Absent),
+            Some((digest, None)) => Ok(PendingResolution::Pending {
+                request_digest: *digest,
+            }),
+            Some((digest, Some(result))) => Ok(PendingResolution::Completed {
+                request_digest: *digest,
+                result: result.clone(),
+            }),
+        }
+    }
+}
+
+struct BorrowedControlPlaneProvider {
+    service: Arc<ControlPlaneService<MemHostedStateStore>>,
+    credential: ControlCredential,
+    tenant_id: [u8; 16],
+    terms_revision: u64,
+    terms_digest: [u8; 48],
+    build_digest: Option<[u8; 48]>,
+    trusted_time: TimeIntervalMs,
+    revoked_signer_keys: BTreeSet<[u8; 48]>,
+    configured_scopes: BTreeMap<WireScope, HostedScope>,
+}
+
+impl IngressContextProvider for BorrowedControlPlaneProvider {
+    fn with_snapshot<R>(
+        &self,
+        _f: impl FnOnce(&IngressEvaluationSnapshot) -> Result<R, IngressError>,
+    ) -> Result<R, IngressError> {
+        panic!("ProductionDispatcher must use with_scope_admission instead of with_snapshot");
+    }
+
+    fn with_scope_admission<R>(
+        &self,
+        wire_scope: &WireScope,
+        f: impl FnOnce(&IngressEvaluationView<'_>) -> Result<R, IngressError>,
+    ) -> Result<R, IngressError> {
+        self.service
+            .with_admission_scope(wire_scope, |scope_service, replayed_core| {
+                let core_scope = match (self.configured_scopes.get(wire_scope), replayed_core) {
+                    (Some(configured), Some(replayed)) if configured != replayed => {
+                        return Err(IngressError::InternalError);
+                    }
+                    (Some(configured), _) => configured,
+                    (None, Some(replayed)) => replayed,
+                    (None, None) => return Err(IngressError::UnknownScope),
+                };
+                let view = IngressEvaluationView {
+                    scope_service,
+                    core_scope,
+                    credential: self.credential,
+                    tenant_id: self.tenant_id,
+                    terms_revision: self.terms_revision,
+                    terms_digest: Some(self.terms_digest),
+                    build_digest: self.build_digest,
+                    trusted_time: Some(self.trusted_time),
+                    revoked_signer_keys: &self.revoked_signer_keys,
+                };
+                f(&view)
+            })
+            .map_err(|_| IngressError::InternalError)?
+    }
+}
+
+fn enroll_control_plane(
+    cs: &HostedScope,
+    client_identity: &str,
+    grants: BTreeSet<HostedGrant>,
+) -> Arc<ControlPlaneService<MemHostedStateStore>> {
+    let service = Arc::new(ControlPlaneService::open(MemHostedStateStore::default()).unwrap());
+    let preview = EnrollmentPreview::new(
+        cs.clone(),
+        [7; 48],
+        grants,
+        TransferChoices::none().with(TransferKind::EvidenceRetention),
+        BTreeSet::from([
+            EvidenceClass::EnrollmentMetadata,
+            EvidenceClass::AcceptedProofBytes,
+        ]),
+        RetentionTerms {
+            retention_ms: 100,
+            cancellation_export_ms: 50,
+        },
+        [8; 48],
+    )
+    .unwrap();
+    let resp = service
+        .enroll_bootstrap(
+            "local-operator",
+            b"enroll-m8-borrowed".to_vec(),
+            &preview.encode_vec().unwrap(),
+            &[client_identity],
+        )
+        .unwrap();
+    assert_eq!(resp.outcome, "host-accepted");
+    service
+}
+
+#[test]
+fn borrowed_scope_admission_matches_dynamic_context_across_dispatch_and_rechecks() {
+    let ws = wire_scope(0x01, 0x02, "refs/heads/main");
+    let cs = core_scope(0x01, 0x02, "refs/heads/main");
+    let grants = BTreeSet::from([HostedGrant::EvidenceWriter]);
+
+    let (dyn_admission, dyn_ctx) = build_fixture("client-a1", &ws, &cs, grants.clone());
+    let dyn_calls = Arc::new(AtomicU64::new(0));
+    let dyn_dispatcher = ProductionDispatcher::new(
+        dyn_admission,
+        dyn_ctx,
+        CountingHandler {
+            calls: Arc::clone(&dyn_calls),
+        },
+    );
+
+    let inputs = signed_fixture_inputs(&cs);
+    let terms_digest = inputs.terms_digest();
+    let domain = FixtureControlDomain::new([0x55; 16]).unwrap();
+    let borrowed_admission = ScopedServiceAdmission::isolated_fixture_control(inputs, domain);
+    let control_plane = enroll_control_plane(&cs, "client-a1", grants);
+    let provider = BorrowedControlPlaneProvider {
+        service: control_plane,
+        credential: ControlCredential::IsolatedFixture(domain),
+        tenant_id: TENANT,
+        terms_revision: 1,
+        terms_digest,
+        build_digest: Some(BUILD),
+        trusted_time: TimeIntervalMs::new(100, 100).unwrap(),
+        revoked_signer_keys: BTreeSet::new(),
+        configured_scopes: BTreeMap::from([(ws.clone(), cs.clone())]),
+    };
+    let borrowed_calls = Arc::new(AtomicU64::new(0));
+    let borrowed_dispatcher = ProductionDispatcher::new(
+        borrowed_admission,
+        provider,
+        CountingHandler {
+            calls: Arc::clone(&borrowed_calls),
+        },
+    );
+
+    // 1. handle_authenticated parity for authorized request
+    let dyn_resp = dyn_dispatcher
+        .handle_authenticated(PeerRole::Client, "client-a1", req(&ws, "archive", b"r1"))
+        .unwrap();
+    let borrowed_resp = borrowed_dispatcher
+        .handle_authenticated(PeerRole::Client, "client-a1", req(&ws, "archive", b"r1"))
+        .unwrap();
+    assert_eq!(borrowed_resp.outcome, "host-accepted");
+    assert_eq!(borrowed_resp.outcome, dyn_resp.outcome);
+    assert_eq!(borrowed_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(dyn_calls.load(Ordering::SeqCst), 1);
+
+    // 2. recheck_before_effect parity
+    let dyn_recheck = dyn_dispatcher
+        .recheck_before_effect("client-a1", "archive", &ws)
+        .unwrap();
+    let borrowed_recheck = borrowed_dispatcher
+        .recheck_before_effect("client-a1", "archive", &ws)
+        .unwrap();
+    assert_eq!(borrowed_recheck, dyn_recheck);
+
+    // 3. recheck_job parity
+    let dyn_job = dyn_dispatcher
+        .recheck_job("client-a1", "archive", &ws)
+        .unwrap();
+    let borrowed_job = borrowed_dispatcher
+        .recheck_job("client-a1", "archive", &ws)
+        .unwrap();
+    assert_eq!(borrowed_job, dyn_job);
+
+    // 4. Unauthorized caller fails closed before payload load
+    let denied = borrowed_dispatcher
+        .handle_authenticated(PeerRole::Client, "intruder", req(&ws, "archive", b"r2"))
+        .unwrap();
+    assert_eq!(denied.outcome, DENY_SCOPE_OUTCOME);
+    assert_eq!(borrowed_calls.load(Ordering::SeqCst), 1);
+    let counters = borrowed_dispatcher.counters();
+    assert_eq!(counters.admitted, 1);
+    assert_eq!(counters.denied_admission, 1);
+    assert_eq!(counters.payload_loads, 1);
+    assert_eq!(counters.recheck_admitted, 2);
+    assert_eq!(counters.job_recheck_admitted, 1);
+}
+
+#[test]
+fn borrowed_scope_admission_rejects_unknown_scope_and_configured_replayed_conflict() {
+    let ws = wire_scope(0x01, 0x02, "refs/heads/main");
+    let cs = core_scope(0x01, 0x02, "refs/heads/main");
+    let unknown_ws = wire_scope(0x09, 0x09, "refs/heads/unknown");
+    let conflicting_cs = HostedScope::new(
+        [0x01; 16],
+        HostedRepositoryIdentity::new([0x02; 16], 6, b"sha384".to_vec(), b"strict".to_vec())
+            .unwrap(),
+        [0x33; 16],
+        [0x44; 16],
+        b"refs/heads/main".to_vec(),
+    )
+    .unwrap();
+    assert_ne!(cs, conflicting_cs);
+
+    let inputs = signed_fixture_inputs(&cs);
+    let terms_digest = inputs.terms_digest();
+    let domain = FixtureControlDomain::new([0x55; 16]).unwrap();
+    let admission = ScopedServiceAdmission::isolated_fixture_control(inputs, domain);
+    let control_plane = enroll_control_plane(
+        &cs,
+        "client-a1",
+        BTreeSet::from([HostedGrant::EvidenceWriter]),
+    );
+
+    let provider = BorrowedControlPlaneProvider {
+        service: control_plane,
+        credential: ControlCredential::IsolatedFixture(domain),
+        tenant_id: TENANT,
+        terms_revision: 1,
+        terms_digest,
+        build_digest: Some(BUILD),
+        trusted_time: TimeIntervalMs::new(100, 100).unwrap(),
+        revoked_signer_keys: BTreeSet::new(),
+        configured_scopes: BTreeMap::from([(ws.clone(), conflicting_cs)]),
+    };
+    let calls = Arc::new(AtomicU64::new(0));
+    let dispatcher = ProductionDispatcher::new(
+        admission,
+        provider,
+        CountingHandler {
+            calls: Arc::clone(&calls),
+        },
+    );
+
+    // Unknown scope denies cleanly across all boundaries.
+    let resp = dispatcher
+        .handle_authenticated(
+            PeerRole::Client,
+            "client-a1",
+            req(&unknown_ws, "archive", b"r-unknown"),
+        )
+        .unwrap();
+    assert_eq!(resp.outcome, DENY_SCOPE_OUTCOME);
+    assert_eq!(
+        dispatcher.recheck_before_effect("client-a1", "archive", &unknown_ws),
+        Err(IngressError::UnknownScope)
+    );
+    assert_eq!(
+        dispatcher.recheck_job("client-a1", "archive", &unknown_ws),
+        Err(IngressError::UnknownScope)
+    );
+
+    // Configured vs replayed scope mismatch fails closed with InternalError.
+    let conflict_resp = dispatcher
+        .handle_authenticated(
+            PeerRole::Client,
+            "client-a1",
+            req(&ws, "archive", b"r-conflict"),
+        )
+        .unwrap();
+    assert_eq!(
+        conflict_resp.outcome,
+        IngressError::InternalError.public_outcome()
+    );
+    assert_eq!(
+        dispatcher.recheck_before_effect("client-a1", "archive", &ws),
+        Err(IngressError::InternalError)
+    );
+    assert_eq!(
+        dispatcher.recheck_job("client-a1", "archive", &ws),
+        Err(IngressError::InternalError)
+    );
+
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let counters = dispatcher.counters();
+    assert_eq!(counters.denied_unknown_scope, 1);
+    assert_eq!(counters.denied_admission, 1);
+    assert_eq!(counters.payload_loads, 0);
+    assert_eq!(counters.recheck_denied, 2);
+    assert_eq!(counters.job_recheck_denied, 2);
 }

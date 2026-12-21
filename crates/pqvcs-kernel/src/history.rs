@@ -429,6 +429,10 @@ impl Canonical for View {
 pub enum ConflictOrigin {
     /// `ord undo --run` met later work on a path the run changed (1).
     UndoRun,
+    /// `ord merge` met divergent changes on a path (2).
+    Merge,
+    /// `ord rebase` or `ord duplicate` met divergent changes on a path (3).
+    Rebase,
 }
 
 impl ConflictOrigin {
@@ -436,12 +440,19 @@ impl ConflictOrigin {
     pub fn code(&self) -> u64 {
         match self {
             Self::UndoRun => 1,
+            Self::Merge => 2,
+            Self::Rebase => 3,
         }
     }
 
     /// The origin with this number.
     pub fn from_code(code: u64) -> Option<Self> {
-        (code == 1).then_some(Self::UndoRun)
+        match code {
+            1 => Some(Self::UndoRun),
+            2 => Some(Self::Merge),
+            3 => Some(Self::Rebase),
+            _ => None,
+        }
     }
 }
 
@@ -839,8 +850,19 @@ mod tests {
                 Err(DecodeError::InvalidValue { .. })
             ));
         }
+        for origin in [
+            ConflictOrigin::UndoRun,
+            ConflictOrigin::Merge,
+            ConflictOrigin::Rebase,
+        ] {
+            let round = Conflict {
+                origin,
+                ..c.clone()
+            };
+            assert_eq!(Conflict::decode(&round.encode().unwrap()).unwrap(), round);
+        }
         let mut e = Encoder::new(DomainTag::CONFLICT);
-        e.u64(2);
+        e.u64(4);
         assert_eq!(
             Conflict::decode(&e.finish().unwrap()),
             Err(DecodeError::InvalidValue {

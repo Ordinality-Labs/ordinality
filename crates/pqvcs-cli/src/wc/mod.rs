@@ -10,6 +10,7 @@ pub mod portable;
 pub mod scan;
 pub mod state;
 pub(crate) mod tree;
+pub mod tree_merge;
 
 /// Builds a hierarchical [`Tree`](pqvcs_kernel::history::Tree) from a flat
 /// path map for integration tests.

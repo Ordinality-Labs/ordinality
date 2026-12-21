@@ -1,259 +1,48 @@
 //! Targeted M7 durable lifecycle and recovery-drill tests. Mutation timing is
 //! logical fixture time; only the M7-3.3 RTO measurement reads the wall clock.
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::OnceLock;
 use std::time::Instant;
 
-use aws_lc_rs::aead::{Aad, Nonce, RandomizedNonceKey, AES_256_GCM};
-
-use pqvcs_hosted_service::{ExpectedArchiveInventory, LifecycleWorker};
+use pqvcs_hosted_service::LifecycleWorker;
 use pqvcs_hosted_store::recovery::{
     compare_safety_floors, quarantine_restore, recovery_genesis, replicate_journal_before_ack,
-    replicate_snapshot_before_ack, AuthenticatedSafetyFloors, CustodyReceipt,
-    IndependentRecoveryCustodian, PendingWorkReconciler, ReadyRestore, ReconciliationEvidence,
-    RecoveryError, RecoveryJournalHead, RecoveryKeyCustody, RecoveryManifestAuthenticator,
-    RecoveryStore, RestoreAccessControl, SafetyFloor, SafetyFloorAuthenticator, SafetyFloors,
-    SealedJournalEntry, SealedSnapshot, SignedSafetyFloors, WrappedRecoveryKey,
+    replicate_snapshot_before_ack, AuthenticatedSafetyFloors, PendingWorkReconciler,
+    ReconciliationEvidence, RecoveryError, RecoveryJournalHead, SafetyFloor, SafetyFloors,
+    SealedJournalEntry, SealedSnapshot,
 };
-use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
-use pqvcs_server_core::change_proof::{decode, sha384, RecordKind};
+use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateSnapshot};
+use pqvcs_server_core::change_proof::sha384;
 use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_archive::{
-    preview_proof_set, ArchiveObjectKind, HostedArchiveStore, ProofSetInput,
-};
+use pqvcs_server_core::hosted_archive::{ArchiveObjectKind, ProofSetInput};
 use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    RetentionTerms, TransferChoices, TransferKind,
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, RetentionTerms, TransferChoices,
+    TransferKind,
 };
-use pqvcs_server_core::hosted_scope::{
-    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
-};
+use pqvcs_server_core::hosted_scope::{HostOutcome, HostedCaller, HostedScopeService};
 use pqvcs_server_core::storage::FenceToken;
 use pqvcs_server_sim::{SimArchiveOperation, SimArchiveStore};
 
 #[path = "support/real_proof.rs"]
 mod real_proof;
+#[path = "support/recovery_harness.rs"]
+mod recovery_harness;
+#[path = "support/test_store.rs"]
+mod test_store;
 
-fn produced() -> &'static real_proof::ProducedProof {
-    static PROOF: OnceLock<real_proof::ProducedProof> = OnceLock::new();
-    PROOF.get_or_init(real_proof::produce_real_proof)
-}
+use recovery_harness::{
+    sign_floors, AllowAccess, MemoryCustodian, MemoryRecoveryStore, TestFloorAuth, TestKeys,
+    TestManifestAuth,
+};
+use test_store::{
+    expected, input, produced, proof_scope, request, worker, Fixture, TestStore, ADMIN, CLIENT,
+};
 
 const NOW: u64 = 10_000;
 const RETENTION: u64 = 1_209_600_000;
 const CANCEL_EXPORT: u64 = 300_000;
-const ADMIN: [u8; 16] = [10; 16];
-const CLIENT: [u8; 16] = [11; 16];
-
-type PendingKey = (Vec<u8>, Vec<u8>);
-type PendingValue = (Vec<u8>, [u8; 48], Option<Vec<u8>>);
-
-#[derive(Debug, Clone, Default)]
-struct TestStore {
-    archive: SimArchiveStore,
-    state: Option<StateSnapshot>,
-    pending: BTreeMap<PendingKey, PendingValue>,
-    fail_commit_once: bool,
-    fail_complete_once: bool,
-}
-
-impl HostedArchiveStore for TestStore {
-    fn stage_package(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-        bytes: &[u8],
-    ) -> Result<(), StorageFailure> {
-        self.archive.stage_package(scope, id, bytes)
-    }
-    fn sync_staged_package(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-    ) -> Result<(), StorageFailure> {
-        self.archive.sync_staged_package(scope, id)
-    }
-    fn read_staged_package(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-    ) -> Result<Vec<u8>, StorageFailure> {
-        self.archive.read_staged_package(scope, id)
-    }
-    fn publish_package_no_replace(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-        bytes: &[u8],
-    ) -> Result<bool, StorageFailure> {
-        self.archive.publish_package_no_replace(scope, id, bytes)
-    }
-    fn sync_package_parent(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-    ) -> Result<(), StorageFailure> {
-        self.archive.sync_package_parent(scope, id)
-    }
-    fn read_published_package(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-    ) -> Result<Vec<u8>, StorageFailure> {
-        self.archive.read_published_package(scope, id)
-    }
-    fn delete_package(&mut self, scope: &HostedScope, id: &[u8; 48]) -> Result<(), StorageFailure> {
-        self.archive.delete_package(scope, id)
-    }
-}
-
-impl HostedStateStore for TestStore {
-    fn load(&mut self, _subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
-        Ok(self.state.clone())
-    }
-
-    fn commit(
-        &mut self,
-        _subject: &[u8],
-        expected_revision: u64,
-        expected_fence: FenceToken,
-        next_fence: FenceToken,
-        state: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
-    ) -> Result<StateCommit, StorageFailure> {
-        if self.fail_commit_once {
-            self.fail_commit_once = false;
-            return Err(StorageFailure::GenerationMismatch {
-                expected: expected_revision,
-                actual: expected_revision.saturating_add(1),
-            });
-        }
-        if let Some(current) = &self.state {
-            if current.revision != expected_revision {
-                return Err(StorageFailure::GenerationMismatch {
-                    expected: expected_revision,
-                    actual: current.revision,
-                });
-            }
-            if current.fence != expected_fence {
-                return Err(StorageFailure::FenceMismatch {
-                    expected: expected_fence.get(),
-                    actual: current.fence.get(),
-                });
-            }
-        } else if expected_revision != 0 {
-            return Err(StorageFailure::GenerationMismatch {
-                expected: expected_revision,
-                actual: 0,
-            });
-        }
-        let revision = expected_revision
-            .checked_add(1)
-            .ok_or(StorageFailure::BoundsExceeded)?;
-        self.state = Some(StateSnapshot {
-            bytes: state.to_vec(),
-            revision,
-            fence: next_fence,
-        });
-        Ok(StateCommit {
-            revision,
-            fence: next_fence,
-        })
-    }
-
-    fn reserve_pending(
-        &mut self,
-        operation: &[u8],
-        request_id: &[u8],
-        subject: &[u8],
-        request_digest: [u8; 48],
-    ) -> Result<(), StorageFailure> {
-        let key = (operation.to_vec(), request_id.to_vec());
-        if let Some((prior_subject, prior_digest, _)) = self.pending.get(&key) {
-            if prior_subject != subject || *prior_digest != request_digest {
-                return Err(StorageFailure::AlreadyExists);
-            }
-        } else {
-            self.pending
-                .insert(key, (subject.to_vec(), request_digest, None));
-        }
-        Ok(())
-    }
-
-    fn complete_pending(
-        &mut self,
-        operation: &[u8],
-        request_id: &[u8],
-        request_digest: [u8; 48],
-        result: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
-    ) -> Result<(), StorageFailure> {
-        if self.fail_complete_once {
-            self.fail_complete_once = false;
-            return Err(StorageFailure::Timeout);
-        }
-        let key = (operation.to_vec(), request_id.to_vec());
-        let Some((_, digest, stored)) = self.pending.get_mut(&key) else {
-            return Err(StorageFailure::NotFound);
-        };
-        if *digest != request_digest {
-            return Err(StorageFailure::AlreadyExists);
-        }
-        if let Some(previous) = stored {
-            if previous.as_slice() != result {
-                return Err(StorageFailure::AlreadyExists);
-            }
-        } else {
-            *stored = Some(result.to_vec());
-        }
-        Ok(())
-    }
-
-    fn resolve(
-        &mut self,
-        operation: &[u8],
-        request_id: &[u8],
-    ) -> Result<PendingResolution, StorageFailure> {
-        let key = (operation.to_vec(), request_id.to_vec());
-        Ok(match self.pending.get(&key) {
-            None => PendingResolution::Absent,
-            Some((_, request_digest, None)) => PendingResolution::Pending {
-                request_digest: *request_digest,
-            },
-            Some((_, request_digest, Some(result))) => PendingResolution::Completed {
-                request_digest: *request_digest,
-                result: result.clone(),
-            },
-        })
-    }
-}
-
-fn proof_scope(team: [u8; 16]) -> HostedScope {
-    let envelope = decode(&produced().proof_bytes).unwrap();
-    let header = envelope.record(RecordKind::Header).unwrap();
-    let repository = envelope.record(RecordKind::Repository).unwrap();
-    let publication = envelope.record(RecordKind::Publication).unwrap();
-    HostedScope::new(
-        team,
-        HostedRepositoryIdentity::new(
-            repository.bytes(2).unwrap().try_into().unwrap(),
-            header.uint(4).unwrap(),
-            header.bytes(5).unwrap().to_vec(),
-            header.bytes(6).unwrap().to_vec(),
-        )
-        .unwrap(),
-        repository.bytes(3).unwrap().try_into().unwrap(),
-        repository.bytes(4).unwrap().try_into().unwrap(),
-        publication.bytes(2).unwrap().to_vec(),
-    )
-    .unwrap()
-}
 
 fn enrollment(scope: &HostedScope) -> EnrollmentPreview {
     EnrollmentPreview::new(
@@ -295,17 +84,6 @@ fn enrollment(scope: &HostedScope) -> EnrollmentPreview {
     .unwrap()
 }
 
-fn request(text: &str) -> HostedRequestId {
-    HostedRequestId::new(text.as_bytes().to_vec()).unwrap()
-}
-
-struct Fixture {
-    scopes: HostedScopeService,
-    scope: HostedScope,
-    admin: HostedCaller,
-    client: HostedCaller,
-}
-
 fn fixture() -> Fixture {
     let scope = proof_scope([1; 16]);
     let mut scopes = HostedScopeService::new();
@@ -339,30 +117,6 @@ fn fixture() -> Fixture {
         scope,
         scopes,
     }
-}
-
-fn input(scope: &HostedScope) -> ProofSetInput {
-    ProofSetInput {
-        scope: scope.clone(),
-        target: scope.target.clone(),
-        proof_name: "objects/proof.ocp".to_owned(),
-        proof_bytes: produced().proof_bytes.clone(),
-        objects: produced().objects.clone(),
-        evaluation_time_ms: None,
-        object_roots: vec!["objects".to_owned()],
-    }
-}
-
-fn expected(input: &ProofSetInput) -> ExpectedArchiveInventory {
-    let preview = preview_proof_set(input).unwrap();
-    ExpectedArchiveInventory {
-        objects: preview.items,
-        aggregate_bytes: preview.aggregate_bytes,
-    }
-}
-
-fn worker() -> LifecycleWorker<TestStore> {
-    LifecycleWorker::new(TestStore::default())
 }
 
 fn retain(
@@ -909,9 +663,9 @@ fn decode_store_export(bytes: &[u8]) -> TestStore {
             revision,
             fence: FenceToken::new(fence),
         }),
+        journal: BTreeMap::new(),
         pending,
-        fail_commit_once: false,
-        fail_complete_once: false,
+        ..TestStore::default()
     }
 }
 
@@ -919,409 +673,6 @@ fn scope_digest(scope: &HostedScope) -> [u8; 48] {
     let mut bytes = Vec::new();
     scope.encode(&mut bytes).unwrap();
     sha384(&bytes)
-}
-
-struct TestKeys {
-    active: RefCell<u64>,
-    revoked: RefCell<Vec<u64>>,
-    keys: HashMap<u64, [u8; 32]>,
-}
-
-impl TestKeys {
-    fn new() -> Self {
-        Self {
-            active: RefCell::new(1),
-            revoked: RefCell::new(Vec::new()),
-            keys: HashMap::from([(1, [7; 32])]),
-        }
-    }
-
-    fn available_for(&self, version: u64) -> Option<&[u8; 32]> {
-        if self.revoked.borrow().contains(&version) {
-            None
-        } else {
-            self.keys.get(&version)
-        }
-    }
-}
-
-impl RecoveryKeyCustody for TestKeys {
-    fn active_key_version(&self, _scope: &[u8; 48]) -> Result<u64, RecoveryError> {
-        Ok(*self.active.borrow())
-    }
-
-    fn key_available(&self, _scope: &[u8; 48], version: u64) -> bool {
-        self.available_for(version).is_some()
-    }
-
-    fn encrypt(
-        &self,
-        _scope: &[u8; 48],
-        version: u64,
-        aad: &[u8],
-        plaintext: &[u8],
-    ) -> Result<Vec<u8>, RecoveryError> {
-        let key_bytes = self
-            .available_for(version)
-            .ok_or(RecoveryError::KeyUnavailable)?;
-        let key = RandomizedNonceKey::new(&AES_256_GCM, key_bytes)
-            .map_err(|_| RecoveryError::ProviderUnavailable)?;
-        let mut in_out = plaintext.to_vec();
-        let nonce = key
-            .seal_in_place_append_tag(Aad::from(aad), &mut in_out)
-            .map_err(|_| RecoveryError::ProviderUnavailable)?;
-        let mut out = nonce.as_ref().to_vec();
-        out.extend_from_slice(&in_out);
-        Ok(out)
-    }
-
-    fn decrypt(
-        &self,
-        _scope: &[u8; 48],
-        version: u64,
-        aad: &[u8],
-        ciphertext: &[u8],
-    ) -> Result<Vec<u8>, RecoveryError> {
-        if ciphertext.len() <= 12 + AES_256_GCM.tag_len() {
-            return Err(RecoveryError::Malformed("aead ciphertext"));
-        }
-        let key_bytes = self
-            .available_for(version)
-            .ok_or(RecoveryError::KeyUnavailable)?;
-        let key = RandomizedNonceKey::new(&AES_256_GCM, key_bytes)
-            .map_err(|_| RecoveryError::ProviderUnavailable)?;
-        let nonce = Nonce::try_assume_unique_for_key(&ciphertext[..12])
-            .map_err(|_| RecoveryError::Malformed("aead nonce"))?;
-        let mut in_out = ciphertext[12..].to_vec();
-        let opened = key
-            .open_in_place(nonce, Aad::from(aad), &mut in_out)
-            .map_err(|_| RecoveryError::KeyUnavailable)?;
-        Ok(opened.to_vec())
-    }
-
-    fn rotate_key(
-        &self,
-        scope: &[u8; 48],
-        previous_version: u64,
-        next_version: u64,
-    ) -> Result<WrappedRecoveryKey, RecoveryError> {
-        if previous_version != *self.active.borrow()
-            || next_version != previous_version + 1
-            || !self.key_available(scope, previous_version)
-        {
-            return Err(RecoveryError::KeyUnavailable);
-        }
-        *self.active.borrow_mut() = next_version;
-        Ok(WrappedRecoveryKey {
-            scope: *scope,
-            previous_version,
-            version: next_version,
-            wrapped_key: sha384(b"wrapped").to_vec(),
-            custody_receipt: b"custody-receipt".to_vec(),
-        })
-    }
-}
-
-struct TestManifestAuth;
-
-impl RecoveryManifestAuthenticator for TestManifestAuth {
-    fn sign(&self, scope: &[u8; 48], manifest: &[u8]) -> Result<Vec<u8>, RecoveryError> {
-        let mut bytes = b"manifest-auth".to_vec();
-        bytes.extend_from_slice(scope);
-        bytes.extend_from_slice(manifest);
-        Ok(sha384(&bytes).to_vec())
-    }
-
-    fn verify(&self, scope: &[u8; 48], manifest: &[u8], signature: &[u8]) -> bool {
-        self.sign(scope, manifest)
-            .map(|value| value == signature)
-            .unwrap_or(false)
-    }
-}
-
-struct TestFloorAuth;
-
-impl SafetyFloorAuthenticator for TestFloorAuth {
-    fn verify(&self, signing_bytes: &[u8], signature: &[u8]) -> bool {
-        let mut bytes = b"floor-auth".to_vec();
-        bytes.extend_from_slice(signing_bytes);
-        sha384(&bytes).as_slice() == signature
-    }
-}
-
-fn sign_floors(scope: [u8; 48], floors: SafetyFloors) -> SignedSafetyFloors {
-    let mut statement = SignedSafetyFloors {
-        scope,
-        floors,
-        signature: Vec::new(),
-    };
-    let mut bytes = b"floor-auth".to_vec();
-    bytes.extend_from_slice(&statement.signing_bytes());
-    statement.signature = sha384(&bytes).to_vec();
-    statement
-}
-
-#[derive(Default)]
-struct MemoryCustodian {
-    snapshots: RefCell<HashMap<[u8; 48], SealedSnapshot>>,
-    entries: RefCell<BTreeMap<u64, SealedJournalEntry>>,
-    head: RefCell<Option<RecoveryJournalHead>>,
-    floors: RefCell<Option<SignedSafetyFloors>>,
-}
-
-impl MemoryCustodian {
-    fn set_floors(&self, floors: SignedSafetyFloors) {
-        *self.floors.borrow_mut() = Some(floors);
-    }
-
-    fn corrupt_snapshot(&self, snapshot_id: &[u8; 48]) {
-        let mut snapshots = self.snapshots.borrow_mut();
-        let snapshot = snapshots.get_mut(snapshot_id).unwrap();
-        snapshot.ciphertext[0] ^= 1;
-    }
-}
-
-impl IndependentRecoveryCustodian for MemoryCustodian {
-    fn store_snapshot(&self, snapshot: &SealedSnapshot) -> Result<CustodyReceipt, RecoveryError> {
-        self.snapshots
-            .borrow_mut()
-            .insert(snapshot.manifest.id(), snapshot.clone());
-        CustodyReceipt::new(b"snapshot-custody".to_vec())
-    }
-
-    fn read_snapshot(
-        &self,
-        _scope: &[u8; 48],
-        snapshot_id: &[u8; 48],
-    ) -> Result<Option<SealedSnapshot>, RecoveryError> {
-        Ok(self.snapshots.borrow().get(snapshot_id).cloned())
-    }
-
-    fn store_journal_entry(
-        &self,
-        entry: &SealedJournalEntry,
-    ) -> Result<CustodyReceipt, RecoveryError> {
-        let current = (*self.head.borrow()).unwrap_or(RecoveryJournalHead {
-            sequence: 0,
-            hash: recovery_genesis(&entry.scope),
-        });
-        if entry.sequence != current.sequence + 1 || entry.previous_hash != current.hash {
-            return Err(RecoveryError::JournalConflict {
-                sequence: entry.sequence,
-            });
-        }
-        self.entries
-            .borrow_mut()
-            .insert(entry.sequence, entry.clone());
-        *self.head.borrow_mut() = Some(RecoveryJournalHead {
-            sequence: entry.sequence,
-            hash: entry.entry_hash,
-        });
-        CustodyReceipt::new(format!("journal-{}", entry.sequence).into_bytes())
-    }
-
-    fn read_journal(
-        &self,
-        _scope: &[u8; 48],
-        first: u64,
-        last: u64,
-    ) -> Result<Vec<SealedJournalEntry>, RecoveryError> {
-        Ok(self
-            .entries
-            .borrow()
-            .range(first..=last)
-            .map(|(_, entry)| entry.clone())
-            .collect())
-    }
-
-    fn journal_head(&self, scope: &[u8; 48]) -> Result<RecoveryJournalHead, RecoveryError> {
-        Ok((*self.head.borrow()).unwrap_or(RecoveryJournalHead {
-            sequence: 0,
-            hash: recovery_genesis(scope),
-        }))
-    }
-
-    fn safety_floors(&self, _scope: &[u8; 48]) -> Result<SignedSafetyFloors, RecoveryError> {
-        self.floors
-            .borrow()
-            .clone()
-            .ok_or(RecoveryError::CustodyUnavailable)
-    }
-}
-
-struct RestoreRow {
-    snapshot_id: [u8; 48],
-    fence: u64,
-    status: u8,
-}
-
-struct MemoryRecoveryStore {
-    scope: [u8; 48],
-    head: RecoveryJournalHead,
-    entries: BTreeMap<u64, SealedJournalEntry>,
-    snapshots: HashMap<[u8; 48], SealedSnapshot>,
-    restores: HashMap<Vec<u8>, RestoreRow>,
-    next_fence: u64,
-    writer_fence: u64,
-}
-
-impl MemoryRecoveryStore {
-    fn new(scope: [u8; 48]) -> Self {
-        Self {
-            scope,
-            head: RecoveryJournalHead {
-                sequence: 0,
-                hash: recovery_genesis(&scope),
-            },
-            entries: BTreeMap::new(),
-            snapshots: HashMap::new(),
-            restores: HashMap::new(),
-            next_fence: 100,
-            writer_fence: 100,
-        }
-    }
-
-    fn write_with_fence(&mut self, fence: u64) -> Result<(), StorageFailure> {
-        if fence != self.writer_fence {
-            return Err(StorageFailure::FenceMismatch {
-                expected: self.writer_fence,
-                actual: fence,
-            });
-        }
-        Ok(())
-    }
-
-    fn corrupt_snapshot(&mut self, snapshot_id: &[u8; 48]) {
-        let snapshot = self.snapshots.get_mut(snapshot_id).unwrap();
-        snapshot.ciphertext[0] ^= 1;
-    }
-}
-
-impl RecoveryStore for MemoryRecoveryStore {
-    fn recovery_journal_head(&mut self) -> Result<RecoveryJournalHead, StorageFailure> {
-        Ok(self.head)
-    }
-
-    fn append_recovery_journal(
-        &mut self,
-        entry: &SealedJournalEntry,
-        _receipt: &CustodyReceipt,
-    ) -> Result<RecoveryJournalHead, StorageFailure> {
-        if entry.scope != self.scope {
-            return Err(StorageFailure::PermissionDenied);
-        }
-        if entry.sequence != self.head.sequence + 1 || entry.previous_hash != self.head.hash {
-            return Err(StorageFailure::GenerationMismatch {
-                expected: self.head.sequence + 1,
-                actual: entry.sequence,
-            });
-        }
-        self.entries.insert(entry.sequence, entry.clone());
-        self.head = RecoveryJournalHead {
-            sequence: entry.sequence,
-            hash: entry.entry_hash,
-        };
-        Ok(self.head)
-    }
-
-    fn store_recovery_snapshot(
-        &mut self,
-        snapshot: &SealedSnapshot,
-        _receipt: &CustodyReceipt,
-    ) -> Result<[u8; 48], StorageFailure> {
-        if snapshot.manifest.scope != self.scope
-            || snapshot.manifest.sequence != self.head.sequence
-            || snapshot.manifest.journal_head != self.head.hash
-        {
-            return Err(StorageFailure::Corrupted);
-        }
-        let id = snapshot.manifest.id();
-        self.snapshots.insert(id, snapshot.clone());
-        Ok(id)
-    }
-
-    fn load_recovery_snapshot(
-        &mut self,
-        snapshot_id: &[u8; 48],
-    ) -> Result<Option<SealedSnapshot>, StorageFailure> {
-        Ok(self.snapshots.get(snapshot_id).cloned())
-    }
-
-    fn read_recovery_journal(
-        &mut self,
-        first: u64,
-        last: u64,
-    ) -> Result<Vec<SealedJournalEntry>, StorageFailure> {
-        Ok(self
-            .entries
-            .range(first..=last)
-            .map(|(_, entry)| entry.clone())
-            .collect())
-    }
-
-    fn record_recovery_key_rotation(
-        &mut self,
-        key: &WrappedRecoveryKey,
-    ) -> Result<(), StorageFailure> {
-        if key.scope == self.scope {
-            Ok(())
-        } else {
-            Err(StorageFailure::PermissionDenied)
-        }
-    }
-
-    fn begin_quarantine_restore(
-        &mut self,
-        restore_id: &[u8],
-        snapshot_id: &[u8; 48],
-    ) -> Result<u64, StorageFailure> {
-        if let Some(row) = self.restores.get(restore_id) {
-            if row.snapshot_id == *snapshot_id {
-                return Ok(row.fence);
-            }
-            return Err(StorageFailure::AlreadyExists);
-        }
-        self.next_fence += 1;
-        self.writer_fence = self.next_fence;
-        self.restores.insert(
-            restore_id.to_vec(),
-            RestoreRow {
-                snapshot_id: *snapshot_id,
-                fence: self.next_fence,
-                status: 0,
-            },
-        );
-        Ok(self.next_fence)
-    }
-
-    fn mark_quarantine_restore_checked(
-        &mut self,
-        ready: &ReadyRestore,
-    ) -> Result<(), StorageFailure> {
-        let row = self
-            .restores
-            .get_mut(ready.restore_id())
-            .ok_or(StorageFailure::NotFound)?;
-        if row.snapshot_id != *ready.snapshot_id()
-            || row.fence != ready.fence()
-            || self.writer_fence != ready.fence()
-        {
-            return Err(StorageFailure::FenceMismatch {
-                expected: ready.fence(),
-                actual: self.writer_fence,
-            });
-        }
-        row.status = 1;
-        Ok(())
-    }
-}
-
-struct AllowAccess;
-
-impl RestoreAccessControl for AllowAccess {
-    fn restore_allowed(&self, _scope: &[u8; 48], _restore_id: &[u8]) -> bool {
-        true
-    }
 }
 
 struct DrillReconciler {

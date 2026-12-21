@@ -328,7 +328,13 @@ impl OpIndex {
                 return false;
             }
             match op.op_type {
-                op_type::SNAPSHOT | op_type::SAVE | op_type::RESTORE | op_type::UNDO_RUN => true,
+                op_type::SNAPSHOT
+                | op_type::SAVE
+                | op_type::RESTORE
+                | op_type::UNDO_RUN
+                | op_type::REBASE
+                | op_type::MERGE
+                | op_type::DUPLICATE => true,
                 op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
                 _ => false,
             }
@@ -359,10 +365,25 @@ fn read_git_sync(
     Ok(Some((sync_id.clone(), sync)))
 }
 
+/// Allowed number of outputs after the View.
+enum OutputCount {
+    Exact(&'static [usize]),
+    AtLeast(usize),
+}
+
+impl OutputCount {
+    fn allows(&self, count: usize) -> bool {
+        match self {
+            Self::Exact(allowed) => allowed.contains(&count),
+            Self::AtLeast(min) => count >= *min,
+        }
+    }
+}
+
 /// What an Operation type takes and gives (design.md, Data Models, "Operation").
 struct Shape {
     /// Allowed numbers of outputs after the View.
-    extra_outputs: &'static [usize],
+    extra_outputs: OutputCount,
     /// Whether it has a second input.
     second: bool,
     /// Whether its View equals the current View.
@@ -379,16 +400,21 @@ fn shape(t: u64) -> Option<Shape> {
         agent,
     };
     Some(match t {
-        op_type::INIT => s(&[1], false, false, Some(false)),
-        op_type::SNAPSHOT | op_type::RESTORE => s(&[1], false, false, None),
-        op_type::SAVE => s(&[2], false, false, None),
-        op_type::UNDO => s(&[0], true, false, None),
-        op_type::RUN_START | op_type::RUN_END => s(&[0], false, true, Some(true)),
-        op_type::UNDO_RUN => s(&[1], true, false, None),
-        op_type::RESCUE => s(&[1], false, true, None),
-        op_type::RUN_CLOSED => s(&[0, 1], true, false, Some(false)),
-        op_type::GIT_IMPORT => s(&[1], false, false, None),
-        op_type::GIT_EXPORT => s(&[1], false, true, None),
+        op_type::INIT => s(OutputCount::Exact(&[1]), false, false, Some(false)),
+        op_type::SNAPSHOT | op_type::RESTORE => s(OutputCount::Exact(&[1]), false, false, None),
+        op_type::SAVE => s(OutputCount::Exact(&[2]), false, false, None),
+        op_type::UNDO => s(OutputCount::Exact(&[0]), true, false, None),
+        op_type::RUN_START | op_type::RUN_END => {
+            s(OutputCount::Exact(&[0]), false, true, Some(true))
+        }
+        op_type::UNDO_RUN => s(OutputCount::Exact(&[1]), true, false, None),
+        op_type::RESCUE => s(OutputCount::Exact(&[1]), false, true, None),
+        op_type::RUN_CLOSED => s(OutputCount::Exact(&[0, 1]), true, false, Some(false)),
+        op_type::GIT_IMPORT => s(OutputCount::Exact(&[1]), false, false, None),
+        op_type::GIT_EXPORT => s(OutputCount::Exact(&[1]), false, true, None),
+        op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => {
+            s(OutputCount::AtLeast(1), false, false, None)
+        }
         _ => return None,
     })
 }
@@ -422,7 +448,7 @@ pub fn record(
 ) -> Result<ObjectId, CliError> {
     let bad = |m| CliError::Kernel(KernelError::InvalidParams(m));
     let shape = shape(t).ok_or(bad("unknown operation type"))?;
-    if !shape.extra_outputs.contains(&created.len()) {
+    if !shape.extra_outputs.allows(created.len()) {
         return Err(bad("wrong number of outputs for the operation type"));
     }
     if shape.second != second_input.is_some() {

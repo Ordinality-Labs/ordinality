@@ -175,12 +175,16 @@ fn render_status(
             let conflict =
                 Conflict::decode(&repo.store().get(&entry.target)?).map_err(KernelError::from)?;
             let summary = conflict::summarize(repo.store(), &conflict)?;
+            let (cur_label, base_label, oth_label) = conflict::side_labels(summary.origin);
+            let kind_desc = match conflict::origin_label(summary.origin) {
+                Some(origin) => format!("{}, {origin}", summary.kind.as_str()),
+                None => summary.kind.as_str().to_owned(),
+            };
             line(
                 &mut out,
                 &format!(
-                    "  {} ({}; current: {}, after: {}, before: {})",
+                    "  {} ({kind_desc}; {cur_label}: {}, {base_label}: {}, {oth_label}: {})",
                     escape(path),
-                    summary.kind.as_str(),
                     summary.current.kind_name,
                     summary.after.kind_name,
                     summary.before.kind_name,

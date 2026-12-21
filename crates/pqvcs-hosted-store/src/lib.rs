@@ -69,6 +69,9 @@ CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.barriers (barrier_id BIGSERIAL PRI
 CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.state (
  scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), subject BYTEA NOT NULL, revision BYTEA NOT NULL CHECK(octet_length(revision)=8),
  fence BYTEA NOT NULL CHECK(octet_length(fence)=8), state BYTEA NOT NULL, PRIMARY KEY(scope_key,subject));
+CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.journal (
+ scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), subject BYTEA NOT NULL, sequence BYTEA NOT NULL CHECK(octet_length(sequence)=8),
+ payload BYTEA NOT NULL, PRIMARY KEY(scope_key,subject,sequence));
 CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.audit (audit_id BIGSERIAL PRIMARY KEY, scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), subject BYTEA NOT NULL, payload BYTEA NOT NULL);
 CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.outbox (outbox_id BIGSERIAL PRIMARY KEY, scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), subject BYTEA NOT NULL, payload BYTEA NOT NULL, delivered BOOLEAN NOT NULL DEFAULT FALSE);
 CREATE INDEX IF NOT EXISTS outbox_pending ON pqvcs_hosted_store.outbox(scope_key,outbox_id) WHERE delivered=FALSE;
@@ -445,20 +448,46 @@ impl PgHostedStore {
         ))
     }
 
+    fn read_object_metadata(
+        &self,
+        client: &mut PooledClient,
+        path: &StoragePath,
+    ) -> Result<(StorageObjectMetadata, [u8; 48]), StorageFailure> {
+        check_file(path)?;
+        let path_bytes = path.as_bytes();
+        let row = client
+            .query_opt(
+                "SELECT generation,fence,digest FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path=$2",
+                &[&&self.scope_key[..], &path_bytes],
+            )?
+            .ok_or(StorageFailure::NotFound)?;
+        let generation: Vec<u8> = row.get(0);
+        let fence: Vec<u8> = row.get(1);
+        let stored_digest: Vec<u8> = row.get(2);
+        decode_object_metadata(&generation, &fence, &stored_digest)
+    }
+
     fn insert_chunk(
         tx: &mut DurableTx<'_>,
         scope: &[u8; 48],
         bytes: &[u8],
     ) -> Result<[u8; 48], StorageFailure> {
         let digest = sha384(bytes);
-        tx.execute("INSERT INTO pqvcs_hosted_store.chunks(scope_key,digest,body) VALUES($1,$2,$3) ON CONFLICT(scope_key,digest) DO NOTHING", &[&&scope[..], &&digest[..], &bytes])?;
-        let existing: Vec<u8> = tx
-            .query_one(
-                "SELECT body FROM pqvcs_hosted_store.chunks WHERE scope_key=$1 AND digest=$2",
-                &[&&scope[..], &&digest[..]],
-            )?
-            .get(0);
-        if existing != bytes || sha384(&existing) != digest {
+        let inserted = tx.execute(
+            "INSERT INTO pqvcs_hosted_store.chunks(scope_key,digest,body) VALUES($1,$2,$3) ON CONFLICT(scope_key,digest) DO NOTHING",
+            &[&&scope[..], &&digest[..], &bytes],
+        )?;
+        if inserted == 0 {
+            let existing_len: i32 = tx
+                .query_one(
+                    "SELECT octet_length(body) FROM pqvcs_hosted_store.chunks WHERE scope_key=$1 AND digest=$2",
+                    &[&&scope[..], &&digest[..]],
+                )?
+                .get(0);
+            if usize::try_from(existing_len).ok() != Some(bytes.len()) {
+                return Err(CORRUPT);
+            }
+        } else if inserted != 1 {
             return Err(CORRUPT);
         }
         Ok(digest)
@@ -522,8 +551,8 @@ impl PgHostedStore {
         };
         tx.commit()?;
         let (_held, mut fresh) = self.checkout_verification(client)?;
-        let (stored, metadata) = self.read_object(&mut fresh, path)?;
-        if stored != bytes
+        let (metadata, stored_digest) = self.read_object_metadata(&mut fresh, path)?;
+        if stored_digest != digest
             || metadata.generation != receipt.generation
             || metadata.fence != receipt.fence
         {
@@ -590,20 +619,25 @@ impl StorageFs for PgHostedStore {
         if buf.len() > self.config.max_read_bytes {
             return Err(StorageFailure::BoundsExceeded);
         }
+        check_file(path)?;
+        let path_bytes = path.as_bytes();
+        let (start, len) = pg_read_at_slice_bounds(offset, buf.len());
         let mut fresh = self.checkout()?;
-        let (bytes, _) = self.read_object(&mut fresh, path)?;
-        let offset = usize::try_from(offset).map_err(|_| StorageFailure::OutOfRange)?;
-        if offset > bytes.len() {
-            return Err(StorageFailure::OutOfRange);
-        }
-        let count = buf.len().min(bytes.len() - offset);
-        buf[..count].copy_from_slice(&bytes[offset..offset + count]);
-        Ok(count)
+        let row = fresh
+            .query_opt(
+                "SELECT octet_length(c.body),substring(c.body from $3 for $4) FROM pqvcs_hosted_store.objects o JOIN pqvcs_hosted_store.chunks c ON c.scope_key=o.scope_key AND c.digest=o.digest WHERE o.scope_key=$1 AND o.path=$2",
+                &[&&self.scope_key[..], &path_bytes, &start, &len],
+            )?
+            .ok_or(StorageFailure::NotFound)?;
+        let total_len: i32 = row.get(0);
+        let slice: Vec<u8> = row.get(1);
+        finalize_read_at_slice(offset, total_len, &slice, buf)
     }
     fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        check_file(path)?;
         let mut fresh = self.checkout()?;
-        self.read_object(&mut fresh, path)
-            .map(|(_, metadata)| metadata)
+        self.read_object_metadata(&mut fresh, path)
+            .map(|(metadata, _)| metadata)
     }
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
         self.publish_bytes(path, bytes, PublishMode::NoReplace)
@@ -653,9 +687,10 @@ impl StorageFs for PgHostedStore {
 
 impl FloorStorageFs for PgHostedStore {
     fn object_metadata(&self, path: &StoragePath) -> Result<(u64, FenceToken), StorageFailure> {
+        check_file(path)?;
         let mut fresh = self.checkout()?;
-        self.read_object(&mut fresh, path)
-            .map(|(_, m)| (m.generation, m.fence))
+        self.read_object_metadata(&mut fresh, path)
+            .map(|(m, _)| (m.generation, m.fence))
     }
 }
 
@@ -672,8 +707,8 @@ impl HostedArchiveStore for PgHostedStore {
             Ok(()) => Ok(()),
             Err(StorageFailure::AlreadyExists) => {
                 let mut fresh = self.checkout()?;
-                let (stored, _) = self.read_object(&mut fresh, &path)?;
-                if stored == bytes {
+                let (_, stored_digest) = self.read_object_metadata(&mut fresh, &path)?;
+                if stored_digest == sha384(bytes) {
                     Ok(())
                 } else {
                     Err(StorageFailure::AlreadyExists)
@@ -710,8 +745,8 @@ impl HostedArchiveStore for PgHostedStore {
             Ok(()) => Ok(true),
             Err(StorageFailure::AlreadyExists) => {
                 let mut fresh = self.checkout()?;
-                let (stored, _) = self.read_object(&mut fresh, &path)?;
-                if stored != bytes {
+                let (_, stored_digest) = self.read_object_metadata(&mut fresh, &path)?;
+                if stored_digest != sha384(bytes) {
                     return Err(StorageFailure::AlreadyExists);
                 }
                 Ok(true)
@@ -769,6 +804,25 @@ pub struct StateCommit {
     pub fence: FenceToken,
 }
 
+/// Single append-only journal event row returned by [`HostedStateStore`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalEntry {
+    /// Strictly increasing sequence number within the subject journal.
+    pub sequence: u64,
+    /// Canonical serialized event payload.
+    pub payload: Vec<u8>,
+}
+
+/// Durable head record and ordered append-only journal rows for a subject.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalSnapshot {
+    /// Subject head row from `pqvcs_hosted_store.state`, containing the current
+    /// revision, writer fence, and fixed-size head record (or legacy snapshot).
+    pub head: StateSnapshot,
+    /// Ordered append-only journal rows for the subject.
+    pub entries: Vec<JournalEntry>,
+}
+
 /// Durable operation lookup result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingResolution {
@@ -803,6 +857,24 @@ pub trait HostedStateStore {
         expected_fence: FenceToken,
         next_fence: FenceToken,
         state: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure>;
+    /// Loads the subject head row and all append-only journal entries in
+    /// ascending sequence order.
+    fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure>;
+    /// Atomically advances the subject head revision and writer fence while
+    /// appending one event row to the subject journal, plus mandatory audit
+    /// and outbox rows, in one durable transaction.
+    #[allow(clippy::too_many_arguments)]
+    fn append_journal(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        head: &[u8],
+        event: &[u8],
         audit: &[u8],
         outbox: &[Vec<u8>],
     ) -> Result<StateCommit, StorageFailure>;
@@ -971,6 +1043,192 @@ impl HostedStateStore for PgHostedStore {
         if snapshot.revision != next_revision
             || snapshot.fence != next_fence
             || snapshot.bytes != state
+        {
+            return Err(CORRUPT);
+        }
+        Ok(StateCommit {
+            revision: next_revision,
+            fence: next_fence,
+        })
+    }
+    fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        check_record(subject)?;
+        let mut fresh = self.checkout()?;
+        let head_row = fresh.query_opt(
+            "SELECT revision,fence,state FROM pqvcs_hosted_store.state WHERE scope_key=$1 AND subject=$2",
+            &[&&self.scope_key[..], &subject],
+        )?;
+        let entry_rows = fresh.query(
+            "SELECT sequence,payload FROM pqvcs_hosted_store.journal WHERE scope_key=$1 AND subject=$2 ORDER BY sequence ASC",
+            &[&&self.scope_key[..], &subject],
+        )?;
+        let Some(head_row) = head_row else {
+            return if entry_rows.is_empty() {
+                Ok(None)
+            } else {
+                Err(CORRUPT)
+            };
+        };
+        let head = StateSnapshot {
+            revision: decode_u64(&head_row.get::<_, Vec<u8>>(0))?,
+            fence: FenceToken::new(decode_u64(&head_row.get::<_, Vec<u8>>(1))?),
+            bytes: head_row.get(2),
+        };
+        let mut entries = Vec::with_capacity(entry_rows.len());
+        for row in entry_rows {
+            entries.push(JournalEntry {
+                sequence: decode_u64(&row.get::<_, Vec<u8>>(0))?,
+                payload: row.get(1),
+            });
+        }
+        Ok(Some(JournalSnapshot { head, entries }))
+    }
+    fn append_journal(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        head: &[u8],
+        event: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        check_record(subject)?;
+        check_record(head)?;
+        check_record(event)?;
+        check_record(audit)?;
+        check_outbox(outbox)?;
+        let next_revision = expected_revision
+            .checked_add(1)
+            .ok_or(StorageFailure::BoundsExceeded)?;
+        let seq_bytes = next_revision.to_be_bytes();
+        let mut client = self.checkout()?;
+        let mut tx = client.begin_durable(self.config.statement_timeout)?;
+        let current = tx.query_opt(
+            "SELECT revision,fence FROM pqvcs_hosted_store.state WHERE scope_key=$1 AND subject=$2 FOR UPDATE",
+            &[&&self.scope_key[..], &subject],
+        )?;
+        match current {
+            None if expected_revision != 0 => {
+                return Err(StorageFailure::GenerationMismatch {
+                    expected: expected_revision,
+                    actual: 0,
+                });
+            }
+            None => {
+                let inserted: i64 = tx
+                    .query_one(
+                        "WITH state_ins AS ( \
+                            INSERT INTO pqvcs_hosted_store.state(scope_key,subject,revision,fence,state) \
+                            VALUES($1,$2,$3,$4,$5) RETURNING 1 \
+                         ), journal_ins AS ( \
+                            INSERT INTO pqvcs_hosted_store.journal(scope_key,subject,sequence,payload) \
+                            SELECT $1,$2,$3,$6 FROM state_ins \
+                         ), audit_ins AS ( \
+                            INSERT INTO pqvcs_hosted_store.audit(scope_key,subject,payload) \
+                            SELECT $1,$2,$7 FROM state_ins \
+                         ), outbox_ins AS ( \
+                            INSERT INTO pqvcs_hosted_store.outbox(scope_key,subject,payload) \
+                            SELECT $1,$2,u.payload \
+                            FROM unnest($8::bytea[]) WITH ORDINALITY AS u(payload,ord) \
+                            WHERE EXISTS (SELECT 1 FROM state_ins) \
+                            ORDER BY u.ord \
+                         ) \
+                         SELECT count(*)::bigint FROM state_ins",
+                        &[
+                            &&self.scope_key[..],
+                            &subject,
+                            &&seq_bytes[..],
+                            &&next_fence.get().to_be_bytes()[..],
+                            &head,
+                            &event,
+                            &audit,
+                            &outbox,
+                        ],
+                    )?
+                    .get(0);
+                if inserted != 1 {
+                    return Err(CORRUPT);
+                }
+            }
+            Some(row) => {
+                let actual_revision = decode_u64(&row.get::<_, Vec<u8>>(0))?;
+                let actual_fence = decode_u64(&row.get::<_, Vec<u8>>(1))?;
+                if actual_revision != expected_revision {
+                    return Err(StorageFailure::GenerationMismatch {
+                        expected: expected_revision,
+                        actual: actual_revision,
+                    });
+                }
+                if actual_fence != expected_fence.get() {
+                    return Err(StorageFailure::FenceMismatch {
+                        expected: expected_fence.get(),
+                        actual: actual_fence,
+                    });
+                }
+                let changed: i64 = tx
+                    .query_one(
+                        "WITH state_upd AS ( \
+                            UPDATE pqvcs_hosted_store.state \
+                            SET revision=$3,fence=$4,state=$5 \
+                            WHERE scope_key=$1 AND subject=$2 AND revision=$6 AND fence=$7 \
+                            RETURNING 1 \
+                         ), journal_ins AS ( \
+                            INSERT INTO pqvcs_hosted_store.journal(scope_key,subject,sequence,payload) \
+                            SELECT $1,$2,$3,$8 FROM state_upd \
+                         ), audit_ins AS ( \
+                            INSERT INTO pqvcs_hosted_store.audit(scope_key,subject,payload) \
+                            SELECT $1,$2,$9 FROM state_upd \
+                         ), outbox_ins AS ( \
+                            INSERT INTO pqvcs_hosted_store.outbox(scope_key,subject,payload) \
+                            SELECT $1,$2,u.payload \
+                            FROM unnest($10::bytea[]) WITH ORDINALITY AS u(payload,ord) \
+                            WHERE EXISTS (SELECT 1 FROM state_upd) \
+                            ORDER BY u.ord \
+                         ) \
+                         SELECT count(*)::bigint FROM state_upd",
+                        &[
+                            &&self.scope_key[..],
+                            &subject,
+                            &&seq_bytes[..],
+                            &&next_fence.get().to_be_bytes()[..],
+                            &head,
+                            &&expected_revision.to_be_bytes()[..],
+                            &&expected_fence.get().to_be_bytes()[..],
+                            &event,
+                            &audit,
+                            &outbox,
+                        ],
+                    )?
+                    .get(0);
+                if changed != 1 {
+                    return Err(CORRUPT);
+                }
+            }
+        }
+        tx.commit()?;
+        let (_held, mut fresh) = self.checkout_verification(client)?;
+        let head_row = fresh
+            .query_opt(
+                "SELECT revision,fence,state FROM pqvcs_hosted_store.state WHERE scope_key=$1 AND subject=$2",
+                &[&&self.scope_key[..], &subject],
+            )?
+            .ok_or(CORRUPT)?;
+        let stored_revision = decode_u64(&head_row.get::<_, Vec<u8>>(0))?;
+        let stored_fence = FenceToken::new(decode_u64(&head_row.get::<_, Vec<u8>>(1))?);
+        let stored_head: Vec<u8> = head_row.get(2);
+        let event_row = fresh
+            .query_opt(
+                "SELECT payload FROM pqvcs_hosted_store.journal WHERE scope_key=$1 AND subject=$2 AND sequence=$3",
+                &[&&self.scope_key[..], &subject, &&seq_bytes[..]],
+            )?
+            .ok_or(CORRUPT)?;
+        let stored_event: Vec<u8> = event_row.get(0);
+        if stored_revision != next_revision
+            || stored_fence != next_fence
+            || stored_head != head
+            || stored_event != event
         {
             return Err(CORRUPT);
         }
@@ -1239,6 +1497,55 @@ fn check_outbox(v: &[Vec<u8>]) -> Result<(), StorageFailure> {
 fn decode_u64(bytes: &[u8]) -> Result<u64, StorageFailure> {
     Ok(u64::from_be_bytes(bytes.try_into().map_err(|_| CORRUPT)?))
 }
+fn decode_digest(bytes: &[u8]) -> Result<[u8; 48], StorageFailure> {
+    bytes.try_into().map_err(|_| CORRUPT)
+}
+fn decode_object_metadata(
+    generation: &[u8],
+    fence: &[u8],
+    digest: &[u8],
+) -> Result<(StorageObjectMetadata, [u8; 48]), StorageFailure> {
+    Ok((
+        StorageObjectMetadata {
+            generation: decode_u64(generation)?,
+            fence: FenceToken::new(decode_u64(fence)?),
+        },
+        decode_digest(digest)?,
+    ))
+}
+fn pg_read_at_slice_bounds(offset: u64, requested_len: usize) -> (i32, i32) {
+    if requested_len == 0 {
+        return (1, 0);
+    }
+    match offset
+        .checked_add(1)
+        .and_then(|start| i32::try_from(start).ok())
+    {
+        Some(start) => {
+            let len = i32::try_from(requested_len).unwrap_or(i32::MAX);
+            (start, len)
+        }
+        None => (1, 0),
+    }
+}
+fn finalize_read_at_slice(
+    offset: u64,
+    total_len: i32,
+    slice: &[u8],
+    buf: &mut [u8],
+) -> Result<usize, StorageFailure> {
+    let total_len = u64::try_from(total_len).map_err(|_| CORRUPT)?;
+    if offset > total_len {
+        return Err(StorageFailure::OutOfRange);
+    }
+    let remaining = usize::try_from(total_len - offset).unwrap_or(usize::MAX);
+    let expected = buf.len().min(remaining);
+    if slice.len() != expected {
+        return Err(CORRUPT);
+    }
+    buf[..expected].copy_from_slice(slice);
+    Ok(expected)
+}
 fn fresh_fence(tx: &mut DurableTx<'_>) -> Result<u64, StorageFailure> {
     let v: i64 = tx
         .query_one("SELECT nextval('pqvcs_hosted_store.fence_seq')", &[])?
@@ -1335,6 +1642,12 @@ mod tests {
     fn schema_serializes_pending_subject_reservations() {
         assert!(SCHEMA_SQL.contains("PRIMARY KEY(scope_key,operation,request_id)"));
         assert!(SCHEMA_SQL.contains("pending_scope_operation_subject"));
+    }
+
+    #[test]
+    fn schema_defines_append_only_journal_table() {
+        assert!(SCHEMA_SQL.contains("CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.journal"));
+        assert!(SCHEMA_SQL.contains("PRIMARY KEY(scope_key,subject,sequence)"));
     }
 
     #[test]
@@ -1475,6 +1788,143 @@ mod tests {
             .expect("valid config")
             .with_root_certificate_pem(b"not-a-pem-cert".to_vec());
         assert_eq!(PgHostedStore::new(bad_pem, scope).unwrap_err(), UNAVAILABLE);
+    }
+
+    #[test]
+    fn read_at_slice_bounds_use_one_based_pg_indices_and_handle_overflow() {
+        assert_eq!(pg_read_at_slice_bounds(0, 8192), (1, 8192));
+        assert_eq!(pg_read_at_slice_bounds(8192, 4096), (8193, 4096));
+        assert_eq!(pg_read_at_slice_bounds(0, 0), (1, 0));
+        assert_eq!(pg_read_at_slice_bounds(123, 0), (1, 0));
+        assert_eq!(
+            pg_read_at_slice_bounds(u64::from(i32::MAX as u32 - 1), 16),
+            (i32::MAX, 16)
+        );
+        // offset >= i32::MAX overflows 1-based INT4 start; pass (1, 0) so
+        // PostgreSQL still checks existence (NotFound) without fetching body bytes.
+        assert_eq!(
+            pg_read_at_slice_bounds(u64::from(i32::MAX as u32), 16),
+            (1, 0)
+        );
+        assert_eq!(
+            pg_read_at_slice_bounds(u64::from(i32::MAX as u32) + 1, 16),
+            (1, 0)
+        );
+        assert_eq!(pg_read_at_slice_bounds(u64::MAX, 16), (1, 0));
+        assert_eq!(pg_read_at_slice_bounds(0, usize::MAX), (1, i32::MAX));
+    }
+
+    #[test]
+    fn finalize_read_at_slice_handles_ranges_eof_out_of_range_and_corruption() {
+        let mut buf = [0u8; 4];
+        assert_eq!(finalize_read_at_slice(2, 10, b"cdef", &mut buf), Ok(4));
+        assert_eq!(&buf, b"cdef");
+
+        // Short read at tail.
+        let mut tail = [0u8; 8];
+        assert_eq!(finalize_read_at_slice(7, 10, b"hij", &mut tail), Ok(3));
+        assert_eq!(&tail[..3], b"hij");
+
+        // EOF probe (offset == total_len) with non-empty and empty buffers.
+        let mut probe = [0xFFu8; 1];
+        assert_eq!(finalize_read_at_slice(10, 10, b"", &mut probe), Ok(0));
+        assert_eq!(probe, [0xFF]);
+        assert_eq!(finalize_read_at_slice(10, 10, b"", &mut []), Ok(0));
+
+        // Zero-length buffer within bounds.
+        assert_eq!(finalize_read_at_slice(3, 10, b"", &mut []), Ok(0));
+
+        // Out-of-range offsets including > i32::MAX.
+        assert_eq!(
+            finalize_read_at_slice(11, 10, b"", &mut probe),
+            Err(StorageFailure::OutOfRange)
+        );
+        assert_eq!(
+            finalize_read_at_slice(u64::from(i32::MAX as u32) + 5, 10, b"", &mut probe),
+            Err(StorageFailure::OutOfRange)
+        );
+        assert_eq!(
+            finalize_read_at_slice(u64::MAX, 10, b"", &mut probe),
+            Err(StorageFailure::OutOfRange)
+        );
+
+        // Negative total_len or mismatched slice length from backend.
+        assert_eq!(finalize_read_at_slice(0, -1, b"", &mut probe), Err(CORRUPT));
+        assert_eq!(
+            finalize_read_at_slice(0, 10, b"ab", &mut [0u8; 4]),
+            Err(CORRUPT)
+        );
+    }
+
+    #[test]
+    fn object_metadata_decoding_validates_generation_fence_and_digest() {
+        let digest = sha384(b"payload");
+        let (meta, decoded_digest) =
+            decode_object_metadata(&42u64.to_be_bytes(), &99u64.to_be_bytes(), &digest)
+                .expect("valid metadata should decode");
+        assert_eq!(meta.generation, 42);
+        assert_eq!(meta.fence, FenceToken::new(99));
+        assert_eq!(decoded_digest, digest);
+
+        assert_eq!(
+            decode_object_metadata(&[0; 7], &99u64.to_be_bytes(), &digest),
+            Err(CORRUPT)
+        );
+        assert_eq!(
+            decode_object_metadata(&42u64.to_be_bytes(), &[0; 9], &digest),
+            Err(CORRUPT)
+        );
+        assert_eq!(
+            decode_object_metadata(&42u64.to_be_bytes(), &99u64.to_be_bytes(), &[0; 47]),
+            Err(CORRUPT)
+        );
+    }
+
+    #[test]
+    fn read_at_and_metadata_reject_bounds_and_root_path_before_db() {
+        let config = StoreConfig::with_limits(
+            "host=127.0.0.1 dbname=test",
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            64,
+            16,
+        )
+        .expect("valid config");
+        let repository = pqvcs_server_core::hosted_enrollment::HostedRepositoryIdentity::new(
+            [0x11; 16],
+            1,
+            b"sha-384".to_vec(),
+            b"slh-dsa".to_vec(),
+        )
+        .expect("valid repository identity");
+        let scope = HostedScope::new(
+            [0x22; 16],
+            repository,
+            [0x33; 16],
+            [0x44; 16],
+            b"refs/heads/main".to_vec(),
+        )
+        .expect("valid scope");
+        let mut store = PgHostedStore::new(config, scope).expect("valid store");
+
+        let mut oversized = [0u8; 17];
+        assert_eq!(
+            store.read_at(&StoragePath::root(), 0, &mut oversized),
+            Err(StorageFailure::BoundsExceeded)
+        );
+        let mut small = [0u8; 8];
+        assert_eq!(
+            store.read_at(&StoragePath::root(), 0, &mut small),
+            Err(StorageFailure::InvalidPath)
+        );
+        assert_eq!(
+            store.stat(&StoragePath::root()),
+            Err(StorageFailure::InvalidPath)
+        );
+        assert_eq!(
+            store.object_metadata(&StoragePath::root()),
+            Err(StorageFailure::InvalidPath)
+        );
     }
 
     #[test]

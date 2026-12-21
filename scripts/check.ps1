@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-ActiveUnitsFile <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -28,6 +28,8 @@
 #   -ArchiveFile  path to the nextest .tar.zst archive to write (with -CiBuild)
 #                 or execute via --archive-file and --workspace-remap (with
 #                 -CiShard, optionally combined with -CiLane FaultTests).
+#   -ActiveUnitsFile optional path to append Cargo JSON artifact messages for
+#                 active-unit target cache pruning (`scripts/prune-target-cache.py --active-units`).
 
 param(
     [string]$Features = "",
@@ -40,7 +42,8 @@ param(
     [int]$CiShard = 0,
     [ValidateRange(1, [int]::MaxValue)]
     [int]$CiShardCount = 4,
-    [string]$ArchiveFile = ""
+    [string]$ArchiveFile = "",
+    [string]$ActiveUnitsFile = ""
 )
 
 $isFaultBuild = ($CiBuild -and $CiLane -eq "FaultTests")
@@ -76,6 +79,9 @@ if ($ArchiveFile -ne "" -and $CiShard -ne 0 -and $Features -ne "") {
 }
 if ($ArchiveFile -ne "" -and -not [IO.Path]::IsPathRooted($ArchiveFile)) {
     $ArchiveFile = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ArchiveFile))
+}
+if ($ActiveUnitsFile -ne "" -and -not [IO.Path]::IsPathRooted($ActiveUnitsFile)) {
+    $ActiveUnitsFile = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ActiveUnitsFile))
 }
 
 $ErrorActionPreference = "Stop"
@@ -400,6 +406,7 @@ try {
         ClippyNoDefault = "static"
         StandaloneFormat = "static"
         M5Corpus = "static"
+        M8Lab = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
         CargoDeny = "static"
@@ -411,7 +418,7 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus")) {
+            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab")) {
                 return $false
             }
             return $true
@@ -451,6 +458,30 @@ try {
     function Step([string]$name, [scriptblock]$cmd) {
         Write-Host "==> $name" -ForegroundColor Cyan
         & $cmd
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "FAILED: $name" -ForegroundColor Red
+            exit $LASTEXITCODE
+        }
+    }
+
+    function Record-CargoJsonUnits([string]$name, [scriptblock]$cmd) {
+        if ([string]::IsNullOrEmpty($ActiveUnitsFile)) {
+            Step $name $cmd
+            return
+        }
+        $activeUnitsParent = Split-Path -Parent $ActiveUnitsFile
+        if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) {
+            New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null
+        }
+        Write-Host "==> $name" -ForegroundColor Cyan
+        $writer = [IO.StreamWriter]::new($ActiveUnitsFile, $true, [Text.UTF8Encoding]::new($false))
+        try {
+            & $cmd | ForEach-Object {
+                $writer.WriteLine([string]$_)
+            }
+        } finally {
+            $writer.Dispose()
+        }
         if ($LASTEXITCODE -ne 0) {
             Write-Host "FAILED: $name" -ForegroundColor Red
             exit $LASTEXITCODE
@@ -508,7 +539,27 @@ try {
         if ($doctestPkgArgs.Count -eq 0) {
             throw "No workspace packages have doctests enabled."
         }
-        cargo test @cargoWrapperArgs --locked --doc @doctestPkgArgs @featureArgs
+        if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+            $activeUnitsParent = Split-Path -Parent $ActiveUnitsFile
+            if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) {
+                New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null
+            }
+            $writer = [IO.StreamWriter]::new($ActiveUnitsFile, $true, [Text.UTF8Encoding]::new($false))
+            try {
+                cargo test @cargoWrapperArgs --locked --doc --message-format=json-render-diagnostics @doctestPkgArgs @featureArgs | ForEach-Object {
+                    $line = [string]$_
+                    if ($line.StartsWith("{")) {
+                        $writer.WriteLine($line)
+                    } else {
+                        Write-Host $line
+                    }
+                }
+            } finally {
+                $writer.Dispose()
+            }
+        } else {
+            cargo test @cargoWrapperArgs --locked --doc @doctestPkgArgs @featureArgs
+        }
     }
 
     # Runs a test command while proving at least one test passed. `cargo test`
@@ -592,6 +643,9 @@ try {
     }
     if (Test-StepEnabled "BuildFirewall") {
         Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
+        if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+            Record-CargoJsonUnits "record active Cargo units (build firewall)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-build-firewall --no-default-features }
+        }
     } elseif ($CiShard -ne 0 -and $CiLane -eq "") {
         # Swatinem/rust-cache removes config.json from sparse registry indices.
         # Restore it before probing offline metadata so warm shard caches skip fetching.
@@ -626,8 +680,12 @@ try {
     }
     # Check all four interim-backend packages in one invocation to unify dependencies.
     $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
+    $clippyMessageFormatArgs = @()
+    if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+        $clippyMessageFormatArgs = @("--message-format=json-render-diagnostics")
+    }
     if (Test-StepEnabled "ClippyDefault") {
-        Step "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs -- -D warnings }
+        Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs @clippyMessageFormatArgs -- -D warnings }
     }
     # The default pass above already lints every workspace target. Secondary
     # feature passes only lint targets affected by each feature configuration:
@@ -638,10 +696,10 @@ try {
     # Extend these target lists if new fault-injection, hosted-client, or
     # interim-backend binaries, crates, or integration tests are added.
     if (Test-StepEnabled "ClippyFaultHostedClient") {
-        Step "cargo clippy (fault-injection, hosted-client)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection,hosted-client -- -D warnings }
+        Record-CargoJsonUnits "cargo clippy (fault-injection, hosted-client)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection,hosted-client @clippyMessageFormatArgs -- -D warnings }
     }
     if (Test-StepEnabled "ClippyNoDefault") {
-        Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings }
+        Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings }
     }
     if (Test-StepEnabled "StandaloneFormat") {
         $pythonCommand = Resolve-PythonCommand "the standalone format publication conformance tests"
@@ -650,6 +708,10 @@ try {
     if (Test-StepEnabled "M5Corpus") {
         $pythonCommand = Resolve-PythonCommand "the M5/M6 mutation, refusal, demo, and baseline corpus tests"
         Step "M5/M6 mutation, refusal, demo, and baseline corpus" { & $pythonCommand -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py }
+    }
+    if (Test-StepEnabled "M8Lab") {
+        $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
+        Step "M8 lab harness unit tests" { & $pythonCommand -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
@@ -667,25 +729,41 @@ try {
         }
         if ($CiLane -eq "FaultTests") {
             Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration }
+            }
         } else {
             Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                Record-CargoJsonUnits "record active Cargo units (workspace)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json --workspace --exclude pqvcs-server-core @featureArgs }
+            }
         }
     } elseif ($CiStatic) {
         # Static checks have already run above; doctests run in the E5 lane.
         if (Test-StepEnabled "HostedClientTests") {
             Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --lib --features hosted-client hosted_transport }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                Record-CargoJsonUnits "record active Cargo units (hosted-client)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --lib --features hosted-client }
+            }
         }
     } elseif ($CiLane -ne "") {
         if (Test-StepEnabled "E5") {
             $e5AdapterArgs = @()
             $e5AdapterArgs += $nextestProfileArgs
             Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                Record-CargoJsonUnits "record active Cargo units (E5 adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }
+                Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-server-core @featureArgs }
+            }
         }
         if (Test-StepEnabled "DocTests") {
             Step "cargo test --doc" { Invoke-DocTests }
         }
         if (Test-StepEnabled "NoDefaultTests") {
             Step-TestRun "cargo nextest run (no default features, backend_ tests)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @interim --lib --test integration --test backend_integration -E 'test(backend_)' }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test backend_integration }
+            }
         }
         if (Test-StepEnabled "FaultTests") {
             $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS

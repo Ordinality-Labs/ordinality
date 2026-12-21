@@ -158,6 +158,32 @@ impl HostedStateStore for SharedTxStore {
         })
     }
 
+    fn load_journal(
+        &mut self,
+        subject: &[u8],
+    ) -> Result<Option<pqvcs_hosted_store::JournalSnapshot>, StorageFailure> {
+        Ok(self
+            .load(subject)?
+            .map(|head| pqvcs_hosted_store::JournalSnapshot {
+                head,
+                entries: Vec::new(),
+            }))
+    }
+
+    fn append_journal(
+        &mut self,
+        _subject: &[u8],
+        _expected_revision: u64,
+        _expected_fence: FenceToken,
+        _next_fence: FenceToken,
+        _head: &[u8],
+        _event: &[u8],
+        _audit: &[u8],
+        _outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        Err(unavailable())
+    }
+
     fn reserve_pending(
         &mut self,
         _operation: &[u8],

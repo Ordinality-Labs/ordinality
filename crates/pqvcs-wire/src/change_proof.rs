@@ -41,6 +41,12 @@ use crate::proof_composition::ProofDependency;
 use crate::rec_codec::{put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind};
 use crate::witness_intake_reconciliation::ProtectedWriteEvaluation;
 
+pub use crate::change_proof_verify::{
+    evaluate_verified, evaluate_verified_with_objects, verify_envelope_cryptography,
+    DefaultProofSignatureVerifier, ProofSignatureVerifier, ProofTrustAnchors,
+    SignatureVerificationRefusal, TrustedProofKey,
+};
+
 /// Canonical v1 schema identifier, without the terminating NUL.
 pub const CHANGE_PROOF_SCHEMA: &[u8] = b"pqvcs/change-proof/v1";
 /// Canonical v2 protected schema identifier, without the terminating NUL.
@@ -3301,6 +3307,7 @@ fn check_protected_v2_evidence(
     envelope: &ProofEnvelope,
     evaluation_time: Option<u64>,
     objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
+    witness: Option<&crate::protected_proof::WitnessReplayContext<'_>>,
 ) -> Result<(), EvalFailure> {
     if envelope.version != ProofVersion::V2 {
         return Ok(());
@@ -3336,6 +3343,13 @@ fn check_protected_v2_evidence(
                 "publication.evidenceDescriptor",
             )
         })?;
+    let Some(witness_context) = witness else {
+        return Err(refusal(
+            RefusalCode::PccWitnessMismatch,
+            crate::protected_proof::ProtectedEvidenceError::MissingTrustAnchors.field(),
+        )
+        .into());
+    };
     let required = descriptor.required_external_objects();
     let empty = BTreeMap::new();
     let objects = objects.unwrap_or(&empty);
@@ -3350,17 +3364,22 @@ fn check_protected_v2_evidence(
     if !missing.is_empty() {
         return Err(EvalFailure::Incomplete(missing));
     }
-    crate::protected_proof::replay_witness_evidence(&descriptor, objects, strict_required)
-        .map_err(|error| match error {
-            crate::protected_proof::ProtectedEvidenceError::MalformedDescriptor
-            | crate::protected_proof::ProtectedEvidenceError::MalformedEvidence => {
-                EvalFailure::Refusal(refusal(RefusalCode::PccNoncanonical, error.field()))
-            }
-            crate::protected_proof::ProtectedEvidenceError::MissingObject => {
-                EvalFailure::Incomplete(BTreeSet::from([MissingDependency::WitnessEvidence]))
-            }
-            _ => EvalFailure::Refusal(refusal(RefusalCode::PccWitnessMismatch, error.field())),
-        })?;
+    crate::protected_proof::replay_witness_evidence(
+        &descriptor,
+        objects,
+        strict_required,
+        witness_context,
+    )
+    .map_err(|error| match error {
+        crate::protected_proof::ProtectedEvidenceError::MalformedDescriptor
+        | crate::protected_proof::ProtectedEvidenceError::MalformedEvidence => {
+            EvalFailure::Refusal(refusal(RefusalCode::PccNoncanonical, error.field()))
+        }
+        crate::protected_proof::ProtectedEvidenceError::MissingObject => {
+            EvalFailure::Incomplete(BTreeSet::from([MissingDependency::WitnessEvidence]))
+        }
+        _ => EvalFailure::Refusal(refusal(RefusalCode::PccWitnessMismatch, error.field())),
+    })?;
 
     let reconciliation = bytes_field(
         envelope,
@@ -3408,7 +3427,18 @@ pub fn evaluate_decoded(
     evaluation_time: Option<u64>,
     objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
 ) -> ProofVerdict {
-    match evaluate_inner(envelope, evaluation_time, objects) {
+    evaluate_decoded_with_witness(envelope, evaluation_time, objects, None)
+}
+
+/// Evaluates an already-decoded PCC envelope with optional protected v2 witness
+/// trust anchors and cryptographic verifiers.
+pub fn evaluate_decoded_with_witness(
+    envelope: &ProofEnvelope,
+    evaluation_time: Option<u64>,
+    objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
+    witness: Option<&crate::protected_proof::WitnessReplayContext<'_>>,
+) -> ProofVerdict {
+    match evaluate_inner_with_witness(envelope, evaluation_time, objects, witness) {
         Ok(accepted) => ProofVerdict::Accepted(Box::new(accepted)),
         Err(EvalFailure::Refusal(error)) => ProofVerdict::Refused(error),
         Err(EvalFailure::Incomplete(missing)) => {
@@ -3431,18 +3461,20 @@ impl From<PccRefusal> for EvalFailure {
     }
 }
 
-fn evaluate_inner(
+fn evaluate_inner_with_witness(
     envelope: &ProofEnvelope,
     evaluation_time: Option<u64>,
     objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
+    witness: Option<&crate::protected_proof::WitnessReplayContext<'_>>,
 ) -> Result<AcceptedProof, EvalFailure> {
-    evaluate_inner_impl(
+    evaluate_inner_impl_with_witness(
         envelope,
         evaluation_time,
         explicit_human_warrant_absence(envelope),
         None,
         false,
         objects,
+        witness,
     )
 }
 
@@ -3547,6 +3579,27 @@ pub fn evaluate_inner_impl(
     policy_bytes_override: Option<&[u8]>,
     defer_integration_conflict: bool,
     evidence_objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
+) -> Result<AcceptedProof, EvalFailure> {
+    evaluate_inner_impl_with_witness(
+        envelope,
+        evaluation_time,
+        permit_explicit_human_warrant_absence,
+        policy_bytes_override,
+        defer_integration_conflict,
+        evidence_objects,
+        None,
+    )
+}
+
+#[doc(hidden)]
+pub fn evaluate_inner_impl_with_witness(
+    envelope: &ProofEnvelope,
+    evaluation_time: Option<u64>,
+    permit_explicit_human_warrant_absence: bool,
+    policy_bytes_override: Option<&[u8]>,
+    defer_integration_conflict: bool,
+    evidence_objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
+    witness: Option<&crate::protected_proof::WitnessReplayContext<'_>>,
 ) -> Result<AcceptedProof, EvalFailure> {
     // Header and repository scope precede all evidence predicates.
     let header_schema = bytes_field(envelope, RecordKind::Header, H_SCHEMA, "header.schema")?;
@@ -4216,7 +4269,7 @@ pub fn evaluate_inner_impl(
             .into());
         }
     }
-    check_protected_v2_evidence(envelope, evaluation_time, evidence_objects)?;
+    check_protected_v2_evidence(envelope, evaluation_time, evidence_objects, witness)?;
 
     if uint_field(envelope, RecordKind::Capsule, C_KIND, "capsule.kind")?
         != crate::capsule::KIND_PROVENANCE_RECEIPT
@@ -4315,8 +4368,21 @@ pub fn evaluate_at_with_objects(
     evaluation_time: Option<u64>,
     objects: &BTreeMap<Vec<u8>, Vec<u8>>,
 ) -> ProofVerdict {
+    evaluate_at_with_objects_and_witness(bytes, evaluation_time, objects, None)
+}
+
+/// Evaluates a canonical envelope with an exact content-addressed object closure
+/// and optional protected v2 witness trust anchors and cryptographic verifiers.
+pub fn evaluate_at_with_objects_and_witness(
+    bytes: &[u8],
+    evaluation_time: Option<u64>,
+    objects: &BTreeMap<Vec<u8>, Vec<u8>>,
+    witness: Option<&crate::protected_proof::WitnessReplayContext<'_>>,
+) -> ProofVerdict {
     match decode(bytes) {
-        Ok(envelope) => evaluate_decoded(&envelope, evaluation_time, Some(objects)),
+        Ok(envelope) => {
+            evaluate_decoded_with_witness(&envelope, evaluation_time, Some(objects), witness)
+        }
         Err(error) => ProofVerdict::Refused(error),
     }
 }

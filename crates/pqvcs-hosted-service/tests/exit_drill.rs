@@ -1,515 +1,31 @@
 //! Targeted M7-2.2 durable lifecycle tests. All timestamps are logical fixture
 //! time; no test sleeps or reads a wall clock.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
-
-use pqvcs_hosted_service::{ExpectedArchiveInventory, LifecycleWorker};
-use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
-use pqvcs_server_core::change_proof::{decode, RecordKind};
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_archive::{preview_proof_set, HostedArchiveStore, ProofSetInput};
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    RetentionTerms, TransferChoices, TransferKind,
-};
-use pqvcs_server_core::hosted_scope::{
-    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
-};
-use pqvcs_server_core::storage::FenceToken;
-use pqvcs_server_sim::SimArchiveStore;
-
-#[path = "support/real_proof.rs"]
-mod real_proof;
-
-fn produced() -> &'static real_proof::ProducedProof {
-    static PROOF: OnceLock<real_proof::ProducedProof> = OnceLock::new();
-    PROOF.get_or_init(real_proof::produce_real_proof)
-}
-
-const ADMIN: [u8; 16] = [10; 16];
-const CLIENT: [u8; 16] = [11; 16];
-
-type PendingKey = (Vec<u8>, Vec<u8>);
-type PendingValue = (Vec<u8>, [u8; 48], Option<Vec<u8>>);
-
-#[derive(Debug, Clone, Default)]
-struct TestStore {
-    archive: SimArchiveStore,
-    state: Option<StateSnapshot>,
-    pending: BTreeMap<PendingKey, PendingValue>,
-    fail_commit_once: bool,
-}
-
-impl HostedArchiveStore for TestStore {
-    fn stage_package(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-        bytes: &[u8],
-    ) -> Result<(), StorageFailure> {
-        self.archive.stage_package(scope, id, bytes)
-    }
-    fn sync_staged_package(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-    ) -> Result<(), StorageFailure> {
-        self.archive.sync_staged_package(scope, id)
-    }
-    fn read_staged_package(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-    ) -> Result<Vec<u8>, StorageFailure> {
-        self.archive.read_staged_package(scope, id)
-    }
-    fn publish_package_no_replace(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-        bytes: &[u8],
-    ) -> Result<bool, StorageFailure> {
-        self.archive.publish_package_no_replace(scope, id, bytes)
-    }
-    fn sync_package_parent(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-    ) -> Result<(), StorageFailure> {
-        self.archive.sync_package_parent(scope, id)
-    }
-    fn read_published_package(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-    ) -> Result<Vec<u8>, StorageFailure> {
-        self.archive.read_published_package(scope, id)
-    }
-    fn delete_package(&mut self, scope: &HostedScope, id: &[u8; 48]) -> Result<(), StorageFailure> {
-        self.archive.delete_package(scope, id)
-    }
-}
-
-impl HostedStateStore for TestStore {
-    fn load(&mut self, _subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
-        Ok(self.state.clone())
-    }
-
-    fn commit(
-        &mut self,
-        _subject: &[u8],
-        expected_revision: u64,
-        expected_fence: FenceToken,
-        next_fence: FenceToken,
-        state: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
-    ) -> Result<StateCommit, StorageFailure> {
-        if self.fail_commit_once {
-            self.fail_commit_once = false;
-            return Err(StorageFailure::GenerationMismatch {
-                expected: expected_revision,
-                actual: expected_revision.saturating_add(1),
-            });
-        }
-        if let Some(current) = &self.state {
-            if current.revision != expected_revision {
-                return Err(StorageFailure::GenerationMismatch {
-                    expected: expected_revision,
-                    actual: current.revision,
-                });
-            }
-            if current.fence != expected_fence {
-                return Err(StorageFailure::FenceMismatch {
-                    expected: expected_fence.get(),
-                    actual: current.fence.get(),
-                });
-            }
-        } else if expected_revision != 0 {
-            return Err(StorageFailure::GenerationMismatch {
-                expected: expected_revision,
-                actual: 0,
-            });
-        }
-        let revision = expected_revision
-            .checked_add(1)
-            .ok_or(StorageFailure::BoundsExceeded)?;
-        self.state = Some(StateSnapshot {
-            bytes: state.to_vec(),
-            revision,
-            fence: next_fence,
-        });
-        Ok(StateCommit {
-            revision,
-            fence: next_fence,
-        })
-    }
-
-    fn reserve_pending(
-        &mut self,
-        operation: &[u8],
-        request_id: &[u8],
-        subject: &[u8],
-        request_digest: [u8; 48],
-    ) -> Result<(), StorageFailure> {
-        let key = (operation.to_vec(), request_id.to_vec());
-        if let Some((prior_subject, prior_digest, _)) = self.pending.get(&key) {
-            if prior_subject != subject || *prior_digest != request_digest {
-                return Err(StorageFailure::AlreadyExists);
-            }
-        } else {
-            self.pending
-                .insert(key, (subject.to_vec(), request_digest, None));
-        }
-        Ok(())
-    }
-
-    fn complete_pending(
-        &mut self,
-        operation: &[u8],
-        request_id: &[u8],
-        request_digest: [u8; 48],
-        result: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
-    ) -> Result<(), StorageFailure> {
-        let key = (operation.to_vec(), request_id.to_vec());
-        let Some((_, digest, stored)) = self.pending.get_mut(&key) else {
-            return Err(StorageFailure::NotFound);
-        };
-        if *digest != request_digest {
-            return Err(StorageFailure::AlreadyExists);
-        }
-        if let Some(previous) = stored {
-            if previous.as_slice() != result {
-                return Err(StorageFailure::AlreadyExists);
-            }
-        } else {
-            *stored = Some(result.to_vec());
-        }
-        Ok(())
-    }
-
-    fn resolve(
-        &mut self,
-        operation: &[u8],
-        request_id: &[u8],
-    ) -> Result<PendingResolution, StorageFailure> {
-        let key = (operation.to_vec(), request_id.to_vec());
-        Ok(match self.pending.get(&key) {
-            None => PendingResolution::Absent,
-            Some((_, request_digest, None)) => PendingResolution::Pending {
-                request_digest: *request_digest,
-            },
-            Some((_, request_digest, Some(result))) => PendingResolution::Completed {
-                request_digest: *request_digest,
-                result: result.clone(),
-            },
-        })
-    }
-}
-
-fn proof_scope(team: [u8; 16]) -> HostedScope {
-    let envelope = decode(&produced().proof_bytes).unwrap();
-    let header = envelope.record(RecordKind::Header).unwrap();
-    let repository = envelope.record(RecordKind::Repository).unwrap();
-    let publication = envelope.record(RecordKind::Publication).unwrap();
-    HostedScope::new(
-        team,
-        HostedRepositoryIdentity::new(
-            repository.bytes(2).unwrap().try_into().unwrap(),
-            header.uint(4).unwrap(),
-            header.bytes(5).unwrap().to_vec(),
-            header.bytes(6).unwrap().to_vec(),
-        )
-        .unwrap(),
-        repository.bytes(3).unwrap().try_into().unwrap(),
-        repository.bytes(4).unwrap().try_into().unwrap(),
-        publication.bytes(2).unwrap().to_vec(),
-    )
-    .unwrap()
-}
-
-fn request(text: &str) -> HostedRequestId {
-    HostedRequestId::new(text.as_bytes().to_vec()).unwrap()
-}
-
-struct Fixture {
-    scopes: HostedScopeService,
-    scope: HostedScope,
-    admin: HostedCaller,
-    client: HostedCaller,
-}
-
-fn input(scope: &HostedScope) -> ProofSetInput {
-    ProofSetInput {
-        scope: scope.clone(),
-        target: scope.target.clone(),
-        proof_name: "objects/proof.ocp".to_owned(),
-        proof_bytes: produced().proof_bytes.clone(),
-        objects: produced().objects.clone(),
-        evaluation_time_ms: None,
-        object_roots: vec!["objects".to_owned()],
-    }
-}
-
-fn expected(input: &ProofSetInput) -> ExpectedArchiveInventory {
-    let preview = preview_proof_set(input).unwrap();
-    ExpectedArchiveInventory {
-        objects: preview.items,
-        aggregate_bytes: preview.aggregate_bytes,
-    }
-}
-
-fn worker() -> LifecycleWorker<TestStore> {
-    LifecycleWorker::new(TestStore::default())
-}
-
+use pqvcs_hosted_service::LifecycleWorker;
 use pqvcs_server_core::hosted_archive::decode_export_package;
+use pqvcs_server_core::hosted_enrollment::HostedGrant;
 use pqvcs_server_core::hosted_exit::{
     evaluate_exit_access, exit_deadlines, verify_export_portable, BackupKeyErasure,
     CustodyCopyLedger, ExitAccess, HostedCopyClass, TrustedServiceTime,
 };
-use pqvcs_server_core::hosted_terms::{
-    evaluate_external_admission, ExternalAdmissionContext, ExternalApprovalV1, ExternalTermsV1,
-    G1Signature, G2Disposition, RolloutAuthority, TenantConsent,
+use pqvcs_server_core::hosted_scope::{HostOutcome, HostedCaller};
+
+#[path = "support/exit_harness.rs"]
+mod exit_harness;
+#[path = "support/real_proof.rs"]
+mod real_proof;
+#[path = "support/test_store.rs"]
+mod test_store;
+
+use exit_harness::{
+    admitted_exit_terms, artifact_from, default_exit_client_grants, exit_fixture, retain_at,
+    EXIT_CANCEL_EXPORT_LONG, EXIT_CANCEL_EXPORT_SHORT, EXIT_EXPORTER, EXIT_NOW, EXIT_RETENTION,
 };
-use pqvcs_server_core::time::TimeIntervalMs;
-
-const EXIT_NOW: u64 = 1_000;
-const EXIT_RETENTION: u64 = 500;
-const EXIT_CANCEL_EXPORT_SHORT: u64 = 100;
-const EXIT_CANCEL_EXPORT_LONG: u64 = 1_000;
-const EXIT_EXPORTER: [u8; 16] = [12; 16];
-
-fn exit_enrollment(
-    scope: &HostedScope,
-    retention_ms: u64,
-    cancellation_export_ms: u64,
-) -> EnrollmentPreview {
-    EnrollmentPreview::new(
-        scope.clone(),
-        [41; 48],
-        BTreeSet::from([
-            HostedGrant::EnrolledReader,
-            HostedGrant::PolicyPublisher,
-            HostedGrant::WitnessSubmitter,
-            HostedGrant::EvidenceWriter,
-            HostedGrant::EvidenceReader,
-            HostedGrant::Exporter,
-            HostedGrant::Reviewer,
-            HostedGrant::RetentionAdministrator,
-            HostedGrant::AuditReader,
-        ]),
-        TransferChoices::none()
-            .with(TransferKind::PolicyDistribution)
-            .with(TransferKind::WitnessOperations)
-            .with(TransferKind::EvidenceRetention)
-            .with(TransferKind::ReviewSharing),
-        BTreeSet::from([
-            EvidenceClass::EnrollmentMetadata,
-            EvidenceClass::PolicyReleases,
-            EvidenceClass::AcceptedProofBytes,
-            EvidenceClass::AcwEvidence,
-            EvidenceClass::WitnessEvidence,
-            EvidenceClass::DependencyObjects,
-            EvidenceClass::RefusalReports,
-            EvidenceClass::ReviewEvents,
-            EvidenceClass::ServiceAuditMetadata,
-        ]),
-        RetentionTerms {
-            retention_ms,
-            cancellation_export_ms,
-        },
-        [42; 48],
-    )
-    .unwrap()
-}
-
-fn exit_fixture(team: u8, cancellation_export_ms: u64) -> Fixture {
-    let scope = proof_scope([team; 16]);
-    let mut scopes = HostedScopeService::new();
-    let admin_grants = BTreeSet::from([
-        HostedGrant::EnrolledReader,
-        HostedGrant::RetentionAdministrator,
-        HostedGrant::AuditReader,
-    ]);
-    let client_grants = BTreeSet::from([
-        HostedGrant::EnrolledReader,
-        HostedGrant::EvidenceWriter,
-        HostedGrant::EvidenceReader,
-        HostedGrant::Exporter,
-    ]);
-    let second_exporter_grants = BTreeSet::from([
-        HostedGrant::EnrolledReader,
-        HostedGrant::EvidenceReader,
-        HostedGrant::Exporter,
-    ]);
-    assert!(matches!(
-        scopes
-            .enroll(
-                &request("exit-enroll"),
-                exit_enrollment(&scope, EXIT_RETENTION, cancellation_export_ms),
-                vec![
-                    (ADMIN, admin_grants),
-                    (CLIENT, client_grants),
-                    (EXIT_EXPORTER, second_exporter_grants),
-                ]
-            )
-            .unwrap(),
-        HostOutcome::Accepted(_)
-    ));
-    scopes
-        .set_proof_trust_anchors(&scope, produced().trust_anchors.clone())
-        .unwrap();
-    Fixture {
-        admin: HostedCaller::enrolled(scope.team_id, ADMIN),
-        client: HostedCaller::enrolled(scope.team_id, CLIENT),
-        scope,
-        scopes,
-    }
-}
-
-fn exit_terms(scope: &HostedScope, cancellation_export_ms: u64) -> ExternalTermsV1 {
-    ExternalTermsV1 {
-        tenant_id: [9; 16],
-        environment: b"production".to_vec(),
-        cohort: b"m7-drill-tenant".to_vec(),
-        scope: scope.clone(),
-        revision: 1,
-        predecessor_digest: [0; 48],
-        effective_start_ms: 900,
-        effective_end_ms: 2_000,
-        allowed_data_classes: BTreeSet::from([
-            EvidenceClass::EnrollmentMetadata,
-            EvidenceClass::AcceptedProofBytes,
-            EvidenceClass::DependencyObjects,
-        ]),
-        excluded_data_classes: BTreeSet::new(),
-        locations: vec![b"local-custody".to_vec()],
-        custodians: vec![b"backup-custodian".to_vec(), b"data-custodian".to_vec()],
-        key_policy: b"separate scoped data and wrapping keys".to_vec(),
-        backup_policy: b"independent backup custody with approved retirement".to_vec(),
-        operator_independence: b"verified distinct failure domains".to_vec(),
-        limits: b"bounded drill inventory".to_vec(),
-        abuse_rules: b"stop on abuse".to_vec(),
-        retention_ms: EXIT_RETENTION,
-        cancellation_export_ms,
-        purge_lag_ms: 10,
-        backup_deadline_ms: 20,
-        permitted_residual_markers: vec![b"deletion-marker".to_vec(), b"retry-marker".to_vec()],
-        recovery_targets: vec![b"rpo-zero-drill".to_vec()],
-        incident_owner: b"lifecycle-owner".to_vec(),
-        incident_contact: b"lifecycle-contact".to_vec(),
-        notification_deadline_ms: 10,
-        escalation_deadline_ms: 20,
-        legal_review: b"legal-review-record".to_vec(),
-        permitted_claims: b"no external admission claim".to_vec(),
-        continue_criteria: b"continue".to_vec(),
-        revise_criteria: b"revise".to_vec(),
-        stop_criteria: b"stop".to_vec(),
-    }
-}
-
-fn exit_signature(terms: &ExternalTermsV1, seed: u8) -> G1Signature {
-    G1Signature {
-        signer_identity: vec![seed],
-        signer_key_id: [seed; 48],
-        signed_terms_digest: terms.digest().unwrap(),
-        signature: vec![seed; 4],
-        signature_valid: true,
-        human_verified: true,
-        independent: true,
-        exact_scope: true,
-    }
-}
-
-fn exit_approval(terms: &ExternalTermsV1) -> ExternalApprovalV1 {
-    ExternalApprovalV1 {
-        tenant_id: terms.tenant_id,
-        revision: terms.revision,
-        terms_digest: terms.digest().unwrap(),
-        founder: exit_signature(terms, 1),
-        operations: exit_signature(terms, 2),
-        legal: exit_signature(terms, 3),
-        tenant_consent: TenantConsent {
-            tenant_id: terms.tenant_id,
-            revision: terms.revision,
-            accepted_at_ms: 950,
-            accepted_terms_digest: terms.digest().unwrap(),
-            accepted: true,
-            signature_valid: true,
-            exact_scope: true,
-            signature: vec![4],
-        },
-        g2: G2Disposition::Continue,
-        rollout: RolloutAuthority {
-            cohort: terms.cohort.clone(),
-            terms_digest: terms.digest().unwrap(),
-            build_digest: [5; 48],
-            authorized: true,
-            exact_scope: true,
-        },
-        issued_at_ms: 950,
-        expires_at_ms: 1_900,
-        revoked_at_ms: None,
-    }
-}
-
-fn admitted_exit_terms(scope: &HostedScope, cancellation_export_ms: u64) -> ExternalTermsV1 {
-    let terms = exit_terms(scope, cancellation_export_ms);
-    assert_eq!(terms.custodians.len(), 2);
-    assert_ne!(terms.custodians[0], terms.custodians[1]);
-    let approval = exit_approval(&terms);
-    let revoked = BTreeSet::new();
-    let context = ExternalAdmissionContext {
-        tenant_id: terms.tenant_id,
-        scope: &terms.scope,
-        revision: terms.revision,
-        terms_digest: Some(terms.digest().unwrap()),
-        build_digest: Some([5; 48]),
-        trusted_time: TimeIntervalMs::new(EXIT_NOW, EXIT_NOW).unwrap(),
-        revoked_signer_keys: &revoked,
-    };
-    evaluate_external_admission(&terms, &approval, context).unwrap();
-    terms
-}
-
-fn retain_at(
-    worker: &mut LifecycleWorker<TestStore>,
-    fixture: &Fixture,
-    input: &ProofSetInput,
-    now_ms: u64,
-) -> pqvcs_server_core::hosted_archive::ArchiveReceipt {
-    let outcome = worker
-        .retain_proof_set(
-            fixture.client,
-            &request("exit-archive"),
-            input,
-            now_ms,
-            &fixture.scopes,
-            &expected(input),
-        )
-        .unwrap();
-    let HostOutcome::Accepted(receipt) = outcome else {
-        panic!("archive failed: {outcome:?}")
-    };
-    receipt
-}
-
-fn artifact_from(
-    outcome: HostOutcome<pqvcs_server_core::hosted_archive::ExportArtifact>,
-) -> pqvcs_server_core::hosted_archive::ExportArtifact {
-    match outcome {
-        HostOutcome::Accepted(artifact) | HostOutcome::InertRetry(artifact) => artifact,
-        other => panic!("export unavailable: {other:?}"),
-    }
-}
+use test_store::{input, produced, request, worker, CLIENT};
 
 #[test]
 fn m7exit_cutoff_before_expiry_exit_drill() {
-    let mut fixture = exit_fixture(1, EXIT_CANCEL_EXPORT_SHORT);
+    let mut fixture = exit_fixture(1, EXIT_CANCEL_EXPORT_SHORT, default_exit_client_grants());
     let terms = admitted_exit_terms(&fixture.scope, EXIT_CANCEL_EXPORT_SHORT);
     let input = input(&fixture.scope);
     let mut worker = worker();
@@ -655,15 +171,172 @@ fn m7exit_cutoff_before_expiry_exit_drill() {
         ExitAccess::TimeUnavailable
     );
 
-    let replay = verify_export_portable(&portable_bytes).unwrap();
+    let trust_anchors = &produced().trust_anchors;
+    let replay = verify_export_portable(&portable_bytes, trust_anchors).unwrap();
     assert_eq!(replay.proof_count, 1);
     assert_eq!(replay.proof_ids, vec![receipt.proof_id]);
+    assert!(matches!(
+        verify_export_portable(
+            &portable_bytes,
+            &pqvcs_server_core::change_proof::ProofTrustAnchors::empty(),
+        ),
+        Err(pqvcs_server_core::hosted_exit::HostedExitError::PortableReplayRefused(_))
+    ));
     let mut altered = portable_bytes.clone();
     let last = altered.len() - 1;
     altered[last] ^= 1;
-    assert!(verify_export_portable(&altered).is_err());
+    assert!(verify_export_portable(&altered, trust_anchors).is_err());
     let truncated = &portable_bytes[..portable_bytes.len() - 1];
-    assert!(verify_export_portable(truncated).is_err());
+    assert!(verify_export_portable(truncated, trust_anchors).is_err());
+
+    // Negative cryptographic replay checks against the real exported package:
+    // 1. Untrusted signer key must be refused.
+    let other_kp =
+        pqvcs_kernel::crypto::KeyPair::generate(pqvcs_kernel::crypto::Profile::Strict).unwrap();
+    let wrong_anchors = pqvcs_server_core::change_proof::ProofTrustAnchors::new(vec![
+        pqvcs_server_core::change_proof::TrustedProofKey::new(
+            other_kp.public().alg().id().to_vec(),
+            other_kp.public().encode(),
+        )
+        .unwrap(),
+    ])
+    .unwrap()
+    .with_verifier(pqvcs_hosted_service::kernel_proof_verifier());
+    assert!(matches!(
+        verify_export_portable(&portable_bytes, &wrong_anchors),
+        Err(pqvcs_server_core::hosted_exit::HostedExitError::PortableReplayRefused(_))
+    ));
+
+    // Helper to re-encode a DecodedExport with optional proof mutation or evaluation_time_ms.
+    let reencode_export = |decoded: &pqvcs_server_core::hosted_archive::DecodedExport,
+                           eval_time_override: Option<Option<u64>>,
+                           forged_proof: Option<&[u8]>|
+     -> Vec<u8> {
+        use pqvcs_server_core::change_proof::{decode, projected_envelope_digest, sha384};
+        use pqvcs_server_core::hosted_archive::{ArchiveObjectKind, EXPORT_PACKAGE_TAG};
+        use pqvcs_server_core::rec_codec::{put_b, put_n, put_u64};
+
+        let mut out = Vec::new();
+        out.extend_from_slice(EXPORT_PACKAGE_TAG);
+        put_u64(&mut out, decoded.export_revision);
+        put_n(&mut out, decoded.proof_sets.len()).unwrap();
+        for proof_set in &decoded.proof_sets {
+            let eval_time = eval_time_override.unwrap_or(proof_set.evaluation_time_ms);
+            let (proof_id, proof_digest) = if let Some(new_proof) = forged_proof {
+                let env = decode(new_proof).unwrap();
+                (sha384(new_proof), projected_envelope_digest(&env).unwrap())
+            } else {
+                (proof_set.proof_id, proof_set.proof_digest)
+            };
+            proof_set.scope.encode(&mut out).unwrap();
+            put_b(&mut out, &proof_set.target).unwrap();
+            put_b(&mut out, &proof_id).unwrap();
+            put_b(&mut out, &proof_digest).unwrap();
+            put_u64(&mut out, 1);
+            put_u64(&mut out, u64::from(eval_time.is_some()));
+            put_u64(&mut out, eval_time.unwrap_or(0));
+            put_n(&mut out, proof_set.object_roots.len()).unwrap();
+            for root in &proof_set.object_roots {
+                put_b(&mut out, root.as_bytes()).unwrap();
+            }
+            put_n(&mut out, proof_set.objects.len()).unwrap();
+            for obj in &proof_set.objects {
+                put_u64(&mut out, obj.kind.code());
+                put_u64(&mut out, obj.class.code());
+                if obj.kind == ArchiveObjectKind::Proof {
+                    if let Some(new_proof) = forged_proof {
+                        put_b(&mut out, &proof_id).unwrap();
+                        put_b(&mut out, obj.name.as_bytes()).unwrap();
+                        put_b(&mut out, new_proof).unwrap();
+                        continue;
+                    }
+                }
+                put_b(&mut out, &obj.object_id).unwrap();
+                put_b(&mut out, obj.name.as_bytes()).unwrap();
+                put_b(&mut out, &obj.bytes).unwrap();
+            }
+        }
+        out
+    };
+
+    let decoded_export =
+        pqvcs_server_core::hosted_archive::decode_export_package(&portable_bytes).unwrap();
+
+    // 2. Missing evaluation_time_ms must be refused.
+    let missing_time_export = reencode_export(&decoded_export, Some(None), None);
+    assert!(matches!(
+        verify_export_portable(&missing_time_export, trust_anchors),
+        Err(
+            pqvcs_server_core::hosted_exit::HostedExitError::PortableReplayRefused(
+                "ERR_M7_PORTABLE_TIME_MISSING"
+            )
+        )
+    ));
+
+    // 3. Forged proof with zeroed Authorization.signature.bytes (record kind 6, field 12)
+    //    and recomputed structural digests must be refused.
+    let orig_proof_bytes = &decoded_export.proof_sets[0]
+        .objects
+        .iter()
+        .find(|o| o.kind == pqvcs_server_core::hosted_archive::ArchiveObjectKind::Proof)
+        .unwrap()
+        .bytes;
+    let mut forged = pqvcs_server_core::change_proof::decode(orig_proof_bytes).unwrap();
+    {
+        let auth = forged
+            .records
+            .iter_mut()
+            .find(|r| r.kind == pqvcs_server_core::change_proof::RecordKind::Authorization)
+            .unwrap();
+        let sig = auth.fields.iter_mut().find(|f| f.id == 12).unwrap();
+        let len = match &sig.value {
+            pqvcs_server_core::change_proof::PccValue::Bytes(bytes) => bytes.len(),
+            other => panic!("expected signature bytes, got {other:?}"),
+        };
+        assert!(len > 0);
+        sig.value = pqvcs_server_core::change_proof::PccValue::Bytes(vec![0u8; len]);
+    }
+    let digests = pqvcs_server_core::change_proof::recompute_proof_digests(&forged, None).unwrap();
+    {
+        let auth = forged
+            .records
+            .iter_mut()
+            .find(|r| r.kind == pqvcs_server_core::change_proof::RecordKind::Authorization)
+            .unwrap();
+        auth.fields.iter_mut().find(|f| f.id == 16).unwrap().value =
+            pqvcs_server_core::change_proof::PccValue::Bytes(digests.authorization.to_vec());
+    }
+    {
+        let result = forged
+            .records
+            .iter_mut()
+            .find(|r| r.kind == pqvcs_server_core::change_proof::RecordKind::Result)
+            .unwrap();
+        result.fields.iter_mut().find(|f| f.id == 10).unwrap().value =
+            pqvcs_server_core::change_proof::PccValue::Bytes(digests.authorization.to_vec());
+    }
+    let forged_bytes = pqvcs_server_core::change_proof::encode(&forged).unwrap();
+    let mut forged = pqvcs_server_core::change_proof::decode(&forged_bytes).unwrap();
+    let env_digest = pqvcs_server_core::change_proof::projected_envelope_digest(&forged).unwrap();
+    {
+        let result = forged
+            .records
+            .iter_mut()
+            .find(|r| r.kind == pqvcs_server_core::change_proof::RecordKind::Result)
+            .unwrap();
+        result.fields.iter_mut().find(|f| f.id == 6).unwrap().value =
+            pqvcs_server_core::change_proof::PccValue::Bytes(env_digest.to_vec());
+    }
+    let forged_bytes = pqvcs_server_core::change_proof::encode(&forged).unwrap();
+    let forged_export = reencode_export(&decoded_export, None, Some(&forged_bytes));
+    assert!(matches!(
+        verify_export_portable(&forged_export, trust_anchors),
+        Err(
+            pqvcs_server_core::hosted_exit::HostedExitError::PortableReplayRefused(
+                "ERR_PCC_ACTION_SIGNATURE_INVALID"
+            )
+        )
+    ));
 
     let deadlines = exit_deadlines(EXIT_NOW, EXIT_RETENTION, Some(1_100), 100, 10, 20).unwrap();
     assert_eq!(deadlines.expires_at_ms, expiry);
@@ -743,7 +416,7 @@ fn m7exit_cutoff_before_expiry_exit_drill() {
 
 #[test]
 fn m7exit_expiry_before_cutoff_exact_and_plus_one_millisecond() {
-    let fixture = exit_fixture(2, EXIT_CANCEL_EXPORT_LONG);
+    let fixture = exit_fixture(2, EXIT_CANCEL_EXPORT_LONG, default_exit_client_grants());
     let _terms = admitted_exit_terms(&fixture.scope, EXIT_CANCEL_EXPORT_LONG);
     let input = input(&fixture.scope);
     let mut worker = worker();

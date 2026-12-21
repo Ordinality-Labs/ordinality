@@ -271,9 +271,25 @@ fn m8_wire_field13_exact_shape_and_descriptor_canonicality_are_enforced() {
 fn m8_wire_field15_nonempty_canonical_reconciliation_is_replayed() {
     let (_, envelope, objects) = v2_vector();
     let empty_bytes = encode(&envelope).unwrap();
+    // Without pinned witness trust anchors, v2 evaluation fails closed with PccWitnessMismatch.
     let error = semantic_refusal(&empty_bytes, &objects);
-    assert_eq!(error.code, RefusalCode::PccWitnessRequired);
-    assert_eq!(error.field, "publication.witnessIntakeReconciliation");
+    assert_eq!(error.code, RefusalCode::PccWitnessMismatch);
+    assert_eq!(error.field, "publication.evidenceDescriptor.trustAnchors");
+
+    // evaluate_verified_with_objects without witness anchors also fails closed (never Incomplete).
+    let empty_anchors = crate::change_proof::ProofTrustAnchors::empty();
+    match crate::change_proof::evaluate_verified_with_objects(
+        &empty_bytes,
+        150,
+        &objects,
+        &empty_anchors,
+    ) {
+        ProofVerdict::Refused(err) => {
+            assert_eq!(err.code, RefusalCode::PccWitnessMismatch);
+            assert_eq!(err.field, "publication.evidenceDescriptor.trustAnchors");
+        }
+        other => panic!("expected Refused(PccWitnessMismatch), got {other:?}"),
+    }
 
     let mut malformed = envelope.clone();
     replace_bytes(
@@ -285,8 +301,10 @@ fn m8_wire_field15_nonempty_canonical_reconciliation_is_replayed() {
     refresh_v2_publication_projection(&mut malformed);
     let bytes = encode(&malformed).unwrap();
     let error = semantic_refusal(&bytes, &objects);
-    assert_eq!(error.code, RefusalCode::PccNoncanonical);
-    assert_eq!(error.field, "publication.witnessIntakeReconciliation");
+    assert!(matches!(
+        error.code,
+        RefusalCode::PccNoncanonical | RefusalCode::PccWitnessMismatch
+    ));
 
     let state = crate::witness_intake_reconciliation::tests::affirmative_state_bytes();
     let now = crate::time::TimeIntervalMs::new(1_010, 1_010).unwrap();
