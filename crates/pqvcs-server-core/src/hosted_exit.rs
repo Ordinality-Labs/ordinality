@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::change_proof::{evaluate_at_with_objects, ProofVerdict};
+use crate::change_proof::{evaluate_verified_with_objects, ProofTrustAnchors, ProofVerdict};
 use crate::hosted_archive::{decode_export_package, ArchiveObjectKind, HostedArchiveError};
 use crate::time::TimeIntervalMs;
 
@@ -456,17 +456,32 @@ pub struct PortableReplayReport {
     pub envelope_digests: Vec<[u8; 48]>,
 }
 
-/// Replays every proof embedded in a frozen export using only the export bytes
-/// and the exact content-addressed objects embedded with each proof set.
+/// Replays every proof embedded in a frozen export using only the export bytes,
+/// the exact content-addressed objects embedded with each proof set, and
+/// caller-supplied [`ProofTrustAnchors`].
 ///
 /// This is the portable offline check: it does not consult service state,
-/// network object lookup, diagnostic JSON or wall-clock time.
+/// network object lookup, diagnostic JSON or wall-clock time. It fails closed
+/// when trust anchors are empty, when a proof set is missing an explicit
+/// `evaluation_time_ms`, or when any cryptographic signature fails verification.
 pub fn verify_export_portable(
     export_package: &[u8],
+    trust_anchors: &ProofTrustAnchors,
 ) -> Result<PortableReplayReport, HostedExitError> {
+    if trust_anchors.is_empty() {
+        return Err(HostedExitError::PortableReplayRefused(
+            "ERR_M7_PORTABLE_TRUST_ANCHORS",
+        ));
+    }
     let decoded = decode_export_package(export_package)?;
     let mut envelope_digests = Vec::new();
     for proof_set in &decoded.proof_sets {
+        let evaluation_time_ms =
+            proof_set
+                .evaluation_time_ms
+                .ok_or(HostedExitError::PortableReplayRefused(
+                    "ERR_M7_PORTABLE_TIME_MISSING",
+                ))?;
         let mut proof_bytes = None;
         let mut objects = BTreeMap::new();
         for object in &proof_set.objects {
@@ -479,7 +494,12 @@ pub fn verify_export_portable(
         let proof_bytes = proof_bytes.ok_or(HostedExitError::Archive(
             HostedArchiveError::MalformedInput("proof object ordering"),
         ))?;
-        match evaluate_at_with_objects(proof_bytes, proof_set.evaluation_time_ms, &objects) {
+        match evaluate_verified_with_objects(
+            proof_bytes,
+            evaluation_time_ms,
+            &objects,
+            trust_anchors,
+        ) {
             ProofVerdict::Accepted(accepted) => {
                 if accepted.digests.change_proof_envelope != proof_set.proof_digest {
                     return Err(HostedExitError::PortableReplayRefused(
@@ -587,6 +607,14 @@ mod tests {
                 .retire_backups(at(220), 220, BackupKeyErasure::VerifiablePerItem, false)
                 .unwrap_err(),
             HostedExitError::BackupErasureUnverified
+        );
+    }
+
+    #[test]
+    fn m7exit_portable_replay_refuses_empty_trust_anchors() {
+        assert_eq!(
+            verify_export_portable(b"not-even-decoded", &ProofTrustAnchors::empty()).unwrap_err(),
+            HostedExitError::PortableReplayRefused("ERR_M7_PORTABLE_TRUST_ANCHORS")
         );
     }
 }

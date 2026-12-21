@@ -511,16 +511,7 @@ pub trait LifecycleSignatureVerifier: fmt::Debug {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExternalVerificationRefusal;
 
-/// A signature-verification refusal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SignatureVerificationRefusal {
-    /// The verifier does not implement this algorithm.
-    UnsupportedAlgorithm,
-    /// The key or signature encoding is malformed.
-    Malformed,
-    /// The signature does not verify.
-    Invalid,
-}
+pub use pqvcs_wire::change_proof::SignatureVerificationRefusal;
 
 /// Strict ML-DSA-87 verifier for detached authorization packages.
 #[derive(Debug, Clone, Copy, Default)]

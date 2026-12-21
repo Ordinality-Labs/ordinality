@@ -41,6 +41,12 @@ use crate::proof_composition::ProofDependency;
 use crate::rec_codec::{put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind};
 use crate::witness_intake_reconciliation::ProtectedWriteEvaluation;
 
+pub use crate::change_proof_verify::{
+    evaluate_verified, evaluate_verified_with_objects, verify_envelope_cryptography,
+    DefaultProofSignatureVerifier, ProofSignatureVerifier, ProofTrustAnchors,
+    SignatureVerificationRefusal, TrustedProofKey,
+};
+
 /// Canonical v1 schema identifier, without the terminating NUL.
 pub const CHANGE_PROOF_SCHEMA: &[u8] = b"pqvcs/change-proof/v1";
 /// Canonical v2 protected schema identifier, without the terminating NUL.
