@@ -5,7 +5,7 @@
 //! creates retry, inventory, storage, audit or quota-visible effects.
 
 use std::collections::BTreeSet;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_server_core::change_proof::{decode, sha384, RecordKind};
 use pqvcs_server_core::hosted_archive::{
@@ -23,8 +23,8 @@ use pqvcs_server_sim::{SimArchiveCounts, SimArchiveStore};
 use crate::m6_export::{produce_real_proof, ProducedProof};
 
 fn real_proof() -> &'static ProducedProof {
-    static PROOF: OnceLock<ProducedProof> = OnceLock::new();
-    PROOF.get_or_init(produce_real_proof)
+    static PROOF: LazyLock<ProducedProof> = LazyLock::new(produce_real_proof);
+    &PROOF
 }
 
 fn positive_proof_bytes() -> &'static [u8] {

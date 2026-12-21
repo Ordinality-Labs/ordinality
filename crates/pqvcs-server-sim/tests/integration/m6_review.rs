@@ -1,6 +1,6 @@
 //! M6-3.2 shared exception queue integration tests.
 
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use crate::common::m6_signed_proof::{
     forge_zeroed_expired_proof, scope_from_proof, signed_agent_proof_for_scope, SignedM6Proof,
@@ -24,11 +24,11 @@ use pqvcs_server_core::hosted_review::{
 use serde_json::{json, Value};
 
 fn signed_fixture() -> &'static SignedM6Proof {
-    static FIXTURE: OnceLock<SignedM6Proof> = OnceLock::new();
-    FIXTURE.get_or_init(|| {
+    static FIXTURE: LazyLock<SignedM6Proof> = LazyLock::new(|| {
         let scope = scope_from_proof([0x01; 16], RAW_POSITIVE_PROOF);
         signed_agent_proof_for_scope(&scope, 100, 10_000)
-    })
+    });
+    &FIXTURE
 }
 
 fn positive_proof() -> &'static [u8] {
