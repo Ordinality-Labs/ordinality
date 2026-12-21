@@ -138,7 +138,7 @@ fn cross_service_probe(
     let scope = runtime.scope.clone().ok_or_else(|| {
         "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
     })?;
-    let (operation, payload, _) = probe_payload(target_logical)?;
+    let (operation, payload, _) = probe_payload(target_logical, &scope)?;
     let result = client.exchange(
         HostedRequest {
             scope,
@@ -196,7 +196,7 @@ fn revoked_worker_probe(
     let scope = runtime.scope.clone().ok_or_else(|| {
         "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
     })?;
-    let (operation, payload, _) = probe_payload(&binding.logical_id)?;
+    let (operation, payload, _) = probe_payload(&binding.logical_id, &scope)?;
     let result = client.exchange(
         HostedRequest {
             scope,

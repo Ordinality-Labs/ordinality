@@ -624,16 +624,9 @@ pub fn evaluate_gate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::{freeze, COMMIT};
     // Feature: m4-server-core, Property AT-C19/AT-C20: evidence-only exact-freeze closure and refusal mutants
-    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
-    const TREE: &str = "89abcdef0123456789abcdef0123456789abcdef";
     const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    fn freeze() -> FreezeTree<'static> {
-        FreezeTree {
-            commit: COMMIT,
-            tree: TREE,
-        }
-    }
     fn lanes() -> Vec<LaneFact<'static>> {
         SelectorLane::all()
             .into_iter()

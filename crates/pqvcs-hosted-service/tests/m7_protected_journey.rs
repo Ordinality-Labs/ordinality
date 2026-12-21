@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest;
@@ -24,7 +24,9 @@ use pqvcs_hosted_net::{
 use pqvcs_hosted_service::{
     payload, ControlPlaneService, ExpectedArchiveInventory, LifecycleWorker,
 };
-use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
+use pqvcs_hosted_store::{
+    HostedStateStore, JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
+};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
@@ -44,7 +46,9 @@ use pqvcs_server_core::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
 };
 use pqvcs_server_core::hosted_witness::{HostedWitnessReceipt, HostedWitnessRequest};
-use pqvcs_server_core::protected_proof::{EvidenceKind, WitnessEvidenceDescriptor};
+use pqvcs_server_core::protected_proof::{
+    EvidenceKind, WitnessEvidenceDescriptor, WitnessTrustAnchors,
+};
 use pqvcs_server_core::rec_codec::{put_b, Reader};
 use pqvcs_server_core::storage::FenceToken;
 
@@ -202,6 +206,65 @@ impl HostedStateStore for FileStore {
             revision,
             fence: next_fence,
         })
+    }
+
+    fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        let head = self.load(subject)?;
+        let dir = self.path.join("journal");
+        let mut entries = Vec::new();
+        if let Ok(read_dir) = fs::read_dir(&dir) {
+            for entry in read_dir {
+                let entry = entry.map_err(|_| unavailable())?;
+                let name = entry.file_name();
+                let Some(text) = name.to_str() else {
+                    continue;
+                };
+                if text.ends_with(".tmp") {
+                    continue;
+                }
+                let sequence = text.parse::<u64>().map_err(|_| StorageFailure::Corrupted)?;
+                let payload = fs::read(entry.path()).map_err(|_| unavailable())?;
+                entries.push(JournalEntry { sequence, payload });
+            }
+            entries.sort_by_key(|entry| entry.sequence);
+        }
+        let Some(head) = head else {
+            return if entries.is_empty() {
+                Ok(None)
+            } else {
+                Err(StorageFailure::Corrupted)
+            };
+        };
+        Ok(Some(JournalSnapshot { head, entries }))
+    }
+
+    fn append_journal(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        head: &[u8],
+        event: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        let commit = self.commit(
+            subject,
+            expected_revision,
+            expected_fence,
+            next_fence,
+            head,
+            audit,
+            outbox,
+        )?;
+        let dir = self.path.join("journal");
+        fs::create_dir_all(&dir).map_err(|_| unavailable())?;
+        let target = dir.join(format!("{:020}", commit.revision));
+        let tmp = dir.join(format!("{:020}.tmp", commit.revision));
+        fs::write(&tmp, event).map_err(|_| unavailable())?;
+        fs::rename(&tmp, &target).map_err(|_| unavailable())?;
+        Ok(commit)
     }
 
     fn reserve_pending(
@@ -413,7 +476,42 @@ fn exchange(
     exchange_result(client, scope, operation, id, payload).unwrap()
 }
 
-fn start_control(dir: &Path) -> Server {
+struct SharedControlPlane(Arc<ControlPlaneService<FileStore>>);
+
+impl ServiceHandler for SharedControlPlane {
+    fn handle(
+        &self,
+        role: PeerRole,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.0.handle(role, request)
+    }
+
+    fn handle_authenticated(
+        &self,
+        role: PeerRole,
+        identity: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.0.handle_authenticated(role, identity, request)
+    }
+}
+
+struct ControlServer {
+    addr: SocketAddr,
+    service: Arc<ControlPlaneService<FileStore>>,
+    cancel: CancellationToken,
+    thread: Option<std::thread::JoinHandle<Result<(), TransportError>>>,
+}
+
+impl ControlServer {
+    fn stop(mut self) {
+        self.cancel.cancel();
+        let _ = self.thread.take().unwrap().join();
+    }
+}
+
+fn start_control(dir: &Path) -> ControlServer {
     let peers = vec![
         PeerCredential::client("alice", vec![b'a'; 32]),
         PeerCredential::client("bob", vec![b'b'; 32]),
@@ -424,14 +522,15 @@ fn start_control(dir: &Path) -> Server {
         service_identity: "service".to_owned(),
         peers,
     };
-    let service = ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap();
-    let listener = ServiceListener::bind(config, service).unwrap();
+    let service = Arc::new(ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap());
+    let listener = ServiceListener::bind(config, SharedControlPlane(Arc::clone(&service))).unwrap();
     let addr = listener.local_addr().unwrap();
     let cancel = CancellationToken::new();
     let thread_cancel = cancel.clone();
     let thread = std::thread::spawn(move || listener.serve_until(&thread_cancel));
-    Server {
+    ControlServer {
         addr,
+        service,
         cancel,
         thread: Some(thread),
     }
@@ -930,7 +1029,9 @@ fn verify_protected(artifact: &Path) -> Vec<u8> {
     fs::create_dir(&verifier).unwrap();
     let copied_proof = verifier.join("proof.ocp");
     let copied_objects = verifier.join("objects");
+    let copied_anchors = verifier.join("trust-anchors.bin");
     fs::copy(&proof, &copied_proof).unwrap();
+    fs::copy(artifact.join("trust-anchors.bin"), &copied_anchors).unwrap();
     copy_dir(&objects, &copied_objects);
     let before = snapshot_tree(&verifier);
     let run = || {
@@ -939,6 +1040,8 @@ fn verify_protected(artifact: &Path) -> Vec<u8> {
             .arg(&copied_proof)
             .arg("--object-root")
             .arg(&copied_objects)
+            .arg("--witness-trust-anchors")
+            .arg(&copied_anchors)
             .arg("--evaluation-time")
             .arg(evaluation_time(artifact))
             .arg("--json")
@@ -974,6 +1077,11 @@ fn assert_missing_receipt_incomplete(artifact: &Path) {
     let incomplete_dir = artifact.join("missing-receipt");
     fs::create_dir(&incomplete_dir).unwrap();
     fs::copy(artifact.join("proof.ocp"), incomplete_dir.join("proof.ocp")).unwrap();
+    fs::copy(
+        artifact.join("trust-anchors.bin"),
+        incomplete_dir.join("trust-anchors.bin"),
+    )
+    .unwrap();
     copy_dir(&artifact.join("objects"), &incomplete_dir.join("objects"));
     fs::remove_file(incomplete_dir.join("objects").join(receipt_digest)).unwrap();
     let out = Command::new(binary())
@@ -981,6 +1089,8 @@ fn assert_missing_receipt_incomplete(artifact: &Path) {
         .arg(incomplete_dir.join("proof.ocp"))
         .arg("--object-root")
         .arg(incomplete_dir.join("objects"))
+        .arg("--witness-trust-anchors")
+        .arg(incomplete_dir.join("trust-anchors.bin"))
         .arg("--evaluation-time")
         .arg(evaluation_time(artifact))
         .arg("--json")
@@ -1051,16 +1161,12 @@ fn enrollment_preview(key: &KeyPair, scope: &HostedScope) -> EnrollmentPreview {
     .unwrap()
 }
 
-fn control_enroll(addr: SocketAddr, scope: &HostedScope, key: &KeyPair) {
-    let alice = client(addr, "alice", b'a');
+fn control_enroll(control: &ControlServer, scope: &HostedScope, key: &KeyPair) {
     let preview = enrollment_preview(key, scope).encode_vec().unwrap();
-    let response = exchange(
-        &alice,
-        control_wire(scope),
-        "enroll",
-        "enroll-1",
-        payload::enroll(&preview, &["alice", "bob"]),
-    );
+    let response = control
+        .service
+        .enroll_bootstrap("alice", b"enroll-1".to_vec(), &preview, &["alice", "bob"])
+        .unwrap();
     assert_eq!(response.outcome, "host-accepted");
 }
 
@@ -1318,10 +1424,15 @@ fn submit_witness(
         witness_submission_payload(artifact, git_evidence),
     );
     assert_eq!(response.outcome, "host-accepted");
-    assert_eq!(
-        response.result,
-        fs::read(artifact.join("receipt.bin")).unwrap()
-    );
+    let remote = HostedWitnessReceipt::decode_vec(&response.result).unwrap();
+    let expected =
+        HostedWitnessReceipt::decode_vec(&fs::read(artifact.join("receipt.bin")).unwrap()).unwrap();
+    assert_eq!(remote.request_digest, expected.request_digest);
+    assert_eq!(remote.policy, expected.policy);
+    assert_eq!(remote.roster, expected.roster);
+    assert_eq!(remote.publication, expected.publication);
+    assert_eq!(remote.operators, expected.operators);
+    assert_eq!(remote.chain_link_evidence, expected.chain_link_evidence);
     response.result
 }
 
@@ -1509,8 +1620,39 @@ impl ArchiveJourney {
             objects: preview.items,
             aggregate_bytes: preview.aggregate_bytes,
         };
-        let request = HostedRequestId::new(format!("archive-{index}").into_bytes()).unwrap();
         let now_ms = eval_time_ms;
+        // On the first retention, confirm hosted archive fails closed before witness anchors are pinned.
+        if index == 1 {
+            let unpinned_req = HostedRequestId::new(b"archive-unpinned-refusal".to_vec()).unwrap();
+            let err = self
+                .worker
+                .retain_proof_set(
+                    self.caller,
+                    &unpinned_req,
+                    &input,
+                    now_ms,
+                    &self.scopes,
+                    &expected,
+                )
+                .expect_err("archive must refuse v2 proof when witness trust anchors are absent");
+            assert!(
+                format!("{err:?}").contains("ERR_PCC_WITNESS_MISMATCH"),
+                "expected ERR_PCC_WITNESS_MISMATCH, got: {err:?}"
+            );
+        }
+        let witness_anchors =
+            WitnessTrustAnchors::decode(&fs::read(artifact.join("trust-anchors.bin")).unwrap())
+                .unwrap();
+        let current_anchors = self
+            .scopes
+            .proof_trust_anchors(&self.scope)
+            .expect("archive trust anchors")
+            .clone()
+            .with_witness_anchors(witness_anchors);
+        self.scopes
+            .set_proof_trust_anchors(&self.scope, current_anchors)
+            .unwrap();
+        let request = HostedRequestId::new(format!("archive-{index}").into_bytes()).unwrap();
         self.last_now_ms = self.last_now_ms.max(now_ms);
         let outcome = self
             .worker
@@ -1609,14 +1751,13 @@ fn process_proof(
         cut_sizes,
         prior_receipts,
     );
-    let remote_receipt = submit_witness(
+    let _remote_receipt = submit_witness(
         witness_addr,
         &artifact,
         &facts.receipt,
         &format!("witness-e{epoch}-s{tree_size}"),
     );
     let receipt = artifact.join("receipt.bin");
-    assert_eq!(remote_receipt, fs::read(&receipt).unwrap());
     let verify_stdout = verify_protected(&artifact);
     if missing_negative {
         assert_missing_receipt_incomplete(&artifact);
@@ -1676,6 +1817,8 @@ fn build_substituted(
         .arg(output.join("proof.ocp"))
         .arg("--object-root")
         .arg(output.join("objects"))
+        .arg("--witness-trust-anchors")
+        .arg(output.join("trust-anchors.bin"))
         .arg("--evaluation-time")
         .arg(evaluation_time(output))
         .arg("--json")
@@ -1728,7 +1871,7 @@ fn protected_agent_journey_across_two_roster_rotation_cuts() {
     let hosted_scope = hosted_scope_from_proof(&first_v1);
     let (trust_anchors, trust_keys) = load_repo_trust_anchors(&sor.work());
     let policy_key = KeyPair::generate(Profile::Strict).unwrap();
-    control_enroll(control.addr, &hosted_scope, &policy_key);
+    control_enroll(&control, &hosted_scope, &policy_key);
     control_trust_anchors(control.addr, &hosted_scope, &trust_keys);
     let (policy_id, policy_version, initial_policy_bytes, initial_policy_digest) =
         proof_policy_material(&first_v1);

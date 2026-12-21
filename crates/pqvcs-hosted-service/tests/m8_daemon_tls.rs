@@ -16,16 +16,18 @@ use pqvcs_hosted_net::{
     PeerRole, ServiceHandler, TransportError,
 };
 use pqvcs_hosted_service::daemon_backup::{
-    BackupCustodyDaemon, BackupCustodyService, ACTION_APPEND_JOURNAL,
+    BackupCustodyDaemon, BackupCustodyService, ACTION_APPEND_JOURNAL, ACTION_PUT_FLOORS,
+    ACTION_READ_JOURNAL,
 };
 use pqvcs_hosted_service::daemon_config::{hex_encode, DaemonConfig};
 use pqvcs_hosted_service::daemon_telemetry::{
     encode_observation, encode_request as telemetry_request, TelemetryDaemon, TelemetryService,
-    ACTION_EMIT_OBSERVATION,
+    ACTION_APPEND_AUDIT, ACTION_CHECKPOINT_AUDIT, ACTION_EMIT_OBSERVATION,
 };
 use pqvcs_hosted_service::daemon_witness::{
     encode_strict_request, StrictHeadInput, WitnessOperatorDaemon, WitnessOperatorService,
 };
+use pqvcs_hosted_service::ingress::canonical_scope_digest;
 use pqvcs_hosted_service::operators::{OperatorNoteComponent, OperatorWitnessChallenge};
 use pqvcs_kernel::crypto::{
     verify_signature, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
@@ -378,7 +380,7 @@ fn backup_custody_daemon_uses_real_mtls_and_durable_exact_retry() {
     let daemon = BackupCustodyDaemon::new(config.storage_dir.clone(), &[9; 32]).unwrap();
     let (addr, cancel) = start(&config, BackupCustodyService::new(daemon));
     let client = client(&world, addr);
-    let scope_digest = [7; 48];
+    let scope_digest = canonical_scope_digest(&scope());
     let payload =
         pqvcs_hosted_service::daemon_backup::encode_request(ACTION_APPEND_JOURNAL, |out| {
             pqvcs_hosted_service::daemon_backup::encode_key_field(out, &scope_digest);
@@ -571,4 +573,304 @@ fn witness_operator_mtls_signs_real_kernel_component_and_preserves_exact_old_ret
     assert_eq!(stale.code(), "ERR_NET_REJECTED");
     cancel.cancel();
     let _ = fs::remove_dir_all(root);
+}
+
+fn format_scope_config(scope: &HostedScope) -> String {
+    format!(
+        "{}:{}:{}:{}:{}",
+        hex_encode(&scope.team),
+        hex_encode(&scope.repository),
+        hex_encode(&scope.authority_journal),
+        hex_encode(&scope.target_log),
+        scope.target,
+    )
+}
+
+#[test]
+fn backup_and_telemetry_daemons_enforce_peer_scope_and_payload_scope_binding() {
+    let fixture = make_ca();
+    let (service_material, service_digest, service_key) =
+        fixture.mint(SERVICE, 2, ExtendedKeyUsagePurpose::ServerAuth);
+    let tenant_a_id = "tenant-a.m8.local";
+    let tenant_b_id = "tenant-b.m8.local";
+    let (tenant_a_material, tenant_a_digest, _) =
+        fixture.mint(tenant_a_id, 3, ExtendedKeyUsagePurpose::ClientAuth);
+    let (tenant_b_material, tenant_b_digest, _) =
+        fixture.mint(tenant_b_id, 4, ExtendedKeyUsagePurpose::ClientAuth);
+    let secret_a = vec![0x11; 32];
+    let secret_b = vec![0x22; 32];
+
+    let scope_a = HostedScope::new([0xaa; 16], [1; 16], [2; 16], [3; 16], "tenant-a/main").unwrap();
+    let scope_b = HostedScope::new([0xbb; 16], [1; 16], [2; 16], [3; 16], "tenant-b/main").unwrap();
+    let digest_b = canonical_scope_digest(&scope_b);
+
+    let make_trust = |client_id: &str, client_digest: [u8; 48]| {
+        let mut pins = BTreeMap::new();
+        pins.insert(
+            SERVICE.to_owned(),
+            PeerPin {
+                role: PeerRole::Client,
+                leaf_digests: BTreeSet::from([service_digest]),
+            },
+        );
+        pins.insert(
+            client_id.to_owned(),
+            PeerPin {
+                role: PeerRole::Client,
+                leaf_digests: BTreeSet::from([client_digest]),
+            },
+        );
+        TlsTrust {
+            root_certs_der: vec![fixture.ca_der.clone()],
+            pins,
+            revoked_leaf_digests: BTreeSet::new(),
+        }
+    };
+
+    let write_multi_tenant_config = |root: &Path, kind: &str, logical: &str, extra: &str| {
+        let port = free_port();
+        write(&root.join("ca.der"), &fixture.ca_der, false);
+        write(
+            &root.join("service.der"),
+            &service_material.cert_chain_der[0],
+            false,
+        );
+        write(&root.join("service.key.der"), &service_key, true);
+        write(&root.join("secret-a.bin"), &secret_a, true);
+        write(&root.join("secret-b.bin"), &secret_b, true);
+        let text = format!(
+            concat!(
+                "schema=pqvcs/m8-daemon-config/v1\n",
+                "daemon={kind}\n",
+                "logical_id={logical}\n",
+                "administration={kind}-admin-01\n",
+                "access={kind}-access-01\n",
+                "failure_domain={kind}-failure-01\n",
+                "key_custody={kind}-custody-01\n",
+                "storage_dir=storage\n",
+                "bind=127.0.0.1:{port}\n",
+                "tls_identity={SERVICE}\n",
+                "tls.certificate_chain_der=service.der\n",
+                "tls.private_key_pkcs8_der=service.key.der\n",
+                "tls.trust_root_der=ca.der\n",
+                "tls.leaf_digest={service_digest}\n",
+                "peer.1.identity={tenant_a_id}\n",
+                "peer.1.role=client\n",
+                "peer.1.secret_file=secret-a.bin\n",
+                "peer.1.leaf_digest={tenant_a_digest}\n",
+                "peer.1.scope={scope_a}\n",
+                "peer.2.identity={tenant_b_id}\n",
+                "peer.2.role=client\n",
+                "peer.2.secret_file=secret-b.bin\n",
+                "peer.2.leaf_digest={tenant_b_digest}\n",
+                "peer.2.scope={scope_b}\n",
+                "{extra}"
+            ),
+            kind = kind,
+            logical = logical,
+            port = port,
+            service_digest = hex_encode(&service_digest),
+            tenant_a_id = tenant_a_id,
+            tenant_a_digest = hex_encode(&tenant_a_digest),
+            scope_a = format_scope_config(&scope_a),
+            tenant_b_id = tenant_b_id,
+            tenant_b_digest = hex_encode(&tenant_b_digest),
+            scope_b = format_scope_config(&scope_b),
+            extra = extra,
+            SERVICE = SERVICE,
+        );
+        let path = root.join("daemon.conf");
+        fs::write(&path, text).unwrap();
+        path
+    };
+
+    let exchange_scoped = |client: &TlsClient,
+                           req_scope: HostedScope,
+                           operation: &str,
+                           request_id: &[u8],
+                           payload: Vec<u8>| {
+        client.exchange(
+            HostedRequest {
+                scope: req_scope,
+                operation: operation.to_owned(),
+                request_id: request_id.to_vec(),
+                expected_revision: 0,
+                payload,
+            },
+            Deadline::after(Duration::from_secs(5)),
+            &CancellationToken::new(),
+        )
+    };
+
+    // 1. Backup custody daemon with per-peer scope allowlists.
+    let backup_root = test_root("backup-multitenant");
+    let backup_conf = write_multi_tenant_config(
+        &backup_root,
+        "backup-custody",
+        "BACKUP-CUSTODY-01",
+        "backup.receipt_secret_file=receipt.secret\n",
+    );
+    write(&backup_root.join("receipt.secret"), &[9; 32], true);
+    let backup_cfg = DaemonConfig::load(&backup_conf, "backup-custody").unwrap();
+    let backup_daemon = BackupCustodyDaemon::new(backup_cfg.storage_dir.clone(), &[9; 32]).unwrap();
+    let (backup_addr, backup_cancel) = start(&backup_cfg, BackupCustodyService::new(backup_daemon));
+
+    let client_a_backup = TlsClient::new(
+        backup_addr,
+        PeerCredential::client(tenant_a_id, secret_a.clone()),
+        &tenant_a_material,
+        make_trust(tenant_a_id, tenant_a_digest),
+        SERVICE,
+    )
+    .unwrap();
+    let client_b_backup = TlsClient::new(
+        backup_addr,
+        PeerCredential::client(tenant_b_id, secret_b.clone()),
+        &tenant_b_material,
+        make_trust(tenant_b_id, tenant_b_digest),
+        SERVICE,
+    )
+    .unwrap();
+
+    // Baseline: tenant-b writes a journal entry to Scope B.
+    let put_journal_b =
+        pqvcs_hosted_service::daemon_backup::encode_request(ACTION_APPEND_JOURNAL, |out| {
+            pqvcs_hosted_service::daemon_backup::encode_key_field(out, &digest_b);
+            pqvcs_hosted_service::daemon_backup::encode_u64_field(out, 1);
+            pqvcs_hosted_service::daemon_backup::encode_key_field(out, &[0; 48]);
+            pqvcs_hosted_service::daemon_backup::encode_bytes_field(out, b"tenant-b-secret-entry");
+        });
+    let resp_b = exchange_scoped(
+        &client_b_backup,
+        scope_b.clone(),
+        "archive",
+        b"req-b-1",
+        put_journal_b,
+    )
+    .unwrap();
+    assert_eq!(resp_b.outcome, "host-accepted");
+
+    // Cross-scope read: tenant-a authenticates with Scope A but sends digest_b in payload.
+    let read_journal_b =
+        pqvcs_hosted_service::daemon_backup::encode_request(ACTION_READ_JOURNAL, |out| {
+            pqvcs_hosted_service::daemon_backup::encode_key_field(out, &digest_b);
+            pqvcs_hosted_service::daemon_backup::encode_u64_field(out, 1);
+        });
+    let err_read = exchange_scoped(
+        &client_a_backup,
+        scope_a.clone(),
+        "restore",
+        b"req-a-read-b",
+        read_journal_b.clone(),
+    )
+    .unwrap_err();
+    assert_eq!(err_read, TransportError::ScopeDenied);
+    assert_eq!(err_read.code(), "ERR_NET_SCOPE");
+
+    // Cross-scope floor write: tenant-a authenticates with Scope A but sends digest_b in payload.
+    let put_floors_b =
+        pqvcs_hosted_service::daemon_backup::encode_request(ACTION_PUT_FLOORS, |out| {
+            pqvcs_hosted_service::daemon_backup::encode_key_field(out, &digest_b);
+            pqvcs_hosted_service::daemon_backup::encode_u64_field(out, 1);
+            pqvcs_hosted_service::daemon_backup::encode_bytes_field(out, b"forged-floors");
+        });
+    let err_floors = exchange_scoped(
+        &client_a_backup,
+        scope_a.clone(),
+        "archive",
+        b"req-a-floors-b",
+        put_floors_b,
+    )
+    .unwrap_err();
+    assert_eq!(err_floors, TransportError::ScopeDenied);
+
+    // Transport-layer peer.1.scope allowlist: tenant-a trying to claim Scope B directly is denied.
+    let err_transport = exchange_scoped(
+        &client_a_backup,
+        scope_b.clone(),
+        "restore",
+        b"req-a-claim-b",
+        read_journal_b,
+    )
+    .unwrap_err();
+    assert_eq!(err_transport, TransportError::ScopeDenied);
+
+    backup_cancel.cancel();
+    let _ = fs::remove_dir_all(backup_root);
+
+    // 2. Telemetry daemon with per-peer scope allowlists.
+    let tel_root = test_root("telemetry-multitenant");
+    let tel_conf = write_multi_tenant_config(&tel_root, "telemetry", "TELEMETRY-01", "");
+    let tel_cfg = DaemonConfig::load(&tel_conf, "telemetry").unwrap();
+    let tel_daemon = TelemetryDaemon::new(tel_cfg.storage_dir.clone()).unwrap();
+    let (tel_addr, tel_cancel) = start(&tel_cfg, TelemetryService::new(tel_daemon));
+
+    let client_a_tel = TlsClient::new(
+        tel_addr,
+        PeerCredential::client(tenant_a_id, secret_a),
+        &tenant_a_material,
+        make_trust(tenant_a_id, tenant_a_digest),
+        SERVICE,
+    )
+    .unwrap();
+    let client_b_tel = TlsClient::new(
+        tel_addr,
+        PeerCredential::client(tenant_b_id, secret_b),
+        &tenant_b_material,
+        make_trust(tenant_b_id, tenant_b_digest),
+        SERVICE,
+    )
+    .unwrap();
+
+    // Baseline: tenant-b appends an audit event to Scope B.
+    let append_audit_b = telemetry_request(ACTION_APPEND_AUDIT, |out| {
+        pqvcs_hosted_service::daemon_telemetry::encode_key_field(out, &digest_b);
+        let _ = pqvcs_server_core::rec_codec::put_b(out, &[2; 16]);
+        pqvcs_hosted_service::daemon_telemetry::encode_key_field(out, &[3; 48]);
+        pqvcs_hosted_service::daemon_telemetry::encode_u64_field(out, 8);
+        pqvcs_hosted_service::daemon_telemetry::encode_key_field(out, &[4; 48]);
+        pqvcs_hosted_service::daemon_telemetry::encode_u64_field(out, 1);
+        pqvcs_hosted_service::daemon_telemetry::encode_u64_field(out, 1);
+        pqvcs_hosted_service::daemon_telemetry::encode_u64_field(out, 100);
+    });
+    let tel_b_resp = exchange_scoped(
+        &client_b_tel,
+        scope_b.clone(),
+        "archive",
+        b"req-b-audit-1",
+        append_audit_b.clone(),
+    )
+    .unwrap();
+    assert_eq!(tel_b_resp.outcome, "host-accepted");
+
+    // Cross-scope audit append: tenant-a authenticates with Scope A, sends digest_b in payload.
+    let err_aud = exchange_scoped(
+        &client_a_tel,
+        scope_a.clone(),
+        "archive",
+        b"req-a-audit-b",
+        append_audit_b,
+    )
+    .unwrap_err();
+    assert_eq!(err_aud, TransportError::ScopeDenied);
+    assert_eq!(err_aud.code(), "ERR_NET_SCOPE");
+
+    // Cross-scope audit checkpoint: tenant-a authenticates with Scope A, sends digest_b in payload.
+    let checkpoint_b = telemetry_request(ACTION_CHECKPOINT_AUDIT, |out| {
+        pqvcs_hosted_service::daemon_telemetry::encode_key_field(out, &digest_b);
+        pqvcs_hosted_service::daemon_telemetry::encode_u64_field(out, 100);
+    });
+    let err_cp = exchange_scoped(
+        &client_a_tel,
+        scope_a,
+        "archive",
+        b"req-a-checkpoint-b",
+        checkpoint_b,
+    )
+    .unwrap_err();
+    assert_eq!(err_cp, TransportError::ScopeDenied);
+    assert_eq!(err_cp.code(), "ERR_NET_SCOPE");
+
+    tel_cancel.cancel();
+    let _ = fs::remove_dir_all(tel_root);
 }

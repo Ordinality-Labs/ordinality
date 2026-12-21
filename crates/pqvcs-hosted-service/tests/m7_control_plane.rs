@@ -3,14 +3,18 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_net::{
-    AuthenticatedClient, CancellationToken, Deadline, HostedRequest, HostedScope as WireScope,
-    HostedTransport, PeerCredential, ServiceConfig, ServiceListener,
+    AuthenticatedClient, CancellationToken, Deadline, HostedRequest, HostedResponse,
+    HostedScope as WireScope, HostedTransport, OperatorClient, OperatorTransport, PeerCredential,
+    PeerRole, ServiceConfig, ServiceHandler, ServiceListener, TransportError,
 };
 use pqvcs_hosted_service::{payload, ControlPlaneService};
-use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
+use pqvcs_hosted_store::{
+    HostedStateStore, JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
+};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
@@ -48,6 +52,31 @@ impl FileStore {
     }
     fn state(&self) -> PathBuf {
         self.path.join("state")
+    }
+    fn journal_dir(&self) -> PathBuf {
+        self.path.join("journal")
+    }
+    fn load_journal_files(&self) -> Result<Vec<JournalEntry>, StorageFailure> {
+        let dir = self.journal_dir();
+        let Ok(read_dir) = fs::read_dir(&dir) else {
+            return Ok(Vec::new());
+        };
+        let mut entries = Vec::new();
+        for entry in read_dir {
+            let entry = entry.map_err(|_| unavailable())?;
+            let name = entry.file_name();
+            let Some(text) = name.to_str() else {
+                continue;
+            };
+            if text.ends_with(".tmp") {
+                continue;
+            }
+            let sequence = text.parse::<u64>().map_err(|_| StorageFailure::Corrupted)?;
+            let payload = fs::read(entry.path()).map_err(|_| unavailable())?;
+            entries.push(JournalEntry { sequence, payload });
+        }
+        entries.sort_by_key(|entry| entry.sequence);
+        Ok(entries)
     }
     fn load_file(&self) -> Option<(u64, u64, Vec<u8>)> {
         let bytes = fs::read(self.state()).ok()?;
@@ -155,6 +184,46 @@ impl HostedStateStore for FileStore {
             revision,
             fence: next_fence,
         })
+    }
+    fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        let head = self.load(subject)?;
+        let entries = self.load_journal_files()?;
+        let Some(head) = head else {
+            return if entries.is_empty() {
+                Ok(None)
+            } else {
+                Err(StorageFailure::Corrupted)
+            };
+        };
+        Ok(Some(JournalSnapshot { head, entries }))
+    }
+    fn append_journal(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        head: &[u8],
+        event: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        let commit = self.commit(
+            subject,
+            expected_revision,
+            expected_fence,
+            next_fence,
+            head,
+            audit,
+            outbox,
+        )?;
+        let dir = self.journal_dir();
+        fs::create_dir_all(&dir).map_err(|_| unavailable())?;
+        let target = dir.join(format!("{:020}", commit.revision));
+        let tmp = dir.join(format!("{:020}.tmp", commit.revision));
+        fs::write(&tmp, event).map_err(|_| unavailable())?;
+        fs::rename(&tmp, &target).map_err(|_| unavailable())?;
+        Ok(commit)
     }
     fn reserve_pending(
         &mut self,
@@ -273,8 +342,30 @@ fn preview(key: &KeyPair, scope: &HostedScope) -> EnrollmentPreview {
     .unwrap()
 }
 
+struct SharedControlPlane(Arc<ControlPlaneService<FileStore>>);
+
+impl ServiceHandler for SharedControlPlane {
+    fn handle(
+        &self,
+        role: PeerRole,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.0.handle(role, request)
+    }
+
+    fn handle_authenticated(
+        &self,
+        role: PeerRole,
+        identity: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.0.handle_authenticated(role, identity, request)
+    }
+}
+
 struct Server {
     addr: std::net::SocketAddr,
+    service: Arc<ControlPlaneService<FileStore>>,
     cancel: CancellationToken,
     thread: Option<std::thread::JoinHandle<Result<(), pqvcs_hosted_net::TransportError>>>,
 }
@@ -302,14 +393,15 @@ fn start(dir: &Path) -> Server {
         service_identity: "service".to_owned(),
         peers,
     };
-    let service = ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap();
-    let listener = ServiceListener::bind(config, service).unwrap();
+    let service = Arc::new(ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap());
+    let listener = ServiceListener::bind(config, SharedControlPlane(Arc::clone(&service))).unwrap();
     let addr = listener.local_addr().unwrap();
     let cancel = CancellationToken::new();
     let thread_cancel = cancel.clone();
     let thread = std::thread::spawn(move || listener.serve_until(&thread_cancel));
     Server {
         addr,
+        service,
         cancel,
         thread: Some(thread),
     }
@@ -344,16 +436,11 @@ fn exchange(
         .unwrap()
 }
 fn enroll(server: &Server, scope: &HostedScope, key: &KeyPair) {
-    let wire = wire(scope);
     let preview = preview(key, scope).encode_vec().unwrap();
-    let alice = client(server, "alice");
-    let response = exchange(
-        &alice,
-        wire,
-        "enroll",
-        "enroll-1",
-        payload::enroll(&preview, &["alice", "bob"]),
-    );
+    let response = server
+        .service
+        .enroll_bootstrap("alice", b"enroll-1".to_vec(), &preview, &["alice", "bob"])
+        .unwrap();
     assert_eq!(response.outcome, "host-accepted");
 }
 fn release(
@@ -926,15 +1013,17 @@ fn start_with_clock(
         service_identity: "service".to_owned(),
         peers,
     };
-    let service =
-        ControlPlaneService::open_with_clock(FileStore::new(dir.to_path_buf()), clock).unwrap();
-    let listener = ServiceListener::bind(config, service).unwrap();
+    let service = Arc::new(
+        ControlPlaneService::open_with_clock(FileStore::new(dir.to_path_buf()), clock).unwrap(),
+    );
+    let listener = ServiceListener::bind(config, SharedControlPlane(Arc::clone(&service))).unwrap();
     let addr = listener.local_addr().unwrap();
     let cancel = CancellationToken::new();
     let thread_cancel = cancel.clone();
     let thread = std::thread::spawn(move || listener.serve_until(&thread_cancel));
     Server {
         addr,
+        service,
         cancel,
         thread: Some(thread),
     }
@@ -1486,4 +1575,138 @@ fn m7_review_proof_fails_closed_when_server_clock_is_unavailable() {
 
 fn scope_wire_from(scope: &HostedScope) -> WireScope {
     wire(scope)
+}
+
+#[test]
+fn network_self_enrollment_is_denied_for_client_and_operator_peers() {
+    let dir = tempdir("deny-self-enroll");
+    let scope_a = scope();
+    let wire_a = wire(&scope_a);
+    let key = KeyPair::generate(Profile::Strict).unwrap();
+    let preview_a = preview(&key, &scope_a).encode_vec().unwrap();
+
+    let peers = vec![
+        PeerCredential::client("low-priv-client", vec![b'l'; 32]),
+        PeerCredential::operator("witness-op", vec![b'w'; 32]),
+    ];
+    let config = ServiceConfig {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        challenge_lifetime: Duration::from_secs(30),
+        service_identity: "service".to_owned(),
+        peers,
+    };
+    let service = Arc::new(ControlPlaneService::open(FileStore::new(dir.clone())).unwrap());
+    let listener = ServiceListener::bind(config, SharedControlPlane(Arc::clone(&service))).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cancel = CancellationToken::new();
+    let thread_cancel = cancel.clone();
+    let thread = std::thread::spawn(move || listener.serve_until(&thread_cancel));
+
+    let low_priv = AuthenticatedClient::new(
+        addr,
+        PeerCredential::client("low-priv-client", vec![b'l'; 32]),
+    );
+    let enroll_resp = low_priv.exchange(
+        HostedRequest {
+            scope: wire_a.clone(),
+            operation: "enroll".to_owned(),
+            request_id: b"req-self-enroll-client".to_vec(),
+            expected_revision: 0,
+            payload: payload::enroll(&preview_a, &["low-priv-client", "colluding-peer"]),
+        },
+        Deadline::after(Duration::from_secs(5)),
+        &CancellationToken::new(),
+    );
+    match enroll_resp {
+        Err(TransportError::ScopeDenied) => {}
+        Ok(resp) => assert_eq!(resp.outcome, "host-deny-scope"),
+        other => panic!("expected ScopeDenied or host-deny-scope, got {other:?}"),
+    }
+
+    // State must remain completely unenrolled after denied client attempt.
+    let (_, enrolled) = service.admission_state().unwrap();
+    assert!(enrolled.is_empty());
+
+    // Low-privilege client must not be able to install trust anchors or publish policies.
+    let (pub_key, rel_bytes, _) = release(&key, &scope_a, 1, 1, None);
+    let trust_resp = exchange(
+        &low_priv,
+        wire_a.clone(),
+        "review",
+        "req-trust-anchors",
+        payload::trust_anchors(&wire_a, &[(b"ml-dsa-87", &pub_key)]),
+    );
+    assert_ne!(trust_resp.outcome, "host-accepted");
+
+    let pub_resp = exchange(
+        &low_priv,
+        wire_a.clone(),
+        "policy-publish",
+        "req-policy-publish",
+        payload::policy(&wire_a, &pub_key, &rel_bytes),
+    );
+    assert_ne!(pub_resp.outcome, "host-accepted");
+
+    // Operator peer sending "enroll" must receive ScopeDenied.
+    let op_client =
+        OperatorClient::new(addr, PeerCredential::operator("witness-op", vec![b'w'; 32])).unwrap();
+    let op_enroll = op_client.exchange_operator(
+        HostedRequest {
+            scope: wire_a.clone(),
+            operation: "enroll".to_owned(),
+            request_id: b"req-self-enroll-operator".to_vec(),
+            expected_revision: 0,
+            payload: payload::enroll(&preview_a, &["witness-op"]),
+        },
+        Deadline::after(Duration::from_secs(5)),
+        &CancellationToken::new(),
+    );
+    assert!(matches!(op_enroll, Err(TransportError::ScopeDenied)));
+
+    // Local bootstrap enrollment must still succeed cleanly without conflict.
+    let bootstrap = service
+        .enroll_bootstrap(
+            "legit-team-admin",
+            b"req-legit-bootstrap".to_vec(),
+            &preview_a,
+            &["legit-team-admin"],
+        )
+        .unwrap();
+    assert_eq!(bootstrap.outcome, "host-accepted");
+
+    // Operator peer must also be denied on all client control-plane routes even after enrollment.
+    for (op, id, body) in [
+        ("policy-fetch", "op-fetch", Vec::new()),
+        ("policy-sync", "op-sync", Vec::new()),
+        (
+            "policy-publish",
+            "op-pub",
+            payload::policy(&wire_a, &pub_key, &rel_bytes),
+        ),
+        (
+            "review",
+            "op-review",
+            payload::trust_anchors(&wire_a, &[(b"ml-dsa-87", &pub_key)]),
+        ),
+    ] {
+        let resp = op_client.exchange_operator(
+            HostedRequest {
+                scope: wire_a.clone(),
+                operation: op.to_owned(),
+                request_id: id.as_bytes().to_vec(),
+                expected_revision: 0,
+                payload: body,
+            },
+            Deadline::after(Duration::from_secs(5)),
+            &CancellationToken::new(),
+        );
+        assert!(
+            matches!(resp, Err(TransportError::ScopeDenied)),
+            "operator peer must be denied {op}, got {resp:?}"
+        );
+    }
+
+    cancel.cancel();
+    let _ = thread.join();
+    let _ = fs::remove_dir_all(&dir);
 }

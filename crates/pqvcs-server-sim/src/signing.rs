@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+use pqvcs_server_core::scheduler::splitmix64;
 use pqvcs_server_core::{
     AdapterKind, BackendError, BackendErrorKind, CheckpointStatement, Digest48, DomainError,
     IdempotentLogSigner, IdempotentRootSigner, LandReceipt, LogSigner, LogSignerBackend,
@@ -17,13 +18,6 @@ use pqvcs_server_core::{
 const SIM_SIGNATURE_LEN: usize = 64;
 const SIM_VERIFICATION_KEY_LEN: usize = 64;
 const MAX_SIM_LABEL_LEN: usize = 1024;
-
-fn splitmix64(input: u64) -> u64 {
-    let mut z = input.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
 
 fn mix_bytes(mut state: u64, bytes: &[u8]) -> u64 {
     state = splitmix64(state ^ (bytes.len() as u64));

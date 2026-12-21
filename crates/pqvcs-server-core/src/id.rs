@@ -146,12 +146,16 @@ fixed_id!(
     "A 16-byte idempotency key for one signing request."
 );
 
+pub(crate) const fn u64_to_be_bytes16(value: u64) -> [u8; 16] {
+    (value as u128).to_be_bytes()
+}
+
 impl SignRequestId {
     /// Deterministically constructs a request ID from a small integer. This is
     /// primarily useful for tests and simulations; production callers choose
     /// globally unique request IDs.
     pub const fn from_u64(value: u64) -> Self {
-        Self((value as u128).to_be_bytes())
+        Self(u64_to_be_bytes16(value))
     }
 }
 
@@ -178,5 +182,27 @@ impl OperationId {
 impl fmt::Display for OperationId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn u64_to_be_bytes16_matches_zero_padded_big_endian_layout() {
+        assert_eq!(u64_to_be_bytes16(0), [0; 16]);
+        assert_eq!(
+            u64_to_be_bytes16(1),
+            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+        );
+        assert_eq!(
+            u64_to_be_bytes16(u64::MAX),
+            [0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+        );
+        assert_eq!(
+            u64_to_be_bytes16(0x0102_0304_0506_0708),
+            [0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
+        );
     }
 }
