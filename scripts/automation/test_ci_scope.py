@@ -295,6 +295,23 @@ class CiScopeTest(unittest.TestCase):
         self.assertEqual(automation_only["rust"], "false")
         self.assertEqual(automation_only["deps"], "false")
 
+        for path in (
+            "scripts/m8-lab/m8_lab.py",
+            "scripts/m8-lab/test_m8_lab.py",
+        ):
+            for mode in ("check", "codeql"):
+                with self.subTest(m8_lab_path=path, mode=mode):
+                    self.assertEqual(
+                        self.run_classify_stdin(f"{path}\n", mode=mode),
+                        {
+                            "rust": "false",
+                            "deps": "false",
+                            "actions": "false",
+                            "action_pins": "false",
+                            "automation": "true",
+                        },
+                    )
+
     def test_classify_stdin_rust_and_sidecar_paths(self) -> None:
         for path in (
             "crates/pqvcs-kernel/src/lib.rs",

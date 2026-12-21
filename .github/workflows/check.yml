@@ -52,6 +52,9 @@ jobs:
       - name: Test worker helpers
         if: steps.gate.outputs.skip != 'true'
         run: python3 -m unittest discover -s scripts/automation
+      - name: Test M8 lab harness
+        if: steps.gate.outputs.skip != 'true'
+        run: python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'
       - name: Check M4 review risks
         if: steps.gate.outputs.skip != 'true' && github.event_name == 'pull_request'
         run: |
