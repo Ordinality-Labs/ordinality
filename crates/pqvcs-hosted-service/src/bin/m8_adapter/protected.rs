@@ -485,6 +485,10 @@ if test_acw:
         if let Some(root) = object_root {
             cmd.arg("--object-root").arg(root);
         }
+        let trust_anchors = artifact.join("trust-anchors.bin");
+        if trust_anchors.is_file() {
+            cmd.arg("--witness-trust-anchors").arg(&trust_anchors);
+        }
         cmd.arg("--evaluation-time")
             .arg(&eval_ms)
             .arg("--json")
