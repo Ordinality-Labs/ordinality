@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.barriers (barrier_id BIGSERIAL PRI
 CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.state (
  scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), subject BYTEA NOT NULL, revision BYTEA NOT NULL CHECK(octet_length(revision)=8),
  fence BYTEA NOT NULL CHECK(octet_length(fence)=8), state BYTEA NOT NULL, PRIMARY KEY(scope_key,subject));
+CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.journal (
+ scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), subject BYTEA NOT NULL, sequence BYTEA NOT NULL CHECK(octet_length(sequence)=8),
+ payload BYTEA NOT NULL, PRIMARY KEY(scope_key,subject,sequence));
 CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.audit (audit_id BIGSERIAL PRIMARY KEY, scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), subject BYTEA NOT NULL, payload BYTEA NOT NULL);
 CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.outbox (outbox_id BIGSERIAL PRIMARY KEY, scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), subject BYTEA NOT NULL, payload BYTEA NOT NULL, delivered BOOLEAN NOT NULL DEFAULT FALSE);
 CREATE INDEX IF NOT EXISTS outbox_pending ON pqvcs_hosted_store.outbox(scope_key,outbox_id) WHERE delivered=FALSE;
@@ -765,6 +768,25 @@ pub struct StateCommit {
     pub fence: FenceToken,
 }
 
+/// Single append-only journal event row returned by [`HostedStateStore`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalEntry {
+    /// Strictly increasing sequence number within the subject journal.
+    pub sequence: u64,
+    /// Canonical serialized event payload.
+    pub payload: Vec<u8>,
+}
+
+/// Durable head record and ordered append-only journal rows for a subject.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalSnapshot {
+    /// Subject head row from `pqvcs_hosted_store.state`, containing the current
+    /// revision, writer fence, and fixed-size head record (or legacy snapshot).
+    pub head: StateSnapshot,
+    /// Ordered append-only journal rows for the subject.
+    pub entries: Vec<JournalEntry>,
+}
+
 /// Durable operation lookup result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingResolution {
@@ -799,6 +821,24 @@ pub trait HostedStateStore {
         expected_fence: FenceToken,
         next_fence: FenceToken,
         state: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure>;
+    /// Loads the subject head row and all append-only journal entries in
+    /// ascending sequence order.
+    fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure>;
+    /// Atomically advances the subject head revision and writer fence while
+    /// appending one event row to the subject journal, plus mandatory audit
+    /// and outbox rows, in one durable transaction.
+    #[allow(clippy::too_many_arguments)]
+    fn append_journal(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        head: &[u8],
+        event: &[u8],
         audit: &[u8],
         outbox: &[Vec<u8>],
     ) -> Result<StateCommit, StorageFailure>;
@@ -909,6 +949,163 @@ impl HostedStateStore for PgHostedStore {
         if snapshot.revision != next_revision
             || snapshot.fence != next_fence
             || snapshot.bytes != state
+        {
+            return Err(CORRUPT);
+        }
+        Ok(StateCommit {
+            revision: next_revision,
+            fence: next_fence,
+        })
+    }
+    fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        check_record(subject)?;
+        let mut fresh = self.connect()?;
+        let head_row = fresh
+            .query_opt(
+                "SELECT revision,fence,state FROM pqvcs_hosted_store.state WHERE scope_key=$1 AND subject=$2",
+                &[&&self.scope_key[..], &subject],
+            )
+            .map_err(map_pg_error)?;
+        let entry_rows = fresh
+            .query(
+                "SELECT sequence,payload FROM pqvcs_hosted_store.journal WHERE scope_key=$1 AND subject=$2 ORDER BY sequence ASC",
+                &[&&self.scope_key[..], &subject],
+            )
+            .map_err(map_pg_error)?;
+        let Some(head_row) = head_row else {
+            return if entry_rows.is_empty() {
+                Ok(None)
+            } else {
+                Err(CORRUPT)
+            };
+        };
+        let head = StateSnapshot {
+            revision: decode_u64(&head_row.get::<_, Vec<u8>>(0))?,
+            fence: FenceToken::new(decode_u64(&head_row.get::<_, Vec<u8>>(1))?),
+            bytes: head_row.get(2),
+        };
+        let mut entries = Vec::with_capacity(entry_rows.len());
+        for row in entry_rows {
+            entries.push(JournalEntry {
+                sequence: decode_u64(&row.get::<_, Vec<u8>>(0))?,
+                payload: row.get(1),
+            });
+        }
+        Ok(Some(JournalSnapshot { head, entries }))
+    }
+    fn append_journal(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        head: &[u8],
+        event: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        check_record(subject)?;
+        check_record(head)?;
+        check_record(event)?;
+        check_record(audit)?;
+        check_outbox(outbox)?;
+        let next_revision = expected_revision
+            .checked_add(1)
+            .ok_or(StorageFailure::BoundsExceeded)?;
+        let seq_bytes = next_revision.to_be_bytes();
+        let mut client = self.connect()?;
+        let mut tx = client.transaction().map_err(map_pg_error)?;
+        Self::durable(&mut tx, self.config.statement_timeout)?;
+        let current = tx
+            .query_opt(
+                "SELECT revision,fence FROM pqvcs_hosted_store.state WHERE scope_key=$1 AND subject=$2 FOR UPDATE",
+                &[&&self.scope_key[..], &subject],
+            )
+            .map_err(map_pg_error)?;
+        match current {
+            None if expected_revision != 0 => {
+                return Err(StorageFailure::GenerationMismatch {
+                    expected: expected_revision,
+                    actual: 0,
+                });
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO pqvcs_hosted_store.state(scope_key,subject,revision,fence,state) VALUES($1,$2,$3,$4,$5)",
+                    &[
+                        &&self.scope_key[..],
+                        &subject,
+                        &&seq_bytes[..],
+                        &&next_fence.get().to_be_bytes()[..],
+                        &head,
+                    ],
+                )
+                .map_err(map_pg_error)?;
+            }
+            Some(row) => {
+                let actual_revision = decode_u64(&row.get::<_, Vec<u8>>(0))?;
+                let actual_fence = decode_u64(&row.get::<_, Vec<u8>>(1))?;
+                if actual_revision != expected_revision {
+                    return Err(StorageFailure::GenerationMismatch {
+                        expected: expected_revision,
+                        actual: actual_revision,
+                    });
+                }
+                if actual_fence != expected_fence.get() {
+                    return Err(StorageFailure::FenceMismatch {
+                        expected: expected_fence.get(),
+                        actual: actual_fence,
+                    });
+                }
+                let changed = tx
+                    .execute(
+                        "UPDATE pqvcs_hosted_store.state SET revision=$3,fence=$4,state=$5 WHERE scope_key=$1 AND subject=$2 AND revision=$6 AND fence=$7",
+                        &[
+                            &&self.scope_key[..],
+                            &subject,
+                            &&seq_bytes[..],
+                            &&next_fence.get().to_be_bytes()[..],
+                            &head,
+                            &&expected_revision.to_be_bytes()[..],
+                            &&expected_fence.get().to_be_bytes()[..],
+                        ],
+                    )
+                    .map_err(map_pg_error)?;
+                if changed != 1 {
+                    return Err(CORRUPT);
+                }
+            }
+        }
+        tx.execute(
+            "INSERT INTO pqvcs_hosted_store.journal(scope_key,subject,sequence,payload) VALUES($1,$2,$3,$4)",
+            &[&&self.scope_key[..], &subject, &&seq_bytes[..], &event],
+        )
+        .map_err(map_pg_error)?;
+        append_records(&mut tx, &self.scope_key, subject, audit, outbox)?;
+        tx.commit().map_err(map_pg_error)?;
+        let mut fresh = self.connect()?;
+        let head_row = fresh
+            .query_opt(
+                "SELECT revision,fence,state FROM pqvcs_hosted_store.state WHERE scope_key=$1 AND subject=$2",
+                &[&&self.scope_key[..], &subject],
+            )
+            .map_err(map_pg_error)?
+            .ok_or(CORRUPT)?;
+        let stored_revision = decode_u64(&head_row.get::<_, Vec<u8>>(0))?;
+        let stored_fence = FenceToken::new(decode_u64(&head_row.get::<_, Vec<u8>>(1))?);
+        let stored_head: Vec<u8> = head_row.get(2);
+        let event_row = fresh
+            .query_opt(
+                "SELECT payload FROM pqvcs_hosted_store.journal WHERE scope_key=$1 AND subject=$2 AND sequence=$3",
+                &[&&self.scope_key[..], &subject, &&seq_bytes[..]],
+            )
+            .map_err(map_pg_error)?
+            .ok_or(CORRUPT)?;
+        let stored_event: Vec<u8> = event_row.get(0);
+        if stored_revision != next_revision
+            || stored_fence != next_fence
+            || stored_head != head
+            || stored_event != event
         {
             return Err(CORRUPT);
         }
@@ -1205,6 +1402,12 @@ mod tests {
     fn schema_serializes_pending_subject_reservations() {
         assert!(SCHEMA_SQL.contains("PRIMARY KEY(scope_key,operation,request_id)"));
         assert!(SCHEMA_SQL.contains("pending_scope_operation_subject"));
+    }
+
+    #[test]
+    fn schema_defines_append_only_journal_table() {
+        assert!(SCHEMA_SQL.contains("CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.journal"));
+        assert!(SCHEMA_SQL.contains("PRIMARY KEY(scope_key,subject,sequence)"));
     }
 
     #[test]

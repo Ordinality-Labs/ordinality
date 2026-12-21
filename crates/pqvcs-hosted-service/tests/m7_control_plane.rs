@@ -12,7 +12,9 @@ use pqvcs_hosted_net::{
     PeerRole, ServiceConfig, ServiceHandler, ServiceListener, TransportError,
 };
 use pqvcs_hosted_service::{payload, ControlPlaneService};
-use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
+use pqvcs_hosted_store::{
+    HostedStateStore, JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
+};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
@@ -50,6 +52,31 @@ impl FileStore {
     }
     fn state(&self) -> PathBuf {
         self.path.join("state")
+    }
+    fn journal_dir(&self) -> PathBuf {
+        self.path.join("journal")
+    }
+    fn load_journal_files(&self) -> Result<Vec<JournalEntry>, StorageFailure> {
+        let dir = self.journal_dir();
+        let Ok(read_dir) = fs::read_dir(&dir) else {
+            return Ok(Vec::new());
+        };
+        let mut entries = Vec::new();
+        for entry in read_dir {
+            let entry = entry.map_err(|_| unavailable())?;
+            let name = entry.file_name();
+            let Some(text) = name.to_str() else {
+                continue;
+            };
+            if text.ends_with(".tmp") {
+                continue;
+            }
+            let sequence = text.parse::<u64>().map_err(|_| StorageFailure::Corrupted)?;
+            let payload = fs::read(entry.path()).map_err(|_| unavailable())?;
+            entries.push(JournalEntry { sequence, payload });
+        }
+        entries.sort_by_key(|entry| entry.sequence);
+        Ok(entries)
     }
     fn load_file(&self) -> Option<(u64, u64, Vec<u8>)> {
         let bytes = fs::read(self.state()).ok()?;
@@ -157,6 +184,46 @@ impl HostedStateStore for FileStore {
             revision,
             fence: next_fence,
         })
+    }
+    fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        let head = self.load(subject)?;
+        let entries = self.load_journal_files()?;
+        let Some(head) = head else {
+            return if entries.is_empty() {
+                Ok(None)
+            } else {
+                Err(StorageFailure::Corrupted)
+            };
+        };
+        Ok(Some(JournalSnapshot { head, entries }))
+    }
+    fn append_journal(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        head: &[u8],
+        event: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        let commit = self.commit(
+            subject,
+            expected_revision,
+            expected_fence,
+            next_fence,
+            head,
+            audit,
+            outbox,
+        )?;
+        let dir = self.journal_dir();
+        fs::create_dir_all(&dir).map_err(|_| unavailable())?;
+        let target = dir.join(format!("{:020}", commit.revision));
+        let tmp = dir.join(format!("{:020}.tmp", commit.revision));
+        fs::write(&tmp, event).map_err(|_| unavailable())?;
+        fs::rename(&tmp, &target).map_err(|_| unavailable())?;
+        Ok(commit)
     }
     fn reserve_pending(
         &mut self,
