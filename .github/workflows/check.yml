@@ -473,10 +473,10 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Cache only ~/.cargo/bin and ~/.cargo/registry for archive shards; shard 1 populates on main.
+          # Restore ~/.cargo/bin and ~/.cargo/registry populated by linux_build on main (read-only).
           cache-targets: false
-          shared-key: shard-${{ runner.os }}-${{ runner.arch }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1 }}
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         run: |
@@ -1225,10 +1225,10 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Cache only ~/.cargo/bin and ~/.cargo/registry for archive shards; shard 1 populates on main.
+          # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_build on main (read-only).
           cache-targets: false
-          shared-key: shard-${{ runner.os }}-${{ runner.arch }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1 }}
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         shell: bash
@@ -1349,10 +1349,10 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Cache only ~/.cargo/bin and ~/.cargo/registry for archive shards; shard 1 populates on main.
+          # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_build on main (read-only).
           cache-targets: false
-          shared-key: shard-${{ runner.os }}-${{ runner.arch }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1 }}
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         shell: bash
@@ -1442,12 +1442,13 @@ jobs:
     permissions:
       actions: write
       contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Prune superseded rust-target-* caches
+      - name: Prune superseded caches
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 2
+        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1
