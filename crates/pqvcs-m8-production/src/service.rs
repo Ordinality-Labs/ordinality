@@ -80,6 +80,13 @@ use serde_json::Value;
 
 const CONFIG_SCHEMA: &str = "pqvcs/m8-production-service-config/v1";
 const AUDIT_SUBJECT: &[u8] = b"hosted-service-operations-audit";
+const AUDIT_HEAD_TAG: &[u8] = b"pqvcs/hosted-service-operations-audit/v2\0";
+
+fn audit_journal_head(entry_count: u64) -> Vec<u8> {
+    let mut out = AUDIT_HEAD_TAG.to_vec();
+    put_u64(&mut out, entry_count);
+    out
+}
 
 fn sha384(bytes: &[u8]) -> [u8; 48] {
     let digest = digest(&SHA384, bytes);
@@ -256,7 +263,7 @@ impl PayloadScopeExtractor for ControlPlaneScopeExtractor {
         payload: &[u8],
     ) -> Result<Option<WireScope>, PayloadScopeError> {
         match operation {
-            "enroll" | "policy-fetch" | "policy-sync" => Ok(None),
+            "policy-fetch" | "policy-sync" => Ok(None),
             "policy-publish" => {
                 let mut reader = Reader::new(payload);
                 let key = reader.b().map_err(|_| PayloadScopeError::Malformed)?.bytes;
@@ -339,7 +346,7 @@ fn is_mutating_request(request: &HostedRequest) -> bool {
         return m8_service_ext::w3_life_exit::is_mutating_operation(&request.operation);
     }
     match request.operation.as_str() {
-        "enroll" | "policy-publish" => true,
+        "policy-publish" => true,
         "review" => {
             let mut reader = Reader::new(&request.payload);
             match reader.u64() {
@@ -712,8 +719,9 @@ fn seed_backup_custody(
             "backupCustody.floorRevision must be nonzero",
         );
     }
+    let daemon_scope = pqvcs_hosted_service::ingress::canonical_scope_digest(wire_scope);
     let key_payload = encode_backup_request(ACTION_PUT_KEY, |out| {
-        encode_key_field(out, &scope_digest);
+        encode_key_field(out, &daemon_scope);
         encode_u64_field(out, key_version);
         encode_bytes_field(out, recovery_key);
     });
@@ -739,7 +747,7 @@ fn seed_backup_custody(
     };
     signed.signature = floor_auth.sign(&signed.signing_bytes());
     let floor_payload = encode_backup_request(ACTION_PUT_FLOORS, |out| {
-        encode_key_field(out, &scope_digest);
+        encode_key_field(out, &daemon_scope);
         encode_u64_field(out, floor_revision);
         encode_bytes_field(out, &encode_signed_safety_floors(&signed));
     });
@@ -1484,15 +1492,14 @@ impl IngressContextProvider for ControlPlaneAdmissionProvider {
             .service
             .admission_state()
             .map_err(|_| IngressError::InternalError)?;
-        let mut enrolled_scopes = self.configured_scopes.clone();
+        let mut enrolled_scopes = BTreeMap::new();
         for (wire, core) in replayed_scopes {
-            if let Some(configured) = enrolled_scopes.get(&wire) {
+            if let Some(configured) = self.configured_scopes.get(&wire) {
                 if configured != &core {
                     return Err(IngressError::InternalError);
                 }
-            } else {
-                enrolled_scopes.insert(wire, core);
             }
+            enrolled_scopes.insert(wire, core);
         }
         let snapshot = IngressEvaluationSnapshot {
             scope_service,
@@ -1510,23 +1517,23 @@ impl IngressContextProvider for ControlPlaneAdmissionProvider {
 }
 
 /// Durable atomic mutation/audit committer backed by the same PostgreSQL
-/// transaction contract as the hosted control plane. The mutation fact and
-/// exact audit event bytes are committed in one `HostedStateStore::commit`.
-struct DurableAuditCommitter {
-    store: PgHostedStore,
+/// transaction contract as the hosted control plane. Each mutation fact and
+/// exact audit event payload is appended as one journal entry in one
+/// `HostedStateStore::append_journal` transaction.
+struct DurableAuditCommitter<S = PgHostedStore> {
+    store: S,
     revision: u64,
     fence: u64,
-    state: Vec<u8>,
 }
 
-impl DurableAuditCommitter {
-    fn open(mut store: PgHostedStore) -> Result<(Self, Vec<AuditEvent>), String> {
+impl<S: HostedStateStore + HostedAuditReplay> DurableAuditCommitter<S> {
+    fn open(mut store: S) -> Result<(Self, Vec<AuditEvent>), String> {
         let loaded = store
             .load(AUDIT_SUBJECT)
             .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: operations audit store load".to_owned())?;
-        let (revision, fence, state) = loaded
-            .map(|snapshot| (snapshot.revision, snapshot.fence.get(), snapshot.bytes))
-            .unwrap_or((0, 0, Vec::new()));
+        let (revision, fence) = loaded
+            .map(|snapshot| (snapshot.revision, snapshot.fence.get()))
+            .unwrap_or((0, 0));
         let payloads = store
             .read_audit_payloads(AUDIT_SUBJECT)
             .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: operations audit replay read".to_owned())?;
@@ -1541,7 +1548,6 @@ impl DurableAuditCommitter {
                 store,
                 revision,
                 fence,
-                state,
             },
             events,
         ))
@@ -1555,36 +1561,41 @@ fn map_audit_store_error(error: StorageFailure) -> HostedOperationsError {
     }
 }
 
-impl AuditAtomicCommitter for DurableAuditCommitter {
+impl<S: HostedStateStore> AuditAtomicCommitter for DurableAuditCommitter<S> {
     fn commit_mutation_with_audit(
         &mut self,
         mutation: &ScopedMutationFact,
         audit_event: &AuditEvent,
     ) -> Result<AuditCommitReceipt, HostedOperationsError> {
-        let mut appended = self.state.clone();
-        put_u64(&mut appended, mutation.revision);
-        let _ = put_b(&mut appended, &mutation.subject_digest);
-        let _ = put_b(&mut appended, &mutation.effect_digest);
-        let _ = put_b(&mut appended, audit_event.payload());
+        let mut entry = Vec::new();
+        put_u64(&mut entry, mutation.revision);
+        let _ = put_b(&mut entry, &mutation.subject_digest);
+        let _ = put_b(&mut entry, &mutation.effect_digest);
+        let _ = put_b(&mut entry, audit_event.payload());
+        let next_revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(HostedOperationsError::CapacityExceeded("audit revision"))?;
+        let head = audit_journal_head(next_revision);
         let next_fence = self
             .fence
             .checked_add(1)
             .ok_or(HostedOperationsError::CapacityExceeded("audit fence"))?;
         let commit = self
             .store
-            .commit(
+            .append_journal(
                 AUDIT_SUBJECT,
                 self.revision,
                 FenceToken::new(self.fence),
                 FenceToken::new(next_fence),
-                &appended,
+                &head,
+                &entry,
                 audit_event.payload(),
                 &[],
             )
             .map_err(map_audit_store_error)?;
         self.revision = commit.revision;
         self.fence = commit.fence.get();
-        self.state = appended;
         Ok(AuditCommitReceipt {
             commit_sequence: commit.revision,
         })
@@ -2073,14 +2084,27 @@ fn run(config_path: &Path) -> Result<(), String> {
         );
     }
 
-    if let Some(bootstrap_value) = config.get("bootstrapEnrollment") {
-        if !bootstrap_value.is_object() {
+    let bootstrap_entries: Vec<&Value> = match config.get("bootstrapEnrollment") {
+        None => Vec::new(),
+        Some(value) if value.is_object() => vec![value],
+        Some(value) if value.is_array() => {
+            let items = value.as_array().expect("checked array");
+            if items.iter().any(|item| !item.is_object()) {
+                return fail(
+                    "ERR_M8_SERVICE_CONFIG",
+                    "bootstrapEnrollment entries must be objects",
+                );
+            }
+            items.iter().collect()
+        }
+        Some(_) => {
             return fail(
                 "ERR_M8_SERVICE_CONFIG",
-                "bootstrapEnrollment must be an object",
+                "bootstrapEnrollment must be an object or array of objects",
             );
         }
-        let bootstrap = bootstrap_value;
+    };
+    for bootstrap in bootstrap_entries {
         let preview_file = string(bootstrap, "previewFile")?;
         let preview = read_file(&base, &preview_file, "bootstrapEnrollment.previewFile")?;
         let actor = string(bootstrap, "actor")?;
@@ -2124,6 +2148,10 @@ fn run(config_path: &Path) -> Result<(), String> {
             );
         }
     }
+    let (_, enrolled_scopes) = control_plane
+        .admission_state()
+        .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: control-plane admission state".to_owned())?;
+    ensure_configured_scopes_enrolled(&configured_scopes, &enrolled_scopes)?;
 
     let ops_dr_recovery = Arc::new(Mutex::new(recovery.clone()));
     let ops_dr_rollout = Arc::new(Mutex::new(
@@ -2193,6 +2221,21 @@ pub fn run_main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn ensure_configured_scopes_enrolled(
+    configured_scopes: &BTreeMap<WireScope, CoreScope>,
+    enrolled_scopes: &BTreeMap<WireScope, CoreScope>,
+) -> Result<(), String> {
+    for (wire, core) in configured_scopes {
+        if enrolled_scopes.get(wire) != Some(core) {
+            return fail(
+                "ERR_M8_SERVICE_CONFIG",
+                "every configured scope must be pre-enrolled or enrolled via bootstrapEnrollment",
+            );
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2707,9 +2750,10 @@ mod tests {
             let secret = [7u8; 32];
             let daemon = BackupCustodyDaemon::new(dir.clone(), &secret).expect("daemon");
             let service = Arc::new(BackupCustodyService::new(daemon));
-            let scope_digest = [9u8; 48];
             let wire = WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main")
                 .expect("wire");
+            let scope_digest = [9u8; 48];
+            let daemon_scope = pqvcs_hosted_service::ingress::canonical_scope_digest(&wire);
 
             // Seed signed safety floors in the backup custody daemon.
             let mut signed = SignedSafetyFloors {
@@ -2719,7 +2763,7 @@ mod tests {
             };
             signed.signature = sha384(&signed.signing_bytes()).to_vec();
             let floor_payload = encode_request(ACTION_PUT_FLOORS, |out| {
-                encode_key_field(out, &scope_digest);
+                encode_key_field(out, &daemon_scope);
                 encode_u64_field(out, 1);
                 encode_bytes_field(out, &encode_signed_safety_floors(&signed));
             });
@@ -2896,9 +2940,10 @@ mod tests {
             let _ = fs::remove_dir_all(&dir);
             let daemon = BackupCustodyDaemon::new(dir.clone(), &[7u8; 32]).expect("daemon");
             let service = Arc::new(BackupCustodyService::new(daemon));
-            let scope_digest = [9u8; 48];
             let wire = WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main")
                 .expect("wire");
+            let scope_digest = [9u8; 48];
+            let daemon_scope = pqvcs_hosted_service::ingress::canonical_scope_digest(&wire);
 
             let mut signed = SignedSafetyFloors {
                 scope: scope_digest,
@@ -2907,7 +2952,7 @@ mod tests {
             };
             signed.signature = sha384(&signed.signing_bytes()).to_vec();
             let floor_payload = encode_request(ACTION_PUT_FLOORS, |out| {
-                encode_key_field(out, &scope_digest);
+                encode_key_field(out, &daemon_scope);
                 encode_u64_field(out, 1);
                 encode_bytes_field(out, &encode_signed_safety_floors(&signed));
             });
@@ -2965,6 +3010,68 @@ mod tests {
             assert!(err.to_string().contains("ERR_M8_CUSTODY_INDETERMINATE"));
             let _ = fs::remove_dir_all(&dir);
         }
+
+        #[test]
+        fn configured_scopes_require_bootstrap_or_pre_enrolled_state() {
+            let repo =
+                HostedRepositoryIdentity::new([2u8; 16], 1, b"strict".to_vec(), b"sha384".to_vec())
+                    .expect("repo");
+            let core_a = CoreScope::new(
+                [1u8; 16],
+                repo.clone(),
+                [3u8; 16],
+                [4u8; 16],
+                b"refs/heads/main".to_vec(),
+            )
+            .expect("core_a");
+            let wire_a = WireScope::new(
+                [1u8; 16],
+                [2u8; 16],
+                [3u8; 16],
+                [4u8; 16],
+                "refs/heads/main",
+            )
+            .expect("wire_a");
+            let core_b = CoreScope::new(
+                [1u8; 16],
+                repo,
+                [3u8; 16],
+                [5u8; 16],
+                b"refs/heads/release".to_vec(),
+            )
+            .expect("core_b");
+            let wire_b = WireScope::new(
+                [1u8; 16],
+                [2u8; 16],
+                [3u8; 16],
+                [5u8; 16],
+                "refs/heads/release",
+            )
+            .expect("wire_b");
+
+            let configured = BTreeMap::from([
+                (wire_a.clone(), core_a.clone()),
+                (wire_b.clone(), core_b.clone()),
+            ]);
+
+            // Empty enrolled state must be rejected.
+            let empty = BTreeMap::new();
+            let err = ensure_configured_scopes_enrolled(&configured, &empty)
+                .expect_err("unenrolled configured scopes must fail startup");
+            assert!(err.contains("ERR_M8_SERVICE_CONFIG"));
+
+            // Partial enrollment (missing wire_b) must be rejected.
+            let partial = BTreeMap::from([(wire_a.clone(), core_a.clone())]);
+            let err = ensure_configured_scopes_enrolled(&configured, &partial)
+                .expect_err("partially enrolled configured scopes must fail startup");
+            assert!(err.contains("ERR_M8_SERVICE_CONFIG"));
+
+            // All configured scopes enrolled must succeed.
+            let full = BTreeMap::from([(wire_a, core_a), (wire_b, core_b)]);
+            ensure_configured_scopes_enrolled(&configured, &full)
+                .expect("fully enrolled configured scopes must pass");
+        }
+
         #[derive(Clone, Default)]
         struct SharedMemRecoveryStore {
             inner: Arc<Mutex<Vec<SealedJournalEntry>>>,
@@ -3059,6 +3166,7 @@ mod tests {
             wire: &WireScope,
             scope: [u8; 48],
         ) {
+            let daemon_scope = pqvcs_hosted_service::ingress::canonical_scope_digest(wire);
             let mut signed = SignedSafetyFloors {
                 scope,
                 floors: SafetyFloors::zero(),
@@ -3066,7 +3174,7 @@ mod tests {
             };
             signed.signature = sha384(&signed.signing_bytes()).to_vec();
             let floor_payload = encode_request(ACTION_PUT_FLOORS, |out| {
-                encode_key_field(out, &scope);
+                encode_key_field(out, &daemon_scope);
                 encode_u64_field(out, 1);
                 encode_bytes_field(out, &encode_signed_safety_floors(&signed));
             });
@@ -3327,6 +3435,8 @@ mod tests {
                 HostedAuditReplay, PendingResolution, StateCommit, StateSnapshot,
             };
             use pqvcs_kernel::crypto::{KeyPair, Profile};
+            use pqvcs_kernel::record::{HostedPolicyRelease, SignedRecord, StoredRecord};
+            use pqvcs_server_core::change_proof::canonical_policy_digest;
             use pqvcs_server_core::hosted_enrollment::{
                 EvidenceClass, HostedGrant, RetentionTerms, TransferChoices, TransferKind,
             };
@@ -3380,6 +3490,31 @@ mod tests {
                     _expected_fence: FenceToken,
                     _next_fence: FenceToken,
                     _bytes: &[u8],
+                    _audit: &[u8],
+                    _outbox: &[Vec<u8>],
+                ) -> Result<StateCommit, StorageFailure> {
+                    Err(StorageFailure::PermissionDenied)
+                }
+                fn load_journal(
+                    &mut self,
+                    subject: &[u8],
+                ) -> Result<Option<pqvcs_hosted_store::JournalSnapshot>, StorageFailure>
+                {
+                    Ok(self
+                        .load(subject)?
+                        .map(|head| pqvcs_hosted_store::JournalSnapshot {
+                            head,
+                            entries: Vec::new(),
+                        }))
+                }
+                fn append_journal(
+                    &mut self,
+                    _subject: &[u8],
+                    _expected_revision: u64,
+                    _expected_fence: FenceToken,
+                    _next_fence: FenceToken,
+                    _head: &[u8],
+                    _event: &[u8],
                     _audit: &[u8],
                     _outbox: &[Vec<u8>],
                 ) -> Result<StateCommit, StorageFailure> {
@@ -3558,7 +3693,7 @@ mod tests {
                 .with(TransferKind::PolicyDistribution)
                 .with(TransferKind::ReviewSharing);
             let preview = EnrollmentPreview::new(
-                core_scope,
+                core_scope.clone(),
                 *key.key_id().as_bytes(),
                 BTreeSet::from([
                     HostedGrant::EnrolledReader,
@@ -3581,12 +3716,32 @@ mod tests {
             .unwrap()
             .encode_vec()
             .unwrap();
-            let enroll_req = HostedRequest {
-                scope: wire,
-                operation: "enroll".to_owned(),
-                request_id: b"req-sev1-enroll".to_vec(),
+            let policy_bytes = b"sev1-policy-0".to_vec();
+            let policy_digest = canonical_policy_digest(&policy_bytes);
+            let policy_record = HostedPolicyRelease {
+                team_id: core_scope.team_id.to_vec(),
+                repository: core_scope.repository.repository_id.to_vec(),
+                branch_or_target: core_scope.target.clone(),
+                policy_id: vec![8; 48],
+                epoch: 0,
+                version: 0,
+                policy_digest: policy_digest.to_vec(),
+                predecessor_policy_digest: Vec::new(),
+                policy_bytes,
+            };
+            let signed_policy = SignedRecord::sign(&policy_record, &key, Profile::Strict).unwrap();
+            let policy_release = StoredRecord::from_signed(&signed_policy).encode().unwrap();
+            let key_file = PublicKeyFile {
+                key: key.public().clone(),
+            }
+            .encode()
+            .unwrap();
+            let policy_req = HostedRequest {
+                scope: wire.clone(),
+                operation: "policy-publish".to_owned(),
+                request_id: b"req-sev1-policy".to_vec(),
                 expected_revision: 0,
-                payload: payload::enroll(&preview, &["alice"]),
+                payload: payload::policy(&wire, &key_file, &policy_release),
             };
 
             let store = InMemCpStore::default();
@@ -3598,6 +3753,17 @@ mod tests {
                     ControlPlaneOperationsAudit::new(scope_digest, 1_500).expect("audit binding"),
                 )
                 .unwrap();
+            let bootstrap_resp = control_plane
+                .enroll_bootstrap(
+                    "alice",
+                    b"req-sev1-bootstrap".to_vec(),
+                    &preview,
+                    &["alice"],
+                )
+                .expect("bootstrap enroll");
+            assert_eq!(bootstrap_resp.outcome, "host-accepted");
+            assert_eq!(store.commits(), 1);
+            assert_eq!(store.audits(), 1);
 
             let (mut ops, outer_audit_commits) = test_ops_and_committer();
             let incident_digest = [0x44; 48];
@@ -3628,18 +3794,18 @@ mod tests {
             .with_audit_source(Arc::new(move || cp_source.audit_chains()))
             .unwrap();
 
-            // 1. Active SEV1 write freeze must refuse "enroll" before any durable commit.
+            // 1. Active SEV1 write freeze must refuse inline policy-publish before any durable commit.
             let frozen_err = gate
-                .handle_authenticated(PeerRole::Client, "alice", enroll_req.clone())
-                .expect_err("SEV1 write freeze must refuse inline enroll");
+                .handle_authenticated(PeerRole::Client, "alice", policy_req.clone())
+                .expect_err("SEV1 write freeze must refuse inline policy-publish");
             assert!(
                 frozen_err.to_string().contains("ERR_M8_WRITE_FROZEN"),
                 "unexpected error: {frozen_err}"
             );
-            assert_eq!(store.commits(), 0, "frozen enroll must not commit state");
-            assert_eq!(store.audits(), 0, "frozen enroll must not commit audit");
+            assert_eq!(store.commits(), 1, "frozen mutation must not commit state");
+            assert_eq!(store.audits(), 1, "frozen mutation must not commit audit");
 
-            // 2. Lift write freeze with dual approval, then enroll and capture AuditCheckpoint.
+            // 2. Lift write freeze with dual approval, then publish policy and capture AuditCheckpoint.
             let approvals = [
                 RecoveryApproval {
                     incident_digest,
@@ -3679,11 +3845,11 @@ mod tests {
                 .expect("lift SEV1 write freeze");
 
             let accepted = gate
-                .handle_authenticated(PeerRole::Client, "alice", enroll_req)
-                .expect("enroll after freeze lift");
+                .handle_authenticated(PeerRole::Client, "alice", policy_req)
+                .expect("policy-publish after freeze lift");
             assert_eq!(accepted.outcome, "host-accepted");
-            assert_eq!(store.commits(), 1);
-            assert_eq!(store.audits(), 1);
+            assert_eq!(store.commits(), 2);
+            assert_eq!(store.audits(), 2);
             assert_eq!(outer_audit_commits.commits(), 0);
 
             let checkpoint = gate
@@ -3691,9 +3857,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .audit_checkpoint(scope_digest, 2_000)
-                .expect("capture independent AuditCheckpoint after inline enroll");
+                .expect("capture independent AuditCheckpoint after inline mutation");
             assert_eq!(checkpoint.scope_digest(), &scope_digest);
-            assert_eq!(checkpoint.event_count(), 1);
+            assert_eq!(checkpoint.event_count(), 2);
 
             drop(gate);
             drop(control_plane);
@@ -4306,6 +4472,31 @@ mod tests {
                 ) -> Result<StateCommit, StorageFailure> {
                     Err(StorageFailure::PermissionDenied)
                 }
+                fn load_journal(
+                    &mut self,
+                    subject: &[u8],
+                ) -> Result<Option<pqvcs_hosted_store::JournalSnapshot>, StorageFailure>
+                {
+                    Ok(self
+                        .load(subject)?
+                        .map(|head| pqvcs_hosted_store::JournalSnapshot {
+                            head,
+                            entries: Vec::new(),
+                        }))
+                }
+                fn append_journal(
+                    &mut self,
+                    _subject: &[u8],
+                    _expected_revision: u64,
+                    _expected_fence: FenceToken,
+                    _next_fence: FenceToken,
+                    _head: &[u8],
+                    _event: &[u8],
+                    _audit: &[u8],
+                    _outbox: &[Vec<u8>],
+                ) -> Result<StateCommit, StorageFailure> {
+                    Err(StorageFailure::PermissionDenied)
+                }
                 fn resolve(
                     &mut self,
                     _operation: &[u8],
@@ -4490,15 +4681,11 @@ mod tests {
                 (core, wire, digest)
             };
 
-            let make_enroll = |core: &CoreScope,
-                               wire: &WireScope,
-                               key: &KeyPair,
-                               req_id: &[u8]|
-             -> HostedRequest {
+            let make_enroll_preview = |core: &CoreScope, key: &KeyPair| -> Vec<u8> {
                 let transfers = TransferChoices::none()
                     .with(TransferKind::PolicyDistribution)
                     .with(TransferKind::ReviewSharing);
-                let preview = EnrollmentPreview::new(
+                EnrollmentPreview::new(
                     core.clone(),
                     *key.key_id().as_bytes(),
                     BTreeSet::from([
@@ -4521,14 +4708,7 @@ mod tests {
                 )
                 .unwrap()
                 .encode_vec()
-                .unwrap();
-                HostedRequest {
-                    scope: wire.clone(),
-                    operation: "enroll".to_owned(),
-                    request_id: req_id.to_vec(),
-                    expected_revision: 0,
-                    payload: payload::enroll(&preview, &["alice"]),
-                }
+                .unwrap()
             };
 
             let make_policy = |core: &CoreScope,
@@ -4641,14 +4821,15 @@ mod tests {
             let gate = open_gate(&cp_store, &audit_committer, &tx_store, &lc_writes);
 
             // 1. Team 1 enroll (control-plane only so far): unqualified checkpoint works.
+            let preview1 = make_enroll_preview(&core1, &key1);
             let r1 = gate
-                .handle_authenticated(
-                    PeerRole::Client,
-                    "alice",
-                    make_enroll(&core1, &wire1, &key1, b"req-t1-enroll"),
-                )
+                .inner
+                .cp
+                .enroll_bootstrap("alice", b"req-t1-enroll".to_vec(), &preview1, &["alice"])
                 .expect("team 1 enroll");
             assert_eq!(r1.outcome, "host-accepted");
+            gate.sync_inline_audit_chains()
+                .expect("sync team 1 enroll audit");
             let cp_t1_cp_initial = gate
                 .operations
                 .lock()
@@ -4679,14 +4860,15 @@ mod tests {
             assert_eq!(r3.outcome, "host-accepted");
 
             // 4. Team 2 enroll + lifecycle archive + export (multi-team mixed + lifecycle).
+            let preview2 = make_enroll_preview(&core2, &key2);
             let r4 = gate
-                .handle_authenticated(
-                    PeerRole::Client,
-                    "alice",
-                    make_enroll(&core2, &wire2, &key2, b"req-t2-enroll"),
-                )
+                .inner
+                .cp
+                .enroll_bootstrap("alice", b"req-t2-enroll".to_vec(), &preview2, &["alice"])
                 .expect("team 2 enroll");
             assert_eq!(r4.outcome, "host-accepted");
+            gate.sync_inline_audit_chains()
+                .expect("sync team 2 enroll audit");
             let r5 = gate
                 .handle_authenticated(
                     PeerRole::Client,
@@ -5438,6 +5620,193 @@ mod tests {
                     .expect("updated scope2 lifecycle checkpoint")
                     .event_count(),
                 2
+            );
+        }
+
+        #[test]
+        fn durable_audit_committer_appends_constant_bytes_past_16mib() {
+            use pqvcs_hosted_store::{
+                JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
+                MAX_RECORD_BYTES,
+            };
+
+            #[derive(Default)]
+            struct BoundedAuditStore {
+                head: Option<StateSnapshot>,
+                journal: Vec<JournalEntry>,
+                commit_calls: usize,
+                append_sizes: Vec<(usize, usize)>,
+            }
+
+            impl HostedAuditReplay for BoundedAuditStore {
+                fn read_audit_payloads(
+                    &mut self,
+                    _subject: &[u8],
+                ) -> Result<Vec<Vec<u8>>, StorageFailure> {
+                    Ok(Vec::new())
+                }
+            }
+
+            impl HostedStateStore for BoundedAuditStore {
+                fn load(
+                    &mut self,
+                    _subject: &[u8],
+                ) -> Result<Option<StateSnapshot>, StorageFailure> {
+                    Ok(self.head.clone())
+                }
+
+                fn commit(
+                    &mut self,
+                    _subject: &[u8],
+                    _expected_revision: u64,
+                    _expected_fence: FenceToken,
+                    _next_fence: FenceToken,
+                    _state: &[u8],
+                    _audit: &[u8],
+                    _outbox: &[Vec<u8>],
+                ) -> Result<StateCommit, StorageFailure> {
+                    self.commit_calls += 1;
+                    Err(StorageFailure::Corrupted)
+                }
+
+                fn load_journal(
+                    &mut self,
+                    _subject: &[u8],
+                ) -> Result<Option<JournalSnapshot>, StorageFailure> {
+                    Ok(self.head.clone().map(|head| JournalSnapshot {
+                        head,
+                        entries: self.journal.clone(),
+                    }))
+                }
+
+                fn append_journal(
+                    &mut self,
+                    _subject: &[u8],
+                    expected_revision: u64,
+                    expected_fence: FenceToken,
+                    next_fence: FenceToken,
+                    head: &[u8],
+                    event: &[u8],
+                    audit: &[u8],
+                    _outbox: &[Vec<u8>],
+                ) -> Result<StateCommit, StorageFailure> {
+                    if head.is_empty()
+                        || head.len() > MAX_RECORD_BYTES
+                        || event.is_empty()
+                        || event.len() > MAX_RECORD_BYTES
+                        || audit.is_empty()
+                        || audit.len() > MAX_RECORD_BYTES
+                    {
+                        return Err(StorageFailure::BoundsExceeded);
+                    }
+                    let actual_rev = self.head.as_ref().map_or(0, |s| s.revision);
+                    let actual_fence = self.head.as_ref().map_or(0, |s| s.fence.get());
+                    if actual_rev != expected_revision {
+                        return Err(StorageFailure::GenerationMismatch {
+                            expected: expected_revision,
+                            actual: actual_rev,
+                        });
+                    }
+                    if actual_fence != expected_fence.get() {
+                        return Err(StorageFailure::FenceMismatch {
+                            expected: expected_fence.get(),
+                            actual: actual_fence,
+                        });
+                    }
+                    let revision = expected_revision + 1;
+                    self.head = Some(StateSnapshot {
+                        bytes: head.to_vec(),
+                        revision,
+                        fence: next_fence,
+                    });
+                    self.journal.push(JournalEntry {
+                        sequence: revision,
+                        payload: event.to_vec(),
+                    });
+                    self.append_sizes.push((head.len(), event.len()));
+                    Ok(StateCommit {
+                        revision,
+                        fence: next_fence,
+                    })
+                }
+
+                fn reserve_pending(
+                    &mut self,
+                    _operation: &[u8],
+                    _request_id: &[u8],
+                    _subject: &[u8],
+                    _request_digest: [u8; 48],
+                ) -> Result<(), StorageFailure> {
+                    Ok(())
+                }
+
+                fn complete_pending(
+                    &mut self,
+                    _operation: &[u8],
+                    _request_id: &[u8],
+                    _request_digest: [u8; 48],
+                    _result: &[u8],
+                    _audit: &[u8],
+                    _outbox: &[Vec<u8>],
+                ) -> Result<(), StorageFailure> {
+                    Ok(())
+                }
+
+                fn resolve(
+                    &mut self,
+                    _operation: &[u8],
+                    _request_id: &[u8],
+                ) -> Result<PendingResolution, StorageFailure> {
+                    Ok(PendingResolution::Absent)
+                }
+            }
+
+            let (mut committer, replayed) =
+                DurableAuditCommitter::open(BoundedAuditStore::default())
+                    .expect("open audit committer");
+            assert!(replayed.is_empty());
+            // Build one canonical AuditEvent via AuditEvent::decode and commit
+            // enough entries (~390 bytes each) to exceed 16 MiB (MAX_RECORD_BYTES)
+            // of cumulative audit data.
+            let mut raw_event = pqvcs_server_core::hosted_operations::AUDIT_EVENT_TAG.to_vec();
+            let _ = put_b(&mut raw_event, &[1u8; 48]);
+            let _ = put_b(&mut raw_event, &[2u8; 16]);
+            let _ = put_b(&mut raw_event, &[3u8; 48]);
+            put_u64(&mut raw_event, AuditAction::EvidenceWrite.code());
+            let _ = put_b(&mut raw_event, &[4u8; 48]);
+            put_u64(&mut raw_event, 1);
+            put_u64(&mut raw_event, AuditOutcome::Accepted.code());
+            put_u64(&mut raw_event, 1_000);
+            let _ = put_b(&mut raw_event, &[0u8; 48]);
+            let event = AuditEvent::decode(&raw_event).expect("canonical audit event");
+
+            let commits = 45_000u64;
+            for rev in 1..=commits {
+                let mutation = ScopedMutationFact {
+                    subject_digest: [4; 48],
+                    revision: rev,
+                    effect_digest: [5; 48],
+                };
+                let receipt = committer
+                    .commit_mutation_with_audit(&mutation, &event)
+                    .expect("append audit commit");
+                assert_eq!(receipt.commit_sequence, rev);
+            }
+            assert_eq!(committer.store.commit_calls, 0);
+            assert_eq!(committer.store.append_sizes.len(), commits as usize);
+            let first = committer.store.append_sizes[0];
+            let last = *committer.store.append_sizes.last().unwrap();
+            assert_eq!(first.0, AUDIT_HEAD_TAG.len() + 8);
+            assert_eq!(first.0, last.0, "audit head size must remain constant");
+            assert_eq!(
+                first.1, last.1,
+                "audit entry size must remain constant O(B) per commit"
+            );
+            let total_entry_bytes: usize =
+                committer.store.append_sizes.iter().map(|(_, e)| *e).sum();
+            assert!(
+                total_entry_bytes > MAX_RECORD_BYTES,
+                "cumulative audit data ({total_entry_bytes} bytes) must exceed MAX_RECORD_BYTES ({MAX_RECORD_BYTES})"
             );
         }
     }

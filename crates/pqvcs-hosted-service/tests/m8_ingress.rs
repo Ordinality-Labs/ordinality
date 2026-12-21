@@ -267,6 +267,7 @@ fn m8_ingress_route_allowlist_and_unknown_route_denied_before_body() {
         route_operation("policy-publish"),
         Some(HostedOperation::PublishPolicy)
     );
+    assert_eq!(route_operation("enroll"), None);
     assert_eq!(route_operation("unknown-route"), None);
 
     let ws = wire_scope(0x01, 0x02, "refs/heads/main");
@@ -293,9 +294,13 @@ fn m8_ingress_route_allowlist_and_unknown_route_denied_before_body() {
         )
         .unwrap();
     assert_eq!(resp.outcome, DENY_SCOPE_OUTCOME);
+    let enroll_resp = dispatcher
+        .handle_authenticated(PeerRole::Client, "client-a1", req(&ws, "enroll", b"r2"))
+        .unwrap();
+    assert_eq!(enroll_resp.outcome, DENY_SCOPE_OUTCOME);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let counters = dispatcher.counters();
-    assert_eq!(counters.denied_route, 1);
+    assert_eq!(counters.denied_route, 2);
     assert_eq!(counters.payload_loads, 0);
     assert_eq!(counters.dispatched_effects, 0);
 }

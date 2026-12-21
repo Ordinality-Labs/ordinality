@@ -5,3 +5,6 @@ paths-ignore:
   - crates/pqvcs-server-sim/**
   - crates/pqvcs-bench/**
   - crates/pqvcs-e5-test-adapter/**
+  - crates/pqvcs-feature-qualification-adapter/**
+  - crates/pqvcs-nextest-adapter-common/**
+  - crates/pqvcs-evidence-gate-adapter/**
