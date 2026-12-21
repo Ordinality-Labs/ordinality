@@ -611,9 +611,15 @@ pub fn put_id_list(out: &mut Vec<u8>, ids: &[TypedId]) -> Result<(), RecordError
 
 /// Independent byte-level encoders for tests. They share no code with the
 /// production writers above.
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) mod testenc {
+#[cfg(any(test, feature = "test-utils"))]
+#[doc(hidden)]
+#[allow(
+    dead_code,
+    missing_docs,
+    clippy::arithmetic_side_effects,
+    clippy::panic
+)]
+pub mod testenc {
     pub fn u(v: u64) -> Vec<u8> {
         v.to_be_bytes().to_vec()
     }
@@ -654,7 +660,7 @@ pub(crate) mod testenc {
 
     /// A record laid out as named fields so a test can change one field and
     /// ask where it starts.
-    #[derive(Clone)]
+    #[derive(Debug, Clone)]
     pub struct Parts(pub Vec<(&'static str, Vec<u8>)>);
 
     impl Parts {

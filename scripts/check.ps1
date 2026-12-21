@@ -13,7 +13,7 @@
 #                 Windows CI shards (or the FaultTests archive when combined
 #                 with -CiLane FaultTests).
 #   -CiStatic     run the Windows CI static checks (fmt, build firewall, all
-#                 four Clippy passes, standalone format conformance,
+#                 three Clippy passes, standalone format conformance,
 #                 hosted-client unit tests, and cargo-deny).
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
 #                 NoDefaultTests, or E5). FaultTests may also be combined with
@@ -402,9 +402,8 @@ try {
         Format = "static"
         BuildFirewall = "static"
         ClippyDefault = "static"
-        ClippyFault = "static"
+        ClippyFaultHostedClient = "static"
         ClippyNoDefault = "static"
-        ClippyHostedClient = "static"
         StandaloneFormat = "static"
         M5Corpus = "static"
         DocTests = "lane:E5"
@@ -689,20 +688,17 @@ try {
     }
     # The default pass above already lints every workspace target. Secondary
     # feature passes only lint targets affected by each feature configuration:
-    # - fault-injection: pqvcs-cli's lib hooks and fault_integration test.
+    # - fault-injection,hosted-client: additive optional features on pqvcs-cli
+    #   (lib hooks, opt-in hosted_transport lib module, and fault_integration).
     # - --no-default-features: the four interim-backend libs, the pqvcs-sign
     #   and ord binaries, and the integration/backend_integration tests.
-    # - hosted-client: pqvcs-cli's opt-in hosted_transport lib module.
-    # Extend these target lists if new fault-injection, interim-backend, or
-    # hosted-client binaries, crates, or integration tests are added.
-    if (Test-StepEnabled "ClippyFault") {
-        Record-CargoJsonUnits "cargo clippy (fault injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings }
+    # Extend these target lists if new fault-injection, hosted-client, or
+    # interim-backend binaries, crates, or integration tests are added.
+    if (Test-StepEnabled "ClippyFaultHostedClient") {
+        Record-CargoJsonUnits "cargo clippy (fault-injection, hosted-client)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection,hosted-client @clippyMessageFormatArgs -- -D warnings }
     }
     if (Test-StepEnabled "ClippyNoDefault") {
         Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings }
-    }
-    if (Test-StepEnabled "ClippyHostedClient") {
-        Record-CargoJsonUnits "cargo clippy (hosted-client)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --lib --features hosted-client @clippyMessageFormatArgs -- -D warnings }
     }
     if (Test-StepEnabled "StandaloneFormat") {
         $pythonCommand = Resolve-PythonCommand "the standalone format publication conformance tests"

@@ -53,7 +53,7 @@ use crate::revset::{self, RevsetContext};
 /// prefix `ord` accepts (Requirements 11.6, 12.3), so a shown prefix resolves.
 pub(crate) const HEX_PREFIX: usize = 12;
 /// Letters of a Change_ID prefix (at least 4 are accepted; Requirement 11.6).
-const CHANGE_PREFIX: usize = 8;
+pub(crate) const CHANGE_PREFIX: usize = 8;
 /// Hex digits of a Run_ID prefix.
 pub(crate) const RUN_PREFIX: usize = 8;
 /// Largest Delegation file read. A composite Delegation is about 6 KB.

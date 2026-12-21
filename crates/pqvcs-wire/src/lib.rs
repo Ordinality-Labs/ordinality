@@ -17,6 +17,11 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+#[cfg(all(not(debug_assertions), feature = "test-utils"))]
+compile_error!(
+    "pqvcs-wire feature `test-utils` is test-only and must not be enabled in release builds"
+);
+
 pub use pqvcs_server_error::error;
 
 pub mod capsule;

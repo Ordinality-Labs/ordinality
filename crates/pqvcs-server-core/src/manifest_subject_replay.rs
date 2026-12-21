@@ -323,13 +323,6 @@ fn typed_capsule_id(id: &CapsuleId) -> Result<TypedId, SubjectReplayError> {
     })
 }
 
-fn native_alg(native: NativeHash) -> HashAlg {
-    match native {
-        NativeHash::Sha384 => HashAlg::Sha384,
-        NativeHash::Sha512 => HashAlg::Sha512,
-    }
-}
-
 fn native_digest(
     hasher: &dyn NativeHasher,
     alg: HashAlg,
@@ -557,7 +550,7 @@ pub fn replay_subject(
 ) -> Result<ReplayedSubject, SubjectReplayError> {
     let manifest = &input.capsule.manifest;
     let subject_alg = hash_alg(&manifest.subject)?;
-    if subject_alg != native_alg(input.native) {
+    if subject_alg != input.native.hash_alg() {
         return Err(err(SubjectReplayErrorKind::ScopeMismatch, "nativeHash"));
     }
     if typed_capsule_id(&manifest.subject)?.alg != subject_alg

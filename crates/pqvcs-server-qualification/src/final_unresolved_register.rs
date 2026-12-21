@@ -1442,9 +1442,8 @@ pub fn evaluate_final_unresolved_register(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::{freeze, COMMIT};
 
-    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
-    const TREE: &str = "89abcdef0123456789abcdef0123456789abcdef";
     const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const SHA_C: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
@@ -1456,12 +1455,6 @@ mod tests {
     const SHA_3: &str = "3333333333333333333333333333333333333333333333333333333333333333";
     const SHA_4: &str = "4444444444444444444444444444444444444444444444444444444444444444";
 
-    fn freeze() -> FreezeTree<'static> {
-        FreezeTree {
-            commit: COMMIT,
-            tree: TREE,
-        }
-    }
     fn scopes() -> [ScopeDisposition; 4] {
         [
             ScopeDisposition {

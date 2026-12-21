@@ -26,8 +26,6 @@ use pqvcs_server_core::hosted_terms::{
 };
 use pqvcs_server_core::time::TimeIntervalMs;
 
-/// Version identifier for this service admission contract.
-pub const SERVICE_ADMISSION_SCHEMA_VERSION: &str = "pqvcs-hosted-service-admission/v1";
 /// Domain separation tag for G1 approver signatures (`founder`, `operations`, `legal`).
 pub const G1_SIGNATURE_DOMAIN_TAG: &[u8] = b"pqvcs/hosted-terms/g1-signature/v1\0";
 /// Domain separation tag for tenant consent signatures.

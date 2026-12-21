@@ -391,9 +391,10 @@ impl<'a> Reader<'a> {
 
 /// Independent test-side encoder for the primitives. It shares no code with
 /// [`Reader`], so a codec bug cannot hide behind a matching encoder bug.
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) mod testenc {
+#[cfg(any(test, feature = "test-utils"))]
+#[doc(hidden)]
+#[allow(dead_code, missing_docs)]
+pub mod testenc {
     pub fn u(v: u64) -> Vec<u8> {
         v.to_be_bytes().to_vec()
     }

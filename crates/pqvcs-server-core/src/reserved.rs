@@ -13,6 +13,17 @@ use crate::error::{DomainError, RefusalReason};
 
 const LITERAL_PREFIX: &[u8] = b"pqvcs/";
 
+pub(crate) fn parse_reserved_tag<T: Copy>(
+    all: &[T],
+    tag_of: fn(T) -> &'static str,
+    text: &str,
+) -> Result<T, RefusalReason> {
+    all.iter()
+        .copied()
+        .find(|family| tag_of(*family) == text)
+        .ok_or(RefusalReason::MalformedInput)
+}
+
 /// A wire family whose name is reserved and not enabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReservedFamily {

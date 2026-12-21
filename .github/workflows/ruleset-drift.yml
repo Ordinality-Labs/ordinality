@@ -1,0 +1,27 @@
+name: Ruleset Drift Audit
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ruleset-drift-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ruleset-drift:
+    name: Ruleset 29454572 drift audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Verify live GitHub ruleset 29454572
+        env:
+          RULESET_AUDIT_TOKEN: ${{ secrets.RULESET_AUDIT_TOKEN }}
+        run: python3 scripts/automation/ruleset_sync.py --verify --token-env RULESET_AUDIT_TOKEN

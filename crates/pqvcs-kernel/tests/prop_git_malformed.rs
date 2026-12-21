@@ -8,6 +8,8 @@
 
 #[path = "reference/mod.rs"]
 mod reference;
+#[path = "support/spec_records.rs"]
+mod spec_records;
 #[path = "integration/strategies.rs"]
 mod strategies;
 
@@ -15,22 +17,16 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     ForeignEntry, GitCommitRecord, GitId, GitLink, GitSyncRecord, HeadState, ObjectFormat,
 };
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::DecodeError;
 use proptest::prelude::*;
 use reference::encoding::{encode_record, Field};
 use reference::git as spec;
+use spec_records::alg_name;
 use strategies::{
     byte_string, git_commit_record_for, git_id_for, git_link_for, git_record, git_sync_record_for,
     managed_ref_name, object_format,
 };
-
-fn alg_name(alg: HashAlgorithm) -> &'static str {
-    match alg {
-        HashAlgorithm::Sha384 => "sha384",
-        HashAlgorithm::Sha512 => "sha512",
-    }
-}
 
 fn spec_object_id(id: &ObjectId) -> Vec<Field> {
     reference::encoding::object_id(alg_name(id.alg()), id.digest())
