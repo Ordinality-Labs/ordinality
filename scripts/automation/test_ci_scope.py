@@ -1348,6 +1348,52 @@ elif "files" in payload:
         self.assertEqual(out, {"rust": "false", "actions": "false"})
         self.assertEqual(log_path.read_text(encoding="utf-8").strip(), "")
 
+    def test_windows_check_ps1_passes_active_units_file_as_named_parameter(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        self.assertNotIn("@extraArgs", workflow_text)
+        self.assertNotIn('"-ActiveUnitsFile"', workflow_text)
+
+        invocations = re.findall(
+            r"run: \./scripts/check\.ps1 .+$",
+            workflow_text,
+            flags=re.MULTILINE,
+        )
+        self.assertGreaterEqual(len(invocations), 4, invocations)
+
+        named = [line.strip() for line in invocations if "-ActiveUnitsFile" in line]
+        self.assertEqual(
+            len(named),
+            4,
+            f"expected four Windows compile jobs to pass -ActiveUnitsFile, got: {invocations}",
+        )
+        for line in named:
+            self.assertIn(
+                '-ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
+                line,
+                f"Windows check.ps1 invocation must pass -ActiveUnitsFile as a named parameter: {line}",
+            )
+
+        compile_jobs = (
+            "windows_build",
+            "windows_fault_build",
+            "windows_static",
+            "windows_secondary",
+        )
+        for job_name in compile_jobs:
+            with self.subTest(job=job_name):
+                job_match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    workflow_text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+                assert job_match is not None
+                self.assertIn(
+                    '-ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
+                    job_match.group(1),
+                    f"{job_name} must pass -ActiveUnitsFile as a named parameter",
+                )
+
     def test_check_workflow_scope_jobs_pass_push_env_inputs(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
