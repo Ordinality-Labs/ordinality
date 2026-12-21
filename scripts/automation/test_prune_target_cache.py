@@ -1,4 +1,6 @@
 import hashlib
+import importlib.util
+import io
 import json
 import os
 import shutil
@@ -7,10 +9,21 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "prune-target-cache.py"
+
+
+def _load_prune_module():
+    spec = importlib.util.spec_from_file_location("prune_target_cache_mod", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def _init_git_repo(repo: Path) -> None:
@@ -584,6 +597,394 @@ class PruneTargetCacheTest(unittest.TestCase):
         self.assertIn("Checking crate_a", pr_build.stderr)
         self.assertIn("Checking crate_b", pr_build.stderr)
         self.assertNotIn("Checking crate_c", pr_build.stderr)
+
+    def test_prepare_probes_atime_before_rewinding_and_skips_rewind_when_unsupported(self) -> None:
+        mod = _load_prune_module()
+        target = self.tmp_root / "target"
+        unit = target / "debug" / "build" / "dep_a" / "0123456789abcdef" / "out"
+        unit.mkdir(parents=True)
+        (unit / "libdep_a.rlib").write_bytes(b"data")
+        marker = self.tmp_root / "marker-false.json"
+
+        with (
+            mock.patch.object(mod, "probe_atime_support", return_value=False) as mock_probe,
+            mock.patch.object(mod, "rewind_atimes", return_value=99) as mock_rewind,
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = mod.prepare(target, marker)
+
+        self.assertEqual(rc, 0)
+        mock_probe.assert_called_once_with(target)
+        mock_rewind.assert_not_called()
+        self.assertIn("atime_supported=False", buf.getvalue())
+        self.assertIn("rewound=0 files", buf.getvalue())
+        marker_data = json.loads(marker.read_text(encoding="utf-8"))
+        self.assertFalse(marker_data["atime_supported"])
+
+        # When atime IS supported, probe_atime_support must still run before rewind_atimes.
+        call_order: list[str] = []
+
+        def record_probe(_dir: Path) -> bool:
+            call_order.append("probe")
+            return True
+
+        def record_rewind(_dir: Path, _cutoff: float) -> int:
+            call_order.append("rewind")
+            return 1
+
+        marker_true = self.tmp_root / "marker-true.json"
+        with (
+            mock.patch.object(mod, "probe_atime_support", side_effect=record_probe),
+            mock.patch.object(mod, "rewind_atimes", side_effect=record_rewind),
+        ):
+            buf_true = io.StringIO()
+            with redirect_stdout(buf_true):
+                rc_true = mod.prepare(target, marker_true)
+
+        self.assertEqual(rc_true, 0)
+        self.assertEqual(call_order, ["probe", "rewind"])
+        self.assertIn("atime_supported=True", buf_true.getvalue())
+        self.assertIn("rewound=1 files", buf_true.getvalue())
+
+    def test_cargo_units_mode_prunes_unreferenced_modern_and_classic_units_when_atime_unsupported(
+        self,
+    ) -> None:
+        target = self.tmp_root / "target"
+        marker = self.tmp_root / "marker.json"
+        active_units = self.tmp_root / "active-units.jsonl"
+
+        now = time.time()
+        recent_before_build = now - 300.0
+        build_start = now - 60.0
+        modified_during_build = now - 10.0
+
+        # Modern Cargo 1.100+ units: all have recent mtimes (< 7 days).
+        modern_active = target / "debug" / "build" / "dep_a" / "0123456789abcdef" / "out"
+        modern_build_script = target / "debug" / "build" / "aws_lc_sys" / "1122334455667788" / "out"
+        modern_modified = target / "debug" / "build" / "dep_b" / "abcdef0123456789" / "out"
+        modern_stale = target / "debug" / "build" / "dep_a" / "fedcba9876543210" / "out"
+        for d in (modern_active, modern_build_script, modern_modified, modern_stale):
+            d.mkdir(parents=True)
+
+        f_modern_active = modern_active / "libdep_a-0123456789abcdef.rlib"
+        f_modern_bs = modern_build_script / "libaws_lc_sys.a"
+        f_modern_modified = modern_modified / "libdep_b-abcdef0123456789.rlib"
+        f_modern_stale = modern_stale / "libdep_a-fedcba9876543210.rlib"
+        for f, ts in (
+            (f_modern_active, recent_before_build),
+            (f_modern_bs, recent_before_build),
+            (f_modern_modified, modified_during_build),
+            (f_modern_stale, recent_before_build),
+        ):
+            f.write_bytes(b"payload")
+            os.utime(f, (ts, ts))
+
+        # Classic Cargo units: all have recent mtimes (< 7 days).
+        classic_fp_active = target / "release" / ".fingerprint" / "foo-1111222233334444"
+        classic_fp_stale = target / "release" / ".fingerprint" / "foo-5555666677778888"
+        classic_build_active = target / "release" / "build" / "bar-9999aaaabbbbcccc" / "out"
+        classic_build_stale = target / "release" / "build" / "bar-ddddeeeeffff0000" / "out"
+        classic_deps = target / "release" / "deps"
+        for d in (
+            classic_fp_active,
+            classic_fp_stale,
+            classic_build_active,
+            classic_build_stale,
+            classic_deps,
+        ):
+            d.mkdir(parents=True)
+
+        f_classic_fp_active = classic_fp_active / "lib-foo"
+        f_classic_fp_stale = classic_fp_stale / "lib-foo"
+        f_classic_build_active = classic_build_active / "generated.rs"
+        f_classic_build_stale = classic_build_stale / "generated.rs"
+        f_classic_dep_active = classic_deps / "libfoo-1111222233334444.rlib"
+        f_classic_dep_stale = classic_deps / "libfoo-5555666677778888.rlib"
+        for f in (
+            f_classic_fp_active,
+            f_classic_fp_stale,
+            f_classic_build_active,
+            f_classic_build_stale,
+            f_classic_dep_active,
+            f_classic_dep_stale,
+        ):
+            f.write_bytes(b"classic")
+            os.utime(f, (recent_before_build, recent_before_build))
+
+        marker.write_text(
+            json.dumps({"build_start": build_start, "atime_supported": False}),
+            encoding="utf-8",
+        )
+
+        # Simulate Windows-style Cargo JSON messages (backslashes, fresh: true).
+        json_lines = [
+            json.dumps(
+                {
+                    "reason": "compiler-artifact",
+                    "fresh": True,
+                    "filenames": [
+                        r"C:\a\ordinality\target\debug\build\dep_a\0123456789abcdef\out\libdep_a-0123456789abcdef.rlib"
+                    ],
+                    "executable": None,
+                }
+            ),
+            json.dumps(
+                {
+                    "reason": "build-script-executed",
+                    "out_dir": r"C:\a\ordinality\target\debug\build\aws_lc_sys\1122334455667788\out",
+                }
+            ),
+            json.dumps(
+                {
+                    "reason": "compiler-artifact",
+                    "fresh": True,
+                    "filenames": [
+                        r"C:\a\ordinality\target\release\deps\libfoo-1111222233334444.rlib"
+                    ],
+                }
+            ),
+            json.dumps(
+                {
+                    "reason": "build-script-executed",
+                    "out_dir": r"C:\a\ordinality\target\release\build\bar-9999aaaabbbbcccc\out",
+                }
+            ),
+            json.dumps({"reason": "build-finished", "success": True}),
+        ]
+        active_units.write_text("\n".join(json_lines) + "\n", encoding="utf-8")
+
+        proc = self.run_script(
+            "--target",
+            str(target),
+            "--marker",
+            str(marker),
+            "--active-units",
+            str(active_units),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("mode=cargo-units", proc.stdout)
+        self.assertIn("active_units=4", proc.stdout)
+        self.assertIn("retained_units=", proc.stdout)
+        self.assertIn("MiB freed", proc.stdout)
+
+        # Active and post-build_start units must be preserved.
+        self.assertTrue(f_modern_active.exists())
+        self.assertTrue(f_modern_bs.exists())
+        self.assertTrue(f_modern_modified.exists())
+        self.assertTrue(f_classic_fp_active.exists())
+        self.assertTrue(f_classic_build_active.exists())
+        self.assertTrue(f_classic_dep_active.exists())
+
+        # Unreferenced units must be removed despite recent mtime and atime_supported=False.
+        self.assertFalse(modern_stale.parent.exists())
+        self.assertFalse(classic_fp_stale.exists())
+        self.assertFalse(classic_build_stale.parent.exists())
+        self.assertFalse(f_classic_dep_stale.exists())
+
+    def test_cargo_units_unions_multiple_invocations_and_newline_manifest(self) -> None:
+        target = self.tmp_root / "target"
+        marker = self.tmp_root / "marker.json"
+        stream_a = self.tmp_root / "pass-a.jsonl"
+        stream_b = self.tmp_root / "pass-b.txt"
+
+        now = time.time()
+        recent = now - 600.0
+        marker.write_text(
+            json.dumps({"build_start": now - 10.0, "atime_supported": False}),
+            encoding="utf-8",
+        )
+
+        hashes = {
+            "feat_a": "aaaa000000000001",
+            "feat_b": "bbbb000000000002",
+            "feat_c": "cccc000000000003",
+            "stale": "dddd000000000004",
+        }
+        unit_files: dict[str, Path] = {}
+        for label, h in hashes.items():
+            out_dir = target / "debug" / "build" / "pqvcs_cli" / h / "out"
+            out_dir.mkdir(parents=True)
+            f = out_dir / f"libpqvcs_cli-{h}.rmeta"
+            f.write_bytes(b"rmeta")
+            os.utime(f, (recent, recent))
+            unit_files[label] = f
+
+        # First file has two concatenated Cargo JSON invocations (feat_a + feat_b).
+        stream_a.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "reason": "compiler-artifact",
+                            "fresh": True,
+                            "filenames": [
+                                f"target/debug/build/pqvcs_cli/{hashes['feat_a']}/out/libpqvcs_cli-{hashes['feat_a']}.rmeta"
+                            ],
+                        }
+                    ),
+                    json.dumps({"reason": "build-finished", "success": True}),
+                    json.dumps(
+                        {
+                            "reason": "compiler-artifact",
+                            "fresh": True,
+                            "filenames": [
+                                f"target/debug/build/pqvcs_cli/{hashes['feat_b']}/out/libpqvcs_cli-{hashes['feat_b']}.rmeta"
+                            ],
+                        }
+                    ),
+                    json.dumps({"reason": "build-finished", "success": True}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        # Second file is a newline-delimited active-unit file (bare 16-hex hash).
+        stream_b.write_text(f"{hashes['feat_c']}\n", encoding="utf-8")
+
+        proc = self.run_script(
+            "--target",
+            str(target),
+            "--marker",
+            str(marker),
+            "--active-units",
+            str(stream_a),
+            "--active-units",
+            str(stream_b),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("mode=cargo-units", proc.stdout)
+        self.assertIn("active_units=3", proc.stdout)
+
+        self.assertTrue(unit_files["feat_a"].exists())
+        self.assertTrue(unit_files["feat_b"].exists())
+        self.assertTrue(unit_files["feat_c"].exists())
+        self.assertFalse(unit_files["stale"].parent.parent.exists())
+
+    def test_cargo_units_fails_open_on_missing_empty_or_malformed_manifest(self) -> None:
+        target = self.tmp_root / "target"
+        marker = self.tmp_root / "marker.json"
+
+        now = time.time()
+        recent = now - 3600.0
+        unit_out = target / "debug" / "build" / "dep_a" / "0123456789abcdef" / "out"
+        unit_out.mkdir(parents=True)
+        unit_file = unit_out / "libdep_a.rlib"
+        unit_file.write_bytes(b"keep-me")
+        os.utime(unit_file, (recent, recent))
+
+        marker.write_text(
+            json.dumps({"build_start": now - 10.0, "atime_supported": False}),
+            encoding="utf-8",
+        )
+
+        # 1. Missing manifest file.
+        missing = self.tmp_root / "does-not-exist.jsonl"
+        proc_missing = self.run_script(
+            "--target", str(target), "--marker", str(marker), "--active-units", str(missing)
+        )
+        self.assertEqual(proc_missing.returncode, 0, proc_missing.stdout + proc_missing.stderr)
+        self.assertIn("mode=mtime>7d", proc_missing.stdout)
+        self.assertIn("warning", proc_missing.stderr.lower())
+        self.assertTrue(unit_file.exists())
+
+        # 2. Empty manifest file.
+        empty = self.tmp_root / "empty.jsonl"
+        empty.write_text("", encoding="utf-8")
+        proc_empty = self.run_script(
+            "--target", str(target), "--marker", str(marker), "--active-units", str(empty)
+        )
+        self.assertEqual(proc_empty.returncode, 0, proc_empty.stdout + proc_empty.stderr)
+        self.assertIn("mode=mtime>7d", proc_empty.stdout)
+        self.assertIn("warning", proc_empty.stderr.lower())
+        self.assertTrue(unit_file.exists())
+
+        # 3. Malformed manifest file.
+        malformed = self.tmp_root / "malformed.jsonl"
+        malformed.write_text("{not valid json\nplain garbage line\n", encoding="utf-8")
+        proc_bad = self.run_script(
+            "--target", str(target), "--marker", str(marker), "--active-units", str(malformed)
+        )
+        self.assertEqual(proc_bad.returncode, 0, proc_bad.stdout + proc_bad.stderr)
+        self.assertIn("mode=mtime>7d", proc_bad.stdout)
+        self.assertIn("warning", proc_bad.stderr.lower())
+        self.assertTrue(unit_file.exists())
+
+    @unittest.skipUnless(shutil.which("cargo"), "cargo integration test requires cargo")
+    def test_cargo_units_real_cargo_warm_build_preserves_build_script_and_prunes_stale(
+        self,
+    ) -> None:
+        ws = self.tmp_root / "ws-json"
+        (ws / "src").mkdir(parents=True)
+        (ws / "Cargo.toml").write_text(
+            '[package]\nname = "sample_bs"\nversion = "0.1.0"\nedition = "2021"\n',
+            encoding="utf-8",
+        )
+        (ws / "build.rs").write_text(
+            'fn main() { println!("cargo:rerun-if-changed=build.rs"); }\n',
+            encoding="utf-8",
+        )
+        (ws / "src" / "lib.rs").write_text("pub fn v() -> u32 { 7 }\n", encoding="utf-8")
+
+        old_src = time.time() - 86400.0
+        for p in (ws / "Cargo.toml", ws / "build.rs", ws / "src" / "lib.rs"):
+            os.utime(p, (old_src, old_src))
+
+        env = dict(os.environ, CARGO_INCREMENTAL="0")
+        subprocess.run(["cargo", "check"], cwd=ws, env=env, check=True, capture_output=True)
+
+        target = ws / "target"
+        stale_unit = target / "debug" / "build" / "sample_bs" / "0000000000000000"
+        (stale_unit / "out").mkdir(parents=True)
+        (stale_unit / "out" / "stale.rlib").write_bytes(b"stale")
+
+        cached_ts = time.time() - 300.0
+        for item in target.rglob("*"):
+            if item.is_file():
+                os.utime(item, (cached_ts, cached_ts))
+
+        marker = self.tmp_root / "marker-json.json"
+        marker.write_text(
+            json.dumps({"build_start": time.time(), "atime_supported": False}),
+            encoding="utf-8",
+        )
+
+        # Warm build emits fresh: true compiler-artifact and build-script-executed messages.
+        warm_json = subprocess.run(
+            ["cargo", "check", "--message-format=json"],
+            cwd=ws,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotIn("Checking sample_bs", warm_json.stderr)
+        active_units = self.tmp_root / "cargo-active-units.jsonl"
+        active_units.write_text(warm_json.stdout, encoding="utf-8")
+
+        prune_proc = self.run_script(
+            "--target",
+            str(target),
+            "--marker",
+            str(marker),
+            "--active-units",
+            str(active_units),
+        )
+        self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
+        self.assertIn("mode=cargo-units", prune_proc.stdout)
+        self.assertFalse(stale_unit.exists(), "unreferenced stale unit should be pruned")
+
+        # Subsequent cargo check must still be a warm cache hit (build script & lib preserved).
+        warm_after = subprocess.run(
+            ["cargo", "check"],
+            cwd=ws,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotIn("Checking sample_bs", warm_after.stderr)
+        self.assertNotIn("Compiling sample_bs", warm_after.stderr)
 
 
 if __name__ == "__main__":

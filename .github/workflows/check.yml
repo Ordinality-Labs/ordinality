@@ -734,7 +734,11 @@ jobs:
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
-        run: python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
+        run: |
+          $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
+          Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
+          python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
+          "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted'
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -755,7 +759,10 @@ jobs:
           tool: nextest@0.9.152
       - name: Build Windows nextest archive
         shell: pwsh
-        run: ./scripts/check.ps1 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst"
+        run: |
+          $extraArgs = @()
+          if ($env:CARGO_ACTIVE_UNITS_FILE) { $extraArgs += @("-ActiveUnitsFile", $env:CARGO_ACTIVE_UNITS_FILE) }
+          ./scripts/check.ps1 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" @extraArgs
       - name: Upload Windows nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -767,7 +774,7 @@ jobs:
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
-        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
+        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -865,7 +872,11 @@ jobs:
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
-        run: python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
+        run: |
+          $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
+          Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
+          python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
+          "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted'
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -886,7 +897,10 @@ jobs:
           tool: nextest@0.9.152
       - name: Build Windows fault nextest archive
         shell: pwsh
-        run: ./scripts/check.ps1 -CiBuild -CiLane FaultTests -ArchiveFile "$env:RUNNER_TEMP\windows-fault-nextest-archive.tar.zst"
+        run: |
+          $extraArgs = @()
+          if ($env:CARGO_ACTIVE_UNITS_FILE) { $extraArgs += @("-ActiveUnitsFile", $env:CARGO_ACTIVE_UNITS_FILE) }
+          ./scripts/check.ps1 -CiBuild -CiLane FaultTests -ArchiveFile "$env:RUNNER_TEMP\windows-fault-nextest-archive.tar.zst" @extraArgs
       - name: Upload Windows fault nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -898,7 +912,7 @@ jobs:
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
-        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
+        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -996,7 +1010,11 @@ jobs:
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
-        run: python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
+        run: |
+          $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
+          Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
+          python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
+          "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Cache cargo-deny
         if: runner.environment == 'github-hosted'
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -1017,11 +1035,14 @@ jobs:
           tool: cargo-deny@0.22.3
       - name: Run Windows static checks
         shell: pwsh
-        run: ./scripts/check.ps1 -CiStatic
+        run: |
+          $extraArgs = @()
+          if ($env:CARGO_ACTIVE_UNITS_FILE) { $extraArgs += @("-ActiveUnitsFile", $env:CARGO_ACTIVE_UNITS_FILE) }
+          ./scripts/check.ps1 -CiStatic @extraArgs
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
-        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
+        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -1123,7 +1144,11 @@ jobs:
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
-        run: python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
+        run: |
+          $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
+          Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
+          python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
+          "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         shell: bash
@@ -1138,11 +1163,14 @@ jobs:
           tool: nextest@0.9.152
       - name: Run scripts/check.ps1 (-CiLane ${{ matrix.lane }})
         shell: pwsh
-        run: ./scripts/check.ps1 -CiLane ${{ matrix.lane }}
+        run: |
+          $extraArgs = @()
+          if ($env:CARGO_ACTIVE_UNITS_FILE) { $extraArgs += @("-ActiveUnitsFile", $env:CARGO_ACTIVE_UNITS_FILE) }
+          ./scripts/check.ps1 -CiLane ${{ matrix.lane }} @extraArgs
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         shell: pwsh
-        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
+        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
