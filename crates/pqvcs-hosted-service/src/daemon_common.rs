@@ -1,6 +1,7 @@
 //! Shared internal wire-codec, retry-cache persistence, and `ServiceHandler`
 //! dispatch helpers for the M8 hosted daemons.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -26,6 +27,20 @@ pub(crate) fn malformed(field: &'static str) -> TransportError {
 
 pub(crate) fn rejected(code: &'static str) -> TransportError {
     TransportError::Rejected(code.to_owned())
+}
+
+pub(crate) fn read_optional_bounded(
+    path: &Path,
+    maximum: u64,
+    err_code: &'static str,
+) -> Result<Option<Vec<u8>>, TransportError> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(rejected(err_code)),
+        Ok(_) => read_bounded(path, maximum)
+            .map(Some)
+            .map_err(|_| rejected(err_code)),
+    }
 }
 
 pub(crate) fn pb(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), TransportError> {
@@ -120,9 +135,9 @@ impl RetryCache {
         payload: &[u8],
     ) -> Result<Option<Vec<u8>>, TransportError> {
         let path = self.path(storage_dir, request_id);
-        let bytes = match read_bounded(&path, self.max_read_bytes) {
-            Ok(bytes) => bytes,
-            Err(_) => return Ok(None),
+        let Some(bytes) = read_optional_bounded(&path, self.max_read_bytes, self.corrupt_code)?
+        else {
+            return Ok(None);
         };
         let mut reader = Reader::new(&bytes);
         reader
@@ -302,6 +317,19 @@ mod tests {
             .write(&dir, b"req-2", b"payload-a", b"resp-different")
             .unwrap();
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn retry_cache_fails_closed_on_oversized_retry_file() {
+        let dir = temp_dir("oversized");
+        let path = TEST_CACHE_NO_POST_CHECK.path(&dir, b"req-oversized");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, vec![0xCDu8; (RETRY_MAX_READ_BYTES as usize) + 1]).unwrap();
+        let err = TEST_CACHE_NO_POST_CHECK
+            .read(&dir, b"req-oversized", b"payload-a")
+            .expect_err("oversized retry file must fail closed");
+        assert_eq!(err, rejected("ERR_TEST_CORRUPT"));
         let _ = fs::remove_dir_all(dir);
     }
 
