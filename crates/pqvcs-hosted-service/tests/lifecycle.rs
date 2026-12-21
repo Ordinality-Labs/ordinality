@@ -19,7 +19,9 @@ use pqvcs_hosted_store::recovery::{
     RecoveryStore, RestoreAccessControl, SafetyFloor, SafetyFloorAuthenticator, SafetyFloors,
     SealedJournalEntry, SealedSnapshot, SignedSafetyFloors, WrappedRecoveryKey,
 };
-use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
+use pqvcs_hosted_store::{
+    HostedStateStore, JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
+};
 use pqvcs_server_core::change_proof::{decode, sha384, RecordKind};
 use pqvcs_server_core::error::StorageFailure;
 use pqvcs_server_core::hosted_archive::{
@@ -56,6 +58,7 @@ type PendingValue = (Vec<u8>, [u8; 48], Option<Vec<u8>>);
 struct TestStore {
     archive: SimArchiveStore,
     state: Option<StateSnapshot>,
+    journal: BTreeMap<Vec<u8>, Vec<JournalEntry>>,
     pending: BTreeMap<PendingKey, PendingValue>,
     fail_commit_once: bool,
     fail_complete_once: bool,
@@ -164,6 +167,48 @@ impl HostedStateStore for TestStore {
             revision,
             fence: next_fence,
         })
+    }
+
+    fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        let entries = self.journal.get(subject).cloned().unwrap_or_default();
+        let Some(head) = self.state.clone() else {
+            return if entries.is_empty() {
+                Ok(None)
+            } else {
+                Err(StorageFailure::Corrupted)
+            };
+        };
+        Ok(Some(JournalSnapshot { head, entries }))
+    }
+
+    fn append_journal(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        head: &[u8],
+        event: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        let commit = self.commit(
+            subject,
+            expected_revision,
+            expected_fence,
+            next_fence,
+            head,
+            audit,
+            outbox,
+        )?;
+        self.journal
+            .entry(subject.to_vec())
+            .or_default()
+            .push(JournalEntry {
+                sequence: commit.revision,
+                payload: event.to_vec(),
+            });
+        Ok(commit)
     }
 
     fn reserve_pending(
@@ -909,6 +954,7 @@ fn decode_store_export(bytes: &[u8]) -> TestStore {
             revision,
             fence: FenceToken::new(fence),
         }),
+        journal: BTreeMap::new(),
         pending,
         fail_commit_once: false,
         fail_complete_once: false,

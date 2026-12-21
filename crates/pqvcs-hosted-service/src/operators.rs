@@ -15,7 +15,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::{
     CancellationToken, Deadline, HostedRequest, HostedScope as WireScope, OperatorTransport,
     TransportError,
@@ -49,13 +48,6 @@ pub const MAX_SIGNATURES_PER_OPERATOR: usize = 16;
 pub const MAX_EXCHANGE_OPERATORS: usize = 64;
 /// Maximum canonical challenge or component bytes.
 pub const MAX_OPERATOR_MESSAGE_BYTES: usize = 1_048_576;
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn bad(field: &'static str) -> OperatorExchangeError {
     OperatorExchangeError::Malformed(field)
@@ -980,11 +972,4 @@ fn verifiers_strict_required(verified: &VerifiedRosterEpoch) -> bool {
     verified
         .profiles()
         .contains(pqvcs_server_core::config::Profile::Strict)
-}
-
-/// Digest of one canonical operator component for audit correlation.
-pub fn operator_component_digest(
-    component: &OperatorNoteComponent,
-) -> Result<[u8; 48], OperatorExchangeError> {
-    Ok(sha384(&component.encode_vec()?))
 }

@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest;
@@ -24,7 +24,9 @@ use pqvcs_hosted_net::{
 use pqvcs_hosted_service::{
     payload, ControlPlaneService, ExpectedArchiveInventory, LifecycleWorker,
 };
-use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
+use pqvcs_hosted_store::{
+    HostedStateStore, JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
+};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
@@ -202,6 +204,65 @@ impl HostedStateStore for FileStore {
             revision,
             fence: next_fence,
         })
+    }
+
+    fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        let head = self.load(subject)?;
+        let dir = self.path.join("journal");
+        let mut entries = Vec::new();
+        if let Ok(read_dir) = fs::read_dir(&dir) {
+            for entry in read_dir {
+                let entry = entry.map_err(|_| unavailable())?;
+                let name = entry.file_name();
+                let Some(text) = name.to_str() else {
+                    continue;
+                };
+                if text.ends_with(".tmp") {
+                    continue;
+                }
+                let sequence = text.parse::<u64>().map_err(|_| StorageFailure::Corrupted)?;
+                let payload = fs::read(entry.path()).map_err(|_| unavailable())?;
+                entries.push(JournalEntry { sequence, payload });
+            }
+            entries.sort_by_key(|entry| entry.sequence);
+        }
+        let Some(head) = head else {
+            return if entries.is_empty() {
+                Ok(None)
+            } else {
+                Err(StorageFailure::Corrupted)
+            };
+        };
+        Ok(Some(JournalSnapshot { head, entries }))
+    }
+
+    fn append_journal(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        head: &[u8],
+        event: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        let commit = self.commit(
+            subject,
+            expected_revision,
+            expected_fence,
+            next_fence,
+            head,
+            audit,
+            outbox,
+        )?;
+        let dir = self.path.join("journal");
+        fs::create_dir_all(&dir).map_err(|_| unavailable())?;
+        let target = dir.join(format!("{:020}", commit.revision));
+        let tmp = dir.join(format!("{:020}.tmp", commit.revision));
+        fs::write(&tmp, event).map_err(|_| unavailable())?;
+        fs::rename(&tmp, &target).map_err(|_| unavailable())?;
+        Ok(commit)
     }
 
     fn reserve_pending(
@@ -413,7 +474,42 @@ fn exchange(
     exchange_result(client, scope, operation, id, payload).unwrap()
 }
 
-fn start_control(dir: &Path) -> Server {
+struct SharedControlPlane(Arc<ControlPlaneService<FileStore>>);
+
+impl ServiceHandler for SharedControlPlane {
+    fn handle(
+        &self,
+        role: PeerRole,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.0.handle(role, request)
+    }
+
+    fn handle_authenticated(
+        &self,
+        role: PeerRole,
+        identity: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.0.handle_authenticated(role, identity, request)
+    }
+}
+
+struct ControlServer {
+    addr: SocketAddr,
+    service: Arc<ControlPlaneService<FileStore>>,
+    cancel: CancellationToken,
+    thread: Option<std::thread::JoinHandle<Result<(), TransportError>>>,
+}
+
+impl ControlServer {
+    fn stop(mut self) {
+        self.cancel.cancel();
+        let _ = self.thread.take().unwrap().join();
+    }
+}
+
+fn start_control(dir: &Path) -> ControlServer {
     let peers = vec![
         PeerCredential::client("alice", vec![b'a'; 32]),
         PeerCredential::client("bob", vec![b'b'; 32]),
@@ -424,14 +520,15 @@ fn start_control(dir: &Path) -> Server {
         service_identity: "service".to_owned(),
         peers,
     };
-    let service = ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap();
-    let listener = ServiceListener::bind(config, service).unwrap();
+    let service = Arc::new(ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap());
+    let listener = ServiceListener::bind(config, SharedControlPlane(Arc::clone(&service))).unwrap();
     let addr = listener.local_addr().unwrap();
     let cancel = CancellationToken::new();
     let thread_cancel = cancel.clone();
     let thread = std::thread::spawn(move || listener.serve_until(&thread_cancel));
-    Server {
+    ControlServer {
         addr,
+        service,
         cancel,
         thread: Some(thread),
     }
@@ -1051,16 +1148,12 @@ fn enrollment_preview(key: &KeyPair, scope: &HostedScope) -> EnrollmentPreview {
     .unwrap()
 }
 
-fn control_enroll(addr: SocketAddr, scope: &HostedScope, key: &KeyPair) {
-    let alice = client(addr, "alice", b'a');
+fn control_enroll(control: &ControlServer, scope: &HostedScope, key: &KeyPair) {
     let preview = enrollment_preview(key, scope).encode_vec().unwrap();
-    let response = exchange(
-        &alice,
-        control_wire(scope),
-        "enroll",
-        "enroll-1",
-        payload::enroll(&preview, &["alice", "bob"]),
-    );
+    let response = control
+        .service
+        .enroll_bootstrap("alice", b"enroll-1".to_vec(), &preview, &["alice", "bob"])
+        .unwrap();
     assert_eq!(response.outcome, "host-accepted");
 }
 
@@ -1728,7 +1821,7 @@ fn protected_agent_journey_across_two_roster_rotation_cuts() {
     let hosted_scope = hosted_scope_from_proof(&first_v1);
     let (trust_anchors, trust_keys) = load_repo_trust_anchors(&sor.work());
     let policy_key = KeyPair::generate(Profile::Strict).unwrap();
-    control_enroll(control.addr, &hosted_scope, &policy_key);
+    control_enroll(&control, &hosted_scope, &policy_key);
     control_trust_anchors(control.addr, &hosted_scope, &trust_keys);
     let (policy_id, policy_version, initial_policy_bytes, initial_policy_digest) =
         proof_policy_material(&first_v1);

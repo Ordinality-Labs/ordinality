@@ -7,27 +7,23 @@
 
 #[path = "reference/mod.rs"]
 mod reference;
+#[path = "support/spec_records.rs"]
+mod spec_records;
 #[path = "integration/strategies.rs"]
 mod strategies;
 
 use pqvcs_kernel::git::{
     ForeignEntry, GitCommitRecord, GitLink, GitSyncRecord, HeadState, ObjectFormat, Origin,
 };
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::record::op_type;
 use proptest::prelude::*;
 use reference::encoding::{object_id, Field};
 use reference::git as spec;
 use reference::history as spec_history;
+use spec_records::alg_name;
 use strategies::{git_record, GitRecord};
-
-fn alg_name(alg: HashAlgorithm) -> &'static str {
-    match alg {
-        HashAlgorithm::Sha384 => "sha384",
-        HashAlgorithm::Sha512 => "sha512",
-    }
-}
 
 fn object_id_fields(id: &ObjectId) -> Vec<Field> {
     object_id(alg_name(id.alg()), id.digest())

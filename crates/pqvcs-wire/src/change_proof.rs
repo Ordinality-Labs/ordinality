@@ -3486,14 +3486,19 @@ pub fn explicit_human_warrant_absence(envelope: &ProofEnvelope) -> bool {
     run.is_empty() && delegation == [0; 48] && delegation_bytes.is_empty()
 }
 
-fn is_strictly_ascending(items: &[Vec<u8>]) -> bool {
+/// Returns `true` when `items` is strictly ascending in lexicographic byte order.
+pub fn is_strictly_ascending(items: &[Vec<u8>]) -> bool {
     items
         .iter()
         .zip(items.iter().skip(1))
         .all(|(left, right)| left < right)
 }
 
-fn first_uncovered_sorted<'a>(required: &'a [Vec<u8>], allowed: &[Vec<u8>]) -> Option<&'a [u8]> {
+/// Returns the first item in strictly ascending `required` not present in strictly ascending `allowed`.
+pub fn first_uncovered_sorted<'a>(
+    required: &'a [Vec<u8>],
+    allowed: &[Vec<u8>],
+) -> Option<&'a [u8]> {
     let mut allowed_iter = allowed.iter().peekable();
     for item in required {
         while allowed_iter

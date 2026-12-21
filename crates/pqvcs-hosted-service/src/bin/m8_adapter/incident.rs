@@ -28,9 +28,9 @@ use pqvcs_server_core::rec_codec::put_b;
 use serde_json::{json, Value};
 
 use super::common::{
-    array, digest_text, endpoint_for_logical, endpoint_socket, error, perform_channel_probe,
-    probe_postgres, profile_identity_digest, sha384, string, tls_client, topology_refs,
-    validate_binding_endpoint_pin, validate_positive_endpoint_record, CaseExecution,
+    array, case_wire_scope, digest_text, endpoint_for_logical, endpoint_socket, error,
+    perform_channel_probe, probe_postgres, profile_identity_digest, sha384, string, tls_client,
+    topology_refs, validate_binding_endpoint_pin, validate_positive_endpoint_record, CaseExecution,
     ChannelObservation, PostgresObservation, RuntimeConfig, TlsClientBinding,
 };
 use super::unsupported;
@@ -156,6 +156,7 @@ fn now_ms() -> u64 {
 fn send_telemetry_action(
     runtime: &RuntimeConfig,
     request: &Value,
+    wire_scope: Option<&pqvcs_hosted_net::HostedScope>,
     request_id: &[u8],
     operation: &str,
     payload: Vec<u8>,
@@ -163,9 +164,12 @@ fn send_telemetry_action(
     let binding = find_binding(runtime, TELEMETRY_LOGICAL_ID)?;
     validate_binding_endpoint_pin(request, binding)?;
     let endpoint = endpoint_socket(&endpoint_for_logical(request, TELEMETRY_LOGICAL_ID)?)?;
-    let scope = runtime.scope.clone().ok_or_else(|| {
-        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
-    })?;
+    let scope = match wire_scope {
+        Some(scope) => scope.clone(),
+        None => runtime.scope.clone().ok_or_else(|| {
+            "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
+        })?,
+    };
     let client = tls_client(binding, endpoint, false)?;
     let response = client
         .exchange(
@@ -192,11 +196,16 @@ fn emit_incident_telemetry_and_audit(
     runtime: &RuntimeConfig,
     request: &Value,
     case_id: &str,
-    scope: &[u8; 48],
+    _scope: &[u8; 48],
     subject: &[u8; 48],
     severity: AlertSeverity,
 ) -> Result<(String, String, String), String> {
     let run_id = string(request, "runId", "$")?;
+    let base_scope = runtime.scope.as_ref().ok_or_else(|| {
+        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
+    })?;
+    let wire_scope = case_wire_scope(base_scope, &format!("{case_id}-{run_id}"))?;
+    let audit_scope = pqvcs_hosted_service::ingress::canonical_scope_digest(&wire_scope);
     let ts = now_ms();
     let obs = OperationsObservation::Metric(MetricObservation {
         operation: ServiceOperation::Archive,
@@ -212,6 +221,7 @@ fn emit_incident_telemetry_and_audit(
     let obs_resp = send_telemetry_action(
         runtime,
         request,
+        Some(&wire_scope),
         format!("{case_id}-{run_id}-obs").as_bytes(),
         "archive",
         telemetry_encode_request(ACTION_EMIT_OBSERVATION, |out| {
@@ -224,10 +234,11 @@ fn emit_incident_telemetry_and_audit(
     let audit_resp = send_telemetry_action(
         runtime,
         request,
+        Some(&wire_scope),
         format!("{case_id}-{run_id}-audit").as_bytes(),
         "archive",
         telemetry_encode_request(ACTION_APPEND_AUDIT, |out| {
-            telemetry_encode_key_field(out, scope);
+            telemetry_encode_key_field(out, &audit_scope);
             let _ = put_b(out, &actor);
             telemetry_encode_key_field(out, &req_digest);
             telemetry_encode_u64_field(out, AuditAction::AuditRead.code());
@@ -240,10 +251,11 @@ fn emit_incident_telemetry_and_audit(
     let cp_resp = send_telemetry_action(
         runtime,
         request,
+        Some(&wire_scope),
         format!("{case_id}-{run_id}-cp").as_bytes(),
         "archive",
         telemetry_encode_request(ACTION_CHECKPOINT_AUDIT, |out| {
-            telemetry_encode_key_field(out, scope);
+            telemetry_encode_key_field(out, &audit_scope);
             telemetry_encode_u64_field(out, ts);
         }),
     )?;
@@ -653,6 +665,7 @@ fn execute_inc_003(
     let status_resp = send_telemetry_action(
         runtime,
         request,
+        None,
         format!("{case_id}-{run_id}-status").as_bytes(),
         "status",
         telemetry_encode_request(ACTION_READ_STATUS, |_out| {}),

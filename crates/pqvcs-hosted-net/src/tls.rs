@@ -558,10 +558,11 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
     /// Binds the listener, validating the TLS configuration before any accept.
     pub fn bind(config: TlsServiceConfig, handler: H) -> Result<Self, TransportError> {
         let server = server_config(&config.trust, &config.service_material)?;
-        // Enroll every framed peer identity in the pin domain and vice versa.
+        // Enroll every framed peer identity in the pin domain with matching role.
         for peer in &config.framed.peers {
-            if !config.trust.pins.contains_key(&peer.identity) {
-                return Err(TransportError::AuthenticationFailed);
+            match config.trust.pins.get(&peer.identity) {
+                Some(pin) if pin.role == peer.role => {}
+                _ => return Err(TransportError::AuthenticationFailed),
             }
         }
         let listener = TcpListener::bind(config.bind).map_err(io_err)?;
@@ -727,7 +728,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
         configure_socket(stream)?;
         let mut conn = ServerConnection::new(Arc::clone(server_config))
             .map_err(|_| TransportError::AuthenticationFailed)?;
-        let verified = (|| {
+        let verified = (|| -> Result<(String, PeerRole), TransportError> {
             conn.complete_io_bounded(stream, Deadline::after(Duration::from_secs(15)), cancel)
                 .inspect_err(|_| {
                     record.failure_phase = Some(TlsPhase::Handshake);
@@ -735,15 +736,18 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
             verify_negotiated(&conn, record).inspect_err(|_| {
                 record.failure_phase = Some(TlsPhase::Handshake);
             })?;
-            verify_leaf(&conn, trust, None, record).inspect_err(|_| {
+            let peer = verify_leaf(&conn, trust, None, record).inspect_err(|_| {
                 record.failure_phase = Some(TlsPhase::PeerVerification);
             })?;
-            Ok::<(), TransportError>(())
+            Ok(peer)
         })();
-        if let Err(error) = verified {
-            graceful_reject_server(&mut conn, stream, cancel);
-            return Err(error);
-        }
+        let (tls_identity, tls_role) = match verified {
+            Ok(peer) => peer,
+            Err(error) => {
+                graceful_reject_server(&mut conn, stream, cancel);
+                return Err(error);
+            }
+        };
         let mut framed = StreamOwned::new(conn, stream.try_clone().map_err(io_err)?);
         map_alert_unit(serve_framed_session(
             &mut framed,
@@ -751,6 +755,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
             handler,
             challenges,
             redeemed_nonces,
+            Some((tls_identity.as_str(), tls_role)),
             cancel,
         ))
     }
@@ -1826,5 +1831,67 @@ mod tests {
             .filter(|r| r.failure_phase.is_none() && r.pin_match)
             .count();
         assert_eq!(accepted, 4);
+    }
+
+    #[test]
+    fn m8_tls_mismatched_cert_and_framed_identity_is_refused() {
+        let world = world();
+        for (label, revoke_client) in [("active-peer-b", false), ("revoked-peer-b", true)] {
+            let mut trust = world.trust();
+            if revoke_client {
+                trust.revoked_leaf_digests.insert(world.client_digest);
+            }
+            let rig = start_service(&world, trust.clone());
+            let rig: &'static Rig = Box::leak(Box::new(rig));
+            let cancel = serve_background(&rig.listener);
+            // Present Peer A's (OPERATOR) valid mTLS certificate while claiming
+            // Peer B's (CLIENT) framed credential.
+            let mismatched = TlsClient::new(
+                rig.addr,
+                client_credential(),
+                &world.operator_material,
+                trust.clone(),
+                SERVICE,
+            )
+            .unwrap();
+            let error = exchange_once(&mismatched).unwrap_err();
+            assert_eq!(error, TransportError::AuthenticationFailed, "{label}");
+            cancel.cancel();
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(rig.dispatch_count.load(Ordering::SeqCst), 0, "{label}");
+            let records = rig.listener.observations().records();
+            assert_eq!(records.len(), 1, "{label}");
+            assert_eq!(records[0].peer_identity.as_deref(), Some(OPERATOR));
+            assert_eq!(records[0].role, Some(PeerRole::Operator));
+            assert_eq!(
+                records[0].failure_phase,
+                Some(TlsPhase::FrameExchange),
+                "{label}"
+            );
+            assert_eq!(records[0].detail, "authentication", "{label}");
+        }
+    }
+
+    #[test]
+    fn m8_tls_bind_rejects_pin_role_mismatch() {
+        let world = world();
+        let mut trust = world.trust();
+        trust.pins.get_mut(CLIENT).unwrap().role = PeerRole::Operator;
+        let config = TlsServiceConfig {
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            service_material: world.service_material.clone(),
+            trust,
+            framed: ServiceConfig {
+                bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+                challenge_lifetime: Duration::from_millis(30_000),
+                service_identity: SERVICE.into(),
+                peers: vec![client_credential(), operator_credential()],
+            },
+        };
+        let err = match TlsServiceListener::bind(config, echo_handler()) {
+            Ok(_) => panic!("expected bind to reject mismatched pin role"),
+            Err(err) => err,
+        };
+        assert_eq!(err, TransportError::AuthenticationFailed);
     }
 }

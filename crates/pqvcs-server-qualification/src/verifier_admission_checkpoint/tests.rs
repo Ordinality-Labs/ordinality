@@ -2,21 +2,13 @@
 // verifier/admission checkpoint evidence closure and intended-mutant refusal boundaries
 
 use super::*;
+use crate::test_fixtures::{freeze, TREE};
 
-const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
-const TREE: &str = "89abcdef0123456789abcdef0123456789abcdef";
 const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const SHA_C: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 const SHA_D: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 const SHA_E: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
-
-fn freeze() -> FreezeTree<'static> {
-    FreezeTree {
-        commit: COMMIT,
-        tree: TREE,
-    }
-}
 
 fn positive() -> PositiveEvidence<'static> {
     PositiveEvidence {
