@@ -13,8 +13,15 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from qualify_common import expect_condition as _expect  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 CONTRACT_PATH = REPO / "docs" / "m7" / "operations-contract.json"
@@ -171,11 +178,6 @@ def _load_json(path: Path) -> tuple[dict[str, Any] | None, list[str]]:
     if not isinstance(value, dict):
         return None, [f"{path.relative_to(REPO)} is not a JSON object"]
     return value, []
-
-
-def _expect(errors: list[str], condition: bool, message: str) -> None:
-    if not condition:
-        errors.append(message)
 
 
 def _expect_equal(errors: list[str], actual: Any, expected: Any, label: str) -> None:
