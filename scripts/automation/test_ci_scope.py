@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 CODEQL_WORKFLOW = ROOT / ".github" / "workflows" / "codeql.yml"
+CODEQL_CONFIG = ROOT / ".github" / "codeql" / "codeql-config.yml"
 ZERO_OID = "0" * 40
 
 
@@ -306,6 +307,39 @@ class CiScopeTest(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 out = self.run_classify_stdin(f"{path}\n", mode="codeql")
+                self.assertEqual(out["rust"], "true")
+                self.assertEqual(out["actions"], "false")
+
+    def test_classify_stdin_codeql_ignored_paths_skip_rust_but_keep_check_mode(self) -> None:
+        ignored_paths = (
+            "crates/pqvcs-cli/tests/integration.rs",
+            "crates/pqvcs-kernel/tests/nested/case.rs",
+            "crates/pqvcs-server-sim/src/lib.rs",
+            "crates/pqvcs-bench/benches/perf.rs",
+            "crates/pqvcs-e5-test-adapter/src/main.rs",
+            "crates/pqvcs-feature-qualification-adapter/src/main.rs",
+            "crates/pqvcs-nextest-adapter-common/src/lib.rs",
+            "crates/pqvcs-evidence-gate-adapter/src/main.rs",
+        )
+        for path in ignored_paths:
+            with self.subTest(path=path):
+                codeql_out = self.run_classify_stdin(f"{path}\n", mode="codeql")
+                self.assertEqual(codeql_out["rust"], "false")
+                self.assertEqual(codeql_out["actions"], "false")
+
+                check_out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(check_out["rust"], "true")
+                self.assertEqual(check_out["actions"], "false")
+
+    def test_classify_stdin_codeql_nested_src_tests_and_mixed_diffs_trigger_rust(self) -> None:
+        for paths in (
+            "crates/pqvcs-cli/src/tests/example.rs\n",
+            "crates/pqvcs-cli/tests/integration.rs\ncrates/pqvcs-kernel/src/lib.rs\n",
+            "crates/pqvcs-evidence-gate-adapter/src/main.rs\nsidecars/sentry-telemetry/src/main.rs\n",
+            "crates/pqvcs-nextest-adapter-common/src/lib.rs\ncrates/pqvcs-cli/src/tests/example.rs\n",
+        ):
+            with self.subTest(paths=paths):
+                out = self.run_classify_stdin(paths, mode="codeql")
                 self.assertEqual(out["rust"], "true")
                 self.assertEqual(out["actions"], "false")
 
@@ -1135,6 +1169,49 @@ elif "files" in payload:
                 step_lines,
                 f"codeql_scope Classify changed paths step missing: {expected}",
             )
+
+    def test_codeql_workflow_rust_target_cache_key_is_toolchain_scoped(self) -> None:
+        workflow_text = CODEQL_WORKFLOW.read_text(encoding="utf-8")
+        step_match = re.search(
+            r"^      - name: Restore CodeQL Rust extraction target cache\n(.*?)(?=^      - |\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(
+            step_match,
+            "missing Restore CodeQL Rust extraction target cache step in codeql.yml",
+        )
+        assert step_match is not None
+        step_lines = [line.strip() for line in step_match.group(1).splitlines()]
+        self.assertIn(
+            "key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}",
+            step_lines,
+        )
+        self.assertIn(
+            "codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-",
+            step_lines,
+        )
+        self.assertNotIn(
+            "codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-",
+            step_lines,
+        )
+
+    def test_codeql_config_excludes_non_production_ci_adapter_crates(self) -> None:
+        config_lines = [
+            line.strip()
+            for line in CODEQL_CONFIG.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        for expected in (
+            "- crates/*/tests/**",
+            "- crates/pqvcs-server-sim/**",
+            "- crates/pqvcs-bench/**",
+            "- crates/pqvcs-e5-test-adapter/**",
+            "- crates/pqvcs-feature-qualification-adapter/**",
+            "- crates/pqvcs-nextest-adapter-common/**",
+            "- crates/pqvcs-evidence-gate-adapter/**",
+        ):
+            self.assertIn(expected, config_lines)
 
 
 if __name__ == "__main__":
