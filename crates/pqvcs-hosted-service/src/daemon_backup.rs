@@ -1690,9 +1690,9 @@ mod tests {
         let dir = root("readonly-zero-retries");
         let _ = fs::remove_dir_all(&dir);
         let receipt_secret = [7u8; 32];
-        let scope = [6u8; 48];
         let wire = pqvcs_hosted_net::HostedScope::new([1; 16], [1; 16], [1; 16], [1; 16], "target")
             .unwrap();
+        let scope = canonical_scope_digest(&wire);
 
         let daemon = BackupCustodyDaemon::new(dir.clone(), &receipt_secret).unwrap();
         let signed_floors = test_signed_floors(scope, 1);
@@ -1702,13 +1702,16 @@ mod tests {
             encode_bytes_field(out, &encode_signed_safety_floors(&signed_floors));
         });
         daemon
-            .handle_request(&HostedRequest {
-                scope: wire.clone(),
-                operation: "archive".into(),
-                request_id: b"seed-floors".to_vec(),
-                expected_revision: 0,
-                payload: put_floors_payload,
-            })
+            .handle_request(
+                "actor",
+                &HostedRequest {
+                    scope: wire.clone(),
+                    operation: "archive".into(),
+                    request_id: b"seed-floors".to_vec(),
+                    expected_revision: 0,
+                    payload: put_floors_payload,
+                },
+            )
             .unwrap();
         assert_eq!(retry_file_count(&dir), 1);
 
@@ -1796,9 +1799,9 @@ mod tests {
                 expected_revision: 0,
                 payload,
             };
-            let first = daemon_direct.handle_request(&req).unwrap();
+            let first = daemon_direct.handle_request("actor", &req).unwrap();
             assert_eq!(first.outcome, "host-accepted");
-            let second = daemon_direct.handle_request(&req).unwrap();
+            let second = daemon_direct.handle_request("actor", &req).unwrap();
             assert_eq!(second.outcome, "host-accepted");
             assert_eq!(second.result, first.result);
         }
@@ -1816,10 +1819,10 @@ mod tests {
         let dir = root("mutating-and-restore-verify-retries");
         let _ = fs::remove_dir_all(&dir);
         let daemon = BackupCustodyDaemon::new(dir.clone(), &[7; 32]).unwrap();
-        let scope = [8u8; 48];
-        let snapshot_id = [9u8; 48];
         let wire = pqvcs_hosted_net::HostedScope::new([1; 16], [1; 16], [1; 16], [1; 16], "target")
             .unwrap();
+        let scope = canonical_scope_digest(&wire);
+        let snapshot_id = [9u8; 48];
 
         let mut expected_retries = 0usize;
         let mut assert_retry_contract =
@@ -1831,12 +1834,12 @@ mod tests {
                     expected_revision: 0,
                     payload,
                 };
-                let first = daemon.handle_request(&req).unwrap();
+                let first = daemon.handle_request("actor", &req).unwrap();
                 assert_eq!(first.outcome, "host-accepted");
                 expected_retries += 1;
                 assert_eq!(retry_file_count(&dir), expected_retries);
 
-                let retry = daemon.handle_request(&req).unwrap();
+                let retry = daemon.handle_request("actor", &req).unwrap();
                 assert_eq!(retry.outcome, "host-inert-retry");
                 assert_eq!(retry.result, first.result);
                 assert_eq!(retry_file_count(&dir), expected_retries);
@@ -1849,7 +1852,7 @@ mod tests {
                     payload: conflicting_payload,
                 };
                 let err = daemon
-                    .handle_request(&conflict)
+                    .handle_request("actor", &conflict)
                     .expect_err("conflicting payload for same request_id must fail");
                 assert_eq!(
                     err,
@@ -1948,13 +1951,16 @@ mod tests {
         // reusing a mutating request_id returns ERR_M8_BACKUP_REQUEST_CONFLICT,
         // while a fresh request_id fails before write_retry.
         let malformed_reuse = daemon
-            .handle_request(&HostedRequest {
-                scope: wire.clone(),
-                operation: "archive".into(),
-                request_id: b"req-put-key".to_vec(),
-                expected_revision: 0,
-                payload: b"not-a-valid-backup-request".to_vec(),
-            })
+            .handle_request(
+                "actor",
+                &HostedRequest {
+                    scope: wire.clone(),
+                    operation: "archive".into(),
+                    request_id: b"req-put-key".to_vec(),
+                    expected_revision: 0,
+                    payload: b"not-a-valid-backup-request".to_vec(),
+                },
+            )
             .expect_err("malformed payload reusing mutating request_id must hit conflict check");
         assert_eq!(
             malformed_reuse,
@@ -1962,13 +1968,16 @@ mod tests {
         );
 
         let unknown_action = daemon
-            .handle_request(&HostedRequest {
-                scope: wire,
-                operation: "archive".into(),
-                request_id: b"req-unknown-action".to_vec(),
-                expected_revision: 0,
-                payload: encode_request(999, |_| {}),
-            })
+            .handle_request(
+                "actor",
+                &HostedRequest {
+                    scope: wire,
+                    operation: "archive".into(),
+                    request_id: b"req-unknown-action".to_vec(),
+                    expected_revision: 0,
+                    payload: encode_request(999, |_| {}),
+                },
+            )
             .expect_err("unknown action must fail");
         assert!(matches!(unknown_action, TransportError::MalformedFrame(_)));
         assert_eq!(retry_file_count(&dir), expected_retries);
