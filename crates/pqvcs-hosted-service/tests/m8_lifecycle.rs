@@ -1082,3 +1082,814 @@ fn m8_lifecycle_expiry_before_cutoff_exact_and_plus_one_millisecond() {
         HostOutcome::RetentionExpired
     ));
 }
+
+mod f2_transactional_lifecycle {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use aws_lc_rs::digest::{digest, SHA384};
+    use pqvcs_hosted_service::{
+        ControlPlaneOperationsAudit, LifecycleTransactionContext, ARCHIVE_STATE_SUBJECT,
+    };
+    use pqvcs_hosted_store::transaction::{
+        CommitInput, FencedCommitReceipt, FencedResolution, FencedTransactionStore,
+        ImmutableObject, ImmutableWriteReceipt, OperationIntent, TransactionCoverage,
+    };
+    use pqvcs_hosted_store::HostedAuditReplay;
+    use pqvcs_server_core::hosted_operations::{AuditAction, AuditChain, AuditEvent};
+    use pqvcs_server_core::storage::StoragePath;
+
+    fn sha384(bytes: &[u8]) -> [u8; 48] {
+        let d = digest(&SHA384, bytes);
+        let mut out = [0u8; 48];
+        out.copy_from_slice(d.as_ref());
+        out
+    }
+
+    #[derive(Debug, Default)]
+    struct SharedTxLifecycleState {
+        archive: SimArchiveStore,
+        fence_seq: u64,
+        state: Option<StateSnapshot>,
+        time_state: Option<StateSnapshot>,
+        audit_rows: Vec<Vec<u8>>,
+        pending: BTreeMap<(Vec<u8>, Vec<u8>), (OperationIntent, u64)>,
+        committed: BTreeMap<(Vec<u8>, Vec<u8>), (OperationIntent, FencedCommitReceipt)>,
+        fail_next_commit: bool,
+    }
+
+    #[derive(Debug, Clone, Default)]
+    struct SharedTxLifecycleStore {
+        inner: Arc<Mutex<SharedTxLifecycleState>>,
+    }
+
+    impl SharedTxLifecycleStore {
+        fn audit_rows(&self) -> Vec<Vec<u8>> {
+            self.inner.lock().unwrap().audit_rows.clone()
+        }
+
+        fn state_revision(&self) -> u64 {
+            self.inner
+                .lock()
+                .unwrap()
+                .state
+                .as_ref()
+                .map_or(0, |s| s.revision)
+        }
+
+        fn inject_commit_failure(&self) {
+            self.inner.lock().unwrap().fail_next_commit = true;
+        }
+    }
+
+    impl HostedArchiveStore for SharedTxLifecycleStore {
+        fn stage_package(
+            &mut self,
+            scope: &HostedScope,
+            id: &[u8; 48],
+            bytes: &[u8],
+        ) -> Result<(), StorageFailure> {
+            self.inner
+                .lock()
+                .unwrap()
+                .archive
+                .stage_package(scope, id, bytes)
+        }
+        fn sync_staged_package(
+            &mut self,
+            scope: &HostedScope,
+            id: &[u8; 48],
+        ) -> Result<(), StorageFailure> {
+            self.inner
+                .lock()
+                .unwrap()
+                .archive
+                .sync_staged_package(scope, id)
+        }
+        fn read_staged_package(
+            &mut self,
+            scope: &HostedScope,
+            id: &[u8; 48],
+        ) -> Result<Vec<u8>, StorageFailure> {
+            self.inner
+                .lock()
+                .unwrap()
+                .archive
+                .read_staged_package(scope, id)
+        }
+        fn publish_package_no_replace(
+            &mut self,
+            scope: &HostedScope,
+            id: &[u8; 48],
+            bytes: &[u8],
+        ) -> Result<bool, StorageFailure> {
+            self.inner
+                .lock()
+                .unwrap()
+                .archive
+                .publish_package_no_replace(scope, id, bytes)
+        }
+        fn sync_package_parent(
+            &mut self,
+            scope: &HostedScope,
+            id: &[u8; 48],
+        ) -> Result<(), StorageFailure> {
+            self.inner
+                .lock()
+                .unwrap()
+                .archive
+                .sync_package_parent(scope, id)
+        }
+        fn read_published_package(
+            &mut self,
+            scope: &HostedScope,
+            id: &[u8; 48],
+        ) -> Result<Vec<u8>, StorageFailure> {
+            self.inner
+                .lock()
+                .unwrap()
+                .archive
+                .read_published_package(scope, id)
+        }
+        fn delete_package(
+            &mut self,
+            scope: &HostedScope,
+            id: &[u8; 48],
+        ) -> Result<(), StorageFailure> {
+            self.inner.lock().unwrap().archive.delete_package(scope, id)
+        }
+    }
+
+    impl HostedStateStore for SharedTxLifecycleStore {
+        fn load(&mut self, subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
+            let guard = self.inner.lock().unwrap();
+            if subject == pqvcs_hosted_service::ARCHIVE_TIME_SUBJECT {
+                Ok(guard.time_state.clone())
+            } else {
+                Ok(guard.state.clone())
+            }
+        }
+
+        fn commit(
+            &mut self,
+            subject: &[u8],
+            expected_revision: u64,
+            expected_fence: FenceToken,
+            next_fence: FenceToken,
+            state: &[u8],
+            _audit: &[u8],
+            _outbox: &[Vec<u8>],
+        ) -> Result<StateCommit, StorageFailure> {
+            let mut guard = self.inner.lock().unwrap();
+            let slot = if subject == pqvcs_hosted_service::ARCHIVE_TIME_SUBJECT {
+                &mut guard.time_state
+            } else {
+                &mut guard.state
+            };
+            let (rev, fence) = slot
+                .as_ref()
+                .map_or((0, FenceToken::new(0)), |s| (s.revision, s.fence));
+            if rev != expected_revision {
+                return Err(StorageFailure::GenerationMismatch {
+                    expected: expected_revision,
+                    actual: rev,
+                });
+            }
+            if fence != expected_fence {
+                return Err(StorageFailure::FenceMismatch {
+                    expected: expected_fence.get(),
+                    actual: fence.get(),
+                });
+            }
+            let next_rev = rev + 1;
+            *slot = Some(StateSnapshot {
+                revision: next_rev,
+                fence: next_fence,
+                bytes: state.to_vec(),
+            });
+            Ok(StateCommit {
+                revision: next_rev,
+                fence: next_fence,
+            })
+        }
+
+        fn load_journal(
+            &mut self,
+            subject: &[u8],
+        ) -> Result<Option<JournalSnapshot>, StorageFailure> {
+            Ok(self.load(subject)?.map(|head| JournalSnapshot {
+                head,
+                entries: Vec::new(),
+            }))
+        }
+
+        fn append_journal(
+            &mut self,
+            _subject: &[u8],
+            _expected_revision: u64,
+            _expected_fence: FenceToken,
+            _next_fence: FenceToken,
+            _head: &[u8],
+            _event: &[u8],
+            _audit: &[u8],
+            _outbox: &[Vec<u8>],
+        ) -> Result<StateCommit, StorageFailure> {
+            Err(StorageFailure::PermissionDenied)
+        }
+
+        fn resolve(
+            &mut self,
+            _operation: &[u8],
+            _request_id: &[u8],
+        ) -> Result<PendingResolution, StorageFailure> {
+            Ok(PendingResolution::Absent)
+        }
+
+        fn reserve_pending(
+            &mut self,
+            _operation: &[u8],
+            _request_id: &[u8],
+            _key_input: &[u8],
+            _request_digest: [u8; 48],
+        ) -> Result<(), StorageFailure> {
+            Ok(())
+        }
+
+        fn complete_pending(
+            &mut self,
+            _operation: &[u8],
+            _request_id: &[u8],
+            _request_digest: [u8; 48],
+            _result: &[u8],
+            _audit: &[u8],
+            _outbox: &[Vec<u8>],
+        ) -> Result<(), StorageFailure> {
+            Ok(())
+        }
+    }
+
+    impl HostedAuditReplay for SharedTxLifecycleStore {
+        fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
+            assert_eq!(subject, ARCHIVE_STATE_SUBJECT);
+            Ok(self.inner.lock().unwrap().audit_rows.clone())
+        }
+    }
+
+    impl FencedTransactionStore for SharedTxLifecycleStore {
+        fn resolve_operation(
+            &mut self,
+            operation: &[u8],
+            request_id: &[u8],
+        ) -> Result<FencedResolution, StorageFailure> {
+            let guard = self.inner.lock().unwrap();
+            let key = (operation.to_vec(), request_id.to_vec());
+            if let Some((intent, receipt)) = guard.committed.get(&key) {
+                return Ok(FencedResolution::Committed {
+                    intent: intent.clone(),
+                    receipt: Box::new(receipt.clone()),
+                });
+            }
+            if let Some((intent, fence)) = guard.pending.get(&key) {
+                return Ok(FencedResolution::Pending {
+                    intent: intent.clone(),
+                    reservation_fence: *fence,
+                });
+            }
+            Ok(FencedResolution::Absent)
+        }
+
+        fn reserve_operation(
+            &mut self,
+            intent: &OperationIntent,
+            commit: &CommitInput,
+        ) -> Result<(), StorageFailure> {
+            let mut guard = self.inner.lock().unwrap();
+            let (rev, fence) = guard
+                .state
+                .as_ref()
+                .map_or((0, 0), |s| (s.revision, s.fence.get()));
+            if rev != commit.expected_revision {
+                return Err(StorageFailure::GenerationMismatch {
+                    expected: commit.expected_revision,
+                    actual: rev,
+                });
+            }
+            if fence != commit.expected_fence.get() {
+                return Err(StorageFailure::FenceMismatch {
+                    expected: commit.expected_fence.get(),
+                    actual: fence,
+                });
+            }
+            guard.fence_seq += 1;
+            let res_fence = guard.fence_seq;
+            let key = (intent.operation.clone(), intent.request_id.clone());
+            guard.pending.insert(key, (intent.clone(), res_fence));
+            Ok(())
+        }
+
+        fn abort_pending_operation(
+            &mut self,
+            operation: &[u8],
+            request_id: &[u8],
+            reservation_fence: u64,
+        ) -> Result<(), StorageFailure> {
+            let mut guard = self.inner.lock().unwrap();
+            let key = (operation.to_vec(), request_id.to_vec());
+            if let Some((_, fence)) = guard.pending.get(&key) {
+                if *fence == reservation_fence {
+                    guard.pending.remove(&key);
+                }
+            }
+            Ok(())
+        }
+
+        fn write_no_replace(
+            &mut self,
+            _path: &StoragePath,
+            bytes: &[u8],
+        ) -> Result<ImmutableWriteReceipt, StorageFailure> {
+            Ok(ImmutableWriteReceipt {
+                digest: sha384(bytes),
+                generation: 1,
+                fence: FenceToken::new(1),
+                existed: false,
+            })
+        }
+
+        fn delete_no_replace(
+            &mut self,
+            _path: &StoragePath,
+            _generation: u64,
+            _fence: FenceToken,
+        ) -> Result<(), StorageFailure> {
+            Ok(())
+        }
+
+        fn commit_operation(
+            &mut self,
+            intent: &OperationIntent,
+            _objects: &[ImmutableObject],
+            commit: &CommitInput,
+        ) -> Result<FencedCommitReceipt, StorageFailure> {
+            let mut guard = self.inner.lock().unwrap();
+            if guard.fail_next_commit {
+                guard.fail_next_commit = false;
+                let key = (intent.operation.clone(), intent.request_id.clone());
+                guard.pending.remove(&key);
+                return Err(StorageFailure::Timeout);
+            }
+            let (rev, fence) = guard
+                .state
+                .as_ref()
+                .map_or((0, 0), |s| (s.revision, s.fence.get()));
+            if rev != commit.expected_revision {
+                return Err(StorageFailure::GenerationMismatch {
+                    expected: commit.expected_revision,
+                    actual: rev,
+                });
+            }
+            if fence != commit.expected_fence.get() {
+                return Err(StorageFailure::FenceMismatch {
+                    expected: commit.expected_fence.get(),
+                    actual: fence,
+                });
+            }
+            guard.fence_seq += 1;
+            let next_rev = rev + 1;
+            let next_fence = guard.fence_seq;
+            guard.state = Some(StateSnapshot {
+                revision: next_rev,
+                fence: FenceToken::new(next_fence),
+                bytes: commit.state.clone(),
+            });
+            guard.audit_rows.push(commit.audit.clone());
+            let receipt = FencedCommitReceipt {
+                revision: next_rev,
+                fence: FenceToken::new(next_fence),
+                result: commit.result.clone(),
+                state_digest: sha384(&commit.state),
+                audit_digest: sha384(&commit.audit),
+                outbox_digest: [0; 48],
+                quota_digest: [0; 48],
+                effect_digest: sha384(&commit.state),
+            };
+            let key = (intent.operation.clone(), intent.request_id.clone());
+            guard.pending.remove(&key);
+            guard
+                .committed
+                .insert(key, (intent.clone(), receipt.clone()));
+            Ok(receipt)
+        }
+    }
+
+    #[derive(Clone)]
+    struct ToggleCoverage {
+        allow: Arc<AtomicBool>,
+        checks: Arc<AtomicUsize>,
+    }
+
+    impl ToggleCoverage {
+        fn new(allow: bool) -> Self {
+            Self {
+                allow: Arc::new(AtomicBool::new(allow)),
+                checks: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn set_allow(&self, allow: bool) {
+            self.allow.store(allow, Ordering::SeqCst);
+        }
+
+        fn checks(&self) -> usize {
+            self.checks.load(Ordering::SeqCst)
+        }
+    }
+
+    impl TransactionCoverage for ToggleCoverage {
+        fn covers_commit(&mut self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
+            self.checks.fetch_add(1, Ordering::SeqCst);
+            Ok(self.allow.load(Ordering::SeqCst))
+        }
+    }
+
+    fn open_tx_worker(
+        store: SharedTxLifecycleStore,
+        coverage: ToggleCoverage,
+        commit_time_ms: u64,
+    ) -> LifecycleWorker<SharedTxLifecycleStore> {
+        let mut worker = LifecycleWorker::new(store.clone());
+        let audit = ControlPlaneOperationsAudit::new([7u8; 48], commit_time_ms).unwrap();
+        worker
+            .install_transaction_coordinator(store, coverage, audit)
+            .expect("install lifecycle transaction coordinator");
+        worker
+    }
+
+    fn set_ctx(
+        worker: &mut LifecycleWorker<SharedTxLifecycleStore>,
+        actor: &str,
+        scope: &HostedScope,
+        tag: &[u8],
+    ) {
+        worker.set_transaction_context(LifecycleTransactionContext {
+            actor: actor.to_owned(),
+            scope: scope.clone(),
+            request_digest: sha384(tag),
+        });
+    }
+
+    #[test]
+    fn f2_lifecycle_ordinary_flow_commits_effect_and_audit_atomically_and_replays_after_restart() {
+        let fixture = exit_fixture(50, EXIT_CANCEL_EXPORT_LONG);
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut worker = open_tx_worker(store.clone(), coverage.clone(), EXIT_NOW);
+        let input = input(&fixture.scope);
+        let expected_inv = expected(&input);
+
+        // 1. Ordinary archive commits state + canonical AuditEvent atomically (rev 1).
+        set_ctx(&mut worker, "client-1", &fixture.scope, b"arch-1");
+        let archived = worker
+            .retain_proof_set_checked(
+                fixture.client,
+                &request("f2-arch-1"),
+                &input,
+                interval(EXIT_NOW, EXIT_NOW),
+                &fixture.scopes,
+                &expected_inv,
+            )
+            .unwrap();
+        let HostOutcome::Accepted(receipt) = archived else {
+            panic!("expected archive Accepted, got {archived:?}");
+        };
+        assert_eq!(store.state_revision(), 1);
+        assert_eq!(store.audit_rows().len(), 1);
+        assert_eq!(coverage.checks(), 1);
+
+        // Exact retry returns InertRetry with custody check and zero duplicate rows.
+        set_ctx(&mut worker, "client-1", &fixture.scope, b"arch-1");
+        let retry = worker
+            .retain_proof_set_checked(
+                fixture.client,
+                &request("f2-arch-1"),
+                &input,
+                interval(EXIT_NOW, EXIT_NOW),
+                &fixture.scopes,
+                &expected_inv,
+            )
+            .unwrap();
+        assert!(matches!(retry, HostOutcome::InertRetry(_)));
+        assert_eq!(store.state_revision(), 1);
+        assert_eq!(store.audit_rows().len(), 1);
+        assert_eq!(coverage.checks(), 2);
+
+        // 2. Ordinary export commits state + canonical AuditEvent atomically (rev 2).
+        set_ctx(&mut worker, "client-1", &fixture.scope, b"exp-1");
+        let exported = worker
+            .create_export_checked(
+                fixture.client,
+                &request("f2-exp-1"),
+                &fixture.scope,
+                &[receipt.proof_id],
+                interval(EXIT_NOW + 10, EXIT_NOW + 10),
+                &fixture.scopes,
+            )
+            .unwrap();
+        assert!(matches!(exported, HostOutcome::Accepted(_)));
+        assert_eq!(store.state_revision(), 2);
+        assert_eq!(store.audit_rows().len(), 2);
+        assert_eq!(coverage.checks(), 3);
+
+        // Download is read-only: no state or audit append.
+        let downloaded = worker
+            .download_export_checked(
+                fixture.client,
+                &fixture.scope,
+                &request("f2-exp-1"),
+                interval(EXIT_NOW + 20, EXIT_NOW + 20),
+                &fixture.scopes,
+            )
+            .unwrap();
+        assert!(matches!(downloaded, HostOutcome::InertRetry(_)));
+        assert_eq!(store.state_revision(), 2);
+        assert_eq!(store.audit_rows().len(), 2);
+
+        // 3. Restart worker: replays durable ARCHIVE_STATE_SUBJECT audit chain.
+        drop(worker);
+        let mut restarted = open_tx_worker(store.clone(), coverage.clone(), EXIT_NOW + 100);
+
+        // 4. Ordinary cancel after restart chains onto rev 2 -> rev 3.
+        set_ctx(&mut restarted, "admin-1", &fixture.scope, b"cancel-1");
+        let cancelled = restarted
+            .cancel_exports_checked(
+                fixture.admin,
+                &request("f2-cancel-1"),
+                &fixture.scope,
+                interval(EXIT_NOW + 100, EXIT_NOW + 100),
+                &fixture.scopes,
+            )
+            .unwrap();
+        assert!(matches!(cancelled, HostOutcome::Accepted(_)));
+        assert_eq!(store.state_revision(), 3);
+        assert_eq!(store.audit_rows().len(), 3);
+
+        // 5. Ordinary purge after expiry chains onto rev 3 -> rev 4.
+        let purge_time = receipt.expires_at_ms + 3_600_001;
+        set_ctx(&mut restarted, "operator-1", &fixture.scope, b"purge-1");
+        let purged = restarted
+            .run_purge_checked(
+                &request("f2-purge-1"),
+                &fixture.scope,
+                interval(purge_time, purge_time),
+            )
+            .unwrap();
+        assert!(matches!(purged, HostOutcome::Accepted(_)));
+        assert_eq!(store.state_revision(), 4);
+        assert_eq!(store.audit_rows().len(), 4);
+        assert_eq!(coverage.checks(), 5);
+
+        // Verify unbroken AuditChain::replay over all durable ARCHIVE_STATE_SUBJECT rows.
+        let events: Vec<AuditEvent> = store
+            .audit_rows()
+            .iter()
+            .map(|row| AuditEvent::decode(row).expect("decode canonical audit event"))
+            .collect();
+        let chain = AuditChain::replay(&events).expect("unbroken lifecycle audit chain");
+        assert_eq!(chain.event_count(), 4);
+        let actions: Vec<AuditAction> = events.iter().map(|e| e.fact().action).collect();
+        assert_eq!(
+            actions,
+            vec![
+                AuditAction::Archive,
+                AuditAction::Export,
+                AuditAction::Lifecycle,
+                AuditAction::Purge,
+            ]
+        );
+        let expected_subject = sha384(ARCHIVE_STATE_SUBJECT);
+        for (idx, event) in events.iter().enumerate() {
+            assert_eq!(event.fact().subject_digest, expected_subject);
+            assert_eq!(event.fact().revision, (idx as u64) + 1);
+        }
+    }
+
+    #[test]
+    fn f2_lifecycle_denials_leave_zero_accepted_effects_audit_or_custody() {
+        let fixture = exit_fixture(51, EXIT_CANCEL_EXPORT_LONG);
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut worker = open_tx_worker(store.clone(), coverage.clone(), EXIT_NOW);
+        let valid_input = input(&fixture.scope);
+        let valid_expected = expected(&valid_input);
+
+        let outsider = HostedCaller {
+            team_id: Some(fixture.scope.team_id),
+            principal_id: [0xee; 16],
+        };
+
+        // 1. Unauthorized archive -> DenyScope, zero effects/audit/custody.
+        set_ctx(&mut worker, "outsider", &fixture.scope, b"deny-arch");
+        let deny_arch = worker
+            .retain_proof_set_checked(
+                outsider,
+                &request("f2-deny-arch"),
+                &valid_input,
+                interval(1_000, 1_000),
+                &fixture.scopes,
+                &valid_expected,
+            )
+            .unwrap();
+        assert!(matches!(deny_arch, HostOutcome::DenyScope));
+        assert_eq!(store.state_revision(), 0);
+        assert!(store.audit_rows().is_empty());
+        assert_eq!(coverage.checks(), 0);
+
+        // 2. Unauthorized export -> DenyScope, zero effects/audit/custody.
+        set_ctx(&mut worker, "outsider", &fixture.scope, b"deny-exp");
+        let deny_exp = worker
+            .create_export_checked(
+                outsider,
+                &request("f2-deny-exp"),
+                &fixture.scope,
+                &[[1u8; 48]],
+                interval(1_000, 1_000),
+                &fixture.scopes,
+            )
+            .unwrap();
+        assert!(matches!(deny_exp, HostOutcome::DenyScope));
+        assert_eq!(store.state_revision(), 0);
+        assert!(store.audit_rows().is_empty());
+        assert_eq!(coverage.checks(), 0);
+
+        // 3. Unauthorized cancel -> DenyScope, zero effects/audit/custody.
+        set_ctx(&mut worker, "outsider", &fixture.scope, b"deny-cancel");
+        let deny_cancel = worker
+            .cancel_exports_checked(
+                outsider,
+                &request("f2-deny-cancel"),
+                &fixture.scope,
+                interval(1_000, 1_000),
+                &fixture.scopes,
+            )
+            .unwrap();
+        assert!(matches!(deny_cancel, HostOutcome::DenyScope));
+        assert_eq!(store.state_revision(), 0);
+        assert!(store.audit_rows().is_empty());
+        assert_eq!(coverage.checks(), 0);
+
+        // 4. Malformed inventory mismatch -> Err, zero effects/audit/custody.
+        let mut bad_expected = valid_expected.clone();
+        bad_expected.aggregate_bytes = bad_expected.aggregate_bytes.saturating_add(1);
+        set_ctx(&mut worker, "client-1", &fixture.scope, b"bad-inv");
+        assert!(worker
+            .retain_proof_set_checked(
+                fixture.client,
+                &request("f2-bad-inv"),
+                &valid_input,
+                interval(1_000, 1_000),
+                &fixture.scopes,
+                &bad_expected,
+            )
+            .is_err());
+        assert_eq!(store.state_revision(), 0);
+        assert!(store.audit_rows().is_empty());
+        assert_eq!(coverage.checks(), 0);
+
+        // 5. Accept one valid archive, then reuse its request_id with a
+        // different request digest -> Conflict with zero additional rows.
+        set_ctx(&mut worker, "client-1", &fixture.scope, b"valid-1");
+        let ok = worker
+            .retain_proof_set_checked(
+                fixture.client,
+                &request("f2-conflict-id"),
+                &valid_input,
+                interval(1_000, 1_000),
+                &fixture.scopes,
+                &valid_expected,
+            )
+            .unwrap();
+        assert!(matches!(ok, HostOutcome::Accepted(_)));
+        assert_eq!(store.state_revision(), 1);
+        assert_eq!(store.audit_rows().len(), 1);
+        assert_eq!(coverage.checks(), 1);
+
+        set_ctx(
+            &mut worker,
+            "client-1",
+            &fixture.scope,
+            b"different-payload",
+        );
+        let conflict = worker
+            .retain_proof_set_checked(
+                fixture.client,
+                &request("f2-conflict-id"),
+                &valid_input,
+                interval(1_000, 1_000),
+                &fixture.scopes,
+                &valid_expected,
+            )
+            .unwrap();
+        assert!(matches!(conflict, HostOutcome::Conflict));
+        assert_eq!(store.state_revision(), 1);
+        assert_eq!(store.audit_rows().len(), 1);
+        assert_eq!(coverage.checks(), 1);
+    }
+
+    #[test]
+    fn f2_lifecycle_commit_failure_persists_no_state_audit_or_custody() {
+        let fixture = exit_fixture(52, EXIT_CANCEL_EXPORT_LONG);
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut worker = open_tx_worker(store.clone(), coverage.clone(), EXIT_NOW);
+        let valid_input = input(&fixture.scope);
+        let valid_expected = expected(&valid_input);
+
+        store.inject_commit_failure();
+        set_ctx(&mut worker, "client-1", &fixture.scope, b"fail-commit");
+        let failed = worker
+            .retain_proof_set_checked(
+                fixture.client,
+                &request("f2-fail-commit"),
+                &valid_input,
+                interval(1_000, 1_000),
+                &fixture.scopes,
+                &valid_expected,
+            )
+            .unwrap();
+        assert!(matches!(failed, HostOutcome::Indeterminate));
+        assert_eq!(store.state_revision(), 0);
+        assert!(store.audit_rows().is_empty());
+        assert_eq!(coverage.checks(), 0);
+
+        // Subsequent archive succeeds cleanly at rev 1.
+        set_ctx(&mut worker, "client-1", &fixture.scope, b"after-fail");
+        let ok = worker
+            .retain_proof_set_checked(
+                fixture.client,
+                &request("f2-after-fail"),
+                &valid_input,
+                interval(1_000, 1_000),
+                &fixture.scopes,
+                &valid_expected,
+            )
+            .unwrap();
+        assert!(matches!(ok, HostOutcome::Accepted(_)));
+        assert_eq!(store.state_revision(), 1);
+        assert_eq!(store.audit_rows().len(), 1);
+        assert_eq!(coverage.checks(), 1);
+    }
+
+    #[test]
+    fn f2_lifecycle_mandatory_custody_gates_acknowledgement_and_reconciles_on_retry() {
+        let fixture = exit_fixture(53, EXIT_CANCEL_EXPORT_LONG);
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(false);
+        let mut worker = open_tx_worker(store.clone(), coverage.clone(), EXIT_NOW);
+        let valid_input = input(&fixture.scope);
+        let valid_expected = expected(&valid_input);
+
+        // Custody fails -> must withhold Accepted and return Indeterminate.
+        set_ctx(&mut worker, "client-1", &fixture.scope, b"custody-gate");
+        let first = worker
+            .retain_proof_set_checked(
+                fixture.client,
+                &request("f2-custody-gate"),
+                &valid_input,
+                interval(1_000, 1_000),
+                &fixture.scopes,
+                &valid_expected,
+            )
+            .unwrap();
+        assert!(matches!(first, HostOutcome::Indeterminate));
+        assert_eq!(coverage.checks(), 1);
+        assert_eq!(store.state_revision(), 1);
+        assert_eq!(store.audit_rows().len(), 1);
+
+        // Once custody recovers, exact retry reconciles cleanly as InertRetry
+        // with zero duplicate state or audit rows.
+        coverage.set_allow(true);
+        set_ctx(&mut worker, "client-1", &fixture.scope, b"custody-gate");
+        let retry = worker
+            .retain_proof_set_checked(
+                fixture.client,
+                &request("f2-custody-gate"),
+                &valid_input,
+                interval(1_000, 1_000),
+                &fixture.scopes,
+                &valid_expected,
+            )
+            .unwrap();
+        assert!(matches!(retry, HostOutcome::InertRetry(_)));
+        assert_eq!(coverage.checks(), 2);
+        assert_eq!(store.state_revision(), 1);
+        assert_eq!(store.audit_rows().len(), 1);
+        let events: Vec<AuditEvent> = store
+            .audit_rows()
+            .iter()
+            .map(|row| AuditEvent::decode(row).unwrap())
+            .collect();
+        let chain = AuditChain::replay(&events).expect("valid audit chain after custody retry");
+        assert_eq!(chain.event_count(), 1);
+    }
+}

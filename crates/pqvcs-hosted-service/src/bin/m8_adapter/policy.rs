@@ -228,12 +228,15 @@ fn verify_and_activate_policy(
     }
 }
 
-fn enrolled_scope_service(scope: &CoreScope) -> Result<(HostedScopeService, HostedCaller), String> {
+fn enrolled_scope_service(
+    scope: &CoreScope,
+    trusted_policy_publisher: [u8; 48],
+) -> Result<(HostedScopeService, HostedCaller), String> {
     let mut service = HostedScopeService::new();
     let actor = [0x11u8; 16];
     let preview = EnrollmentPreview {
         scope: scope.clone(),
-        trusted_policy_publisher: [0x12u8; 48],
+        trusted_policy_publisher,
         requested_grants: BTreeSet::from([
             HostedGrant::PolicyPublisher,
             HostedGrant::EnrolledReader,
@@ -498,7 +501,7 @@ fn execute_pol_002(
         .map_err(|err| format!("ERR_M8_ADAPTER_CASE: keygen failed: {err}"))?;
     let wrong_key = KeyPair::generate(Profile::Strict)
         .map_err(|err| format!("ERR_M8_ADAPTER_CASE: wrong keygen failed: {err}"))?;
-    let (mut scope_svc, caller) = enrolled_scope_service(&core_scope)?;
+    let (mut scope_svc, caller) = enrolled_scope_service(&core_scope, *key.key_id().as_bytes())?;
 
     let v1 = build_signed_policy(
         &key,
@@ -892,7 +895,7 @@ fn execute_pol_004(
     };
 
     // Negative control 2: distribution-moves-git (read_policy is read-only and moves zero Git refs)
-    let (mut scope_svc, caller) = enrolled_scope_service(&core_scope)?;
+    let (mut scope_svc, caller) = enrolled_scope_service(&core_scope, *key.key_id().as_bytes())?;
     let rid = HostedRequestId::new(format!("pol4-read-{run_id}").into_bytes())
         .map_err(|err| format!("ERR_M8_ADAPTER_CASE: rid failed: {err}"))?;
     let _ = scope_svc.publish_policy(caller, &core_scope, &rid, v1.scoped);

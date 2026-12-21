@@ -7,9 +7,9 @@
     "basis": "docs/m7/audit-m7-input-manifest.json deltaBase; change_proof.rs at this revision has no change-proof/v2 implementation"
   },
   "candidate": {
-    "label": "m8-stage2-frozen-candidate",
-    "sourceRevision": "9f0886ce53eb259909a0f9100a83adf1fcd40a73",
-    "basis": "origin/main frozen candidate after Stage 0-2 (PR #473, #479, #480, #482)"
+    "label": "m8-w3-frozen-candidate",
+    "sourceRevision": "1f07c10151d4097383d7bc6113a4067c477b1610",
+    "basis": "origin/main frozen candidate after W3 production-adapter integration (PR #483, #484, #485)"
   },
   "boundary": "synthetic local compatibility evidence only; G1 closed; no external tenant data; no 1.0 freeze claim"
 }
