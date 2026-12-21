@@ -9,21 +9,20 @@
 //! substitute device identity or attributing the dead run's files to the wrong
 //! run inside a scoped environment.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
 use std::process::{Child, Command};
-use std::rc::Rc;
 
 use clap::{Args, Subcommand, ValueEnum};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyId, SecretKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
+use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::record::{
     op_type, ActionType, DelegationRecord, DelegationScope, LocalOperationRecord, SignedRecord,
 };
@@ -41,8 +40,8 @@ use crate::keys::{
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc;
-use crate::wc::state::{Entry, PathState, WcState};
-use crate::wc::tree::{flatten, EmptyDirs};
+use crate::wc::state::{PathState, WcState};
+use crate::wc::tree::TreeCache;
 
 /// Lifecycle status of an agent run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -561,9 +560,6 @@ pub fn close_dead_runs(
     Ok(())
 }
 
-/// A Tree's entries by `/`-separated path, with ordinary directories expanded.
-type FlatTree = BTreeMap<Vec<u8>, Entry>;
-
 /// Metadata summary for one recorded agent run.
 #[derive(Debug, PartialEq, Eq)]
 struct RunSummary {
@@ -1061,7 +1057,20 @@ pub(crate) fn changed_by_run(
     start: &IndexedOp,
     end: &IndexedOp,
 ) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let mut cache: HashMap<ObjectId, Rc<FlatTree>> = HashMap::new();
+    let mut tree_cache = TreeCache::new(repo.store());
+    changed_by_run_with_cache(repo.store(), idx, start, end, &mut tree_cache)
+}
+
+/// Structural implementation of [`changed_by_run`] that reuses a shared
+/// [`TreeCache`] across operations and callers.
+pub(crate) fn changed_by_run_with_cache(
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    start: &IndexedOp,
+    end: &IndexedOp,
+    tree_cache: &mut TreeCache<'_>,
+) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    let mut view_trees: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut paths = BTreeSet::new();
     for op in idx
         .ops()
@@ -1075,34 +1084,25 @@ pub(crate) fn changed_by_run(
             continue;
         }
         let input = op.input_view.as_ref().ok_or_else(|| corrupt(op.position))?;
-        let before = flat_view_cached(repo, input, &mut cache)?;
-        let after = flat_view_cached(repo, &op.output_view, &mut cache)?;
-        for path in before.keys().chain(after.keys()) {
-            if before.get(path) != after.get(path) {
-                paths.insert(path.clone());
-            }
-        }
+        let before_tree = view_root_tree_cached(store, input, &mut view_trees)?;
+        let after_tree = view_root_tree_cached(store, &op.output_view, &mut view_trees)?;
+        tree_cache.diff_paths_into(&before_tree, &after_tree, &mut paths)?;
     }
     Ok(paths)
 }
 
-fn flat_view_cached(
-    repo: &Repo,
+fn view_root_tree_cached(
+    store: &dyn ObjectStore,
     view_id: &ObjectId,
-    cache: &mut HashMap<ObjectId, Rc<FlatTree>>,
-) -> Result<Rc<FlatTree>, CliError> {
-    if let Some(flat) = cache.get(view_id) {
-        return Ok(Rc::clone(flat));
+    cache: &mut HashMap<ObjectId, ObjectId>,
+) -> Result<ObjectId, CliError> {
+    if let Some(tree_id) = cache.get(view_id) {
+        return Ok(tree_id.clone());
     }
-    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
-    let change =
-        Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
-    let root = Tree::decode(&repo.store().get(&change.tree)?).map_err(KernelError::from)?;
-    let mut flat = BTreeMap::new();
-    flatten(repo.store(), &root, &mut flat, None, EmptyDirs::Keep)?;
-    let flat = Rc::new(flat);
-    cache.insert(view_id.clone(), Rc::clone(&flat));
-    Ok(flat)
+    let view = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
+    let change = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
+    cache.insert(view_id.clone(), change.tree.clone());
+    Ok(change.tree)
 }
 
 fn corrupt(position: usize) -> CliError {
@@ -1324,6 +1324,103 @@ mod backend_tests {
         end_run(&f.repo, &mut f.idx, &agent).unwrap();
         assert_eq!(f.idx.ops().len(), before, "nothing was recorded");
         assert_eq!(WcState::load(&f.repo).unwrap(), state, "WC_State unsaved");
+    }
+
+    struct CountingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        gets: std::cell::RefCell<Vec<ObjectId>>,
+    }
+
+    impl<'a> CountingStore<'a> {
+        fn new(inner: &'a dyn ObjectStore) -> Self {
+            Self {
+                inner,
+                gets: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+
+        fn read_ids(&self) -> Vec<ObjectId> {
+            self.gets.borrow().clone()
+        }
+    }
+
+    impl ObjectStore for CountingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.gets.borrow_mut().push(id.clone());
+            self.inner.get(id)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    #[test]
+    fn changed_by_run_skips_untouched_sibling_directories() {
+        let mut f = fixture();
+        fs::create_dir_all(f.repo.root().join("touched")).unwrap();
+        fs::create_dir_all(f.repo.root().join("untouched_a")).unwrap();
+        fs::create_dir_all(f.repo.root().join("untouched_b/nested")).unwrap();
+        fs::write(f.repo.root().join("touched/target.txt"), b"v0\n").unwrap();
+        fs::write(f.repo.root().join("untouched_a/a.txt"), b"a\n").unwrap();
+        fs::write(f.repo.root().join("untouched_b/nested/b.txt"), b"b\n").unwrap();
+        init(&mut f);
+        wc::scan::snapshot(&f.repo, &mut f.idx, &f.device).unwrap();
+
+        let root_view =
+            View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+        let root_change =
+            Change::decode(&f.repo.store().get(&root_view.working_copy).unwrap()).unwrap();
+        let root_tree =
+            pqvcs_kernel::history::Tree::decode(&f.repo.store().get(&root_change.tree).unwrap())
+                .unwrap();
+        let untouched_a_id = root_tree.get(b"untouched_a").unwrap().target.clone();
+        let untouched_b_id = root_tree.get(b"untouched_b").unwrap().target.clone();
+
+        let agent = agent_within(&f, [42; 16], 0, u64::MAX);
+        let view = current_view(&f.repo, &f.idx).unwrap();
+        let start_op_id = record(
+            &f.repo,
+            &mut f.idx,
+            &agent,
+            op_type::RUN_START,
+            &view,
+            &[],
+            None,
+        )
+        .unwrap();
+        for i in 1..=3 {
+            fs::write(f.repo.root().join("touched/target.txt"), format!("v{i}\n")).unwrap();
+            wc::scan::snapshot(&f.repo, &mut f.idx, &agent).unwrap();
+        }
+        end_run(&f.repo, &mut f.idx, &agent).unwrap();
+
+        let start = f
+            .idx
+            .ops()
+            .iter()
+            .find(|op| op.op_id == start_op_id)
+            .unwrap();
+        let end = run_end(&f.idx, start);
+
+        let counting = CountingStore::new(f.repo.store());
+        let mut cache = TreeCache::new(&counting);
+        let changed = changed_by_run_with_cache(&counting, &f.idx, start, end, &mut cache).unwrap();
+
+        assert_eq!(changed, BTreeSet::from([b"touched/target.txt".to_vec()]));
+        let reads = counting.read_ids();
+        assert!(
+            !reads.contains(&untouched_a_id),
+            "untouched_a directory tree must not be read"
+        );
+        assert!(
+            !reads.contains(&untouched_b_id),
+            "untouched_b directory tree must not be read"
+        );
     }
 
     fn assert_run_index_parity(repo: &Repo, idx: &OpIndex) {
