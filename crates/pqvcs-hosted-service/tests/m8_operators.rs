@@ -2,6 +2,7 @@
 #![allow(dead_code, unused_imports)]
 
 use aws_lc_rs::digest;
+use pqvcs_hosted_service::operators::base64_encode;
 use pqvcs_server_core::checkpoint_v2::{self, CheckpointKind, CheckpointPin};
 use pqvcs_server_core::config::Profile;
 use pqvcs_server_core::envelope_v2::NativeHash;
@@ -100,29 +101,6 @@ fn sha384_array(bytes: &[u8]) -> [u8; 48] {
 }
 fn sha256(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA256, bytes).as_ref().to_vec()
-}
-fn base64_encode(bytes: &[u8]) -> Vec<u8> {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = Vec::new();
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
-        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
-        let value = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[(value >> 18) as usize & 63]);
-        out.push(ALPHABET[(value >> 12) as usize & 63]);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(value >> 6) as usize & 63]
-        } else {
-            b'='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[value as usize & 63]
-        } else {
-            b'='
-        });
-    }
-    out
 }
 fn sh() -> Vec<u8> {
     let mut out = b(STRICT);
