@@ -1,14 +1,13 @@
 //! `ord undo [--op X] [--force]` (Requirement 12). `ord undo --run` is in
 //! [`undo_run`](super::undo_run).
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Tree, View};
+use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -23,8 +22,7 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
-use crate::wc::state::Entry;
-use crate::wc::tree::{flatten, EmptyDirs};
+use crate::wc::tree::TreeCache;
 
 /// Arguments of `ord undo`, shared with `ord undo --run`.
 #[derive(Debug, Args)]
@@ -208,14 +206,18 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let from = working_copy_tree(&overlay, &from_view)?;
     let to = working_copy_tree(&overlay, &to_view)?;
+    let out = render_undo_dry_run(&overlay, &header, &from, &to)?;
+    super::log::print(&out)
+}
 
-    let from_flat = load_flat(&overlay, &from)?;
-    let to_flat = load_flat(&overlay, &to)?;
-    let all_paths: BTreeSet<&[u8]> = from_flat
-        .keys()
-        .chain(to_flat.keys())
-        .map(Vec::as_slice)
-        .collect();
+fn render_undo_dry_run(
+    store: &dyn ObjectStore,
+    header: &str,
+    from: &ObjectId,
+    to: &ObjectId,
+) -> Result<String, CliError> {
+    let mut cache = TreeCache::new(store);
+    let diff = cache.diff_trees(from, to)?;
 
     let mut out = String::new();
     let _ = writeln!(out, "{header}");
@@ -223,9 +225,8 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut reverts = 0usize;
     let mut removes = 0usize;
     let mut restores = 0usize;
-    for path in all_paths {
-        match (from_flat.get(path), to_flat.get(path)) {
-            (Some(cur), Some(tgt)) if cur == tgt => continue,
+    for (path, change) in &diff {
+        match (&change.old, &change.new) {
             (Some(_), Some(_)) => {
                 reverts = reverts.saturating_add(1);
                 let _ = writeln!(out, "revert {}", escape(path));
@@ -252,17 +253,7 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             if total == 1 { "path" } else { "paths" },
         );
     }
-    super::log::print(&out)
-}
-
-fn load_flat(
-    store: &dyn ObjectStore,
-    tree: &ObjectId,
-) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
-    let root = Tree::decode(&store.get(tree)?).map_err(KernelError::from)?;
-    let mut flat = BTreeMap::new();
-    flatten(store, &root, &mut flat, None, EmptyDirs::Keep)?;
-    Ok(flat)
+    Ok(out)
 }
 
 /// The Operation named by an Op_ID digest prefix: lowercase hex, at least six
@@ -357,5 +348,117 @@ mod tests {
     fn failure_without_a_snapshot_is_unchanged() {
         let error = after_snapshot(None, CliError::NothingToUndo);
         assert!(matches!(error, CliError::NothingToUndo));
+    }
+
+    #[test]
+    fn undo_dry_run_skips_untouched_sibling_directories() {
+        use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
+        use pqvcs_kernel::store::MemoryStore;
+
+        struct CountingStore<'a> {
+            inner: &'a dyn ObjectStore,
+            gets: std::cell::RefCell<Vec<ObjectId>>,
+        }
+
+        impl ObjectStore for CountingStore<'_> {
+            fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+                self.inner.put(encoded)
+            }
+
+            fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+                self.gets.borrow_mut().push(id.clone());
+                self.inner.get(id)
+            }
+
+            fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+                self.inner.contains(id)
+            }
+        }
+
+        let store = MemoryStore::new(HashAlgorithm::Sha384);
+        let blob = |s: &[u8]| {
+            let obj = pqvcs_kernel::object::Blob {
+                content: s.to_vec(),
+            };
+            store.put(&obj.encode().unwrap()).unwrap()
+        };
+        let put_tree = |entries: Vec<TreeEntry>| {
+            store
+                .put(&Tree::new(entries).unwrap().encode().unwrap())
+                .unwrap()
+        };
+
+        let untouched = put_tree(vec![TreeEntry {
+            name: b"keep.txt".to_vec(),
+            kind: EntryKind::File,
+            target: blob(b"keep"),
+        }]);
+        let touched_from = put_tree(vec![
+            TreeEntry {
+                name: b"edit.txt".to_vec(),
+                kind: EntryKind::File,
+                target: blob(b"v2"),
+            },
+            TreeEntry {
+                name: b"added.txt".to_vec(),
+                kind: EntryKind::File,
+                target: blob(b"added"),
+            },
+        ]);
+        let touched_to = put_tree(vec![
+            TreeEntry {
+                name: b"edit.txt".to_vec(),
+                kind: EntryKind::File,
+                target: blob(b"v1"),
+            },
+            TreeEntry {
+                name: b"removed.txt".to_vec(),
+                kind: EntryKind::File,
+                target: blob(b"removed"),
+            },
+        ]);
+        let from_root = put_tree(vec![
+            TreeEntry {
+                name: b"touched".to_vec(),
+                kind: EntryKind::Directory,
+                target: touched_from,
+            },
+            TreeEntry {
+                name: b"untouched".to_vec(),
+                kind: EntryKind::Directory,
+                target: untouched.clone(),
+            },
+        ]);
+        let to_root = put_tree(vec![
+            TreeEntry {
+                name: b"touched".to_vec(),
+                kind: EntryKind::Directory,
+                target: touched_to,
+            },
+            TreeEntry {
+                name: b"untouched".to_vec(),
+                kind: EntryKind::Directory,
+                target: untouched.clone(),
+            },
+        ]);
+
+        let counting = CountingStore {
+            inner: &store,
+            gets: std::cell::RefCell::new(Vec::new()),
+        };
+        let rendered =
+            render_undo_dry_run(&counting, "would undo test", &from_root, &to_root).unwrap();
+        assert_eq!(
+            rendered,
+            "would undo test\n\
+             remove touched/added.txt\n\
+             revert touched/edit.txt\n\
+             restore touched/removed.txt\n\
+             3 paths to change: 1 revert, 1 remove, 1 restore\n"
+        );
+        assert!(
+            !counting.gets.borrow().contains(&untouched),
+            "untouched sibling directory must not be decoded during undo --dry-run"
+        );
     }
 }

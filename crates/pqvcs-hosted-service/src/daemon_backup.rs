@@ -1819,10 +1819,10 @@ mod tests {
         let dir = root("mutating-and-restore-verify-retries");
         let _ = fs::remove_dir_all(&dir);
         let daemon = BackupCustodyDaemon::new(dir.clone(), &[7; 32]).unwrap();
-        let snapshot_id = [9u8; 48];
         let wire = pqvcs_hosted_net::HostedScope::new([1; 16], [1; 16], [1; 16], [1; 16], "target")
             .unwrap();
         let scope = canonical_scope_digest(&wire);
+        let snapshot_id = [9u8; 48];
 
         let mut expected_retries = 0usize;
         let mut assert_retry_contract =

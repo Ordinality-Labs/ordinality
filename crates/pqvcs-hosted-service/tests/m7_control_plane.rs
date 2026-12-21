@@ -1578,6 +1578,89 @@ fn scope_wire_from(scope: &HostedScope) -> WireScope {
 }
 
 #[test]
+fn with_admission_scope_borrows_enrolled_scope_and_returns_none_for_unknown() {
+    let dir = tempdir("with-admission-scope");
+    let scope = scope();
+    let wire = wire(&scope);
+    let unknown_wire =
+        WireScope::new([9; 16], [9; 16], [9; 16], [9; 16], "refs/heads/unknown").unwrap();
+    let key = KeyPair::generate(Profile::Strict).unwrap();
+    let preview = preview(&key, &scope).encode_vec().unwrap();
+    let service = ControlPlaneService::open(FileStore::new(dir.clone())).unwrap();
+
+    // Before enrollment, even the target wire scope is absent.
+    let before = service
+        .with_admission_scope(&wire, |_, core| core.is_some())
+        .unwrap();
+    assert!(!before);
+
+    let first = service
+        .enroll_bootstrap(
+            "local-operator",
+            b"bootstrap-enroll-borrow-1".to_vec(),
+            &preview,
+            &["alice"],
+        )
+        .unwrap();
+    assert_eq!(first.outcome, "host-accepted");
+
+    let (snapshot_service, snapshot_scopes) = service.admission_state().unwrap();
+    let (borrowed_matches, alice_auth, bob_auth) = service
+        .with_admission_scope(&wire, |scope_service, core_scope| {
+            let core = core_scope.expect("enrolled scope must be present");
+            assert_eq!(core, &scope);
+            assert_eq!(snapshot_scopes.get(&wire), Some(core));
+            let alice = HostedCaller::enrolled(core.team_id, principal_for_test("alice"));
+            let bob = HostedCaller::enrolled(core.team_id, principal_for_test("bob"));
+            (
+                core == &scope,
+                scope_service.authorized(alice, core, HostedOperation::ReadPolicy),
+                scope_service.authorized(bob, core, HostedOperation::ReadPolicy),
+            )
+        })
+        .unwrap();
+    assert!(borrowed_matches);
+    assert!(alice_auth);
+    assert!(!bob_auth);
+    assert_eq!(
+        alice_auth,
+        snapshot_service.authorized(
+            HostedCaller::enrolled(scope.team_id, principal_for_test("alice")),
+            &scope,
+            HostedOperation::ReadPolicy,
+        )
+    );
+    assert_eq!(
+        bob_auth,
+        snapshot_service.authorized(
+            HostedCaller::enrolled(scope.team_id, principal_for_test("bob")),
+            &scope,
+            HostedOperation::ReadPolicy,
+        )
+    );
+
+    let unknown_present = service
+        .with_admission_scope(&unknown_wire, |_, core| core.is_some())
+        .unwrap();
+    assert!(!unknown_present);
+
+    drop(service);
+    let reopened = ControlPlaneService::open(FileStore::new(dir)).unwrap();
+    let replayed_ok = reopened
+        .with_admission_scope(&wire, |scope_service, core_scope| {
+            let core = core_scope.expect("replayed scope must be present");
+            core == &scope
+                && scope_service.authorized(
+                    HostedCaller::enrolled(core.team_id, principal_for_test("alice")),
+                    core,
+                    HostedOperation::ReadPolicy,
+                )
+        })
+        .unwrap();
+    assert!(replayed_ok);
+}
+
+#[test]
 fn network_self_enrollment_is_denied_for_client_and_operator_peers() {
     let dir = tempdir("deny-self-enroll");
     let scope_a = scope();
