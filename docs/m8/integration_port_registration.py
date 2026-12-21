@@ -10,12 +10,18 @@ for the checked-in baseline; it is not production or external-lane evidence.
 from __future__ import annotations
 
 import functools
-import hashlib
 import json
 import re
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
+
+_M8_DIR = str(Path(__file__).resolve().parent)
+if _M8_DIR not in sys.path:
+    sys.path.insert(0, _M8_DIR)
+
+from manifest_common import bind_manifest_helpers, sha384_bytes  # noqa: E402
 
 MANIFEST_REL = Path("docs/m8/integration-port-registration-map.json")
 PIN_DIGEST_RE = re.compile(r"^sha384:[0-9a-f]{96}$")
@@ -246,30 +252,20 @@ class RegistrationError(ValueError):
     """Raised when the registration map or a checked invariant is invalid."""
 
 
-def fail(message: str) -> None:
-    raise RegistrationError(message)
-
-
-def require(condition: bool, message: str) -> None:
-    if not condition:
-        fail(message)
+_MANIFEST_HELPERS = bind_manifest_helpers(
+    manifest_rel=MANIFEST_REL,
+    error_cls=RegistrationError,
+    path_label="path",
+)
+fail = _MANIFEST_HELPERS["fail"]
+require = _MANIFEST_HELPERS["require"]
+load_json = _MANIFEST_HELPERS["load_json"]
+load_manifest = _MANIFEST_HELPERS["load_manifest"]
+_validate_relative_path = _MANIFEST_HELPERS["_validate_relative_path"]
 
 
 def expect_equal(actual, expected, context: str) -> None:
     require(actual == expected, f"{context}: expected {expected!r}, got {actual!r}")
-
-
-def load_json(path: Path) -> dict:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        fail(f"missing JSON input: {path}")
-    except json.JSONDecodeError as exc:
-        fail(f"invalid JSON input {path}: {exc}")
-
-
-def load_manifest(root: Path) -> dict:
-    return load_json(root / MANIFEST_REL)
 
 
 def load_toml(path: Path) -> dict:
@@ -279,18 +275,6 @@ def load_toml(path: Path) -> dict:
         fail(f"missing TOML input: {path}")
     except tomllib.TOMLDecodeError as exc:
         fail(f"invalid TOML input {path}: {exc}")
-
-
-def sha384_bytes(data: bytes) -> str:
-    return hashlib.sha384(data).hexdigest()
-
-
-def _validate_relative_path(path: object, context: str) -> str:
-    require(isinstance(path, str) and bool(path), f"{context}: path must be a nonempty string")
-    require(not path.startswith("/"), f"{context}: absolute path refused: {path}")
-    require("\\" not in path, f"{context}: backslash path refused: {path}")
-    require(".." not in Path(path).parts, f"{context}: parent traversal refused: {path}")
-    return path
 
 
 def validate_file_pin(root: Path, pin: dict, context: str) -> None:

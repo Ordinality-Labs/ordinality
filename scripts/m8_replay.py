@@ -21,18 +21,20 @@ import time
 from pathlib import Path
 from typing import Any
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from qualify_common import CodedPathError  # noqa: E402
+
 RESULT_SCHEMA = "pqvcs/m8-replay-result/v1"
 ERROR_SCHEMA = "pqvcs/m8-replay-error/v1"
 PIN_RE = re.compile(r"^sha384:[0-9a-f]{96}$")
 BOUNDARY = "synthetic local compatibility evidence only; G1 closed; no external tenant data; no 1.0 freeze claim"
 
 
-class ReplayError(Exception):
-    def __init__(self, code: str, message: str, path: str = "$"):
-        super().__init__(f"{code}: {message} at {path}")
-        self.code = code
-        self.message = message
-        self.path = path
+class ReplayError(CodedPathError):
+    pass
 
 
 def fail(code: str, message: str, path: str = "$") -> None:
