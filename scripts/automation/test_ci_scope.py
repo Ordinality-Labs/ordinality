@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 import re
@@ -119,7 +120,7 @@ class CiScopeTest(unittest.TestCase):
                 "deps": "false",
                 "actions": "true",
                 "action_pins": "true",
-                "automation": "false",
+                "automation": "true",
             },
         )
 
@@ -131,7 +132,7 @@ class CiScopeTest(unittest.TestCase):
                 "deps": "false",
                 "actions": "false",
                 "action_pins": "false",
-                "automation": "false",
+                "automation": "true",
             },
         )
 
@@ -187,7 +188,7 @@ class CiScopeTest(unittest.TestCase):
                 "deps": "true",
                 "actions": "true",
                 "action_pins": "true",
-                "automation": "false",
+                "automation": "true",
             },
         )
         self.assertEqual(
@@ -197,7 +198,7 @@ class CiScopeTest(unittest.TestCase):
                 "deps": "true",
                 "actions": "true",
                 "action_pins": "true",
-                "automation": "false",
+                "automation": "true",
             },
         )
         self.assertEqual(
@@ -222,16 +223,16 @@ class CiScopeTest(unittest.TestCase):
         )
 
     def test_classify_stdin_action_pins_and_automation_paths(self) -> None:
-        for path in (
-            ".github/workflows/privacy-guard.yml",
-            "actions/sign/action.yml",
-            "actions/custom/action.yaml",
-            "scripts/check-action-pins.py",
+        for path, expected_automation in (
+            (".github/workflows/privacy-guard.yml", "true"),
+            ("actions/sign/action.yml", "false"),
+            ("actions/custom/action.yaml", "false"),
+            ("scripts/check-action-pins.py", "true"),
         ):
             with self.subTest(action_pin_path=path):
                 out = self.run_classify_stdin(f"{path}\n", mode="check")
                 self.assertEqual(out["action_pins"], "true")
-                self.assertEqual(out["automation"], "false")
+                self.assertEqual(out["automation"], expected_automation)
 
         for path in (
             "scripts/automation/test_githooks.py",
@@ -312,6 +313,294 @@ class CiScopeTest(unittest.TestCase):
                             "automation": "true",
                         },
                     )
+
+    def test_classify_stdin_newly_classified_automation_paths(self) -> None:
+        cases = (
+            (
+                "scripts/diff-pe-summary.py",
+                {
+                    "rust": "true",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "false",
+                    "automation": "true",
+                },
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "false",
+                    "automation": "true",
+                },
+            ),
+            (
+                ".mergify.yml",
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "false",
+                    "automation": "true",
+                },
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "false",
+                    "automation": "true",
+                },
+            ),
+            (
+                ".github/workflows/check.yml",
+                {
+                    "rust": "true",
+                    "deps": "true",
+                    "actions": "true",
+                    "action_pins": "true",
+                    "automation": "true",
+                },
+                {
+                    "rust": "false",
+                    "deps": "true",
+                    "actions": "true",
+                    "action_pins": "true",
+                    "automation": "true",
+                },
+            ),
+            (
+                ".github/workflows/gitleaks.yml",
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "true",
+                    "action_pins": "true",
+                    "automation": "true",
+                },
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "true",
+                    "action_pins": "true",
+                    "automation": "true",
+                },
+            ),
+            (
+                ".github/workflows/privacy-guard.yml",
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "true",
+                    "action_pins": "true",
+                    "automation": "true",
+                },
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "true",
+                    "action_pins": "true",
+                    "automation": "true",
+                },
+            ),
+            (
+                ".github/workflows/codeql.yml",
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "true",
+                    "action_pins": "true",
+                    "automation": "true",
+                },
+                {
+                    "rust": "true",
+                    "deps": "false",
+                    "actions": "true",
+                    "action_pins": "true",
+                    "automation": "true",
+                },
+            ),
+            (
+                "scripts/cargo-env.sh",
+                {
+                    "rust": "true",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "false",
+                    "automation": "true",
+                },
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "false",
+                    "automation": "true",
+                },
+            ),
+            (
+                "scripts/check-action-pins.py",
+                {
+                    "rust": "true",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "true",
+                    "automation": "true",
+                },
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "true",
+                    "automation": "true",
+                },
+            ),
+            (
+                ".github/workflows/ruleset-drift.yml",
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "true",
+                    "action_pins": "true",
+                    "automation": "true",
+                },
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "true",
+                    "action_pins": "true",
+                    "automation": "true",
+                },
+            ),
+            (
+                ".github/codeql/codeql-config.yml",
+                {
+                    "rust": "true",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "false",
+                    "automation": "true",
+                },
+                {
+                    "rust": "true",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "false",
+                    "automation": "true",
+                },
+            ),
+        )
+
+        for path, expected_check, expected_codeql in cases:
+            with self.subTest(path=path, mode="check"):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{path}\n", mode="check"),
+                    expected_check,
+                )
+            with self.subTest(path=path, mode="codeql"):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{path}\n", mode="codeql"),
+                    expected_codeql,
+                )
+
+        # Unrelated workflows must remain outside the automation allowlist.
+        self.assertEqual(
+            self.run_classify_stdin(".github/workflows/sample.yml\n", mode="check"),
+            {
+                "rust": "false",
+                "deps": "false",
+                "actions": "true",
+                "action_pins": "true",
+                "automation": "false",
+            },
+        )
+
+    def _extract_referenced_repo_paths(self, test_file: Path) -> set[str]:
+        tree = ast.parse(test_file.read_text(encoding="utf-8"), filename=str(test_file))
+        root_names: set[str] = {"ROOT"}
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and "Path(__file__).resolve().parents[2]" in ast.unparse(node.value)
+            ):
+                root_names.add(node.targets[0].id)
+
+        def eval_root_div(
+            node: ast.AST,
+            loop_vars: dict[str, list[str]],
+        ) -> list[str] | None:
+            if isinstance(node, ast.Name) and node.id in root_names:
+                return [""]
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+                left = eval_root_div(node.left, loop_vars)
+                if left is None:
+                    return None
+                if isinstance(node.right, ast.Constant) and isinstance(node.right.value, str):
+                    rights = [node.right.value]
+                elif isinstance(node.right, ast.Name) and node.right.id in loop_vars:
+                    rights = loop_vars[node.right.id]
+                else:
+                    return None
+                return [
+                    f"{prefix}/{part}" if prefix else part
+                    for prefix in left
+                    for part in rights
+                ]
+            return None
+
+        discovered: set[str] = set()
+
+        def visit(node: ast.AST, loop_vars: dict[str, list[str]]) -> None:
+            if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+                if isinstance(node.iter, (ast.Tuple, ast.List, ast.Set)) and all(
+                    isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                    for elt in node.iter.elts
+                ):
+                    next_vars = dict(loop_vars)
+                    next_vars[node.target.id] = [
+                        elt.value
+                        for elt in node.iter.elts
+                        if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                    ]
+                    for child in node.body:
+                        visit(child, next_vars)
+                    for child in node.orelse:
+                        visit(child, loop_vars)
+                    return
+
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+                paths = eval_root_div(node, loop_vars)
+                if paths is not None:
+                    for rel in paths:
+                        normalized = rel.strip("/")
+                        if normalized:
+                            discovered.add(normalized)
+                    return
+
+            for child in ast.iter_child_nodes(node):
+                visit(child, loop_vars)
+
+        visit(tree, {})
+        return discovered
+
+    def test_automation_suite_referenced_non_rust_paths_classify_as_automation(self) -> None:
+        automation_dir = ROOT / "scripts" / "automation"
+        referenced: set[str] = set()
+        for test_file in sorted(automation_dir.glob("test_*.py")):
+            for rel_path in self._extract_referenced_repo_paths(test_file):
+                if rel_path.startswith("crates/") or rel_path.endswith(".rs"):
+                    continue
+                if (ROOT / rel_path).is_file():
+                    referenced.add(rel_path)
+
+        self.assertTrue(referenced, "expected scripts/automation tests to reference repo files")
+        for rel_path in sorted(referenced):
+            with self.subTest(referenced_path=rel_path):
+                out = self.run_classify_stdin(f"{rel_path}\n", mode="check")
+                self.assertEqual(
+                    out["automation"],
+                    "true",
+                    f"{rel_path} is referenced by scripts/automation tests but classified automation=false",
+                )
 
     def test_classify_stdin_rust_and_sidecar_paths(self) -> None:
         for path in (

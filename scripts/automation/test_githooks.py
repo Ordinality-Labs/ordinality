@@ -253,7 +253,7 @@ class GitHooksTest(unittest.TestCase):
                 "deps": "false",
                 "actions": "true",
                 "action_pins": "true",
-                "automation": "false",
+                "automation": "true",
             },
         )
         self.assertEqual(
