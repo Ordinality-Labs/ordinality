@@ -10,6 +10,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 ZERO_OID = "0" * 40
 PINNED_SHA = "a" * 40
+NOREPLY_EMAIL = "12345+hook-test@users.noreply.github.com"
+BAD_EMAIL = "hook-test@example.invalid"
+BAD_LINUX_HOME = "/" + "home" + "/" + "jdoe/work"
 
 
 def write_executable(path, content):
@@ -55,7 +58,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "init")
         git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
         git(self.repo, "config", "user.name", "Hook Test")
-        git(self.repo, "config", "user.email", "hook-test@example.invalid")
+        git(self.repo, "config", "user.email", NOREPLY_EMAIL)
         git(self.repo, "config", "commit.gpgsign", "false")
         git(self.repo, "config", "diff.renames", "true")
         with open(self.repo / "deny.toml", "w", encoding="utf-8", newline="\n") as handle:
@@ -73,6 +76,7 @@ class GitHooksTest(unittest.TestCase):
             ".githooks/pre-push",
             "scripts/ci-scope.sh",
             "scripts/cargo-env.sh",
+            "scripts/privacy-guard.py",
         ):
             source = ROOT / relative
             target = self.repo / relative
@@ -174,7 +178,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "init")
         git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
         git(self.repo, "config", "user.name", "Hook Test")
-        git(self.repo, "config", "user.email", "hook-test@example.invalid")
+        git(self.repo, "config", "user.email", NOREPLY_EMAIL)
         git(self.repo, "config", "commit.gpgsign", "false")
         self.copy_hook_support()
         shutil.copy2(
@@ -272,6 +276,10 @@ class GitHooksTest(unittest.TestCase):
         )
         self.assertEqual(
             classify("scripts/ci-scope.sh\n")["automation"],
+            "true",
+        )
+        self.assertEqual(
+            classify("scripts/privacy-guard.py\n")["automation"],
             "true",
         )
         self.assertEqual(
@@ -561,9 +569,136 @@ class GitHooksTest(unittest.TestCase):
         # Empty stdin fails open and runs action-pin check, automation tests, and check.sh.
         res = self.run_hook(".githooks/pre-push", env, "", "origin")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("privacy and hygiene guard", res.stdout)
         self.assertIn("GitHub Actions SHA pinning", res.stdout)
         self.assertIn("automation unit tests", res.stdout)
         self.assertEqual(check_log.read_text(encoding="utf-8").strip(), "ran")
+
+    def test_pre_commit_blocks_privacy_and_author_email_violations_on_docs_only_changes(self):
+        self.init_hook_repo(cargo_env_fails=True)
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+
+        # Clean docs-only edit runs privacy guard and skips remaining checks.
+        write_text(self.repo / "docs" / "guide.md", "clean documentation\n")
+        git(self.repo, "add", "docs/guide.md")
+        clean = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+        self.assertIn("privacy and hygiene guard", clean.stdout)
+        self.assertFalse(cargo_log.exists())
+
+        # Local home path in docs-only edit fails pre-commit before early exit.
+        write_text(self.repo / "docs" / "guide.md", f"leaked path: {BAD_LINUX_HOME}\n")
+        git(self.repo, "add", "docs/guide.md")
+        bad_home = self.run_hook(".githooks/pre-commit", env)
+        self.assertNotEqual(bad_home.returncode, 0)
+        self.assertIn("local home path in docs/guide.md:", bad_home.stderr)
+        self.assertIn("FAILED [pre-commit]: privacy and hygiene guard", bad_home.stderr)
+        self.assertFalse(cargo_log.exists())
+
+        # Partial commit index via GIT_INDEX_FILE is honored by pre-commit.
+        write_text(self.repo / "docs" / "guide.md", "clean documentation\n")
+        git(self.repo, "add", "docs/guide.md")
+        alt_index = self.tmp_root / "partial.index"
+        shutil.copy2(self.repo / ".git" / "index", alt_index)
+        write_text(self.repo / "docs" / "guide.md", f"partial leak: {BAD_LINUX_HOME}\n")
+        alt_env = env.copy()
+        alt_env["GIT_INDEX_FILE"] = str(alt_index)
+        subprocess.run(
+            ["git", "-C", str(self.repo), "add", "docs/guide.md"],
+            check=True,
+            capture_output=True,
+            env=alt_env,
+        )
+        partial_fail = self.run_hook(".githooks/pre-commit", alt_env)
+        self.assertNotEqual(partial_fail.returncode, 0)
+        self.assertIn("local home path in docs/guide.md:", partial_fail.stderr)
+
+        # Non-noreply user.email fails pre-commit on a clean docs-only edit.
+        write_text(self.repo / "docs" / "guide.md", "clean documentation\n")
+        git(self.repo, "add", "docs/guide.md")
+        git(self.repo, "config", "user.email", BAD_EMAIL)
+        bad_email = self.run_hook(".githooks/pre-commit", env)
+        self.assertNotEqual(bad_email.returncode, 0)
+        self.assertIn(f"non-noreply git author email: {BAD_EMAIL}", bad_email.stderr)
+        self.assertIn("FAILED [pre-commit]: privacy and hygiene guard", bad_email.stderr)
+        self.assertFalse(cargo_log.exists())
+
+    def test_pre_push_blocks_docs_only_privacy_and_multi_commit_author_violations(self):
+        base_sha = self.init_hook_repo()
+        bin_dir = self.tmp_root / "docs_push_bin"
+        bin_dir.mkdir()
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        check_log = self.tmp_root / "check.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+
+        # Pure ref deletion skips privacy guard and exits 0.
+        delete_res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"(delete) {ZERO_OID} refs/heads/old-branch {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(delete_res.returncode, 0, delete_res.stdout + delete_res.stderr)
+        self.assertNotIn("privacy and hygiene guard", delete_res.stdout)
+        self.assertFalse(check_log.exists())
+
+        # Docs-only branch with a local home path fails pre-push before early exit.
+        git(self.repo, "checkout", "-b", "docs-leak", base_sha)
+        write_text(self.repo / "docs" / "leak.md", f"leaked: {BAD_LINUX_HOME}\n")
+        git(self.repo, "add", "docs/leak.md")
+        git(self.repo, "commit", "-m", "docs leak")
+        leak_sha = git(self.repo, "rev-parse", "HEAD")
+
+        leak_res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/docs-leak {leak_sha} refs/heads/docs-leak {base_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(leak_res.returncode, 0)
+        self.assertIn("local home path in docs/leak.md:", leak_res.stderr)
+        self.assertIn("FAILED [pre-push]: privacy and hygiene guard", leak_res.stderr)
+        self.assertFalse(check_log.exists())
+
+        # Multi-commit docs-only push where an earlier commit has a non-noreply email
+        # and HEAD has a valid noreply email must fail pre-push.
+        git(self.repo, "checkout", "-b", "docs-multi", base_sha)
+        write_text(self.repo / "docs" / "one.md", "first doc\n")
+        git(self.repo, "add", "docs/one.md")
+        bad_author_env = env.copy()
+        bad_author_env["GIT_AUTHOR_EMAIL"] = BAD_EMAIL
+        bad_author_env["GIT_COMMITTER_EMAIL"] = BAD_EMAIL
+        subprocess.run(
+            ["git", "-C", str(self.repo), "commit", "-m", "earlier bad email"],
+            check=True,
+            capture_output=True,
+            env=bad_author_env,
+        )
+        bad_commit_sha = git(self.repo, "rev-parse", "HEAD")
+
+        write_text(self.repo / "docs" / "two.md", "second doc\n")
+        git(self.repo, "add", "docs/two.md")
+        git(self.repo, "commit", "-m", "clean tip commit")
+        tip_sha = git(self.repo, "rev-parse", "HEAD")
+
+        multi_res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/docs-multi {tip_sha} refs/heads/docs-multi {base_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(multi_res.returncode, 0)
+        self.assertIn(
+            f"non-noreply commit author on {bad_commit_sha[:7]}: {BAD_EMAIL}",
+            multi_res.stderr,
+        )
+        self.assertIn("FAILED [pre-push]: privacy and hygiene guard", multi_res.stderr)
+        self.assertFalse(check_log.exists())
 
 
 class PrePushLauncherTest(unittest.TestCase):

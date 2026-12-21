@@ -1,0 +1,280 @@
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "privacy-guard.py"
+ZERO_OID = "0" * 40
+NOREPLY_EMAIL = "12345+guard-test@users.noreply.github.com"
+BAD_EMAIL = "guard-test@example.invalid"
+
+# Construct synthetic violation fixtures via concatenation so this test file
+# itself never matches the repository-wide privacy-guard scanner.
+BAD_LINUX_HOME = "/" + "home" + "/" + "jdoe/work"
+BAD_MAC_HOME = "/" + "Users" + "/" + "jdoe/work"
+BAD_WIN_HOME = "C:" + "\\Users\\" + "jdoe\\work"
+BAD_GMAIL = "person.name@" + "gmail.com"
+BAD_GMAIL_UPPER = "Person.Name@" + "GMAIL.COM"
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("privacy_guard", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+PG = load_module()
+
+
+def write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(content)
+
+
+def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    return result.stdout.strip()
+
+
+class PrivacyGuardUnitTest(unittest.TestCase):
+    def test_forbidden_internal_paths(self) -> None:
+        self.assertEqual(
+            PG.check_path(".kiro/settings.json"),
+            ["forbidden internal path: .kiro/settings.json"],
+        )
+        self.assertEqual(
+            PG.check_path("docs/research/pre-m4/notes.md"),
+            ["forbidden internal path: docs/research/pre-m4/notes.md"],
+        )
+        self.assertEqual(PG.check_path("docs/m8/notes.md"), [])
+
+    def test_forbidden_env_files(self) -> None:
+        for bad in (".env", "config/.env", ".env.local", "deploy/.env.production"):
+            with self.subTest(bad=bad):
+                self.assertEqual(PG.check_path(bad), [f"forbidden env file: {bad}"])
+
+        for good in (".env.example", ".env.template", "config/.env.example", "config/.env.template"):
+            with self.subTest(good=good):
+                self.assertEqual(PG.check_path(good), [])
+
+    def test_local_home_paths_and_safe_users(self) -> None:
+        for sample in (BAD_LINUX_HOME, BAD_MAC_HOME, BAD_WIN_HOME):
+            with self.subTest(sample=sample):
+                errors = PG.check_content("docs/note.md", sample.encode("utf-8"))
+                self.assertEqual(len(errors), 1)
+                self.assertIn("local home path in docs/note.md:", errors[0])
+
+        for safe in sorted(PG.SAFE_USERS):
+            with self.subTest(safe_user=safe):
+                text = (
+                    f"/{'home'}/{safe}/src\n"
+                    f"/{'Users'}/{safe.upper()}/src\n"
+                    f"C:\\{'Users'}\\{safe}\\src\n"
+                )
+                self.assertEqual(PG.check_content("docs/note.md", text.encode("utf-8")), [])
+
+    def test_personal_gmail_detection(self) -> None:
+        errors_lower = PG.check_content("docs/note.md", f"contact {BAD_GMAIL}".encode("utf-8"))
+        self.assertEqual(errors_lower, [f"personal gmail in docs/note.md: {BAD_GMAIL}"])
+
+        errors_upper = PG.check_content("docs/note.md", f"contact {BAD_GMAIL_UPPER}".encode("utf-8"))
+        self.assertEqual(errors_upper, [f"personal gmail in docs/note.md: {BAD_GMAIL_UPPER}"])
+
+        self.assertEqual(
+            PG.check_content("docs/note.md", b"contact dev@example.com\n"),
+            [],
+        )
+
+    def test_binary_files_are_skipped(self) -> None:
+        raw = b"\x89PNG\r\n\x1a\n\x00" + f"{BAD_LINUX_HOME} {BAD_GMAIL}".encode("utf-8")
+        self.assertEqual(PG.check_content("assets/sample.bin", raw), [])
+
+    def test_self_exemption_and_workflow_scanning(self) -> None:
+        payload = f"{BAD_LINUX_HOME} {BAD_GMAIL}".encode("utf-8")
+        self.assertEqual(PG.check_content("scripts/privacy-guard.py", payload), [])
+
+        workflow_errors = PG.check_content(".github/workflows/privacy-guard.yml", payload)
+        self.assertEqual(len(workflow_errors), 2)
+        self.assertTrue(
+            any("local home path in .github/workflows/privacy-guard.yml" in e for e in workflow_errors)
+        )
+        self.assertTrue(
+            any("personal gmail in .github/workflows/privacy-guard.yml" in e for e in workflow_errors)
+        )
+
+    def test_author_email_validation(self) -> None:
+        for allowed in (
+            NOREPLY_EMAIL,
+            "actions@github.com",
+            "mergify@example.org",
+            "29139614+dependabot[bot]@users.noreply.github.com",
+            "release[bot]@example.org",
+        ):
+            with self.subTest(allowed=allowed):
+                self.assertTrue(PG.is_allowed_author_email(allowed))
+
+        for disallowed in ("", "   ", BAD_EMAIL, BAD_GMAIL, "dev@example.com"):
+            with self.subTest(disallowed=disallowed):
+                self.assertFalse(PG.is_allowed_author_email(disallowed))
+
+
+@unittest.skipUnless(shutil.which("git"), "privacy-guard CLI tests require git")
+class PrivacyGuardRepoIntegrationTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tmp_root = Path(self.tmp.name)
+        self.repo = self.tmp_root / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init")
+        git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(self.repo, "config", "user.name", "Guard Test")
+        git(self.repo, "config", "user.email", NOREPLY_EMAIL)
+        git(self.repo, "config", "commit.gpgsign", "false")
+
+    def run_guard(
+        self,
+        *args: str,
+        env_overrides: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        for key in ("GITHUB_BASE_REF", "GITHUB_EVENT_BEFORE", "GIT_AUTHOR_EMAIL", "GIT_INDEX_FILE"):
+            env.pop(key, None)
+        if env_overrides:
+            env.update(env_overrides)
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args],
+            cwd=self.repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def commit_file(
+        self,
+        rel_path: str,
+        content: str,
+        message: str,
+        author_email: str = NOREPLY_EMAIL,
+    ) -> str:
+        write_text(self.repo / rel_path, content)
+        git(self.repo, "add", rel_path)
+        env = os.environ.copy()
+        env["GIT_AUTHOR_EMAIL"] = author_email
+        env["GIT_COMMITTER_EMAIL"] = author_email
+        git(self.repo, "commit", "-m", message, env=env)
+        return git(self.repo, "rev-parse", "HEAD")
+
+    def test_default_local_mode_passes_on_clean_repo_and_checks_origin_main_range(self) -> None:
+        base_sha = self.commit_file("README.md", "clean repo\n", "initial")
+
+        # Without origin/main, falls back to HEAD and prints summary count.
+        clean = self.run_guard()
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+        self.assertIn("Privacy guard passed (1 tracked files checked).", clean.stdout)
+
+        # With origin/main set, checks all local commits in origin/main..HEAD.
+        git(self.repo, "update-ref", "refs/remotes/origin/main", base_sha)
+        bad_sha = self.commit_file("docs/a.md", "a\n", "bad earlier commit", author_email=BAD_EMAIL)
+        self.commit_file("docs/b.md", "b\n", "good tip commit", author_email=NOREPLY_EMAIL)
+
+        failed = self.run_guard()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(f"non-noreply commit author on {bad_sha[:7]}: {BAD_EMAIL}", failed.stderr)
+
+    def test_staged_mode_scans_staged_blob_index_file_and_author_email(self) -> None:
+        self.commit_file("README.md", "initial\n", "initial")
+
+        # Staged violation fails even if working tree is later cleaned.
+        write_text(self.repo / "docs/note.md", f"path: {BAD_LINUX_HOME}\n")
+        git(self.repo, "add", "docs/note.md")
+        write_text(self.repo / "docs/note.md", "cleaned in working tree\n")
+
+        staged_fail = self.run_guard("--staged")
+        self.assertNotEqual(staged_fail.returncode, 0)
+        self.assertIn("local home path in docs/note.md:", staged_fail.stderr)
+
+        # Clean staged blob passes even if working tree has an unstaged violation.
+        git(self.repo, "add", "docs/note.md")
+        write_text(self.repo / "docs/note.md", f"unstaged {BAD_GMAIL}\n")
+        staged_pass = self.run_guard("--staged")
+        self.assertEqual(staged_pass.returncode, 0, staged_pass.stdout + staged_pass.stderr)
+        self.assertIn("Privacy guard passed (1 staged files checked).", staged_pass.stdout)
+
+        # Alternate GIT_INDEX_FILE (as used by `git commit <path>`) is honored.
+        alt_index = self.tmp_root / "alt.index"
+        shutil.copy2(self.repo / ".git" / "index", alt_index)
+        alt_env = os.environ.copy()
+        alt_env["GIT_INDEX_FILE"] = str(alt_index)
+        git(self.repo, "add", "docs/note.md", env=alt_env)
+
+        alt_fail = self.run_guard("--staged", env_overrides={"GIT_INDEX_FILE": str(alt_index)})
+        self.assertNotEqual(alt_fail.returncode, 0)
+        self.assertIn("personal gmail in docs/note.md:", alt_fail.stderr)
+
+        # Non-noreply effective author email fails --staged.
+        email_fail = self.run_guard("--staged", env_overrides={"GIT_AUTHOR_EMAIL": BAD_EMAIL})
+        self.assertNotEqual(email_fail.returncode, 0)
+        self.assertIn(f"non-noreply git author email: {BAD_EMAIL}", email_fail.stderr)
+
+    def test_github_event_before_multi_commit_push_and_fallbacks(self) -> None:
+        base_sha = self.commit_file("README.md", "base\n", "base", author_email=NOREPLY_EMAIL)
+        bad_sha = self.commit_file("docs/one.md", "one\n", "bad middle", author_email=BAD_EMAIL)
+        head_sha = self.commit_file("docs/two.md", "two\n", "good head", author_email=NOREPLY_EMAIL)
+
+        # Valid ancestor before SHA catches earlier bad commit in multi-commit push.
+        multi_fail = self.run_guard(env_overrides={"GITHUB_EVENT_BEFORE": base_sha})
+        self.assertNotEqual(multi_fail.returncode, 0)
+        self.assertIn(f"non-noreply commit author on {bad_sha[:7]}: {BAD_EMAIL}", multi_fail.stderr)
+
+        # Diverged branch commit (not an ancestor of HEAD) falls back safely to HEAD.
+        git(self.repo, "checkout", "-b", "side", base_sha)
+        side_sha = self.commit_file("docs/side.md", "side\n", "side commit", author_email=NOREPLY_EMAIL)
+        git(self.repo, "checkout", "main")
+
+        for fallback_before in ("", ZERO_OID, "deadbeef" * 5, head_sha, side_sha):
+            with self.subTest(before=fallback_before):
+                res = self.run_guard(env_overrides={"GITHUB_EVENT_BEFORE": fallback_before})
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+        # Fallback to HEAD still fails when HEAD itself has a bad author email.
+        bad_head_sha = self.commit_file("docs/three.md", "three\n", "bad head", author_email=BAD_EMAIL)
+        res_bad_head = self.run_guard(env_overrides={"GITHUB_EVENT_BEFORE": ZERO_OID})
+        self.assertNotEqual(res_bad_head.returncode, 0)
+        self.assertIn(
+            f"non-noreply commit author on {bad_head_sha[:7]}: {BAD_EMAIL}",
+            res_bad_head.stderr,
+        )
+
+    def test_github_base_ref_pr_range(self) -> None:
+        base_sha = self.commit_file("README.md", "base\n", "base", author_email=NOREPLY_EMAIL)
+        git(self.repo, "update-ref", "refs/remotes/origin/main", base_sha)
+        bad_sha = self.commit_file("docs/pr1.md", "pr1\n", "bad pr commit", author_email=BAD_EMAIL)
+        self.commit_file("docs/pr2.md", "pr2\n", "good pr commit", author_email=NOREPLY_EMAIL)
+
+        res = self.run_guard(env_overrides={"GITHUB_BASE_REF": "main"})
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(f"non-noreply commit author on {bad_sha[:7]}: {BAD_EMAIL}", res.stderr)
+
+    def test_cli_rejects_staged_combined_with_rev_range(self) -> None:
+        self.commit_file("README.md", "base\n", "base")
+        res = self.run_guard("--staged", "--rev-range", "HEAD~1..HEAD")
+        self.assertNotEqual(res.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
