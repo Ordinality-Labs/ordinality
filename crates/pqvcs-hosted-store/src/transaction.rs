@@ -8,13 +8,14 @@
 //! tests are synthetic contract tests; they are not live PostgreSQL or W3
 //! qualification evidence.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
 use pqvcs_server_core::error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_core::storage::{FenceToken, StoragePath};
 
+use crate::pool::DurableTx;
 use crate::{
     check_file, check_id, check_outbox, check_record, decode_u64, fresh_fence, sha384,
     PgHostedStore, CORRUPT, MAX_ID_BYTES, MAX_RECORD_BYTES,
@@ -708,10 +709,9 @@ fn array48(bytes: &[u8]) -> Result<[u8; 48], StorageFailure> {
     bytes.try_into().map_err(|_| CORRUPT)
 }
 
-fn lock_scope(tx: &mut postgres::Transaction<'_>, scope: &[u8; 48]) -> Result<(), StorageFailure> {
+fn lock_scope(tx: &mut DurableTx<'_>, scope: &[u8; 48]) -> Result<(), StorageFailure> {
     let lock = i64::from_be_bytes(scope[..8].try_into().map_err(|_| CORRUPT)?);
-    tx.execute("SELECT pg_advisory_xact_lock($1)", &[&lock])
-        .map_err(crate::map_pg_error)?;
+    tx.execute("SELECT pg_advisory_xact_lock($1)", &[&lock])?;
     Ok(())
 }
 
@@ -764,18 +764,16 @@ fn validate_objects_store(
 }
 
 fn check_state_coordinates_tx(
-    tx: &mut postgres::Transaction<'_>,
+    tx: &mut DurableTx<'_>,
     scope: &[u8; 48],
     subject: &[u8],
     expected_revision: u64,
     expected_fence: FenceToken,
 ) -> Result<bool, StorageFailure> {
-    let row = tx
-        .query_opt(
-            "SELECT revision,fence FROM pqvcs_hosted_store.state WHERE scope_key=$1 AND subject=$2 FOR UPDATE",
-            &[&&scope[..], &subject],
-        )
-        .map_err(crate::map_pg_error)?;
+    let row = tx.query_opt(
+        "SELECT revision,fence FROM pqvcs_hosted_store.state WHERE scope_key=$1 AND subject=$2 FOR UPDATE",
+        &[&&scope[..], &subject],
+    )?;
     let Some(row) = row else {
         if expected_revision != 0 {
             return Err(StorageFailure::GenerationMismatch {
@@ -809,25 +807,33 @@ fn check_state_coordinates_tx(
 }
 
 fn check_quota_available_tx(
-    tx: &mut postgres::Transaction<'_>,
+    tx: &mut DurableTx<'_>,
     scope: &[u8; 48],
     subject: &[u8],
     charges: &[QuotaCharge],
 ) -> Result<Vec<QuotaApplication>, StorageFailure> {
+    if charges.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut ordered = charges.to_vec();
     ordered.sort_by(|left, right| left.resource.cmp(&right.resource));
+    let resources: Vec<&[u8]> = ordered
+        .iter()
+        .map(|charge| charge.resource.as_slice())
+        .collect();
+    let rows = tx.query(
+        "SELECT resource,used FROM pqvcs_hosted_store.tx_quota WHERE scope_key=$1 AND subject=$2 AND resource=ANY($3::bytea[]) ORDER BY resource FOR UPDATE",
+        &[&&scope[..], &subject, &resources],
+    )?;
+    let mut existing = BTreeMap::new();
+    for row in rows {
+        let resource: Vec<u8> = row.get(0);
+        let used = u64_exact(row.get::<_, i64>(1))?;
+        existing.insert(resource, used);
+    }
     let mut applications = Vec::with_capacity(ordered.len());
     for charge in ordered {
-        let row = tx
-            .query_opt(
-                "SELECT used FROM pqvcs_hosted_store.tx_quota WHERE scope_key=$1 AND subject=$2 AND resource=$3 FOR UPDATE",
-                &[&&scope[..], &subject, &charge.resource],
-            )
-            .map_err(crate::map_pg_error)?;
-        let before = row
-            .map(|row| u64_exact(row.get::<_, i64>(0)))
-            .transpose()?
-            .unwrap_or(0);
+        let before = existing.get(&charge.resource).copied().unwrap_or(0);
         let after = before
             .checked_add(charge.amount)
             .ok_or(StorageFailure::BoundsExceeded)?;
@@ -882,60 +888,78 @@ impl PgHostedStore {
         applications: &[QuotaApplication],
         inserted_ids: &InsertedRecordIds,
     ) -> Result<(), StorageFailure> {
-        let mut fresh = self.connect()?;
-        let row = fresh
-            .query_one(
-                "SELECT status,result,revision,fence,state_digest,audit_digest,outbox_digest,quota_digest,effect_digest FROM pqvcs_hosted_store.tx_intents WHERE scope_key=$1 AND operation=$2 AND request_id=$3",
-                &[&&self.scope_key[..], &intent.operation, &intent.request_id],
-            )
-            .map_err(crate::map_pg_error)?;
+        let mut fresh = self.checkout()?;
+        let row = fresh.query_one(
+            "SELECT status,result,revision,fence,state_digest,audit_digest,outbox_digest,quota_digest,effect_digest FROM pqvcs_hosted_store.tx_intents WHERE scope_key=$1 AND operation=$2 AND request_id=$3",
+            &[&&self.scope_key[..], &intent.operation, &intent.request_id],
+        )?;
         if row.get::<_, i16>(0) != 1 || Self::committed_row_to_receipt(&row, 1)? != *receipt {
             return Err(CORRUPT);
         }
-        let state_row = fresh
-            .query_one(
-                "SELECT revision,fence,state FROM pqvcs_hosted_store.state WHERE scope_key=$1 AND subject=$2",
-                &[&&self.scope_key[..], &intent.subject],
-            )
-            .map_err(crate::map_pg_error)?;
+        let state_row = fresh.query_one(
+            "SELECT revision,fence,state FROM pqvcs_hosted_store.state WHERE scope_key=$1 AND subject=$2",
+            &[&&self.scope_key[..], &intent.subject],
+        )?;
         if decode_u64(&state_row.get::<_, Vec<u8>>(0))? != receipt.revision
             || decode_u64(&state_row.get::<_, Vec<u8>>(1))? != receipt.fence.get()
             || state_row.get::<_, Vec<u8>>(2) != commit.state
         {
             return Err(CORRUPT);
         }
-        for object in objects {
-            let path_bytes = object.path.as_bytes();
-            let stored: Vec<u8> = fresh
-                .query_opt(
-                    "SELECT c.body FROM pqvcs_hosted_store.objects o JOIN pqvcs_hosted_store.chunks c ON c.scope_key=o.scope_key AND c.digest=o.digest WHERE o.scope_key=$1 AND o.path=$2",
-                    &[&&self.scope_key[..], &path_bytes],
-                )
-                .map_err(crate::map_pg_error)?
-                .ok_or(CORRUPT)?
-                .get(0);
-            if stored != object.bytes {
+        if !objects.is_empty() {
+            let paths: Vec<Vec<u8>> = objects
+                .iter()
+                .map(|object| object.path.as_bytes())
+                .collect();
+            let rows = fresh.query(
+                "SELECT o.path,c.body FROM pqvcs_hosted_store.objects o JOIN pqvcs_hosted_store.chunks c ON c.scope_key=o.scope_key AND c.digest=o.digest WHERE o.scope_key=$1 AND o.path=ANY($2::bytea[])",
+                &[&&self.scope_key[..], &paths],
+            )?;
+            let mut stored_objects = BTreeMap::new();
+            for row in rows {
+                stored_objects.insert(row.get::<_, Vec<u8>>(0), row.get::<_, Vec<u8>>(1));
+            }
+            if stored_objects.len() != objects.len() {
                 return Err(CORRUPT);
             }
+            for object in objects {
+                let path_bytes = object.path.as_bytes();
+                if stored_objects.get(&path_bytes).map(Vec::as_slice)
+                    != Some(object.bytes.as_slice())
+                {
+                    return Err(CORRUPT);
+                }
+            }
         }
-        for application in applications {
-            let used: i64 = fresh
-                .query_one(
-                    "SELECT used FROM pqvcs_hosted_store.tx_quota WHERE scope_key=$1 AND subject=$2 AND resource=$3",
-                    &[&&self.scope_key[..], &intent.subject, &application.resource],
-                )
-                .map_err(crate::map_pg_error)?
-                .get(0);
-            if u64_exact(used)? != application.after {
+        if !applications.is_empty() {
+            let resources: Vec<&[u8]> = applications
+                .iter()
+                .map(|application| application.resource.as_slice())
+                .collect();
+            let rows = fresh.query(
+                "SELECT resource,used FROM pqvcs_hosted_store.tx_quota WHERE scope_key=$1 AND subject=$2 AND resource=ANY($3::bytea[])",
+                &[&&self.scope_key[..], &intent.subject, &resources],
+            )?;
+            let mut stored_quota = BTreeMap::new();
+            for row in rows {
+                let resource: Vec<u8> = row.get(0);
+                let used = u64_exact(row.get::<_, i64>(1))?;
+                stored_quota.insert(resource, used);
+            }
+            if stored_quota.len() != applications.len() {
                 return Err(CORRUPT);
+            }
+            for application in applications {
+                if stored_quota.get(&application.resource).copied() != Some(application.after) {
+                    return Err(CORRUPT);
+                }
             }
         }
         let audit_payload: Vec<u8> = fresh
             .query_one(
                 "SELECT payload FROM pqvcs_hosted_store.audit WHERE scope_key=$1 AND audit_id=$2",
                 &[&&self.scope_key[..], &inserted_ids.audit_id],
-            )
-            .map_err(crate::map_pg_error)?
+            )?
             .get(0);
         if audit_payload != commit.audit {
             return Err(CORRUPT);
@@ -943,16 +967,22 @@ impl PgHostedStore {
         if inserted_ids.outbox_ids.len() != commit.outbox.len() {
             return Err(CORRUPT);
         }
-        for (id, expected) in inserted_ids.outbox_ids.iter().zip(&commit.outbox) {
-            let payload: Vec<u8> = fresh
-                .query_one(
-                    "SELECT payload FROM pqvcs_hosted_store.outbox WHERE scope_key=$1 AND outbox_id=$2",
-                    &[&&self.scope_key[..], id],
-                )
-                .map_err(crate::map_pg_error)?
-                .get(0);
-            if &payload != expected {
+        if !inserted_ids.outbox_ids.is_empty() {
+            let rows = fresh.query(
+                "SELECT outbox_id,payload FROM pqvcs_hosted_store.outbox WHERE scope_key=$1 AND outbox_id=ANY($2::bigint[])",
+                &[&&self.scope_key[..], &inserted_ids.outbox_ids],
+            )?;
+            let mut stored_outbox = BTreeMap::new();
+            for row in rows {
+                stored_outbox.insert(row.get::<_, i64>(0), row.get::<_, Vec<u8>>(1));
+            }
+            if stored_outbox.len() != inserted_ids.outbox_ids.len() {
                 return Err(CORRUPT);
+            }
+            for (id, expected) in inserted_ids.outbox_ids.iter().zip(&commit.outbox) {
+                if stored_outbox.get(id) != Some(expected) {
+                    return Err(CORRUPT);
+                }
             }
         }
         Ok(())
@@ -960,7 +990,7 @@ impl PgHostedStore {
 
     #[allow(clippy::too_many_lines)]
     fn stage_commit_in_tx(
-        tx: &mut postgres::Transaction<'_>,
+        tx: &mut DurableTx<'_>,
         scope_key: &[u8; 48],
         intent: &OperationIntent,
         objects: &[ImmutableObject],
@@ -974,18 +1004,27 @@ impl PgHostedStore {
         ),
         StorageFailure,
     > {
-        for object in objects {
-            let path_bytes = object.path.as_bytes();
-            let stored: Vec<u8> = tx
-                .query_opt(
-                    "SELECT c.body FROM pqvcs_hosted_store.objects o JOIN pqvcs_hosted_store.chunks c ON c.scope_key=o.scope_key AND c.digest=o.digest WHERE o.scope_key=$1 AND o.path=$2 FOR UPDATE OF o",
-                    &[&&scope_key[..], &path_bytes],
-                )
-                .map_err(crate::map_pg_error)?
-                .ok_or(StorageFailure::NotFound)?
-                .get(0);
-            if stored != object.bytes {
-                return Err(CORRUPT);
+        if !objects.is_empty() {
+            let paths: Vec<Vec<u8>> = objects
+                .iter()
+                .map(|object| object.path.as_bytes())
+                .collect();
+            let rows = tx.query(
+                "SELECT o.path,c.body FROM pqvcs_hosted_store.objects o JOIN pqvcs_hosted_store.chunks c ON c.scope_key=o.scope_key AND c.digest=o.digest WHERE o.scope_key=$1 AND o.path=ANY($2::bytea[]) ORDER BY o.path FOR UPDATE OF o",
+                &[&&scope_key[..], &paths],
+            )?;
+            let mut stored_objects = BTreeMap::new();
+            for row in rows {
+                stored_objects.insert(row.get::<_, Vec<u8>>(0), row.get::<_, Vec<u8>>(1));
+            }
+            for object in objects {
+                let path_bytes = object.path.as_bytes();
+                let stored = stored_objects
+                    .get(&path_bytes)
+                    .ok_or(StorageFailure::NotFound)?;
+                if stored != &object.bytes {
+                    return Err(CORRUPT);
+                }
             }
         }
 
@@ -998,13 +1037,20 @@ impl PgHostedStore {
         )?;
 
         let applications = check_quota_available_tx(tx, scope_key, &intent.subject, &commit.quota)?;
-        for application in &applications {
-            let after_i64 = i64_exact(application.after)?;
+        if !applications.is_empty() {
+            let mut resources = Vec::with_capacity(applications.len());
+            let mut afters = Vec::with_capacity(applications.len());
+            for application in &applications {
+                resources.push(application.resource.as_slice());
+                afters.push(i64_exact(application.after)?);
+            }
             tx.execute(
-                "INSERT INTO pqvcs_hosted_store.tx_quota(scope_key,subject,resource,used) VALUES($1,$2,$3,$4) ON CONFLICT(scope_key,subject,resource) DO UPDATE SET used=EXCLUDED.used",
-                &[&&scope_key[..], &intent.subject, &application.resource, &after_i64],
-            )
-            .map_err(crate::map_pg_error)?;
+                "INSERT INTO pqvcs_hosted_store.tx_quota(scope_key,subject,resource,used) \
+                 SELECT $1,$2,u.resource,u.used \
+                 FROM unnest($3::bytea[],$4::bigint[]) AS u(resource,used) \
+                 ON CONFLICT(scope_key,subject,resource) DO UPDATE SET used=EXCLUDED.used",
+                &[&&scope_key[..], &intent.subject, &resources, &afters],
+            )?;
         }
 
         let fence = fresh_fence(tx)?;
@@ -1017,18 +1063,16 @@ impl PgHostedStore {
             &applications,
         );
         if state_exists {
-            let changed = tx
-                .execute(
-                    "UPDATE pqvcs_hosted_store.state SET revision=$3,fence=$4,state=$5 WHERE scope_key=$1 AND subject=$2",
-                    &[
-                        &&scope_key[..],
-                        &intent.subject,
-                        &&next_revision.to_be_bytes()[..],
-                        &&fence.to_be_bytes()[..],
-                        &commit.state,
-                    ],
-                )
-                .map_err(crate::map_pg_error)?;
+            let changed = tx.execute(
+                "UPDATE pqvcs_hosted_store.state SET revision=$3,fence=$4,state=$5 WHERE scope_key=$1 AND subject=$2",
+                &[
+                    &&scope_key[..],
+                    &intent.subject,
+                    &&next_revision.to_be_bytes()[..],
+                    &&fence.to_be_bytes()[..],
+                    &commit.state,
+                ],
+            )?;
             if changed != 1 {
                 return Err(CORRUPT);
             }
@@ -1042,30 +1086,27 @@ impl PgHostedStore {
                     &&fence.to_be_bytes()[..],
                     &commit.state,
                 ],
-            )
-            .map_err(crate::map_pg_error)?;
+            )?;
         }
 
         let revision_i64 = i64_exact(next_revision)?;
         let fence_i64 = i64_exact(fence)?;
-        let changed = tx
-            .execute(
-                "UPDATE pqvcs_hosted_store.tx_intents SET status=1,result=$4,revision=$5,fence=$6,state_digest=$7,audit_digest=$8,outbox_digest=$9,quota_digest=$10,effect_digest=$11 WHERE scope_key=$1 AND operation=$2 AND request_id=$3 AND status=0",
-                &[
-                    &&scope_key[..],
-                    &intent.operation,
-                    &intent.request_id,
-                    &commit.result,
-                    &revision_i64,
-                    &fence_i64,
-                    &&receipt.state_digest[..],
-                    &&receipt.audit_digest[..],
-                    &&receipt.outbox_digest[..],
-                    &&receipt.quota_digest[..],
-                    &&receipt.effect_digest[..],
-                ],
-            )
-            .map_err(crate::map_pg_error)?;
+        let changed = tx.execute(
+            "UPDATE pqvcs_hosted_store.tx_intents SET status=1,result=$4,revision=$5,fence=$6,state_digest=$7,audit_digest=$8,outbox_digest=$9,quota_digest=$10,effect_digest=$11 WHERE scope_key=$1 AND operation=$2 AND request_id=$3 AND status=0",
+            &[
+                &&scope_key[..],
+                &intent.operation,
+                &intent.request_id,
+                &commit.result,
+                &revision_i64,
+                &fence_i64,
+                &&receipt.state_digest[..],
+                &&receipt.audit_digest[..],
+                &&receipt.outbox_digest[..],
+                &&receipt.quota_digest[..],
+                &&receipt.effect_digest[..],
+            ],
+        )?;
         if changed != 1 {
             return Err(CORRUPT);
         }
@@ -1073,20 +1114,25 @@ impl PgHostedStore {
             .query_one(
                 "INSERT INTO pqvcs_hosted_store.audit(scope_key,subject,payload) VALUES($1,$2,$3) RETURNING audit_id",
                 &[&&scope_key[..], &intent.subject, &commit.audit],
-            )
-            .map_err(crate::map_pg_error)?
+            )?
             .get(0);
-        let mut outbox_ids = Vec::with_capacity(commit.outbox.len());
-        for row in &commit.outbox {
-            let id: i64 = tx
-                .query_one(
-                    "INSERT INTO pqvcs_hosted_store.outbox(scope_key,subject,payload) VALUES($1,$2,$3) RETURNING outbox_id",
-                    &[&&scope_key[..], &intent.subject, row],
-                )
-                .map_err(crate::map_pg_error)?
-                .get(0);
-            outbox_ids.push(id);
-        }
+        let outbox_ids = if commit.outbox.is_empty() {
+            Vec::new()
+        } else {
+            let rows = tx.query(
+                "INSERT INTO pqvcs_hosted_store.outbox(scope_key,subject,payload) \
+                 SELECT $1,$2,u.payload \
+                 FROM unnest($3::bytea[]) WITH ORDINALITY AS u(payload,ord) \
+                 ORDER BY u.ord \
+                 RETURNING outbox_id",
+                &[&&scope_key[..], &intent.subject, &commit.outbox],
+            )?;
+            let ids: Vec<i64> = rows.into_iter().map(|row| row.get(0)).collect();
+            if ids.len() != commit.outbox.len() {
+                return Err(CORRUPT);
+            }
+            ids
+        };
         Ok((
             receipt,
             applications,
@@ -1106,13 +1152,11 @@ impl FencedTransactionStore for PgHostedStore {
     ) -> Result<FencedResolution, StorageFailure> {
         check_id(operation)?;
         check_id(request_id)?;
-        let mut fresh = self.connect()?;
-        let row = fresh
-            .query_opt(
-                "SELECT request_digest,subject,actor,reservation_fence,status,result,revision,fence,state_digest,audit_digest,outbox_digest,quota_digest,effect_digest FROM pqvcs_hosted_store.tx_intents WHERE scope_key=$1 AND operation=$2 AND request_id=$3",
-                &[&&self.scope_key[..], &operation, &request_id],
-            )
-            .map_err(crate::map_pg_error)?;
+        let mut fresh = self.checkout()?;
+        let row = fresh.query_opt(
+            "SELECT request_digest,subject,actor,reservation_fence,status,result,revision,fence,state_digest,audit_digest,outbox_digest,quota_digest,effect_digest FROM pqvcs_hosted_store.tx_intents WHERE scope_key=$1 AND operation=$2 AND request_id=$3",
+            &[&&self.scope_key[..], &operation, &request_id],
+        )?;
         let Some(row) = row else {
             return Ok(FencedResolution::Absent);
         };
@@ -1146,9 +1190,8 @@ impl FencedTransactionStore for PgHostedStore {
     ) -> Result<(), StorageFailure> {
         validate_intent_store(intent)?;
         validate_commit_store(commit)?;
-        let mut client = self.connect()?;
-        let mut tx = client.transaction().map_err(crate::map_pg_error)?;
-        PgHostedStore::durable(&mut tx, self.config.statement_timeout)?;
+        let mut client = self.checkout()?;
+        let mut tx = client.begin_durable(self.config.statement_timeout)?;
         lock_scope(&mut tx, &self.scope_key)?;
         let ttl_ms = i64::try_from(self.config.pending_reservation_ttl.as_millis())
             .unwrap_or(i64::MAX)
@@ -1162,32 +1205,28 @@ impl FencedTransactionStore for PgHostedStore {
                 &intent.request_id,
                 &ttl_ms,
             ],
-        )
-        .map_err(crate::map_pg_error)?;
+        )?;
         let reservation_fence = crate::fresh_fence(&mut tx)?;
         let reservation_i64 = i64_exact(reservation_fence)?;
-        let inserted = tx
-            .execute(
-                "INSERT INTO pqvcs_hosted_store.tx_intents(scope_key,operation,request_id,subject,actor,request_digest,reservation_fence,reserved_at,status) VALUES($1,$2,$3,$4,$5,$6,$7,now(),0) ON CONFLICT(scope_key,operation,request_id) DO NOTHING",
-                &[
-                    &&self.scope_key[..],
-                    &intent.operation,
-                    &intent.request_id,
-                    &intent.subject,
-                    &intent.actor,
-                    &&intent.request_digest[..],
-                    &reservation_i64,
-                ],
-            )
-            .map_err(crate::map_pg_error)?;
+        let inserted = tx.execute(
+            "INSERT INTO pqvcs_hosted_store.tx_intents(scope_key,operation,request_id,subject,actor,request_digest,reservation_fence,reserved_at,status) VALUES($1,$2,$3,$4,$5,$6,$7,now(),0) ON CONFLICT(scope_key,operation,request_id) DO NOTHING",
+            &[
+                &&self.scope_key[..],
+                &intent.operation,
+                &intent.request_id,
+                &intent.subject,
+                &intent.actor,
+                &&intent.request_digest[..],
+                &reservation_i64,
+            ],
+        )?;
         let mut already_committed = false;
         if inserted == 0 {
             let row = tx
                 .query_opt(
                     "SELECT subject,actor,request_digest,status FROM pqvcs_hosted_store.tx_intents WHERE scope_key=$1 AND operation=$2 AND request_id=$3 FOR UPDATE",
                     &[&&self.scope_key[..], &intent.operation, &intent.request_id],
-                )
-                .map_err(crate::map_pg_error)?
+                )?
                 .ok_or(StorageFailure::AlreadyExists)?;
             if row.get::<_, Vec<u8>>(0) != intent.subject
                 || row.get::<_, Vec<u8>>(1) != intent.actor
@@ -1200,8 +1239,7 @@ impl FencedTransactionStore for PgHostedStore {
                     tx.execute(
                         "UPDATE pqvcs_hosted_store.tx_intents SET reserved_at=now() WHERE scope_key=$1 AND operation=$2 AND request_id=$3 AND status=0",
                         &[&&self.scope_key[..], &intent.operation, &intent.request_id],
-                    )
-                    .map_err(crate::map_pg_error)?;
+                    )?;
                     false
                 }
                 1 => true,
@@ -1218,7 +1256,8 @@ impl FencedTransactionStore for PgHostedStore {
             )?;
             check_quota_available_tx(&mut tx, &self.scope_key, &intent.subject, &commit.quota)?;
         }
-        tx.commit().map_err(crate::map_pg_error)?;
+        tx.commit()?;
+        let _hold = self.hold_for_independent_verification(client);
         match self.resolve_operation(&intent.operation, &intent.request_id)? {
             FencedResolution::Pending { intent: stored, .. }
             | FencedResolution::Committed { intent: stored, .. }
@@ -1252,7 +1291,7 @@ impl FencedTransactionStore for PgHostedStore {
                 existed: false,
             }),
             Err(StorageFailure::AlreadyExists) => {
-                let mut fresh = self.connect()?;
+                let mut fresh = self.checkout()?;
                 let (stored, metadata) = self.read_object(&mut fresh, path)?;
                 if stored != bytes {
                     Err(StorageFailure::AlreadyExists)
@@ -1277,15 +1316,13 @@ impl FencedTransactionStore for PgHostedStore {
     ) -> Result<(), StorageFailure> {
         check_file(path)?;
         let path_bytes = path.as_bytes();
-        let mut client = self.connect()?;
-        let mut tx = client.transaction().map_err(crate::map_pg_error)?;
-        PgHostedStore::durable(&mut tx, self.config.statement_timeout)?;
+        let mut client = self.checkout()?;
+        let mut tx = client.begin_durable(self.config.statement_timeout)?;
         let row = tx
             .query_opt(
                 "SELECT generation,fence FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path=$2 FOR UPDATE",
                 &[&&self.scope_key[..], &path_bytes],
-            )
-            .map_err(crate::map_pg_error)?
+            )?
             .ok_or(StorageFailure::NotFound)?;
         let actual_generation = decode_u64(&row.get::<_, Vec<u8>>(0))?;
         let actual_fence = decode_u64(&row.get::<_, Vec<u8>>(1))?;
@@ -1301,22 +1338,20 @@ impl FencedTransactionStore for PgHostedStore {
                 actual: actual_fence,
             });
         }
-        let deleted = tx
-            .execute(
-                "DELETE FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path=$2 AND generation=$3 AND fence=$4",
-                &[
-                    &&self.scope_key[..],
-                    &path_bytes,
-                    &&generation.to_be_bytes()[..],
-                    &&fence.get().to_be_bytes()[..],
-                ],
-            )
-            .map_err(crate::map_pg_error)?;
+        let deleted = tx.execute(
+            "DELETE FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path=$2 AND generation=$3 AND fence=$4",
+            &[
+                &&self.scope_key[..],
+                &path_bytes,
+                &&generation.to_be_bytes()[..],
+                &&fence.get().to_be_bytes()[..],
+            ],
+        )?;
         if deleted != 1 {
             return Err(CORRUPT);
         }
-        tx.commit().map_err(crate::map_pg_error)?;
-        let mut fresh = self.connect()?;
+        tx.commit()?;
+        let (_held, mut fresh) = self.checkout_verification(client)?;
         match self.read_object(&mut fresh, path) {
             Err(StorageFailure::NotFound) => Ok(()),
             Err(error) => Err(error),
@@ -1337,16 +1372,14 @@ impl FencedTransactionStore for PgHostedStore {
             .expected_revision
             .checked_add(1)
             .ok_or(StorageFailure::BoundsExceeded)?;
-        let mut client = self.connect()?;
-        let mut tx = client.transaction().map_err(crate::map_pg_error)?;
-        PgHostedStore::durable(&mut tx, self.config.statement_timeout)?;
+        let mut client = self.checkout()?;
+        let mut tx = client.begin_durable(self.config.statement_timeout)?;
         lock_scope(&mut tx, &self.scope_key)?;
         let pending = tx
             .query_opt(
                 "SELECT subject,actor,request_digest,status,reservation_fence FROM pqvcs_hosted_store.tx_intents WHERE scope_key=$1 AND operation=$2 AND request_id=$3 FOR UPDATE",
                 &[&&self.scope_key[..], &intent.operation, &intent.request_id],
-            )
-            .map_err(crate::map_pg_error)?
+            )?
             .ok_or(StorageFailure::NotFound)?;
         if pending.get::<_, Vec<u8>>(0) != intent.subject
             || pending.get::<_, Vec<u8>>(1) != intent.actor
@@ -1380,7 +1413,8 @@ impl FencedTransactionStore for PgHostedStore {
                 return Err(error);
             }
         };
-        tx.commit().map_err(crate::map_pg_error)?;
+        tx.commit()?;
+        let _hold = self.hold_for_independent_verification(client);
         self.reread_committed_operation(
             intent,
             objects,
@@ -1404,16 +1438,14 @@ impl FencedTransactionStore for PgHostedStore {
             return Err(StorageFailure::BoundsExceeded);
         }
         let fence_i64 = i64_exact(reservation_fence)?;
-        let mut client = self.connect()?;
-        let mut tx = client.transaction().map_err(crate::map_pg_error)?;
-        PgHostedStore::durable(&mut tx, self.config.statement_timeout)?;
+        let mut client = self.checkout()?;
+        let mut tx = client.begin_durable(self.config.statement_timeout)?;
         lock_scope(&mut tx, &self.scope_key)?;
         tx.execute(
             "DELETE FROM pqvcs_hosted_store.tx_intents WHERE scope_key=$1 AND operation=$2 AND request_id=$3 AND status=0 AND reservation_fence=$4",
             &[&&self.scope_key[..], &operation, &request_id, &fence_i64],
-        )
-        .map_err(crate::map_pg_error)?;
-        tx.commit().map_err(crate::map_pg_error)?;
+        )?;
+        tx.commit()?;
         Ok(())
     }
 }
