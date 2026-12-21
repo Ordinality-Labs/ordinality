@@ -75,6 +75,9 @@ pub enum CliError {
     /// A revision expression names nothing.
     #[error("unknown revision {0}")]
     UnknownRevision(String),
+    /// A search pattern or line range specification could not be parsed.
+    #[error("invalid pattern: {0}")]
+    InvalidPattern(String),
     /// A revset expression could not be parsed.
     #[error("invalid revset: {0}")]
     InvalidRevset(String),
@@ -226,6 +229,7 @@ impl CliError {
             Self::NothingToUndo => "nothing_to_undo",
             Self::PathNotFound(_) => "path_not_found",
             Self::UnknownRevision(_) => "unknown_revision",
+            Self::InvalidPattern(_) => "invalid_pattern",
             Self::InvalidRevset(_) => "invalid_revset",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",
