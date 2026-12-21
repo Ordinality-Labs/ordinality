@@ -9,7 +9,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use aws_lc_rs::digest::{digest, SHA384};
@@ -372,7 +371,7 @@ fn load_keypair(path: &Path) -> Result<KeyPair, DaemonError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let metadata = fs::metadata(path).map_err(|error| {
+        let metadata = std::fs::metadata(path).map_err(|error| {
             DaemonError::new(
                 "ERR_M8_DAEMON_IO",
                 format!("{}: {}", path.display(), error.kind()),
@@ -795,6 +794,8 @@ impl ServiceHandler for WitnessOperatorService {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use pqvcs_kernel::crypto::{KeyPair, Profile};
     use pqvcs_server_core::time::TimeIntervalMs;
