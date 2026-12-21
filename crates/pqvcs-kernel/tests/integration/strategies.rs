@@ -1261,13 +1261,19 @@ pub fn conflict_side_for(alg: HashAlgorithm) -> impl Strategy<Value = ConflictSi
 
 /// A Conflict whose sides use `alg`.
 pub fn conflict_for(alg: HashAlgorithm) -> impl Strategy<Value = Conflict> {
+    let origin = prop_oneof![
+        Just(ConflictOrigin::UndoRun),
+        Just(ConflictOrigin::Merge),
+        Just(ConflictOrigin::Rebase),
+    ];
     (
+        origin,
         conflict_side_for(alg),
         conflict_side_for(alg),
         conflict_side_for(alg),
     )
-        .prop_map(|(base, current, other)| Conflict {
-            origin: ConflictOrigin::UndoRun,
+        .prop_map(|(origin, base, current, other)| Conflict {
+            origin,
             base,
             current,
             other,

@@ -971,18 +971,36 @@ fn decode_stored<T: Canonical>(
 /// The type's inputs, outputs and signer kind (design.md, Data Models,
 /// "Operation"). Init is first and only first.
 fn shape(op: &Op, position: usize) -> Result<(), String> {
+    enum CreatedCount {
+        Exact(&'static [usize]),
+        AtLeast(usize),
+    }
+    impl CreatedCount {
+        fn allows(&self, n: usize) -> bool {
+            match self {
+                Self::Exact(allowed) => allowed.contains(&n),
+                Self::AtLeast(min) => n >= *min,
+            }
+        }
+    }
+
     let rec = &op.rec;
     let t = rec.operation_type;
     // (inputs, allowed created Revisions, signer: Some(true) agent only, Some(false) device only)
-    let (inputs, created, agent): (usize, &[usize], Option<bool>) = match t {
-        op_type::INIT => (0, &[1], Some(false)),
-        op_type::SNAPSHOT | op_type::RESTORE | op_type::RESCUE => (1, &[1], None),
-        op_type::SAVE => (1, &[2], None),
-        op_type::UNDO => (2, &[0], None),
-        op_type::RUN_START | op_type::RUN_END => (1, &[0], Some(true)),
-        op_type::UNDO_RUN => (2, &[1], None),
-        op_type::RUN_CLOSED => (2, &[0, 1], Some(false)),
-        op_type::GIT_IMPORT | op_type::GIT_EXPORT => (1, &[1], None),
+    let (inputs, created, agent): (usize, CreatedCount, Option<bool>) = match t {
+        op_type::INIT => (0, CreatedCount::Exact(&[1]), Some(false)),
+        op_type::SNAPSHOT | op_type::RESTORE | op_type::RESCUE => {
+            (1, CreatedCount::Exact(&[1]), None)
+        }
+        op_type::SAVE => (1, CreatedCount::Exact(&[2]), None),
+        op_type::UNDO => (2, CreatedCount::Exact(&[0]), None),
+        op_type::RUN_START | op_type::RUN_END => (1, CreatedCount::Exact(&[0]), Some(true)),
+        op_type::UNDO_RUN => (2, CreatedCount::Exact(&[1]), None),
+        op_type::RUN_CLOSED => (2, CreatedCount::Exact(&[0, 1]), Some(false)),
+        op_type::GIT_IMPORT | op_type::GIT_EXPORT => (1, CreatedCount::Exact(&[1]), None),
+        op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => {
+            (1, CreatedCount::AtLeast(1), None)
+        }
         _ => return Err(format!("unknown operation type {t}")),
     };
     if (position == 0) != (t == op_type::INIT) {
@@ -992,7 +1010,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
         return Err(format!("operation type {t} has the wrong number of inputs"));
     }
     let n_created = rec.outputs.len().checked_sub(1);
-    if !n_created.is_some_and(|n| created.contains(&n)) {
+    if !n_created.is_some_and(|n| created.allows(n)) {
         return Err(format!(
             "operation type {t} has the wrong number of outputs"
         ));

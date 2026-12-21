@@ -16,21 +16,84 @@
 
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::history::{Conflict, ConflictSide, EntryKind, Tree};
+use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::wc::merge::{self, MergeOutcome};
 
-/// The line that opens the current side.
+/// The line that opens the current side (undo-run origin).
 pub const CURRENT_MARKER: &[u8] = b"<<<<<<< current\n";
-/// The line that opens the base side.
+/// The line that opens the base side (undo-run origin).
 pub const BASE_MARKER: &[u8] = b"||||||| after agent run\n";
 /// The line that opens the other side.
 pub const OTHER_MARKER: &[u8] = b"=======\n";
-/// The line that ends the conflict.
+/// The line that ends the conflict (undo-run origin).
 pub const END_MARKER: &[u8] = b">>>>>>> before agent run\n";
+
+/// Diff3 marker lines for a specific [`ConflictOrigin`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MarkerSet {
+    /// Line opening the current/ours side.
+    pub current: &'static [u8],
+    /// Line opening the base side.
+    pub base: &'static [u8],
+    /// Line separating base from other/theirs.
+    pub other: &'static [u8],
+    /// Line closing the conflict block.
+    pub end: &'static [u8],
+}
+
+/// Marker set for `ord undo --run` conflicts.
+pub const UNDO_RUN_MARKERS: MarkerSet = MarkerSet {
+    current: CURRENT_MARKER,
+    base: BASE_MARKER,
+    other: OTHER_MARKER,
+    end: END_MARKER,
+};
+
+/// Marker set for `ord merge` conflicts.
+pub const MERGE_MARKERS: MarkerSet = MarkerSet {
+    current: b"<<<<<<< ours\n",
+    base: b"||||||| base\n",
+    other: OTHER_MARKER,
+    end: b">>>>>>> theirs\n",
+};
+
+/// Marker set for `ord rebase` and `ord duplicate` conflicts.
+pub const REBASE_MARKERS: MarkerSet = MarkerSet {
+    current: b"<<<<<<< ours (destination)\n",
+    base: b"||||||| base\n",
+    other: OTHER_MARKER,
+    end: b">>>>>>> theirs (rebased)\n",
+};
+
+/// Returns the diff3 [`MarkerSet`] appropriate for `origin`.
+pub fn markers_for_origin(origin: ConflictOrigin) -> MarkerSet {
+    match origin {
+        ConflictOrigin::UndoRun => UNDO_RUN_MARKERS,
+        ConflictOrigin::Merge => MERGE_MARKERS,
+        ConflictOrigin::Rebase => REBASE_MARKERS,
+    }
+}
+
+/// Human-readable `(current, base, other)` side labels for `origin`.
+pub fn side_labels(origin: ConflictOrigin) -> (&'static str, &'static str, &'static str) {
+    match origin {
+        ConflictOrigin::UndoRun => ("current", "after", "before"),
+        ConflictOrigin::Merge | ConflictOrigin::Rebase => ("ours", "base", "theirs"),
+    }
+}
+
+/// Short human-readable origin name, or `None` for the default `UndoRun` origin.
+pub fn origin_label(origin: ConflictOrigin) -> Option<&'static str> {
+    match origin {
+        ConflictOrigin::UndoRun => None,
+        ConflictOrigin::Merge => Some("merge"),
+        ConflictOrigin::Rebase => Some("rebase"),
+    }
+}
 
 /// Whether `bytes` is a text file (valid UTF-8 without NUL bytes) that
 /// contains any Ordinality conflict marker line.
@@ -41,12 +104,16 @@ pub fn contains_markers(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
-    const MARKERS: [&[u8]; 4] = [CURRENT_MARKER, BASE_MARKER, OTHER_MARKER, END_MARKER];
+    const ALL_SETS: [MarkerSet; 3] = [UNDO_RUN_MARKERS, MERGE_MARKERS, REBASE_MARKERS];
     text.lines().any(|line| {
         let line_bytes = line.as_bytes();
-        MARKERS.iter().any(|marker| {
-            let trimmed = marker.strip_suffix(b"\n").unwrap_or(marker);
-            line_bytes == trimmed
+        ALL_SETS.iter().any(|set| {
+            [set.current, set.base, set.other, set.end]
+                .iter()
+                .any(|marker| {
+                    let trimmed = marker.strip_suffix(b"\n").unwrap_or(marker);
+                    line_bytes == trimmed
+                })
         })
     })
 }
@@ -99,26 +166,44 @@ impl Side {
 /// Each side's bytes inside a marker block are followed by a line feed when
 /// they don't already end in one, so every marker starts a line.
 pub fn render_sides(current: &Side, base: &Side, other: &Side) -> Option<Vec<u8>> {
+    render_sides_for_origin(ConflictOrigin::UndoRun, current, base, other)
+}
+
+/// Renders conflict content using marker labels appropriate for `origin`.
+pub fn render_sides_for_origin(
+    origin: ConflictOrigin,
+    current: &Side,
+    base: &Side,
+    other: &Side,
+) -> Option<Vec<u8>> {
     if !(current.is_text() && base.is_text() && other.is_text()) {
         return match current {
             Side::Bytes(b) => Some(b.clone()),
             Side::Absent | Side::Opaque => None,
         };
     }
+    let markers = markers_for_origin(origin);
     if let (Side::Bytes(cur), Side::Bytes(b), Side::Bytes(oth)) = (current, base, other) {
-        if let MergeOutcome::Conflict(rendered) = merge::merge_text(cur, b, oth) {
+        if let MergeOutcome::Conflict(rendered) =
+            merge::merge_text_with_markers(cur, b, oth, markers)
+        {
             return Some(rendered);
         }
     }
-    render_whole_file(current, base, other)
+    render_whole_file(current, base, other, markers)
 }
 
-fn render_whole_file(current: &Side, base: &Side, other: &Side) -> Option<Vec<u8>> {
+fn render_whole_file(
+    current: &Side,
+    base: &Side,
+    other: &Side,
+    markers: MarkerSet,
+) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     for (marker, side) in [
-        (CURRENT_MARKER, current),
-        (BASE_MARKER, base),
-        (OTHER_MARKER, other),
+        (markers.current, current),
+        (markers.base, base),
+        (markers.other, other),
     ] {
         out.extend_from_slice(marker);
         if let Side::Bytes(b) = side {
@@ -128,7 +213,7 @@ fn render_whole_file(current: &Side, base: &Side, other: &Side) -> Option<Vec<u8
             }
         }
     }
-    out.extend_from_slice(END_MARKER);
+    out.extend_from_slice(markers.end);
     Some(out)
 }
 
@@ -138,7 +223,12 @@ pub fn render(store: &dyn ObjectStore, conflict: &Conflict) -> Result<Option<Vec
     let current = Side::load(store, &conflict.current)?;
     let base = Side::load(store, &conflict.base)?;
     let other = Side::load(store, &conflict.other)?;
-    Ok(render_sides(&current, &base, &other))
+    Ok(render_sides_for_origin(
+        conflict.origin,
+        &current,
+        &base,
+        &other,
+    ))
 }
 
 /// High-level classification of a [`Conflict`] for inspection and user guidance.
@@ -196,13 +286,15 @@ impl SideSummary {
 /// Summary of a [`Conflict`], its kind, and all three sides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictSummary {
+    /// Why this conflict was recorded.
+    pub origin: ConflictOrigin,
     /// High-level conflict type.
     pub kind: ConflictKind,
-    /// The `current` side (working copy before the conflicting undo).
+    /// The `current` / `ours` side.
     pub current: SideSummary,
-    /// The `after` side (`conflict.base`, after the agent run).
+    /// The `after` / `base` side (`conflict.base`).
     pub after: SideSummary,
-    /// The `before` side (`conflict.other`, before the agent run).
+    /// The `before` / `theirs` side (`conflict.other`).
     pub before: SideSummary,
 }
 
@@ -287,6 +379,7 @@ pub fn summarize(
     let other_loaded = Side::load(store, &conflict.other)?;
     let kind = classify_loaded(conflict, &current_loaded, &base_loaded, &other_loaded);
     Ok(ConflictSummary {
+        origin: conflict.origin,
         kind,
         current: summarize_side(store, &conflict.current, &current_loaded)?,
         after: summarize_side(store, &conflict.base, &base_loaded)?,

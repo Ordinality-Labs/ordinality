@@ -109,6 +109,9 @@ pub enum CliError {
     /// `ord resolve` was given invalid arguments or an unsupported side operation.
     #[error("{0}")]
     Resolve(String),
+    /// `ord rebase`, `ord merge`, or `ord duplicate` failed.
+    #[error("{0}")]
+    Integrate(String),
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
@@ -239,6 +242,7 @@ impl CliError {
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
             Self::NotConflicted { .. } => "not_conflicted",
             Self::Resolve(_) => "resolve_error",
+            Self::Integrate(_) => "integration_error",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
