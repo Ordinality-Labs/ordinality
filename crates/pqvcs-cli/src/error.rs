@@ -72,6 +72,16 @@ pub enum CliError {
     /// source revision.
     #[error("path not found: {}", crate::display::escape(.0))]
     PathNotFound(Vec<u8>),
+    /// `ord file untrack` was given a tracked path that is not ignored.
+    #[error(
+        "path is not ignored: {}; add an ignore rule (for example in .gitignore) before untracking it",
+        crate::display::escape(.0)
+    )]
+    NotIgnored(Vec<u8>),
+    /// A command completed cleanly with a specific non-zero exit status and no
+    /// error message (such as `ord file check-ignore` when no path is ignored).
+    #[error("")]
+    SilentExit(u8),
     /// A revision expression names nothing.
     #[error("unknown revision {0}")]
     UnknownRevision(String),
@@ -234,6 +244,8 @@ impl CliError {
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
             Self::PathNotFound(_) => "path_not_found",
+            Self::NotIgnored(_) => "not_ignored",
+            Self::SilentExit(_) => "silent_exit",
             Self::UnknownRevision(_) => "unknown_revision",
             Self::InvalidPattern(_) => "invalid_pattern",
             Self::InvalidRevset(_) => "invalid_revset",

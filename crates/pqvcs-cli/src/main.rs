@@ -112,7 +112,7 @@ enum Command {
     /// Set up or sync a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
-    /// Inspect files at any revision without modifying the working copy.
+    /// Inspect files at any revision or manage working-copy tracking and ignore rules.
     #[command(subcommand)]
     File(FileCommand),
     /// Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`).
@@ -173,6 +173,8 @@ fn json_command(command: &Command) -> Option<&'static str> {
             FileCommand::Annotate(args) if args.json => Some("file annotate"),
             FileCommand::List(args) if args.json => Some("file list"),
             FileCommand::Search(args) if args.json => Some("file search"),
+            FileCommand::CheckIgnore(args) if args.json => Some("file check-ignore"),
+            FileCommand::Untrack(args) if args.json => Some("file untrack"),
             _ => None,
         },
         Command::Blame(args) if args.json => Some("file annotate"),
@@ -190,6 +192,9 @@ fn main() -> ExitCode {
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            if let CliError::SilentExit(exit_code) = &e {
+                return ExitCode::from(*exit_code);
+            }
             if let CliError::ProofCreate { exit_code } = &e {
                 return ExitCode::from(*exit_code);
             }

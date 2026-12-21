@@ -989,7 +989,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
     // (inputs, allowed created Revisions, signer: Some(true) agent only, Some(false) device only)
     let (inputs, created, agent): (usize, CreatedCount, Option<bool>) = match t {
         op_type::INIT => (0, CreatedCount::Exact(&[1]), Some(false)),
-        op_type::SNAPSHOT | op_type::RESTORE | op_type::RESCUE => {
+        op_type::SNAPSHOT | op_type::RESTORE | op_type::RESCUE | op_type::UNTRACK => {
             (1, CreatedCount::Exact(&[1]), None)
         }
         op_type::SAVE => (1, CreatedCount::Exact(&[2]), None),

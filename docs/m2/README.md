@@ -100,7 +100,7 @@ Commands can run in a subdirectory. `ord` walks upward until it finds the neares
 
 A snapshot records files, executable files, symlinks, directories and conflicts in the working copy. It does not record empty directories below the root.
 
-`.gitignore` rules apply to paths that are not already tracked. `.sor` and `.git` are always skipped. A directory below the root that contains `.sor` or `.git` is also skipped as a nested repository boundary. If such a directory was already tracked, its previous entries stay in the tree and a warning is shown.
+`.gitignore` rules apply to paths that are not already tracked. To stop tracking a previously snapshotted path that now matches an ignore rule without deleting it from disk, run `ord file untrack <path>`. To inspect which ignore file, line number, and pattern match a path, run `ord file check-ignore -v <path>`. `.sor` and `.git` are always skipped. A directory below the root that contains `.sor` or `.git` is also skipped as a nested repository boundary. If such a directory was already tracked, its previous entries stay in the tree and a warning is shown.
 
 If a file or directory cannot be read, the previous tree entries for that path and below are kept and a warning names the path. They are not recorded as deleted.
 
@@ -151,7 +151,8 @@ Human-readable output is for people and may change between releases. Machine con
 - `ord version --json`: positive product and binary identification;
 - `ord verify --json`: verification counts, signer kinds and operation-log tail state;
 - `ord config <list|get|set|unset|path> --json`: repository configuration values and updates;
-- `ord git mapping --json`: the recorded Git-commit/Revision mapping.
+- `ord git mapping --json`: the recorded Git-commit/Revision mapping;
+- `ord file <annotate|list|search|check-ignore|untrack> --json`: file inspection, ignore provenance, and untracking results.
 
 Each successful command writes exactly one minified JSON object, terminated by a newline, to standard output:
 
@@ -468,7 +469,7 @@ With `--ops`, operations are listed newest first:
 <Op_ID prefix>  <time>  <type>  <signer>  (undone)
 ```
 
-`(undone)` appears only when the operation is undone. Operation types include `init`, `snapshot`, `save`, `undo`, `restore`, `run start`, `run end`, `undo run`, `rescue` and `run closed (agent exited without ord)`.
+`(undone)` appears only when the operation is undone. Operation types include `init`, `snapshot`, `save`, `undo`, `restore`, `untrack`, `run start`, `run end`, `undo run`, `rescue` and `run closed (agent exited without ord)`.
 
 `ord log` is a listing, not a proof. A tampered operation log can make a false claim about a signer. Use `ord verify` to check it.
 
@@ -516,6 +517,31 @@ Subcommands:
 - `ord config path [--json]`: prints the path to `.sor/config` under a shared read lock.
 
 Keys fixed at repository initialization (`format`, `repository`, `hash`, `profile`, `case_insensitive`, and `normalization`) cannot be changed with `set` or `unset`; attempting to modify them exits with status `1` without changing `.sor/config`.
+
+### `ord file check-ignore [-v | --verbose] [-n | --non-matching] [--json] <path>...`
+
+Inspects active ignore rules (nested `.gitignore`, root `.gitignore`, `.git/info/exclude`, and `core.excludesFile` in colocated Git repositories) for one or more repository paths. It takes a shared read lock, never snapshots the working copy, never mutates `.sor/`, and never spawns external Git processes.
+
+Flags:
+
+- `-v`, `--verbose`: print `<source>:<line>:<pattern><TAB><path>` with the matching ignore file, 1-based line number, and raw pattern (including matching negation rules).
+- `-n`, `--non-matching`: include paths that matched no ignore rule (printed as `::<TAB><path>` with `-v`).
+- `--json`: emit a single `ordinality.cli.v1` JSON object containing `any_ignored` and per-path rule provenance (`path`, `ignored`, `source`, `line`, `pattern`, `negated`, `matched_ancestor`).
+
+Without `--json`, `ord file check-ignore` exits with status `0` when at least one input path is ignored and status `1` when none are ignored.
+
+### `ord file untrack [--force] [--json] <path>...`
+
+Stops tracking one or more tracked files or directories in the working-copy change without deleting or modifying files on disk.
+
+Every targeted path (or every tracked file under a targeted directory) must already match an active ignore rule across nested `.gitignore`, root `.gitignore`, `.git/info/exclude`, or `core.excludesFile`. If any targeted path is not ignored, `ord file untrack` fails with exit status `1`, makes no tree or operation-log changes, and instructs you to add an ignore rule first.
+
+`ord file untrack` records a signed `untrack` operation in `.sor/oplog` and syncs colocated Git. Run `ord undo` to restore the tracked entries in the working-copy tree.
+
+Flags:
+
+- `--force`: allow untrack during an in-progress Git operation.
+- `--json`: emit a single `ordinality.cli.v1` JSON object containing `op_id`, `revision`, and `untracked`.
 
 ### `ord verify`
 

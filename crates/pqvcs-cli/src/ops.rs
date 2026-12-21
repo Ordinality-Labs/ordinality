@@ -334,7 +334,8 @@ impl OpIndex {
                 | op_type::UNDO_RUN
                 | op_type::REBASE
                 | op_type::MERGE
-                | op_type::DUPLICATE => true,
+                | op_type::DUPLICATE
+                | op_type::UNTRACK => true,
                 op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
                 _ => false,
             }
@@ -401,7 +402,9 @@ fn shape(t: u64) -> Option<Shape> {
     };
     Some(match t {
         op_type::INIT => s(OutputCount::Exact(&[1]), false, false, Some(false)),
-        op_type::SNAPSHOT | op_type::RESTORE => s(OutputCount::Exact(&[1]), false, false, None),
+        op_type::SNAPSHOT | op_type::RESTORE | op_type::UNTRACK => {
+            s(OutputCount::Exact(&[1]), false, false, None)
+        }
         op_type::SAVE => s(OutputCount::Exact(&[2]), false, false, None),
         op_type::UNDO => s(OutputCount::Exact(&[0]), true, false, None),
         op_type::RUN_START | op_type::RUN_END => {

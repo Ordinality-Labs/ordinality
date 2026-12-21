@@ -14,12 +14,16 @@
 //! [...] splits the pattern like any other /; add them if a real .gitignore
 //! needs them.`
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 
-use crate::git::MAX_GIT_CONFIG_BYTES;
+use crate::error::CliError;
+use crate::git::{MAX_EXCLUDE_FILE_BYTES, MAX_GIT_CONFIG_BYTES};
 
 /// Inline segment buffer capacity for multi-segment `**` patterns before
 /// spilling to a heap `Vec`.
@@ -148,6 +152,11 @@ struct Pattern {
     kind: PatternKind,
     negated: bool,
     dir_only: bool,
+    /// 1-based line number in the source ignore file.
+    line: usize,
+    /// Raw pattern text from the source ignore file (with BOM, `\r`, and
+    /// unescaped trailing spaces stripped).
+    raw: Box<[u8]>,
 }
 
 /// Lazily split path segments for `PatternKind::General`, using a stack array
@@ -208,6 +217,70 @@ pub enum ExcludeSource {
     ExcludesFile,
 }
 
+/// Where an ignore rule came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IgnoreSource {
+    /// Root `.gitignore` or nested `<dir>/.gitignore` (repository-relative).
+    Gitignore {
+        /// Repository-relative directory containing `.gitignore` (`b""` for root).
+        dir: Vec<u8>,
+    },
+    /// `.git/info/exclude` in a colocated Git repository.
+    InfoExclude,
+    /// The file configured by `core.excludesFile` (or Git's default global ignore).
+    ExcludesFile {
+        /// Path to the excludes file, if recorded.
+        path: Option<PathBuf>,
+    },
+}
+
+impl IgnoreSource {
+    /// Display path for this ignore source, matching Git's `check-ignore -v`
+    /// conventions (repository-relative for `.gitignore` and `.git/info/exclude`,
+    /// configured path for `core.excludesFile`).
+    pub fn display_path(&self) -> Vec<u8> {
+        match self {
+            Self::Gitignore { dir } => {
+                if dir.is_empty() {
+                    b".gitignore".to_vec()
+                } else {
+                    let mut out = Vec::with_capacity(dir.len().saturating_add(11));
+                    out.extend_from_slice(dir);
+                    out.extend_from_slice(b"/.gitignore");
+                    out
+                }
+            }
+            Self::InfoExclude => b".git/info/exclude".to_vec(),
+            Self::ExcludesFile { path: Some(path) } => path.as_os_str().as_encoded_bytes().to_vec(),
+            Self::ExcludesFile { path: None } => b"core.excludesFile".to_vec(),
+        }
+    }
+}
+
+/// Provenance of the ignore rule that determined the status of a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IgnoreMatch {
+    /// Which ignore file contained the matching rule.
+    pub source: IgnoreSource,
+    /// 1-based line number in the ignore file.
+    pub line: usize,
+    /// Raw pattern text from the ignore file.
+    pub pattern: Vec<u8>,
+    /// Whether the matching rule is a negation (`!pattern`).
+    pub negated: bool,
+    /// When the path is ignored because an ancestor directory is ignored,
+    /// the repository-relative path of that ancestor directory; `None` when
+    /// the rule matched the target path itself.
+    pub matched_ancestor: Option<Vec<u8>>,
+}
+
+impl IgnoreMatch {
+    /// Whether this match results in the path being ignored.
+    pub fn is_ignored(&self) -> bool {
+        !self.negated
+    }
+}
+
 /// The `.gitignore` files read so far: root rules plus any nested directory
 /// rules keyed by their repository-relative directory path (`/ `-separated,
 /// empty for the root), and Git's repository-wide files from
@@ -220,6 +293,8 @@ pub struct IgnoreRules {
     info_exclude: Vec<Pattern>,
     /// `core.excludesFile` (Requirement 5.1), below `.git/info/exclude`.
     excludes_file: Vec<Pattern>,
+    /// Path to the configured `core.excludesFile`, when loaded with provenance.
+    excludes_file_path: Option<PathBuf>,
     /// Longest directory key in `nested`, used to skip hash lookups for deeper
     /// ancestor prefixes that cannot exist in `nested`.
     max_nested_dir_len: usize,
@@ -249,6 +324,20 @@ impl IgnoreRules {
             ExcludeSource::ExcludesFile => &mut self.excludes_file,
         };
         list.extend(file_patterns(contents));
+    }
+
+    /// Like [`Self::add_exclude_file`], also recording the filesystem path of
+    /// `core.excludesFile` for provenance reporting.
+    pub fn add_exclude_file_with_path(
+        &mut self,
+        source: ExcludeSource,
+        path: Option<PathBuf>,
+        contents: &[u8],
+    ) {
+        if source == ExcludeSource::ExcludesFile {
+            self.excludes_file_path = path;
+        }
+        self.add_exclude_file(source, contents);
     }
 
     /// Adds the contents of the `.gitignore` in `dir` (`b""` for the root,
@@ -361,6 +450,274 @@ impl IgnoreRules {
         }
         false
     }
+
+    /// Returns provenance for the rule that determines whether `path` is
+    /// ignored, or `None` when no rule matches `path` or any ancestor directory.
+    ///
+    /// If an ancestor directory is ignored (non-negated), returns that rule
+    /// with `matched_ancestor: Some(ancestor)` because nothing below an ignored
+    /// directory can be re-included. If a negation rule matches `path` itself
+    /// (and no ancestor is ignored), returns `Some(IgnoreMatch)` with
+    /// `negated: true` (so `is_ignored()` is `false`).
+    pub fn check_ignore(&self, path: &[u8], is_dir: bool) -> Option<IgnoreMatch> {
+        if path.is_empty() || self.is_empty() {
+            return None;
+        }
+        let mut prev_slash: Option<usize> = None;
+        for (i, &b) in path.iter().enumerate() {
+            if b == b'/' {
+                if let Some(parent) = path.get(..i) {
+                    if !parent.is_empty() {
+                        if let Some(mut m) = self.match_at(parent, prev_slash, true) {
+                            if !m.negated {
+                                m.matched_ancestor = Some(parent.to_vec());
+                                return Some(m);
+                            }
+                        }
+                    }
+                }
+                prev_slash = Some(i);
+            }
+        }
+        self.match_at(path, prev_slash, is_dir)
+    }
+
+    /// The last matching pattern's provenance for exactly `path`, deepest file
+    /// first; `None` when no rule matches.
+    fn match_at(
+        &self,
+        path: &[u8],
+        last_slash: Option<usize>,
+        is_dir: bool,
+    ) -> Option<IgnoreMatch> {
+        let basename = match last_slash {
+            Some(idx) => path.get(idx.saturating_add(1)..).unwrap_or_default(),
+            None => path,
+        };
+        if !self.nested.is_empty() {
+            if let Some(last) = last_slash {
+                let scan_end = last.min(self.max_nested_dir_len);
+                for i in (1..=scan_end).rev() {
+                    if path.get(i) == Some(&b'/') {
+                        let Some(dir) = path.get(..i) else { continue };
+                        let Some(rel) = path.get(i.saturating_add(1)..) else {
+                            continue;
+                        };
+                        if rel.is_empty() {
+                            continue;
+                        }
+                        if let Some(list) = self.nested.get(dir) {
+                            let rel_has_slash = i < last;
+                            if let Some(p) =
+                                match_in_list(list, rel, basename, rel_has_slash, is_dir)
+                            {
+                                return Some(IgnoreMatch {
+                                    source: IgnoreSource::Gitignore { dir: dir.to_vec() },
+                                    line: p.line,
+                                    pattern: p.raw.to_vec(),
+                                    negated: p.negated,
+                                    matched_ancestor: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !self.root.is_empty() {
+            if let Some(p) = match_in_list(&self.root, path, basename, last_slash.is_some(), is_dir)
+            {
+                return Some(IgnoreMatch {
+                    source: IgnoreSource::Gitignore { dir: Vec::new() },
+                    line: p.line,
+                    pattern: p.raw.to_vec(),
+                    negated: p.negated,
+                    matched_ancestor: None,
+                });
+            }
+        }
+        if !self.info_exclude.is_empty() {
+            if let Some(p) = match_in_list(
+                &self.info_exclude,
+                path,
+                basename,
+                last_slash.is_some(),
+                is_dir,
+            ) {
+                return Some(IgnoreMatch {
+                    source: IgnoreSource::InfoExclude,
+                    line: p.line,
+                    pattern: p.raw.to_vec(),
+                    negated: p.negated,
+                    matched_ancestor: None,
+                });
+            }
+        }
+        if !self.excludes_file.is_empty() {
+            if let Some(p) = match_in_list(
+                &self.excludes_file,
+                path,
+                basename,
+                last_slash.is_some(),
+                is_dir,
+            ) {
+                return Some(IgnoreMatch {
+                    source: IgnoreSource::ExcludesFile {
+                        path: self.excludes_file_path.clone(),
+                    },
+                    line: p.line,
+                    pattern: p.raw.to_vec(),
+                    negated: p.negated,
+                    matched_ancestor: None,
+                });
+            }
+        }
+        None
+    }
+}
+
+/// Loads all ignore rules that can apply to `paths` in a repository rooted at
+/// `repo_root` with `.sor` directory `sor_dir`, matching `wc/scan.rs`
+/// precedence and symlink/case-insensitivity rules without spawning Git.
+pub fn load_for_paths(
+    repo_root: &Path,
+    sor_dir: &Path,
+    paths: &[Vec<u8>],
+) -> Result<IgnoreRules, CliError> {
+    let mut rules = IgnoreRules::new();
+    if let Some(files) = git_excludes(repo_root, sor_dir) {
+        for (source, path) in &files {
+            let read = match source {
+                ExcludeSource::InfoExclude => read_bounded(path, MAX_EXCLUDE_FILE_BYTES),
+                ExcludeSource::ExcludesFile => {
+                    read_bounded_following_symlinks(path, MAX_EXCLUDE_FILE_BYTES)
+                }
+            };
+            match read {
+                Ok(BoundedFile::Bytes(contents)) => {
+                    rules.add_exclude_file_with_path(*source, Some(path.clone()), &contents);
+                }
+                Ok(BoundedFile::NotFound) => {}
+                Ok(BoundedFile::NotRegular) => {
+                    return Err(CliError::Io {
+                        path: path.clone(),
+                        source: io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "expected a regular file",
+                        ),
+                    });
+                }
+                Ok(BoundedFile::TooLarge) => {
+                    return Err(CliError::Io {
+                        path: path.clone(),
+                        source: io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"),
+                        ),
+                    });
+                }
+                Err(source) => {
+                    return Err(CliError::Io {
+                        path: path.clone(),
+                        source,
+                    });
+                }
+            }
+        }
+    }
+
+    // Collect all unique ancestor directories (plus root `""`), ordered
+    // shallowest-first so ignored directories are detected before descending.
+    let mut dirs: BTreeSet<(usize, Vec<u8>)> = BTreeSet::new();
+    dirs.insert((0, Vec::new()));
+    for path in paths {
+        let mut depth = 0usize;
+        for (i, &b) in path.iter().enumerate() {
+            if b == b'/' {
+                if let Some(parent) = path.get(..i) {
+                    if !parent.is_empty() {
+                        depth = depth.saturating_add(1);
+                        dirs.insert((depth, parent.to_vec()));
+                    }
+                }
+            }
+        }
+    }
+
+    for (_depth, dir) in dirs {
+        if !dir.is_empty() && rules.is_ignored(&dir, true) {
+            continue;
+        }
+        let Some(abs_dir) = resolve_real_dir(repo_root, &dir)? else {
+            continue;
+        };
+        let gitignore = abs_dir.join(".gitignore");
+        match fs::symlink_metadata(&gitignore).and_then(|m| {
+            if m.file_type().is_file() {
+                fs::read(&gitignore).map(Some)
+            } else {
+                Ok(None)
+            }
+        }) {
+            Ok(Some(contents)) => rules.add_file(&dir, &contents),
+            Ok(None) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(CliError::Io {
+                    path: gitignore,
+                    source,
+                });
+            }
+        }
+    }
+    Ok(rules)
+}
+
+/// Resolves `dir` (repository-relative `/`-separated bytes) below `repo_root`,
+/// verifying with `symlink_metadata` that every component is a real directory
+/// (never traversing symlinks). Returns `Ok(None)` when any component is
+/// missing or is not a directory.
+fn resolve_real_dir(repo_root: &Path, dir: &[u8]) -> Result<Option<PathBuf>, CliError> {
+    let mut cur = repo_root.to_path_buf();
+    if dir.is_empty() {
+        return Ok(Some(cur));
+    }
+    for comp in dir.split(|&b| b == b'/') {
+        if comp.is_empty() {
+            continue;
+        }
+        let Some(os_comp) = bytes_to_os_str(comp) else {
+            return Ok(None);
+        };
+        cur.push(os_comp);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => return Ok(None),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(source) => {
+                return Err(CliError::Io { path: cur, source });
+            }
+        }
+    }
+    Ok(Some(cur))
+}
+
+#[cfg(unix)]
+fn bytes_to_os_str(bytes: &[u8]) -> Option<&OsStr> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(OsStr::from_bytes(bytes))
+}
+
+#[cfg(not(unix))]
+fn bytes_to_os_str(bytes: &[u8]) -> Option<&OsStr> {
+    std::str::from_utf8(bytes).ok().map(OsStr::new)
 }
 
 /// The patterns in the bytes of a file in gitignore format, whether a
@@ -370,7 +727,11 @@ fn file_patterns(contents: &[u8]) -> impl Iterator<Item = Pattern> + '_ {
     let contents = contents.strip_prefix(b"\xef\xbb\xbf").unwrap_or(contents);
     contents
         .split(|&b| b == b'\n')
-        .filter_map(|line| parse_line(line.strip_suffix(b"\r").unwrap_or(line)))
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            let line_no = idx.saturating_add(1);
+            parse_line(line.strip_suffix(b"\r").unwrap_or(line), line_no)
+        })
 }
 
 /// The exclude files Git contributes to the Repository at `root`, lowest
@@ -664,6 +1025,25 @@ fn verdict_in_list(
     None
 }
 
+fn match_in_list<'a>(
+    list: &'a [Pattern],
+    rel: &[u8],
+    basename: &[u8],
+    has_slash: bool,
+    is_dir: bool,
+) -> Option<&'a Pattern> {
+    let mut segs_buf = SegsBuf::new();
+    for p in list.iter().rev() {
+        if !is_dir && p.dir_only {
+            continue;
+        }
+        if p.matches(rel, basename, has_slash, &mut segs_buf) {
+            return Some(p);
+        }
+    }
+    None
+}
+
 impl Pattern {
     fn matches<'a>(
         &self,
@@ -778,11 +1158,12 @@ fn star_match<P, T>(
 /// Parses one line (no line ending) into a pattern; `None` for a blank line,
 /// a comment, and a pattern that can never match (an unclosed `[` or a
 /// trailing `\`).
-fn parse_line(line: &[u8]) -> Option<Pattern> {
+fn parse_line(line: &[u8], line_no: usize) -> Option<Pattern> {
     let line = trim_trailing_spaces(line);
     if line.first().is_none_or(|&b| b == b'#') {
         return None;
     }
+    let raw = line.to_vec().into_boxed_slice();
     let (negated, body) = match line.strip_prefix(b"!") {
         Some(rest) => (true, rest),
         None => (false, line),
@@ -823,6 +1204,8 @@ fn parse_line(line: &[u8]) -> Option<Pattern> {
         kind,
         negated,
         dir_only,
+        line: line_no,
+        raw,
     })
 }
 
@@ -1358,6 +1741,118 @@ mod tests {
             fs::remove_file(&global_link).unwrap();
             symlink(&fifo_global, &global_link).unwrap();
             assert_eq!(configured_excludes_file(repo.path()), None);
+        }
+    }
+
+    #[test]
+    fn check_ignore_reports_provenance_for_all_sources_negation_and_ancestors() {
+        let mut r = IgnoreRules::new();
+        let global_path = PathBuf::from("/tmp/custom-global-ignore");
+        r.add_exclude_file_with_path(
+            ExcludeSource::ExcludesFile,
+            Some(global_path.clone()),
+            b"# global comment\n\n*.bak\n",
+        );
+        r.add_exclude_file_with_path(
+            ExcludeSource::InfoExclude,
+            Some(PathBuf::from(".git/info/exclude")),
+            b"local.tmp\n",
+        );
+        r.add_file(
+            b"",
+            b"\xef\xbb\xbf# root header\r\n*.log\r\n!keep.log\r\nbuild/\r\n",
+        );
+        r.add_file(b"sub", b"\n!sub-keep.log\n");
+        r.add_file(b"build", b"!inside.txt\n");
+
+        // Root `.gitignore` match (line 2, after BOM + comment).
+        let m = r.check_ignore(b"app.log", false).unwrap();
+        assert!(m.is_ignored());
+        assert_eq!(m.source, IgnoreSource::Gitignore { dir: Vec::new() });
+        assert_eq!(m.source.display_path(), b".gitignore");
+        assert_eq!(m.line, 2);
+        assert_eq!(m.pattern, b"*.log");
+        assert!(!m.negated);
+        assert_eq!(m.matched_ancestor, None);
+
+        // Negation in root `.gitignore` (line 3): not ignored, but provenance returned.
+        let m = r.check_ignore(b"keep.log", false).unwrap();
+        assert!(!m.is_ignored());
+        assert!(m.negated);
+        assert_eq!(m.source, IgnoreSource::Gitignore { dir: Vec::new() });
+        assert_eq!(m.line, 3);
+        assert_eq!(m.pattern, b"!keep.log");
+        assert_eq!(m.matched_ancestor, None);
+
+        // Nested `.gitignore` negation overrides root `.gitignore`.
+        let m = r.check_ignore(b"sub/sub-keep.log", false).unwrap();
+        assert!(!m.is_ignored());
+        assert!(m.negated);
+        assert_eq!(
+            m.source,
+            IgnoreSource::Gitignore {
+                dir: b"sub".to_vec()
+            }
+        );
+        assert_eq!(m.source.display_path(), b"sub/.gitignore");
+        assert_eq!(m.line, 2);
+        assert_eq!(m.pattern, b"!sub-keep.log");
+
+        // Ancestor directory ignore wins over nested negation and records `matched_ancestor`.
+        let m = r.check_ignore(b"build/inside.txt", false).unwrap();
+        assert!(m.is_ignored());
+        assert!(!m.negated);
+        assert_eq!(m.source, IgnoreSource::Gitignore { dir: Vec::new() });
+        assert_eq!(m.line, 4);
+        assert_eq!(m.pattern, b"build/");
+        assert_eq!(m.matched_ancestor, Some(b"build".to_vec()));
+
+        // `.git/info/exclude` match.
+        let m = r.check_ignore(b"local.tmp", false).unwrap();
+        assert!(m.is_ignored());
+        assert_eq!(m.source, IgnoreSource::InfoExclude);
+        assert_eq!(m.source.display_path(), b".git/info/exclude");
+        assert_eq!(m.line, 1);
+        assert_eq!(m.pattern, b"local.tmp");
+
+        // `core.excludesFile` match (line 3, after comment + blank line).
+        let m = r.check_ignore(b"notes.bak", false).unwrap();
+        assert!(m.is_ignored());
+        assert_eq!(
+            m.source,
+            IgnoreSource::ExcludesFile {
+                path: Some(global_path.clone())
+            }
+        );
+        assert_eq!(
+            m.source.display_path(),
+            global_path.as_os_str().as_encoded_bytes()
+        );
+        assert_eq!(m.line, 3);
+        assert_eq!(m.pattern, b"*.bak");
+
+        // Unmatched path returns None.
+        assert_eq!(r.check_ignore(b"src/main.rs", false), None);
+
+        // `check_ignore` and `is_ignored` agree on every path.
+        for (path, is_dir) in [
+            (&b"app.log"[..], false),
+            (b"keep.log", false),
+            (b"sub/sub-keep.log", false),
+            (b"sub/other.log", false),
+            (b"build", true),
+            (b"build", false),
+            (b"build/inside.txt", false),
+            (b"local.tmp", false),
+            (b"notes.bak", false),
+            (b"src/main.rs", false),
+        ] {
+            assert_eq!(
+                r.check_ignore(path, is_dir).is_some_and(|m| m.is_ignored()),
+                r.is_ignored(path, is_dir),
+                "mismatch for {:?}",
+                String::from_utf8_lossy(path)
+            );
         }
     }
 }

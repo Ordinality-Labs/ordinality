@@ -576,3 +576,315 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
     assert_eq!(out_r.status.code(), Some(0), "{}", stderr(&out_r));
     assert_eq!(stdout(&out_r), "src/note.txt:1:alpha target\n");
 }
+
+#[test]
+fn file_untrack_removes_ignored_entries_keeps_disk_and_is_undoable() {
+    let sor = Sor::new("file-untrack");
+    let init = sor.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    // Create files and snapshot them via `ord status`.
+    fs::write(sor.work().join(".env.local"), b"SECRET=123\n").unwrap();
+    fs::write(sor.work().join("notes.txt"), b"keep me tracked\n").unwrap();
+    fs::create_dir_all(sor.work().join("build/sub")).unwrap();
+    fs::write(sor.work().join("build/a.o"), b"obj-a").unwrap();
+    fs::write(sor.work().join("build/sub/b.o"), b"obj-b").unwrap();
+    fs::create_dir_all(sor.work().join("partial")).unwrap();
+    fs::write(sor.work().join("partial/drop.log"), b"drop").unwrap();
+    fs::write(sor.work().join("partial/keep.log"), b"keep").unwrap();
+    let status = sor.run(["status"]);
+    assert_eq!(status.status.code(), Some(0), "{}", stderr(&status));
+    let save = sor.run(["save", "-m", "initial tracked files"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    // Add ignore rules for `.env.local`, `build/`, and `partial/*.log` (except `keep.log`).
+    fs::write(
+        sor.work().join(".gitignore"),
+        b".env.local\nbuild/\npartial/*.log\n!partial/keep.log\n",
+    )
+    .unwrap();
+    let save_ignore = sor.run(["save", "-m", "add gitignore"]);
+    assert_eq!(
+        save_ignore.status.code(),
+        Some(0),
+        "{}",
+        stderr(&save_ignore)
+    );
+
+    // Untracking a non-ignored file fails cleanly without mutating oplog or tree.
+    let oplog_before = fs::read(sor.work().join(".sor/oplog")).unwrap();
+    let refuse = sor.run(["file", "untrack", "notes.txt"]);
+    assert_eq!(refuse.status.code(), Some(1));
+    let refuse_err = stderr(&refuse);
+    assert!(refuse_err.contains("not ignored"), "{refuse_err}");
+    assert!(refuse_err.contains("ignore rule"), "{refuse_err}");
+    assert_eq!(
+        fs::read(sor.work().join(".sor/oplog")).unwrap(),
+        oplog_before
+    );
+
+    // JSON error envelope for non-ignored file.
+    let refuse_json = sor.run(["file", "untrack", "--json", "notes.txt"]);
+    assert_eq!(refuse_json.status.code(), Some(1));
+    assert!(stdout(&refuse_json).is_empty());
+    let refuse_json_err = stderr(&refuse_json);
+    assert!(
+        refuse_json_err.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"file untrack\",\"ok\":false,"
+        ),
+        "{refuse_json_err}"
+    );
+    assert!(
+        refuse_json_err.contains("\"kind\":\"not_ignored\""),
+        "{refuse_json_err}"
+    );
+
+    // Untracking a directory with a negated non-ignored descendant fails atomically.
+    let refuse_dir = sor.run(["file", "untrack", "partial"]);
+    assert_eq!(refuse_dir.status.code(), Some(1));
+    assert!(stderr(&refuse_dir).contains("partial/keep.log"));
+    let list_after_refuse = sor.run(["file", "list"]);
+    assert!(stdout(&list_after_refuse).contains("partial/drop.log"));
+    assert!(stdout(&list_after_refuse).contains("partial/keep.log"));
+
+    // Untrack a single ignored file: removed from tree, disk bytes untouched, not re-tracked.
+    let untrack_file = sor.run(["file", "untrack", ".env.local"]);
+    assert_eq!(
+        untrack_file.status.code(),
+        Some(0),
+        "{}",
+        stderr(&untrack_file)
+    );
+    assert_eq!(stdout(&untrack_file), "untracked .env.local\n");
+    assert_eq!(
+        fs::read(sor.work().join(".env.local")).unwrap(),
+        b"SECRET=123\n"
+    );
+    let list_after = sor.run(["file", "list"]);
+    assert!(!stdout(&list_after).contains(".env.local"));
+    // Subsequent `ord status` does not re-track `.env.local`.
+    let status_after = sor.run(["status"]);
+    assert_eq!(
+        status_after.status.code(),
+        Some(0),
+        "{}",
+        stderr(&status_after)
+    );
+    let list_after_status = sor.run(["file", "list"]);
+    assert!(!stdout(&list_after_status).contains(".env.local"));
+
+    // `ord log --ops` displays `untrack` and `ord verify` passes.
+    let ops = sor.run(["log", "--ops"]);
+    assert_eq!(ops.status.code(), Some(0), "{}", stderr(&ops));
+    assert!(stdout(&ops).contains("untrack"), "{}", stdout(&ops));
+    let verify = sor.run(["verify"]);
+    assert_eq!(verify.status.code(), Some(0), "{}", stderr(&verify));
+
+    // `ord undo` restores `.env.local` in the working-copy tree.
+    let undo = sor.run(["undo"]);
+    assert_eq!(undo.status.code(), Some(0), "{}", stderr(&undo));
+    let list_after_undo = sor.run(["file", "list"]);
+    assert!(stdout(&list_after_undo).contains(".env.local"));
+    assert_eq!(
+        fs::read(sor.work().join(".env.local")).unwrap(),
+        b"SECRET=123\n"
+    );
+
+    // Untrack a directory in `--json` mode: untracks all descendants, leaves disk untouched.
+    let untrack_dir = sor.run(["file", "untrack", "--json", "build"]);
+    assert_eq!(
+        untrack_dir.status.code(),
+        Some(0),
+        "{}",
+        stderr(&untrack_dir)
+    );
+    let untrack_json = stdout(&untrack_dir);
+    assert!(
+        untrack_json.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"file untrack\",\"ok\":true,\"data\":{"
+        ),
+        "{untrack_json}"
+    );
+    assert!(
+        untrack_json.contains("\"untracked\":[\"build/a.o\",\"build/sub/b.o\"]"),
+        "{untrack_json}"
+    );
+    assert_eq!(fs::read(sor.work().join("build/a.o")).unwrap(), b"obj-a");
+    assert_eq!(
+        fs::read(sor.work().join("build/sub/b.o")).unwrap(),
+        b"obj-b"
+    );
+    let list_no_build = sor.run(["file", "list"]);
+    assert!(!stdout(&list_no_build).contains("build/"));
+    let verify_final = sor.run(["verify"]);
+    assert_eq!(
+        verify_final.status.code(),
+        Some(0),
+        "{}",
+        stderr(&verify_final)
+    );
+}
+
+#[test]
+fn file_check_ignore_reports_provenance_exit_codes_and_colocated_git_excludes() {
+    let sor = Sor::new("file-check-ignore");
+    // Create a colocated Git repository with `.git/info/exclude` and custom `core.excludesFile`.
+    let git_init = std::process::Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(sor.work())
+        .output()
+        .unwrap();
+    assert!(git_init.status.success());
+    let global_ignore = sor.dir().join("global.ignore");
+    fs::write(&global_ignore, b"# global\n*.global\n").unwrap();
+    let git_cfg = std::process::Command::new("git")
+        .args([
+            "config",
+            "core.excludesFile",
+            global_ignore.to_str().unwrap(),
+        ])
+        .current_dir(sor.work())
+        .output()
+        .unwrap();
+    assert!(git_cfg.status.success());
+
+    let init = sor.run(["init"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    fs::write(
+        sor.work().join(".gitignore"),
+        b"# root rules\n*.log\nbuild/\n",
+    )
+    .unwrap();
+    fs::create_dir_all(sor.work().join("sub")).unwrap();
+    fs::write(sor.work().join("sub/.gitignore"), b"!keep.log\n").unwrap();
+    fs::create_dir_all(sor.work().join("build")).unwrap();
+    fs::write(sor.work().join("build/output.log"), b"log").unwrap();
+    fs::create_dir_all(sor.work().join(".git/info")).unwrap();
+    fs::write(sor.work().join(".git/info/exclude"), b"local.secret\n").unwrap();
+
+    // Snapshot oplog bytes to verify `check-ignore` never mutates `.sor/oplog`.
+    let oplog_before = fs::read(sor.work().join(".sor/oplog")).unwrap();
+
+    // Exit code 1 with empty stderr when no input path is ignored.
+    let none = sor.run(["file", "check-ignore", "notes.txt"]);
+    assert_eq!(none.status.code(), Some(1));
+    assert!(stdout(&none).is_empty());
+    assert!(stderr(&none).is_empty());
+
+    // Verbose + non-matching on a mix of ignored, negated, and unmatched paths.
+    let verbose = sor.run([
+        "file",
+        "check-ignore",
+        "-v",
+        "-n",
+        "app.log",
+        "sub/keep.log",
+        "build/output.log",
+        "local.secret",
+        "foo.global",
+        "notes.txt",
+    ]);
+    assert_eq!(verbose.status.code(), Some(0), "{}", stderr(&verbose));
+    let out = stdout(&verbose);
+    let expected = format!(
+        ".gitignore:2:*.log\tapp.log\n\
+         sub/.gitignore:1:!keep.log\tsub/keep.log\n\
+         .gitignore:3:build/\tbuild/output.log\n\
+         .git/info/exclude:1:local.secret\tlocal.secret\n\
+         {}:2:*.global\tfoo.global\n\
+         ::\tnotes.txt\n",
+        global_ignore.display()
+    );
+    assert_eq!(out, expected);
+
+    // JSON output includes full per-path provenance and matched_ancestor.
+    let json_out = sor.run([
+        "file",
+        "check-ignore",
+        "--json",
+        "build/output.log",
+        "sub/keep.log",
+        "notes.txt",
+    ]);
+    assert_eq!(json_out.status.code(), Some(0), "{}", stderr(&json_out));
+    let json_text = stdout(&json_out);
+    assert!(
+        json_text.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"file check-ignore\",\"ok\":true,\"data\":{\"any_ignored\":true,\"results\":["
+        ),
+        "{json_text}"
+    );
+    assert!(
+        json_text.contains(
+            "{\"path\":\"build/output.log\",\"ignored\":true,\"source\":\".gitignore\",\"line\":3,\"pattern\":\"build/\",\"negated\":false,\"matched_ancestor\":\"build\"}"
+        ),
+        "{json_text}"
+    );
+    assert!(
+        json_text.contains(
+            "{\"path\":\"sub/keep.log\",\"ignored\":false,\"source\":\"sub/.gitignore\",\"line\":1,\"pattern\":\"!keep.log\",\"negated\":true,\"matched_ancestor\":null}"
+        ),
+        "{json_text}"
+    );
+    assert!(
+        json_text.contains(
+            "{\"path\":\"notes.txt\",\"ignored\":false,\"source\":null,\"line\":null,\"pattern\":null,\"negated\":null,\"matched_ancestor\":null}"
+        ),
+        "{json_text}"
+    );
+
+    // Verify `check-ignore` left `.sor/oplog` completely untouched.
+    assert_eq!(
+        fs::read(sor.work().join(".sor/oplog")).unwrap(),
+        oplog_before
+    );
+
+    // In the same colocated repo, test `ord file untrack` on a tracked file ignored by `.git/info/exclude`.
+    fs::write(sor.work().join("tracked.secret"), b"secret").unwrap();
+    let st = sor.run(["status"]);
+    assert_eq!(st.status.code(), Some(0), "{}", stderr(&st));
+    fs::write(
+        sor.work().join(".git/info/exclude"),
+        b"local.secret\ntracked.secret\n",
+    )
+    .unwrap();
+    let untrack = sor.run(["file", "untrack", "tracked.secret"]);
+    assert_eq!(untrack.status.code(), Some(0), "{}", stderr(&untrack));
+    assert_eq!(
+        fs::read(sor.work().join("tracked.secret")).unwrap(),
+        b"secret"
+    );
+    let verify = sor.run(["verify"]);
+    assert_eq!(verify.status.code(), Some(0), "{}", stderr(&verify));
+}
+
+#[test]
+fn file_untrack_handles_case_insensitive_repo_resolution() {
+    let sor = Sor::new("file-untrack-ci");
+    let init = sor.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    // Force case_insensitive = true in `.sor/config`.
+    let cfg_path = sor.work().join(".sor/config");
+    let cfg = fs::read_to_string(&cfg_path).unwrap();
+    fs::write(
+        &cfg_path,
+        cfg.replace("case_insensitive = false", "case_insensitive = true"),
+    )
+    .unwrap();
+
+    fs::write(sor.work().join("Secret.Env"), b"KEY=VAL\n").unwrap();
+    let st = sor.run(["status"]);
+    assert_eq!(st.status.code(), Some(0), "{}", stderr(&st));
+
+    fs::write(sor.work().join(".gitignore"), b"Secret.Env\n").unwrap();
+    // Pass lowercase spelling; should resolve to `Secret.Env` in the tree.
+    let untrack = sor.run(["file", "untrack", "secret.env"]);
+    assert_eq!(untrack.status.code(), Some(0), "{}", stderr(&untrack));
+    assert_eq!(stdout(&untrack), "untracked Secret.Env\n");
+    assert_eq!(
+        fs::read(sor.work().join("Secret.Env")).unwrap(),
+        b"KEY=VAL\n"
+    );
+}
