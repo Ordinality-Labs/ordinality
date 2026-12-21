@@ -999,6 +999,584 @@ fn bootstrap_enrollment_is_durable_inert_and_visible_to_admission_state() {
     assert_eq!(replayed_retry.outcome, "host-inert-retry");
 }
 
+fn start_with_clock(
+    dir: &Path,
+    clock: impl Fn() -> Result<u64, pqvcs_hosted_net::TransportError> + Send + Sync + 'static,
+) -> Server {
+    let peers = vec![
+        PeerCredential::client("alice", vec![b'a'; 32]),
+        PeerCredential::client("bob", vec![b'b'; 32]),
+    ];
+    let config = ServiceConfig {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        challenge_lifetime: Duration::from_secs(30),
+        service_identity: "service".to_owned(),
+        peers,
+    };
+    let service = Arc::new(
+        ControlPlaneService::open_with_clock(FileStore::new(dir.to_path_buf()), clock).unwrap(),
+    );
+    let listener = ServiceListener::bind(config, SharedControlPlane(Arc::clone(&service))).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cancel = CancellationToken::new();
+    let thread_cancel = cancel.clone();
+    let thread = std::thread::spawn(move || listener.serve_until(&thread_cancel));
+    Server {
+        addr,
+        service,
+        cancel,
+        thread: Some(thread),
+    }
+}
+
+fn set_field(record: &mut pqvcs_server_core::change_proof::ProofRecord, id: u64, value: PccValue) {
+    if let Some(field) = record.fields.iter_mut().find(|field| field.id == id) {
+        field.value = value;
+    } else {
+        record
+            .fields
+            .push(pqvcs_server_core::change_proof::PccField { id, value });
+        record.fields.sort_by_key(|field| field.id);
+    }
+}
+
+type RawTrustKey = (Vec<u8>, Vec<u8>);
+
+fn signed_agent_proof_with_window(
+    not_before: u64,
+    expiry: u64,
+    warrant_seed: u8,
+) -> (Vec<u8>, Vec<RawTrustKey>) {
+    use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+    use pqvcs_kernel::record::action::{ActionRecord, ActionScope, ActionType};
+    use pqvcs_kernel::record::agent_change_warrant::{
+        compute_use_key, sign_warrant, AgentChangeWarrant,
+    };
+    use pqvcs_kernel::record::delegation::{DelegationRecord, DelegationScope};
+    use pqvcs_server_core::change_proof::{
+        authorization_digest, durability_digest, proposal_digest, warrant_digest, A_AGENT_RUN_ID,
+        A_DELEGATION_BYTES, A_DELEGATION_ID, A_DIGEST, D_DIGEST, POLICY_DIGEST, POLICY_EPOCH,
+        P_AGENT_RUN_ID, P_DELEGATION_ID, P_DIGEST, P_INPUT_OBJECTS, P_OUTPUT_OBJECTS, P_PATHS,
+        R_PREVIOUS_REVISION, R_PREVIOUS_TREE, R_REPOSITORY_ID, W_DELEGATION_ID, W_DIGEST, W_EXPIRY,
+        W_ID, W_NOT_BEFORE, W_PROPOSAL_DIGEST, W_USE_KEY,
+    };
+
+    let device_kp = KeyPair::generate(Profile::Strict).unwrap();
+    let agent_kp = KeyPair::generate(Profile::Strict).unwrap();
+    let device_pk = device_kp.public();
+    let agent_pk = agent_kp.public();
+
+    let mut env = proof_decode(PROOF).unwrap();
+    let repository = env
+        .record(RecordKind::Repository)
+        .unwrap()
+        .bytes(R_REPOSITORY_ID)
+        .unwrap()
+        .to_vec();
+    let previous_revision = env
+        .record(RecordKind::Repository)
+        .unwrap()
+        .bytes(R_PREVIOUS_REVISION)
+        .unwrap()
+        .to_vec();
+    let previous_tree = env
+        .record(RecordKind::Repository)
+        .unwrap()
+        .bytes(R_PREVIOUS_TREE)
+        .unwrap()
+        .to_vec();
+    let run_id = env
+        .record(RecordKind::Proposal)
+        .unwrap()
+        .bytes(P_AGENT_RUN_ID)
+        .unwrap()
+        .to_vec();
+    let paths = env
+        .record(RecordKind::Proposal)
+        .unwrap()
+        .bytes_list(P_PATHS)
+        .unwrap()
+        .to_vec();
+    let input_objects = env
+        .record(RecordKind::Proposal)
+        .unwrap()
+        .bytes_list(P_INPUT_OBJECTS)
+        .unwrap()
+        .to_vec();
+    let output_objects = env
+        .record(RecordKind::Proposal)
+        .unwrap()
+        .bytes_list(P_OUTPUT_OBJECTS)
+        .unwrap()
+        .to_vec();
+    let policy_digest = env
+        .record(RecordKind::Policy)
+        .unwrap()
+        .bytes(POLICY_DIGEST)
+        .unwrap()
+        .to_vec();
+    let policy_epoch = env
+        .record(RecordKind::Policy)
+        .unwrap()
+        .uint(POLICY_EPOCH)
+        .unwrap();
+
+    let delegation_record = DelegationRecord {
+        delegator: device_kp.key_id(),
+        agent_public_key: agent_pk.clone(),
+        workload: b"m7-agent-workload".to_vec(),
+        agent_run: run_id.clone(),
+        scopes: vec![DelegationScope {
+            repository: repository.clone(),
+            patterns: paths.clone(),
+            actions: vec![ActionType::Land],
+        }],
+        not_before,
+        expiry,
+    };
+    let signed_delegation =
+        SignedRecord::sign(&delegation_record, &device_kp, Profile::Strict).unwrap();
+    let delegation_id = signed_delegation.entry_id(HashAlgorithm::Sha384);
+    let delegation_bytes = StoredRecord::from_signed(&signed_delegation)
+        .encode()
+        .unwrap();
+
+    {
+        let proposal = env
+            .records
+            .iter_mut()
+            .find(|r| r.kind == RecordKind::Proposal)
+            .unwrap();
+        set_field(
+            proposal,
+            P_DELEGATION_ID,
+            PccValue::Bytes(delegation_id.clone()),
+        );
+        let digest = proposal_digest(proposal).unwrap().to_vec();
+        set_field(proposal, P_DIGEST, PccValue::Bytes(digest));
+    }
+    let proposal_digest_bytes = env
+        .record(RecordKind::Proposal)
+        .unwrap()
+        .bytes(P_DIGEST)
+        .unwrap()
+        .to_vec();
+
+    let warrant_id = vec![warrant_seed; 48];
+    let nonce = vec![warrant_seed.wrapping_add(1); 24];
+    let proposal_oid =
+        ObjectId::from_digest(HashAlgorithm::Sha384, &proposal_digest_bytes).unwrap();
+    let use_key = compute_use_key(
+        HashAlgorithm::Sha384,
+        &repository,
+        &warrant_id,
+        &proposal_oid,
+    )
+    .unwrap();
+    let max_window = expiry.saturating_sub(not_before).max(300);
+
+    let warrant_record = AgentChangeWarrant {
+        warrant_id: warrant_id.clone(),
+        nonce: nonce.clone(),
+        repository: repository.clone(),
+        branch_or_target: b"refs/heads/main".to_vec(),
+        run: run_id.clone(),
+        delegation: delegation_id.clone(),
+        agent_key: agent_kp.key_id(),
+        delegator_key: device_kp.key_id(),
+        action: ActionType::Land,
+        paths: paths.clone(),
+        previous_revision: ObjectId::from_digest(HashAlgorithm::Sha384, &previous_revision)
+            .unwrap(),
+        previous_tree: ObjectId::from_digest(HashAlgorithm::Sha384, &previous_tree).unwrap(),
+        proposal: proposal_oid,
+        policy_digest: ObjectId::from_digest(HashAlgorithm::Sha384, &policy_digest).unwrap(),
+        policy_epoch,
+        not_before,
+        expiry,
+        maximum_one_use_window: max_window,
+        use_key: use_key.clone(),
+    };
+    let signed_warrant = sign_warrant(&warrant_record, &device_kp, Profile::Strict).unwrap();
+    let signed_acw_bytes = signed_warrant.payload.clone();
+    let warrant_sig_bytes = signed_warrant.signature.bytes().to_vec();
+
+    let action_record = ActionRecord {
+        action_type: ActionType::Land,
+        actor: agent_kp.key_id(),
+        device: b"m7-agent-workload".to_vec(),
+        delegation: Some(delegation_id.clone()),
+        agent_run: Some(run_id.clone()),
+        scope: ActionScope {
+            repository: repository.clone(),
+            paths,
+        },
+        base: None,
+        inputs: input_objects
+            .iter()
+            .map(|d| ObjectId::from_digest(HashAlgorithm::Sha384, d).unwrap())
+            .collect(),
+        outputs: output_objects
+            .iter()
+            .map(|d| ObjectId::from_digest(HashAlgorithm::Sha384, d).unwrap())
+            .collect(),
+        intent: None,
+        client_time: not_before.saturating_add(1),
+    };
+    let signed_action = SignedRecord::sign(&action_record, &agent_kp, Profile::Strict).unwrap();
+    let signed_action_bytes = signed_action.payload.clone();
+    let action_sig_bytes = signed_action.signature.bytes().to_vec();
+
+    {
+        let warrant = env
+            .records
+            .iter_mut()
+            .find(|r| r.kind == RecordKind::Warrant)
+            .unwrap();
+        set_field(warrant, W_ID, PccValue::Bytes(warrant_id));
+        set_field(warrant, 4, PccValue::Bytes(nonce));
+        set_field(
+            warrant,
+            W_DELEGATION_ID,
+            PccValue::Bytes(delegation_id.clone()),
+        );
+        set_field(
+            warrant,
+            9,
+            PccValue::Bytes(agent_kp.key_id().as_bytes().to_vec()),
+        );
+        set_field(
+            warrant,
+            10,
+            PccValue::Bytes(device_kp.key_id().as_bytes().to_vec()),
+        );
+        set_field(
+            warrant,
+            W_PROPOSAL_DIGEST,
+            PccValue::Bytes(proposal_digest_bytes),
+        );
+        set_field(warrant, W_NOT_BEFORE, PccValue::Uint(not_before));
+        set_field(warrant, W_EXPIRY, PccValue::Uint(expiry));
+        set_field(warrant, 21, PccValue::Uint(max_window));
+        set_field(
+            warrant,
+            W_USE_KEY,
+            PccValue::Bytes(use_key.digest().to_vec()),
+        );
+        set_field(warrant, 23, PccValue::Bytes(signed_acw_bytes));
+        set_field(warrant, 24, PccValue::Bytes(warrant_sig_bytes));
+        let digest = warrant_digest(warrant).unwrap().to_vec();
+        set_field(warrant, W_DIGEST, PccValue::Bytes(digest));
+    }
+    {
+        let auth = env
+            .records
+            .iter_mut()
+            .find(|r| r.kind == RecordKind::Authorization)
+            .unwrap();
+        set_field(auth, 1, PccValue::Bytes(signed_action_bytes));
+        set_field(
+            auth,
+            4,
+            PccValue::Bytes(agent_kp.key_id().as_bytes().to_vec()),
+        );
+        set_field(auth, A_AGENT_RUN_ID, PccValue::Bytes(run_id));
+        set_field(auth, A_DELEGATION_ID, PccValue::Bytes(delegation_id));
+        set_field(
+            auth,
+            10,
+            PccValue::Bytes(agent_kp.key_id().as_bytes().to_vec()),
+        );
+        set_field(auth, 11, PccValue::Bytes(b"ML-DSA-87".to_vec()));
+        set_field(auth, 12, PccValue::Bytes(action_sig_bytes));
+        set_field(auth, A_DELEGATION_BYTES, PccValue::Bytes(delegation_bytes));
+        let digest = authorization_digest(auth).unwrap().to_vec();
+        set_field(auth, A_DIGEST, PccValue::Bytes(digest));
+    }
+    {
+        let durability = env
+            .records
+            .iter_mut()
+            .find(|r| r.kind == RecordKind::Durability)
+            .unwrap();
+        set_field(durability, 14, PccValue::Bytes(use_key.digest().to_vec()));
+        let digest = durability_digest(durability).unwrap().to_vec();
+        set_field(durability, D_DIGEST, PccValue::Bytes(digest));
+    }
+
+    let provisional = proof_encode(&env).unwrap();
+    let envelope_digest = proof_decode(&provisional).unwrap().transport_digest;
+    if let Some(result) = env
+        .records
+        .iter_mut()
+        .find(|record| record.kind == RecordKind::Result)
+    {
+        set_field(result, 6, PccValue::Bytes(envelope_digest.to_vec()));
+    }
+
+    let proof_bytes = proof_encode(&env).unwrap();
+    let trust_keys = vec![(device_pk.alg().id().to_vec(), device_pk.encode())];
+    (proof_bytes, trust_keys)
+}
+
+fn parse_item_timestamps(bytes: &[u8]) -> (u64, Vec<u64>) {
+    let mut r = Reader::new(bytes);
+    let _subject = rbtest(&mut r);
+    let _kind = rbtest(&mut r);
+    let _outcome = rbtest(&mut r);
+    let _basis = rbtest(&mut r);
+    let _state = rbtest(&mut r);
+    let _run = rbtest(&mut r);
+    let _target = rbtest(&mut r);
+    let _policy = rbtest(&mut r);
+    let _assignee = opttest(&mut r);
+    let _revision = r.u64().unwrap();
+    let _duplicates = r.u64().unwrap();
+    let first_received_ms = r.u64().unwrap();
+    let _superseded_by = opttest(&mut r);
+    let count = r.n().unwrap();
+    let mut audit_times = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let _rev = r.u64().unwrap();
+        let _actor = rbtest(&mut r);
+        let _assignee = opttest(&mut r);
+        let _op = rbtest(&mut r);
+        let _result = rbtest(&mut r);
+        audit_times.push(r.u64().unwrap());
+    }
+    (first_received_ms, audit_times)
+}
+
+#[test]
+fn m7_review_proof_enforces_server_time_and_blocks_backdated_expired_warrant() {
+    let dir = tempdir("expired-warrant");
+    let server = start(&dir);
+    let (proof_bytes, trust_keys) = signed_agent_proof_with_window(100, 200, 0x44);
+    let scope = scope_for_proof(&proof_bytes);
+    let wire = wire(&scope);
+    let key = KeyPair::generate(Profile::Strict).unwrap();
+    enroll(&server, &scope, &key);
+    let alice = client(&server, "alice");
+    let trust_refs: Vec<(&[u8], &[u8])> = trust_keys
+        .iter()
+        .map(|(alg, pk)| (alg.as_slice(), pk.as_slice()))
+        .collect();
+    let anchors = exchange(
+        &alice,
+        wire.clone(),
+        "review",
+        "anchors-expired-1",
+        payload::trust_anchors(&wire, &trust_refs),
+    );
+    assert_eq!(anchors.outcome, "host-accepted");
+
+    let server_now_ms = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let control = exchange(
+        &alice,
+        wire.clone(),
+        "review",
+        "proof-honest-time",
+        payload::proof(&wire, b"attempt-honest", &proof_bytes, server_now_ms),
+    );
+    assert_eq!(control.outcome, "host-conflict");
+
+    let backdated = exchange(
+        &alice,
+        wire.clone(),
+        "review",
+        "proof-backdated-time",
+        payload::proof(&wire, b"attempt-backdated", &proof_bytes, 150),
+    );
+    assert_eq!(backdated.outcome, "host-conflict");
+    server.stop();
+}
+
+#[test]
+fn m7_review_proof_replays_journaled_server_time_after_expiry_and_stamps_audit_with_server_time() {
+    let dir = tempdir("replay-server-time");
+    let server = start_with_clock(&dir, || Ok(150));
+    let (proof_bytes, trust_keys) = signed_agent_proof_with_window(100, 200, 0x55);
+    let (expired_later_bytes, expired_later_keys) = signed_agent_proof_with_window(100, 200, 0x66);
+    let scope = scope_for_proof(&proof_bytes);
+    let wire = wire(&scope);
+    let key = KeyPair::generate(Profile::Strict).unwrap();
+    enroll(&server, &scope, &key);
+    let alice = client(&server, "alice");
+    let mut all_trust_keys = trust_keys;
+    all_trust_keys.extend(expired_later_keys);
+    let trust_refs: Vec<(&[u8], &[u8])> = all_trust_keys
+        .iter()
+        .map(|(alg, pk)| (alg.as_slice(), pk.as_slice()))
+        .collect();
+    let anchors = exchange(
+        &alice,
+        wire.clone(),
+        "review",
+        "anchors-replay-1",
+        payload::trust_anchors(&wire, &trust_refs),
+    );
+    assert_eq!(anchors.outcome, "host-accepted");
+
+    // Client sends an out-of-window timestamp (999_999), but the server clock is 150
+    // (inside [100, 200]), so the proof is accepted with server time 150.
+    let ingested = exchange(
+        &alice,
+        wire.clone(),
+        "review",
+        "proof-valid-at-150",
+        payload::proof(&wire, b"attempt-150", &proof_bytes, 999_999),
+    );
+    assert_eq!(ingested.outcome, "host-accepted");
+    let (subject, _, _) = ingest_subject(&ingested.result);
+
+    // Audit mutations and refusal reports must also record server time (150), not client time.
+    let claim = exchange(
+        &alice,
+        wire.clone(),
+        "review",
+        "claim-server-time",
+        payload::claim(&wire, subject, 0, 1),
+    );
+    assert_eq!(claim.outcome, "host-accepted");
+    let handoff = exchange(
+        &alice,
+        wire.clone(),
+        "review",
+        "handoff-server-time",
+        payload::handoff(&wire, subject, 1, 2, b"bob", b"handoff"),
+    );
+    assert_eq!(handoff.outcome, "host-accepted");
+    let report = exchange(
+        &alice,
+        wire.clone(),
+        "review",
+        "report-server-time",
+        payload::report(
+            &wire,
+            b"report-attempt-st",
+            b"ERR_ACW_SCOPE demo/out-of-scope.txt",
+            b"run-report-st",
+            b"refs/heads/main",
+            ([0x76; 48], 8, 1, [0x77; 48]),
+            b"ERR_ACW_SCOPE",
+            b"demo/out-of-scope.txt",
+            b"narrow the delegation and rerun",
+            3,
+        ),
+    );
+    assert_eq!(report.outcome, "host-accepted");
+    let (report_subject, _, _) = ingest_subject(&report.result);
+
+    let report_detail = exchange(
+        &alice,
+        wire.clone(),
+        "review",
+        "get-report-st",
+        payload::get(&wire, report_subject),
+    );
+    assert_eq!(report_detail.outcome, "host-accepted");
+    let (report_first_ms, _) = parse_item_timestamps(&report_detail.result);
+    assert_eq!(report_first_ms, 150);
+    server.stop();
+
+    // Restart with the live wall clock (well past expiry = 200).
+    // Replay must succeed using the journaled server timestamp (150).
+    let server = start(&dir);
+    let alice = client(&server, "alice");
+    let bob = client(&server, "bob");
+    let detail = exchange(
+        &bob,
+        wire.clone(),
+        "review",
+        "get-after-restart",
+        payload::get(&wire, subject),
+    );
+    assert_eq!(detail.outcome, "host-accepted");
+    let (first_received_ms, audit_times) = parse_item_timestamps(&detail.result);
+    assert_eq!(first_received_ms, 150);
+    assert_eq!(audit_times, vec![150, 150]);
+
+    let retry = exchange(
+        &alice,
+        wire.clone(),
+        "review",
+        "proof-valid-at-150",
+        payload::proof(&wire, b"attempt-150", &proof_bytes, 999_999),
+    );
+    assert_eq!(retry.outcome, "host-inert-retry");
+
+    // A new expired proof submitted after restart is rejected even with backdated client time.
+    let expired = exchange(
+        &alice,
+        wire.clone(),
+        "review",
+        "proof-expired-after-restart",
+        payload::proof(&wire, b"attempt-expired", &expired_later_bytes, 150),
+    );
+    assert_eq!(expired.outcome, "host-conflict");
+    server.stop();
+}
+
+#[test]
+fn m7_review_proof_fails_closed_when_server_clock_is_unavailable() {
+    let dir = tempdir("clock-unavailable");
+    let server = start_with_clock(&dir, || {
+        Err(pqvcs_hosted_net::TransportError::Rejected(
+            "system clock before epoch".into(),
+        ))
+    });
+    let (proof_bytes, trust_keys) = signed_agent_proof_with_window(100, 200, 0x77);
+    let scope = scope_for_proof(&proof_bytes);
+    let wire = wire(&scope);
+    let key = KeyPair::generate(Profile::Strict).unwrap();
+    enroll(&server, &scope, &key);
+    let alice = client(&server, "alice");
+    let trust_refs: Vec<(&[u8], &[u8])> = trust_keys
+        .iter()
+        .map(|(alg, pk)| (alg.as_slice(), pk.as_slice()))
+        .collect();
+    let anchors = exchange(
+        &alice,
+        wire.clone(),
+        "review",
+        "anchors-clock-fail",
+        payload::trust_anchors(&wire, &trust_refs),
+    );
+    assert_eq!(anchors.outcome, "host-accepted");
+
+    let failed = alice.exchange(
+        HostedRequest {
+            scope: wire,
+            operation: "review".to_owned(),
+            request_id: b"proof-clock-fail".to_vec(),
+            expected_revision: 0,
+            payload: payload::proof(
+                &scope_wire_from(&scope),
+                b"attempt-clock-fail",
+                &proof_bytes,
+                150,
+            ),
+        },
+        Deadline::after(Duration::from_secs(5)),
+        &CancellationToken::new(),
+    );
+    assert!(
+        failed.is_err(),
+        "live proof ingestion must fail closed when the server clock is unavailable"
+    );
+    server.stop();
+}
+
+fn scope_wire_from(scope: &HostedScope) -> WireScope {
+    wire(scope)
+}
+
 #[test]
 fn with_admission_scope_borrows_enrolled_scope_and_returns_none_for_unknown() {
     let dir = tempdir("with-admission-scope");

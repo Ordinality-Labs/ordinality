@@ -1596,6 +1596,28 @@ fn filter_wc_state(repo: &Repo, tree: &ObjectId) -> Result<(), CliError> {
     state.save(repo)
 }
 
+/// Summary of commits and parked refs imported from colocated Git.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ImportSummary {
+    /// Number of Git commits imported into the repository.
+    pub commits: usize,
+    /// Parked Git refs created during import (for example, `refs/sor/parked/main/1`).
+    pub parked_refs: Vec<Vec<u8>>,
+}
+
+impl ImportSummary {
+    /// Returns `true` when no commits were imported and no refs were parked.
+    pub fn is_empty(&self) -> bool {
+        self.commits == 0 && self.parked_refs.is_empty()
+    }
+
+    /// Merges another import summary into this one.
+    pub fn extend(&mut self, other: Self) {
+        self.commits = self.commits.saturating_add(other.commits);
+        self.parked_refs.extend(other.parked_refs);
+    }
+}
+
 struct Prepared {
     view: View,
     commits: Vec<ObjectId>,
@@ -1964,7 +1986,7 @@ fn import_impl(
     signer: &Signer,
     baseline: Option<&GitSyncRecord>,
     publish: Option<&GitSyncRecord>,
-) -> Result<Option<GitState>, CliError> {
+) -> Result<Option<(GitState, ImportSummary)>, CliError> {
     if !super::colocate::is_colocated(repo) {
         return Ok(None);
     }
@@ -1975,7 +1997,7 @@ fn import_impl(
             if let Some(bridge) = super::colocate::read_config(repo)? {
                 if let Some(state) = fast_files_state(repo, bridge.object_format) {
                     if same_state(&state, sync) {
-                        return Ok(Some(state));
+                        return Ok(Some((state, ImportSummary::default())));
                     }
                 }
             }
@@ -2004,16 +2026,24 @@ fn import_impl(
     };
     let state = refs::read_state(git.git_dir(), &cfg, &git)?;
     if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
-        return Ok(Some(state));
+        return Ok(Some((state, ImportSummary::default())));
     }
     if effective_sync.is_none()
         && state.refs.is_empty()
         && matches!(state.head, HeadState::Unborn(_))
     {
-        return Ok(Some(state));
+        return Ok(Some((state, ImportSummary::default())));
     }
     let observed = copy_state(&state);
     let prepared = prepare_import(repo, idx, &mapping, &git, &cfg, &state, baseline)?;
+    let summary = ImportSummary {
+        commits: prepared.commits.len(),
+        parked_refs: prepared
+            .parked
+            .iter()
+            .map(|parked| parked.git_ref.clone())
+            .collect(),
+    };
     let (sync_head, sync_refs) = if let Some(publish) = publish {
         (publish.head.clone(), publish.refs().to_vec())
     } else {
@@ -2046,13 +2076,25 @@ fn import_impl(
     for parked in &prepared.parked {
         print_parked(repo, parked)?;
     }
-    Ok(Some(observed))
+    Ok(Some((observed, summary)))
 }
 
 /// Imports Git-side changes using the command's signer.
 pub fn import(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
     import_impl(repo, idx, signer, None, None)?;
     Ok(())
+}
+
+/// Imports Git-side changes using the command's signer and returns a summary of
+/// imported commits and parked refs.
+pub fn import_with_summary(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+) -> Result<ImportSummary, CliError> {
+    Ok(import_impl(repo, idx, signer, None, None)?
+        .map(|(_, summary)| summary)
+        .unwrap_or_default())
 }
 
 /// Imports against a transient recovery baseline. The recorded Sync_Point is
@@ -2079,7 +2121,7 @@ pub(crate) fn import_transient(
     signer: &Signer,
     baseline: Option<&GitSyncRecord>,
     publish: Option<&GitSyncRecord>,
-) -> Result<Option<GitState>, CliError> {
+) -> Result<Option<(GitState, ImportSummary)>, CliError> {
     import_impl(repo, idx, signer, baseline, publish)
 }
 
