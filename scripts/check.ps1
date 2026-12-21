@@ -406,6 +406,7 @@ try {
         ClippyNoDefault = "static"
         StandaloneFormat = "static"
         M5Corpus = "static"
+        M8Lab = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
         CargoDeny = "static"
@@ -417,7 +418,7 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus")) {
+            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab")) {
                 return $false
             }
             return $true
@@ -707,6 +708,10 @@ try {
     if (Test-StepEnabled "M5Corpus") {
         $pythonCommand = Resolve-PythonCommand "the M5/M6 mutation, refusal, demo, and baseline corpus tests"
         Step "M5/M6 mutation, refusal, demo, and baseline corpus" { & $pythonCommand -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py }
+    }
+    if (Test-StepEnabled "M8Lab") {
+        $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
+        Step "M8 lab harness unit tests" { & $pythonCommand -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
