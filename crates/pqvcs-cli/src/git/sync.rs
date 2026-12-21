@@ -1808,10 +1808,78 @@ fn record_export_operation(
     Ok(sync_id)
 }
 
+/// Kind of Git ref change applied during export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefChangeKind {
+    /// A new Git ref was created.
+    Created,
+    /// An existing Git ref was moved to a new commit.
+    Updated,
+    /// An existing Git ref was deleted.
+    Deleted,
+}
+
+/// One Git ref update applied during export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportRefChange {
+    /// The full Git ref name (for example, `refs/heads/main`).
+    pub name: Vec<u8>,
+    /// Whether the ref was created, updated, or deleted.
+    pub kind: RefChangeKind,
+}
+
+/// Summary of commits, refs, `HEAD` changes, and warnings from a Git export.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ExportSummary {
+    /// Number of commits exported to Git.
+    pub commits: usize,
+    /// Git refs created, updated, or deleted during export.
+    pub updates: Vec<ExportRefChange>,
+    /// Applied `HEAD` update, if `HEAD` changed.
+    pub head: Option<HeadState>,
+    /// Warnings reported during export planning.
+    pub warnings: Vec<String>,
+    /// Commits and parked refs imported during export-retry loops.
+    pub reimported: super::import::ImportSummary,
+}
+
+impl ExportSummary {
+    /// Returns `true` when no commits, refs, `HEAD` changes, warnings, or
+    /// retry imports were produced.
+    pub fn is_empty(&self) -> bool {
+        self.commits == 0
+            && self.updates.is_empty()
+            && self.head.is_none()
+            && self.warnings.is_empty()
+            && self.reimported.is_empty()
+    }
+}
+
+fn summarize_ref_updates(updates: &[RefUpdate]) -> Vec<ExportRefChange> {
+    updates
+        .iter()
+        .map(|update| {
+            let kind = match (&update.old, &update.new) {
+                (None, Some(_)) => RefChangeKind::Created,
+                (Some(_), Some(_)) => RefChangeKind::Updated,
+                (_, None) => RefChangeKind::Deleted,
+            };
+            ExportRefChange {
+                name: update.name.clone(),
+                kind,
+            }
+        })
+        .collect()
+}
+
 enum AttemptOutcome {
     Unavailable,
-    NoWrite { state: GitState, reconciled: bool },
-    Written,
+    NoWrite {
+        state: GitState,
+        reconciled: bool,
+        summary: ExportSummary,
+    },
+    Written(ExportSummary),
 }
 
 /// Runs export steps 3 to 6 for a planned export.
@@ -1897,11 +1965,24 @@ fn export_once(
         && !first_sync
     {
         let reconciled = report.warnings.is_empty() && !deferred_for_operation;
+        let summary = ExportSummary {
+            warnings: report.warnings,
+            ..ExportSummary::default()
+        };
         return Ok(AttemptOutcome::NoWrite {
             state: report.observed,
             reconciled,
+            summary,
         });
     }
+
+    let summary = ExportSummary {
+        commits: report.commits.len(),
+        updates: summarize_ref_updates(&updates),
+        head: head.clone(),
+        warnings: report.warnings,
+        reimported: super::import::ImportSummary::default(),
+    };
 
     let planned_head = head.clone().unwrap_or_else(|| report.observed.head.clone());
     let commit_records: Vec<ObjectId> = report
@@ -2010,7 +2091,7 @@ fn export_once(
     } else {
         remove_marker(repo)?;
     }
-    Ok(AttemptOutcome::Written)
+    Ok(AttemptOutcome::Written(summary))
 }
 
 /// Runs an export, re-importing and replanning when Git moves after the
@@ -2022,9 +2103,9 @@ pub fn export(
     idx: &mut OpIndex,
     signer: &Signer,
     mapping: &Mapping,
-) -> Result<(), CliError> {
+) -> Result<ExportSummary, CliError> {
     if idx.take_git_recovery_interference() {
-        return Ok(());
+        return Ok(ExportSummary::default());
     }
     let expected = mapping.sync_point().map(state_from_sync);
     match export_once(
@@ -2060,10 +2141,14 @@ pub fn export(
                 published,
                 published_sync,
                 deletions,
+                super::import::ImportSummary::default(),
             )
         }
         Err(AttemptError::Cli(error)) => Err(error),
-        Ok(_) => Ok(()),
+        Ok(AttemptOutcome::Unavailable) => Ok(ExportSummary::default()),
+        Ok(AttemptOutcome::NoWrite { summary, .. } | AttemptOutcome::Written(summary)) => {
+            Ok(summary)
+        }
     }
 }
 
@@ -2078,7 +2163,8 @@ fn reimport_and_export(
     published: Option<GitState>,
     published_sync: Option<ObjectId>,
     mut carried_deletions: BTreeSet<Vec<u8>>,
-) -> Result<(), CliError> {
+    mut reimported: super::import::ImportSummary,
+) -> Result<ExportSummary, CliError> {
     if imports_left == 0 {
         restore_sync_point(repo, idx, signer, published_sync.as_ref())?;
         return Err(CliError::GitBusy);
@@ -2094,10 +2180,11 @@ fn reimport_and_export(
         .as_ref()
         .map(|state| sync_for_state(format, state))
         .transpose()?;
-    if let Some(observed) =
+    if let Some((observed, import_summary)) =
         super::import::import_transient(repo, idx, signer, baseline.as_ref(), publish.as_ref())?
     {
         expected = Some(observed);
+        reimported.extend(import_summary);
     }
     let mapping = super::mapping::load(repo, idx)?;
     match export_once(
@@ -2124,11 +2211,16 @@ fn reimport_and_export(
                     published,
                     published_sync,
                     carried_deletions,
+                    reimported,
                 )
             }
         }
         Err(AttemptError::Cli(error)) => Err(error),
-        Ok(AttemptOutcome::NoWrite { state, reconciled }) => {
+        Ok(AttemptOutcome::NoWrite {
+            state,
+            reconciled,
+            mut summary,
+        }) => {
             if reconciled
                 && published
                     .as_ref()
@@ -2136,9 +2228,17 @@ fn reimport_and_export(
             {
                 record_export_operation(repo, idx, signer, format, state, &[], None)?;
             }
-            Ok(())
+            summary.reimported = reimported;
+            Ok(summary)
         }
-        Ok(AttemptOutcome::Unavailable | AttemptOutcome::Written) => Ok(()),
+        Ok(AttemptOutcome::Unavailable) => Ok(ExportSummary {
+            reimported,
+            ..ExportSummary::default()
+        }),
+        Ok(AttemptOutcome::Written(mut summary)) => {
+            summary.reimported = reimported;
+            Ok(summary)
+        }
     }
 }
 
@@ -2383,6 +2483,16 @@ pub(crate) fn import_before_snapshot(
     signer: &Signer,
 ) -> Result<(), CliError> {
     super::import::import(repo, idx, signer)
+}
+
+/// Imports Git-side changes after export recovery and before the Snapshot,
+/// returning a summary of imported commits and parked refs.
+pub(crate) fn import_before_snapshot_with_summary(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+) -> Result<super::import::ImportSummary, CliError> {
+    super::import::import_with_summary(repo, idx, signer)
 }
 
 /// Resumes an interrupted export or pending Git index update before import.
@@ -2669,6 +2779,7 @@ mod tests {
                 &self.fixture.device,
                 &mapping,
             )
+            .map(|_| ())
         }
 
         fn export_operations(&self) -> usize {

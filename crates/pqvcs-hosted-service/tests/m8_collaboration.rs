@@ -3,14 +3,18 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_net::{
-    AuthenticatedClient, CancellationToken, Deadline, HostedRequest, HostedScope as WireScope,
-    HostedTransport, PeerCredential, ServiceConfig, ServiceListener,
+    AuthenticatedClient, CancellationToken, Deadline, HostedRequest, HostedResponse,
+    HostedScope as WireScope, HostedTransport, PeerCredential, PeerRole, ServiceConfig,
+    ServiceHandler, ServiceListener, TransportError,
 };
 use pqvcs_hosted_service::{payload, ControlPlaneService};
-use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
+use pqvcs_hosted_store::{
+    HostedStateStore, JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
+};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
@@ -157,6 +161,63 @@ impl HostedStateStore for FileStore {
             fence: next_fence,
         })
     }
+    fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        let head = self.load(subject)?;
+        let dir = self.path.join("journal");
+        let mut entries = Vec::new();
+        if let Ok(read_dir) = fs::read_dir(&dir) {
+            for entry in read_dir {
+                let entry = entry.map_err(|_| unavailable())?;
+                let name = entry.file_name();
+                let Some(text) = name.to_str() else {
+                    continue;
+                };
+                if text.ends_with(".tmp") {
+                    continue;
+                }
+                let sequence = text.parse::<u64>().map_err(|_| StorageFailure::Corrupted)?;
+                let payload = fs::read(entry.path()).map_err(|_| unavailable())?;
+                entries.push(JournalEntry { sequence, payload });
+            }
+            entries.sort_by_key(|entry| entry.sequence);
+        }
+        let Some(head) = head else {
+            return if entries.is_empty() {
+                Ok(None)
+            } else {
+                Err(StorageFailure::Corrupted)
+            };
+        };
+        Ok(Some(JournalSnapshot { head, entries }))
+    }
+    fn append_journal(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        head: &[u8],
+        event: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        let commit = self.commit(
+            subject,
+            expected_revision,
+            expected_fence,
+            next_fence,
+            head,
+            audit,
+            outbox,
+        )?;
+        let dir = self.path.join("journal");
+        fs::create_dir_all(&dir).map_err(|_| unavailable())?;
+        let target = dir.join(format!("{:020}", commit.revision));
+        let tmp = dir.join(format!("{:020}.tmp", commit.revision));
+        fs::write(&tmp, event).map_err(|_| unavailable())?;
+        fs::rename(&tmp, &target).map_err(|_| unavailable())?;
+        Ok(commit)
+    }
     fn reserve_pending(
         &mut self,
         operation: &[u8],
@@ -270,8 +331,30 @@ fn preview(key: &KeyPair, scope: &HostedScope) -> EnrollmentPreview {
     .unwrap()
 }
 
+struct SharedControlPlane(Arc<ControlPlaneService<FileStore>>);
+
+impl ServiceHandler for SharedControlPlane {
+    fn handle(
+        &self,
+        role: PeerRole,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.0.handle(role, request)
+    }
+
+    fn handle_authenticated(
+        &self,
+        role: PeerRole,
+        identity: &str,
+        request: HostedRequest,
+    ) -> Result<HostedResponse, TransportError> {
+        self.0.handle_authenticated(role, identity, request)
+    }
+}
+
 struct Server {
     addr: std::net::SocketAddr,
+    service: Arc<ControlPlaneService<FileStore>>,
     cancel: CancellationToken,
     thread: Option<std::thread::JoinHandle<Result<(), pqvcs_hosted_net::TransportError>>>,
 }
@@ -299,14 +382,15 @@ fn start(dir: &Path) -> Server {
         service_identity: "service".to_owned(),
         peers,
     };
-    let service = ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap();
-    let listener = ServiceListener::bind(config, service).unwrap();
+    let service = Arc::new(ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap());
+    let listener = ServiceListener::bind(config, SharedControlPlane(Arc::clone(&service))).unwrap();
     let addr = listener.local_addr().unwrap();
     let cancel = CancellationToken::new();
     let thread_cancel = cancel.clone();
     let thread = std::thread::spawn(move || listener.serve_until(&thread_cancel));
     Server {
         addr,
+        service,
         cancel,
         thread: Some(thread),
     }
@@ -341,16 +425,11 @@ fn exchange(
         .unwrap()
 }
 fn enroll(server: &Server, scope: &HostedScope, key: &KeyPair) {
-    let wire = wire(scope);
     let preview = preview(key, scope).encode_vec().unwrap();
-    let alice = client(server, "alice");
-    let response = exchange(
-        &alice,
-        wire,
-        "enroll",
-        "enroll-1",
-        payload::enroll(&preview, &["alice", "bob"]),
-    );
+    let response = server
+        .service
+        .enroll_bootstrap("alice", b"enroll-1".to_vec(), &preview, &["alice", "bob"])
+        .unwrap();
     assert_eq!(response.outcome, "host-accepted");
 }
 fn release(
@@ -859,6 +938,13 @@ fn m8_collaboration_restart_matching_pins_refusals_and_review_history() {
         b"narrow the delegation and rerun",
         110,
     );
+    let before_report_ms = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
     let report = exchange(
         &alice,
         wire.clone(),
@@ -866,6 +952,13 @@ fn m8_collaboration_restart_matching_pins_refusals_and_review_history() {
         "m8-report-alice",
         report_payload.clone(),
     );
+    let after_report_ms = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
     assert_eq!(report.outcome, "host-accepted");
     let (report_subject, _, _) = ingest_subject(&report.result);
     let report_payload_bob = payload::report(
@@ -1075,7 +1168,11 @@ fn m8_collaboration_restart_matching_pins_refusals_and_review_history() {
     assert_eq!(report_detail.kind, "refusal-report");
     assert_eq!(report_detail.basis, "reported-failure");
     assert_eq!(report_detail.duplicates, 1);
-    assert_eq!(report_detail.first_received_ms, 110);
+    assert!(
+        (before_report_ms..=after_report_ms).contains(&report_detail.first_received_ms),
+        "expected server-stamped first_received_ms in [{before_report_ms}, {after_report_ms}], got {}",
+        report_detail.first_received_ms
+    );
     assert_eq!(report_detail.state, "claimed");
     assert_eq!(report_detail.assignee, Some(b"bob".to_vec()));
     assert_eq!(report_detail.revision, 2);

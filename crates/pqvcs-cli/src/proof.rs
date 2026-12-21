@@ -32,8 +32,9 @@ use pqvcs_kernel::KernelError;
 use pqvcs_wire::change_proof::{
     authorization_digest as canonical_authorization_digest,
     authorization_record as build_authorization_record, canonical_policy_digest,
-    policy_record as build_policy_record, proposal_digest as canonical_proposal_digest,
-    proposal_record as build_proposal_record, publication_digest as canonical_publication_digest,
+    first_uncovered_sorted, is_strictly_ascending, policy_record as build_policy_record,
+    proposal_digest as canonical_proposal_digest, proposal_record as build_proposal_record,
+    publication_digest as canonical_publication_digest,
     publication_record as build_publication_record, repository_record as build_repository_record,
     warrant_digest as canonical_warrant_digest, warrant_record as build_warrant_record,
     AuthorizationRecordFields, PccAuthorizationFacts, PccPublicationFacts, PccPublicationOutcome,
@@ -513,30 +514,6 @@ pub fn verify_warrant_authority(
     verify_warrant_device_signature(signed_warrant, profile, delegator_key)
         .map_err(|_| PccRefusal::new(RefusalCode::AcwSignatureInvalid, "warrant.signature"))?;
     Ok(())
-}
-
-fn is_strictly_ascending(items: &[Vec<u8>]) -> bool {
-    items
-        .iter()
-        .zip(items.iter().skip(1))
-        .all(|(left, right)| left < right)
-}
-
-fn first_uncovered_sorted<'a>(required: &'a [Vec<u8>], allowed: &[Vec<u8>]) -> Option<&'a [u8]> {
-    let mut allowed_iter = allowed.iter().peekable();
-    for item in required {
-        while allowed_iter
-            .next_if(|candidate| *candidate < item)
-            .is_some()
-        {}
-        if allowed_iter
-            .next_if(|candidate| *candidate == item)
-            .is_none()
-        {
-            return Some(item.as_slice());
-        }
-    }
-    None
 }
 
 fn first_uncovered_path<'a>(required: &'a [Vec<u8>], allowed: &[Vec<u8>]) -> Option<&'a [u8]> {

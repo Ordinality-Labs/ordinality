@@ -13,7 +13,7 @@
 #                 Windows CI shards (or the FaultTests archive when combined
 #                 with -CiLane FaultTests).
 #   -CiStatic     run the Windows CI static checks (fmt, build firewall, all
-#                 four Clippy passes, standalone format conformance,
+#                 three Clippy passes, standalone format conformance,
 #                 hosted-client unit tests, and cargo-deny).
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
 #                 NoDefaultTests, or E5). FaultTests may also be combined with
@@ -396,11 +396,11 @@ try {
         Format = "static"
         BuildFirewall = "static"
         ClippyDefault = "static"
-        ClippyFault = "static"
+        ClippyFaultHostedClient = "static"
         ClippyNoDefault = "static"
-        ClippyHostedClient = "static"
         StandaloneFormat = "static"
         M5Corpus = "static"
+        M8Lab = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
         CargoDeny = "static"
@@ -412,7 +412,7 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus")) {
+            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab")) {
                 return $false
             }
             return $true
@@ -632,20 +632,17 @@ try {
     }
     # The default pass above already lints every workspace target. Secondary
     # feature passes only lint targets affected by each feature configuration:
-    # - fault-injection: pqvcs-cli's lib hooks and fault_integration test.
+    # - fault-injection,hosted-client: additive optional features on pqvcs-cli
+    #   (lib hooks, opt-in hosted_transport lib module, and fault_integration).
     # - --no-default-features: the four interim-backend libs, the pqvcs-sign
     #   and ord binaries, and the integration/backend_integration tests.
-    # - hosted-client: pqvcs-cli's opt-in hosted_transport lib module.
-    # Extend these target lists if new fault-injection, interim-backend, or
-    # hosted-client binaries, crates, or integration tests are added.
-    if (Test-StepEnabled "ClippyFault") {
-        Step "cargo clippy (fault injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings }
+    # Extend these target lists if new fault-injection, hosted-client, or
+    # interim-backend binaries, crates, or integration tests are added.
+    if (Test-StepEnabled "ClippyFaultHostedClient") {
+        Step "cargo clippy (fault-injection, hosted-client)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection,hosted-client -- -D warnings }
     }
     if (Test-StepEnabled "ClippyNoDefault") {
         Step "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings }
-    }
-    if (Test-StepEnabled "ClippyHostedClient") {
-        Step "cargo clippy (hosted-client)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --lib --features hosted-client -- -D warnings }
     }
     if (Test-StepEnabled "StandaloneFormat") {
         $pythonCommand = Resolve-PythonCommand "the standalone format publication conformance tests"
@@ -654,6 +651,10 @@ try {
     if (Test-StepEnabled "M5Corpus") {
         $pythonCommand = Resolve-PythonCommand "the M5/M6 mutation, refusal, demo, and baseline corpus tests"
         Step "M5/M6 mutation, refusal, demo, and baseline corpus" { & $pythonCommand -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py }
+    }
+    if (Test-StepEnabled "M8Lab") {
+        $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
+        Step "M8 lab harness unit tests" { & $pythonCommand -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a

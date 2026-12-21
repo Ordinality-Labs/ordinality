@@ -75,6 +75,9 @@ pub enum CliError {
     /// A revision expression names nothing.
     #[error("unknown revision {0}")]
     UnknownRevision(String),
+    /// A search pattern or line range specification could not be parsed.
+    #[error("invalid pattern: {0}")]
+    InvalidPattern(String),
     /// A revset expression could not be parsed.
     #[error("invalid revset: {0}")]
     InvalidRevset(String),
@@ -176,6 +179,9 @@ pub enum CliError {
         "cannot colocate with Git: {0}; use a regular Git clone or keep using ord without Git"
     )]
     NotColocatable(&'static str),
+    /// `ord git sync` was run in a repository without Git colocation.
+    #[error("repository is not colocated with Git; run 'ord git colocate' to set it up")]
+    NotColocated,
     /// Hosted enrollment preview, pinning or local sync-state handling failed.
     #[error("hosted enrollment failed: {0}")]
     HostedEnrollment(String),
@@ -226,6 +232,7 @@ impl CliError {
             Self::NothingToUndo => "nothing_to_undo",
             Self::PathNotFound(_) => "path_not_found",
             Self::UnknownRevision(_) => "unknown_revision",
+            Self::InvalidPattern(_) => "invalid_pattern",
             Self::InvalidRevset(_) => "invalid_revset",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",
@@ -246,6 +253,7 @@ impl CliError {
             Self::GitBusy => "git_busy",
             Self::GitInProgress(_) => "git_in_progress",
             Self::NotColocatable(_) => "not_colocatable",
+            Self::NotColocated => "not_colocated",
             Self::HostedEnrollment(_) => "hosted_enrollment_failed",
             Self::Io { .. } => "io_error",
             Self::ProofCreate { .. } => "proof_creation_failed",
@@ -317,5 +325,13 @@ mod tests {
         assert_eq!(shown, "path not found: line\\x0afeed\\x1b[31m");
         assert!(!shown.contains(['\n', '\x1b']));
         assert_eq!(err.stable_kind(), "path_not_found");
+    }
+
+    #[test]
+    fn not_colocated_guides_user_and_has_stable_kind() {
+        let err = CliError::NotColocated;
+        let shown = err.to_string();
+        assert!(shown.contains("ord git colocate"), "{shown}");
+        assert_eq!(err.stable_kind(), "not_colocated");
     }
 }

@@ -3,380 +3,24 @@
 //! execution and never imply network, production-service or external-tenant evidence.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
-
-use pqvcs_hosted_service::{ExpectedArchiveInventory, LifecycleWorker};
-use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
-use pqvcs_server_core::change_proof::{decode, RecordKind};
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_archive::{preview_proof_set, HostedArchiveStore, ProofSetInput};
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    RetentionTerms, TransferChoices, TransferKind,
-};
-use pqvcs_server_core::hosted_scope::{
-    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
-};
-use pqvcs_server_core::storage::FenceToken;
-use pqvcs_server_sim::SimArchiveStore;
-
-#[path = "support/real_proof.rs"]
-mod real_proof;
-
-fn produced() -> &'static real_proof::ProducedProof {
-    static PROOF: OnceLock<real_proof::ProducedProof> = OnceLock::new();
-    PROOF.get_or_init(real_proof::produce_real_proof)
-}
-
-const ADMIN: [u8; 16] = [10; 16];
-const CLIENT: [u8; 16] = [11; 16];
-
-type PendingKey = (Vec<u8>, Vec<u8>);
-type PendingValue = (Vec<u8>, [u8; 48], Option<Vec<u8>>);
-
-#[derive(Debug, Clone, Default)]
-struct TestStore {
-    archive: SimArchiveStore,
-    state: Option<StateSnapshot>,
-    pending: BTreeMap<PendingKey, PendingValue>,
-    fail_commit_once: bool,
-}
-
-impl HostedArchiveStore for TestStore {
-    fn stage_package(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-        bytes: &[u8],
-    ) -> Result<(), StorageFailure> {
-        self.archive.stage_package(scope, id, bytes)
-    }
-    fn sync_staged_package(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-    ) -> Result<(), StorageFailure> {
-        self.archive.sync_staged_package(scope, id)
-    }
-    fn read_staged_package(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-    ) -> Result<Vec<u8>, StorageFailure> {
-        self.archive.read_staged_package(scope, id)
-    }
-    fn publish_package_no_replace(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-        bytes: &[u8],
-    ) -> Result<bool, StorageFailure> {
-        self.archive.publish_package_no_replace(scope, id, bytes)
-    }
-    fn sync_package_parent(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-    ) -> Result<(), StorageFailure> {
-        self.archive.sync_package_parent(scope, id)
-    }
-    fn read_published_package(
-        &mut self,
-        scope: &HostedScope,
-        id: &[u8; 48],
-    ) -> Result<Vec<u8>, StorageFailure> {
-        self.archive.read_published_package(scope, id)
-    }
-    fn delete_package(&mut self, scope: &HostedScope, id: &[u8; 48]) -> Result<(), StorageFailure> {
-        self.archive.delete_package(scope, id)
-    }
-}
-
-impl HostedStateStore for TestStore {
-    fn load(&mut self, _subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
-        Ok(self.state.clone())
-    }
-
-    fn commit(
-        &mut self,
-        _subject: &[u8],
-        expected_revision: u64,
-        expected_fence: FenceToken,
-        next_fence: FenceToken,
-        state: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
-    ) -> Result<StateCommit, StorageFailure> {
-        if self.fail_commit_once {
-            self.fail_commit_once = false;
-            return Err(StorageFailure::GenerationMismatch {
-                expected: expected_revision,
-                actual: expected_revision.saturating_add(1),
-            });
-        }
-        if let Some(current) = &self.state {
-            if current.revision != expected_revision {
-                return Err(StorageFailure::GenerationMismatch {
-                    expected: expected_revision,
-                    actual: current.revision,
-                });
-            }
-            if current.fence != expected_fence {
-                return Err(StorageFailure::FenceMismatch {
-                    expected: expected_fence.get(),
-                    actual: current.fence.get(),
-                });
-            }
-        } else if expected_revision != 0 {
-            return Err(StorageFailure::GenerationMismatch {
-                expected: expected_revision,
-                actual: 0,
-            });
-        }
-        let revision = expected_revision
-            .checked_add(1)
-            .ok_or(StorageFailure::BoundsExceeded)?;
-        self.state = Some(StateSnapshot {
-            bytes: state.to_vec(),
-            revision,
-            fence: next_fence,
-        });
-        Ok(StateCommit {
-            revision,
-            fence: next_fence,
-        })
-    }
-
-    fn reserve_pending(
-        &mut self,
-        operation: &[u8],
-        request_id: &[u8],
-        subject: &[u8],
-        request_digest: [u8; 48],
-    ) -> Result<(), StorageFailure> {
-        let key = (operation.to_vec(), request_id.to_vec());
-        if let Some((prior_subject, prior_digest, _)) = self.pending.get(&key) {
-            if prior_subject != subject || *prior_digest != request_digest {
-                return Err(StorageFailure::AlreadyExists);
-            }
-        } else {
-            self.pending
-                .insert(key, (subject.to_vec(), request_digest, None));
-        }
-        Ok(())
-    }
-
-    fn complete_pending(
-        &mut self,
-        operation: &[u8],
-        request_id: &[u8],
-        request_digest: [u8; 48],
-        result: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
-    ) -> Result<(), StorageFailure> {
-        let key = (operation.to_vec(), request_id.to_vec());
-        let Some((_, digest, stored)) = self.pending.get_mut(&key) else {
-            return Err(StorageFailure::NotFound);
-        };
-        if *digest != request_digest {
-            return Err(StorageFailure::AlreadyExists);
-        }
-        if let Some(previous) = stored {
-            if previous.as_slice() != result {
-                return Err(StorageFailure::AlreadyExists);
-            }
-        } else {
-            *stored = Some(result.to_vec());
-        }
-        Ok(())
-    }
-
-    fn resolve(
-        &mut self,
-        operation: &[u8],
-        request_id: &[u8],
-    ) -> Result<PendingResolution, StorageFailure> {
-        let key = (operation.to_vec(), request_id.to_vec());
-        Ok(match self.pending.get(&key) {
-            None => PendingResolution::Absent,
-            Some((_, request_digest, None)) => PendingResolution::Pending {
-                request_digest: *request_digest,
-            },
-            Some((_, request_digest, Some(result))) => PendingResolution::Completed {
-                request_digest: *request_digest,
-                result: result.clone(),
-            },
-        })
-    }
-}
-
-fn proof_scope(team: [u8; 16]) -> HostedScope {
-    let envelope = decode(&produced().proof_bytes).unwrap();
-    let header = envelope.record(RecordKind::Header).unwrap();
-    let repository = envelope.record(RecordKind::Repository).unwrap();
-    let publication = envelope.record(RecordKind::Publication).unwrap();
-    HostedScope::new(
-        team,
-        HostedRepositoryIdentity::new(
-            repository.bytes(2).unwrap().try_into().unwrap(),
-            header.uint(4).unwrap(),
-            header.bytes(5).unwrap().to_vec(),
-            header.bytes(6).unwrap().to_vec(),
-        )
-        .unwrap(),
-        repository.bytes(3).unwrap().try_into().unwrap(),
-        repository.bytes(4).unwrap().try_into().unwrap(),
-        publication.bytes(2).unwrap().to_vec(),
-    )
-    .unwrap()
-}
-
-fn request(text: &str) -> HostedRequestId {
-    HostedRequestId::new(text.as_bytes().to_vec()).unwrap()
-}
-
-struct Fixture {
-    scopes: HostedScopeService,
-    scope: HostedScope,
-    admin: HostedCaller,
-    client: HostedCaller,
-}
-
-fn input(scope: &HostedScope) -> ProofSetInput {
-    ProofSetInput {
-        scope: scope.clone(),
-        target: scope.target.clone(),
-        proof_name: "objects/proof.ocp".to_owned(),
-        proof_bytes: produced().proof_bytes.clone(),
-        objects: produced().objects.clone(),
-        evaluation_time_ms: None,
-        object_roots: vec!["objects".to_owned()],
-    }
-}
-
-fn expected(input: &ProofSetInput) -> ExpectedArchiveInventory {
-    let preview = preview_proof_set(input).unwrap();
-    ExpectedArchiveInventory {
-        objects: preview.items,
-        aggregate_bytes: preview.aggregate_bytes,
-    }
-}
-
-fn worker() -> LifecycleWorker<TestStore> {
-    LifecycleWorker::new(TestStore::default())
-}
-
-const EXIT_NOW: u64 = 1_000;
-const EXIT_RETENTION: u64 = 500;
-const EXIT_CANCEL_EXPORT_LONG: u64 = 1_000;
-const EXIT_EXPORTER: [u8; 16] = [12; 16];
-
-fn exit_enrollment(
-    scope: &HostedScope,
-    retention_ms: u64,
-    cancellation_export_ms: u64,
-) -> EnrollmentPreview {
-    EnrollmentPreview::new(
-        scope.clone(),
-        [41; 48],
-        BTreeSet::from([
-            HostedGrant::EnrolledReader,
-            HostedGrant::PolicyPublisher,
-            HostedGrant::WitnessSubmitter,
-            HostedGrant::EvidenceWriter,
-            HostedGrant::EvidenceReader,
-            HostedGrant::Exporter,
-            HostedGrant::Reviewer,
-            HostedGrant::RetentionAdministrator,
-            HostedGrant::AuditReader,
-        ]),
-        TransferChoices::none()
-            .with(TransferKind::PolicyDistribution)
-            .with(TransferKind::WitnessOperations)
-            .with(TransferKind::EvidenceRetention)
-            .with(TransferKind::ReviewSharing),
-        BTreeSet::from([
-            EvidenceClass::EnrollmentMetadata,
-            EvidenceClass::PolicyReleases,
-            EvidenceClass::AcceptedProofBytes,
-            EvidenceClass::AcwEvidence,
-            EvidenceClass::WitnessEvidence,
-            EvidenceClass::DependencyObjects,
-            EvidenceClass::RefusalReports,
-            EvidenceClass::ReviewEvents,
-            EvidenceClass::ServiceAuditMetadata,
-        ]),
-        RetentionTerms {
-            retention_ms,
-            cancellation_export_ms,
-        },
-        [42; 48],
-    )
-    .unwrap()
-}
-
-fn exit_fixture(team: u8, cancellation_export_ms: u64) -> Fixture {
-    let scope = proof_scope([team; 16]);
-    let mut scopes = HostedScopeService::new();
-    let admin_grants = BTreeSet::from([
-        HostedGrant::EnrolledReader,
-        HostedGrant::RetentionAdministrator,
-        HostedGrant::AuditReader,
-    ]);
-    let client_grants = BTreeSet::from([
-        HostedGrant::EnrolledReader,
-        HostedGrant::PolicyPublisher,
-        HostedGrant::WitnessSubmitter,
-        HostedGrant::EvidenceWriter,
-        HostedGrant::EvidenceReader,
-        HostedGrant::Exporter,
-    ]);
-    let second_exporter_grants = BTreeSet::from([
-        HostedGrant::EnrolledReader,
-        HostedGrant::EvidenceReader,
-        HostedGrant::Exporter,
-    ]);
-    assert!(matches!(
-        scopes
-            .enroll(
-                &request("exit-enroll"),
-                exit_enrollment(&scope, EXIT_RETENTION, cancellation_export_ms),
-                vec![
-                    (ADMIN, admin_grants),
-                    (CLIENT, client_grants),
-                    (EXIT_EXPORTER, second_exporter_grants),
-                ]
-            )
-            .unwrap(),
-        HostOutcome::Accepted(_)
-    ));
-    scopes
-        .set_proof_trust_anchors(&scope, produced().trust_anchors.clone())
-        .unwrap();
-    Fixture {
-        admin: HostedCaller::enrolled(scope.team_id, ADMIN),
-        client: HostedCaller::enrolled(scope.team_id, CLIENT),
-        scope,
-        scopes,
-    }
-}
-
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
+use pqvcs_hosted_service::LifecycleWorker;
+use pqvcs_hosted_store::HostedStateStore;
 use pqvcs_server_core::change_proof::canonical_policy_digest;
 use pqvcs_server_core::config::ProfileSet;
+use pqvcs_server_core::error::StorageFailure;
+use pqvcs_server_core::hosted_archive::ProofSetInput;
+use pqvcs_server_core::hosted_enrollment::{HostedGrant, HostedScope};
 use pqvcs_server_core::hosted_exit::{
     evaluate_exit_access, exit_deadlines, verify_export_portable, CustodyCopyLedger, ExitAccess,
     HostedCopyClass, TrustedServiceTime,
 };
 use pqvcs_server_core::hosted_incident::{
-    evaluate_promotion_control, select_recovery_strategy, ChecklistItemStatus,
-    DeploymentCutoverState, EvidenceState, ForwardRecoveryFacts, HostedIncidentError,
-    PromotionDecision, PromotionHaltReason, PromotionStage, RecoveryApproval,
-    RecoveryChecklistInput, RecoveryChecklistItem, RecoveryChecklistStep, RecoveryStrategy,
-    RecoveryStrategyDecision, RolloutControlFacts,
+    evaluate_promotion_control, select_recovery_strategy, DeploymentCutoverState, EvidenceState,
+    HostedIncidentError, PromotionDecision, PromotionHaltReason, PromotionStage,
+    RecoveryChecklistInput, RecoveryStrategy, RecoveryStrategyDecision,
 };
 use pqvcs_server_core::hosted_operations::{
     evaluate_saturation, summarize_availability, AlarmDetector, AlarmKind, AlarmTransition,
@@ -387,7 +31,7 @@ use pqvcs_server_core::hosted_operations::{
 use pqvcs_server_core::hosted_review::{
     ProofIngest, QueueFilter, ServiceProjection, SharedExceptionQueue,
 };
-use pqvcs_server_core::hosted_scope::ScopedPolicyRelease;
+use pqvcs_server_core::hosted_scope::{HostOutcome, HostedCaller, ScopedPolicyRelease};
 use pqvcs_server_core::hosted_witness::WitnessRosterPin;
 use pqvcs_server_core::rec_codec::{HashAlg, SignedHeader, TypedId};
 use pqvcs_server_core::roster_transition::{
@@ -395,7 +39,33 @@ use pqvcs_server_core::roster_transition::{
     RosterPolicyPin, RosterScopePins, RosterTransition, RosterTransitionCut,
     RosterTransitionVerifier, VerifiedRosterEpoch,
 };
+use pqvcs_server_core::storage::FenceToken;
 use serde_json::json;
+
+#[path = "support/exit_harness.rs"]
+mod exit_harness;
+#[path = "support/real_proof.rs"]
+mod real_proof;
+#[path = "support/recovery_harness.rs"]
+mod recovery_harness;
+#[path = "support/test_store.rs"]
+mod test_store;
+
+use exit_harness::{
+    exit_enrollment, exit_fixture, EXIT_CANCEL_EXPORT_LONG, EXIT_EXPORTER, EXIT_NOW, EXIT_RETENTION,
+};
+use test_store::{expected, input, produced, request, worker, Fixture, TestStore, ADMIN, CLIENT};
+
+fn rollout_client_grants() -> BTreeSet<HostedGrant> {
+    BTreeSet::from([
+        HostedGrant::EnrolledReader,
+        HostedGrant::PolicyPublisher,
+        HostedGrant::WitnessSubmitter,
+        HostedGrant::EvidenceWriter,
+        HostedGrant::EvidenceReader,
+        HostedGrant::Exporter,
+    ])
+}
 
 const WORKLOAD_DEADLINE_MS: u64 = 60_000;
 const WORKLOAD_TOTAL: usize = 1_000;
@@ -523,36 +193,6 @@ fn canary_observation(result: CanaryResult, seed: u8) -> CanaryObservation {
         latency_ms: 20,
         deadline_ms: 60,
         time_ms: 1_040,
-    }
-}
-
-fn all_present_rollout() -> RolloutControlFacts {
-    RolloutControlFacts {
-        readers_first: EvidenceState::Present,
-        negotiated_capabilities: EvidenceState::Present,
-        schema_floor: EvidenceState::Present,
-        verified_backup: EvidenceState::Present,
-        backup_digest: [31; 48],
-        shadow_reads: EvidenceState::Present,
-        synthetic_canary: EvidenceState::Present,
-        canary_evidence_digest: [32; 48],
-        control_comparison: EvidenceState::Present,
-        exit_rehearsal: EvidenceState::Present,
-        exit_rehearsal_digest: [33; 48],
-        qualification_window: EvidenceState::Present,
-        target_met: EvidenceState::Present,
-        integrity_failure: false,
-        active_alert: None,
-    }
-}
-
-fn forward_facts() -> ForwardRecoveryFacts {
-    ForwardRecoveryFacts {
-        legacy_writers_fenced: true,
-        compatible_reader_writer: true,
-        data_and_fences_retained: true,
-        new_authorized_pin_digest: [35; 48],
-        writer_fence_digest: [36; 48],
     }
 }
 
@@ -778,34 +418,6 @@ fn alert_evidence() -> (AlertTimeline, AlertTimeline) {
     (alerted, owner_review_required)
 }
 
-fn checklist_items() -> Vec<RecoveryChecklistItem> {
-    RecoveryChecklistStep::all()
-        .iter()
-        .enumerate()
-        .map(|(index, step)| RecoveryChecklistItem {
-            step: *step,
-            status: ChecklistItemStatus::Complete,
-            completed_ms: 1_000 + index as u64,
-            evidence_digest: [50 + index as u8; 48],
-        })
-        .collect()
-}
-
-fn approval(role: pqvcs_server_core::hosted_incident::IncidentRole, seed: u8) -> RecoveryApproval {
-    RecoveryApproval {
-        incident_digest: [71; 48],
-        scope_digest: [72; 48],
-        recovery_plan_digest: [73; 48],
-        actor_alias: [seed; 16],
-        role,
-        approval_digest: [seed + 20; 48],
-        not_before_ms: 500,
-        approved_at_ms: 1_000,
-        expires_at_ms: 10_000,
-        revoked: false,
-    }
-}
-
 fn retain_once(
     worker: &mut LifecycleWorker<TestStore>,
     fixture: &Fixture,
@@ -852,8 +464,8 @@ fn export_once(
 
 #[test]
 fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
-    let mut alpha = exit_fixture(7, EXIT_CANCEL_EXPORT_LONG);
-    let mut beta = exit_fixture(8, EXIT_CANCEL_EXPORT_LONG);
+    let mut alpha = exit_fixture(7, EXIT_CANCEL_EXPORT_LONG, rollout_client_grants());
+    let mut beta = exit_fixture(8, EXIT_CANCEL_EXPORT_LONG, rollout_client_grants());
     let mut worker = worker();
     let alpha_input = input(&alpha.scope);
     let beta_input = input(&beta.scope);
@@ -880,7 +492,7 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
     failed_canary.validate().unwrap();
     assert_eq!(passing_canary.kind, CanaryKind::Archive);
     assert!(passing_canary.latency_ms <= passing_canary.deadline_ms);
-    let mut rollout = all_present_rollout();
+    let mut rollout = recovery_harness::rollout_facts(31);
     rollout.canary_evidence_digest = passing_canary.proof_digest;
     let readers_decision = evaluate_promotion_control(PromotionStage::Readers, &rollout).unwrap();
     assert_eq!(
@@ -1440,7 +1052,7 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
         select_recovery_strategy(
             DeploymentCutoverState::BeforeSuccessorCommit,
             RecoveryStrategy::CompatibleBinaryRollback,
-            &forward_facts(),
+            &recovery_harness::forward_facts(35),
         )
         .unwrap(),
         RecoveryStrategyDecision::CompatibleRollbackPermitted
@@ -1449,7 +1061,7 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
         select_recovery_strategy(
             DeploymentCutoverState::BeforeSuccessorCommit,
             RecoveryStrategy::HistoryRollback,
-            &forward_facts(),
+            &recovery_harness::forward_facts(35),
         )
         .unwrap_err(),
         HostedIncidentError::DestructiveRollback
@@ -1498,7 +1110,7 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
         select_recovery_strategy(
             DeploymentCutoverState::AfterSuccessorCommit,
             RecoveryStrategy::CompatibleBinaryRollback,
-            &forward_facts(),
+            &recovery_harness::forward_facts(35),
         )
         .unwrap_err(),
         HostedIncidentError::RollbackAfterSuccessorCommit
@@ -1507,7 +1119,7 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
         select_recovery_strategy(
             DeploymentCutoverState::AfterSuccessorCommit,
             RecoveryStrategy::HistoryRollback,
-            &forward_facts(),
+            &recovery_harness::forward_facts(35),
         )
         .unwrap_err(),
         HostedIncidentError::DestructiveRollback
@@ -1516,7 +1128,7 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
         select_recovery_strategy(
             DeploymentCutoverState::AfterSuccessorCommit,
             RecoveryStrategy::ForwardRecovery,
-            &forward_facts(),
+            &recovery_harness::forward_facts(35),
         )
         .unwrap(),
         RecoveryStrategyDecision::ForwardRecoveryPermitted
@@ -1525,18 +1137,26 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
     // Complete the ordered recovery checklist and dual approval before a manual routing switch.
     let permit =
         pqvcs_server_core::hosted_incident::evaluate_recovery_checklist(RecoveryChecklistInput {
-            items: &checklist_items(),
+            items: &recovery_harness::checklist(50),
             scope_digest: [72; 48],
             incident_digest: [71; 48],
             recovery_plan_digest: [73; 48],
             dual_approvals: &[
-                approval(
+                recovery_harness::approval(
                     pqvcs_server_core::hosted_incident::IncidentRole::RecoveryOwner,
                     21,
+                    [71; 48],
+                    [72; 48],
+                    [73; 48],
+                    41,
                 ),
-                approval(
+                recovery_harness::approval(
                     pqvcs_server_core::hosted_incident::IncidentRole::SecurityCustodyOwner,
                     22,
+                    [71; 48],
+                    [72; 48],
+                    [73; 48],
+                    42,
                 ),
             ],
             old_writers_fenced: true,
