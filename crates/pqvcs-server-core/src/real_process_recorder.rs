@@ -17,8 +17,8 @@ use crate::envelope_v2::NativeHash;
 use crate::error::StorageFailure;
 use crate::prepare::{HeadPosition, IfMatch};
 use crate::rec_codec::{
-    check_record_size, put_b, put_id, put_n, put_u64, HashAlg, Reader, RecordError,
-    RecordErrorKind, TypedId, MAX_RECORD_BYTES,
+    check_record_size, put_b, put_id, put_n, put_u64, Reader, RecordError, RecordErrorKind,
+    TypedId, MAX_RECORD_BYTES,
 };
 use crate::request_index::RequestToken;
 use crate::storage::{
@@ -853,13 +853,6 @@ struct RequestState {
     responded: bool,
 }
 
-fn native_alg(native: NativeHash) -> HashAlg {
-    match native {
-        NativeHash::Sha384 => HashAlg::Sha384,
-        NativeHash::Sha512 => HashAlg::Sha512,
-    }
-}
-
 fn native_bytes(native: NativeHash, bytes: &[u8]) -> Vec<u8> {
     match native {
         NativeHash::Sha384 => digest(&SHA384, bytes),
@@ -871,7 +864,7 @@ fn native_bytes(native: NativeHash, bytes: &[u8]) -> Vec<u8> {
 
 fn native_id(native: NativeHash, bytes: &[u8]) -> TypedId {
     TypedId {
-        alg: native_alg(native),
+        alg: native.hash_alg(),
         digest: native_bytes(native, bytes),
     }
 }
@@ -912,7 +905,7 @@ fn validate_typed_id(
     field: &'static str,
     position: usize,
 ) -> Result<(), RealProcessRecorderError> {
-    if id.alg != native_alg(native) || id.digest.len() != id.alg.width() {
+    if id.alg != native.hash_alg() || id.digest.len() != id.alg.width() {
         return Err(malformed(field, position));
     }
     Ok(())
@@ -923,7 +916,7 @@ fn validate_head(
     native: NativeHash,
     position: usize,
 ) -> Result<(), RealProcessRecorderError> {
-    let width = native_alg(native).width();
+    let width = native.hash_alg().width();
     if head.index == 0 {
         if !head.entry_id.is_empty() {
             return Err(malformed("head", position));
@@ -2367,6 +2360,7 @@ impl RealProcessRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rec_codec::HashAlg;
     use crate::test_helpers::typed_id_sha384 as fixture_id;
 
     fn native() -> NativeHash {

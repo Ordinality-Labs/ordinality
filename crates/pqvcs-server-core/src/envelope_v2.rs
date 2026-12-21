@@ -42,6 +42,14 @@ impl NativeHash {
             Self::Sha512 => 64,
         }
     }
+
+    /// Corresponding record-codec hash algorithm identifier.
+    pub const fn hash_alg(self) -> crate::rec_codec::HashAlg {
+        match self {
+            Self::Sha384 => crate::rec_codec::HashAlg::Sha384,
+            Self::Sha512 => crate::rec_codec::HashAlg::Sha512,
+        }
+    }
 }
 
 /// A decoded envelope.

@@ -31,7 +31,7 @@ resolve_python() {
 }
 
 without_hook_git_environment() {
-    "$1" -c 'import os,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; os.execvp(sys.argv[1], sys.argv[1:])' "$@"
+    "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
 }
 
 # Fail open by default so initial commits, detached HEAD, or classification

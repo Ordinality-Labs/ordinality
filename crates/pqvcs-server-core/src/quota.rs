@@ -134,24 +134,7 @@ impl ReservationId {
     /// This is only an identifier construction helper; uniqueness remains the
     /// caller's responsibility.
     pub const fn from_u64(value: u64) -> Self {
-        Self([
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            (value >> 56) as u8,
-            (value >> 48) as u8,
-            (value >> 40) as u8,
-            (value >> 32) as u8,
-            (value >> 24) as u8,
-            (value >> 16) as u8,
-            (value >> 8) as u8,
-            value as u8,
-        ])
+        Self(crate::id::u64_to_be_bytes16(value))
     }
 
     /// Borrows the identifier bytes.

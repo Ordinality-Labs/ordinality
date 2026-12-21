@@ -32,7 +32,7 @@ use crate::floor_custody::FloorStorageFs;
 use crate::note_time::parse_publication_note;
 use crate::publication_pair::PublicationPins;
 use crate::rec_codec::{
-    put_b, put_id, put_n, put_u64, HashAlg, Reader, RecordError, RecordErrorKind, TypedId,
+    put_b, put_id, put_n, put_u64, Reader, RecordError, RecordErrorKind, TypedId,
 };
 use crate::roster_transition::{RosterEpochScope, SignedTransitionPackage, VerifiedRosterEpoch};
 use crate::storage::{PublishMode, PublishReceipt, StorageFs, StoragePath};
@@ -64,17 +64,11 @@ fn sha384(bytes: &[u8]) -> [u8; 48] {
     out
 }
 
-fn native_alg(native: NativeHash) -> HashAlg {
-    match native {
-        NativeHash::Sha384 => HashAlg::Sha384,
-        NativeHash::Sha512 => HashAlg::Sha512,
-    }
-}
-
 fn zero_id(native: NativeHash) -> TypedId {
+    let alg = native.hash_alg();
     TypedId {
-        alg: native_alg(native),
-        digest: vec![0; native_alg(native).width()],
+        alg,
+        digest: vec![0; alg.width()],
     }
 }
 
@@ -1259,7 +1253,7 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
         if checkpoint.origin != self.pins.publication.origin {
             return Err(WitnessQuorumError::Checkpoint("origin").into());
         }
-        let algorithm = native_alg(self.pins.publication.native);
+        let algorithm = self.pins.publication.native.hash_alg();
         let digest = native
             .hash(algorithm, payload)
             .ok_or(WitnessQuorumError::Checkpoint("hashUnavailable"))?;

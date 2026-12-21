@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.tx_intents (
  actor BYTEA NOT NULL CHECK(octet_length(actor)>0 AND octet_length(actor)<=128),
  request_digest BYTEA NOT NULL CHECK(octet_length(request_digest)=48),
  reservation_fence BIGINT NOT NULL CHECK(reservation_fence>0),
+ reserved_at TIMESTAMPTZ NOT NULL DEFAULT now(),
  status SMALLINT NOT NULL CHECK(status IN (0,1)),
  result BYTEA,
  revision BIGINT,
@@ -51,6 +52,8 @@ CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.tx_intents (
         AND outbox_digest IS NOT NULL AND octet_length(outbox_digest)=48
         AND quota_digest IS NOT NULL AND octet_length(quota_digest)=48
         AND effect_digest IS NOT NULL AND octet_length(effect_digest)=48)));
+ALTER TABLE pqvcs_hosted_store.tx_intents
+ ADD COLUMN IF NOT EXISTS reserved_at TIMESTAMPTZ NOT NULL DEFAULT now();
 CREATE UNIQUE INDEX IF NOT EXISTS tx_intents_pending_subject
  ON pqvcs_hosted_store.tx_intents(scope_key,operation,subject) WHERE status=0;
 CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.tx_quota (
@@ -238,6 +241,21 @@ pub trait FencedTransactionStore {
         objects: &[ImmutableObject],
         commit: &CommitInput,
     ) -> Result<FencedCommitReceipt, StorageFailure>;
+
+    /// Releases a pending reservation fenced by its `reservation_fence` when
+    /// the operation will not commit (for example, after a pre-commit rollback
+    /// or when a resumed pending intent evaluates to denial).
+    ///
+    /// Implementations must only remove a row that is still `Pending` with the
+    /// exact `reservation_fence`, never a committed receipt or a newer fence.
+    fn abort_pending_operation(
+        &mut self,
+        _operation: &[u8],
+        _request_id: &[u8],
+        _reservation_fence: u64,
+    ) -> Result<(), StorageFailure> {
+        Ok(())
+    }
 }
 
 /// Independent durability coverage for a committed transaction.
@@ -320,6 +338,42 @@ impl<S: FencedTransactionStore, C: TransactionCoverage> TransactionCoordinator<S
     /// Returns the wrapped ports.
     pub fn into_parts(self) -> (S, C) {
         (self.store, self.coverage)
+    }
+
+    /// Reads durable audit payloads for one subject in insertion order.
+    pub fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure>
+    where
+        S: crate::HostedAuditReplay,
+    {
+        self.store.read_audit_payloads(subject)
+    }
+
+    /// Resolves an operation through the same authoritative pre-dispatch
+    /// classification used by [`Self::execute`]. Service boundaries can use
+    /// this to avoid recomputing reducer input for an already committed exact
+    /// retry; acknowledgement still requires `execute` so coverage is checked.
+    pub fn resolve_operation(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+    ) -> Result<FencedResolution, TransactionFailure> {
+        self.store
+            .resolve_operation(operation, request_id)
+            .map_err(pre_dispatch_failure)
+    }
+
+    /// Releases a pending reservation fenced by its `reservation_fence` when
+    /// the service boundary determines a resumed pending intent must not
+    /// commit.
+    pub fn abort_pending_operation(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+        reservation_fence: u64,
+    ) -> Result<(), TransactionFailure> {
+        self.store
+            .abort_pending_operation(operation, request_id, reservation_fence)
+            .map_err(pre_dispatch_failure)
     }
 
     /// Executes or reconciles one complete logical operation.
@@ -903,6 +957,145 @@ impl PgHostedStore {
         }
         Ok(())
     }
+
+    #[allow(clippy::too_many_lines)]
+    fn stage_commit_in_tx(
+        tx: &mut postgres::Transaction<'_>,
+        scope_key: &[u8; 48],
+        intent: &OperationIntent,
+        objects: &[ImmutableObject],
+        commit: &CommitInput,
+        next_revision: u64,
+    ) -> Result<
+        (
+            FencedCommitReceipt,
+            Vec<QuotaApplication>,
+            InsertedRecordIds,
+        ),
+        StorageFailure,
+    > {
+        for object in objects {
+            let path_bytes = object.path.as_bytes();
+            let stored: Vec<u8> = tx
+                .query_opt(
+                    "SELECT c.body FROM pqvcs_hosted_store.objects o JOIN pqvcs_hosted_store.chunks c ON c.scope_key=o.scope_key AND c.digest=o.digest WHERE o.scope_key=$1 AND o.path=$2 FOR UPDATE OF o",
+                    &[&&scope_key[..], &path_bytes],
+                )
+                .map_err(crate::map_pg_error)?
+                .ok_or(StorageFailure::NotFound)?
+                .get(0);
+            if stored != object.bytes {
+                return Err(CORRUPT);
+            }
+        }
+
+        let state_exists = check_state_coordinates_tx(
+            tx,
+            scope_key,
+            &intent.subject,
+            commit.expected_revision,
+            commit.expected_fence,
+        )?;
+
+        let applications = check_quota_available_tx(tx, scope_key, &intent.subject, &commit.quota)?;
+        for application in &applications {
+            let after_i64 = i64_exact(application.after)?;
+            tx.execute(
+                "INSERT INTO pqvcs_hosted_store.tx_quota(scope_key,subject,resource,used) VALUES($1,$2,$3,$4) ON CONFLICT(scope_key,subject,resource) DO UPDATE SET used=EXCLUDED.used",
+                &[&&scope_key[..], &intent.subject, &application.resource, &after_i64],
+            )
+            .map_err(crate::map_pg_error)?;
+        }
+
+        let fence = fresh_fence(tx)?;
+        let receipt = receipt_for(
+            intent,
+            objects,
+            next_revision,
+            FenceToken::new(fence),
+            commit,
+            &applications,
+        );
+        if state_exists {
+            let changed = tx
+                .execute(
+                    "UPDATE pqvcs_hosted_store.state SET revision=$3,fence=$4,state=$5 WHERE scope_key=$1 AND subject=$2",
+                    &[
+                        &&scope_key[..],
+                        &intent.subject,
+                        &&next_revision.to_be_bytes()[..],
+                        &&fence.to_be_bytes()[..],
+                        &commit.state,
+                    ],
+                )
+                .map_err(crate::map_pg_error)?;
+            if changed != 1 {
+                return Err(CORRUPT);
+            }
+        } else {
+            tx.execute(
+                "INSERT INTO pqvcs_hosted_store.state(scope_key,subject,revision,fence,state) VALUES($1,$2,$3,$4,$5)",
+                &[
+                    &&scope_key[..],
+                    &intent.subject,
+                    &&next_revision.to_be_bytes()[..],
+                    &&fence.to_be_bytes()[..],
+                    &commit.state,
+                ],
+            )
+            .map_err(crate::map_pg_error)?;
+        }
+
+        let revision_i64 = i64_exact(next_revision)?;
+        let fence_i64 = i64_exact(fence)?;
+        let changed = tx
+            .execute(
+                "UPDATE pqvcs_hosted_store.tx_intents SET status=1,result=$4,revision=$5,fence=$6,state_digest=$7,audit_digest=$8,outbox_digest=$9,quota_digest=$10,effect_digest=$11 WHERE scope_key=$1 AND operation=$2 AND request_id=$3 AND status=0",
+                &[
+                    &&scope_key[..],
+                    &intent.operation,
+                    &intent.request_id,
+                    &commit.result,
+                    &revision_i64,
+                    &fence_i64,
+                    &&receipt.state_digest[..],
+                    &&receipt.audit_digest[..],
+                    &&receipt.outbox_digest[..],
+                    &&receipt.quota_digest[..],
+                    &&receipt.effect_digest[..],
+                ],
+            )
+            .map_err(crate::map_pg_error)?;
+        if changed != 1 {
+            return Err(CORRUPT);
+        }
+        let audit_id: i64 = tx
+            .query_one(
+                "INSERT INTO pqvcs_hosted_store.audit(scope_key,subject,payload) VALUES($1,$2,$3) RETURNING audit_id",
+                &[&&scope_key[..], &intent.subject, &commit.audit],
+            )
+            .map_err(crate::map_pg_error)?
+            .get(0);
+        let mut outbox_ids = Vec::with_capacity(commit.outbox.len());
+        for row in &commit.outbox {
+            let id: i64 = tx
+                .query_one(
+                    "INSERT INTO pqvcs_hosted_store.outbox(scope_key,subject,payload) VALUES($1,$2,$3) RETURNING outbox_id",
+                    &[&&scope_key[..], &intent.subject, row],
+                )
+                .map_err(crate::map_pg_error)?
+                .get(0);
+            outbox_ids.push(id);
+        }
+        Ok((
+            receipt,
+            applications,
+            InsertedRecordIds {
+                audit_id,
+                outbox_ids,
+            },
+        ))
+    }
 }
 
 impl FencedTransactionStore for PgHostedStore {
@@ -957,11 +1150,25 @@ impl FencedTransactionStore for PgHostedStore {
         let mut tx = client.transaction().map_err(crate::map_pg_error)?;
         PgHostedStore::durable(&mut tx, self.config.statement_timeout)?;
         lock_scope(&mut tx, &self.scope_key)?;
+        let ttl_ms = i64::try_from(self.config.pending_reservation_ttl.as_millis())
+            .unwrap_or(i64::MAX)
+            .max(1);
+        tx.execute(
+            "DELETE FROM pqvcs_hosted_store.tx_intents WHERE scope_key=$1 AND operation=$2 AND subject=$3 AND status=0 AND request_id<>$4 AND reserved_at <= now() - ($5::bigint * interval '1 millisecond')",
+            &[
+                &&self.scope_key[..],
+                &intent.operation,
+                &intent.subject,
+                &intent.request_id,
+                &ttl_ms,
+            ],
+        )
+        .map_err(crate::map_pg_error)?;
         let reservation_fence = crate::fresh_fence(&mut tx)?;
         let reservation_i64 = i64_exact(reservation_fence)?;
         let inserted = tx
             .execute(
-                "INSERT INTO pqvcs_hosted_store.tx_intents(scope_key,operation,request_id,subject,actor,request_digest,reservation_fence,status) VALUES($1,$2,$3,$4,$5,$6,$7,0) ON CONFLICT(scope_key,operation,request_id) DO NOTHING",
+                "INSERT INTO pqvcs_hosted_store.tx_intents(scope_key,operation,request_id,subject,actor,request_digest,reservation_fence,reserved_at,status) VALUES($1,$2,$3,$4,$5,$6,$7,now(),0) ON CONFLICT(scope_key,operation,request_id) DO NOTHING",
                 &[
                     &&self.scope_key[..],
                     &intent.operation,
@@ -989,7 +1196,14 @@ impl FencedTransactionStore for PgHostedStore {
                 return Err(StorageFailure::AlreadyExists);
             }
             already_committed = match row.get::<_, i16>(3) {
-                0 => false,
+                0 => {
+                    tx.execute(
+                        "UPDATE pqvcs_hosted_store.tx_intents SET reserved_at=now() WHERE scope_key=$1 AND operation=$2 AND request_id=$3 AND status=0",
+                        &[&&self.scope_key[..], &intent.operation, &intent.request_id],
+                    )
+                    .map_err(crate::map_pg_error)?;
+                    false
+                }
                 1 => true,
                 _ => return Err(CORRUPT),
             };
@@ -1129,7 +1343,7 @@ impl FencedTransactionStore for PgHostedStore {
         lock_scope(&mut tx, &self.scope_key)?;
         let pending = tx
             .query_opt(
-                "SELECT subject,actor,request_digest,status FROM pqvcs_hosted_store.tx_intents WHERE scope_key=$1 AND operation=$2 AND request_id=$3 FOR UPDATE",
+                "SELECT subject,actor,request_digest,status,reservation_fence FROM pqvcs_hosted_store.tx_intents WHERE scope_key=$1 AND operation=$2 AND request_id=$3 FOR UPDATE",
                 &[&&self.scope_key[..], &intent.operation, &intent.request_id],
             )
             .map_err(crate::map_pg_error)?
@@ -1143,124 +1357,28 @@ impl FencedTransactionStore for PgHostedStore {
         if pending.get::<_, i16>(3) != 0 {
             return Err(StorageFailure::AlreadyExists);
         }
+        let reservation_fence = u64_exact(pending.get::<_, i64>(4))?;
 
-        for object in objects {
-            let path_bytes = object.path.as_bytes();
-            let stored: Vec<u8> = tx
-                .query_opt(
-                    "SELECT c.body FROM pqvcs_hosted_store.objects o JOIN pqvcs_hosted_store.chunks c ON c.scope_key=o.scope_key AND c.digest=o.digest WHERE o.scope_key=$1 AND o.path=$2 FOR UPDATE OF o",
-                    &[&&self.scope_key[..], &path_bytes],
-                )
-                .map_err(crate::map_pg_error)?
-                .ok_or(StorageFailure::NotFound)?
-                .get(0);
-            if stored != object.bytes {
-                return Err(CORRUPT);
-            }
-        }
-
-        let state_exists = check_state_coordinates_tx(
+        let staged = Self::stage_commit_in_tx(
             &mut tx,
             &self.scope_key,
-            &intent.subject,
-            commit.expected_revision,
-            commit.expected_fence,
-        )?;
-
-        let applications =
-            check_quota_available_tx(&mut tx, &self.scope_key, &intent.subject, &commit.quota)?;
-        for application in &applications {
-            let after_i64 = i64_exact(application.after)?;
-            tx.execute(
-                "INSERT INTO pqvcs_hosted_store.tx_quota(scope_key,subject,resource,used) VALUES($1,$2,$3,$4) ON CONFLICT(scope_key,subject,resource) DO UPDATE SET used=EXCLUDED.used",
-                &[&&self.scope_key[..], &intent.subject, &application.resource, &after_i64],
-            )
-            .map_err(crate::map_pg_error)?;
-        }
-
-        let fence = fresh_fence(&mut tx)?;
-        let receipt = receipt_for(
             intent,
             objects,
-            next_revision,
-            FenceToken::new(fence),
             commit,
-            &applications,
+            next_revision,
         );
-        if state_exists {
-            let changed = tx
-                .execute(
-                    "UPDATE pqvcs_hosted_store.state SET revision=$3,fence=$4,state=$5 WHERE scope_key=$1 AND subject=$2",
-                    &[
-                        &&self.scope_key[..],
-                        &intent.subject,
-                        &&next_revision.to_be_bytes()[..],
-                        &&fence.to_be_bytes()[..],
-                        &commit.state,
-                    ],
-                )
-                .map_err(crate::map_pg_error)?;
-            if changed != 1 {
-                return Err(CORRUPT);
-            }
-        } else {
-            tx.execute(
-                "INSERT INTO pqvcs_hosted_store.state(scope_key,subject,revision,fence,state) VALUES($1,$2,$3,$4,$5)",
-                &[
-                    &&self.scope_key[..],
-                    &intent.subject,
-                    &&next_revision.to_be_bytes()[..],
-                    &&fence.to_be_bytes()[..],
-                    &commit.state,
-                ],
-            )
-            .map_err(crate::map_pg_error)?;
-        }
-
-        let revision_i64 = i64_exact(next_revision)?;
-        let fence_i64 = i64_exact(fence)?;
-        let changed = tx
-            .execute(
-                "UPDATE pqvcs_hosted_store.tx_intents SET status=1,result=$4,revision=$5,fence=$6,state_digest=$7,audit_digest=$8,outbox_digest=$9,quota_digest=$10,effect_digest=$11 WHERE scope_key=$1 AND operation=$2 AND request_id=$3 AND status=0",
-                &[
-                    &&self.scope_key[..],
+        let (receipt, applications, inserted_ids) = match staged {
+            Ok(staged) => staged,
+            Err(error) => {
+                drop(tx);
+                drop(client);
+                let _ = self.abort_pending_operation(
                     &intent.operation,
                     &intent.request_id,
-                    &commit.result,
-                    &revision_i64,
-                    &fence_i64,
-                    &&receipt.state_digest[..],
-                    &&receipt.audit_digest[..],
-                    &&receipt.outbox_digest[..],
-                    &&receipt.quota_digest[..],
-                    &&receipt.effect_digest[..],
-                ],
-            )
-            .map_err(crate::map_pg_error)?;
-        if changed != 1 {
-            return Err(CORRUPT);
-        }
-        let audit_id: i64 = tx
-            .query_one(
-                "INSERT INTO pqvcs_hosted_store.audit(scope_key,subject,payload) VALUES($1,$2,$3) RETURNING audit_id",
-                &[&&self.scope_key[..], &intent.subject, &commit.audit],
-            )
-            .map_err(crate::map_pg_error)?
-            .get(0);
-        let mut outbox_ids = Vec::with_capacity(commit.outbox.len());
-        for row in &commit.outbox {
-            let id: i64 = tx
-                .query_one(
-                    "INSERT INTO pqvcs_hosted_store.outbox(scope_key,subject,payload) VALUES($1,$2,$3) RETURNING outbox_id",
-                    &[&&self.scope_key[..], &intent.subject, row],
-                )
-                .map_err(crate::map_pg_error)?
-                .get(0);
-            outbox_ids.push(id);
-        }
-        let inserted_ids = InsertedRecordIds {
-            audit_id,
-            outbox_ids,
+                    reservation_fence,
+                );
+                return Err(error);
+            }
         };
         tx.commit().map_err(crate::map_pg_error)?;
         self.reread_committed_operation(
@@ -1272,6 +1390,31 @@ impl FencedTransactionStore for PgHostedStore {
             &inserted_ids,
         )?;
         Ok(receipt)
+    }
+
+    fn abort_pending_operation(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+        reservation_fence: u64,
+    ) -> Result<(), StorageFailure> {
+        check_id(operation)?;
+        check_id(request_id)?;
+        if reservation_fence == 0 {
+            return Err(StorageFailure::BoundsExceeded);
+        }
+        let fence_i64 = i64_exact(reservation_fence)?;
+        let mut client = self.connect()?;
+        let mut tx = client.transaction().map_err(crate::map_pg_error)?;
+        PgHostedStore::durable(&mut tx, self.config.statement_timeout)?;
+        lock_scope(&mut tx, &self.scope_key)?;
+        tx.execute(
+            "DELETE FROM pqvcs_hosted_store.tx_intents WHERE scope_key=$1 AND operation=$2 AND request_id=$3 AND status=0 AND reservation_fence=$4",
+            &[&&self.scope_key[..], &operation, &request_id, &fence_i64],
+        )
+        .map_err(crate::map_pg_error)?;
+        tx.commit().map_err(crate::map_pg_error)?;
+        Ok(())
     }
 }
 
@@ -1597,6 +1740,27 @@ mod tests {
             }
             Ok(receipt)
         }
+
+        fn abort_pending_operation(
+            &mut self,
+            operation: &[u8],
+            request_id: &[u8],
+            reservation_fence: u64,
+        ) -> Result<(), StorageFailure> {
+            let key = Self::intent_key(operation, request_id);
+            let should_remove = self.intents.get(&key).is_some_and(|row| {
+                row.receipt.is_none() && row.reservation_fence == reservation_fence
+            });
+            if should_remove {
+                if let Some(removed) = self.intents.remove(&key) {
+                    self.subjects.remove(&Self::subject_key(
+                        &removed.intent.operation,
+                        &removed.intent.subject,
+                    ));
+                }
+            }
+            Ok(())
+        }
     }
 
     #[derive(Default)]
@@ -1872,6 +2036,58 @@ mod tests {
     }
 
     #[test]
+    fn m8_transaction_abort_pending_is_fenced_and_unblocks_subject() {
+        let mut coordinator = coordinator();
+        let abandoned = test_intent("publish", "abandoned", "subject", 20);
+        let reservation_fence = {
+            let (store, _) = coordinator_mut_parts(&mut coordinator);
+            store
+                .reserve_operation(&abandoned, &test_commit(0, 0, b"state", b"result"))
+                .expect("seed pending reservation");
+            match store
+                .resolve_operation(b"publish", b"abandoned")
+                .expect("resolve pending")
+            {
+                FencedResolution::Pending {
+                    reservation_fence, ..
+                } => reservation_fence,
+                other => panic!("expected pending reservation, got {other:?}"),
+            }
+        };
+
+        let next = test_request("publish", "next-request", "subject", 21, 0, 0, b"next");
+        assert_eq!(
+            coordinator.execute(next.clone()),
+            Err(TransactionFailure::Conflict("durable coordinates changed"))
+        );
+
+        coordinator
+            .abort_pending_operation(b"publish", b"abandoned", reservation_fence + 99)
+            .expect("wrong fence abort is inert");
+        assert_eq!(
+            coordinator.execute(next.clone()),
+            Err(TransactionFailure::Conflict("durable coordinates changed"))
+        );
+
+        coordinator
+            .abort_pending_operation(b"publish", b"abandoned", reservation_fence)
+            .expect("matching fence releases pending reservation");
+        let committed = coordinator
+            .execute(next.clone())
+            .expect("new request on same subject succeeds after abort");
+        assert_eq!(committed.disposition, TransactionDisposition::Accepted);
+        assert_eq!(committed.receipt.revision, 1);
+
+        coordinator
+            .abort_pending_operation(b"publish", b"next-request", committed.receipt.fence.get())
+            .expect("abort never deletes committed receipt");
+        let retry = coordinator
+            .execute(next)
+            .expect("committed receipt remains intact");
+        assert_eq!(retry.disposition, TransactionDisposition::InertRetry);
+    }
+
+    #[test]
     fn m8_transaction_schema_partitions_pending_subject_quota_and_effect_rows() {
         assert!(TRANSACTION_SCHEMA_SQL.contains("tx_intents"));
         assert!(TRANSACTION_SCHEMA_SQL.contains("PRIMARY KEY(scope_key,operation,request_id)"));
@@ -1879,6 +2095,7 @@ mod tests {
         assert!(TRANSACTION_SCHEMA_SQL.contains("tx_quota"));
         assert!(TRANSACTION_SCHEMA_SQL.contains("effect_digest"));
         assert!(TRANSACTION_SCHEMA_SQL.contains("reservation_fence"));
+        assert!(TRANSACTION_SCHEMA_SQL.contains("reserved_at"));
     }
 
     fn coordinator_mut_parts(
