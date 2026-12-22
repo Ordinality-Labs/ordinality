@@ -1429,3 +1429,134 @@ fn undo_run_dry_run_refuses_active_git_operation_unless_forced() {
     );
     assert_eq!(sor_store_snapshot(&sor), state_before);
 }
+
+#[test]
+fn undo_run_path_scoped_and_exclude_preserve_unselected_changes_and_three_way_merge() {
+    let sor = Sor::new("undo-run-path-scoped");
+    init_repo(&sor);
+    let info = standard_run(&sor, [0x73; 16]);
+    let prefix = run_hex_prefix(&info);
+
+    // 1. Dry-run with a single path previews only that path and writes nothing.
+    let state_before = sor_store_snapshot(&sor);
+    let dry_one = sor.run(["undo", "--run", &prefix, "--dry-run", "revert.txt"]);
+    assert_eq!(
+        dry_one.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&dry_one.stderr)
+    );
+    let dry_text = String::from_utf8(dry_one.stdout).unwrap();
+    assert_eq!(
+        dry_text,
+        "revert revert.txt\n1 path to undo: 1 revert, 0 remove, 0 restore, 0 conflict\n"
+    );
+    assert_eq!(sor_store_snapshot(&sor), state_before);
+
+    // 2. Untouched path fails clearly without modifying the working copy.
+    let bad_path = sor.run(["undo", "--run", &prefix, "--dry-run", "keep.txt"]);
+    assert_eq!(bad_path.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&bad_path.stderr).contains("was not changed by agent run"),
+        "{}",
+        String::from_utf8_lossy(&bad_path.stderr)
+    );
+    assert_eq!(sor_store_snapshot(&sor), state_before);
+
+    // 3. Apply path-scoped undo for `revert.txt` and directory `nested`:
+    //    only those paths are reverted; `added.txt`, `removed.txt`, and `conflict.txt` stay untouched.
+    let scoped = sor.run(["undo", "--run", &prefix, "--yes", "revert.txt", "nested"]);
+    assert_eq!(
+        scoped.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&scoped.stderr)
+    );
+    assert_eq!(read_work(&sor, "revert.txt"), b"before revert\n");
+    assert_eq!(read_work(&sor, "nested/revert.txt"), b"nested before\n");
+    assert_eq!(read_work(&sor, "added.txt"), b"agent added\n");
+    assert!(!sor.work().join("removed.txt").exists());
+    assert_eq!(read_work(&sor, "conflict.txt"), b"person later\n");
+    assert_eq!(read_work(&sor, "device-only.txt"), b"person during\n");
+
+    // 4. Undo the remaining run changes while excluding `conflict.txt`:
+    //    `added.txt` is removed and `removed.txt` is restored, while `conflict.txt` stays untouched.
+    let excluded = sor.run([
+        "undo",
+        "--run",
+        &prefix,
+        "--yes",
+        "--exclude",
+        "conflict.txt",
+    ]);
+    assert_eq!(
+        excluded.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&excluded.stderr)
+    );
+    assert!(!sor.work().join("added.txt").exists());
+    assert_eq!(read_work(&sor, "removed.txt"), b"bring me back\n");
+    assert_eq!(read_work(&sor, "conflict.txt"), b"person later\n");
+}
+
+#[test]
+fn undo_run_path_scoped_preserves_clean_three_way_merge() {
+    let sor = Sor::new("undo-run-scoped-merge");
+    init_repo(&sor);
+    let run = [0x74; 16];
+
+    with_write_repo(&sor, |repo, idx, device| {
+        write_work(&sor, "merge.txt", b"line1\nline2\nline3\nline4\nline5\n");
+        write_work(&sor, "keep_agent.txt", b"old\n");
+        scan::snapshot(repo, idx, device).unwrap();
+
+        let agent = agent_signer(repo, device, run);
+        start_run(repo, idx, &agent);
+        write_work(&sor, "merge.txt", b"agent1\nline2\nline3\nline4\nline5\n");
+        write_work(&sor, "keep_agent.txt", b"new from agent\n");
+        scan::snapshot(repo, idx, &agent).unwrap();
+        end_run(repo, idx, &agent);
+
+        // Non-overlapping later edit at the bottom of merge.txt.
+        write_work(&sor, "merge.txt", b"agent1\nline2\nline3\nline4\nlater5\n");
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+
+    let prefix: String = hex::encode(run).chars().take(8).collect();
+    let out = sor.run(["undo", "--run", &prefix, "--yes", "merge.txt"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("merge merge.txt\n"), "{stdout}");
+    assert_eq!(
+        read_work(&sor, "merge.txt"),
+        b"line1\nline2\nline3\nline4\nlater5\n"
+    );
+    assert_eq!(read_work(&sor, "keep_agent.txt"), b"new from agent\n");
+}
+
+#[test]
+fn undo_rejects_paths_and_exclude_without_run() {
+    let sor = Sor::new("undo-path-usage-errors");
+    init_repo(&sor);
+
+    for bad in [
+        &["undo", "file.txt"][..],
+        &["undo", "--exclude", "file.txt"][..],
+        &["undo", "--op", "abcdef", "file.txt"][..],
+        &["undo", "--op", "abcdef", "--exclude", "file.txt"][..],
+    ] {
+        let out = sor.run(bad);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected clap usage error (exit 2) for ord {bad:?}, stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

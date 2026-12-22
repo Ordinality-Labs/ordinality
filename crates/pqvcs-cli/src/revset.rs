@@ -11,9 +11,15 @@
 //! - A Revision prefix (lowercase hex, at least 6, optionally after the
 //!   Repository's hash name and a colon, such as `sha384:`) names the
 //!   Revision whose digest starts with it.
+//! - `run:<prefix>` resolves an Agent_Run by Run_ID hex prefix to the run's
+//!   after-run working-copy Revision (and `run:<prefix>:before` resolves to
+//!   the pre-run working-copy Revision, useful when a run spans multiple
+//!   changes). Exact branch matching runs first, so branches literally named
+//!   `run:...` still win.
 //! - Any base revision may be followed by repeated `-` suffixes (such as `@-`,
-//!   `@--`, `topic-`) or `~N` offsets with `N >= 1` (such as `@~2`, `main~3`),
-//!   walking `Change.parents.first()` for each step.
+//!   `@--`, `topic-`, `run:<prefix>-`) or `~N` offsets with `N >= 1` (such as
+//!   `@~2`, `main~3`, `run:<prefix>~2`), walking `Change.parents.first()` for
+//!   each step.
 //!
 //! An unknown name or out-of-bounds parent walk is [`CliError::UnknownRevision`];
 //! a prefix that matches more than one is [`CliError::AmbiguousRevision`] with
@@ -95,13 +101,16 @@ fn strip_tilde_offset(expr: &str) -> Option<(&str, usize)> {
     (count > 0).then_some((prefix, count))
 }
 
-/// Resolves a Change_ID or Revision prefix base.
+/// Resolves a `run:<prefix>`, Change_ID, or Revision prefix base.
 fn resolve_prefix_base(
     repo: &Repo,
     idx: &OpIndex,
     base: &str,
     full_expr: &str,
 ) -> Result<ObjectId, CliError> {
+    if let Some(run_spec) = base.strip_prefix("run:") {
+        return by_run_prefix(repo, idx, run_spec, full_expr);
+    }
     if let Some(nibbles) = ChangeId::parse_prefix(base) {
         if nibbles.len() >= MIN_CHANGE_PREFIX {
             return by_change_prefix(repo, idx, base, full_expr, &nibbles);
@@ -110,6 +119,33 @@ fn resolve_prefix_base(
         return by_revision_prefix(idx, base, full_expr, digits);
     }
     Err(CliError::UnknownRevision(full_expr.to_owned()))
+}
+
+/// Resolves `run:<prefix>` to the run's after-run working-copy Revision, or
+/// `run:<prefix>:before` to its pre-run working-copy Revision.
+fn by_run_prefix(
+    repo: &Repo,
+    idx: &OpIndex,
+    run_spec: &str,
+    full_expr: &str,
+) -> Result<ObjectId, CliError> {
+    let (prefix, before) = match run_spec.strip_suffix(":before") {
+        Some(prefix) => (prefix, true),
+        None => (run_spec, false),
+    };
+    let start = crate::commands::agent::resolve_run(idx, prefix)?;
+    let view_id = if before {
+        start
+            .input_view
+            .as_ref()
+            .ok_or_else(|| CliError::UnknownRevision(full_expr.to_owned()))?
+    } else {
+        let end = crate::commands::agent::run_end(idx, start);
+        &end.output_view
+    };
+    let bytes = repo.store().get(view_id)?;
+    let view = View::decode(&bytes).map_err(KernelError::from)?;
+    Ok(view.working_copy)
 }
 
 /// Walks `steps` first-parent hops from `start`.
@@ -1394,5 +1430,184 @@ mod backend_tests {
                 "expected InvalidRevset for {bad:?}, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn resolves_run_prefix_before_offsets_and_respects_exact_branch_precedence() {
+        use pqvcs_kernel::crypto::{KeyPair, Profile};
+        use pqvcs_kernel::record::{
+            op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord,
+        };
+
+        use crate::keys::Signer;
+        use crate::ops::record;
+
+        let mut f = fixture();
+        let r0 = init(&mut f);
+        let r1 = revision(&f.repo, ChangeId([1; 16]), Some(&r0), b"before run");
+        let v1 = view(&r1, Some(&r1));
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SNAPSHOT,
+            &v1,
+            std::slice::from_ref(&r1),
+            None,
+        )
+        .unwrap();
+
+        let make_agent = |run: [u8; 16]| {
+            let key = KeyPair::generate(Profile::Default).unwrap();
+            let del = DelegationRecord {
+                delegator: f.device.key().key_id(),
+                agent_public_key: key.public().clone(),
+                workload: b"local:revset-test".to_vec(),
+                agent_run: run.to_vec(),
+                scopes: vec![DelegationScope {
+                    repository: f.repo.config().repository.to_vec(),
+                    patterns: vec![b"**".to_vec()],
+                    actions: vec![ActionType::Land],
+                }],
+                not_before: 0,
+                expiry: u64::MAX,
+            };
+            let delegation = SignedRecord::sign(&del, f.device.key(), Profile::Default).unwrap();
+            let delegation_id = delegation.entry_id(f.repo.config().hash);
+            Signer::Agent {
+                key,
+                delegation,
+                delegation_id,
+                run,
+            }
+        };
+
+        let run_a = [0xab, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let run_b = [0xab, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let agent_a = make_agent(run_a);
+        let agent_b = make_agent(run_b);
+
+        // Start run_a at v1 (r1), create two changes (r2 -> r3) inside the run, and end at v3 (r3).
+        record(
+            &f.repo,
+            &mut f.idx,
+            &agent_a,
+            op_type::RUN_START,
+            &v1,
+            &[],
+            None,
+        )
+        .unwrap();
+        let r2 = revision(&f.repo, ChangeId([2; 16]), Some(&r1), b"agent step 1");
+        let v2 = view(&r2, Some(&r2));
+        record(
+            &f.repo,
+            &mut f.idx,
+            &agent_a,
+            op_type::SNAPSHOT,
+            &v2,
+            std::slice::from_ref(&r2),
+            None,
+        )
+        .unwrap();
+        let r3 = revision(&f.repo, ChangeId([3; 16]), Some(&r2), b"agent step 2");
+        let v3 = view(&r3, Some(&r3));
+        record(
+            &f.repo,
+            &mut f.idx,
+            &agent_a,
+            op_type::SNAPSHOT,
+            &v3,
+            std::slice::from_ref(&r3),
+            None,
+        )
+        .unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &agent_a,
+            op_type::RUN_END,
+            &v3,
+            &[],
+            None,
+        )
+        .unwrap();
+
+        // Start & end run_b sharing prefix "ab" to test ambiguity, and add a branch literally named `run:ab01`.
+        let r4 = revision(&f.repo, ChangeId([4; 16]), Some(&r3), b"after runs");
+        let v4 = View::new(r4.clone(), vec![(b"main".to_vec(), r4.clone())]).unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &agent_b,
+            op_type::RUN_START,
+            &v3,
+            &[],
+            None,
+        )
+        .unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &agent_b,
+            op_type::SNAPSHOT,
+            &v4,
+            std::slice::from_ref(&r4),
+            None,
+        )
+        .unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &agent_b,
+            op_type::RUN_END,
+            &v4,
+            &[],
+            None,
+        )
+        .unwrap();
+
+        // Resolve run:ab01, parent offsets, :before, and range.
+        assert_eq!(resolve(&f.repo, &f.idx, "run:ab01").unwrap(), r3);
+        assert_eq!(resolve(&f.repo, &f.idx, "run:ab01-").unwrap(), r2);
+        assert_eq!(resolve(&f.repo, &f.idx, "run:ab01~2").unwrap(), r1);
+        assert_eq!(resolve(&f.repo, &f.idx, "run:ab01:before").unwrap(), r1);
+        assert_eq!(resolve(&f.repo, &f.idx, "run:ab01:before-").unwrap(), r0);
+
+        let mut ctx = NoAuthorContext;
+        let range = resolve_set(&f.repo, &f.idx, "run:ab01:before..run:ab01", &mut ctx).unwrap();
+        assert_eq!(range, HashSet::from([r2.clone(), r3.clone()]));
+
+        // Unknown and ambiguous run prefixes return clear errors.
+        assert!(matches!(
+            resolve(&f.repo, &f.idx, "run:deadbeef"),
+            Err(CliError::UnknownRun(_))
+        ));
+        assert!(matches!(
+            resolve(&f.repo, &f.idx, "run:ab"),
+            Err(CliError::Kernel(KernelError::InvalidParams(msg))) if msg.contains("ambiguous")
+        ));
+
+        // Exact branch named `run:ab01` takes precedence over run lookup.
+        let r5 = revision(&f.repo, ChangeId([5; 16]), Some(&r4), b"with run branch");
+        let v_branch = View::new(
+            r5.clone(),
+            vec![
+                (b"main".to_vec(), r4.clone()),
+                (b"run:ab01".to_vec(), r0.clone()),
+            ],
+        )
+        .unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SNAPSHOT,
+            &v_branch,
+            &[r5],
+            None,
+        )
+        .unwrap();
+        assert_eq!(resolve(&f.repo, &f.idx, "run:ab01").unwrap(), r0);
     }
 }

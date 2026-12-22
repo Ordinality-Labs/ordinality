@@ -22,8 +22,10 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use crate::commands::agent::{changed_by_run_with_cache, resolve_run, run_end};
-use crate::commands::save::print_snapshot_warnings;
+use crate::commands::agent::{
+    changed_by_run_with_cache, filter_changed_paths, resolve_run, run_end,
+};
+use crate::commands::save::{paths_for_repo, print_snapshot_warnings};
 use crate::commands::undo::UndoArgs;
 use crate::commands::RunContext;
 use crate::display::escape;
@@ -111,6 +113,9 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
+    let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
+    let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;
+    let case_insensitive = repo.config().case_insensitive;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
@@ -122,8 +127,16 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
-    let prepared = prepare(repo.store(), &idx, args, None)
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let prepared = prepare(
+        repo.store(),
+        &idx,
+        args,
+        None,
+        &include,
+        &exclude,
+        case_insensitive,
+    )
+    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
         return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
@@ -190,6 +203,9 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
+    let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
+    let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;
+    let case_insensitive = repo.config().case_insensitive;
     let idx = super::log::open_index(&repo)?;
     crate::commands::undo::warn_dry_run_preflight(&repo, &idx)?;
 
@@ -202,7 +218,15 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
 
-    let prepared = prepare(&overlay, &idx, args, simulated_view)?;
+    let prepared = prepare(
+        &overlay,
+        &idx,
+        args,
+        simulated_view,
+        &include,
+        &exclude,
+        case_insensitive,
+    )?;
     if prepared.plans.is_empty() {
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
         return write_stdout(&text);
@@ -228,6 +252,9 @@ fn prepare(
     idx: &OpIndex,
     args: &UndoArgs,
     simulated_view: Option<View>,
+    include: &[Vec<u8>],
+    exclude: &[Vec<u8>],
+    case_insensitive: bool,
 ) -> Result<Prepared, CliError> {
     let prefix = args
         .run
@@ -239,6 +266,7 @@ fn prepare(
     let end = run_end(idx, &start).clone();
     let mut tree_cache = TreeCache::new(store);
     let changed = changed_by_run_with_cache(store, idx, &start, &end, &mut tree_cache)?;
+    let changed = filter_changed_paths(&changed, include, exclude, case_insensitive, prefix)?;
 
     let before_view = start
         .input_view
@@ -1038,12 +1066,14 @@ mod tests {
             yes: false,
             force: false,
             dry_run: true,
+            exclude: Vec::new(),
+            paths: Vec::new(),
         };
         let counting = CountingStore {
             inner: f.repo.store(),
             gets: std::cell::RefCell::new(Vec::new()),
         };
-        let prepared = prepare(&counting, &f.idx, &args, None).unwrap();
+        let prepared = prepare(&counting, &f.idx, &args, None, &[], &[], false).unwrap();
         assert_eq!(prepared.plans.len(), 1);
         assert_eq!(prepared.plans[0].path, b"touched/item.txt");
         assert_eq!(prepared.plans[0].action, Action::Revert);
