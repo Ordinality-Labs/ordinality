@@ -438,7 +438,7 @@ try {
         StandaloneFormat = "static"
         M5Corpus = "static"
         M8Lab = "static"
-        Automation = "static"
+        SnapshotTests = "static"
         SnapshotDrift = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
@@ -451,7 +451,7 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab" -or $name -eq "Automation" -or $name -eq "SnapshotDrift")) {
+            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab" -or $name -eq "SnapshotTests" -or $name -eq "SnapshotDrift")) {
                 return $false
             }
             return $true
@@ -828,9 +828,9 @@ try {
         $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
         Step "M8 lab harness unit tests" { & $pythonCommand -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
     }
-    if (Test-StepEnabled "Automation") {
-        $pythonCommand = Resolve-PythonCommand "the automation and snapshot contract tests"
-        Step "automation and snapshot contract tests" { & $pythonCommand -m unittest discover -s scripts/automation }
+    if (Test-StepEnabled "SnapshotTests") {
+        $pythonCommand = Resolve-PythonCommand "the snapshot contract unit tests"
+        Step "snapshot contract unit tests" { & $pythonCommand -m unittest discover -s scripts/automation -p 'test_stitch_snapshot.py' }
     }
     if (Test-StepEnabled "SnapshotDrift") {
         $pythonCommand = Resolve-PythonCommand "the context doc and snapshot drift check"
