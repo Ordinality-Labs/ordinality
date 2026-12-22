@@ -19,7 +19,7 @@ use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};
 use crate::error::{DecodeError, KernelError};
 use crate::git::{GitCommitRecord, GitLink, GitSyncRecord};
 use crate::hash::ObjectId;
-use crate::history::{Change, Conflict, Tree, View};
+use crate::history::{Change, Conflict, MultiConflict, Tree, View};
 use crate::record::{AgentChangeWarrant, Payload, Signable};
 
 /// A whole small file (under the 1 MiB chunking threshold).
@@ -197,6 +197,8 @@ pub enum InspectedObject {
     View(View),
     /// A decoded [`Conflict`].
     Conflict(Conflict),
+    /// A decoded [`MultiConflict`].
+    MultiConflict(MultiConflict),
     /// A decoded [`GitCommitRecord`].
     GitCommit(GitCommitRecord),
     /// A decoded [`GitSyncRecord`].
@@ -217,7 +219,7 @@ impl InspectedObject {
             Self::Tree(_) => ObjectKind::Tree,
             Self::Change(_) => ObjectKind::Change,
             Self::View(_) => ObjectKind::View,
-            Self::Conflict(_) => ObjectKind::Conflict,
+            Self::Conflict(_) | Self::MultiConflict(_) => ObjectKind::Conflict,
             Self::GitCommit(_) => ObjectKind::GitCommit,
             Self::GitSync(_) => ObjectKind::GitSync,
             Self::GitLink(_) => ObjectKind::GitLink,
@@ -251,6 +253,8 @@ pub fn inspect_object(encoded: &[u8]) -> Result<InspectedObject, DecodeError> {
         View::decode(encoded).map(InspectedObject::View)
     } else if has_tag(Conflict::TAG) {
         Conflict::decode(encoded).map(InspectedObject::Conflict)
+    } else if has_tag(MultiConflict::TAG) {
+        MultiConflict::decode(encoded).map(InspectedObject::MultiConflict)
     } else if has_tag(GitCommitRecord::TAG) {
         GitCommitRecord::decode(encoded).map(InspectedObject::GitCommit)
     } else if has_tag(GitSyncRecord::TAG) {
@@ -615,6 +619,15 @@ mod tests {
             current: ConflictSide::entry(EntryKind::File, id.clone()),
             other: ConflictSide::absent(),
         };
+        let multi_conflict = MultiConflict {
+            origin: ConflictOrigin::Merge,
+            bases: vec![ConflictSide::absent(), ConflictSide::absent()],
+            adds: vec![
+                ConflictSide::entry(EntryKind::File, id.clone()),
+                ConflictSide::absent(),
+                ConflictSide::absent(),
+            ],
+        };
         let git_id = git_object_id(ObjectFormat::Sha1, GitObjectType::Commit, b"");
         let commit =
             GitCommitRecord::new(git_id.clone(), vec![], id.clone(), Origin::Exported, vec![])
@@ -648,6 +661,15 @@ mod tests {
         assert_eq!(
             inspect_object(&conflict.encode().unwrap()),
             Ok(InspectedObject::Conflict(conflict))
+        );
+        let multi_conflict_bytes = multi_conflict.encode().unwrap();
+        assert_eq!(
+            inspect_object(&multi_conflict_bytes),
+            Ok(InspectedObject::MultiConflict(multi_conflict))
+        );
+        assert_eq!(
+            check_object(&multi_conflict_bytes),
+            Ok(ObjectKind::Conflict)
         );
         assert_eq!(
             inspect_object(&commit.encode().unwrap()),

@@ -6,9 +6,11 @@
 
 mod fs;
 mod memory;
+mod pack;
 
-pub use fs::{FsStore, FsStoreBatch};
+pub use fs::{CleanupStats, FsStore, FsStoreBatch};
 pub use memory::MemoryStore;
+pub use pack::PackSummary;
 
 use crate::error::KernelError;
 use crate::hash::ObjectId;

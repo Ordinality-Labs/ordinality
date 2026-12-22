@@ -838,7 +838,6 @@ impl<'a> Ctx<'a> {
             }
         }
     }
-
     /// Streams a stored object's verified bytes directly into a staged
     /// temporary file next to `abs` via [`read_file_to_writer`], without
     /// buffering the whole file in memory. Removes the temporary file if
@@ -978,23 +977,5 @@ impl<'a> Ctx<'a> {
             return Ok(Err(e));
         }
         Ok(Ok((temp, file)))
-    }
-
-    #[cfg(not(unix))]
-    pub(super) fn stage_file_synced(
-        &mut self,
-        path: &[u8],
-        abs: &Path,
-        bytes: &[u8],
-        exec: bool,
-    ) -> io::Result<PathBuf> {
-        let (temp, file) = self.stage_file(path, abs, bytes, exec)?;
-        let res = file.sync_all();
-        drop(file);
-        if let Err(e) = res {
-            let _ = fs::remove_file(&temp);
-            return Err(e);
-        }
-        Ok(temp)
     }
 }

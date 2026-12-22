@@ -6,7 +6,6 @@
 //! parser inputs, malformed ref/config/attribute/export-marker files, corrupt
 //! bridge objects, corrupt loose objects and full importer runs.
 
-use std::env;
 use std::fs;
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -36,7 +35,7 @@ use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture;
 use crate::common::{checked_args, OrdHarness, Rng};
-use crate::git_common::{git, git_executable, init_git, isolate_git};
+use crate::git_common::{git, git_executable, init_git, isolate_git, test_git_shim};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -277,10 +276,7 @@ fn check_process(seed: u64, target: &'static str, input: &[u8], output: &Output)
 }
 
 fn fake_git() -> PathBuf {
-    env::var_os("NEXTEST_BIN_EXE_fake_git")
-        .or_else(|| env::var_os("CARGO_BIN_EXE_fake_git"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_fake_git")))
+    test_git_shim("fake_git")
 }
 
 struct Template {

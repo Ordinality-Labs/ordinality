@@ -10,12 +10,12 @@
 //! run inside a scoped environment.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::Child;
 
 use clap::{Args, Subcommand, ValueEnum};
 use pqvcs_kernel::chunk::read_file;
@@ -157,6 +157,12 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         ));
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let (program, operands) = args
+        .command
+        .split_first()
+        .ok_or(CliError::BadAgentArgs("the command is empty"))?;
+    let resolved = crate::executable::resolve_executable_or_error(program, ctx.child_dir())
+        .map_err(|e| io_err(Path::new(program), e))?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
     let mut stderr = io::stderr();
@@ -227,14 +233,10 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     // command that never started can end its run before any other writer
     // sees it open, and is dropped while the child runs; `active` and the
     // Agent_Key stay held here.
-    let (program, operands) = args
-        .command
-        .split_first()
-        .ok_or(CliError::BadAgentArgs("the command is empty"))?;
     drop(device);
 
     // shortcut: the Agent_Key sits in the environment of every process the agent starts, readable by the same OS user; upgrade to a local signing socket if agents start sharing machines with other users.
-    let mut child = match spawn_child(program, operands, &run, secret, ctx.child_dir()) {
+    let mut child = match spawn_child(&resolved, operands, &run, secret, ctx.child_dir()) {
         Ok(child) => child,
         Err(launch) => {
             if SystemClock.now() < expiry {
@@ -427,22 +429,20 @@ fn flush_dir_io(dir: &Path) -> io::Result<()> {
 /// the spawn succeeds or fails; the child's own environment is the only copy
 /// that remains (Requirement 13.5).
 fn spawn_child(
-    program: &OsString,
+    program: impl AsRef<OsStr>,
     operands: &[OsString],
     run: &[u8; 16],
     secret: SecretKey,
     child_dir: Option<&Path>,
 ) -> Result<Child, CliError> {
+    let program = program.as_ref();
     let secret_text = secret.to_text()?;
-    let mut command = Command::new(program);
-    command
+    crate::executable::command_for(program, child_dir)
         .args(operands)
         .env(AGENT_RUN_VAR, hex::encode(run))
-        .env(AGENT_KEY_VAR, secret_text.as_str());
-    if let Some(dir) = child_dir {
-        command.current_dir(dir);
-    }
-    command.spawn().map_err(|e| io_err(Path::new(program), e))
+        .env(AGENT_KEY_VAR, secret_text.as_str())
+        .spawn()
+        .map_err(|e| io_err(Path::new(program), e))
 }
 
 /// The current View object named by the index.
