@@ -8,12 +8,14 @@
 #
 # Modes:
 #   scripts/ci-scope.sh [--mode check|codeql]
-#                                       GitHub Actions mode (writes rust=<bool> and
+#                                       GitHub Actions mode (writes rust=<bool>,
+#                                       linux_rust=<bool>, windows_rust=<bool>, and
 #                                       actions=<bool> to GITHUB_OUTPUT)
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
 #                                       Reads newline-delimited paths from stdin and prints
-#                                       rust=<bool>, deps=<bool>, actions=<bool>,
-#                                       action_pins=<bool>, and automation=<bool> to stdout.
+#                                       rust=<bool>, linux_rust=<bool>, windows_rust=<bool>,
+#                                       deps=<bool>, actions=<bool>, action_pins=<bool>,
+#                                       and automation=<bool> to stdout.
 set -euo pipefail
 
 mode="${SCOPE_MODE:-check}"
@@ -66,6 +68,8 @@ is_zero_oid() {
 classify_paths() {
     local changed="$1"
     rust=true
+    linux_rust=true
+    windows_rust=true
     deps=true
     actions=true
     action_pins=true
@@ -77,6 +81,8 @@ classify_paths() {
 
     local saw_path=false
     rust=false
+    linux_rust=false
+    windows_rust=false
     deps=false
     actions=false
     action_pins=false
@@ -103,28 +109,44 @@ classify_paths() {
         if [[ "$mode" == "codeql" ]]; then
             case "$path" in
                 .github/workflows/codeql.yml)
-                    rust=true
+                    linux_rust=true
+                    windows_rust=true
                     actions=true
                     ;;
                 .github/codeql/*)
-                    rust=true
+                    linux_rust=true
+                    windows_rust=true
                     ;;
                 scripts/*.rs|scripts/Cargo.toml|scripts/*/Cargo.toml|scripts/Cargo.lock|scripts/*/Cargo.lock)
-                    rust=true
+                    linux_rust=true
+                    windows_rust=true
                     ;;
                 .github/workflows/*|.github/actions/*|actions/*|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|scripts/*|LICENSE*|NOTICE|.gitignore|.mergify.yml) ;;
                 crates/pqvcs-server-sim/*|crates/pqvcs-bench/*|crates/pqvcs-e5-test-adapter/*|crates/pqvcs-feature-qualification-adapter/*|crates/pqvcs-nextest-adapter-common/*|crates/pqvcs-evidence-gate-adapter/*) ;;
                 *)
                     if [[ ! "$path" =~ ^crates/[^/]+/tests/ ]]; then
-                        rust=true
+                        linux_rust=true
+                        windows_rust=true
                     fi
                     ;;
             esac
         else
             case "$path" in
-                .github/workflows/check.yml) rust=true ;;
-                .github/workflows/*|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|LICENSE*|NOTICE|.gitignore|.mergify.yml) ;;
-                *) rust=true ;;
+                .github/workflows/check.yml)
+                    linux_rust=true
+                    windows_rust=true
+                    ;;
+                scripts/check.sh|scripts/cargo-env.sh|scripts/onramp-action-test.sh|scripts/sccache-probe.sh)
+                    linux_rust=true
+                    ;;
+                scripts/check.ps1)
+                    windows_rust=true
+                    ;;
+                .github/workflows/*|.github/dependabot.yml|.github/hooks/*|.github/codeql/*|.githooks/*|.gitleaks.toml|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|sidecars/sentry-telemetry/*|scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|scripts/check-action-pins.py|scripts/diff-pe-summary.py|scripts/install-hooks.ps1|scripts/install-hooks.sh|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/restore-git-mtime.py|scripts/update-third-party-notice.py|LICENSE*|NOTICE|.gitignore|.mergify.yml) ;;
+                *)
+                    linux_rust=true
+                    windows_rust=true
+                    ;;
             esac
         fi
         case "$path" in
@@ -134,8 +156,14 @@ classify_paths() {
         esac
     done <<< "$changed"
 
+    if [[ "$linux_rust" == true || "$windows_rust" == true ]]; then
+        rust=true
+    fi
+
     if [[ "$saw_path" != true ]]; then
         rust=true
+        linux_rust=true
+        windows_rust=true
         deps=true
         actions=true
         action_pins=true
@@ -148,12 +176,15 @@ if [[ "$classify_stdin" == true ]]; then
         classify_paths "$input"
     else
         rust=true
+        linux_rust=true
+        windows_rust=true
         deps=true
         actions=true
         action_pins=true
         automation=true
     fi
-    printf 'rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\n' "$rust" "$deps" "$actions" "$action_pins" "$automation"
+    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\n' \
+        "$rust" "$linux_rust" "$windows_rust" "$deps" "$actions" "$action_pins" "$automation"
     exit 0
 fi
 
@@ -198,6 +229,8 @@ resolve_main_push_base() {
 }
 
 rust=true
+linux_rust=true
+windows_rust=true
 deps=true
 actions=true
 if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; then
@@ -261,12 +294,16 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
 
     if [[ -z "$changed" ]]; then
         rust=true
+        linux_rust=true
+        windows_rust=true
         actions=true
     else
         classify_paths "$changed"
     fi
 fi
 
-echo "Changed scope (mode=$mode): rust=$rust actions=$actions"
+echo "Changed scope (mode=$mode): rust=$rust linux_rust=$linux_rust windows_rust=$windows_rust actions=$actions"
 echo "rust=$rust" >> "$GITHUB_OUTPUT"
+echo "linux_rust=$linux_rust" >> "$GITHUB_OUTPUT"
+echo "windows_rust=$windows_rust" >> "$GITHUB_OUTPUT"
 echo "actions=$actions" >> "$GITHUB_OUTPUT"

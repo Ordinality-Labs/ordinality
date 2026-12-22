@@ -250,6 +250,8 @@ class GitHooksTest(unittest.TestCase):
             classify(".github/workflows/privacy-guard.yml\n"),
             {
                 "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
                 "deps": "false",
                 "actions": "true",
                 "action_pins": "true",
@@ -268,6 +270,8 @@ class GitHooksTest(unittest.TestCase):
             classify("scripts/automation/test_githooks.py\n"),
             {
                 "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
                 "deps": "false",
                 "actions": "false",
                 "action_pins": "false",
@@ -282,6 +286,8 @@ class GitHooksTest(unittest.TestCase):
                 classify(f"{m8_lab_path}\n"),
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -304,6 +310,8 @@ class GitHooksTest(unittest.TestCase):
             classify(""),
             {
                 "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
                 "deps": "true",
                 "actions": "true",
                 "action_pins": "true",
