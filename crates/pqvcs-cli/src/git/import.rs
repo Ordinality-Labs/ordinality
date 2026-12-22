@@ -21,7 +21,7 @@ use pqvcs_kernel::KernelError;
 
 use super::attributes::Attributes;
 use super::binary::Git;
-use super::config::{self, GitConfig, RefStorage};
+use super::config::{self, FoundGitConfig, GitConfig, RefStorage};
 use super::convert::{self, AttributeScratch, Smudged};
 use super::drift::{
     base_for_parked_branch, base_for_ref, branch_for_ref, parked_message, ref_for_branch,
@@ -1743,17 +1743,12 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
             FastFilesRead::Skipped => {}
         }
     }
-    let git = match Git::find(repo.root()) {
-        Ok(git) => git,
-        Err(_) => return Ok(false),
-    };
-    let cfg = match config::read_cache_valid(repo)? {
-        Some(cfg) => cfg,
-        None => match config::read_uncached(&git) {
-            Ok(cfg) => cfg,
-            Err(CliError::GitOwnershipRefused(_)) => return Ok(false),
-            Err(error) => return Err(error),
-        },
+    let (git, cfg) = match config::find_and_read_read_only(repo) {
+        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
+        Ok(FoundGitConfig::Unavailable(_)) | Err(CliError::GitOwnershipRefused(_)) => {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
     };
     let state = resolve_fast_state(&git, &cfg, &mapping, None, fast_fallback)?;
     if let Some(sync) = effective_sync {
@@ -1824,38 +1819,37 @@ fn import_impl(
             }
         }
     }
-    let git = match ctx
-        .as_deref_mut()
-        .and_then(crate::commands::BridgeContext::take_git)
-    {
-        Some(git) => git,
-        None => match Git::find(repo.root()) {
-            Ok(git) => git,
-            Err(unavailable) => {
-                print_warning(&format!(
-                    "Git bridge is off for this command ({}); install or repair Git 2.34 or newer, then run 'ord git sync'",
-                    unavailable.0
-                ));
-                return Ok(None);
-            }
-        },
+    let found = match (
+        ctx.as_deref_mut().and_then(|c| c.take_git()),
+        ctx.as_deref_mut().and_then(|c| c.take_config()),
+    ) {
+        (Some(git), Some(cfg)) => Ok(FoundGitConfig::Ready(git, Box::new(cfg))),
+        (Some(git), None) => {
+            config::read(&git, repo).map(|cfg| FoundGitConfig::Ready(git, Box::new(cfg)))
+        }
+        (None, Some(cfg)) => Ok(match Git::find(repo.root()) {
+            Ok(git) => FoundGitConfig::Ready(git, Box::new(cfg)),
+            Err(unavailable) => FoundGitConfig::Unavailable(unavailable),
+        }),
+        (None, None) => config::find_and_read(repo),
     };
-    let cfg = match ctx
-        .as_deref_mut()
-        .and_then(crate::commands::BridgeContext::take_config)
-    {
-        Some(cfg) => cfg,
-        None => match config::read(&git, repo) {
-            Ok(cfg) => cfg,
-            Err(CliError::GitOwnershipRefused(message)) => {
-                print_warning(&format!(
-                    "Git bridge is off for this command: Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
-                    escape(message.trim().as_bytes())
-                ));
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
-        },
+    let (git, cfg) = match found {
+        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
+        Ok(FoundGitConfig::Unavailable(unavailable)) => {
+            print_warning(&format!(
+                "Git bridge is off for this command ({}); install or repair Git 2.34 or newer, then run 'ord git sync'",
+                unavailable.0
+            ));
+            return Ok(None);
+        }
+        Err(CliError::GitOwnershipRefused(message)) => {
+            print_warning(&format!(
+                "Git bridge is off for this command: Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
+                escape(message.trim().as_bytes())
+            ));
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
     };
     let state = resolve_fast_state(&git, &cfg, &mapping, fast_state, fast_fallback)?;
     if let Some(sync) = effective_sync {
