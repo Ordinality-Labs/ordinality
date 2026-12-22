@@ -99,14 +99,14 @@ enum Command {
     /// Inspect or update repository configuration in `.sor/config`.
     #[command(subcommand)]
     Config(ConfigCommand),
-    /// Inspect or verify a proof bundle.
+    /// Create, warrant, verify, protect, or show proof bundles.
     #[command(subcommand)]
     Proof(ProofCommand),
     /// Identify this Ordinality binary.
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
-    /// Preview or pin hosted enrollment, import signed policy, and control local sync.
+    /// Manage offline local enrollment pins, signed policy imports, and sync gates without contacting a host.
     #[command(subcommand)]
     Hosted(Box<HostedCommand>),
     /// Set up or sync a colocated Git repository.

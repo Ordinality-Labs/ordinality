@@ -563,3 +563,83 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
     assert_eq!(before, after, ".sor/config must remain unchanged on errors");
     assert_no_config_temps(&sor.work());
 }
+
+#[test]
+fn proof_warrant_honors_c_and_r_from_external_directory() {
+    let sor = Sor::new("ctx-proof-warrant");
+    let caller = TestDir::new("ctx-warrant-caller");
+    let repo_dir = sor.work().join("warrant-repo");
+    let repo_str = repo_dir.to_str().unwrap();
+
+    let init = run_in(&sor, caller.path(), &["init", "--no-git", repo_str]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    let agent_script = if cfg!(windows) {
+        vec!["cmd", "/C", "exit", "0"]
+    } else {
+        vec!["true"]
+    };
+    let mut agent_args = vec!["-R", repo_str, "agent", "--name", "bot", "--"];
+    agent_args.extend(agent_script);
+    let agent = run_in(&sor, caller.path(), &agent_args);
+    assert_eq!(agent.status.code(), Some(0), "{}", stderr(&agent));
+
+    let run_hex = fs::read_dir(repo_dir.join(".sor/runs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|name| name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit()))
+        .expect("agent run delegation directory");
+
+    fs::write(repo_dir.join("note.txt"), b"warrant target\n").unwrap();
+
+    for (flag_name, flag) in [("C", "-C"), ("R", "-R")] {
+        let warrant_name = format!("warrant-{flag_name}.acw");
+        let out = run_in(
+            &sor,
+            caller.path(),
+            &[
+                flag,
+                repo_str,
+                "proof",
+                "warrant",
+                "--run",
+                &run_hex,
+                "--output",
+                &warrant_name,
+                "--json",
+            ],
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{flag_name} proof warrant: stdout={} stderr={}",
+            stdout(&out),
+            stderr(&out)
+        );
+        let text = stdout(&out);
+        assert!(text.contains("\"warrant_id\":\""), "{flag_name}: {text}");
+        assert!(
+            text.contains(&format!("\"warrant_path\":\"{warrant_name}\"")),
+            "{flag_name}: {text}"
+        );
+        if flag == "-R" {
+            assert!(
+                caller.path().join(&warrant_name).is_file(),
+                "-R must resolve --output relative to caller cwd"
+            );
+            assert!(
+                !repo_dir.join(&warrant_name).exists(),
+                "-R must not write --output inside target repo"
+            );
+        } else {
+            assert!(
+                repo_dir.join(&warrant_name).is_file(),
+                "-C must resolve --output relative to -C directory"
+            );
+            assert!(
+                !caller.path().join(&warrant_name).exists(),
+                "-C must not write --output inside caller cwd"
+            );
+        }
+    }
+}

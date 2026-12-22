@@ -50,3 +50,64 @@ fn commands_outside_a_repository_exit_1() {
         assert_eq!(entries, 0, "{sub} stays empty");
     }
 }
+
+#[test]
+fn help_copy_matches_preview_scope_and_subcommands() {
+    let sor = Sor::new("help-copy");
+
+    let top_help = sor.run(["--help"]);
+    assert_eq!(top_help.status.code(), Some(0));
+    let top_text = String::from_utf8_lossy(&top_help.stdout);
+    assert!(
+        top_text.contains("offline local") && top_text.contains("without contacting a host"),
+        "ord --help must state offline local hosted scope:\n{top_text}"
+    );
+    assert!(
+        top_text.contains("Create, warrant, verify, protect, or show proof bundles"),
+        "ord --help must cover all five proof subcommands:\n{top_text}"
+    );
+
+    let hosted_help = sor.run(["hosted", "--help"]);
+    assert_eq!(hosted_help.status.code(), Some(0));
+    let hosted_text = String::from_utf8_lossy(&hosted_help.stdout);
+    assert!(
+        hosted_text.contains("without contacting a host"),
+        "ord hosted --help must state no host contact:\n{hosted_text}"
+    );
+    assert!(
+        hosted_text.contains("Disable the offline local transfer gate"),
+        "ord hosted --help must describe disable-sync as offline local gate:\n{hosted_text}"
+    );
+    assert!(
+        hosted_text.contains("Re-enable the offline local transfer gate"),
+        "ord hosted --help must describe enable-sync as offline local gate:\n{hosted_text}"
+    );
+
+    let proof_help = sor.run(["proof", "--help"]);
+    assert_eq!(proof_help.status.code(), Some(0));
+    let proof_text = String::from_utf8_lossy(&proof_help.stdout);
+    assert!(
+        proof_text.contains("Create, warrant, verify, protect, or show proof bundles"),
+        "ord proof --help must summarize all five subcommands:\n{proof_text}"
+    );
+    for sub in ["create", "warrant", "verify", "protect", "show"] {
+        assert!(
+            proof_text.contains(sub),
+            "ord proof --help must list `{sub}`:\n{proof_text}"
+        );
+    }
+
+    for cmd in ["undo", "restore", "rebase", "merge", "duplicate", "resolve"] {
+        let out = sor.run([cmd, "--help"]);
+        assert_eq!(out.status.code(), Some(0), "ord {cmd} --help");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !text.contains("reserved for the Git bridge"),
+            "ord {cmd} --help must not contain stale Git bridge placeholder:\n{text}"
+        );
+        assert!(
+            text.contains("overrides the Git-operation guard"),
+            "ord {cmd} --help must describe --force as overriding the Git-operation guard:\n{text}"
+        );
+    }
+}

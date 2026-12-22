@@ -106,7 +106,7 @@ pub struct ResolveArgs {
     #[arg(long, conflicts_with_all = ["list", "extract", "side", "paths"])]
     pub all: bool,
 
-    /// Allow resolve during a Git operation (reserved for the Git bridge).
+    /// Allow resolve during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
 

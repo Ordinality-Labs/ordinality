@@ -124,7 +124,7 @@ fn parse_run_hex(text: &str) -> Result<[u8; 16], CliError> {
 
 /// Issues a device-signed `AgentChangeWarrant` for an active agent run from
 /// outside the agent environment using the existing delegating device key.
-pub fn warrant(args: &ProofWarrantArgs) -> Result<(), CliError> {
+pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError> {
     let in_agent = env::var_os(crate::keys::AGENT_RUN_VAR)
         .filter(|v| !v.is_empty())
         .is_some()
@@ -136,11 +136,7 @@ pub fn warrant(args: &ProofWarrantArgs) -> Result<(), CliError> {
             "proof warrant must be run outside an active agent run".to_owned(),
         ));
     }
-    let cwd = env::current_dir().map_err(|source| CliError::Io {
-        path: PathBuf::from("<current directory>"),
-        source,
-    })?;
-    let repo = Repo::open(&cwd, LockMode::Read)?;
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let (idx, _) = OpIndex::open(&repo)?;
     let run = parse_run_hex(&args.run)?;
     let delegation = crate::keys::read_delegation(&repo, &run)?;
@@ -219,8 +215,9 @@ pub fn warrant(args: &ProofWarrantArgs) -> Result<(), CliError> {
         )?,
     };
     let signed_warrant = sign_warrant(&record, &device_key, repo.config().profile)?;
+    let output_path = ctx.resolve_external(&args.output);
     let stored_warrant = StoredRecord::from_signed(&signed_warrant).encode()?;
-    write_atomic(&args.output, &stored_warrant, false)?;
+    write_atomic(&output_path, &stored_warrant, false)?;
     if args.json {
         let output = Json::Object(vec![
             ("warrant_id", Json::text(hex::encode(&warrant_id))),

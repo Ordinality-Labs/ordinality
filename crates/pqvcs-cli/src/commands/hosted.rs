@@ -88,9 +88,9 @@ pub enum HostedCommand {
     TrustPublisher(TrustPublisherArgs),
     /// Verify and activate a signed policy release from a local file.
     PolicyImport(PolicyImportArgs),
-    /// Stop hosted transfers without changing policy or local proofs.
+    /// Disable the offline local transfer gate without contacting a host or changing policy or local proofs.
     DisableSync,
-    /// Re-enable the transfers selected in the pinned enrollment.
+    /// Re-enable the offline local transfer gate for the pinned enrollment without contacting a host.
     EnableSync,
 }
 

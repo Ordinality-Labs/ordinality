@@ -36,7 +36,7 @@ pub struct UndoArgs {
     /// Apply an undo by agent run without asking.
     #[arg(long, requires = "run")]
     pub yes: bool,
-    /// Allow undo during a Git operation (reserved for the Git bridge).
+    /// Allow undo during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
     /// Show what undo would change without modifying the repository or working copy.
