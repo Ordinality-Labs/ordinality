@@ -156,12 +156,13 @@ impl OrdHarness {
     /// property tests to share through [`OrdHarness::sharing_keys`]. Creating the key
     /// once, before any case runs, means parallel cases never race to create
     /// it and no case pays for a key of its own.
+    #[allow(dead_code)]
     pub fn key_holder(name: &str) -> Self {
         let holder = Self::new(name);
-        let init = holder.run(["init"]);
+        let init = holder.run(["init", "--no-git"]);
         assert!(
             init.status.success(),
-            "ord init for the shared key: {}",
+            "ord init --no-git for the shared key: {}",
             String::from_utf8_lossy(&init.stderr)
         );
         holder
@@ -412,7 +413,7 @@ pub fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
 /// lock and passes both to `f`.
 pub fn inspect<T>(ord: &OrdHarness, f: impl FnOnce(&Repo, &OpIndex) -> T) -> T {
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
-    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     f(&repo, &idx)
 }
 

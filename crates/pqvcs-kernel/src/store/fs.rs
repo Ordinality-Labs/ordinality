@@ -17,19 +17,21 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-#[cfg(any(test, all(unix, not(target_os = "linux"))))]
+#[cfg(any(test, not(target_os = "linux")))]
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use super::{verified, ObjectStore};
+use super::pack::{self, PackSummary};
+use super::{try_map_parallel, verified, ObjectStore};
+use crate::atomic_rename;
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::object::check_object;
 use crate::regular_file;
 
 // Store chunks are at most 16 MiB; metadata can describe much larger trees.
-const MAX_OBJECT_LEN: u64 = 256 << 20;
+pub(super) const MAX_OBJECT_LEN: u64 = 256 << 20;
 
 fn object_too_large() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB")
@@ -78,6 +80,15 @@ const TEMP_PREFIX: &str = ".tmp-";
 /// Distinguishes temporary files made by one process.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Counts of files and bytes removed by a filesystem maintenance operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CleanupStats {
+    /// Number of files removed.
+    pub files_removed: u64,
+    /// Total bytes of the removed files.
+    pub bytes_removed: u64,
+}
+
 /// An object store in a directory tree. IDs are computed with the store's hash algorithm.
 #[derive(Debug, Clone)]
 pub struct FsStore {
@@ -101,7 +112,12 @@ impl FsStore {
         self.alg
     }
 
-    /// The file that holds object `id`.
+    /// The directory that holds draft packfiles and their sorted indexes.
+    pub fn packs_dir(&self) -> PathBuf {
+        self.root.join("objects").join("packs")
+    }
+
+    /// The file that holds loose object `id`.
     pub fn object_path(&self, id: &ObjectId) -> PathBuf {
         let hex = hex::encode(id.digest());
         // Digests are at least 48 bytes, so the split always succeeds.
@@ -111,6 +127,185 @@ impl FsStore {
             .join(id.alg().name())
             .join(dir)
             .join(file)
+    }
+
+    /// Returns whether `id` is stored in any published packfile.
+    pub fn pack_contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        pack::contains_in_packs(&self.packs_dir(), id)
+    }
+
+    /// Lists all loose objects currently stored under `<root>/objects/<alg>/`,
+    /// returning each `(ObjectId, file_size_bytes)` in deterministic order.
+    pub fn list_loose_objects(&self) -> Result<Vec<(ObjectId, u64)>, KernelError> {
+        let mut out = Vec::new();
+        for alg in HashAlgorithm::ALL {
+            let alg_dir = self.root.join("objects").join(alg.name());
+            let shards = match fs::read_dir(&alg_dir) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            for shard in shards {
+                let shard = shard?;
+                let shard_name = shard.file_name();
+                let Some(prefix) = shard_name.to_str() else {
+                    continue;
+                };
+                if prefix.len() != 2
+                    || !prefix
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    || !shard.file_type()?.is_dir()
+                {
+                    continue;
+                }
+                for entry in fs::read_dir(shard.path())? {
+                    let entry = entry?;
+                    let name = entry.file_name();
+                    let Some(rest) = name.to_str() else {
+                        continue;
+                    };
+                    if rest.starts_with(TEMP_PREFIX) || !entry.file_type()?.is_file() {
+                        continue;
+                    }
+                    let full_hex = format!("{prefix}{rest}");
+                    if full_hex.len() != alg.len().saturating_mul(2)
+                        || !full_hex
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    {
+                        continue;
+                    }
+                    let Ok(digest) = hex::decode(&full_hex) else {
+                        continue;
+                    };
+                    if let Ok(id) = ObjectId::from_digest(alg, &digest) {
+                        let len = entry.metadata()?.len();
+                        out.push((id, len));
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.digest().cmp(b.0.digest()));
+        Ok(out)
+    }
+
+    /// Lists orphaned `.tmp-*` staging files under `<root>/objects/` and
+    /// unpublished `.pack` files lacking a sibling `.idx` under `objects/packs/`.
+    pub fn list_temp_files(&self) -> Result<Vec<(PathBuf, u64)>, KernelError> {
+        let mut out = Vec::new();
+        for alg in HashAlgorithm::ALL {
+            let alg_dir = self.root.join("objects").join(alg.name());
+            let shards = match fs::read_dir(&alg_dir) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            for shard in shards {
+                let shard = shard?;
+                if !shard.file_type()?.is_dir() {
+                    continue;
+                }
+                for entry in fs::read_dir(shard.path())? {
+                    let entry = entry?;
+                    if entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|n| n.starts_with(TEMP_PREFIX))
+                        && entry.file_type()?.is_file()
+                    {
+                        out.push((entry.path(), entry.metadata()?.len()));
+                    }
+                }
+            }
+        }
+
+        let packs_dir = self.packs_dir();
+        if let Ok(entries) = fs::read_dir(&packs_dir) {
+            for entry in entries {
+                let entry = entry?;
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with(TEMP_PREFIX))
+                    && entry.file_type()?.is_file()
+                {
+                    out.push((entry.path(), entry.metadata()?.len()));
+                }
+            }
+        }
+        out.extend(pack::list_orphaned_packs(&packs_dir)?);
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
+    }
+
+    /// Packs the specified objects into a new compressed packfile and sorted
+    /// index under `objects/packs/`, publishing both atomically with fsync.
+    ///
+    /// Each object is read and verified against its [`ObjectId`] before being
+    /// written to the packfile. Loose files are NOT deleted by this method;
+    /// callers may unlink superseded loose copies via [`remove_loose_objects`](Self::remove_loose_objects)
+    /// only after this method returns `Ok`.
+    pub fn pack_objects(&self, ids: &[ObjectId]) -> Result<PackSummary, KernelError> {
+        let mut loaded = Vec::with_capacity(ids.len());
+        for id in ids {
+            let bytes = self.get(id)?;
+            loaded.push((id.clone(), bytes));
+        }
+        pack::write_pack(&self.packs_dir(), self.alg, loaded)
+    }
+
+    /// Removes the loose object files for `ids` and prunes any shard
+    /// directories that become empty.
+    ///
+    /// Callers must ensure that every reachable object in `ids` has already
+    /// been durably published in a packfile before calling this method.
+    pub fn remove_loose_objects(&self, ids: &[ObjectId]) -> Result<CleanupStats, KernelError> {
+        let mut stats = CleanupStats::default();
+        let mut touched_dirs = HashSet::new();
+        for id in ids {
+            let path = self.object_path(id);
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let len = meta.len();
+            fs::remove_file(&path)?;
+            stats.files_removed = stats.files_removed.saturating_add(1);
+            stats.bytes_removed = stats.bytes_removed.saturating_add(len);
+            if let Some(parent) = path.parent() {
+                touched_dirs.insert(parent.to_path_buf());
+            }
+        }
+        for dir in touched_dirs {
+            let _ = fs::remove_dir(&dir);
+        }
+        Ok(stats)
+    }
+
+    /// Removes the given regular files (such as stale `.tmp-*` staging files or
+    /// orphaned `.pack` files), returning counts of removed files and bytes.
+    pub fn remove_files(&self, paths: &[PathBuf]) -> Result<CleanupStats, KernelError> {
+        let mut stats = CleanupStats::default();
+        for path in paths {
+            let meta = match fs::symlink_metadata(path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let len = meta.len();
+            fs::remove_file(path)?;
+            stats.files_removed = stats.files_removed.saturating_add(1);
+            stats.bytes_removed = stats.bytes_removed.saturating_add(len);
+        }
+        Ok(stats)
     }
 
     /// Starts a write batch that defers directory flushes until
@@ -136,8 +331,8 @@ impl FsStore {
 #[cfg(any(test, not(target_os = "linux")))]
 const BATCH_CHUNK_SIZE: usize = 64;
 
-/// Maximum number of concurrent sync workers used on non-Linux Unix platforms.
-#[cfg(any(test, all(unix, not(target_os = "linux"))))]
+/// Maximum number of concurrent sync workers used on non-Linux platforms.
+#[cfg(any(test, not(target_os = "linux")))]
 const MAX_SYNC_WORKERS: usize = 8;
 
 /// A staged temporary file waiting to be flushed and renamed into place.
@@ -169,10 +364,10 @@ struct BatchState {
 /// `syncfs` after all renames (making all directory entries and lazily created
 /// parent directories durable).
 ///
-/// On non-Linux Unix platforms, each staged object is flushed with
-/// [`File::sync_data`] before rename and touched directories are synced with
-/// bounded parallel workers. On Windows, staged objects are flushed with
-/// [`File::sync_data`] before rename.
+/// On non-Linux platforms (non-Linux Unix and Windows), each staged object is
+/// flushed with [`File::sync_data`] using bounded parallel workers before
+/// rename; on non-Linux Unix, touched directories are also synced with bounded
+/// parallel workers.
 ///
 /// Dropping a batch without calling [`finish`](Self::finish) removes any
 /// uncommitted temporary files still in the staging buffer.
@@ -228,8 +423,7 @@ impl FsStoreBatch<'_> {
         let mut iter = staged.into_iter();
         while let Some(item) = iter.next() {
             let StagedWrite { temp, target, dir } = item;
-            if let Err(e) = fs::rename(&temp, &target) {
-                let _ = fs::remove_file(&temp);
+            if let Err(e) = publish_immutable_object(&temp, &target) {
                 cleanup_staged(iter);
                 return Err(e.into());
             }
@@ -296,14 +490,14 @@ mod batch_get_hook {
     }
 }
 
-impl ObjectStore for FsStoreBatch<'_> {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        check_object_len(u64::try_from(encoded.len()).map_err(|_| object_too_large())?)?;
-        check_object(encoded)?;
-        let id = ObjectId::of_encoded(self.store.alg, encoded);
-        let target = self.store.object_path(&id);
-
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+impl FsStoreBatch<'_> {
+    fn stage_prepared(
+        &self,
+        state: &mut BatchState,
+        id: ObjectId,
+        target: PathBuf,
+        encoded: &[u8],
+    ) -> Result<ObjectId, KernelError> {
         if state.staged_paths.contains_key(&id) {
             return Ok(id);
         }
@@ -325,6 +519,9 @@ impl ObjectStore for FsStoreBatch<'_> {
             existed
         };
         if dir_existed && target.try_exists()? {
+            return Ok(id);
+        }
+        if self.store.pack_contains(&id)? {
             return Ok(id);
         }
 
@@ -351,10 +548,40 @@ impl ObjectStore for FsStoreBatch<'_> {
                 file,
             });
             if state.staged.len() >= BATCH_CHUNK_SIZE {
-                flush_staged(&mut state)?;
+                flush_staged(state)?;
             }
         }
         Ok(id)
+    }
+
+    fn read_staged_or_store(
+        &self,
+        id: &ObjectId,
+        staged_path: Option<&Path>,
+    ) -> Result<Vec<u8>, KernelError> {
+        if let Some(temp) = staged_path {
+            #[cfg(test)]
+            batch_get_hook::run();
+            let bytes = match read_object(temp) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return self.store.get(id),
+                Err(e) => return Err(e.into()),
+            };
+            return verified(id, bytes);
+        }
+        self.store.get(id)
+    }
+}
+
+impl ObjectStore for FsStoreBatch<'_> {
+    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+        check_object_len(u64::try_from(encoded.len()).map_err(|_| object_too_large())?)?;
+        check_object(encoded)?;
+        let id = ObjectId::of_encoded(self.store.alg, encoded);
+        let target = self.store.object_path(&id);
+
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.stage_prepared(&mut state, id, target, encoded)
     }
 
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
@@ -365,17 +592,7 @@ impl ObjectStore for FsStoreBatch<'_> {
             .staged_paths
             .get(id)
             .cloned();
-        if let Some(temp) = staged_path {
-            #[cfg(test)]
-            batch_get_hook::run();
-            let bytes = match read_object(&temp) {
-                Ok(bytes) => bytes,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return self.store.get(id),
-                Err(e) => return Err(e.into()),
-            };
-            return verified(id, bytes);
-        }
-        self.store.get(id)
+        self.read_staged_or_store(id, staged_path.as_deref())
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
@@ -389,6 +606,45 @@ impl ObjectStore for FsStoreBatch<'_> {
             return Ok(true);
         }
         self.store.contains(id)
+    }
+
+    fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+        match encoded {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.put(single)?]),
+            _ => {}
+        }
+        let prepared = try_map_parallel(encoded, |bytes| {
+            check_object_len(u64::try_from(bytes.len()).map_err(|_| object_too_large())?)?;
+            check_object(bytes)?;
+            let id = ObjectId::of_encoded(self.store.alg, bytes);
+            let target = self.store.object_path(&id);
+            Ok((id, target))
+        })?;
+
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ids = Vec::with_capacity(prepared.len());
+        for ((id, target), bytes) in prepared.into_iter().zip(encoded.iter()) {
+            ids.push(self.stage_prepared(&mut state, id, target, bytes)?);
+        }
+        Ok(ids)
+    }
+
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        match ids {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.get(single)?]),
+            _ => {}
+        }
+        let lookups: Vec<(&ObjectId, Option<PathBuf>)> = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            ids.iter()
+                .map(|id| (*id, state.staged_paths.get(*id).cloned()))
+                .collect()
+        };
+        try_map_parallel(&lookups, |(id, staged_path)| {
+            self.read_staged_or_store(id, staged_path.as_deref())
+        })
     }
 }
 
@@ -476,7 +732,7 @@ fn record_missing_parents(dir: &Path, parents: &mut HashSet<PathBuf>) -> io::Res
     Ok(())
 }
 
-#[cfg(any(test, all(unix, not(target_os = "linux"))))]
+#[cfg(any(test, not(target_os = "linux")))]
 fn run_bounded_parallel<T: Sync>(
     items: &[T],
     f: impl Fn(&T) -> io::Result<()> + Sync,
@@ -538,10 +794,7 @@ fn flush_staged(state: &mut BatchState) -> io::Result<()> {
     let staged = std::mem::take(&mut state.staged);
     state.staged_paths.clear();
 
-    #[cfg(unix)]
     let sync_result = run_bounded_parallel(&staged, |item| item.file.sync_data());
-    #[cfg(not(unix))]
-    let sync_result = staged.iter().try_for_each(|item| item.file.sync_data());
 
     if let Err(e) = sync_result {
         for item in staged {
@@ -560,8 +813,7 @@ fn flush_staged(state: &mut BatchState) -> io::Result<()> {
             file,
         } = item;
         drop(file);
-        if let Err(e) = fs::rename(&temp, &target) {
-            let _ = fs::remove_file(&temp);
+        if let Err(e) = publish_immutable_object(&temp, &target) {
             for rest in iter {
                 drop(rest.file);
                 let _ = fs::remove_file(&rest.temp);
@@ -584,7 +836,7 @@ fn sync_dirs(_dirs: &[PathBuf]) -> io::Result<()> {
 }
 
 /// Creates a new, uniquely named temporary file in `dir`.
-fn create_temp(dir: &Path) -> io::Result<(PathBuf, File)> {
+pub(super) fn create_temp(dir: &Path) -> io::Result<(PathBuf, File)> {
     create_temp_with(dir, |path| {
         OpenOptions::new().write(true).create_new(true).open(path)
     })
@@ -611,6 +863,43 @@ fn create_temp_with(
 
 const MAX_TEMP_ATTEMPTS: u32 = 1_000;
 
+/// Publishes a staged temporary file `temp` to its immutable content-addressed
+/// `target`, retrying transient busy errors. If publication still fails but
+/// `target` already exists as a regular file (published concurrently by another
+/// writer), removes `temp` and succeeds. On any other failure, removes `temp`
+/// before returning the error.
+fn publish_immutable_object(temp: &Path, target: &Path) -> io::Result<()> {
+    publish_immutable_object_with(
+        temp,
+        target,
+        atomic_rename::rename_with_retry,
+        is_existing_regular_file,
+    )
+}
+
+fn is_existing_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+fn publish_immutable_object_with(
+    temp: &Path,
+    target: &Path,
+    rename_op: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    target_is_regular_file: impl FnOnce(&Path) -> bool,
+) -> io::Result<()> {
+    match rename_op(temp, target) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            let _ = fs::remove_file(temp);
+            if target_is_regular_file(target) {
+                Ok(())
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
 /// Writes `bytes` to `target` through a fsynced temporary file and a rename.
 fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = target
@@ -618,18 +907,13 @@ fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("object path has no parent directory"))?;
     create_dirs_durably(dir)?;
     let (temp, mut file) = create_temp(dir)?;
-    let written = file
-        .write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| {
-            drop(file);
-            fs::rename(&temp, target)
-        });
-    if let Err(e) = written {
-        // Best effort: the temporary file is useless now.
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
         let _ = fs::remove_file(&temp);
         return Err(e);
     }
+    drop(file);
+    publish_immutable_object(&temp, target)?;
     sync_dir(dir)
 }
 
@@ -637,7 +921,7 @@ fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
 /// each directory it creates so the new entry survives a power cut. A
 /// directory another process created first is synced the same way, since its
 /// entry may not be durable yet.
-fn create_dirs_durably(dir: &Path) -> io::Result<()> {
+pub(super) fn create_dirs_durably(dir: &Path) -> io::Result<()> {
     let missing: Vec<&Path> = dir
         .ancestors()
         .take_while(|d| !d.as_os_str().is_empty() && !d.is_dir())
@@ -662,7 +946,7 @@ fn create_dirs_durably(dir: &Path) -> io::Result<()> {
 
 /// Makes a new directory entry durable. Windows offers no portable way to
 /// fsync a directory, so there it does nothing.
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(super) fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(test)]
     synced::record(dir);
     #[cfg(unix)]
@@ -700,7 +984,7 @@ impl ObjectStore for FsStore {
         check_object(encoded)?;
         let id = ObjectId::of_encoded(self.alg, encoded);
         let path = self.object_path(&id);
-        if !path.try_exists()? {
+        if !path.try_exists()? && !self.pack_contains(&id)? {
             // Two writers racing on the same new object both rename identical
             // bytes into place, so the result is the same either way.
             write_atomically(&path, encoded)?;
@@ -711,678 +995,55 @@ impl ObjectStore for FsStore {
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
         match read_object(&self.object_path(id)) {
             Ok(bytes) => verified(id, bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(KernelError::NotFound(id.clone())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                match pack::get_from_packs(&self.packs_dir(), id)? {
+                    Some(bytes) => Ok(bytes),
+                    None => Err(KernelError::NotFound(id.clone())),
+                }
+            }
             Err(e) => Err(e.into()),
         }
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        Ok(self.object_path(id).try_exists()?)
+        if self.object_path(id).try_exists()? {
+            return Ok(true);
+        }
+        self.pack_contains(id)
+    }
+
+    fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+        match encoded {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.put(single)?]),
+            _ => {}
+        }
+        let prepared = try_map_parallel(encoded, |bytes| {
+            check_object_len(u64::try_from(bytes.len()).map_err(|_| object_too_large())?)?;
+            check_object(bytes)?;
+            let id = ObjectId::of_encoded(self.alg, bytes);
+            let path = self.object_path(&id);
+            Ok((id, path))
+        })?;
+        let mut ids = Vec::with_capacity(prepared.len());
+        for ((id, path), bytes) in prepared.into_iter().zip(encoded.iter()) {
+            if !path.try_exists()? && !self.pack_contains(&id)? {
+                write_atomically(&path, bytes)?;
+            }
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        match ids {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.get(single)?]),
+            _ => {}
+        }
+        try_map_parallel(ids, |id| self.get(id))
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::store::test_dir::TestDir;
-    use std::cell::RefCell;
-
-    static CWD_LOCK: Mutex<()> = Mutex::new(());
-
-    #[test]
-    fn get_rejects_oversized_object() {
-        let dir = TestDir::new("oversized-object");
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, b"object");
-        let path = store.object_path(&id);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        File::create(&path)
-            .unwrap()
-            .set_len(MAX_OBJECT_LEN + 1)
-            .unwrap();
-        assert!(matches!(
-            store.get(&id),
-            Err(KernelError::Io(e)) if e.kind() == io::ErrorKind::InvalidData
-        ));
-    }
-
-    struct CountingReader<R> {
-        inner: R,
-        reads: usize,
-    }
-
-    impl<R> CountingReader<R> {
-        fn new(inner: R) -> Self {
-            Self { inner, reads: 0 }
-        }
-    }
-
-    impl<R: Read> Read for CountingReader<R> {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.reads += 1;
-            self.inner.read(buf)
-        }
-    }
-
-    #[test]
-    fn read_object_from_preallocates_for_typical_object() {
-        let payload = vec![0x5Au8; 4_114];
-        let mut reader = CountingReader::new(payload.as_slice());
-
-        let bytes = read_object_from(&mut reader, payload.len() as u64).unwrap();
-
-        assert_eq!(bytes, payload);
-        assert!(
-            reader.reads <= 2,
-            "expected at most 2 read() calls, got {}",
-            reader.reads
-        );
-    }
-
-    #[test]
-    fn read_object_from_handles_empty_object() {
-        let mut reader = CountingReader::new([].as_slice());
-
-        let bytes = read_object_from(&mut reader, 0).unwrap();
-
-        assert!(bytes.is_empty());
-        assert!(
-            reader.reads <= 2,
-            "expected at most 2 read() calls, got {}",
-            reader.reads
-        );
-    }
-
-    #[test]
-    fn read_object_from_handles_toctou_shrink() {
-        let payload = vec![0xA5u8; 128];
-        let mut reader = CountingReader::new(payload.as_slice());
-
-        let bytes = read_object_from(&mut reader, 4_114).unwrap();
-
-        assert_eq!(bytes, payload);
-        assert!(
-            reader.reads <= 2,
-            "expected at most 2 read() calls, got {}",
-            reader.reads
-        );
-    }
-
-    #[test]
-    fn read_object_from_rejects_toctou_growth_past_max_object_len() {
-        let mut reader = CountingReader::new(io::repeat(0xAB));
-
-        let err = read_object_from(&mut reader, 64).unwrap_err();
-
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-    }
-
-    #[test]
-    fn read_object_from_rejects_oversized_hint_before_reading() {
-        let mut reader = CountingReader::new(io::repeat(0xAB));
-
-        let err = read_object_from(&mut reader, MAX_OBJECT_LEN + 1).unwrap_err();
-
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(reader.reads, 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn get_refuses_object_symlinks_and_fifos() {
-        use std::os::unix::fs::symlink;
-
-        let dir = TestDir::new("not-regular-object");
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-        let target = dir.path().join("object");
-        fs::write(&target, b"object").unwrap();
-        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, b"object");
-        let path = store.object_path(&id);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        symlink(&target, &path).unwrap();
-        assert!(matches!(store.get(&id), Err(KernelError::Io(_))));
-        #[cfg(target_os = "linux")]
-        {
-            use rustix::fs::{mkfifoat, Mode, CWD};
-
-            fs::remove_file(&path).unwrap();
-            mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
-            assert!(matches!(
-                store.get(&id),
-                Err(KernelError::Io(e)) if e.kind() == io::ErrorKind::InvalidData
-            ));
-        }
-    }
-
-    struct CwdGuard(PathBuf);
-
-    impl CwdGuard {
-        fn enter(path: &Path) -> Self {
-            let original = std::env::current_dir().unwrap();
-            std::env::set_current_dir(path).unwrap();
-            Self(original)
-        }
-    }
-
-    impl Drop for CwdGuard {
-        fn drop(&mut self) {
-            std::env::set_current_dir(&self.0).unwrap();
-        }
-    }
-
-    #[test]
-    fn put_accepts_a_relative_store_root_when_its_top_directory_is_missing() {
-        let _lock = CWD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let dir = TestDir::new("fs-relative-root");
-        let _cwd = CwdGuard::enter(dir.path());
-        let store = FsStore::new("store", HashAlgorithm::Sha384);
-        let encoded = encoded_blob(b"relative-root");
-
-        let id = store.put(&encoded).unwrap();
-
-        assert_eq!(store.get(&id).unwrap(), encoded);
-        assert!(Path::new("store").is_dir());
-    }
-
-    #[test]
-    fn put_syncs_the_parent_of_every_directory_it_creates() {
-        let dir = TestDir::new("fs-dir-sync");
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-        let objects = dir.path().join("objects");
-        let blob = crate::object::Blob { content: vec![1] };
-        let encoded = crate::encoding::Canonical::encode(&blob).unwrap();
-        synced::take();
-        let id = store.put(&encoded).unwrap();
-        let shard = store.object_path(&id).parent().unwrap().to_path_buf();
-        let alg_dir = objects.join("sha384");
-        // objects/ and objects/sha384/ and the shard were all new: each
-        // one's parent is synced when it is created, top down, then the shard
-        // after the rename.
-        assert_eq!(
-            synced::take(),
-            vec![
-                dir.path().to_path_buf(),
-                objects.clone(),
-                alg_dir.clone(),
-                shard.clone()
-            ]
-        );
-
-        // A second object in a new shard: only that shard is new.
-        let other = (2u8..)
-            .map(|n| {
-                crate::encoding::Canonical::encode(&crate::object::Blob { content: vec![n] })
-                    .unwrap()
-            })
-            .find(|e| {
-                let id = ObjectId::of_encoded(HashAlgorithm::Sha384, e);
-                store.object_path(&id).parent().unwrap() != shard
-            })
-            .unwrap();
-        let id2 = store.put(&other).unwrap();
-        let shard2 = store.object_path(&id2).parent().unwrap().to_path_buf();
-        assert_eq!(synced::take(), vec![alg_dir.clone(), shard2.clone()]);
-
-        // Into an existing shard: just the shard, after the rename.
-        let same_shard = (1000u32..)
-            .map(|n| {
-                crate::encoding::Canonical::encode(&crate::object::Blob {
-                    content: n.to_be_bytes().to_vec(),
-                })
-                .unwrap()
-            })
-            .find(|e| {
-                let id = ObjectId::of_encoded(HashAlgorithm::Sha384, e);
-                store.object_path(&id).parent().unwrap() == shard2
-            })
-            .unwrap();
-        store.put(&same_shard).unwrap();
-        assert_eq!(synced::take(), vec![shard2]);
-
-        // An object already stored writes and syncs nothing.
-        store.put(&encoded).unwrap();
-        assert!(synced::take().is_empty());
-    }
-
-    #[test]
-    fn create_temp_retries_a_taken_name_and_only_that() {
-        let dir = TestDir::new("fs-create-temp");
-        let tried = RefCell::new(Vec::new());
-        let (path, file) = create_temp_with(dir.path(), |p| {
-            tried.borrow_mut().push(p.to_path_buf());
-            if tried.borrow().len() <= 3 {
-                std::fs::write(p, b"theirs")?;
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-            OpenOptions::new().write(true).create_new(true).open(p)
-        })
-        .unwrap();
-        drop(file);
-        let tried = tried.into_inner();
-        assert_eq!(tried.len(), 4);
-        assert_eq!(tried.last(), Some(&path));
-        let unique: std::collections::HashSet<_> = tried.iter().collect();
-        assert_eq!(unique.len(), 4, "{tried:?}");
-        let prefix = format!("{TEMP_PREFIX}{}-", std::process::id());
-        for p in &tried {
-            let name = p.file_name().unwrap().to_str().unwrap();
-            assert!(name.starts_with(&prefix), "{name}");
-        }
-        for p in &tried[..3] {
-            assert_eq!(std::fs::read(p).unwrap(), b"theirs");
-        }
-
-        let calls = RefCell::new(0u32);
-        let err = create_temp_with(dir.path(), |_| {
-            *calls.borrow_mut() += 1;
-            Err(io::ErrorKind::PermissionDenied.into())
-        })
-        .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(calls.into_inner(), 1);
-    }
-
-    #[test]
-    fn create_temp_stops_after_a_thousand_taken_names() {
-        let dir = TestDir::new("fs-create-temp-cap");
-        let tried = RefCell::new(Vec::new());
-        let err = create_temp_with(dir.path(), |p| {
-            tried.borrow_mut().push(p.to_path_buf());
-            Err(io::ErrorKind::AlreadyExists.into())
-        })
-        .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
-        let tried = tried.into_inner();
-        assert_eq!(tried.len(), 1_000);
-        let unique: std::collections::HashSet<_> = tried.iter().collect();
-        assert_eq!(unique.len(), 1_000, "{tried:?}");
-
-        let (path, file) = create_temp(dir.path()).unwrap();
-        drop(file);
-        assert!(path.exists());
-    }
-
-    fn encoded_blob(payload: &[u8]) -> Vec<u8> {
-        use crate::encoding::Canonical;
-        crate::object::Blob {
-            content: payload.to_vec(),
-        }
-        .encode()
-        .unwrap()
-    }
-
-    fn assert_no_temp_files(root: &Path) {
-        let objects = root.join("objects");
-        if !objects.exists() {
-            return;
-        }
-        let mut stack = vec![objects];
-        while let Some(dir) = stack.pop() {
-            for entry in fs::read_dir(&dir).unwrap() {
-                let entry = entry.unwrap();
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else {
-                    let name = entry.file_name();
-                    let name = name.to_string_lossy();
-                    assert!(
-                        !name.starts_with(TEMP_PREFIX),
-                        "leftover temp file: {}",
-                        path.display()
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn batch_round_trip_across_chunks_and_no_temp_files_left() {
-        let dir = TestDir::new("fs-batch-roundtrip");
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-        let batch = store.batch();
-
-        let count = BATCH_CHUNK_SIZE * 2 + 17;
-        let mut expected = Vec::with_capacity(count);
-        for i in 0..count {
-            let bytes = encoded_blob(format!("object-{i}").as_bytes());
-            let id = batch.put(&bytes).unwrap();
-            assert!(batch.contains(&id).unwrap());
-            assert_eq!(batch.get(&id).unwrap(), bytes);
-            expected.push((id, bytes));
-        }
-        assert!(format!("{batch:?}").contains("FsStoreBatch"));
-
-        batch.finish().unwrap();
-        assert_no_temp_files(dir.path());
-
-        for (id, bytes) in &expected {
-            assert!(store.contains(id).unwrap());
-            assert_eq!(store.get(id).unwrap(), *bytes);
-        }
-    }
-
-    #[test]
-    fn batch_get_reads_an_object_flushed_between_staged_lookup_and_read() {
-        let dir = TestDir::new("fs-batch-get-flush");
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-        let batch = store.batch();
-        let encoded = encoded_blob(b"flushed-before-read");
-        let id = batch.put(&encoded).unwrap();
-
-        let item = {
-            let mut state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
-            state.staged.pop().unwrap()
-        };
-        let temp = item.temp.clone();
-        let target = item.target.clone();
-        batch_get_hook::set(move || {
-            #[cfg(not(target_os = "linux"))]
-            drop(item.file);
-            fs::rename(&temp, &target).unwrap();
-        });
-
-        assert_eq!(batch.get(&id).unwrap(), encoded);
-    }
-
-    #[test]
-    fn batch_deduplicates_and_never_overwrites_existing() {
-        let dir = TestDir::new("fs-batch-dedup");
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-
-        let existing = encoded_blob(b"already-there");
-        let existing_id = store.put(&existing).unwrap();
-        let existing_path = store.object_path(&existing_id);
-        let mut corrupt = existing.clone();
-        *corrupt.last_mut().unwrap() ^= 1;
-        fs::write(&existing_path, &corrupt).unwrap();
-
-        let dup = encoded_blob(b"duplicate-in-batch");
-        let batch = store.batch();
-        assert_eq!(batch.put(&existing).unwrap(), existing_id);
-        let id1 = batch.put(&dup).unwrap();
-        let id2 = batch.put(&dup).unwrap();
-        assert_eq!(id1, id2);
-
-        // Force a chunk flush, then put the same object again across chunks.
-        for i in 0..BATCH_CHUNK_SIZE {
-            batch
-                .put(&encoded_blob(format!("filler-{i}").as_bytes()))
-                .unwrap();
-        }
-        assert_eq!(batch.put(&dup).unwrap(), id1);
-        batch.finish().unwrap();
-
-        assert_no_temp_files(dir.path());
-        assert_eq!(store.get(&id1).unwrap(), dup);
-        assert_eq!(fs::read(&existing_path).unwrap(), corrupt);
-    }
-
-    #[test]
-    fn batch_drop_without_finish_removes_uncommitted_temp_files() {
-        let dir = TestDir::new("fs-batch-drop");
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-        let mut ids = Vec::new();
-        {
-            let batch = store.batch();
-            for i in 0..5 {
-                let bytes = encoded_blob(format!("uncommitted-{i}").as_bytes());
-                let id = batch.put(&bytes).unwrap();
-                assert!(batch.contains(&id).unwrap());
-                assert!(!store.contains(&id).unwrap());
-                ids.push(id);
-            }
-        }
-        for id in &ids {
-            assert!(!store.contains(id).unwrap());
-        }
-        assert_no_temp_files(dir.path());
-    }
-
-    #[test]
-    fn batch_rejects_invalid_objects_and_works_with_store_file() {
-        let dir = TestDir::new("fs-batch-store-file");
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-        let batch = store.batch();
-
-        assert!(matches!(
-            batch.put(b"not an object"),
-            Err(KernelError::Decode(_))
-        ));
-
-        let data: Vec<u8> = (0u8..=255).cycle().take(1_500_000).collect();
-        let params = crate::chunk::ChunkerParams::default();
-        let id = crate::chunk::store_file(&batch, HashAlgorithm::Sha384, &data, &params).unwrap();
-        batch.finish().unwrap();
-
-        assert_no_temp_files(dir.path());
-        assert_eq!(crate::chunk::read_file(&store, &id).unwrap(), data);
-    }
-
-    #[test]
-    fn batch_empty_finish_is_ok() {
-        let dir = TestDir::new("fs-batch-empty");
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-        store.batch().finish().unwrap();
-        assert!(!dir.path().join("objects").exists());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn batch_finish_sync_failure_removes_every_staged_temp_file() {
-        let dir = TestDir::new("fs-batch-sync-failure");
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-        let batch = store.batch();
-        let mut ids = Vec::new();
-        for i in 0..5 {
-            ids.push(
-                batch
-                    .put(&encoded_blob(format!("sync-failure-{i}").as_bytes()))
-                    .unwrap(),
-            );
-        }
-
-        // Inject a failure on Phase 1 syncfs (call index 0), before any rename.
-        syncfs_hook::fail_on_call(0);
-        let err = batch.finish().unwrap_err();
-        assert!(matches!(err, KernelError::Io(_)), "{err:?}");
-        assert_eq!(syncfs_hook::take_count(), 1);
-        assert_no_temp_files(dir.path());
-        for id in &ids {
-            assert!(!store.contains(id).unwrap());
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn batch_finish_uses_at_most_two_syncfs_barriers_regardless_of_object_count() {
-        let dir = TestDir::new("fs-batch-syncfs-count");
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-
-        // Empty batch skips both syncfs calls.
-        syncfs_hook::reset();
-        store.batch().finish().unwrap();
-        assert_eq!(syncfs_hook::take_count(), 0);
-
-        // Varying object counts (including well above BATCH_CHUNK_SIZE) all use
-        // exactly 2 syncfs barriers per non-empty batch and zero sync_dir calls.
-        for count in [1, 5, BATCH_CHUNK_SIZE * 2 + 17] {
-            synced::take();
-            syncfs_hook::reset();
-            let batch = store.batch();
-            let mut ids = Vec::with_capacity(count);
-            for i in 0..count {
-                let bytes = encoded_blob(format!("syncfs-count-{count}-{i}").as_bytes());
-                ids.push((batch.put(&bytes).unwrap(), bytes));
-            }
-            batch.finish().unwrap();
-            assert_eq!(syncfs_hook::take_count(), 2, "count={count}");
-            assert!(synced::take().is_empty(), "count={count}");
-            assert_no_temp_files(dir.path());
-            for (id, bytes) in &ids {
-                assert_eq!(store.get(id).unwrap(), *bytes);
-            }
-        }
-
-        // Batch containing only already-existing objects skips both syncfs calls.
-        syncfs_hook::reset();
-        let batch = store.batch();
-        batch.put(&encoded_blob(b"syncfs-count-1-0")).unwrap();
-        batch.finish().unwrap();
-        assert_eq!(syncfs_hook::take_count(), 0);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn batch_finish_large_rename_failure_cleans_every_unrenamed_temp_file() {
-        let dir = TestDir::new("fs-batch-large-rename-failure");
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-        let batch = store.batch();
-        let mut first = None;
-        for i in 0..BATCH_CHUNK_SIZE + 5 {
-            let encoded = encoded_blob(format!("large-rename-failure-{i}").as_bytes());
-            let id = batch.put(&encoded).unwrap();
-            first.get_or_insert(id);
-        }
-        fs::create_dir(store.object_path(first.as_ref().unwrap())).unwrap();
-
-        syncfs_hook::reset();
-        let err = batch.finish().unwrap_err();
-        assert!(matches!(err, KernelError::Io(_)), "{err:?}");
-        // Phase 1 syncfs ran, rename failed on the first item, Phase 2 skipped.
-        assert_eq!(syncfs_hook::take_count(), 1);
-        assert_no_temp_files(dir.path());
-    }
-
-    #[test]
-    fn run_bounded_parallel_processes_all_items_and_propagates_errors() {
-        run_bounded_parallel::<usize>(&[], |_| Ok(())).unwrap();
-        let single = AtomicUsize::new(0);
-        run_bounded_parallel(&[1usize], |v| {
-            single.fetch_add(*v, Ordering::Relaxed);
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(single.load(Ordering::Relaxed), 1);
-
-        let items: Vec<usize> = (1..=32).collect();
-        let sum = AtomicUsize::new(0);
-        run_bounded_parallel(&items, |v| {
-            sum.fetch_add(*v, Ordering::Relaxed);
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(sum.load(Ordering::Relaxed), 32 * 33 / 2);
-
-        let err = run_bounded_parallel(&items, |v| {
-            if *v == 17 {
-                return Err(io::Error::other("boom"));
-            }
-            Ok(())
-        })
-        .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Other);
-    }
-
-    #[test]
-    fn batch_finish_rename_failure_cleans_the_current_and_remaining_temp_files() {
-        for failing in [0, 2, 4] {
-            let dir = TestDir::new(&format!("fs-batch-rename-failure-{failing}"));
-            let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-            let batch = store.batch();
-            let mut objects = Vec::new();
-            for i in 0..5 {
-                let encoded = encoded_blob(format!("rename-failure-{i}").as_bytes());
-                let id = batch.put(&encoded).unwrap();
-                objects.push((id, encoded));
-            }
-
-            fs::create_dir(store.object_path(&objects[failing].0)).unwrap();
-            let err = batch.finish().unwrap_err();
-            assert!(matches!(err, KernelError::Io(_)), "{err:?}");
-            assert_no_temp_files(dir.path());
-
-            for (i, (id, encoded)) in objects.iter().enumerate() {
-                let path = store.object_path(id);
-                if i < failing {
-                    assert_eq!(fs::read(&path).unwrap(), *encoded);
-                } else if i == failing {
-                    assert!(
-                        path.is_dir(),
-                        "{} is not the blocking directory",
-                        path.display()
-                    );
-                } else {
-                    assert!(
-                        !path.exists(),
-                        "{} was renamed after the failure",
-                        path.display()
-                    );
-                }
-            }
-        }
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    #[test]
-    fn batch_put_chunk_flush_rename_failure_cleans_every_temp_file() {
-        let dir = TestDir::new("fs-batch-put-flush-rename-failure");
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-        let batch = store.batch();
-        let mut first = None;
-        for i in 0..BATCH_CHUNK_SIZE - 1 {
-            let encoded = encoded_blob(format!("chunk-failure-{i}").as_bytes());
-            let id = batch.put(&encoded).unwrap();
-            first.get_or_insert(id);
-        }
-        fs::create_dir(store.object_path(first.as_ref().unwrap())).unwrap();
-
-        let err = batch.put(&encoded_blob(b"chunk-failure-last")).unwrap_err();
-        assert!(matches!(err, KernelError::Io(_)), "{err:?}");
-        assert_no_temp_files(dir.path());
-    }
-
-    #[test]
-    fn write_atomically_rename_failure_removes_the_temp_file() {
-        let dir = TestDir::new("fs-write-atomically-rename-failure");
-        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-        let encoded = encoded_blob(b"write-atomically-rename-failure");
-        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &encoded);
-        let target = store.object_path(&id);
-        fs::create_dir_all(&target).unwrap();
-
-        write_atomically(&target, &encoded).unwrap_err();
-        assert!(target.is_dir());
-        assert_no_temp_files(dir.path());
-    }
-
-    #[test]
-    fn record_missing_parents_walks_up_to_first_existing_ancestor() {
-        let dir = TestDir::new("fs-batch-parents");
-        let root = dir.path();
-        let objects = root.join("objects");
-        let alg = objects.join("sha384");
-        let shard = alg.join("ab");
-
-        // Empty root: shard, alg, and objects will all be created, so parents
-        // needing sync are alg, objects, and root.
-        let mut parents = HashSet::new();
-        record_missing_parents(&shard, &mut parents).unwrap();
-        assert_eq!(
-            parents,
-            HashSet::from([alg.clone(), objects.clone(), root.to_path_buf()])
-        );
-
-        // Once objects/ exists (as after `ord init`), only alg and objects need sync.
-        fs::create_dir_all(&objects).unwrap();
-        parents.clear();
-        record_missing_parents(&shard, &mut parents).unwrap();
-        assert_eq!(parents, HashSet::from([alg.clone(), objects.clone()]));
-
-        // Once objects/<alg>/ exists, only alg needs sync for a new shard.
-        fs::create_dir_all(&alg).unwrap();
-        parents.clear();
-        record_missing_parents(&shard, &mut parents).unwrap();
-        assert_eq!(parents, HashSet::from([alg]));
-    }
-}
+mod tests;
