@@ -168,6 +168,7 @@ The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 
 - `ord version --json`: positive product and binary identification;
 - `ord verify --json`: verification counts, signer kinds and operation-log tail state;
+- `ord provenance <revset> --format json`: offline-verified range provenance summary grouping human signers and agent runs;
 - `ord gc --json`: packfile compaction and stale-artifact cleanup counts (or planned counts under `--dry-run`);
 - `ord config <list|get|set|unset|path> --json`: repository configuration values and updates;
 - `ord tag list --json`: lightweight tags in the current view (`name`, `revision`, and `change_id` under `data.tags`);
@@ -257,7 +258,7 @@ The private key is not stored in the repository. See [Device keys and backups](#
 
 Snapshots the working copy, then shows the working-copy change and its parent.
 
-Changed paths are listed as `added`, `modified`, `deleted` or `kind changed`. A modified file whose bytes differ only in CRLF against LF line endings is labeled `(line endings only)`. The output also lists every conflict, every unmaterialized path with its reason, every pending path with its reason, files too large to add automatically, rescues and portability warnings.
+Changed paths are listed as `added`, `modified`, `deleted` or `kind changed`. A modified file whose bytes differ only in CRLF against LF line endings is labeled `(line endings only)`. The output also lists every conflict, every unmaterialized path with its reason, every pending path with its reason, files too large to add automatically, rescues and portability warnings. In a colocated repository it also lists submodules that are not at their recorded commit (`submodules (read-only; ord never writes them):`, with the `git submodule update` command to run) and Git LFS pointer files whose object is absent from `.git/lfs/objects` (`lfs objects missing (pointer kept as is):`, with `git lfs pull`). Ord never writes a submodule path and never fetches an LFS object.
 
 A file too large to add automatically is shown with the command that adds it:
 
@@ -381,6 +382,23 @@ Undo never removes an operation, revision or object. It records a new operation.
 ```text
 ord: nothing to undo
 ```
+
+### `ord redo [--dry-run | -n] [--force]`
+
+Reverses the most recent `ord undo` operation, restoring the view and working-copy tree it replaced.
+
+Flags:
+
+- `-n` / `--dry-run`: preview what `ord redo` would change under a read lock without modifying the repository or working copy.
+- `--force`: allow redo while a colocated Git operation is in progress.
+
+Running `ord redo` repeatedly steps forward through consecutive `ord undo` operations. Recording a new view-changing operation (such as saving or snapshotting new edits) supersedes earlier undos, so `ord redo` then fails with:
+
+```text
+ord: nothing to redo
+```
+
+Like `ord undo`, `ord redo` never deletes operations, revisions, or objects; it records a new signed undo operation targeting the undone step and clears its undo marks.
 
 ### `ord agent [--name <name>] [--hours <h>] -- <command>...`
 
@@ -537,6 +555,22 @@ With `--ops`, operations are listed newest first:
 `(undone)` appears only when the operation is undone. Operation types include `init`, `snapshot`, `save`, `undo`, `restore`, `run start`, `run end`, `undo run`, `rescue`, `run closed`, `git import`, `git export`, `rebase`, `merge`, `duplicate`, and `tag`.
 
 `ord log` is a listing, not a proof. A tampered operation log can make a false claim about a signer. Use `ord verify` to check it.
+
+### `ord provenance <revset> [--format <text|markdown|json>]`
+
+Summarizes signed human and agent provenance for every revision matched by `<revset>` (for example, `main..@`) under a shared read lock (`LockMode::Read`, no working-copy snapshot).
+
+Before printing any provenance claims, `ord provenance` runs full offline verification of the repository's operation log and signatures. If verification fails (such as a tampered operation log), the command exits with status `1` (and emits an `ordinality.cli.v1` error envelope under `--format json`) instead of reporting unverified provenance.
+
+Arguments and flags:
+
+- `<revset>`: revset expression selecting the revisions to summarize (for example, `main..@` or `@`).
+- `--format <text|markdown|json>`: output format (default `text`):
+  - `text`: human-readable summary grouped by human signers (`Key_ID` prefixes) and agent runs (`Run_ID` prefixes, signer keys, and workloads) with changed file paths and offline verification status.
+  - `markdown`: PR-ready Markdown report with escaped descriptions, file paths, revset text, and workload names.
+  - `json`: standard `ordinality.cli.v1` JSON envelope (`"command":"provenance"`).
+
+Note: Git author/committer fields and optional `Ord-Signer` / `Ord-Agent-Run` Git trailers (controlled via `ord config set git_provenance_trailers true`) are advisory claims until verified offline with `ord verify` or `ord proof verify`.
 
 ### `ord who [[-r <revision>] [-n <count>] <path>]`
 

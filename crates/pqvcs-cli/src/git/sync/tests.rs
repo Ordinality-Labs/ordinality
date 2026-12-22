@@ -2239,6 +2239,149 @@ fn parse_marker_rejects_oversized_and_non_regular_files() {
     }
 }
 
+fn save_branch_tip(scratch: &mut Scratch, branch: &[u8], tag: u8) {
+    let current: View = load(
+        &scratch.fixture.repo,
+        scratch.fixture.idx.current_view().unwrap(),
+    )
+    .unwrap();
+    let tree = store(&scratch.fixture.repo, &Tree::empty()).unwrap();
+    let tip = store(
+        &scratch.fixture.repo,
+        &Change {
+            id: ChangeId([tag; 16]),
+            parents: vec![],
+            predecessors: vec![],
+            tree,
+            description: format!("ord tip {tag}\n").into_bytes(),
+            time: 1_700_000_000_000,
+        },
+    )
+    .unwrap();
+    let wc = store(
+        &scratch.fixture.repo,
+        &Change {
+            id: ChangeId([tag.wrapping_add(100); 16]),
+            parents: vec![tip.clone()],
+            predecessors: vec![],
+            tree: store(&scratch.fixture.repo, &Tree::empty()).unwrap(),
+            description: b"working copy\n".to_vec(),
+            time: 1_700_000_000_000,
+        },
+    )
+    .unwrap();
+    let mut branches: BTreeMap<Vec<u8>, ObjectId> = current.branches().iter().cloned().collect();
+    branches.insert(branch.to_vec(), tip.clone());
+    let updated = View::new(wc.clone(), branches.into_iter().collect()).unwrap();
+    record(
+        &scratch.fixture.repo,
+        &mut scratch.fixture.idx,
+        &scratch.fixture.device,
+        op_type::SAVE,
+        &updated,
+        &[tip, wc],
+        None,
+    )
+    .unwrap();
+}
+
+fn sync_round_trip(scratch: &mut Scratch) {
+    crate::git::import::import(
+        &scratch.fixture.repo,
+        &mut scratch.fixture.idx,
+        &scratch.fixture.device,
+    )
+    .unwrap();
+    scratch.export().unwrap();
+}
+
+#[test]
+fn sync_parks_foo_and_foo_slash_1_without_directory_file_collision_in_both_orders() {
+    for (order, first_branch, second_branch) in [
+        ("foo then foo/1", "foo", "foo/1"),
+        ("foo/1 then foo", "foo/1", "foo"),
+    ] {
+        let mut scratch = Scratch::new();
+        scratch.save_empty(1);
+        scratch.export().unwrap();
+
+        let mut parked_commits = BTreeMap::new();
+        for (step, branch) in [(2u8, first_branch), (3u8, second_branch)] {
+            scratch.git(&["checkout", "-qb", branch, "main"]);
+            sync_round_trip(&mut scratch);
+
+            // Diverge the branch in both ord and Git so sync parks the Git commit.
+            save_branch_tip(&mut scratch, branch.as_bytes(), step);
+            let message = format!("git drift on {branch} ({order})");
+            scratch.git(&["commit", "--allow-empty", "-qm", &message]);
+            let drifted = String::from_utf8(scratch.git(&["rev-parse", "HEAD"]))
+                .unwrap()
+                .trim()
+                .to_owned();
+            parked_commits.insert(branch, drifted);
+
+            sync_round_trip(&mut scratch);
+
+            // Delete the head branch before creating the colliding sibling branch.
+            scratch.git(&["checkout", "-q", "main"]);
+            scratch.git(&["branch", "-D", branch]);
+            sync_round_trip(&mut scratch);
+        }
+
+        assert_eq!(
+            String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/foo/1"]))
+                .unwrap()
+                .trim(),
+            parked_commits["foo"],
+            "wrong parked ref for foo ({order})"
+        );
+        assert_eq!(
+            String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/foo%2F1/1"]))
+                .unwrap()
+                .trim(),
+            parked_commits["foo/1"],
+            "wrong parked ref for foo/1 ({order})"
+        );
+    }
+}
+
+#[test]
+fn sync_skips_legacy_unencoded_parked_ref_slot_without_deleting_it() {
+    let mut scratch = Scratch::new();
+    scratch.save_empty(1);
+    scratch.export().unwrap();
+    let initial = scratch.main().unwrap();
+
+    // Pre-existing legacy unencoded parked ref under refs/ord/parked/foo/1/1.
+    scratch.git(&["update-ref", "refs/ord/parked/foo/1/1", &initial]);
+    scratch.git(&["checkout", "-qb", "foo", "main"]);
+    sync_round_trip(&mut scratch);
+
+    save_branch_tip(&mut scratch, b"foo", 2);
+    scratch.git(&["commit", "--allow-empty", "-qm", "git drift on foo"]);
+    let drifted = String::from_utf8(scratch.git(&["rev-parse", "HEAD"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+
+    sync_round_trip(&mut scratch);
+
+    assert_eq!(
+        String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/foo/1/1"]))
+            .unwrap()
+            .trim(),
+        initial,
+        "legacy unencoded parked ref must be preserved"
+    );
+    assert_eq!(
+        String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/foo/2"]))
+            .unwrap()
+            .trim(),
+        drifted,
+        "foo should skip colliding slot 1 and park at slot 2"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn steady_state_export_skips_index_cat_file_and_update_index_refresh() {

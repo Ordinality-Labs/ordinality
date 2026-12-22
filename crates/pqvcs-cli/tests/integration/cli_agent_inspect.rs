@@ -9,7 +9,7 @@ use pqvcs_cli::wc::scan;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
 
@@ -640,4 +640,392 @@ fn agent_show_renders_binary_symlink_and_escaped_timeline_descriptions() {
     ] {
         assert!(json_text.contains(needle), "missing {needle}: {json_text}");
     }
+}
+
+#[test]
+fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_conflict() {
+    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+    use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide};
+
+    let sor = OrdHarness::new("agent-diff-and-show");
+    init_repo(&sor);
+
+    let run_a = [0xc1, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let run_b = [0xc1, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    with_write_repo(&sor, |repo, idx, device| {
+        let put_blob = |bytes: &[u8]| {
+            store_file(
+                repo.store(),
+                repo.config().hash,
+                bytes,
+                &ChunkerParams::default(),
+            )
+            .unwrap()
+        };
+
+        // Baseline tree with text, deleted, binary, mode-change, and symlink entries.
+        let before_src = Tree::new(vec![TreeEntry {
+            name: b"app.rs".to_vec(),
+            kind: EntryKind::File,
+            target: put_blob(b"fn main() {\n    println!(\"v1\");\n}\n"),
+        }])
+        .unwrap();
+        let before_src_id = repo.store().put(&before_src.encode().unwrap()).unwrap();
+
+        let before_tree = Tree::new(vec![
+            TreeEntry {
+                name: b"bin.dat".to_vec(),
+                kind: EntryKind::File,
+                target: put_blob(b"\x00\x01\x02before"),
+            },
+            TreeEntry {
+                name: b"old.txt".to_vec(),
+                kind: EntryKind::File,
+                target: put_blob(b"remove me\n"),
+            },
+            TreeEntry {
+                name: b"script.sh".to_vec(),
+                kind: EntryKind::File,
+                target: put_blob(b"#!/bin/sh\necho hi\n"),
+            },
+            TreeEntry {
+                name: b"src".to_vec(),
+                kind: EntryKind::Directory,
+                target: before_src_id,
+            },
+        ])
+        .unwrap();
+        let before_tree_id = repo.store().put(&before_tree.encode().unwrap()).unwrap();
+        let init_view = current_view(repo, idx);
+        let init_change =
+            Change::decode(&repo.store().get(&init_view.working_copy).unwrap()).unwrap();
+        let base_change = Change {
+            id: init_change.id,
+            parents: vec![init_view.working_copy.clone()],
+            predecessors: vec![],
+            tree: before_tree_id,
+            description: b"baseline".to_vec(),
+            time: SystemClock.now(),
+        };
+        let base_rev = repo.store().put(&base_change.encode().unwrap()).unwrap();
+        let base_view =
+            View::new(base_rev.clone(), vec![(b"main".to_vec(), base_rev.clone())]).unwrap();
+        record(
+            repo,
+            idx,
+            device,
+            op_type::SNAPSHOT,
+            &base_view,
+            std::slice::from_ref(&base_rev),
+            None,
+        )
+        .unwrap();
+
+        let agent = agent_signer(repo, device, run_a, b"local:diff-bot");
+        record(repo, idx, &agent, op_type::RUN_START, &base_view, &[], None).unwrap();
+
+        // After-run tree: modified text, added text, deleted text, binary change,
+        // executable mode change, added symlink, and conflict entry.
+        let after_src = Tree::new(vec![
+            TreeEntry {
+                name: b"app.rs".to_vec(),
+                kind: EntryKind::File,
+                target: put_blob(
+                    b"fn main() {\n    println!(\"v2\");\n    println!(\"extra\");\n}\n",
+                ),
+            },
+            TreeEntry {
+                name: b"new.rs".to_vec(),
+                kind: EntryKind::File,
+                target: put_blob(b"pub fn added() {}\n"),
+            },
+        ])
+        .unwrap();
+        let after_src_id = repo.store().put(&after_src.encode().unwrap()).unwrap();
+
+        let conflict = Conflict {
+            origin: ConflictOrigin::UndoRun,
+            base: ConflictSide::absent(),
+            current: ConflictSide::entry(EntryKind::File, put_blob(b"cur\n")),
+            other: ConflictSide::entry(EntryKind::File, put_blob(b"oth\n")),
+        };
+        let conflict_id = repo.store().put(&conflict.encode().unwrap()).unwrap();
+
+        let after_tree = Tree::new(vec![
+            TreeEntry {
+                name: b"bin.dat".to_vec(),
+                kind: EntryKind::File,
+                target: put_blob(b"\x00\x01\x02after"),
+            },
+            TreeEntry {
+                name: b"conflicted.txt".to_vec(),
+                kind: EntryKind::Conflict,
+                target: conflict_id,
+            },
+            TreeEntry {
+                name: b"link.txt".to_vec(),
+                kind: EntryKind::Symlink,
+                target: put_blob(b"src/app.rs"),
+            },
+            TreeEntry {
+                name: b"script.sh".to_vec(),
+                kind: EntryKind::Executable,
+                target: put_blob(b"#!/bin/sh\necho hi\n"),
+            },
+            TreeEntry {
+                name: b"src".to_vec(),
+                kind: EntryKind::Directory,
+                target: after_src_id,
+            },
+        ])
+        .unwrap();
+        let after_tree_id = repo.store().put(&after_tree.encode().unwrap()).unwrap();
+        let after_change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![base_rev],
+            predecessors: vec![],
+            tree: after_tree_id,
+            description: b"agent work".to_vec(),
+            time: SystemClock.now(),
+        };
+        let after_rev = repo.store().put(&after_change.encode().unwrap()).unwrap();
+        let after_view = View::new(
+            after_rev.clone(),
+            vec![(b"main".to_vec(), after_rev.clone())],
+        )
+        .unwrap();
+        record(
+            repo,
+            idx,
+            &agent,
+            op_type::SNAPSHOT,
+            &after_view,
+            &[after_rev],
+            None,
+        )
+        .unwrap();
+        record(repo, idx, &agent, op_type::RUN_END, &after_view, &[], None).unwrap();
+
+        // Second run sharing prefix c1 for ambiguity tests.
+        let agent_b = agent_signer(repo, device, run_b, b"local:other");
+        record(
+            repo,
+            idx,
+            &agent_b,
+            op_type::RUN_START,
+            &after_view,
+            &[],
+            None,
+        )
+        .unwrap();
+        record(
+            repo,
+            idx,
+            &agent_b,
+            op_type::RUN_END,
+            &after_view,
+            &[],
+            None,
+        )
+        .unwrap();
+    });
+
+    let oplog_path = sor.work().join(".ord/oplog");
+    let oplog_before = fs::read(&oplog_path).unwrap();
+
+    // 1. `ord agent diff c101 --stat`
+    let stat = sor.run(["agent", "diff", "c101", "--stat"]);
+    assert_eq!(
+        stat.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&stat.stderr)
+    );
+    let stat_text = String::from_utf8(stat.stdout).unwrap();
+    assert!(stat_text.contains("M bin.dat  [binary]"), "{stat_text}");
+    assert!(
+        stat_text.contains("A conflicted.txt  [conflict]"),
+        "{stat_text}"
+    );
+    assert!(stat_text.contains("A link.txt  [symlink]"), "{stat_text}");
+    assert!(stat_text.contains("D old.txt  +0 -1"), "{stat_text}");
+    assert!(
+        stat_text.contains("M script.sh  +0 -0 [mode 100644 -> 100755]"),
+        "{stat_text}"
+    );
+    assert!(stat_text.contains("M src/app.rs  +2 -1"), "{stat_text}");
+    assert!(stat_text.contains("A src/new.rs  +1 -0"), "{stat_text}");
+    assert!(
+        stat_text.contains("7 files changed, 3 insertions(+), 2 deletions(-)"),
+        "{stat_text}"
+    );
+
+    // 2. `ord agent diff c101` (full unified diff + non-text markers)
+    let diff = sor.run(["agent", "diff", "c101"]);
+    assert_eq!(
+        diff.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&diff.stderr)
+    );
+    let diff_text = String::from_utf8(diff.stdout).unwrap();
+    assert!(
+        diff_text.contains("Binary files a/bin.dat and b/bin.dat differ"),
+        "{diff_text}"
+    );
+    assert!(
+        diff_text.contains("conflict entry: absent -> conflict"),
+        "{diff_text}"
+    );
+    assert!(
+        diff_text.contains("symlink added: -> src/app.rs"),
+        "{diff_text}"
+    );
+    assert!(
+        diff_text.contains("old mode 100644\nnew mode 100755"),
+        "{diff_text}"
+    );
+    assert!(
+        diff_text.contains("--- a/src/app.rs\n+++ b/src/app.rs\n"),
+        "{diff_text}"
+    );
+    assert!(
+        diff_text.contains(
+            "-    println!(\"v1\");\n+    println!(\"v2\");\n+    println!(\"extra\");\n"
+        ),
+        "{diff_text}"
+    );
+    assert!(
+        diff_text
+            .contains("--- /dev/null\n+++ b/src/new.rs\n@@ -0,0 +1,1 @@\n+pub fn added() {}\n"),
+        "{diff_text}"
+    );
+
+    // 3. Path-filtered `ord agent diff c101 src/app.rs` and directory prefix `src`
+    let single = sor.run(["agent", "diff", "c101", "src/app.rs"]);
+    assert_eq!(single.status.code(), Some(0));
+    let single_text = String::from_utf8(single.stdout).unwrap();
+    assert!(single_text.contains("src/app.rs"), "{single_text}");
+    assert!(!single_text.contains("src/new.rs"), "{single_text}");
+    assert!(!single_text.contains("bin.dat"), "{single_text}");
+
+    let dir_json = sor.run(["agent", "diff", "c101", "--stat", "--json", "src"]);
+    assert_eq!(
+        dir_json.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&dir_json.stderr)
+    );
+    let dir_json_text = String::from_utf8(dir_json.stdout).unwrap();
+    assert!(
+        dir_json_text.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"agent diff\",\"ok\":true,\"data\":{"
+        ),
+        "{dir_json_text}"
+    );
+    assert!(
+        dir_json_text.contains("\"path\":\"src/app.rs\""),
+        "{dir_json_text}"
+    );
+    assert!(
+        dir_json_text.contains("\"path\":\"src/new.rs\""),
+        "{dir_json_text}"
+    );
+    assert!(!dir_json_text.contains("bin.dat"), "{dir_json_text}");
+    assert!(
+        dir_json_text.contains("\"summary\":{\"files\":2,\"insertions\":3,\"deletions\":1}"),
+        "{dir_json_text}"
+    );
+
+    // Untouched path returns a clear error (human + JSON).
+    let missing = sor.run(["agent", "diff", "c101", "untouched.rs", "--json"]);
+    assert_eq!(missing.status.code(), Some(1));
+    let missing_err = String::from_utf8(missing.stderr).unwrap();
+    assert!(
+        missing_err.contains("\"command\":\"agent diff\"")
+            && missing_err.contains("\"kind\":\"path_not_changed_by_run\""),
+        "{missing_err}"
+    );
+
+    // 4. `ord agent show c101 --stat --patch` (human + JSON)
+    let show = sor.run(["agent", "show", "c101", "--stat", "--patch"]);
+    assert_eq!(
+        show.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&show.stderr)
+    );
+    let show_text = String::from_utf8(show.stdout).unwrap();
+    assert!(
+        show_text.contains("workload:   local:diff-bot"),
+        "{show_text}"
+    );
+    assert!(show_text.contains("  M src/app.rs  +2 -1"), "{show_text}");
+    assert!(
+        show_text.contains("diff --ord a/src/app.rs b/src/app.rs"),
+        "{show_text}"
+    );
+
+    let show_json = sor.run(["agent", "show", "c101", "--stat", "--patch", "--json"]);
+    assert_eq!(show_json.status.code(), Some(0));
+    let show_json_text = String::from_utf8(show_json.stdout).unwrap();
+    assert!(
+        show_json_text.contains("\"command\":\"agent show\""),
+        "{show_json_text}"
+    );
+    assert!(show_json_text.contains("\"files\":["), "{show_json_text}");
+    assert!(
+        show_json_text.contains("\"patch\":\"diff --ord"),
+        "{show_json_text}"
+    );
+    assert!(
+        show_json_text.contains("\"summary\":{\"files\":7,\"insertions\":3,\"deletions\":2}"),
+        "{show_json_text}"
+    );
+
+    // 5. `run:<prefix>` revset works across `ord log` and `ord file` commands.
+    let log_out = sor.run(["log", "-r", "run:c101"]);
+    assert_eq!(
+        log_out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&log_out.stderr)
+    );
+    let log_text = String::from_utf8(log_out.stdout).unwrap();
+    assert!(log_text.contains("agent work"), "{log_text}");
+
+    let file_list = sor.run(["file", "list", "-r", "run:c101"]);
+    assert_eq!(
+        file_list.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&file_list.stderr)
+    );
+    let list_text = String::from_utf8(file_list.stdout).unwrap();
+    assert!(list_text.contains("src/new.rs"), "{list_text}");
+    assert!(!list_text.contains("old.txt"), "{list_text}");
+
+    let file_before = sor.run(["file", "show", "-r", "run:c101:before", "old.txt"]);
+    assert_eq!(
+        file_before.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&file_before.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(file_before.stdout).unwrap(),
+        "remove me\n"
+    );
+
+    let unknown_run = sor.run(["log", "-r", "run:deadbeef"]);
+    assert_eq!(unknown_run.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&unknown_run.stderr).contains("unknown agent run deadbeef"));
+
+    let amb_run = sor.run(["file", "list", "-r", "run:c1"]);
+    assert_eq!(amb_run.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&amb_run.stderr).contains("ambiguous agent run prefix"));
+
+    // Read-only guarantee: .ord/oplog was never modified.
+    assert_eq!(fs::read(&oplog_path).unwrap(), oplog_before);
 }
