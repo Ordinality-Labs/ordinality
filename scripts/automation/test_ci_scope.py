@@ -48,11 +48,15 @@ def expected_check_outputs(
     rust: bool,
     actions: bool,
     *,
+    linux_rust: bool | None = None,
+    windows_rust: bool | None = None,
     sign_action: bool | None = None,
     fault: bool | None = None,
     no_default: bool | None = None,
     e5: bool | None = None,
 ) -> dict[str, str]:
+    linux_rust = rust if linux_rust is None else linux_rust
+    windows_rust = rust if windows_rust is None else windows_rust
     sign_action = actions if sign_action is None else sign_action
     if not rust:
         fault = False if fault is None else fault
@@ -81,6 +85,8 @@ def expected_check_outputs(
     ]
     return {
         "rust": "true" if rust else "false",
+        "linux_rust": "true" if linux_rust else "false",
+        "windows_rust": "true" if windows_rust else "false",
         "actions": "true" if actions else "false",
         "sign_action": "true" if sign_action else "false",
         "fault": "true" if fault else "false",
@@ -96,6 +102,29 @@ def expected_check_outputs(
     "ci-scope.sh tests need git and bash",
 )
 class CiScopeTest(unittest.TestCase):
+    _template_tmp: tempfile.TemporaryDirectory[str]
+    _template_repo: Path
+    _template_head_sha: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._template_tmp = tempfile.TemporaryDirectory()
+        cls._template_repo = Path(cls._template_tmp.name) / "repo"
+        cls._template_repo.mkdir()
+        git(cls._template_repo, "init")
+        git(cls._template_repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(cls._template_repo, "config", "user.name", "Scope Test")
+        git(cls._template_repo, "config", "user.email", "scope-test@example.invalid")
+        git(cls._template_repo, "config", "commit.gpgsign", "false")
+        (cls._template_repo / "README.md").write_text("init\n", encoding="utf-8")
+        git(cls._template_repo, "add", "README.md")
+        git(cls._template_repo, "commit", "-m", "initial")
+        cls._template_head_sha = git(cls._template_repo, "rev-parse", "HEAD")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._template_tmp.cleanup()
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -124,7 +153,7 @@ class CiScopeTest(unittest.TestCase):
         return {
             key: value
             for key, value in parsed.items()
-            if key in {"rust", "deps", "actions", "action_pins", "automation", "sign_action"}
+            if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "sign_action"}
         }
 
     def run_gha_mode(
@@ -156,6 +185,8 @@ class CiScopeTest(unittest.TestCase):
             if key
             in {
                 "rust",
+                "linux_rust",
+                "windows_rust",
                 "deps",
                 "actions",
                 "action_pins",
@@ -190,34 +221,32 @@ class CiScopeTest(unittest.TestCase):
 
     def init_repo(self) -> tuple[Path, str]:
         repo = self.tmp_root / "repo"
-        repo.mkdir()
-        git(repo, "init")
-        git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(repo, "config", "user.name", "Scope Test")
-        git(repo, "config", "user.email", "scope-test@example.invalid")
-        git(repo, "config", "commit.gpgsign", "false")
-        (repo / "README.md").write_text("init\n", encoding="utf-8")
-        git(repo, "add", "README.md")
-        git(repo, "commit", "-m", "initial")
-        return repo, git(repo, "rev-parse", "HEAD")
+        shutil.copytree(self._template_repo, repo)
+        return repo, self._template_head_sha
 
     def test_classify_stdin_empty_diff_fails_open(self) -> None:
         expected = {
             "rust": "true",
+            "linux_rust": "true",
+            "windows_rust": "true",
             "deps": "true",
             "actions": "true",
             "action_pins": "true",
             "automation": "true",
             "sign_action": "true",
         }
-        self.assertEqual(self.run_classify_stdin("", mode="codeql"), expected)
-        self.assertEqual(self.run_classify_stdin("\n  \n", mode="codeql"), expected)
+        for mode in ("check", "codeql"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.run_classify_stdin("", mode=mode), expected)
+                self.assertEqual(self.run_classify_stdin("\n  \n", mode=mode), expected)
 
     def test_classify_stdin_codeql_workflow_edit_fails_open(self) -> None:
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/codeql.yml\n", mode="codeql"),
             {
                 "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
                 "deps": "false",
                 "actions": "true",
                 "action_pins": "true",
@@ -231,6 +260,8 @@ class CiScopeTest(unittest.TestCase):
             self.run_classify_stdin(".github/codeql/codeql-config.yml\n", mode="codeql"),
             {
                 "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
                 "deps": "false",
                 "actions": "false",
                 "action_pins": "false",
@@ -240,16 +271,18 @@ class CiScopeTest(unittest.TestCase):
         )
 
     def test_classify_stdin_scripts_in_codeql_and_check_modes(self) -> None:
-        for path, expected_check_rust, expected_automation in (
-            ("scripts/check.ps1", "true", "false"),
-            ("scripts/check.sh", "true", "false"),
-            ("scripts/ci-scope.sh", "false", "true"),
+        for path, expected_check_rust, expected_linux, expected_windows, expected_automation in (
+            ("scripts/check.ps1", "true", "false", "true", "false"),
+            ("scripts/check.sh", "true", "true", "false", "false"),
+            ("scripts/ci-scope.sh", "false", "false", "false", "true"),
         ):
             with self.subTest(path=path):
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="codeql"),
                     {
                         "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
                         "deps": "false",
                         "actions": "false",
                         "action_pins": "false",
@@ -261,6 +294,8 @@ class CiScopeTest(unittest.TestCase):
                     self.run_classify_stdin(f"{path}\n", mode="check"),
                     {
                         "rust": expected_check_rust,
+                        "linux_rust": expected_linux,
+                        "windows_rust": expected_windows,
                         "deps": "false",
                         "actions": "false",
                         "action_pins": "false",
@@ -278,6 +313,8 @@ class CiScopeTest(unittest.TestCase):
                     self.run_classify_stdin(f"{rust_script_path}\n", mode="codeql"),
                     {
                         "rust": "true",
+                        "linux_rust": "true",
+                        "windows_rust": "true",
                         "deps": "false",
                         "actions": "false",
                         "action_pins": "false",
@@ -291,6 +328,8 @@ class CiScopeTest(unittest.TestCase):
             self.run_classify_stdin(".github/workflows/check.yml\n", mode="codeql"),
             {
                 "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
                 "deps": "true",
                 "actions": "true",
                 "action_pins": "true",
@@ -302,6 +341,8 @@ class CiScopeTest(unittest.TestCase):
             self.run_classify_stdin(".github/workflows/check.yml\n", mode="check"),
             {
                 "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
                 "deps": "true",
                 "actions": "true",
                 "action_pins": "true",
@@ -313,6 +354,8 @@ class CiScopeTest(unittest.TestCase):
             self.run_classify_stdin("actions/sign/action.yml\n", mode="codeql"),
             {
                 "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
                 "deps": "false",
                 "actions": "true",
                 "action_pins": "true",
@@ -324,6 +367,8 @@ class CiScopeTest(unittest.TestCase):
             self.run_classify_stdin("docs/architecture.md\nREADME.md\n", mode="codeql"),
             {
                 "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
                 "deps": "false",
                 "actions": "false",
                 "action_pins": "false",
@@ -335,6 +380,7 @@ class CiScopeTest(unittest.TestCase):
     def test_classify_stdin_action_pins_and_automation_paths(self) -> None:
         for path, expected_automation in (
             (".github/workflows/privacy-guard.yml", "true"),
+            (".github/actions/demo/action.yml", "false"),
             ("actions/sign/action.yml", "false"),
             ("actions/custom/action.yaml", "false"),
             ("scripts/check-action-pins.py", "true"),
@@ -355,16 +401,18 @@ class CiScopeTest(unittest.TestCase):
                 self.assertEqual(out["action_pins"], "false")
                 self.assertEqual(out["automation"], "true")
 
-        for path in (
-            "scripts/prune-gha-target-caches.py",
-            "scripts/prune-target-cache.py",
-            "scripts/restore-git-mtime.py",
+        for path, expected_check_rust in (
+            ("scripts/prune-gha-target-caches.py", "false"),
+            ("scripts/prune-target-cache.py", "true"),
+            ("scripts/restore-git-mtime.py", "false"),
         ):
             with self.subTest(cache_or_mtime_script=path):
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="check"),
                     {
-                        "rust": "true",
+                        "rust": expected_check_rust,
+                        "linux_rust": expected_check_rust,
+                        "windows_rust": expected_check_rust,
                         "deps": "false",
                         "actions": "false",
                         "action_pins": "false",
@@ -376,6 +424,8 @@ class CiScopeTest(unittest.TestCase):
                     self.run_classify_stdin(f"{path}\n", mode="codeql"),
                     {
                         "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
                         "deps": "false",
                         "actions": "false",
                         "action_pins": "false",
@@ -389,7 +439,9 @@ class CiScopeTest(unittest.TestCase):
                 "scripts/restore-git-mtime.py\nREADME.md\n", mode="check"
             ),
             {
-                "rust": "true",
+                "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
                 "deps": "false",
                 "actions": "false",
                 "action_pins": "false",
@@ -402,12 +454,16 @@ class CiScopeTest(unittest.TestCase):
             ".github/workflows/privacy-guard.yml\n", mode="check"
         )
         self.assertEqual(workflow_only["rust"], "false")
+        self.assertEqual(workflow_only["linux_rust"], "false")
+        self.assertEqual(workflow_only["windows_rust"], "false")
         self.assertEqual(workflow_only["deps"], "false")
 
         automation_only = self.run_classify_stdin(
             "scripts/automation/test_githooks.py\n", mode="check"
         )
         self.assertEqual(automation_only["rust"], "false")
+        self.assertEqual(automation_only["linux_rust"], "false")
+        self.assertEqual(automation_only["windows_rust"], "false")
         self.assertEqual(automation_only["deps"], "false")
 
         for path in (
@@ -420,6 +476,8 @@ class CiScopeTest(unittest.TestCase):
                         self.run_classify_stdin(f"{path}\n", mode=mode),
                         {
                             "rust": "false",
+                            "linux_rust": "false",
+                            "windows_rust": "false",
                             "deps": "false",
                             "actions": "false",
                             "action_pins": "false",
@@ -441,6 +499,8 @@ class CiScopeTest(unittest.TestCase):
                         self.run_classify_stdin(f"{path}\n", mode=mode),
                         {
                             "rust": "false",
+                            "linux_rust": "false",
+                            "windows_rust": "false",
                             "deps": "false",
                             "actions": "false",
                             "action_pins": "false",
@@ -454,7 +514,9 @@ class CiScopeTest(unittest.TestCase):
             (
                 "scripts/diff-pe-summary.py",
                 {
-                    "rust": "true",
+                    "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -463,6 +525,8 @@ class CiScopeTest(unittest.TestCase):
                 },
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -474,6 +538,8 @@ class CiScopeTest(unittest.TestCase):
                 ".mergify.yml",
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -482,6 +548,8 @@ class CiScopeTest(unittest.TestCase):
                 },
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -493,6 +561,8 @@ class CiScopeTest(unittest.TestCase):
                 ".github/workflows/check.yml",
                 {
                     "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "true",
                     "deps": "true",
                     "actions": "true",
                     "action_pins": "true",
@@ -501,6 +571,8 @@ class CiScopeTest(unittest.TestCase):
                 },
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "true",
                     "actions": "true",
                     "action_pins": "true",
@@ -512,6 +584,8 @@ class CiScopeTest(unittest.TestCase):
                 ".github/workflows/gitleaks.yml",
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "true",
                     "action_pins": "true",
@@ -520,6 +594,8 @@ class CiScopeTest(unittest.TestCase):
                 },
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "true",
                     "action_pins": "true",
@@ -531,6 +607,8 @@ class CiScopeTest(unittest.TestCase):
                 ".github/workflows/privacy-guard.yml",
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "true",
                     "action_pins": "true",
@@ -539,6 +617,8 @@ class CiScopeTest(unittest.TestCase):
                 },
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "true",
                     "action_pins": "true",
@@ -550,6 +630,8 @@ class CiScopeTest(unittest.TestCase):
                 ".github/workflows/codeql.yml",
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "true",
                     "action_pins": "true",
@@ -558,6 +640,8 @@ class CiScopeTest(unittest.TestCase):
                 },
                 {
                     "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "true",
                     "deps": "false",
                     "actions": "true",
                     "action_pins": "true",
@@ -569,6 +653,8 @@ class CiScopeTest(unittest.TestCase):
                 "scripts/cargo-env.sh",
                 {
                     "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -577,6 +663,8 @@ class CiScopeTest(unittest.TestCase):
                 },
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -588,6 +676,8 @@ class CiScopeTest(unittest.TestCase):
                 "scripts/check-action-pins.py",
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "true",
@@ -596,6 +686,8 @@ class CiScopeTest(unittest.TestCase):
                 },
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "true",
@@ -607,6 +699,8 @@ class CiScopeTest(unittest.TestCase):
                 ".github/workflows/ruleset-drift.yml",
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "true",
                     "action_pins": "true",
@@ -615,6 +709,8 @@ class CiScopeTest(unittest.TestCase):
                 },
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "true",
                     "action_pins": "true",
@@ -626,6 +722,8 @@ class CiScopeTest(unittest.TestCase):
                 ".github/codeql/codeql-config.yml",
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -634,6 +732,8 @@ class CiScopeTest(unittest.TestCase):
                 },
                 {
                     "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "true",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -660,6 +760,8 @@ class CiScopeTest(unittest.TestCase):
             self.run_classify_stdin(".github/workflows/sample.yml\n", mode="check"),
             {
                 "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
                 "deps": "false",
                 "actions": "true",
                 "action_pins": "true",
@@ -667,6 +769,125 @@ class CiScopeTest(unittest.TestCase):
                 "sign_action": "false",
             },
         )
+
+    def test_classify_stdin_excluded_non_rust_paths_in_check_mode(self) -> None:
+        excluded_cases = (
+            (".githooks/pre-commit", "false", "false", "true"),
+            (".githooks/pre-push", "false", "false", "true"),
+            (".github/dependabot.yml", "false", "false", "false"),
+            (".github/hooks/example.sh", "false", "false", "false"),
+            (".github/codeql/codeql-config.yml", "false", "false", "true"),
+            (".gitleaks.toml", "false", "false", "false"),
+            ("sidecars/sentry-telemetry/src/main.rs", "false", "false", "false"),
+            ("sidecars/sentry-telemetry/Cargo.toml", "true", "false", "false"),
+            ("scripts/check-action-pins.py", "false", "true", "true"),
+            ("scripts/diff-pe-summary.py", "false", "false", "true"),
+            ("scripts/install-hooks.ps1", "false", "false", "false"),
+            ("scripts/install-hooks.sh", "false", "false", "false"),
+            ("scripts/privacy-guard.py", "false", "false", "true"),
+            ("scripts/prune-gha-target-caches.py", "false", "false", "true"),
+            ("scripts/restore-git-mtime.py", "false", "false", "true"),
+            ("scripts/update-third-party-notice.py", "false", "false", "false"),
+        )
+        for path, expected_deps, expected_pins, expected_automation in excluded_cases:
+            with self.subTest(path=path):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{path}\n", mode="check"),
+                    {
+                        "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
+                        "deps": expected_deps,
+                        "actions": "false",
+                        "action_pins": expected_pins,
+                        "automation": expected_automation,
+                        "sign_action": "false",
+                    },
+                )
+
+        # CodeQL mode must continue analyzing sidecar and CodeQL config paths.
+        for path in (
+            "sidecars/sentry-telemetry/src/main.rs",
+            ".github/codeql/codeql-config.yml",
+        ):
+            with self.subTest(codeql_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="codeql")
+                self.assertEqual(out["rust"], "true")
+                self.assertEqual(out["linux_rust"], "true")
+                self.assertEqual(out["windows_rust"], "true")
+
+    def test_classify_stdin_os_scoped_scripts_and_mixed_diffs(self) -> None:
+        linux_only_paths = (
+            ("scripts/check.sh", "false"),
+            ("scripts/cargo-env.sh", "true"),
+            ("scripts/sccache-probe.sh", "false"),
+        )
+        for path, expected_automation in linux_only_paths:
+            with self.subTest(linux_only=path):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{path}\n", mode="check"),
+                    {
+                        "rust": "true",
+                        "linux_rust": "true",
+                        "windows_rust": "false",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": expected_automation,
+                        "sign_action": "false",
+                    },
+                )
+
+        self.assertEqual(
+            self.run_classify_stdin("scripts/check.ps1\n", mode="check"),
+            {
+                "rust": "true",
+                "linux_rust": "false",
+                "windows_rust": "true",
+                "deps": "false",
+                "actions": "false",
+                "action_pins": "false",
+                "automation": "false",
+                "sign_action": "false",
+            },
+        )
+
+        # Mixed Linux + Windows diff sets both OS flags and rust=true.
+        self.assertEqual(
+            self.run_classify_stdin(
+                "scripts/check.sh\nscripts/check.ps1\n", mode="check"
+            ),
+            {
+                "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
+                "deps": "false",
+                "actions": "false",
+                "action_pins": "false",
+                "automation": "false",
+                "sign_action": "false",
+            },
+        )
+
+        # Shared runtime scripts and unknown files fail open to both OSes.
+        for path, expected_automation in (
+            ("scripts/prune-target-cache.py", "true"),
+            ("scripts/unclassified-new-helper.sh", "false"),
+        ):
+            with self.subTest(both_os=path):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{path}\n", mode="check"),
+                    {
+                        "rust": "true",
+                        "linux_rust": "true",
+                        "windows_rust": "true",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": expected_automation,
+                        "sign_action": "false",
+                    },
+                )
 
     def test_classify_stdin_check_mode_tightened_exclusions_and_policy_scope(self) -> None:
         excluded_automation_paths = (
@@ -681,6 +902,8 @@ class CiScopeTest(unittest.TestCase):
             with self.subTest(excluded_automation_path=path):
                 out = self.run_classify_stdin(f"{path}\n", mode="check")
                 self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["linux_rust"], "false")
+                self.assertEqual(out["windows_rust"], "false")
                 self.assertEqual(out["deps"], "false")
                 self.assertEqual(out["automation"], "true")
 
@@ -716,6 +939,8 @@ class CiScopeTest(unittest.TestCase):
             with self.subTest(excluded_non_rust_path=path):
                 out = self.run_classify_stdin(f"{path}\n", mode="check")
                 self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["linux_rust"], "false")
+                self.assertEqual(out["windows_rust"], "false")
                 self.assertEqual(out["deps"], "false")
 
         for policy_path in ("deny.toml", "supply-chain/approved-graph.toml"):
@@ -724,6 +949,8 @@ class CiScopeTest(unittest.TestCase):
                     self.run_classify_stdin(f"{policy_path}\n", mode="check"),
                     {
                         "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
                         "deps": "true",
                         "actions": "false",
                         "action_pins": "false",
@@ -748,7 +975,6 @@ class CiScopeTest(unittest.TestCase):
             "rust-toolchain.toml",
             "artifacts/m5-handoff/m5-handoff-packet.schema.json",
             "crates/pqvcs-kernel/src/lib.rs",
-            "sidecars/sentry-telemetry/src/main.rs",
             "new-top-level/file.txt",
         )
         for path in required_rust_paths:
@@ -922,19 +1148,30 @@ class CiScopeTest(unittest.TestCase):
 
     def test_schedule_and_workflow_dispatch_fail_open(self) -> None:
         repo, head = self.init_repo()
-        for event in ("schedule", "workflow_dispatch"):
-            with self.subTest(event=event):
-                out = self.run_gha_mode(
-                    repo,
-                    {
-                        "EVENT_NAME": event,
-                        "BASE_SHA": head,
-                        "HEAD_SHA": head,
-                    },
-                )
-                self.assertEqual(
-                    out, {"rust": "true", "actions": "true", "sign_action": "true"}
-                )
+        for mode in ("check", "codeql"):
+            for event in ("schedule", "workflow_dispatch"):
+                with self.subTest(mode=mode, event=event):
+                    out = self.run_gha_mode(
+                        repo,
+                        {
+                            "EVENT_NAME": event,
+                            "BASE_SHA": head,
+                            "HEAD_SHA": head,
+                        },
+                        mode=mode,
+                    )
+                    expected = (
+                        expected_check_outputs(True, True)
+                        if mode == "check"
+                        else {
+                            "rust": "true",
+                            "linux_rust": "true",
+                            "windows_rust": "true",
+                            "actions": "true",
+                            "sign_action": "true",
+                        }
+                    )
+                    self.assertEqual(out, expected)
 
     def test_push_zero_before_sha_and_force_push_fail_open(self) -> None:
         repo, base = self.init_repo()
@@ -954,7 +1191,14 @@ class CiScopeTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            normal, {"rust": "false", "actions": "false", "sign_action": "false"}
+            normal,
+            {
+                "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
+                "actions": "false",
+                "sign_action": "false",
+            },
         )
 
         # All-zero before SHA fails open.
@@ -968,7 +1212,14 @@ class CiScopeTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            zero_before, {"rust": "true", "actions": "true", "sign_action": "true"}
+            zero_before,
+            {
+                "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
+                "actions": "true",
+                "sign_action": "true",
+            },
         )
 
         # Force push fails open even when diff looks docs-only.
@@ -982,7 +1233,14 @@ class CiScopeTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            forced, {"rust": "true", "actions": "true", "sign_action": "true"}
+            forced,
+            {
+                "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
+                "actions": "true",
+                "sign_action": "true",
+            },
         )
 
         # Empty diff (base == head) fails open.
@@ -996,7 +1254,14 @@ class CiScopeTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            empty, {"rust": "true", "actions": "true", "sign_action": "true"}
+            empty,
+            {
+                "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
+                "actions": "true",
+                "sign_action": "true",
+            },
         )
 
     def test_push_workflow_edit_runs_actions_only(self) -> None:
@@ -1018,7 +1283,14 @@ class CiScopeTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            out, {"rust": "false", "actions": "true", "sign_action": "true"}
+            out,
+            {
+                "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
+                "actions": "true",
+                "sign_action": "true",
+            },
         )
 
     def test_gh_api_fallback_and_300_file_ceiling(self) -> None:
@@ -1044,14 +1316,28 @@ class CiScopeTest(unittest.TestCase):
         stub_output.write_text(".github/workflows/check.yml\t\n", encoding="utf-8")
         under = self.run_gha_mode(repo, base_env)
         self.assertEqual(
-            under, {"rust": "false", "actions": "true", "sign_action": "true"}
+            under,
+            {
+                "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
+                "actions": "true",
+                "sign_action": "true",
+            },
         )
 
         # Rename from Rust file to docs via previous_filename still triggers rust=true.
         stub_output.write_text("docs/moved.md\tcrates/pqvcs-kernel/src/lib.rs\n", encoding="utf-8")
         renamed = self.run_gha_mode(repo, base_env)
         self.assertEqual(
-            renamed, {"rust": "true", "actions": "false", "sign_action": "false"}
+            renamed,
+            {
+                "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
+                "actions": "false",
+                "sign_action": "false",
+            },
         )
 
         # Exactly 300 files hits compare ceiling and fails open.
@@ -1061,7 +1347,14 @@ class CiScopeTest(unittest.TestCase):
         )
         ceiling = self.run_gha_mode(repo, base_env)
         self.assertEqual(
-            ceiling, {"rust": "true", "actions": "true", "sign_action": "true"}
+            ceiling,
+            {
+                "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
+                "actions": "true",
+                "sign_action": "true",
+            },
         )
 
     def test_check_mode_push_docs_only_and_fail_open(self) -> None:
@@ -1152,6 +1445,79 @@ class CiScopeTest(unittest.TestCase):
         )
         self.assertEqual(wf_out, expected_check_outputs(True, True))
 
+    def test_check_mode_gha_os_scoped_and_excluded_paths(self) -> None:
+        repo, base = self.init_repo()
+
+        # Excluded non-Rust file skips both OS Rust matrices.
+        (repo / ".gitleaks.toml").write_text("title = 'test'\n", encoding="utf-8")
+        git(repo, "add", ".gitleaks.toml")
+        git(repo, "commit", "-m", "edit gitleaks config")
+        non_rust_head = git(repo, "rev-parse", "HEAD")
+        self.assertEqual(
+            self.run_gha_mode(
+                repo,
+                {
+                    "EVENT_NAME": "pull_request",
+                    "BASE_SHA": base,
+                    "HEAD_SHA": non_rust_head,
+                },
+                mode="check",
+            ),
+            expected_check_outputs(False, False),
+        )
+
+        # Windows-only script triggers only windows_rust.
+        scripts_dir = repo / "scripts"
+        scripts_dir.mkdir(parents=True)
+        (scripts_dir / "check.ps1").write_text("Write-Host ok\n", encoding="utf-8")
+        git(repo, "add", "scripts/check.ps1")
+        git(repo, "commit", "-m", "edit windows check script")
+        win_head = git(repo, "rev-parse", "HEAD")
+        self.assertEqual(
+            self.run_gha_mode(
+                repo,
+                {
+                    "EVENT_NAME": "pull_request",
+                    "BASE_SHA": non_rust_head,
+                    "HEAD_SHA": win_head,
+                },
+                mode="check",
+            ),
+            expected_check_outputs(True, False, linux_rust=False, windows_rust=True),
+        )
+
+        # Linux-only script triggers only linux_rust.
+        (scripts_dir / "check.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        git(repo, "add", "scripts/check.sh")
+        git(repo, "commit", "-m", "edit linux check script")
+        linux_head = git(repo, "rev-parse", "HEAD")
+        self.assertEqual(
+            self.run_gha_mode(
+                repo,
+                {
+                    "EVENT_NAME": "pull_request",
+                    "BASE_SHA": win_head,
+                    "HEAD_SHA": linux_head,
+                },
+                mode="check",
+            ),
+            expected_check_outputs(True, False, linux_rust=True, windows_rust=False),
+        )
+
+        # Cumulative diff across both scripts sets both OS flags.
+        self.assertEqual(
+            self.run_gha_mode(
+                repo,
+                {
+                    "EVENT_NAME": "pull_request",
+                    "BASE_SHA": non_rust_head,
+                    "HEAD_SHA": linux_head,
+                },
+                mode="check",
+            ),
+            expected_check_outputs(True, False, linux_rust=True, windows_rust=True),
+        )
+
     def test_check_mode_gha_policy_only_changes_trigger_rust_for_linux_static(self) -> None:
         repo, base = self.init_repo()
         (repo / "deny.toml").write_text("[graph]\nall-features = true\n", encoding="utf-8")
@@ -1189,12 +1555,54 @@ class CiScopeTest(unittest.TestCase):
         bin_dir.mkdir()
         config_path = bin_dir / "config.json"
         log_path = bin_dir / "calls.log"
+        jq_bin = shutil.which("jq")
+        if jq_bin and shutil.which("sh"):
+            write_executable(
+                bin_dir / "gh",
+                f"""#!/bin/sh
+set -eu
+if [ "$#" -lt 2 ] || [ "$1" != "api" ]; then
+    exit 2
+fi
+endpoint="$2"
+shift 2
+jq_expr=""
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--jq" ] && [ "$#" -ge 2 ]; then
+        jq_expr="$2"
+        shift 2
+    else
+        shift
+    fi
+done
+if [ -n "${{GH_API_LOG:-}}" ]; then
+    printf '%s\\n' "$endpoint" >> "$GH_API_LOG"
+fi
+entry_json="$("{jq_bin}" -c --arg ep "$endpoint" '(to_entries | map(select(.key as $k | $ep | startswith($k))) | .[0].value) // null' "$GH_API_CONFIG")"
+if [ "$entry_json" = "null" ] || [ -z "$entry_json" ]; then
+    exit 1
+fi
+case "$entry_json" in
+    *'"exit_code"'*)
+        exit_code="$(printf '%s' "$entry_json" | "{jq_bin}" -r '.exit_code // 0')"
+        if [ "$exit_code" != "0" ]; then
+            exit "$exit_code"
+        fi
+        ;;
+esac
+if [ -n "$jq_expr" ]; then
+    printf '%s' "$entry_json" | "{jq_bin}" -r "(.json // {{}}) | ($jq_expr)"
+else
+    printf '%s' "$entry_json" | "{jq_bin}" -r '.json // {{}}'
+fi
+""",
+            )
+            return bin_dir, config_path, log_path
+
         stub_py = bin_dir / "gh_stub.py"
         stub_py.write_text(
             """import json
 import os
-import shutil
-import subprocess
 import sys
 
 args = sys.argv[1:]
@@ -1202,15 +1610,6 @@ if len(args) < 2 or args[0] != "api":
     sys.exit(2)
 
 endpoint = args[1]
-jq_expr = None
-i = 2
-while i < len(args):
-    if args[i] == "--jq" and i + 1 < len(args):
-        jq_expr = args[i + 1]
-        i += 2
-    else:
-        i += 1
-
 log_path = os.environ.get("GH_API_LOG")
 if log_path:
     with open(log_path, "a", encoding="utf-8") as handle:
@@ -1233,18 +1632,6 @@ if exit_code != 0:
     sys.exit(exit_code)
 
 payload = entry.get("json", {})
-jq_bin = shutil.which("jq")
-if jq_expr is not None and jq_bin:
-    proc = subprocess.run(
-        [jq_bin, "-r", jq_expr],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-    )
-    sys.stdout.write(proc.stdout)
-    sys.stderr.write(proc.stderr)
-    sys.exit(proc.returncode)
-
 if "workflow_runs" in payload:
     run_id = os.environ.get("CURRENT_RUN_ID", "")
     selected = ""
@@ -1359,7 +1746,13 @@ elif "files" in payload:
                 expected = (
                     expected_check_outputs(True, False)
                     if mode == "check"
-                    else {"rust": "true", "actions": "false", "sign_action": "false"}
+                    else {
+                        "rust": "true",
+                        "linux_rust": "true",
+                        "windows_rust": "true",
+                        "actions": "false",
+                        "sign_action": "false",
+                    }
                 )
                 self.assertEqual(out, expected)
                 logged = log_path.read_text(encoding="utf-8").strip().splitlines()
@@ -1433,7 +1826,14 @@ elif "files" in payload:
             mode="codeql",
         )
         self.assertEqual(
-            out, {"rust": "true", "actions": "true", "sign_action": "true"}
+            out,
+            {
+                "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
+                "actions": "true",
+                "sign_action": "true",
+            },
         )
 
     def test_main_push_cumulative_diff_skips_failed_run_and_allows_clean_docs_skip(
@@ -1542,7 +1942,13 @@ elif "files" in payload:
                 expected_clean = (
                     expected_check_outputs(False, False)
                     if mode == "check"
-                    else {"rust": "false", "actions": "false", "sign_action": "false"}
+                    else {
+                        "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
+                        "actions": "false",
+                        "sign_action": "false",
+                    }
                 )
                 self.assertEqual(clean_docs, expected_clean)
 
@@ -1800,6 +2206,63 @@ elif "files" in payload:
                         f"{job_name} Classify changed paths step missing: {expected}",
                     )
 
+    def test_check_workflow_gates_on_os_scoped_rust_outputs(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        def job_block(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            return match.group(1)
+
+        self.assertIn(
+            "linux_rust: ${{ steps.scope.outputs.linux_rust }}",
+            job_block("linux_scope"),
+        )
+        self.assertIn(
+            "windows_rust: ${{ steps.scope.outputs.windows_rust }}",
+            job_block("windows_scope"),
+        )
+
+        for job_name in ("linux_build", "linux_static", "linux_secondary", "linux_shard"):
+            with self.subTest(linux_job=job_name):
+                self.assertIn(
+                    "if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true'",
+                    job_block(job_name),
+                )
+
+        for job_name in (
+            "windows_build",
+            "windows_fault_build",
+            "windows_static",
+            "windows_secondary",
+            "windows_fault",
+            "windows_shard",
+        ):
+            with self.subTest(windows_job=job_name):
+                self.assertIn(
+                    "if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true'",
+                    job_block(job_name),
+                )
+
+        linux_gate = job_block("linux")
+        self.assertIn(
+            "LINUX_SCOPE_LINUX_RUST: ${{ needs.linux_scope.outputs.linux_rust }}",
+            linux_gate,
+        )
+        self.assertNotIn("needs.linux_scope.outputs.rust", linux_gate)
+
+        windows_gate = job_block("windows")
+        self.assertIn(
+            "WINDOWS_SCOPE_WINDOWS_RUST: ${{ needs.windows_scope.outputs.windows_rust }}",
+            windows_gate,
+        )
+        self.assertNotIn("needs.windows_scope.outputs.rust", windows_gate)
+
     def test_check_workflow_runs_linux_automation_in_parallel_with_linux_scope(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
@@ -1848,7 +2311,7 @@ elif "files" in payload:
             auto_lines,
         )
         self.assertIn("- name: Test worker helpers", auto_lines)
-        self.assertIn("run: python3 -m unittest discover -s scripts/automation", auto_lines)
+        self.assertIn("run: python3 scripts/automation/run_tests.py", auto_lines)
         self.assertIn("- name: Test M8 lab harness", auto_lines)
         self.assertIn(
             "run: python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'",
@@ -1899,7 +2362,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "true",
-                    "LINUX_SCOPE_RUST": "",
+                    "LINUX_SCOPE_LINUX_RUST": "",
                     "LINUX_SCOPE_ACTIONS": "",
                     "LINUX_SCOPE_SIGN_ACTION": "",
                     "LINUX_AUTOMATION_RESULT": "skipped",
@@ -1917,7 +2380,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "false",
+                    "LINUX_SCOPE_LINUX_RUST": "false",
                     "LINUX_SCOPE_ACTIONS": "false",
                     "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "success",
@@ -1935,7 +2398,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "false",
+                    "LINUX_SCOPE_LINUX_RUST": "false",
                     "LINUX_SCOPE_ACTIONS": "true",
                     "LINUX_SCOPE_SIGN_ACTION": "true",
                     "LINUX_AUTOMATION_RESULT": "success",
@@ -1953,7 +2416,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "false",
+                    "LINUX_SCOPE_LINUX_RUST": "false",
                     "LINUX_SCOPE_ACTIONS": "true",
                     "LINUX_SCOPE_SIGN_ACTION": "true",
                     "LINUX_AUTOMATION_RESULT": "success",
@@ -1971,7 +2434,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "false",
+                    "LINUX_SCOPE_LINUX_RUST": "false",
                     "LINUX_SCOPE_ACTIONS": "false",
                     "LINUX_SCOPE_SIGN_ACTION": "true",
                     "LINUX_AUTOMATION_RESULT": "success",
@@ -1989,7 +2452,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "false",
+                    "LINUX_SCOPE_LINUX_RUST": "false",
                     "LINUX_SCOPE_ACTIONS": "false",
                     "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "failure",
@@ -2007,7 +2470,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "false",
+                    "LINUX_SCOPE_LINUX_RUST": "false",
                     "LINUX_SCOPE_ACTIONS": "false",
                     "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "cancelled",
@@ -2025,7 +2488,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "false",
+                    "LINUX_SCOPE_LINUX_RUST": "false",
                     "LINUX_SCOPE_ACTIONS": "false",
                     "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "skipped",
@@ -2043,7 +2506,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "true",
+                    "LINUX_SCOPE_LINUX_RUST": "true",
                     "LINUX_SCOPE_ACTIONS": "false",
                     "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_SCOPE_FAULT": "true",
@@ -2065,7 +2528,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "true",
+                    "LINUX_SCOPE_LINUX_RUST": "true",
                     "LINUX_SCOPE_ACTIONS": "false",
                     "LINUX_SCOPE_SIGN_ACTION": "true",
                     "LINUX_SCOPE_FAULT": "true",
@@ -2087,7 +2550,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "true",
+                    "LINUX_SCOPE_LINUX_RUST": "true",
                     "LINUX_SCOPE_ACTIONS": "false",
                     "LINUX_SCOPE_SIGN_ACTION": "true",
                     "LINUX_SCOPE_FAULT": "true",
@@ -2109,7 +2572,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "true",
+                    "LINUX_SCOPE_LINUX_RUST": "true",
                     "LINUX_SCOPE_ACTIONS": "false",
                     "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_SCOPE_FAULT": "true",
@@ -2358,20 +2821,20 @@ elif "files" in payload:
     def test_check_mode_pr_fail_closed_triggers_and_graph_errors(self) -> None:
         repo, base = self.init_workspace_repo()
         fail_closed_cases = (
-            ("root_cargo_toml", "Cargo.toml", False),
-            ("cargo_lock", "Cargo.lock", False),
-            ("rust_toolchain", "rust-toolchain.toml", False),
-            ("cargo_config", ".cargo/config.toml", False),
-            ("deny_toml", "deny.toml", False),
-            ("supply_chain", "supply-chain/approved-graph.toml", False),
-            ("check_sh", "scripts/check.sh", False),
-            ("check_ps1", "scripts/check.ps1", False),
-            ("check_workflow", ".github/workflows/check.yml", True),
-            ("sidecar", "sidecars/sentry-telemetry/src/main.rs", False),
-            ("unknown_crate_dir", "crates/pqvcs-unknown/src/lib.rs", False),
-            ("unknown_top_level", "new-top-level/file.txt", False),
+            ("root_cargo_toml", "Cargo.toml", False, True, True),
+            ("cargo_lock", "Cargo.lock", False, True, True),
+            ("rust_toolchain", "rust-toolchain.toml", False, True, True),
+            ("cargo_config", ".cargo/config.toml", False, True, True),
+            ("deny_toml", "deny.toml", False, True, True),
+            ("supply_chain", "supply-chain/approved-graph.toml", False, True, True),
+            ("check_sh", "scripts/check.sh", False, True, False),
+            ("check_ps1", "scripts/check.ps1", False, False, True),
+            ("check_workflow", ".github/workflows/check.yml", True, True, True),
+            ("sidecar_other", "sidecars/other/src/main.rs", False, True, True),
+            ("unknown_crate_dir", "crates/pqvcs-unknown/src/lib.rs", False, True, True),
+            ("unknown_top_level", "new-top-level/file.txt", False, True, True),
         )
-        for idx, (label, rel_path, exp_actions) in enumerate(fail_closed_cases):
+        for idx, (label, rel_path, exp_actions, exp_linux_rust, exp_windows_rust) in enumerate(fail_closed_cases):
             with self.subTest(case=label):
                 git(repo, "checkout", "-B", f"fc-{idx}", base)
                 target = repo / rel_path
@@ -2398,6 +2861,8 @@ elif "files" in payload:
                     expected_check_outputs(
                         True,
                         exp_actions,
+                        linux_rust=exp_linux_rust,
+                        windows_rust=exp_windows_rust,
                         sign_action=rel_path in {
                             "Cargo.toml",
                             "Cargo.lock",
@@ -2526,7 +2991,7 @@ elif "files" in payload:
 
         linux_secondary = job_body("linux_secondary")
         self.assertIn(
-            "if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.rust == 'true' && (needs.linux_scope.outputs.fault == 'true' || needs.linux_scope.outputs.no_default == 'true' || needs.linux_scope.outputs.e5 == 'true')",
+            "if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true' && (needs.linux_scope.outputs.fault == 'true' || needs.linux_scope.outputs.no_default == 'true' || needs.linux_scope.outputs.e5 == 'true')",
             linux_secondary,
         )
         self.assertIn(
@@ -2536,7 +3001,7 @@ elif "files" in payload:
 
         windows_secondary = job_body("windows_secondary")
         self.assertIn(
-            "if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true' && (needs.windows_scope.outputs.no_default == 'true' || needs.windows_scope.outputs.e5 == 'true')",
+            "if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && (needs.windows_scope.outputs.no_default == 'true' || needs.windows_scope.outputs.e5 == 'true')",
             windows_secondary,
         )
         self.assertIn(
@@ -2546,7 +3011,7 @@ elif "files" in payload:
 
         for job_name in ("windows_fault_build", "windows_fault"):
             self.assertIn(
-                "if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true' && needs.windows_scope.outputs.fault == 'true'",
+                "if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && needs.windows_scope.outputs.fault == 'true'",
                 job_body(job_name),
             )
 
@@ -2569,7 +3034,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "true",
+                    "LINUX_SCOPE_LINUX_RUST": "true",
                     "LINUX_SCOPE_ACTIONS": "false",
                     "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_SCOPE_FAULT": "false",
@@ -2591,7 +3056,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "true",
+                    "LINUX_SCOPE_LINUX_RUST": "true",
                     "LINUX_SCOPE_ACTIONS": "false",
                     "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_SCOPE_FAULT": "false",
@@ -2613,7 +3078,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "true",
+                    "LINUX_SCOPE_LINUX_RUST": "true",
                     "LINUX_SCOPE_ACTIONS": "false",
                     "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_SCOPE_FAULT": "false",
@@ -2635,7 +3100,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "true",
+                    "LINUX_SCOPE_LINUX_RUST": "true",
                     "LINUX_SCOPE_ACTIONS": "false",
                     "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_SCOPE_FAULT": "true",
@@ -2657,7 +3122,7 @@ elif "files" in payload:
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_RUST": "true",
+                    "LINUX_SCOPE_LINUX_RUST": "true",
                     "LINUX_SCOPE_ACTIONS": "false",
                     "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_SCOPE_FAULT": "",
@@ -2721,7 +3186,7 @@ elif "files" in payload:
                 {
                     "WINDOWS_SCOPE_RESULT": "success",
                     "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_RUST": "true",
+                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
                     "WINDOWS_SCOPE_FAULT": "false",
                     "WINDOWS_SCOPE_NO_DEFAULT": "false",
                     "WINDOWS_SCOPE_E5": "false",
@@ -2740,7 +3205,7 @@ elif "files" in payload:
                 {
                     "WINDOWS_SCOPE_RESULT": "success",
                     "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_RUST": "true",
+                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
                     "WINDOWS_SCOPE_FAULT": "false",
                     "WINDOWS_SCOPE_NO_DEFAULT": "false",
                     "WINDOWS_SCOPE_E5": "true",
@@ -2759,7 +3224,7 @@ elif "files" in payload:
                 {
                     "WINDOWS_SCOPE_RESULT": "success",
                     "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_RUST": "true",
+                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
                     "WINDOWS_SCOPE_FAULT": "false",
                     "WINDOWS_SCOPE_NO_DEFAULT": "false",
                     "WINDOWS_SCOPE_E5": "true",
@@ -2778,7 +3243,7 @@ elif "files" in payload:
                 {
                     "WINDOWS_SCOPE_RESULT": "success",
                     "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_RUST": "true",
+                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
                     "WINDOWS_SCOPE_FAULT": "true",
                     "WINDOWS_SCOPE_NO_DEFAULT": "true",
                     "WINDOWS_SCOPE_E5": "true",
@@ -2797,7 +3262,7 @@ elif "files" in payload:
                 {
                     "WINDOWS_SCOPE_RESULT": "success",
                     "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_RUST": "true",
+                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
                     "WINDOWS_SCOPE_FAULT": "false",
                     "WINDOWS_SCOPE_NO_DEFAULT": "false",
                     "WINDOWS_SCOPE_E5": "false",
@@ -2816,7 +3281,7 @@ elif "files" in payload:
                 {
                     "WINDOWS_SCOPE_RESULT": "success",
                     "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_RUST": "true",
+                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
                     "WINDOWS_SCOPE_FAULT": "false",
                     "WINDOWS_SCOPE_NO_DEFAULT": "false",
                     "WINDOWS_SCOPE_E5": "false",
@@ -2837,7 +3302,7 @@ elif "files" in payload:
                 {
                     "WINDOWS_SCOPE_RESULT": "success",
                     "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_RUST": "true",
+                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
                     "WINDOWS_SCOPE_FAULT": "false",
                     "WINDOWS_SCOPE_NO_DEFAULT": "false",
                     "WINDOWS_SCOPE_E5": "false",
@@ -2858,7 +3323,7 @@ elif "files" in payload:
                 {
                     "WINDOWS_SCOPE_RESULT": "success",
                     "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_RUST": "true",
+                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
                     "WINDOWS_SCOPE_FAULT": "",
                     "WINDOWS_SCOPE_NO_DEFAULT": "",
                     "WINDOWS_SCOPE_E5": "",
