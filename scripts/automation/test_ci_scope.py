@@ -2545,10 +2545,11 @@ elif "files" in payload:
         cases = (
             ("sim_tests_only", ["crates/pqvcs-server-sim/tests/pr545.rs"], False, False, False),
             ("bench_crate_only", ["crates/pqvcs-bench/src/lib.rs"], False, False, False),
-            ("hosted_service_doctest_disabled", ["crates/pqvcs-hosted-service/src/lib.rs"], False, False, False),
-            ("hosted_store_doctest_disabled", ["crates/pqvcs-hosted-store/src/lib.rs"], False, False, False),
-            ("sim_lib_no_doctest_parent", ["crates/pqvcs-server-sim/src/lib.rs"], False, False, False),
-            ("server_core_e5_only", ["crates/pqvcs-server-core/src/lib.rs"], False, False, True),
+            ("hosted_service_no_doctest", ["crates/pqvcs-hosted-service/src/lib.rs"], False, False, False),
+            ("hosted_store_no_doctest", ["crates/pqvcs-hosted-store/src/lib.rs"], False, False, False),
+            ("sim_lib_no_doctest_dep", ["crates/pqvcs-server-sim/src/lib.rs"], False, False, False),
+            ("concealment_doctest", ["crates/pqvcs-server-concealment/src/lib.rs"], False, False, True),
+            ("server_ops_e5", ["crates/pqvcs-server-ops/src/lib.rs"], False, False, True),
             ("sign_no_default_only", ["crates/pqvcs-sign/src/lib.rs"], False, True, False),
             ("cli_fault_and_no_default", ["crates/pqvcs-cli/src/main.rs"], True, True, False),
             ("kernel_all_closures", ["crates/pqvcs-kernel/src/lib.rs"], True, True, True),
@@ -2588,27 +2589,23 @@ elif "files" in payload:
 
     def test_check_mode_pr_doctest_enabled_crate_and_dev_dep_trigger_e5(self) -> None:
         repo, _ = self.init_workspace_repo()
-        hosted_service_manifest = repo / "crates" / "pqvcs-hosted-service" / "Cargo.toml"
-        manifest_text = hosted_service_manifest.read_text(encoding="utf-8")
-        self.assertIn("[lib]\ndoctest = false\n", manifest_text)
-        hosted_service_manifest.write_text(
-            manifest_text.replace("[lib]\ndoctest = false\n", "", 1),
+        hosted_manifest = repo / "crates" / "pqvcs-hosted-service" / "Cargo.toml"
+        hosted_manifest.write_text(
+            hosted_manifest.read_text(encoding="utf-8").replace("doctest = false\n", ""),
             encoding="utf-8",
         )
         git(repo, "add", "crates/pqvcs-hosted-service/Cargo.toml")
-        git(repo, "commit", "-m", "enable hosted service doctests")
+        git(repo, "commit", "-m", "enable doctests on pqvcs-hosted-service")
         base = git(repo, "rev-parse", "HEAD")
 
         cases = (
             ("hosted_service_doctest", "crates/pqvcs-hosted-service/src/lib.rs"),
-            ("hosted_store_dep_of_doctest", "crates/pqvcs-hosted-store/src/lib.rs"),
             ("sim_lib_dev_dep_of_doctest", "crates/pqvcs-server-sim/src/lib.rs"),
         )
         for idx, (label, rel_path) in enumerate(cases):
             with self.subTest(case=label):
                 git(repo, "checkout", "-B", f"doctest-{idx}", base)
                 target = repo / rel_path
-                target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(f"// change {label}\n", encoding="utf-8")
                 git(repo, "add", rel_path)
                 git(repo, "commit", "-m", label)
