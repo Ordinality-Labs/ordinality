@@ -24,19 +24,21 @@ on:
       - '.cargo/**'
       - 'actions/setup-rust-toolchain/**'
       - '.github/workflows/bencher.yml'
+  schedule:
+    - cron: '23 7 * * 1'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: bencher-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  group: bencher-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   bench:
     name: Benchmark smoke & Bencher
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'run-bench'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

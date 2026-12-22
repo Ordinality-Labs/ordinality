@@ -50,12 +50,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: repro-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  group: repro-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     name: build record (${{ matrix.env }})
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-repro')
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
