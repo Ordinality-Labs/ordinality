@@ -60,6 +60,7 @@ const BUILTIN_COMMANDS_AND_ALIASES: &[&str] = &[
     "git",
     "file",
     "blame",
+    "tag",
     "completions",
     "help",
 ];

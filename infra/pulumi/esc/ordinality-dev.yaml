@@ -1,0 +1,9 @@
+values:
+  environmentVariables:
+    STITCH_API_KEY: "PASTE_STITCH_API_KEY_HERE"
+    SPANNERCG_PROJECT: "ordinality-spannercg"
+    SPANNERCG_INSTANCE: "spannercg-free"
+    SPANNERCG_REPO_ID: "danielrwhitaker/ordinality"
+  pulumiConfig:
+    gcp:project: "ordinality-spannercg"
+    gcp:region: "us-central1"

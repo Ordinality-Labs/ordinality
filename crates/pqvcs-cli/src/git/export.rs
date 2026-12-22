@@ -19,7 +19,7 @@ use super::attributes::Attributes;
 use super::binary::Git;
 use super::config::{self, GitConfig};
 use super::convert::{self, AttributeScratch, Cleaned};
-use super::drift::branch_for_ref;
+use super::drift::{branch_for_ref, ref_for_tag, tag_for_ref};
 use super::mapping::Mapping;
 use super::objects::{
     commit_body, parse_tree, read_blob_source, tree_body, CatFile, CatFileCheck, GitTreeEntry,
@@ -89,7 +89,7 @@ pub(crate) fn export_with_config(
     git: &Git,
     cfg: &GitConfig,
 ) -> Result<ExportReport, CliError> {
-    let observed = refs::read_state(git.git_dir(), cfg, git)?;
+    let observed = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
     let mut report = ExportReport {
         observed,
         updates: Vec::new(),
@@ -123,6 +123,7 @@ pub(crate) fn export_with_config(
         .parents
         .iter()
         .chain(view.branches().iter().map(|(_, id)| id))
+        .chain(view.tags().iter().map(|(_, id)| id))
     {
         exporter.resolve(revision, &view.working_copy)?;
     }
@@ -330,7 +331,7 @@ impl Exporter<'_> {
         };
         let tree = trees.directory(b"", Some(&change.tree), parent, foreign)?;
         let kept = trees.kept;
-        let body = if let Some(old) = old {
+        let (body, boundary_parents) = if let Some(old) = old {
             self.rebuild_body(old, &tree, &change.parents, &parents)?
         } else {
             let key = self
@@ -338,7 +339,7 @@ impl Exporter<'_> {
                 .creator(revision)
                 .map_or_else(|| self.signer.key().key_id(), |op| op.signer);
             let (name, email) = identity(self.objects.cfg, key);
-            commit_body(&NewCommit {
+            let body = commit_body(&NewCommit {
                 tree,
                 parents,
                 name,
@@ -346,7 +347,8 @@ impl Exporter<'_> {
                 time_ms: change.time,
                 change_id: change.id,
                 message: change.description,
-            })?
+            })?;
+            (body, Vec::new())
         };
         let git = git_object_id(self.objects.cfg.object_format, GitObjectType::Commit, &body);
         let existing = self
@@ -357,9 +359,15 @@ impl Exporter<'_> {
             return Err(CliError::GitData("exported commit would map to two Revisions").into());
         }
         self.objects.writer.write(GitObjectType::Commit, &body)?;
-        let record =
-            GitCommitRecord::new(git.clone(), body, revision.clone(), Origin::Exported, kept)
-                .map_err(CliError::from)?;
+        let record = GitCommitRecord::with_boundary_parents(
+            git.clone(),
+            body,
+            revision.clone(),
+            Origin::Exported,
+            kept,
+            boundary_parents,
+        )
+        .map_err(CliError::from)?;
         let record = store(self.objects.repo, &record)?;
         self.written.insert(git.clone(), self.commits.len());
         self.commits.push(ExportedCommit {
@@ -376,16 +384,18 @@ impl Exporter<'_> {
         tree: &GitId,
         revisions: &[ObjectId],
         parents: &[GitId],
-    ) -> BuildResult<Vec<u8>> {
+    ) -> BuildResult<(Vec<u8>, Vec<GitId>)> {
         let parsed = parse_commit_body(old.id.format(), &old.body)
             .map_err(KernelError::from)
             .map_err(CliError::from)?;
         let mut keep_exact = &parsed.tree == tree;
         for parent in &parsed.parents {
-            let mapped = self
-                .mapping
-                .revision_for_git(parent)
-                .is_some_and(|id| revisions.contains(id));
+            let is_boundary = old.boundary_parents().contains(parent);
+            let mapped = !is_boundary
+                && self
+                    .mapping
+                    .revision_for_git(parent)
+                    .is_some_and(|id| revisions.contains(id));
             if (keep_exact || !mapped)
                 && self.objects.read(parent, GitObjectType::Commit)?.is_none()
             {
@@ -399,9 +409,13 @@ impl Exporter<'_> {
             }
         }
         if keep_exact {
-            return Ok(old.body);
+            let boundary_parents = old.boundary_parents().to_vec();
+            return Ok((old.body, boundary_parents));
         }
-        Ok(replace_tree_and_parents(&old.body, tree, parents))
+        Ok((
+            replace_tree_and_parents(&old.body, tree, parents),
+            Vec::new(),
+        ))
     }
 }
 
@@ -971,7 +985,13 @@ fn planned<'a>(
 }
 
 fn view_has_ref_branch(view: &View, name: &[u8]) -> bool {
-    branch_for_ref(name).is_some_and(|branch| view.branch(&branch).is_some())
+    if let Some(branch) = branch_for_ref(name) {
+        view.branch(&branch).is_some()
+    } else if let Some(tag) = tag_for_ref(name) {
+        view.tag(&tag).is_some()
+    } else {
+        false
+    }
 }
 
 /// Finds observed refs whose absence from the View is a Repository-side
@@ -1056,18 +1076,36 @@ fn plan_refs(
         };
         branches.insert(name, target);
     }
+    let mut desired_refs = branches.clone();
+    for (tag, revision) in view.tags() {
+        let name = ref_for_tag(tag);
+        if revision == &view.working_copy {
+            warn_unchanged(report, &name, "it names the working-copy change");
+            desired_refs.insert(name, None);
+            continue;
+        }
+        let target = match planned(resolved, revision)? {
+            Ok(git) => Some(git.clone()),
+            Err(reason) => {
+                warn_unchanged(report, &name, reason);
+                None
+            }
+        };
+        desired_refs.insert(name, target);
+    }
     let mut candidates: BTreeSet<_> = report
         .observed
         .refs
         .keys()
-        .filter(|name| !branches.contains_key(*name))
+        .filter(|name| !desired_refs.contains_key(*name))
         .cloned()
         .collect();
     let mut updates = Vec::new();
-    for (name, target) in &branches {
+    for (name, target) in &desired_refs {
         if let Some(git) = target {
-            let old = report.observed.refs.get(name).cloned();
-            if old.as_ref() != Some(git) {
+            let observed_commit = report.observed.refs.get(name);
+            if observed_commit != Some(git) {
+                let old = report.observed.raw_ref_oid(name).cloned();
                 updates.push(RefUpdate {
                     name: name.clone(),
                     old,
@@ -1078,7 +1116,7 @@ fn plan_refs(
     }
     for name in repository_deletion_intent(repo, idx, mapping, &candidates)? {
         if candidates.remove(&name) {
-            let old = report.observed.refs.get(&name).cloned();
+            let old = report.observed.raw_ref_oid(&name).cloned();
             updates.push(RefUpdate {
                 name,
                 old,
@@ -1679,13 +1717,14 @@ mod tests {
             parents: Vec<GitId>,
             foreign: Vec<ForeignEntry>,
         ) -> GitId {
+            let change: Change = load(&scratch.fixture.repo, revision).unwrap();
             let body = commit_body(&NewCommit {
                 tree,
                 parents,
                 name: b"Original".to_vec(),
                 email: b"original@ord.invalid".to_vec(),
                 time_ms: 1000,
-                change_id: ChangeId([1; 16]),
+                change_id: change.id,
                 message: b"observed\n".to_vec(),
             })
             .unwrap();
