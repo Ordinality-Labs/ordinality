@@ -1375,7 +1375,7 @@ elif "files" in payload:
 
         compile_jobs = (
             "windows_build",
-            "windows_fault_build",
+            "windows_fault",
             "windows_static",
             "windows_secondary",
         )
@@ -1393,6 +1393,36 @@ elif "files" in payload:
                     job_match.group(1),
                     f"{job_name} must pass -ActiveUnitsFile as a named parameter",
                 )
+
+    def test_windows_fault_consolidated_in_check_workflow(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        self.assertNotIn("windows_fault_build", workflow_text)
+        self.assertNotIn("windows-fault-nextest-archive", workflow_text)
+
+        fault_match = re.search(
+            r"^  windows_fault:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(fault_match, "missing windows_fault job in check.yml")
+        assert fault_match is not None
+        fault_body = fault_match.group(1)
+        self.assertIn("name: check (windows fault)", fault_body)
+        self.assertIn("needs: [windows_scope]", fault_body)
+        self.assertNotIn("matrix:", fault_body)
+        self.assertIn(
+            './scripts/check.ps1 -CiLane FaultTests -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
+            fault_body,
+        )
+
+        prune_match = re.search(
+            r"^  prune_target_caches:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(prune_match, "missing prune_target_caches job in check.yml")
+        assert prune_match is not None
+        self.assertIn("windows_fault", prune_match.group(1))
 
     def test_check_workflow_scope_jobs_pass_push_env_inputs(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
