@@ -6,6 +6,9 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[lib]
+doctest = false
+
 [features]
 default = []
 
@@ -16,5 +19,3 @@ zeroize.workspace = true
 
 [dev-dependencies]
 rcgen.workspace = true
-
-
