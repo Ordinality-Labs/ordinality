@@ -57,7 +57,7 @@ fn load_wizard_file_snapshot(
     };
     let conflict_id = entry.target.clone();
     let conflict = load_conflict(&repo, &conflict_id)?;
-    let summary = conflict::summarize(repo.store(), &conflict)?;
+    let summary = conflict::summarize_multi(repo.store(), &conflict)?;
     let wc_state = WcState::load(&repo)?;
     let modified = is_conflict_modified_on_disk(&repo, &wc_state, path, &conflict)?;
     Ok(Some(WizardFileSnapshot {
@@ -75,7 +75,7 @@ fn load_wizard_preview(ctx: &RunContext, path: &[u8]) -> Result<String, CliError
         return Ok(format!("{} is no longer conflicted\n", escape(path)));
     };
     let conflict = load_conflict(&repo, &entry.target)?;
-    conflict::render_preview(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)
+    conflict::render_preview_multi(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)
 }
 
 pub(super) fn resolve_interactive_in(
@@ -87,7 +87,7 @@ pub(super) fn resolve_interactive_in(
     is_tty: bool,
 ) -> Result<(), CliError> {
     if !is_tty {
-        let list = render_conflict_list(ctx, raw_paths)?;
+        let list = render_conflict_list(ctx, None, raw_paths)?;
         return write_out(output, &list);
     }
 
@@ -227,7 +227,7 @@ pub(super) fn resolve_interactive_in(
                 "m" | "mergetool" | "merge" => {
                     match run_wizard_mergetool(ctx, force, path, &snapshot.conflict_id) {
                         Ok((how, report)) => {
-                            let rendered = render_resolved(&[(path.clone(), how)], Some(&report));
+                            let rendered = render_resolved(&[(path.clone(), how)], report.as_ref());
                             write_out(output, &rendered)?;
                             resolved_count = resolved_count.saturating_add(1);
                             break;
@@ -278,10 +278,15 @@ fn run_wizard_mergetool(
     force: bool,
     path: &[u8],
     expected_conflict_id: &ObjectId,
-) -> Result<(String, CheckoutReport), CliError> {
+) -> Result<(String, Option<CheckoutReport>), CliError> {
     let (tool, configured_cmd) = resolve_configured_tool(ctx, None)?;
     mergetool::validate_tool(&tool, configured_cmd.as_deref())?;
-    let prepared = prepare_tool_file(ctx, path)?;
+    let target_rev = {
+        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let idx = crate::commands::open_index_read_only(&repo)?;
+        load_working_copy(&repo, &idx)?.rev_id
+    };
+    let prepared = prepare_tool_file(ctx, &target_rev, true, path)?;
     if &prepared.conflict_id != expected_conflict_id {
         return Err(CliError::Resolve(format!(
             "cannot launch merge tool for {}: conflict changed while waiting for input; run 'ord resolve --list' and retry",
@@ -298,10 +303,12 @@ fn run_wizard_mergetool(
         &prepared.other_bytes,
         &prepared.initial_output,
     )?;
-    let checkout_report = commit_tool_resolution(
+    let (_new_rev, checkout_report) = commit_tool_resolution(
         ctx,
         force,
         &key_store,
+        &target_rev,
+        true,
         path,
         expected_conflict_id,
         prepared.resolved_kind,
@@ -351,7 +358,7 @@ fn commit_wizard_resolution(
         let how = match mode {
             ResolutionMode::Take(side_arg) => {
                 let conflict = load_conflict(&repo, &conflict_target)?;
-                let side = select_side(&conflict, side_arg);
+                let side = select_side(&conflict, side_arg, path)?;
                 apply_conflict_side(repo.store(), &mut target_flat, path, side)?;
                 format!("took {}", side_arg.label_for_origin(conflict.origin))
             }
@@ -442,6 +449,7 @@ fn verify_expected_conflict<'a>(
 
 pub(super) fn show_conflicts(
     ctx: &RunContext,
+    rev_expr: Option<&str>,
     all: bool,
     raw_paths: &[PathBuf],
 ) -> Result<(), CliError> {
@@ -457,8 +465,8 @@ pub(super) fn show_conflicts(
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = crate::commands::open_index_read_only(&repo)?;
-    let wc = load_working_copy(&repo, &idx)?;
-    let conflicts = conflict_entries(&wc.flat);
+    let target = load_target_revision(&repo, &idx, rev_expr)?;
+    let conflicts = conflict_entries(&target.flat);
     let case_insensitive = repo.config().case_insensitive;
     let target_paths = if all {
         if conflicts.is_empty() {
@@ -484,7 +492,7 @@ pub(super) fn show_conflicts(
             .get(path)
             .ok_or_else(|| not_conflicted_error(path, &conflicts))?;
         let conflict = load_conflict(&repo, &entry.target)?;
-        let summary = conflict::summarize(repo.store(), &conflict)?;
+        let summary = conflict::summarize_multi(repo.store(), &conflict)?;
         let kind_desc = match conflict::origin_label(summary.origin) {
             Some(origin) => format!("{}, {origin}", summary.kind.as_str()),
             None => summary.kind.as_str().to_owned(),
@@ -501,7 +509,8 @@ pub(super) fn show_conflicts(
             "=== {} [{kind_desc}{hunk_desc}] ===\n",
             escape(path)
         ));
-        let preview = conflict::render_preview(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)?;
+        let preview =
+            conflict::render_preview_multi(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)?;
         out.push_str(&preview);
     }
     write_stdout(&out)
