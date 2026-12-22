@@ -162,6 +162,7 @@ impl Sor {
     /// tests to share through [`Sor::sharing_keys`]. Creating the key
     /// once, before any case runs, means parallel cases never race to create
     /// it and no case pays for a key of its own.
+    #[allow(dead_code)]
     pub fn key_holder(name: &str) -> Self {
         let holder = Self::new(name);
         let init = holder.run(["init", "--no-git"]);

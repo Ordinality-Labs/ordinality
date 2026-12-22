@@ -105,16 +105,69 @@ pub fn git(sor: &Sor, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Outp
     command.output().expect("run Git in the scratch repository")
 }
 
-/// Initializes the scratch Git repository and sets its local core.autocrlf.
-pub fn init_git(sor: &Sor, autocrlf: &str) {
+/// Initializes the scratch Git repository on `branch` with an empty template
+/// directory, spawning a single `git init` subprocess.
+pub fn init_git_on_branch(sor: &Sor, branch: &str) {
     verify_git_version();
 
-    for args in [
-        &["init", "--quiet", "--template="][..],
-        &["config", "--local", "core.autocrlf", autocrlf],
-    ] {
-        let out = git(sor, args);
-        assert!(out.status.success(), "git {args:?}: {out:?}");
+    let args = ["init", "--quiet", "--template=", "-b", branch];
+    let out = git(sor, args);
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// Appends raw Git config text directly to `.git/config` in `sor.work()`.
+pub fn append_git_config(sor: &Sor, config: &str) {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+
+    OpenOptions::new()
+        .append(true)
+        .open(sor.work().join(".git/config"))
+        .expect("open scratch .git/config")
+        .write_all(config.as_bytes())
+        .expect("append scratch .git/config");
+}
+
+/// Initializes the scratch Git repository on `main` and sets its local
+/// `core.autocrlf` without spawning a second `git config` subprocess.
+pub fn init_git(sor: &Sor, autocrlf: &str) {
+    init_git_on_branch(sor, "main");
+    append_git_config(sor, &format!("\n[core]\n\tautocrlf = {autocrlf}\n"));
+}
+
+/// A pre-initialized repository directory kept read-only after creation so
+/// parallel cases within a shard can copy its worktree and share its key
+/// directories instead of spawning per-case initialization subprocesses.
+pub struct RepoTemplate {
+    sor: Sor,
+}
+
+impl RepoTemplate {
+    /// Builds a clean template repository in a fresh isolated environment.
+    pub fn new(name: &str, init: impl FnOnce(&Sor)) -> Self {
+        let sor = Sor::new(name);
+        init(&sor);
+        Self { sor }
+    }
+
+    /// Builds a clean template repository sharing `keys`'s key directories.
+    pub fn sharing_keys(name: &str, keys: &Sor, init: impl FnOnce(&Sor)) -> Self {
+        let sor = Sor::sharing_keys(name, keys);
+        init(&sor);
+        Self { sor }
+    }
+
+    /// The underlying read-only template environment.
+    pub fn sor(&self) -> &Sor {
+        &self.sor
+    }
+
+    /// Instantiates a fresh case environment by copying the template worktree
+    /// and sharing the template's key directories.
+    pub fn instantiate(&self, name: &str) -> Sor {
+        let sor = Sor::sharing_keys(name, &self.sor);
+        super::fixture::copy_dir(&self.sor.work(), &sor.work());
+        sor
     }
 }
 
