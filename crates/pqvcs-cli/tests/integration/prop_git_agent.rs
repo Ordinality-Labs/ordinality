@@ -634,8 +634,15 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+const AGENT_SHARD_OFFSET: usize = 0;
+
 fn agent_runs_cover_git_commits_shard(shard: usize) {
-    let cases = crate::common::shard_indices(crate::common::cases(100), shard, 8);
+    let cases = crate::common::shard_indices_with_offset(
+        crate::common::cases(100),
+        shard,
+        8,
+        AGENT_SHARD_OFFSET,
+    );
     if cases.is_empty() {
         return;
     }
