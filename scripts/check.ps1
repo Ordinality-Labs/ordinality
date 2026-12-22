@@ -407,6 +407,7 @@ try {
         StandaloneFormat = "static"
         M5Corpus = "static"
         M8Lab = "static"
+        DocHonesty = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
         CargoDeny = "static"
@@ -712,6 +713,10 @@ try {
     if (Test-StepEnabled "M8Lab") {
         $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
         Step "M8 lab harness unit tests" { & $pythonCommand -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
+    }
+    if (Test-StepEnabled "DocHonesty") {
+        $pythonCommand = Resolve-PythonCommand "the documentation honesty checks"
+        Step "documentation honesty check" { & $pythonCommand -m unittest discover -s scripts -p 'test_doc_honesty.py' }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a

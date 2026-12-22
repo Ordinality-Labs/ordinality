@@ -129,7 +129,7 @@ A successful `verify` means: the holder of the pinned key signed a statement tha
 - **Software keys.** The CI key is a software key in a CI secret, and the laptop key is a local file. Both are weaker than a hardware security module. Anyone who can run the repository's workflows with access to its secrets can sign. The tool clears its own copies of key bytes from memory; copies held by the operating system, the CI system or the cryptography library are outside its control.
 - **No revocation, no recovery.** A stolen key keeps producing valid signatures until users stop pinning its Key_ID. A lost key can't be recovered; the project must publish a new Key_ID.
 - **File bytes only.** A signature says nothing about how a file was built (it is not build provenance), and nothing about the repository's Git history.
-- **Compliance.** The default profile is not treated as CNSA 2.0 compliant. The strict profile (ML-DSA-87 alone) is out of line with BSI and ANSSI guidance, which asks for hybrid signatures. No FIPS-validated build is offered. None of this is a certification.
+- **Compliance.** Neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant. The strict profile (ML-DSA-87 alone) is also out of line with BSI and ANSSI guidance, which asks for hybrid signatures. No FIPS-validated build or cryptographic certification is offered.
 - **Tested runners.** The Action is tested on Linux runners only.
 - **Windows key file.** On Windows the laptop key file inherits the access rules of `%LOCALAPPDATA%`; the tool sets none of its own.
 
