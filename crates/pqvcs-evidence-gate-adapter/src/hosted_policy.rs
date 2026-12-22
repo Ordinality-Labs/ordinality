@@ -12,7 +12,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{
     HostedPolicyDecision, HostedPolicyRelease, Signable, SignedRecord, StoredRecord,
 };
-use pqvcs_server_core::hosted_policy::{
+use pqvcs_wire::hosted_policy::{
     evaluate_hosted_policy_boundary, HostedPolicyBoundaryAcceptance, HostedPolicyDecisionFacts,
     HostedPolicyExpected, HostedPolicyReleaseFacts,
 };
