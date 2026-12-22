@@ -1,6 +1,6 @@
 # Local CLI user guide
 
-`ord` is Ordinality's local command-line program. It keeps a signed, append-only repository on one computer. This early developer preview is local-first: there is no server, no background daemon, and no multi-user landing service. File formats are drafts, no FIPS or CNSA 2.0 compliance claim is made, and Git author/committer identities remain unverified claims.
+`ord` is Ordinality's local command-line tool. It keeps a signed, append-only repository on one computer. This early developer preview is local-first with no server, no background daemon, no network sync, and no multi-user landing service. File formats are drafts, no FIPS or CNSA 2.0 compliance claim is made, and Git author/committer identities remain unverified claims.
 
 The model is simple:
 
@@ -423,7 +423,7 @@ When the command exits, `ord agent` snapshots and records the run end as the age
 ord: the agent run's delegation expired; recording no end operation
 ```
 
-Do not treat agent attribution as containment. The agent key is in the environment of the agent's process tree. A process running as the same OS user can also read your device key file. M2 attribution is cooperative. Real containment needs a sandbox without access to the key directory.
+Do not treat agent attribution as containment. The agent key is in the environment of the agent's process tree. A process running as the same OS user can also read your device key file. Local agent attribution is cooperative in this preview. Real containment needs a sandbox without access to the key directory.
 
 ### `ord agent` inspection subcommands: `list` and `show`
 
@@ -671,7 +671,7 @@ Tags can be referenced in revsets by exact name (when a branch and tag share a n
 
 Together, those checks prove that the repository is internally consistent and that the operations are signed by the listed keys.
 
-They do not prove that a listed device key is yours. Compare the device Key_ID in the verify output with the full Key_ID printed by `ord who`. This is a trust-on-first-use limit until M4's identity log.
+They do not prove that a listed device key is yours. Compare the device Key_ID in the verify output with the full Key_ID printed by `ord who`. This is a trust-on-first-use limit in the current local preview until a planned identity log exists.
 
 `verify` also does not prove containment of an agent. It proves which key signed an operation. It does not prove the agent could not read or use your device key, because a same-user process can read the device key file.
 
@@ -717,7 +717,7 @@ File bytes are exactly the bytes on disk. CRLF is never converted to LF, and LF 
 
 ### Crash note
 
-The M1 Windows file gap still applies: Windows has no portable directory flush in this code. After a power cut, a just-created object or signer file can be missing even though an operation names it. `ord verify` then reports the missing object. The working files are still on disk for the next snapshot.
+Windows has no portable directory flush in this code. After a power cut, a just-created object or signer file can be missing even though an operation names it. `ord verify` then reports the missing object. The working files are still on disk for the next snapshot.
 
 ## Device keys and backups
 
@@ -765,16 +765,17 @@ The key store never overwrites, renames or deletes an existing key entry. If the
 
 Device keys are separate from the signing on-ramp's keys. `ord` never reads or signs with an on-ramp key, and nothing moves or deletes the on-ramp's key files. `PQVCS_SIGN_KEY_DIR` is the on-ramp's separate directory variable.
 
-## Preview limits
+## Current preview limits
 
-- Ordinality is a local-first early developer preview with no server, no background daemon, and no multi-user landing service.
+- Ordinality is a local-first early developer preview with no server, no background daemon, no network sync, and no multi-user landing service.
+- `sync`, `park`, and `land` are not commands in this preview.
 - File formats are drafts and not frozen; do not assume forward or backward compatibility.
 - No FIPS-validated build or CNSA 2.0 compliance claim is offered.
 - Git author and committer identities are unverified claims inside Git commit bytes.
 - Agent attribution is cooperative. A same-user agent can read the device key file.
 - After Ctrl-C kills `ord agent`, the next device-mode writing command records a Device-signed `run closed` snapshot. An agent-mode writer can recover only when its own delegating Device_Key is already available. That snapshot is part of the dead run for undo by run; other agent-mode commands fail closed until recovery happens.
 - New untracked files over 1 MiB are not added automatically unless `max_new_file_size` is changed. Use `ord save --include <path>`.
-- Device keys are plaintext files protected by file permissions and disk encryption. Back them up like SSH keys.
+- Device keys are plaintext files protected by file permissions and disk encryption, not hardware-backed keys. Back them up like SSH keys.
 - macOS is not a supported platform in this preview.
 
 ## Exit statuses and error output

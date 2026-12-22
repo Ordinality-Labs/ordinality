@@ -53,7 +53,12 @@ class CiScopeTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.tmp_root = Path(self.tmp.name)
 
-    def run_classify_stdin(self, paths: str, mode: str | None = None) -> dict[str, str]:
+    def run_classify_stdin(
+        self,
+        paths: str,
+        mode: str | None = None,
+        include_metadata: bool = False,
+    ) -> dict[str, str]:
         cmd = ["bash", str(SCRIPT)]
         if mode is not None:
             cmd.extend(["--mode", mode])
@@ -65,13 +70,21 @@ class CiScopeTest(unittest.TestCase):
             text=True,
             check=True,
         )
-        return parse_kv(result.stdout)
+        parsed = parse_kv(result.stdout)
+        if include_metadata:
+            return parsed
+        return {
+            key: value
+            for key, value in parsed.items()
+            if key in {"rust", "deps", "actions", "action_pins", "automation"}
+        }
 
     def run_gha_mode(
         self,
         cwd: Path,
         env_overrides: dict[str, str],
         mode: str = "codeql",
+        include_metadata: bool = False,
     ) -> dict[str, str]:
         output_file = self.tmp_root / f"github_output_{len(list(self.tmp_root.iterdir()))}.txt"
         output_file.write_text("", encoding="utf-8")
@@ -86,7 +99,33 @@ class CiScopeTest(unittest.TestCase):
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return parse_kv(output_file.read_text(encoding="utf-8"))
+        parsed = parse_kv(output_file.read_text(encoding="utf-8"))
+        if include_metadata:
+            return parsed
+        return {
+            key: value
+            for key, value in parsed.items()
+            if key in {"rust", "deps", "actions", "action_pins", "automation"}
+        }
+
+    def test_classify_stdin_emits_tier_and_affected_crates(self) -> None:
+        scoped_crate = self.run_classify_stdin(
+            "crates/pqvcs-cli/src/main.rs\n", mode="check", include_metadata=True
+        )
+        self.assertEqual(scoped_crate["tier"], "crate-local")
+        self.assertEqual(scoped_crate["affected_crates"], "pqvcs-cli")
+
+        high_risk_crate = self.run_classify_stdin(
+            "crates/pqvcs-kernel/src/lib.rs\n", mode="check", include_metadata=True
+        )
+        self.assertEqual(high_risk_crate["tier"], "high-risk-core")
+        self.assertEqual(high_risk_crate["affected_crates"], "pqvcs-kernel")
+
+        docs = self.run_classify_stdin(
+            "README.md\n", mode="check", include_metadata=True
+        )
+        self.assertEqual(docs["tier"], "docs")
+        self.assertEqual(docs["affected_crates"], "")
 
     def init_repo(self) -> tuple[Path, str]:
         repo = self.tmp_root / "repo"

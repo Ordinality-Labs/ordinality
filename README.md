@@ -262,6 +262,32 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ## Disposable-repository quickstart
 
+### Five-minute agent-proof demo
+
+After building `ord` with `cargo build --locked --release -p pqvcs-cli -p pqvcs-sign`,
+run the automated five-minute Ordinality Proof demo in one command (requires
+Python 3):
+
+```bash
+# Linux
+bash scripts/m5-demo-contract.sh
+```
+
+```powershell
+# Native Windows PowerShell
+pwsh scripts/m5-demo-contract.ps1
+```
+
+The runner automatically detects `target/release/ord` (or `target\release\ord.exe`
+on Windows) and falls back to `target/debug/ord` when no release build is present;
+pass `--ord <path>` or set `ORD_BIN` to override the binary. It runs entirely
+locally in a temporary Git-colocated repository with disposable software keys,
+draft file formats, and no server or daemon—exercising an in-scope agent change
+with a portable proof receipt, an out-of-scope refusal (`ERR_ACW_SCOPE`) with
+zero durable or Git mutations, and offline copied-bundle verification. See
+[`docs/m5/demand-test-kit.md`](docs/m5/demand-test-kit.md) for the presenter
+walkthrough and archive options.
+
 ### Linux shell
 
 The following Linux shell session uses a temporary directory, a temporary
@@ -402,6 +428,10 @@ resulting history offline against byte-exact golden vectors.
 > rename. They are wire- or fixture-reserved names, not leftover branding.
 
 ## Technical documentation
+
+Browse the [documentation hub](docs/README.md) for a topic-indexed guide to all
+user documentation, draft format specifications, and archived engineering
+directories, or jump directly to a guide below:
 
 - [Five-minute proof demo and demand-test kit](docs/m5/demand-test-kit.md)
 - [Local CLI user guide](docs/m2/README.md)
