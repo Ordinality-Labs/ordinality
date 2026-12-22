@@ -2,97 +2,60 @@
 //! requirements 7.2 / 7.3.
 
 use aws_lc_rs::digest;
-use pqvcs_server_core::checkpoint_v2::{self, CheckpointKind, CheckpointPin};
-use pqvcs_server_core::envelope_v2::NativeHash;
+use pqvcs_server_core::checkpoint_v2::{self, CheckpointKind};
 use pqvcs_server_core::floor_custody::FloorStorageFs;
 use pqvcs_server_core::identity_replay::KeyIdDerivation;
 use pqvcs_server_core::note_time::{parse_publication_note, NoteSignatureVerifier};
-use pqvcs_server_core::publication_pair::{
-    PublicationCadence, PublicationCause, PublicationOutcome, PublicationPairInput,
-    PublicationPairPublisher, PublicationPaths, PublicationPins,
-};
-use pqvcs_server_core::rec_codec::HashAlg;
-use pqvcs_server_core::signer_roster::{Operator, Roster};
+use pqvcs_server_core::publication_pair::PublicationPins;
+use pqvcs_server_core::signer_roster::Roster;
 use pqvcs_server_core::storage::{
     FenceToken, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata,
 };
-use pqvcs_server_core::strict_heads::StrictWitnessSignatureVerifier;
-use pqvcs_server_core::strict_witness::{self, StrictWitnessV1};
 use pqvcs_server_core::witness_quorum::{
-    WitnessQuorumError, WitnessQuorumInput, WitnessQuorumOutcome, WitnessQuorumPaths,
-    WitnessQuorumPins, WitnessQuorumPublisher, WitnessQuorumVerifiers,
+    WitnessQuorumError, WitnessQuorumOutcome, WitnessQuorumPins, WitnessQuorumPublisher,
+    WitnessQuorumVerifiers,
 };
-use pqvcs_server_core::{ProfileSet, StorageFailure, StoragePath};
+use pqvcs_server_core::{StorageFailure, StoragePath};
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 use std::cell::Cell;
 
+use crate::common::encoding::{base64_encode, sha384_array};
+use crate::common::publication::{quorum_input as input, quorum_paths, witness_payload};
 use crate::common::{b, RingNativeHasher as Hasher};
+
+fn publication_pins() -> PublicationPins {
+    crate::common::publication::publication_pins(DOMAIN, IDENTITY_LOG, JOURNAL_LOG, ORIGIN)
+}
+
+fn roster() -> Roster {
+    crate::common::publication::roster(PUBLICATION_LOG, ORIGIN)
+}
+
+fn quorum_pins() -> WitnessQuorumPins {
+    crate::common::publication::quorum_pins(publication_pins(), roster(), PUBLISHER)
+}
+
+fn fixture() -> Fixture {
+    crate::common::publication::witness_fixture(DOMAIN, ORIGIN, IDENTITY_LOG, JOURNAL_LOG)
+}
+
+fn verifiers<'a>(notes: &'a Notes) -> WitnessQuorumVerifiers<'a> {
+    crate::common::publication::verifiers(notes, &StrictSignatures, &Hasher, &TestKeys)
+}
 const DOMAIN: [u8; 16] = [0xd0; 16];
 const IDENTITY_LOG: [u8; 16] = [0x11; 16];
 const JOURNAL_LOG: [u8; 16] = [0x33; 16];
 const PUBLICATION_LOG: [u8; 16] = [0x77; 16];
 const ORIGIN: &[u8] = b"authority.example/private-c2sp";
-const STRICT: &[u8] = b"pqvcs-profile-strict-v1";
 const ALG_STRICT: &[u8] = b"ML-DSA-87";
 const PUBLISHER: &[u8] = b"pub+zzzz";
 const OP1_A: &[u8] = b"n1+aaaa";
 const OP1_B: &[u8] = b"n1+bbbb";
 const OP2: &[u8] = b"n2+cccc";
 const OP3: &[u8] = b"n3+dddd";
-const OP4: &[u8] = b"n4+eeee";
 
-fn u64be(x: u64) -> Vec<u8> {
-    x.to_be_bytes().to_vec()
-}
-fn d(x: [u8; 16]) -> Vec<u8> {
-    b(&x)
-}
-fn k(fill: u8) -> Vec<u8> {
-    b(&[fill; 48])
-}
-fn id(fill: u8) -> Vec<u8> {
-    [b(b"sha384"), b(&[fill; 48])].concat()
-}
 fn sha384(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
-}
-fn sha384_array(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
-
-fn base64_encode(bytes: &[u8]) -> Vec<u8> {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = Vec::new();
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
-        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
-        let value = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[(value >> 18) as usize & 63]);
-        out.push(ALPHABET[(value >> 12) as usize & 63]);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(value >> 6) as usize & 63]
-        } else {
-            b'='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[value as usize & 63]
-        } else {
-            b'='
-        });
-    }
-    out
-}
-
-fn sh() -> Vec<u8> {
-    let mut out = b(STRICT);
-    out.extend(b(ALG_STRICT));
-    out.extend((1u32).to_be_bytes());
-    out.extend(b(&[7; 48]));
-    out
 }
 
 fn path(text: &str) -> StoragePath {
@@ -115,195 +78,13 @@ impl NoteSignatureVerifier for Notes {
     }
 }
 
-#[derive(Debug)]
-struct StrictSignatures;
-impl StrictWitnessSignatureVerifier for StrictSignatures {
-    fn verify_strict_witness_signature(
-        &self,
-        _statement: &StrictWitnessV1,
-        _payload: &[u8],
-        algorithm: &[u8],
-        signature: &[u8],
-    ) -> Option<bool> {
-        (algorithm == ALG_STRICT).then(|| signature.starts_with(b"ok"))
-    }
-}
+use crate::common::publication::StrictSignatures;
 
-fn strict_public(fill: u8) -> Vec<u8> {
-    vec![fill; 2_592]
-}
-fn strict_pk(fill: u8) -> Vec<u8> {
-    [b(ALG_STRICT), b(&strict_public(fill))].concat()
-}
-fn operator_key(operator: u8) -> [u8; 48] {
-    sha384_array(&[b(ALG_STRICT), b(&strict_public(operator))].concat())
-}
-fn operator(id: u8, note_keys: &[&[u8]]) -> Operator {
-    Operator {
-        id: [id; 16],
-        note_keys: note_keys.iter().map(|key| key.to_vec()).collect(),
-        strict_pk: Some(strict_pk(id)),
-        monitor_pk: strict_pk(id.saturating_add(20)),
-    }
-}
-fn roster() -> Roster {
-    Roster {
-        log: PUBLICATION_LOG,
-        origin: ORIGIN.to_vec(),
-        epoch: 0,
-        f: 1,
-        q: 3,
-        operators: vec![
-            operator(1, &[OP1_A, OP1_B]),
-            operator(2, &[OP2]),
-            operator(3, &[OP3]),
-            operator(4, &[OP4]),
-        ],
-    }
-}
-
-fn publication_pins() -> PublicationPins {
-    PublicationPins {
-        identity: CheckpointPin {
-            domain: DOMAIN,
-            log: IDENTITY_LOG,
-            kind: CheckpointKind::Identity,
-        },
-        dependent: CheckpointPin {
-            domain: DOMAIN,
-            log: JOURNAL_LOG,
-            kind: CheckpointKind::AuthorityJournal,
-        },
-        origin: ORIGIN.to_vec(),
-        native: NativeHash::Sha384,
-        profiles: ProfileSet::all(),
-    }
-}
-fn quorum_paths() -> WitnessQuorumPaths {
-    WitnessQuorumPaths::new(
-        path("pub/quorum-state.bin"),
-        path("pub/notes"),
-        path("pub/strict"),
-    )
-    .expect("distinct quorum paths")
-}
-fn quorum_pins() -> WitnessQuorumPins {
-    WitnessQuorumPins {
-        publication: publication_pins(),
-        roster: roster(),
-        publisher_note_key: PUBLISHER.to_vec(),
-    }
-}
 fn quorum_publisher(fs: &mut SimFs) -> WitnessQuorumPublisher<&mut SimFs> {
     WitnessQuorumPublisher::new(fs, quorum_paths(), quorum_pins()).expect("valid quorum publisher")
 }
 
-#[allow(clippy::too_many_arguments)]
-fn checkpoint(
-    log: [u8; 16],
-    kind: u64,
-    size: u64,
-    root: u8,
-    serial: u64,
-    position: u64,
-    anchor_index: u64,
-    anchor_hash: &[u8],
-    time_ms: u64,
-) -> Vec<u8> {
-    [
-        b"pqvcs/checkpoint/v2\0".to_vec(),
-        sh(),
-        d(DOMAIN),
-        d(log),
-        u64be(kind),
-        b(STRICT),
-        b(b"sha384"),
-        k(0x20),
-        u64be(0),
-        u64be(size),
-        id(root),
-        u64be(40),
-        id(0x31),
-        u64be(7),
-        id(0x32),
-        u64be(serial),
-        u64be(position),
-        b(ORIGIN),
-        u64be(anchor_index),
-        b(anchor_hash),
-        u64be(time_ms),
-        u64be(time_ms.saturating_sub(10)),
-    ]
-    .concat()
-}
-fn pair() -> (Vec<u8>, Vec<u8>) {
-    let anchor = checkpoint(IDENTITY_LOG, 2, 7, 0x32, 1, 0, 0, b"", 1_000);
-    let anchor_hash = sha384(&anchor);
-    let dependent = checkpoint(JOURNAL_LOG, 3, 40, 0x31, 1, 1, 0, &anchor_hash, 1_000);
-    (anchor, dependent)
-}
-fn cut() -> pqvcs_server_core::PublicationCut {
-    pqvcs_server_core::PublicationCut {
-        cut_size: 40,
-        cut_root: pqvcs_server_core::rec_codec::TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![0x31; 48],
-        },
-        identity_size: 7,
-        identity_root: pqvcs_server_core::rec_codec::TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![0x32; 48],
-        },
-    }
-}
-
-struct Fixture {
-    fs: SimFs,
-    head: pqvcs_server_core::PublicationHead,
-    anchor: Vec<u8>,
-    dependent: Vec<u8>,
-}
-fn fixture() -> Fixture {
-    let mut fs = SimFs::new();
-    let (anchor, dependent) = pair();
-    let cut = cut();
-    let outcome = {
-        let mut publisher = PublicationPairPublisher::new(
-            &mut fs,
-            PublicationPaths::new(
-                path("pub/pair-state.bin"),
-                path("pub/head.bin"),
-                path("pub/leaves"),
-            )
-            .expect("paths"),
-            publication_pins(),
-            PublicationCadence::default_delta().expect("cadence"),
-            0,
-        )
-        .expect("publisher");
-        publisher
-            .publish_pair(
-                1_000,
-                PublicationCause::DependentActivity,
-                PublicationPairInput {
-                    anchor_payload: &anchor,
-                    dependent_payload: &dependent,
-                    cut: &cut,
-                },
-                &Hasher,
-            )
-            .expect("pair")
-    };
-    let PublicationOutcome::Published(report) = outcome else {
-        panic!("pair must publish")
-    };
-    Fixture {
-        fs,
-        head: report.head,
-        anchor,
-        dependent,
-    }
-}
+use crate::common::publication::WitnessFixture as Fixture;
 
 fn signed_note(size: u64, root: &[u8]) -> Vec<u8> {
     let mut out = ORIGIN.to_vec();
@@ -326,55 +107,7 @@ fn note_keys() -> Notes {
         OP3.to_vec(),
     ])
 }
-fn verifiers<'a>(notes: &'a Notes) -> WitnessQuorumVerifiers<'a> {
-    WitnessQuorumVerifiers {
-        notes,
-        strict_signatures: &StrictSignatures,
-        native: &Hasher,
-        keys: &TestKeys,
-    }
-}
 
-fn sh_strict_key(key: [u8; 48]) -> Vec<u8> {
-    [
-        b(STRICT),
-        b(ALG_STRICT),
-        (1u32).to_be_bytes().to_vec(),
-        b(&key),
-    ]
-    .concat()
-}
-fn typed_id_parts(id: &(Vec<u8>, Vec<u8>)) -> Vec<u8> {
-    [b(&id.0), b(&id.1)].concat()
-}
-fn witness_payload(
-    checkpoint: &pqvcs_server_core::checkpoint_v2::CheckpointV2,
-    payload_id: &[u8],
-    operator: u8,
-    note_digest: &[u8],
-) -> Vec<u8> {
-    let mut out = strict_witness::TAG.to_vec();
-    out.extend(sh_strict_key(operator_key(operator)));
-    out.extend(b(&[operator; 16]));
-    out.extend(u64be(0));
-    out.extend(b(&checkpoint.domain));
-    out.extend(b(&checkpoint.log));
-    out.extend(u64be(match checkpoint.kind {
-        CheckpointKind::Repo => 1,
-        CheckpointKind::Identity => 2,
-        CheckpointKind::AuthorityJournal => 3,
-        CheckpointKind::Artifact => 4,
-    }));
-    out.extend(u64be(checkpoint.size));
-    out.extend(typed_id_parts(&checkpoint.native_root));
-    out.extend(u64be(checkpoint.cut_size));
-    out.extend(typed_id_parts(&checkpoint.cut_root));
-    out.extend([b(b"sha384"), b(payload_id)].concat());
-    out.extend(b(&checkpoint.origin));
-    out.extend(u64be(checkpoint.publication_position));
-    out.extend(b(note_digest));
-    out
-}
 fn strict_items(fixture: &Fixture, note: &[u8]) -> Vec<Vec<u8>> {
     let parsed = parse_publication_note(note, 0).expect("note parses");
     let note_digest = sha384(&parsed.note_text);
@@ -392,22 +125,6 @@ fn strict_items(fixture: &Fixture, note: &[u8]) -> Vec<Vec<u8>> {
         }
     }
     out
-}
-
-fn input<'a>(
-    head: &'a pqvcs_server_core::PublicationHead,
-    anchor: &'a [u8],
-    dependent: &'a [u8],
-    note: &'a [u8],
-    strict: &'a [&'a [u8]],
-) -> WitnessQuorumInput<'a> {
-    WitnessQuorumInput {
-        head,
-        anchor_payload: anchor,
-        dependent_payload: dependent,
-        signed_note: note,
-        strict_items: strict,
-    }
 }
 
 #[test]
