@@ -51,8 +51,20 @@ pqvcs-server-qualification = { path = "crates/pqvcs-server-qualification" }
 pqvcs-hosted-net = { path = "crates/pqvcs-hosted-net", default-features = false }
 pqvcs-hosted-store = { path = "crates/pqvcs-hosted-store", default-features = false }
 
+# Release builds use thin LTO, a single codegen unit, and symbol stripping to
+# shrink binary size, mapped code pages, and dynamic relocation tables. Keep
+# the default panic = "unwind" because pqvcs-hosted-net and integration tests
+# rely on std::panic::catch_unwind. Use `--profile release-debug` for local
+# profiling or symbolized crash analysis.
 [profile.release]
-debug = 1
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.release-debug]
+inherits = "release"
+debug = "line-tables-only"
+strip = "none"
 
 # Workspace dev builds keep debug assertions and overflow checks active while
 # keeping pqvcs-cli at opt-level = 0 for fast dev/test recompiles, compiling
@@ -87,15 +99,17 @@ opt-level = 2
 # hot crypto, chunking, and checksum dependencies, including AWS-LC's C code.
 # Property tests sign and verify thousands of times, and an unoptimized AWS-LC
 # made them about 10x slower (prop_no_panic: 220 s to 22 s on the Windows
-# laptop). Other external dependencies (including proptest, whose nested
-# generators overflowed the 2 MiB test-thread stack when optimized) stay at the
-# dev profile, while debug assertions and overflow checks still run for our own
-# crates. No output bytes change.
+# laptop). `aws-lc-sys` uses `opt-level = 1` in dev builds to balance cold C
+# compilation time against property-test speed. Other external dependencies
+# (including proptest, whose nested generators overflowed the 2 MiB test-thread
+# stack when optimized) stay at the dev profile, while `debug-assertions = true`
+# and `overflow-checks = true` still run for our own crates and all output bytes
+# remain identical.
 [profile.dev.package."*"]
 debug = 0
 
 [profile.dev.package.aws-lc-sys]
-opt-level = 3
+opt-level = 1
 
 [profile.dev.package.aws-lc-rs]
 opt-level = 3
