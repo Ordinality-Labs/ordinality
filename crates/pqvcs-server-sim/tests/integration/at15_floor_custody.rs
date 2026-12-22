@@ -4,8 +4,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+
+use aws_lc_rs::digest;
 
 use pqvcs_server_core::group_boundary::StorageRole;
 use pqvcs_server_core::rec_codec::{HashAlg, SignedHeader};
@@ -162,27 +163,13 @@ impl FloorStorageFs for FailOneSync {
     }
 }
 
-fn hash64(seed: u64, bytes: &[u8]) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    seed.hash(&mut hasher);
-    bytes.hash(&mut hasher);
-    hasher.finish()
-}
-
 fn native_digest(algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
-    let width = match algorithm {
-        b"sha384" => 48,
-        b"sha512" => 64,
+    let alg = match algorithm {
+        b"sha384" => &digest::SHA384,
+        b"sha512" => &digest::SHA512,
         _ => return None,
     };
-    let mut out = Vec::with_capacity(width);
-    let mut round = 0u64;
-    while out.len() < width {
-        out.extend_from_slice(&hash64(round, bytes).to_be_bytes());
-        round = round.wrapping_add(1);
-    }
-    out.truncate(width);
-    Some(out)
+    Some(digest::digest(alg, bytes).as_ref().to_vec())
 }
 
 fn signature(payload: &[u8]) -> Vec<u8> {
@@ -270,7 +257,7 @@ fn base_entry(fence: u64, prev_hash: Vec<u8>, marker: u8) -> DenyEntry {
 }
 
 fn chain(len: usize) -> Vec<DenyEntry> {
-    let mut entries = Vec::new();
+    let mut entries = Vec::with_capacity(len);
     for index in 0..len {
         let fence = index as u64;
         let prev_hash = entries
