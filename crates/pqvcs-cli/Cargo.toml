@@ -48,8 +48,24 @@ bench = false
 required-features = ["test-utils"]
 
 [[test]]
-name = "cli_integration"
-path = "tests/integration/cli_integration.rs"
+name = "cli_core_integration"
+path = "tests/integration/cli_core_integration.rs"
+
+[[test]]
+name = "cli_git_integration"
+path = "tests/integration/cli_git_integration.rs"
+
+[[test]]
+name = "cli_prop_core_integration"
+path = "tests/integration/cli_prop_core_integration.rs"
+
+[[test]]
+name = "cli_prop_git_integration"
+path = "tests/integration/cli_prop_git_integration.rs"
+
+[[test]]
+name = "cli_api_integration"
+path = "tests/integration/cli_api_integration.rs"
 
 [[test]]
 name = "backend_integration"
