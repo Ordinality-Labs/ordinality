@@ -1,0 +1,11 @@
+config:
+  gcp:project: ordinality-spannercg
+  gcp:region: us-central1
+  ordinality-infra:spannerInstanceName: spannercg-free
+  ordinality-infra:spannerConfig: regional-us-central1
+  ordinality-infra:budgetAmountUsd: "10"
+  ordinality-infra:billingAccountId: 0128D6-5A1E26-C741E7
+  gcp:billingProject: ordinality-spannercg
+  gcp:userProjectOverride: "true"
+environment:
+  - ordinality/dev

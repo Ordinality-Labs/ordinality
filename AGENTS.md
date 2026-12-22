@@ -5,31 +5,21 @@ Read .entire/agent-guide.md for this repository's workflow, source inspection, a
 
 ## Context index
 
-- [Workspace architecture](docs/agent-context/architecture.md)
-- [Conventions, prerequisites, and check commands](docs/agent-context/conventions.md)
-- [M5 document and code map](docs/agent-context/m5-map.md)
-- [PR repair, rebase, and dispatcher automation](scripts/automation/README.md)
-- `past` MCP (`past.dev`) is available for dated recall of past decisions and sessions.
+- [architecture.md](docs/agent-context/architecture.md) · [conventions.md](docs/agent-context/conventions.md) · [m5-map.md](docs/agent-context/m5-map.md) · [scripts/automation/README.md](scripts/automation/README.md)
 
-## Validation and hooks
+## Hard rules
 
-- **Full CI-parity suites:** `scripts/check.sh` (POSIX; `--compile-only` skips tests) or `pwsh scripts/check.ps1` (Windows; `-Quick` short loop). Shard/lane flags live in `.github/workflows/check.yml`.
-- **Targeted worker loop:** `bash scripts/check.sh --worker -p <pkg> -E '<nextest filter>'` (fmt, firewall, all four Clippy configs, selected tests, conditional M4 regressions). Does not replace `pre-push`.
-- **Core guardrails** (full command list & prereqs in [conventions.md](docs/agent-context/conventions.md)): `cargo fmt --all -- --check`, `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .`, `cargo deny --locked --all-features check`, `python3 scripts/privacy-guard.py`, `python3 scripts/check-action-pins.py`, `git diff --check`.
-- **Install tracked hooks once per clone (`core.hooksPath=.githooks`):** `scripts/install-hooks.sh` or `pwsh scripts/install-hooks.ps1`.
-  - `pre-commit`: always runs `python3 scripts/privacy-guard.py --staged` on all staged paths (including `docs/`-only changes), then runs scoped `check-action-pins.py`, `scripts/automation` (covering `scripts/automation/*` and `scripts/ci-runner/*`; run runner checks directly with `python3 -m unittest scripts/automation/test_ci_runner.py`) and `scripts/m8-lab` (`python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'`) unit tests, `fmt` + workspace `clippy -D warnings` for Rust, and `pqvcs-build-firewall` + `cargo deny` for manifest/lockfile/policy changes.
-  - `pre-push`: always runs `python3 scripts/privacy-guard.py` over the pushed commit range on every non-delete push (including `docs/`-only pushes), then runs matching pin/automation checks (including `scripts/ci-runner/*` under `automation`) and full `check.sh` / `check.ps1` unless all pushed changes are non-Rust.
-- **Avoid redundant full-suite runs before `pre-push`:** when `.githooks/pre-push` is enabled and the push includes Rust changes, do **not** run `scripts/check.sh` or `pwsh scripts/check.ps1` manually right before `git push`. Iterate with targeted checks and let `pre-push` be the single full-suite gate.
-- **Never bypass or weaken guardrails:** keep tracked hooks, `deny.toml`, `pqvcs-build-firewall`, Gitleaks, action SHA pins, and privacy checks intact; keep test runs synthetic/local-only when required.
-- **Required checks on `main`:** `.mergify.yml` and GitHub ruleset `29454572` require all four GitHub Actions (`integration_id: 15368`) checks — `check (linux)`, `check (windows)` (`.github/workflows/check.yml`), `Gitleaks secret scan` (`.github/workflows/gitleaks.yml`), and `Privacy & hygiene guard` (`.github/workflows/privacy-guard.yml`) — with strict up-to-date branch gating (`strict_required_status_checks_policy: true`). The local YAML and ruleset contract is enforced by `scripts/automation/test_required_checks.py` (`python3 -m unittest discover -s scripts/automation`). Verify live ruleset enforcement locally with `python3 scripts/automation/ruleset_sync.py --verify` (or repair drift with `python3 scripts/automation/ruleset_sync.py --apply`). Read-only drift auditing runs via `.github/workflows/ruleset-drift.yml` on pushes to `main` touching ruleset or required-check files, on a daily schedule, and via `workflow_dispatch`, using repository secret `RULESET_AUDIT_TOKEN` (`administration: read`).
+- **Do not run full CI suites manually before pushing.** Iterate with targeted checks (`cargo test -p <pkg>`, `bash scripts/check.sh --worker -p <pkg> -E '<filter>'`, `pwsh scripts/check.ps1 -Quick`); let `.githooks/pre-push` and CI run the full suite.
+- **Do not manually consolidate PRs into Wave branches.** Green non-draft PRs targeting `main` auto-queue in `.mergify.yml` (batches `1–5`, speculative parallel checks `3`; ruleset `29454572` uses `strict_required_status_checks_policy: false`). Use Draft or `hold` to pause a PR.
+- **Do not bypass or weaken guardrails** (`deny.toml`, `pqvcs-build-firewall`, Gitleaks, action SHA pins, `privacy-guard.py`, tracked hooks).
+- **Never commit agent-injected `.githooks/` shims.**
+- **Local hygiene:** reuse one warm `CARGO_TARGET_DIR` + `sccache`; on Linux set `LC_ALL=C` and a short `TMPDIR` (e.g. `/tmp/ord`).
 
-## Fast local & multi-worktree execution
+## Checks & hooks
 
-- **Shared build cache:** reuse one warm `CARGO_TARGET_DIR` + `sccache` across worktrees whenever safe.
-- **Linux locale & socket hygiene:** run with `LC_ALL=C` (prevents `sort` locale mismatches) and a short `TMPDIR` such as `/tmp/ord` (avoids 108-byte `SUN_LEN` Unix socket failures).
-- **Keep `.githooks/` clean:** never commit agent-injected hook shims; check/push from a clean worktree with tracked hooks.
-- **Reuse disposable local services:** reuse an already-running loopback-only TLS Postgres HA cluster (`0600` creds outside git) instead of regenerating CA/replication per run.
-- **Parallelize live suites by disjoint group:** e.g. `backup/restore/incident`, `witness/protected`, `policy/review/store`, `lifecycle/exit/rollout`.
+- **Setup once per clone:** `scripts/install-hooks.sh` or `pwsh scripts/install-hooks.ps1` (`core.hooksPath=.githooks`).
+- **CI tier gating (enforced by `.github/workflows/check.yml` + `scripts/ci-scope.sh`):** `tests-only` and `crate-local` PRs skip heavy secondary/fault lanes; `high-risk-core`, `full-ci` label, `mergify/merge-queue/*`, and `main` run everything.
+- **Required checks contract:** `python3 -m unittest scripts/automation/test_required_checks.py` · live ruleset check/fix: `python3 scripts/automation/ruleset_sync.py --verify` / `--apply`.
 
 <!-- entire-stream:begin -->
 Teammates may be working in this repository right now, live on Entire.
