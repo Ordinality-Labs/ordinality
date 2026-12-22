@@ -20,8 +20,8 @@ use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::sor_store_snapshot;
-use crate::common::{inspect, key_store, with_write_repo, Sor};
+use crate::common::fixture::ord_store_snapshot;
+use crate::common::{inspect, key_store, with_write_repo, OrdHarness};
 
 struct InitFixture {
     init_op: ObjectId,
@@ -33,10 +33,10 @@ struct Recorded {
     view: ObjectId,
 }
 
-fn init_repo(sor: &Sor) -> InitFixture {
-    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+fn init_repo(ord: &OrdHarness) -> InitFixture {
+    let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = key_store(sor);
+    let key_store = key_store(ord);
     let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
 
     let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
@@ -88,22 +88,22 @@ fn snapshot_in(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Option<Record
     recorded
 }
 
-fn snapshot(sor: &Sor) -> Recorded {
-    with_write_repo(sor, |repo, idx, signer| {
+fn snapshot(ord: &OrdHarness) -> Recorded {
+    with_write_repo(ord, |repo, idx, signer| {
         snapshot_in(repo, idx, signer).expect("the edit should make a snapshot")
     })
 }
 
-fn write_work(sor: &Sor, name: &str, bytes: &[u8]) {
-    fs::write(sor.work().join(name), bytes).unwrap();
+fn write_work(ord: &OrdHarness, name: &str, bytes: &[u8]) {
+    fs::write(ord.work().join(name), bytes).unwrap();
 }
 
-fn read_work(sor: &Sor, name: &str) -> Vec<u8> {
-    fs::read(sor.work().join(name)).unwrap()
+fn read_work(ord: &OrdHarness, name: &str) -> Vec<u8> {
+    fs::read(ord.work().join(name)).unwrap()
 }
 
-fn run_undo(sor: &Sor) {
-    let out = sor.run(["undo"]);
+fn run_undo(ord: &OrdHarness) {
+    let out = ord.run(["undo"]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -134,10 +134,10 @@ fn op_prefix(id: &ObjectId) -> String {
     hex::encode(id.digest()).chars().take(12).collect()
 }
 
-fn object_path(sor: &Sor, id: &ObjectId) -> PathBuf {
+fn object_path(ord: &OrdHarness, id: &ObjectId) -> PathBuf {
     let hex = hex::encode(id.digest());
     let (shard, rest) = hex.split_at(2);
-    sor.work()
+    ord.work()
         .join(".sor")
         .join("objects")
         .join(id.alg().name())
@@ -176,8 +176,8 @@ fn agent_for(repo: &Repo, device: &Signer, run: [u8; 16]) -> Signer {
 }
 
 /// Adds rescue and run closed Operations that do not change the View.
-fn record_rescue_and_run_closed(sor: &Sor) {
-    with_write_repo(sor, |repo, idx, signer| {
+fn record_rescue_and_run_closed(ord: &OrdHarness) {
+    with_write_repo(ord, |repo, idx, signer| {
         let view_id = idx.current_view().cloned().unwrap();
         let view = load_view(repo, &view_id);
         let current = load_change(repo, &view.working_copy);
@@ -218,18 +218,18 @@ fn record_rescue_and_run_closed(sor: &Sor) {
 
 #[test]
 fn undo_restores_the_view_before_the_latest_undoable_operation() {
-    let sor = Sor::new("undo-latest");
-    init_repo(&sor);
-    write_work(&sor, "a.txt", b"one");
-    let first = snapshot(&sor);
-    write_work(&sor, "a.txt", b"two");
-    let second = snapshot(&sor);
-    let operations_before = inspect(&sor, |_, idx| idx.ops().len());
+    let ord = OrdHarness::new("undo-latest");
+    init_repo(&ord);
+    write_work(&ord, "a.txt", b"one");
+    let first = snapshot(&ord);
+    write_work(&ord, "a.txt", b"two");
+    let second = snapshot(&ord);
+    let operations_before = inspect(&ord, |_, idx| idx.ops().len());
 
-    run_undo(&sor);
+    run_undo(&ord);
 
-    assert_eq!(read_work(&sor, "a.txt"), b"one");
-    inspect(&sor, |_, idx| {
+    assert_eq!(read_work(&ord, "a.txt"), b"one");
+    inspect(&ord, |_, idx| {
         assert_eq!(idx.ops().len(), operations_before + 1);
         let undo = idx.ops().last().unwrap();
         assert_eq!(undo.op_type, op_type::UNDO);
@@ -245,19 +245,19 @@ fn undo_restores_the_view_before_the_latest_undoable_operation() {
 
 #[test]
 fn a_second_undo_walks_to_the_next_earlier_undoable_operation() {
-    let sor = Sor::new("undo-twice");
-    init_repo(&sor);
-    write_work(&sor, "a.txt", b"one");
-    let first = snapshot(&sor);
-    write_work(&sor, "a.txt", b"two");
-    snapshot(&sor);
+    let ord = OrdHarness::new("undo-twice");
+    init_repo(&ord);
+    write_work(&ord, "a.txt", b"one");
+    let first = snapshot(&ord);
+    write_work(&ord, "a.txt", b"two");
+    snapshot(&ord);
 
-    run_undo(&sor);
-    assert_eq!(read_work(&sor, "a.txt"), b"one");
-    run_undo(&sor);
+    run_undo(&ord);
+    assert_eq!(read_work(&ord, "a.txt"), b"one");
+    run_undo(&ord);
 
-    assert!(!sor.work().join("a.txt").exists());
-    inspect(&sor, |_, idx| {
+    assert!(!ord.work().join("a.txt").exists());
+    inspect(&ord, |_, idx| {
         let undo = idx.ops().last().unwrap();
         assert_eq!(undo.op_type, op_type::UNDO);
         assert_eq!(undo.second_input.as_ref(), Some(&first.op));
@@ -266,17 +266,17 @@ fn a_second_undo_walks_to_the_next_earlier_undoable_operation() {
 
 #[test]
 fn undo_op_restores_the_view_before_the_named_operation() {
-    let sor = Sor::new("undo-op");
-    init_repo(&sor);
-    write_work(&sor, "a.txt", b"one");
-    snapshot(&sor);
-    write_work(&sor, "a.txt", b"two");
-    let second = snapshot(&sor);
-    write_work(&sor, "a.txt", b"three");
-    snapshot(&sor);
+    let ord = OrdHarness::new("undo-op");
+    init_repo(&ord);
+    write_work(&ord, "a.txt", b"one");
+    snapshot(&ord);
+    write_work(&ord, "a.txt", b"two");
+    let second = snapshot(&ord);
+    write_work(&ord, "a.txt", b"three");
+    snapshot(&ord);
 
     let prefix = op_prefix(&second.op);
-    let out = sor.run(["undo", "--op", &prefix]);
+    let out = ord.run(["undo", "--op", &prefix]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -284,8 +284,8 @@ fn undo_op_restores_the_view_before_the_named_operation() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    assert_eq!(read_work(&sor, "a.txt"), b"one");
-    inspect(&sor, |_, idx| {
+    assert_eq!(read_work(&ord, "a.txt"), b"one");
+    inspect(&ord, |_, idx| {
         let undo = idx.ops().last().unwrap();
         assert_eq!(undo.op_type, op_type::UNDO);
         assert_eq!(undo.second_input.as_ref(), Some(&second.op));
@@ -299,15 +299,15 @@ fn undo_op_restores_the_view_before_the_named_operation() {
 
 #[test]
 fn undo_op_accepts_the_hash_algorithm_prefix_and_refuses_bad_or_unknown_prefixes() {
-    let sor = Sor::new("undo-op-prefix-resolution");
-    init_repo(&sor);
-    write_work(&sor, "a.txt", b"one");
-    snapshot(&sor);
-    write_work(&sor, "a.txt", b"two");
-    let second = snapshot(&sor);
-    let before = inspect(&sor, |_, idx| idx.ops().len());
+    let ord = OrdHarness::new("undo-op-prefix-resolution");
+    init_repo(&ord);
+    write_work(&ord, "a.txt", b"one");
+    snapshot(&ord);
+    write_work(&ord, "a.txt", b"two");
+    let second = snapshot(&ord);
+    let before = inspect(&ord, |_, idx| idx.ops().len());
     let prefix = op_prefix(&second.op);
-    let unmatched = inspect(&sor, |_, idx| {
+    let unmatched = inspect(&ord, |_, idx| {
         ('0'..='f')
             .map(|digit| digit.to_string().repeat(12))
             .find(|candidate| {
@@ -324,27 +324,27 @@ fn undo_op_accepts_the_hash_algorithm_prefix_and_refuses_bad_or_unknown_prefixes
         format!("A{}", &prefix[1..]),
         unmatched,
     ] {
-        let out = sor.run(["undo", "--op", &argument]);
+        let out = ord.run(["undo", "--op", &argument]);
         assert_eq!(out.status.code(), Some(1), "ord undo --op {argument}");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
             stderr.contains("unknown operation"),
             "--op {argument}, stderr: {stderr}"
         );
-        assert_eq!(inspect(&sor, |_, idx| idx.ops().len()), before);
-        assert_eq!(read_work(&sor, "a.txt"), b"two");
+        assert_eq!(inspect(&ord, |_, idx| idx.ops().len()), before);
+        assert_eq!(read_work(&ord, "a.txt"), b"two");
     }
 
     let algorithm_prefixed = format!("sha384:{prefix}");
-    let out = sor.run(["undo", "--op", &algorithm_prefixed]);
+    let out = ord.run(["undo", "--op", &algorithm_prefixed]);
     assert_eq!(
         out.status.code(),
         Some(0),
         "ord undo --op {algorithm_prefixed}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(read_work(&sor, "a.txt"), b"one");
-    inspect(&sor, |_, idx| {
+    assert_eq!(read_work(&ord, "a.txt"), b"one");
+    inspect(&ord, |_, idx| {
         assert_eq!(idx.ops().last().unwrap().op_type, op_type::UNDO);
         assert_eq!(
             idx.ops().last().unwrap().second_input.as_ref(),
@@ -355,25 +355,25 @@ fn undo_op_accepts_the_hash_algorithm_prefix_and_refuses_bad_or_unknown_prefixes
 
 #[test]
 fn undo_op_refuses_a_prefix_matching_two_operations() {
-    let sor = Sor::new("undo-op-ambiguous-prefix");
-    init_repo(&sor);
-    write_work(&sor, "a.txt", b"one");
-    let first = snapshot(&sor);
+    let ord = OrdHarness::new("undo-op-ambiguous-prefix");
+    init_repo(&ord);
+    write_work(&ord, "a.txt", b"one");
+    let first = snapshot(&ord);
 
-    let log_path = sor.work().join(".sor/oplog");
+    let log_path = ord.work().join(".sor/oplog");
     let (mut log, _) = OpLogFile::open(&log_path).unwrap();
     let duplicate = log.records().last().unwrap().clone();
     log.append(&duplicate).unwrap();
     drop(log);
 
     let prefix = op_prefix(&first.op);
-    let before = inspect(&sor, |_, idx| idx.ops().len());
-    let out = sor.run(["undo", "--op", &prefix]);
+    let before = inspect(&ord, |_, idx| idx.ops().len());
+    let out = ord.run(["undo", "--op", &prefix]);
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("ambiguous operation"), "stderr: {stderr}");
-    inspect(&sor, |_, idx| {
+    inspect(&ord, |_, idx| {
         assert_eq!(idx.ops().len(), before);
         assert!(!idx.ops().iter().any(|op| op.op_type == op_type::UNDO));
     });
@@ -381,18 +381,18 @@ fn undo_op_refuses_a_prefix_matching_two_operations() {
 
 #[test]
 fn undoing_an_undo_is_a_redo_and_the_next_undo_targets_the_redone_operation() {
-    let sor = Sor::new("undo-redo");
-    init_repo(&sor);
-    write_work(&sor, "a.txt", b"one");
-    snapshot(&sor);
-    write_work(&sor, "a.txt", b"two");
-    let second = snapshot(&sor);
+    let ord = OrdHarness::new("undo-redo");
+    init_repo(&ord);
+    write_work(&ord, "a.txt", b"one");
+    snapshot(&ord);
+    write_work(&ord, "a.txt", b"two");
+    let second = snapshot(&ord);
 
-    run_undo(&sor);
-    assert_eq!(read_work(&sor, "a.txt"), b"one");
-    let first_undo = inspect(&sor, |_, idx| idx.ops().last().unwrap().op_id.clone());
+    run_undo(&ord);
+    assert_eq!(read_work(&ord, "a.txt"), b"one");
+    let first_undo = inspect(&ord, |_, idx| idx.ops().last().unwrap().op_id.clone());
     let prefix = op_prefix(&first_undo);
-    let out = sor.run(["undo", "--op", &prefix]);
+    let out = ord.run(["undo", "--op", &prefix]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -400,16 +400,16 @@ fn undoing_an_undo_is_a_redo_and_the_next_undo_targets_the_redone_operation() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    assert_eq!(read_work(&sor, "a.txt"), b"two");
-    inspect(&sor, |_, idx| {
+    assert_eq!(read_work(&ord, "a.txt"), b"two");
+    inspect(&ord, |_, idx| {
         assert!(!idx.by_id(&second.op).unwrap().undone);
         let redo = idx.ops().last().unwrap();
         assert_eq!(redo.second_input.as_ref(), Some(&first_undo));
     });
 
-    run_undo(&sor);
-    assert_eq!(read_work(&sor, "a.txt"), b"one");
-    inspect(&sor, |_, idx| {
+    run_undo(&ord);
+    assert_eq!(read_work(&ord, "a.txt"), b"one");
+    inspect(&ord, |_, idx| {
         let undo = idx.ops().last().unwrap();
         assert_eq!(undo.second_input.as_ref(), Some(&second.op));
     });
@@ -417,13 +417,13 @@ fn undoing_an_undo_is_a_redo_and_the_next_undo_targets_the_redone_operation() {
 
 #[test]
 fn undo_never_removes_operations_revisions_or_objects() {
-    let sor = Sor::new("undo-keeps-history");
-    let fixture = init_repo(&sor);
-    write_work(&sor, "a.txt", b"one");
-    let first = snapshot(&sor);
-    write_work(&sor, "a.txt", b"two");
-    let second = snapshot(&sor);
-    let (operations_before, revisions_before, objects_before) = inspect(&sor, |repo, idx| {
+    let ord = OrdHarness::new("undo-keeps-history");
+    let fixture = init_repo(&ord);
+    write_work(&ord, "a.txt", b"one");
+    let first = snapshot(&ord);
+    write_work(&ord, "a.txt", b"two");
+    let second = snapshot(&ord);
+    let (operations_before, revisions_before, objects_before) = inspect(&ord, |repo, idx| {
         let operations: Vec<ObjectId> = idx.ops().iter().map(|op| op.op_id.clone()).collect();
         let revisions = idx.revisions().to_vec();
         let objects = [
@@ -434,9 +434,9 @@ fn undo_never_removes_operations_revisions_or_objects() {
     });
     let operation_count_before = operations_before.len();
 
-    run_undo(&sor);
+    run_undo(&ord);
 
-    inspect(&sor, |repo, idx| {
+    inspect(&ord, |repo, idx| {
         assert_eq!(idx.ops().len(), operation_count_before + 1);
         for op in operations_before {
             assert!(idx.by_id(&op).is_some(), "operation {op} remains");
@@ -455,34 +455,34 @@ fn undo_never_removes_operations_revisions_or_objects() {
 
 #[test]
 fn a_fresh_repository_reports_nothing_to_undo_and_records_nothing() {
-    let sor = Sor::new("undo-fresh");
-    init_repo(&sor);
-    let operations_before = inspect(&sor, |_, idx| idx.ops().len());
+    let ord = OrdHarness::new("undo-fresh");
+    init_repo(&ord);
+    let operations_before = inspect(&ord, |_, idx| idx.ops().len());
 
-    let out = sor.run(["undo"]);
+    let out = ord.run(["undo"]);
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("nothing to undo"), "stderr: {stderr}");
-    inspect(&sor, |_, idx| {
+    inspect(&ord, |_, idx| {
         assert_eq!(idx.ops().len(), operations_before);
     });
 }
 
 #[test]
 fn rescue_and_run_closed_operations_are_never_plain_undo_targets() {
-    let sor = Sor::new("undo-skips-non-targets");
-    init_repo(&sor);
-    write_work(&sor, "a.txt", b"one");
-    snapshot(&sor);
-    write_work(&sor, "a.txt", b"two");
-    let second = snapshot(&sor);
-    record_rescue_and_run_closed(&sor);
+    let ord = OrdHarness::new("undo-skips-non-targets");
+    init_repo(&ord);
+    write_work(&ord, "a.txt", b"one");
+    snapshot(&ord);
+    write_work(&ord, "a.txt", b"two");
+    let second = snapshot(&ord);
+    record_rescue_and_run_closed(&ord);
 
-    run_undo(&sor);
+    run_undo(&ord);
 
-    assert_eq!(read_work(&sor, "a.txt"), b"one");
-    inspect(&sor, |_, idx| {
+    assert_eq!(read_work(&ord, "a.txt"), b"one");
+    inspect(&ord, |_, idx| {
         let undo = idx.ops().last().unwrap();
         assert_eq!(undo.op_type, op_type::UNDO);
         assert_eq!(undo.second_input.as_ref(), Some(&second.op));
@@ -492,19 +492,19 @@ fn rescue_and_run_closed_operations_are_never_plain_undo_targets() {
 
 #[test]
 fn a_checkout_failure_after_the_operation_is_recorded_reports_the_operation() {
-    let sor = Sor::new("undo-recorded-then-failed");
-    init_repo(&sor);
-    write_work(&sor, "a.txt", b"one");
-    snapshot(&sor);
-    write_work(&sor, "a.txt", b"two");
-    let second = snapshot(&sor);
-    let missing = inspect(&sor, |repo, idx| {
+    let ord = OrdHarness::new("undo-recorded-then-failed");
+    init_repo(&ord);
+    write_work(&ord, "a.txt", b"one");
+    snapshot(&ord);
+    write_work(&ord, "a.txt", b"two");
+    let second = snapshot(&ord);
+    let missing = inspect(&ord, |repo, idx| {
         let before = idx.by_id(&second.op).unwrap().input_view.clone().unwrap();
         root_target(repo, &before, b"a.txt").unwrap()
     });
-    fs::remove_file(object_path(&sor, &missing)).unwrap();
+    fs::remove_file(object_path(&ord, &missing)).unwrap();
 
-    let out = sor.run(["undo"]);
+    let out = ord.run(["undo"]);
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -516,7 +516,7 @@ fn a_checkout_failure_after_the_operation_is_recorded_reports_the_operation() {
         stderr.contains("run 'ord undo' to take it back"),
         "stderr: {stderr}"
     );
-    inspect(&sor, |_, idx| {
+    inspect(&ord, |_, idx| {
         let undo = idx.ops().last().unwrap();
         assert_eq!(undo.op_type, op_type::UNDO);
         assert_eq!(undo.second_input.as_ref(), Some(&second.op));
@@ -525,10 +525,10 @@ fn a_checkout_failure_after_the_operation_is_recorded_reports_the_operation() {
 
 #[test]
 fn undo_run_unknown_prefix_is_refused() {
-    let sor = Sor::new("undo-run-unknown-from-core-tests");
-    init_repo(&sor);
+    let ord = OrdHarness::new("undo-run-unknown-from-core-tests");
+    init_repo(&ord);
 
-    let out = sor.run(["undo", "--run", "abcd", "--yes"]);
+    let out = ord.run(["undo", "--run", "abcd", "--yes"]);
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -540,34 +540,34 @@ fn undo_run_unknown_prefix_is_refused() {
 
 #[test]
 fn undo_dry_run_previews_latest_and_op_without_mutating_oplog_or_working_copy() {
-    let sor = Sor::new("undo-dry-run");
-    init_repo(&sor);
+    let ord = OrdHarness::new("undo-dry-run");
+    init_repo(&ord);
 
     // Fresh repo: dry-run reports nothing to undo without touching oplog.
-    let oplog_path = sor.work().join(".sor/oplog");
+    let oplog_path = ord.work().join(".sor/oplog");
     let fresh_oplog = fs::read(&oplog_path).unwrap();
-    let empty = sor.run(["undo", "--dry-run"]);
+    let empty = ord.run(["undo", "--dry-run"]);
     assert_eq!(empty.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&empty.stderr).contains("nothing to undo"));
     assert_eq!(fs::read(&oplog_path).unwrap(), fresh_oplog);
 
-    write_work(&sor, "keep.txt", b"v1\n");
-    write_work(&sor, "modify.txt", b"v1\n");
-    write_work(&sor, "remove_me.txt", b"gone\n");
-    snapshot(&sor);
+    write_work(&ord, "keep.txt", b"v1\n");
+    write_work(&ord, "modify.txt", b"v1\n");
+    write_work(&ord, "remove_me.txt", b"gone\n");
+    snapshot(&ord);
 
-    write_work(&sor, "modify.txt", b"v2\n");
-    write_work(&sor, "added.txt", b"new\n");
-    fs::remove_file(sor.work().join("remove_me.txt")).unwrap();
-    let op1 = snapshot(&sor);
+    write_work(&ord, "modify.txt", b"v2\n");
+    write_work(&ord, "added.txt", b"new\n");
+    fs::remove_file(ord.work().join("remove_me.txt")).unwrap();
+    let op1 = snapshot(&ord);
 
-    write_work(&sor, "keep.txt", b"v2\n");
-    let op2 = snapshot(&sor);
+    write_work(&ord, "keep.txt", b"v2\n");
+    let op2 = snapshot(&ord);
 
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     // Plain `ord undo --dry-run` previews undoing op2.
-    let dry = sor.run(["undo", "--dry-run"]);
+    let dry = ord.run(["undo", "--dry-run"]);
     assert_eq!(
         dry.status.code(),
         Some(0),
@@ -579,11 +579,11 @@ fn undo_dry_run_previews_latest_and_op_without_mutating_oplog_or_working_copy() 
     assert!(dry_text.contains(op2_prefix), "{dry_text}");
     assert!(dry_text.contains("revert keep.txt\n"), "{dry_text}");
     assert_eq!(fs::read(&oplog_path).unwrap(), oplog_before);
-    assert_eq!(read_work(&sor, "keep.txt"), b"v2\n");
+    assert_eq!(read_work(&ord, "keep.txt"), b"v2\n");
 
     // Short flag `-n` with `--op <prefix>` previews undoing op1.
     let op1_prefix = &hex::encode(op1.op.digest())[..12];
-    let dry_op = sor.run(["undo", "--op", op1_prefix, "-n"]);
+    let dry_op = ord.run(["undo", "--op", op1_prefix, "-n"]);
     assert_eq!(
         dry_op.status.code(),
         Some(0),
@@ -600,31 +600,31 @@ fn undo_dry_run_previews_latest_and_op_without_mutating_oplog_or_working_copy() 
         "{dry_op_text}"
     );
     assert_eq!(fs::read(&oplog_path).unwrap(), oplog_before);
-    assert_eq!(read_work(&sor, "keep.txt"), b"v2\n");
-    assert_eq!(read_work(&sor, "modify.txt"), b"v2\n");
-    assert!(sor.work().join("added.txt").exists());
-    assert!(!sor.work().join("remove_me.txt").exists());
+    assert_eq!(read_work(&ord, "keep.txt"), b"v2\n");
+    assert_eq!(read_work(&ord, "modify.txt"), b"v2\n");
+    assert!(ord.work().join("added.txt").exists());
+    assert!(!ord.work().join("remove_me.txt").exists());
 }
 
 #[test]
 fn undo_dry_run_simulates_unsaved_working_copy_edits_without_mutation() {
-    let sor = Sor::new("undo-dry-run-dirty");
-    init_repo(&sor);
+    let ord = OrdHarness::new("undo-dry-run-dirty");
+    init_repo(&ord);
 
-    write_work(&sor, "keep.txt", b"v1\n");
-    write_work(&sor, "modify.txt", b"v1\n");
-    write_work(&sor, "delete_me.txt", b"gone\n");
-    snapshot(&sor);
+    write_work(&ord, "keep.txt", b"v1\n");
+    write_work(&ord, "modify.txt", b"v1\n");
+    write_work(&ord, "delete_me.txt", b"gone\n");
+    snapshot(&ord);
 
     // Unsaved edits: modify one file, add one file, delete one file.
-    write_work(&sor, "modify.txt", b"unsaved\n");
-    write_work(&sor, "unsaved_new.txt", b"new\n");
-    fs::remove_file(sor.work().join("delete_me.txt")).unwrap();
+    write_work(&ord, "modify.txt", b"unsaved\n");
+    write_work(&ord, "unsaved_new.txt", b"new\n");
+    fs::remove_file(ord.work().join("delete_me.txt")).unwrap();
 
-    let state_before = sor_store_snapshot(&sor);
+    let state_before = ord_store_snapshot(&ord);
 
     for flag in ["--dry-run", "-n"] {
-        let dry = sor.run(["undo", flag]);
+        let dry = ord.run(["undo", flag]);
         assert_eq!(
             dry.status.code(),
             Some(0),
@@ -652,38 +652,38 @@ fn undo_dry_run_simulates_unsaved_working_copy_edits_without_mutation() {
             stdout.contains("3 paths to change: 1 revert, 1 remove, 1 restore\n"),
             "flag={flag}: {stdout}"
         );
-        assert_eq!(sor_store_snapshot(&sor), state_before);
-        assert_eq!(read_work(&sor, "modify.txt"), b"unsaved\n");
-        assert!(sor.work().join("unsaved_new.txt").exists());
-        assert!(!sor.work().join("delete_me.txt").exists());
+        assert_eq!(ord_store_snapshot(&ord), state_before);
+        assert_eq!(read_work(&ord, "modify.txt"), b"unsaved\n");
+        assert!(ord.work().join("unsaved_new.txt").exists());
+        assert!(!ord.work().join("delete_me.txt").exists());
     }
 
     // Real `ord undo` performs the exact changes previewed above.
-    run_undo(&sor);
-    assert_eq!(read_work(&sor, "modify.txt"), b"v1\n");
-    assert!(!sor.work().join("unsaved_new.txt").exists());
-    assert_eq!(read_work(&sor, "delete_me.txt"), b"gone\n");
+    run_undo(&ord);
+    assert_eq!(read_work(&ord, "modify.txt"), b"v1\n");
+    assert!(!ord.work().join("unsaved_new.txt").exists());
+    assert_eq!(read_work(&ord, "delete_me.txt"), b"gone\n");
 }
 
 #[test]
 fn undo_op_dry_run_includes_unsaved_files_without_mutation() {
-    let sor = Sor::new("undo-op-dry-run-dirty");
-    init_repo(&sor);
+    let ord = OrdHarness::new("undo-op-dry-run-dirty");
+    init_repo(&ord);
 
-    write_work(&sor, "a.txt", b"v1\n");
-    snapshot(&sor);
+    write_work(&ord, "a.txt", b"v1\n");
+    snapshot(&ord);
 
-    write_work(&sor, "a.txt", b"v2\n");
-    let op2 = snapshot(&sor);
+    write_work(&ord, "a.txt", b"v2\n");
+    let op2 = snapshot(&ord);
 
     // Unsaved edits on top of op2.
-    write_work(&sor, "a.txt", b"v3\n");
-    write_work(&sor, "unsaved.txt", b"local\n");
+    write_work(&ord, "a.txt", b"v3\n");
+    write_work(&ord, "unsaved.txt", b"local\n");
 
-    let state_before = sor_store_snapshot(&sor);
+    let state_before = ord_store_snapshot(&ord);
     let op2_prefix = &hex::encode(op2.op.digest())[..12];
 
-    let dry = sor.run(["undo", "--op", op2_prefix, "--dry-run"]);
+    let dry = ord.run(["undo", "--op", op2_prefix, "--dry-run"]);
     assert_eq!(
         dry.status.code(),
         Some(0),
@@ -698,49 +698,49 @@ fn undo_op_dry_run_includes_unsaved_files_without_mutation() {
         stdout.contains("2 paths to change: 1 revert, 1 remove, 0 restore\n"),
         "{stdout}"
     );
-    assert_eq!(sor_store_snapshot(&sor), state_before);
+    assert_eq!(ord_store_snapshot(&ord), state_before);
 
     // Real `ord undo --op` overwrites a.txt and removes unsaved.txt.
-    let real = sor.run(["undo", "--op", op2_prefix]);
+    let real = ord.run(["undo", "--op", op2_prefix]);
     assert_eq!(
         real.status.code(),
         Some(0),
         "{}",
         String::from_utf8_lossy(&real.stderr)
     );
-    assert_eq!(read_work(&sor, "a.txt"), b"v1\n");
-    assert!(!sor.work().join("unsaved.txt").exists());
+    assert_eq!(read_work(&ord, "a.txt"), b"v1\n");
+    assert!(!ord.work().join("unsaved.txt").exists());
 }
 
 #[test]
 fn undo_dry_run_refuses_active_git_operation_unless_forced() {
-    let sor = Sor::new("undo-dry-run-git-in-progress");
-    crate::common::git::init_git(&sor, "false");
+    let ord = OrdHarness::new("undo-dry-run-git-in-progress");
+    crate::common::git::init_git(&ord, "false");
     let run_isolated = |args: &[&str]| {
-        let mut cmd = sor.command(args);
-        crate::common::git::isolate_git(&mut cmd, &sor);
+        let mut cmd = ord.command(args);
+        crate::common::git::isolate_git(&mut cmd, &ord);
         cmd.output().unwrap()
     };
 
     let init = run_isolated(&["init", "--git"]);
     assert!(init.status.success(), "{init:?}");
 
-    write_work(&sor, "a.txt", b"v1\n");
+    write_work(&ord, "a.txt", b"v1\n");
     let save = run_isolated(&["save", "-m", "first"]);
     assert!(save.status.success(), "{save:?}");
 
-    let op_prefix = inspect(&sor, |_, idx| {
+    let op_prefix = inspect(&ord, |_, idx| {
         let target = idx.undo_target().unwrap();
         hex::encode(target.op_id.digest())[..12].to_owned()
     });
 
     // Simulate an active Git merge.
     fs::write(
-        sor.work().join(".git/MERGE_HEAD"),
+        ord.work().join(".git/MERGE_HEAD"),
         b"0123456789abcdef0123456789abcdef01234567\n",
     )
     .unwrap();
-    let state_before = sor_store_snapshot(&sor);
+    let state_before = ord_store_snapshot(&ord);
 
     for args in [
         &["undo", "--dry-run"][..],
@@ -753,7 +753,7 @@ fn undo_dry_run_refuses_active_git_operation_unless_forced() {
             stderr.contains("Git merge is in progress"),
             "args={args:?}, stderr: {stderr}"
         );
-        assert_eq!(sor_store_snapshot(&sor), state_before);
+        assert_eq!(ord_store_snapshot(&ord), state_before);
     }
 
     // Passing --force bypasses the refusal and previews without mutating .sor/.
@@ -764,38 +764,38 @@ fn undo_dry_run_refuses_active_git_operation_unless_forced() {
         "{}",
         String::from_utf8_lossy(&forced.stderr)
     );
-    assert_eq!(sor_store_snapshot(&sor), state_before);
+    assert_eq!(ord_store_snapshot(&ord), state_before);
 }
 
 #[test]
 fn undo_dry_run_warns_on_pending_markers_and_colocated_git_drift() {
-    let sor = Sor::new("undo-dry-run-preflight-warnings");
-    crate::common::git::init_git(&sor, "false");
+    let ord = OrdHarness::new("undo-dry-run-preflight-warnings");
+    crate::common::git::init_git(&ord, "false");
     let run_isolated = |args: &[&str]| {
-        let mut cmd = sor.command(args);
-        crate::common::git::isolate_git(&mut cmd, &sor);
+        let mut cmd = ord.command(args);
+        crate::common::git::isolate_git(&mut cmd, &ord);
         cmd.output().unwrap()
     };
 
     let init = run_isolated(&["init", "--git"]);
     assert!(init.status.success(), "{init:?}");
 
-    write_work(&sor, "a.txt", b"v1\n");
+    write_work(&ord, "a.txt", b"v1\n");
     let save = run_isolated(&["save", "-m", "first"]);
     assert!(save.status.success(), "{save:?}");
 
     // Advance Git externally so colocated Git refs drift from the last sync point.
-    write_work(&sor, "git_only.txt", b"from git\n");
-    let add = crate::common::git::git(&sor, ["add", "git_only.txt"]);
+    write_work(&ord, "git_only.txt", b"from git\n");
+    let add = crate::common::git::git(&ord, ["add", "git_only.txt"]);
     assert!(add.status.success(), "{add:?}");
-    let commit = crate::common::git::git(&sor, ["commit", "-m", "external git commit"]);
+    let commit = crate::common::git::git(&ord, ["commit", "-m", "external git commit"]);
     assert!(commit.status.success(), "{commit:?}");
 
     // Also plant pending checkout and export markers to verify read-only warnings.
-    fs::write(sor.work().join(".sor/checkout-pending"), b"pending\n").unwrap();
-    fs::write(sor.work().join(".sor/git/export-pending"), b"pending\n").unwrap();
+    fs::write(ord.work().join(".sor/checkout-pending"), b"pending\n").unwrap();
+    fs::write(ord.work().join(".sor/git/export-pending"), b"pending\n").unwrap();
 
-    let state_before = sor_store_snapshot(&sor);
+    let state_before = ord_store_snapshot(&ord);
     let dry = run_isolated(&["undo", "--dry-run"]);
     assert_eq!(
         dry.status.code(),
@@ -816,5 +816,5 @@ fn undo_dry_run_warns_on_pending_markers_and_colocated_git_drift() {
         stderr.contains("colocated Git refs have changed since the last sync"),
         "stderr: {stderr}"
     );
-    assert_eq!(sor_store_snapshot(&sor), state_before);
+    assert_eq!(ord_store_snapshot(&ord), state_before);
 }

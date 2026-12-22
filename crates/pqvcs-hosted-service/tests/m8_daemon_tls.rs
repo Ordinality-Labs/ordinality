@@ -32,11 +32,11 @@ use pqvcs_hosted_service::operators::{OperatorNoteComponent, OperatorWitnessChal
 use pqvcs_kernel::crypto::{
     verify_signature, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
 };
-use pqvcs_server_core::hosted_operations::{
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_ops::hosted_operations::{
     AlertSeverity, Deployment, MetricObservation, MetricPhase, MetricValue, OperationOutcome,
     OperationsObservation, ServiceOperation,
 };
-use pqvcs_server_core::time::TimeIntervalMs;
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
     KeyUsagePurpose, PublicKeyData, SerialNumber, SignatureAlgorithm, SigningKey,
@@ -427,7 +427,7 @@ fn telemetry_daemon_uses_real_mtls_and_accepts_only_fixed_redacted_observations(
     let _ = fs::remove_dir_all(root);
 }
 
-fn itemless_floor(reader: &mut pqvcs_server_core::rec_codec::Reader<'_>) -> [u8; 48] {
+fn itemless_floor(reader: &mut pqvcs_server_foundation::rec_codec::Reader<'_>) -> [u8; 48] {
     reader.k().unwrap()
 }
 
@@ -512,12 +512,13 @@ fn witness_operator_mtls_signs_real_kernel_component_and_preserves_exact_old_ret
     assert_eq!(component.operator, [5; 16]);
     assert_eq!(component.signatures.len(), 1);
     assert_eq!(component.strict_items.len(), 1);
-    let mut item_reader = pqvcs_server_core::rec_codec::Reader::new(&component.strict_items[0]);
+    let mut item_reader =
+        pqvcs_server_foundation::rec_codec::Reader::new(&component.strict_items[0]);
     let strict_payload = item_reader.b().unwrap().bytes.to_vec();
     let strict_algorithm = item_reader.b().unwrap().bytes.to_vec();
     let strict_signature = item_reader.b().unwrap().bytes.to_vec();
     item_reader.finish().unwrap();
-    let pin = pqvcs_server_core::strict_witness::WitnessPin {
+    let pin = pqvcs_server_ops::strict_witness::WitnessPin {
         domain: strict_input.domain,
         log: strict_input.log,
         kind: strict_input.kind,
@@ -525,9 +526,9 @@ fn witness_operator_mtls_signs_real_kernel_component_and_preserves_exact_old_ret
         roster_epoch: 0,
         operators: &[([5; 16], epoch0_key_id)],
     };
-    let statement = pqvcs_server_core::strict_witness::decode(
+    let statement = pqvcs_server_ops::strict_witness::decode(
         &strict_payload,
-        &pqvcs_server_core::config::ProfileSet::all(),
+        &pqvcs_server_foundation::config::ProfileSet::all(),
         &pin,
     )
     .unwrap();
@@ -546,7 +547,7 @@ fn witness_operator_mtls_signs_real_kernel_component_and_preserves_exact_old_ret
         );
     let rotated = exchange(&client, "witness-status", b"rotate-1", rotation).unwrap();
     assert_eq!(rotated.outcome, "host-accepted");
-    let mut result_reader = pqvcs_server_core::rec_codec::Reader::new(&rotated.result);
+    let mut result_reader = pqvcs_server_foundation::rec_codec::Reader::new(&rotated.result);
     result_reader
         .tag(pqvcs_hosted_service::daemon_witness::WITNESS_ROTATION_TAG)
         .unwrap();
@@ -825,7 +826,7 @@ fn backup_and_telemetry_daemons_enforce_peer_scope_and_payload_scope_binding() {
     // Baseline: tenant-b appends an audit event to Scope B.
     let append_audit_b = telemetry_request(ACTION_APPEND_AUDIT, |out| {
         pqvcs_hosted_service::daemon_telemetry::encode_key_field(out, &digest_b);
-        let _ = pqvcs_server_core::rec_codec::put_b(out, &[2; 16]);
+        let _ = pqvcs_server_foundation::rec_codec::put_b(out, &[2; 16]);
         pqvcs_hosted_service::daemon_telemetry::encode_key_field(out, &[3; 48]);
         pqvcs_hosted_service::daemon_telemetry::encode_u64_field(out, 8);
         pqvcs_hosted_service::daemon_telemetry::encode_key_field(out, &[4; 48]);
