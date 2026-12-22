@@ -10,7 +10,9 @@
 #   scripts/ci-scope.sh [--mode check|codeql]
 #                                       GitHub Actions mode (writes rust=<bool>,
 #                                       linux_rust=<bool>, windows_rust=<bool>, and
-#                                       actions=<bool> to GITHUB_OUTPUT)
+#                                       actions=<bool> to GITHUB_OUTPUT; in check mode,
+#                                       deps=true promotes rust=true, linux_rust=true, and
+#                                       windows_rust=true so policy checks run)
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
 #                                       Reads newline-delimited paths from stdin and prints
 #                                       rust=<bool>, linux_rust=<bool>, windows_rust=<bool>,
@@ -102,7 +104,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            scripts/automation/*|scripts/m8-lab/*|.githooks/*|scripts/ci-scope.sh|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml)
+            scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|.githooks/*|scripts/ci-scope.sh|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml)
                 automation=true
                 ;;
         esac
@@ -136,13 +138,17 @@ classify_paths() {
                     linux_rust=true
                     windows_rust=true
                     ;;
-                scripts/check.sh|scripts/cargo-env.sh|scripts/onramp-action-test.sh|scripts/sccache-probe.sh)
+                scripts/check.sh|scripts/cargo-env.sh|scripts/sccache-probe.sh)
                     linux_rust=true
                     ;;
                 scripts/check.ps1)
                     windows_rust=true
                     ;;
-                .github/workflows/*|.github/dependabot.yml|.github/hooks/*|.github/codeql/*|.githooks/*|.gitleaks.toml|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|sidecars/sentry-telemetry/*|scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|scripts/check-action-pins.py|scripts/diff-pe-summary.py|scripts/install-hooks.ps1|scripts/install-hooks.sh|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/restore-git-mtime.py|scripts/update-third-party-notice.py|LICENSE*|NOTICE|.gitignore|.mergify.yml) ;;
+                .github/workflows/*|.github/dependabot.yml|.github/hooks/*|.github/codeql/*|.githooks/*|.gitleaks.toml|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|sidecars/sentry-telemetry/*|scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|LICENSE*|NOTICE|.gitignore|.mergify.yml|\
+                scripts/ci-scope.sh|scripts/privacy-guard.py|scripts/check-action-pins.py|scripts/diff-pe-summary.py|scripts/install-hooks.*|scripts/install-ord.sh|scripts/prune-gha-target-caches.py|scripts/restore-git-mtime.py|\
+                scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\
+                scripts/experiment-2*|scripts/evidence-gate.*|scripts/final-unresolved-items-register.*|scripts/independent-acceptance.*|scripts/onramp-action-test.sh|scripts/public-release-gate.*|scripts/repro-record.ps1|scripts/update-third-party-notice.py|scripts/verifier-admission-checkpoint.*|\
+                actions/sign/*|deny.toml|supply-chain/*) ;;
                 *)
                     linux_rust=true
                     windows_rust=true
@@ -296,14 +302,24 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         rust=true
         linux_rust=true
         windows_rust=true
+        deps=true
         actions=true
     else
         classify_paths "$changed"
     fi
 fi
 
-echo "Changed scope (mode=$mode): rust=$rust linux_rust=$linux_rust windows_rust=$windows_rust actions=$actions"
-echo "rust=$rust" >> "$GITHUB_OUTPUT"
-echo "linux_rust=$linux_rust" >> "$GITHUB_OUTPUT"
-echo "windows_rust=$windows_rust" >> "$GITHUB_OUTPUT"
+gha_rust="$rust"
+gha_linux_rust="$linux_rust"
+gha_windows_rust="$windows_rust"
+if [[ "$mode" == "check" && "$deps" == "true" ]]; then
+    gha_rust=true
+    gha_linux_rust=true
+    gha_windows_rust=true
+fi
+
+echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust actions=$actions"
+echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
+echo "linux_rust=$gha_linux_rust" >> "$GITHUB_OUTPUT"
+echo "windows_rust=$gha_windows_rust" >> "$GITHUB_OUTPUT"
 echo "actions=$actions" >> "$GITHUB_OUTPUT"

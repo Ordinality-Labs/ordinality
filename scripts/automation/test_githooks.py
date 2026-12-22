@@ -127,11 +127,12 @@ class GitHooksTest(unittest.TestCase):
         result = self.run_hook(".githooks/pre-commit", env)
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("skipping Cargo checks", result.stdout)
-        self.assertIn(
-            "run -q --locked -p pqvcs-build-firewall",
-            cargo_log.read_text(encoding="utf-8"),
-        )
+        self.assertNotIn("skipping remaining checks", result.stdout)
+        log_text = cargo_log.read_text(encoding="utf-8")
+        self.assertIn("run -q --locked -p pqvcs-build-firewall", log_text)
+        self.assertIn("deny --locked --all-features check", log_text)
+        self.assertNotIn("fmt --all -- --check", log_text)
+        self.assertNotIn("clippy", log_text)
 
     def commit_staged_rename(self):
         old_sha = self.init_rename_repo()
@@ -149,30 +150,87 @@ class GitHooksTest(unittest.TestCase):
         )
         return old_sha, new_sha
 
-    def run_pre_push(self, input_line):
-        bin_dir = self.tmp_root / "bin"
-        bin_dir.mkdir()
+    def run_pre_push_policy_only(self, input_line):
+        bin_dir = self.make_cargo_stubs()
         write_executable(
             bin_dir / "pwsh",
             "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
         )
+        cargo_log = self.tmp_root / "cargo.log"
         check_log = self.tmp_root / "check.log"
-        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CARGO_LOG=cargo_log,
+            HOOK_TEST_CHECK_LOG=check_log,
+        )
         result = self.run_hook(".githooks/pre-push", env, input_line, "origin")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("skipping full check suite", result.stdout)
-        self.assertEqual(check_log.read_text(encoding="utf-8").strip(), "ran")
+        self.assertIn("skipping full check suite", result.stdout)
+        self.assertFalse(check_log.exists())
+        log_text = cargo_log.read_text(encoding="utf-8")
+        self.assertIn("run -q --locked -p pqvcs-build-firewall", log_text)
+        self.assertIn("deny --locked --all-features check", log_text)
 
     def test_pre_push_classifies_the_source_path_of_a_rename_for_an_existing_ref(self):
         old_sha, new_sha = self.commit_staged_rename()
         self.assert_rename_probe(f"{old_sha}...{new_sha}")
-        self.run_pre_push(f"refs/heads/main {new_sha} refs/heads/main {old_sha}\n")
+        self.run_pre_push_policy_only(f"refs/heads/main {new_sha} refs/heads/main {old_sha}\n")
 
     def test_pre_push_classifies_the_source_path_of_a_rename_for_a_new_ref(self):
         old_sha, new_sha = self.commit_staged_rename()
         git(self.repo, "update-ref", "refs/remotes/origin/main", old_sha)
         self.assert_rename_probe(f"{old_sha}..{new_sha}")
-        self.run_pre_push(f"refs/heads/docs-only {new_sha} refs/heads/docs-only {ZERO_OID}\n")
+        self.run_pre_push_policy_only(f"refs/heads/docs-only {new_sha} refs/heads/docs-only {ZERO_OID}\n")
+
+    def test_hooks_classify_the_source_path_of_a_rust_rename(self):
+        git(self.repo, "init")
+        git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(self.repo, "config", "user.name", "Hook Test")
+        git(self.repo, "config", "user.email", NOREPLY_EMAIL)
+        git(self.repo, "config", "commit.gpgsign", "false")
+        git(self.repo, "config", "diff.renames", "true")
+        write_text(self.repo / "crates" / "pqvcs-kernel" / "src" / "lib.rs", "pub fn ok() {}\n")
+        git(self.repo, "add", "crates/pqvcs-kernel/src/lib.rs")
+        git(self.repo, "commit", "-m", "initial rust")
+        old_sha = git(self.repo, "rev-parse", "HEAD")
+        (self.repo / "docs").mkdir()
+        git(self.repo, "mv", "crates/pqvcs-kernel/src/lib.rs", "docs/lib.md")
+        self.copy_hook_support()
+
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+        pre_commit = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(pre_commit.returncode, 0, pre_commit.stdout + pre_commit.stderr)
+        log_text = cargo_log.read_text(encoding="utf-8")
+        self.assertIn("fmt --all -- --check", log_text)
+        self.assertIn("clippy --locked --workspace --all-targets -- -D warnings", log_text)
+
+        git(self.repo, "commit", "-m", "move rust into docs")
+        new_sha = git(self.repo, "rev-parse", "HEAD")
+        write_executable(
+            self.repo / "scripts" / "check.sh",
+            "#!/usr/bin/env bash\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
+        )
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        check_log = self.tmp_root / "check.log"
+        push_env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CARGO_LOG=cargo_log,
+            HOOK_TEST_CHECK_LOG=check_log,
+        )
+        pre_push = self.run_hook(
+            ".githooks/pre-push",
+            push_env,
+            f"refs/heads/main {new_sha} refs/heads/main {old_sha}\n",
+            "origin",
+        )
+        self.assertEqual(pre_push.returncode, 0, pre_push.stdout + pre_push.stderr)
+        self.assertNotIn("skipping full check suite", pre_push.stdout)
+        self.assertEqual(check_log.read_text(encoding="utf-8").strip(), "ran")
 
     def init_hook_repo(self, cargo_env_fails=False):
         git(self.repo, "init")
@@ -294,6 +352,25 @@ class GitHooksTest(unittest.TestCase):
                     "automation": "true",
                 },
             )
+        for ci_runner_path in (
+            "scripts/ci-runner/Containerfile",
+            "scripts/ci-runner/entrypoint.sh",
+            "scripts/ci-runner/run.sh",
+            "scripts/ci-runner/runner_staleness.py",
+            "scripts/ci-runner/warm-cache.sh",
+        ):
+            self.assertEqual(
+                classify(f"{ci_runner_path}\n"),
+                {
+                    "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "false",
+                    "automation": "true",
+                },
+            )
         self.assertEqual(
             classify(".githooks/pre-commit\n")["automation"],
             "true",
@@ -405,6 +482,34 @@ class GitHooksTest(unittest.TestCase):
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("FAILED [pre-commit]: M8 lab unit tests", failed.stderr)
+        self.assertFalse(cargo_log.exists())
+
+    def test_pre_commit_ci_runner_only_runs_automation_tests_without_cargo(self):
+        self.init_hook_repo(cargo_env_fails=True)
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+
+        # Passing ci-runner edit runs automation unit tests and skips Cargo.
+        write_text(
+            self.repo / "scripts" / "ci-runner" / "runner_staleness.py",
+            "# runner staleness change\n",
+        )
+        git(self.repo, "add", "scripts/ci-runner/runner_staleness.py")
+        passed = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+        self.assertIn("automation unit tests", passed.stdout)
+        self.assertNotIn("GitHub Actions SHA pinning", passed.stdout)
+        self.assertFalse(cargo_log.exists())
+
+        # Failing automation test fails pre-commit on a ci-runner-only diff without invoking Cargo.
+        write_text(
+            self.repo / "scripts" / "automation" / "test_sample.py",
+            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_broken_ci_runner_case(self):\n        self.assertEqual(1, 2)\n",
+        )
+        failed = self.run_hook(".githooks/pre-commit", env)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("FAILED [pre-commit]: automation unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_python_fallback_and_missing_python_failure(self):
@@ -584,6 +689,52 @@ class GitHooksTest(unittest.TestCase):
         )
         self.assertNotEqual(res_bad_m8_lab.returncode, 0)
         self.assertIn("FAILED [pre-push]: M8 lab unit tests", res_bad_m8_lab.stderr)
+        self.assertFalse(check_log.exists())
+
+    def test_pre_push_ci_runner_only_runs_automation_tests_without_check_sh(self):
+        base_sha = self.init_hook_repo()
+        bin_dir = self.tmp_root / "ci_runner_push_bin"
+        bin_dir.mkdir()
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        check_log = self.tmp_root / "check.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+
+        write_text(
+            self.repo / "scripts" / "ci-runner" / "runner_staleness.py",
+            "# runner staleness push\n",
+        )
+        git(self.repo, "add", "scripts/ci-runner/runner_staleness.py")
+        git(self.repo, "commit", "-m", "update ci-runner script")
+        runner_sha = git(self.repo, "rev-parse", "HEAD")
+
+        res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {runner_sha} refs/heads/main {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("automation unit tests", res.stdout)
+        self.assertNotIn("GitHub Actions SHA pinning", res.stdout)
+        self.assertIn("skipping full check suite", res.stdout)
+        self.assertFalse(check_log.exists())
+
+        # Failing automation test fails pre-push on a ci-runner-only push without invoking check.sh.
+        write_text(
+            self.repo / "scripts" / "automation" / "test_sample.py",
+            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_fail(self):\n        self.assertTrue(False)\n",
+        )
+        res_fail = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {runner_sha} refs/heads/main {base_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(res_fail.returncode, 0)
+        self.assertIn("FAILED [pre-push]: automation unit tests", res_fail.stderr)
         self.assertFalse(check_log.exists())
 
     def test_pre_push_mixed_and_multi_ref_runs_python_checks_before_check_sh(self):
@@ -799,6 +950,148 @@ class GitHooksTest(unittest.TestCase):
         )
         self.assertIn("FAILED [pre-push]: privacy and hygiene guard", multi_res.stderr)
         self.assertFalse(check_log.exists())
+
+    def test_policy_only_edits_run_firewall_and_deny_without_fmt_clippy_or_check_sh(self):
+        base_sha = self.init_hook_repo()
+        bin_dir = self.make_cargo_stubs()
+        write_executable(
+            bin_dir / "cargo",
+            "#!/bin/sh\n"
+            "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
+            "  printf 'git environment leaked into cargo\\n' >&2\n"
+            "  exit 98\n"
+            "fi\n"
+            "printf '%s\\n' \"$*\" >> \"$HOOK_TEST_CARGO_LOG\"\n"
+            "exit 0\n",
+        )
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        prev_sha = base_sha
+        for idx, (rel_path, content) in enumerate(
+            (
+                ("deny.toml", "[graph]\nall-features = true\n"),
+                ("supply-chain/approved-graph.toml", "version = 1\n"),
+            )
+        ):
+            with self.subTest(policy_path=rel_path):
+                cargo_log = self.tmp_root / f"policy_cargo_{idx}.log"
+                check_log = self.tmp_root / f"policy_check_{idx}.log"
+                write_text(self.repo / rel_path, content)
+                git(self.repo, "add", rel_path)
+
+                pre_commit_env = self.hook_env(
+                    bin_dir,
+                    HOOK_TEST_CARGO_LOG=cargo_log,
+                    HOOK_TEST_CHECK_LOG=check_log,
+                )
+                pc_res = self.run_hook(".githooks/pre-commit", pre_commit_env)
+                self.assertEqual(pc_res.returncode, 0, pc_res.stdout + pc_res.stderr)
+                pc_log = cargo_log.read_text(encoding="utf-8")
+                self.assertIn("run -q --locked -p pqvcs-build-firewall", pc_log)
+                self.assertIn("deny --locked --all-features check", pc_log)
+                self.assertNotIn("fmt --all -- --check", pc_log)
+                self.assertNotIn("clippy", pc_log)
+
+                git(self.repo, "commit", "-m", f"update {rel_path}")
+                new_sha = git(self.repo, "rev-parse", "HEAD")
+                cargo_log.unlink()
+
+                pre_push_env = self.hook_env(
+                    bin_dir,
+                    HOOK_TEST_CARGO_LOG=cargo_log,
+                    HOOK_TEST_CHECK_LOG=check_log,
+                )
+                pre_push_env["GIT_DIR"] = str(self.repo / ".git")
+                pre_push_env["GIT_WORK_TREE"] = str(self.repo)
+                pre_push_env["GIT_INDEX_FILE"] = str(self.repo / ".git" / "index")
+                pp_res = self.run_hook(
+                    ".githooks/pre-push",
+                    pre_push_env,
+                    f"refs/heads/main {new_sha} refs/heads/main {prev_sha}\n",
+                    "origin",
+                )
+                self.assertEqual(pp_res.returncode, 0, pp_res.stdout + pp_res.stderr)
+                self.assertIn("skipping full check suite", pp_res.stdout)
+                self.assertFalse(check_log.exists())
+                pp_log = cargo_log.read_text(encoding="utf-8")
+                self.assertIn("run -q --locked -p pqvcs-build-firewall", pp_log)
+                self.assertIn("deny --locked --all-features check", pp_log)
+                prev_sha = new_sha
+
+        # Missing cargo-deny on PATH fails pre-push cleanly on policy-only pushes.
+        no_deny_bin = self.tmp_root / "no_deny_bin"
+        no_deny_bin.mkdir()
+        for tool in ("git", "bash", "sh", "tr", "cat", "uname"):
+            found = shutil.which(tool)
+            self.assertIsNotNone(found)
+            os.symlink(found, no_deny_bin / tool)
+        write_executable(
+            no_deny_bin / "python3",
+            f"#!/bin/sh\nexec \"{sys.executable}\" \"$@\"\n",
+        )
+        write_executable(no_deny_bin / "cargo", "#!/bin/sh\nexit 0\n")
+        missing_env = os.environ.copy()
+        missing_env["PATH"] = str(no_deny_bin)
+        missing_res = self.run_hook(
+            ".githooks/pre-push",
+            missing_env,
+            f"refs/heads/main {prev_sha} refs/heads/main {base_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(missing_res.returncode, 0)
+        self.assertIn("cargo-deny is required for dependency policy checks", missing_res.stderr)
+
+    def test_excluded_non_rust_paths_skip_cargo_and_check_sh_in_hooks(self):
+        base_sha = self.init_hook_repo(cargo_env_fails=True)
+        bin_dir = self.make_cargo_stubs()
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        cargo_log = self.tmp_root / "excluded_cargo.log"
+        check_log = self.tmp_root / "excluded_check.log"
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CARGO_LOG=cargo_log,
+            HOOK_TEST_CHECK_LOG=check_log,
+        )
+
+        prev_sha = base_sha
+        for rel_path, content, expects_automation in (
+            ("scripts/m8-check.py", "# m8 check update\n", False),
+            (".gitleaks.toml", "# gitleaks config\n", False),
+            (".githooks/pre-commit", (ROOT / ".githooks" / "pre-commit").read_text(encoding="utf-8") + "# note\n", True),
+        ):
+            with self.subTest(path=rel_path):
+                write_text(self.repo / rel_path, content)
+                git(self.repo, "add", rel_path)
+                pc_res = self.run_hook(".githooks/pre-commit", env)
+                self.assertEqual(pc_res.returncode, 0, pc_res.stdout + pc_res.stderr)
+                self.assertFalse(cargo_log.exists())
+                if expects_automation:
+                    self.assertIn("automation unit tests", pc_res.stdout)
+                else:
+                    self.assertIn("skipping remaining checks", pc_res.stdout)
+
+                git(self.repo, "commit", "-m", f"update {rel_path}")
+                new_sha = git(self.repo, "rev-parse", "HEAD")
+                pp_res = self.run_hook(
+                    ".githooks/pre-push",
+                    env,
+                    f"refs/heads/main {new_sha} refs/heads/main {prev_sha}\n",
+                    "origin",
+                )
+                self.assertEqual(pp_res.returncode, 0, pp_res.stdout + pp_res.stderr)
+                self.assertFalse(cargo_log.exists())
+                self.assertFalse(check_log.exists())
+                if expects_automation:
+                    self.assertIn("automation unit tests", pp_res.stdout)
+                    self.assertIn("skipping full check suite", pp_res.stdout)
+                else:
+                    self.assertIn("skipping remaining checks", pp_res.stdout)
+                prev_sha = new_sha
 
 
 class PrePushLauncherTest(unittest.TestCase):
