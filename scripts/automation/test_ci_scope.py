@@ -453,6 +453,40 @@ class CiScopeTest(unittest.TestCase):
                 },
             ),
             (
+                "scripts/naming-guard.py",
+                {
+                    "rust": "true",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "false",
+                    "automation": "true",
+                },
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "false",
+                    "automation": "true",
+                },
+            ),
+            (
+                "scripts/naming-guard-baseline.json",
+                {
+                    "rust": "true",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "false",
+                    "automation": "true",
+                },
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "false",
+                    "automation": "true",
+                },
+            ),
+            (
                 ".github/workflows/ruleset-drift.yml",
                 {
                     "rust": "false",

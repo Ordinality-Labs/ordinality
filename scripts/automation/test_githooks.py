@@ -13,6 +13,9 @@ PINNED_SHA = "a" * 40
 NOREPLY_EMAIL = "12345+hook-test@users.noreply.github.com"
 BAD_EMAIL = "hook-test@example.invalid"
 BAD_LINUX_HOME = "/" + "home" + "/" + "jdoe/work"
+LEGACY_WORD = "s" + "or"
+LEGACY_DOT = "." + LEGACY_WORD
+LEGACY_BRAND = "successor-" + "ordinal"
 
 
 def write_executable(path, content):
@@ -77,6 +80,7 @@ class GitHooksTest(unittest.TestCase):
             "scripts/ci-scope.sh",
             "scripts/cargo-env.sh",
             "scripts/privacy-guard.py",
+            "scripts/naming-guard.py",
         ):
             source = ROOT / relative
             target = self.repo / relative
@@ -298,6 +302,14 @@ class GitHooksTest(unittest.TestCase):
         )
         self.assertEqual(
             classify("scripts/privacy-guard.py\n")["automation"],
+            "true",
+        )
+        self.assertEqual(
+            classify("scripts/naming-guard.py\n")["automation"],
+            "true",
+        )
+        self.assertEqual(
+            classify("scripts/naming-guard-baseline.json\n")["automation"],
             "true",
         )
         self.assertEqual(
@@ -790,6 +802,67 @@ class GitHooksTest(unittest.TestCase):
             multi_res.stderr,
         )
         self.assertIn("FAILED [pre-push]: privacy and hygiene guard", multi_res.stderr)
+        self.assertFalse(check_log.exists())
+
+    def test_pre_commit_and_pre_push_block_legacy_naming_tokens(self):
+        base_sha = self.init_hook_repo(cargo_env_fails=True)
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+
+        # Staged legacy naming token in docs-only edit fails pre-commit before early exit.
+        write_text(self.repo / "docs" / "naming.md", f"legacy dir: {LEGACY_DOT}\n")
+        git(self.repo, "add", "docs/naming.md")
+        bad_stage = self.run_hook(".githooks/pre-commit", env)
+        self.assertNotEqual(bad_stage.returncode, 0)
+        self.assertIn("FAILED [pre-commit]: naming hygiene guard", bad_stage.stderr)
+        self.assertIn("use '.ord' instead", bad_stage.stderr)
+        self.assertFalse(cargo_log.exists())
+
+        # Partial commit index via GIT_INDEX_FILE is honored by pre-commit naming guard.
+        write_text(self.repo / "docs" / "naming.md", "clean pqvcs-kernel and .ord docs\n")
+        git(self.repo, "add", "docs/naming.md")
+        alt_index = self.tmp_root / "naming-partial.index"
+        shutil.copy2(self.repo / ".git" / "index", alt_index)
+        write_text(self.repo / "docs" / "naming.md", f"legacy brand: {LEGACY_BRAND}\n")
+        alt_env = env.copy()
+        alt_env["GIT_INDEX_FILE"] = str(alt_index)
+        subprocess.run(
+            ["git", "-C", str(self.repo), "add", "docs/naming.md"],
+            check=True,
+            capture_output=True,
+            env=alt_env,
+        )
+        partial_fail = self.run_hook(".githooks/pre-commit", alt_env)
+        self.assertNotEqual(partial_fail.returncode, 0)
+        self.assertIn("FAILED [pre-commit]: naming hygiene guard", partial_fail.stderr)
+        self.assertIn("forbidden legacy brand token", partial_fail.stderr)
+
+        # Clean docs-only commit passes pre-commit.
+        write_text(self.repo / "docs" / "naming.md", "clean pqvcs-kernel and .ord docs\n")
+        git(self.repo, "add", "docs/naming.md")
+        clean_stage = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(clean_stage.returncode, 0, clean_stage.stdout + clean_stage.stderr)
+        self.assertIn("naming hygiene guard", clean_stage.stdout)
+
+        # Committed legacy naming token fails pre-push on a docs-only branch.
+        git(self.repo, "checkout", "-b", "docs-naming-fail", base_sha)
+        write_text(self.repo / "docs" / "legacy-push.md", f"legacy token: {LEGACY_WORD}\n")
+        git(self.repo, "add", "docs/legacy-push.md")
+        git(self.repo, "commit", "-m", "legacy naming token")
+        bad_sha = git(self.repo, "rev-parse", "HEAD")
+
+        check_log = self.tmp_root / "naming-check.log"
+        push_env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+        push_res = self.run_hook(
+            ".githooks/pre-push",
+            push_env,
+            f"refs/heads/docs-naming-fail {bad_sha} refs/heads/docs-naming-fail {base_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(push_res.returncode, 0)
+        self.assertIn("FAILED [pre-push]: naming hygiene guard", push_res.stderr)
+        self.assertIn("use 'ord' instead", push_res.stderr)
         self.assertFalse(check_log.exists())
 
 
