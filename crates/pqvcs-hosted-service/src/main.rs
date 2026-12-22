@@ -9,7 +9,7 @@ use pqvcs_hosted_net::{
 };
 use pqvcs_hosted_service::ControlPlaneService;
 use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
-use pqvcs_server_core::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
+use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
