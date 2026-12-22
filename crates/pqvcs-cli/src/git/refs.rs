@@ -20,6 +20,9 @@ use crate::CliError;
 pub struct GitState {
     /// Git's attached, detached or unborn HEAD.
     pub head: HeadState,
+    /// Resolved commit ID when `head` is `HeadState::Attached` to an unmanaged
+    /// symbolic ref that is not present in `refs`, or `None` otherwise.
+    pub head_commit: Option<GitId>,
     /// Managed ref names and the commits they point to (annotated tags are peeled).
     pub refs: BTreeMap<Vec<u8>, GitId>,
     /// Raw tag object IDs for peeled annotated tags, keyed by full ref name.
@@ -32,6 +35,16 @@ impl GitState {
     /// for a peeled annotated tag, or the commit ID otherwise.
     pub fn raw_ref_oid(&self, name: &[u8]) -> Option<&GitId> {
         self.raw_tag_oids.get(name).or_else(|| self.refs.get(name))
+    }
+
+    /// The commit ID that `HEAD` resolves to, including when `HEAD` points
+    /// symbolically to an existing unmanaged ref.
+    pub fn head_commit(&self) -> Option<&GitId> {
+        match &self.head {
+            HeadState::Attached(name) => self.refs.get(name).or(self.head_commit.as_ref()),
+            HeadState::Detached(id) => Some(id),
+            HeadState::Unborn(_) => None,
+        }
     }
 }
 
@@ -170,7 +183,7 @@ fn is_parked_ref_name(name: &[u8]) -> bool {
     }
 }
 
-fn is_writable_ref_name(name: &[u8]) -> bool {
+pub(crate) fn is_writable_ref_name(name: &[u8]) -> bool {
     name.strip_prefix(b"refs/heads/")
         .is_some_and(|branch| !branch.is_empty())
         || name
@@ -179,7 +192,7 @@ fn is_writable_ref_name(name: &[u8]) -> bool {
         || is_parked_ref_name(name)
 }
 
-fn is_managed_ref_name(name: &[u8]) -> bool {
+pub(crate) fn is_managed_ref_name(name: &[u8]) -> bool {
     is_writable_ref_name(name) || is_remote_tracking_ref_name(name)
 }
 
@@ -962,6 +975,7 @@ fn read_files_state_with_limits(
     };
     Ok(FastRead::State(GitState {
         head,
+        head_commit: None,
         refs,
         raw_tag_oids,
     }))
@@ -1146,28 +1160,8 @@ fn read_head_link(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<HeadLink
     }
 }
 
-fn read_head_fallback(
-    git_dir: &Path,
-    cfg: &GitConfig,
-    git: &Git,
-    refs: &BTreeMap<Vec<u8>, GitId>,
-) -> Result<HeadState, CliError> {
-    match read_head_link(git_dir, cfg, git)? {
-        HeadLink::Symbolic(target) => {
-            let exists = if is_managed_ref_name(&target) {
-                refs.contains_key(target.as_slice())
-            } else {
-                head_ref_exists(git, &target)?
-            };
-            if exists {
-                Ok(HeadState::Attached(target))
-            } else {
-                Ok(HeadState::Unborn(target))
-            }
-        }
-        HeadLink::Detached(id) => Ok(HeadState::Detached(id)),
-    }
-}
+mod head;
+use head::read_head_fallback;
 
 pub(crate) fn read_state_fallback(
     git_dir: &Path,
@@ -1195,9 +1189,10 @@ pub(crate) fn read_state_fallback(
         &[],
     )?;
     let (refs, raw_tag_oids) = parse_for_each_ref(&out, cfg.object_format)?;
-    let head = read_head_fallback(git_dir, cfg, git, &refs)?;
+    let (head, head_commit) = read_head_fallback(git_dir, cfg, git, &refs)?;
     Ok(GitState {
         head,
+        head_commit,
         refs,
         raw_tag_oids,
     })

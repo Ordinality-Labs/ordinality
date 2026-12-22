@@ -113,7 +113,7 @@ pub fn init_git(ord: &OrdHarness, autocrlf: &str) {
     verify_git_version();
 
     for args in [
-        &["init", "--quiet", "--template="][..],
+        &["init", "--quiet", "--template=", "-b", "main"][..],
         &["config", "--local", "core.autocrlf", autocrlf],
     ] {
         let out = git(ord, args);

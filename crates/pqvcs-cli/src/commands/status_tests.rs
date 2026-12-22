@@ -109,6 +109,7 @@ fn git_section_escapes_refs_paths_and_reports_git_state() {
         config: Box::new(test_config(AutoCrlf::False)),
         state: GitState {
             head: HeadState::Attached(branch),
+            head_commit: None,
             refs,
             raw_tag_oids: BTreeMap::new(),
         },

@@ -1041,14 +1041,22 @@ fn perform_index_update(
     const MAX_CHANGED_RETRIES: usize = 5;
 
     let planned_refs = sync_ref_map(planned);
-    let new_commit = head_commit(&planned.head, &planned_refs);
+    let new_commit = head_commit(&planned.head, &planned_refs).or_else(|| {
+        if matches!(&planned.head, HeadState::Attached(_)) && old_commit.is_some() {
+            // Export never writes to an unmanaged symbolic HEAD target; when it
+            // stays attached, its commit remains the observed pre-export commit.
+            old_commit.cloned()
+        } else {
+            None
+        }
+    });
     let stage = marker.index.as_ref().map(|pending| pending.stage);
     let reset_was_pending = matches!(stage, Some(PendingStage::Capture | PendingStage::Reset));
     let head_changed = old_commit != new_commit.as_ref();
 
     let head_still_matches = || -> Result<bool, CliError> {
         let current = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
-        let current_commit = head_commit(&current.head, &current.refs);
+        let current_commit = current.head_commit().cloned();
         Ok(current_commit == new_commit && (new_commit.is_some() || current.head == planned.head))
     };
     // An empty reset applies only to the unborn branch the plan targets.
@@ -1442,46 +1450,11 @@ fn detect_interference(
     interference
 }
 
-fn copy_state(state: &GitState) -> GitState {
-    GitState {
-        head: state.head.clone(),
-        refs: state.refs.clone(),
-        raw_tag_oids: state.raw_tag_oids.clone(),
-    }
-}
-
-fn same_git_state(left: &GitState, right: &GitState) -> bool {
-    left.head == right.head && left.refs == right.refs
-}
-
-fn state_from_sync(sync: &GitSyncRecord) -> GitState {
-    GitState {
-        head: sync.head.clone(),
-        refs: sync.refs().iter().cloned().collect(),
-        raw_tag_oids: BTreeMap::new(),
-    }
-}
-
-fn sync_for_state(
-    format: pqvcs_kernel::git::ObjectFormat,
-    state: &GitState,
-) -> Result<GitSyncRecord, CliError> {
-    Ok(GitSyncRecord::new(
-        format,
-        state.head.clone(),
-        state
-            .refs
-            .iter()
-            .map(|(name, id)| (name.clone(), id.clone()))
-            .collect::<Vec<_>>(),
-        Vec::new(),
-        Vec::new(),
-    )?)
-}
-
-fn first_sync_has_unreconciled_commit(state: &GitState) -> bool {
-    !state.refs.is_empty() || head_commit(&state.head, &state.refs).is_some()
-}
+mod state;
+use state::{
+    copy_state, first_sync_has_unreconciled_commit, logical_sync_state, marker_observed_state,
+    same_git_state, state_from_sync, sync_for_state,
+};
 
 fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
     updates
@@ -1528,56 +1501,6 @@ fn apply_carried_deletions(
     }
     updates.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(())
-}
-
-fn set_logical_ref(logical: &mut GitState, name: &[u8], value: Option<&GitId>) {
-    if let Some(value) = value {
-        logical.refs.insert(name.to_vec(), value.clone());
-    } else {
-        logical.refs.remove(name);
-    }
-}
-
-/// The state Import compares against after a successful export with
-/// interference. It starts from the state Git actually has, then rolls back
-/// only the values Git interfered with. Rolling back an attached `HEAD` also
-/// rolls back the ref it resolves through: otherwise the ref map beside it
-/// makes the Repository's own export look like the old `HEAD` commit, while
-/// resolving through the post-export ref loses the attached/detached
-/// distinction when both commits are the same.
-fn logical_sync_state(
-    source: Option<&GitState>,
-    actual: &GitState,
-    interference: &Interference,
-) -> GitState {
-    let mut logical = copy_state(actual);
-    for name in &interference.refs {
-        let value = source.and_then(|state| state.refs.get(name));
-        set_logical_ref(&mut logical, name, value);
-    }
-    if interference.head {
-        if let Some(source) = source {
-            logical.head = source.head.clone();
-            if let HeadState::Attached(name) = &source.head {
-                set_logical_ref(&mut logical, name, source.refs.get(name));
-            }
-        }
-    }
-    logical
-}
-
-fn marker_observed_state(marker: &Marker) -> Option<GitState> {
-    let head = marker.before_head.clone()?;
-    let before_refs = marker.before_refs.as_ref()?;
-    let refs = before_refs
-        .iter()
-        .filter_map(|(name, id)| id.clone().map(|id| (name.clone(), id)))
-        .collect();
-    Some(GitState {
-        head,
-        refs,
-        raw_tag_oids: BTreeMap::new(),
-    })
 }
 
 fn planned_interference(planned: &GitSyncRecord, actual: &GitState) -> Interference {
@@ -1864,7 +1787,7 @@ fn export_once(
             None
         }
     } else {
-        head_commit(&report.observed.head, &report.observed.refs)
+        report.observed.head_commit().cloned()
     };
     let from = idx.git_syncs().last().cloned();
     let mut marker = Marker {

@@ -541,11 +541,13 @@ fn ref_only_interference_keeps_the_exported_head_in_the_baseline() {
     let topic = b"refs/heads/topic".to_vec();
     let source = GitState {
         head: HeadState::Detached(before),
+        head_commit: None,
         refs: BTreeMap::from([(topic.clone(), topic_before.clone())]),
         raw_tag_oids: BTreeMap::new(),
     };
     let actual = GitState {
         head: HeadState::Detached(exported),
+        head_commit: None,
         refs: BTreeMap::from([(topic.clone(), topic_now)]),
         raw_tag_oids: BTreeMap::new(),
     };
@@ -567,11 +569,13 @@ fn head_interference_rolls_back_an_attached_head_with_its_ref() {
     let main = b"refs/heads/main".to_vec();
     let source = GitState {
         head: HeadState::Attached(main.clone()),
+        head_commit: None,
         refs: BTreeMap::from([(main.clone(), before.clone())]),
         raw_tag_oids: BTreeMap::new(),
     };
     let actual = GitState {
         head: HeadState::Detached(before.clone()),
+        head_commit: None,
         refs: BTreeMap::from([(main.clone(), exported)]),
         raw_tag_oids: BTreeMap::new(),
     };

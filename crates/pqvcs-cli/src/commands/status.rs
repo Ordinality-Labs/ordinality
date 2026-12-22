@@ -606,7 +606,7 @@ fn render_git_head(out: &mut String, state: &GitState, upstream: Option<&Upstrea
             } else {
                 line(out, &format!("  branch: {}", escape(branch)));
             }
-            match state.refs.get(name) {
+            match state.head_commit() {
                 Some(id) => line(out, &format!("  HEAD: {}", git_prefix(id))),
                 None => line(out, "  HEAD: none"),
             }
