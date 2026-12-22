@@ -273,8 +273,30 @@ run_onramp_action_tests() {
         step "cargo build (pqvcs-sign)" cargo build --locked -q -p pqvcs-sign
         sign_bin="${target_dir%/}/debug/pqvcs-sign"
     fi
-    step "signing action tests (default profile)" env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh default
-    step "signing action tests (strict profile)" env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh strict
+    local default_log strict_log default_pid strict_pid default_rc=0 strict_rc=0
+    default_log="$(mktemp)" || exit 1
+    strict_log="$(mktemp)" || exit 1
+    env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh default >"$default_log" 2>&1 &
+    default_pid=$!
+    env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh strict >"$strict_log" 2>&1 &
+    strict_pid=$!
+    wait "$default_pid" || default_rc=$?
+    wait "$strict_pid" || strict_rc=$?
+
+    printf '\033[36m==> signing action tests (default profile)\033[0m\n'
+    cat "$default_log"
+    if [[ "$default_rc" -ne 0 ]]; then
+        printf '\033[31mFAILED: signing action tests (default profile)\033[0m\n'
+    fi
+    printf '\033[36m==> signing action tests (strict profile)\033[0m\n'
+    cat "$strict_log"
+    if [[ "$strict_rc" -ne 0 ]]; then
+        printf '\033[31mFAILED: signing action tests (strict profile)\033[0m\n'
+    fi
+    rm -f "$default_log" "$strict_log"
+    if [[ "$default_rc" -ne 0 || "$strict_rc" -ne 0 ]]; then
+        exit 1
+    fi
 }
 
 # Runs a test command while proving at least one test passed. `cargo test`
