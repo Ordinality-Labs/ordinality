@@ -8,6 +8,7 @@ use pqvcs_kernel::object::ObjectKind;
 
 use super::verify::{SignerKind, Summary};
 use crate::json::Json;
+use crate::term::Style;
 
 /// Distinct verified objects grouped by decoded [`ObjectKind`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -145,20 +146,33 @@ pub fn tail_warning(report: &ReadReport) -> Option<String> {
 /// The success output: counts, object-kind breakdown, and signers grouped by
 /// authorizing device key.
 pub fn render(summary: &Summary) -> String {
+    render_styled(summary, Style::plain())
+}
+
+/// The success output with optional semantic ANSI styling.
+pub fn render_styled(summary: &Summary, style: Style) -> String {
     let mut out = format!(
-        "verified {} operations by {} signers; {} objects\n",
+        "{} {} operations by {} signers; {} objects\n",
+        style.ok("verified"),
         summary.operations,
         summary.signers.len(),
         summary.objects
     );
     let kind_parts = summary.object_counts.format_parts();
     if !kind_parts.is_empty() {
-        out.push_str(&format!("  objects: {}\n", kind_parts.join(", ")));
+        out.push_str(&format!(
+            "  {} {}\n",
+            style.header("objects:"),
+            kind_parts.join(", ")
+        ));
     }
     if summary.not_decoded > 0 {
         out.push_str(&format!(
-            "{} objects of unknown kinds checked for their hash only\n",
-            summary.not_decoded
+            "{}\n",
+            style.warning(&format!(
+                "{} objects of unknown kinds checked for their hash only",
+                summary.not_decoded
+            ))
         ));
     }
     let device_ids: HashSet<KeyId> = summary
@@ -172,12 +186,20 @@ pub fn render(summary: &Summary) -> String {
             continue;
         }
         let id = hex::encode(s.key_id.as_bytes());
-        out.push_str(&format!("  {id} device\n"));
+        out.push_str(&format!(
+            "  {} {}\n",
+            style.revision_id_unique(&id),
+            style.signer_you("device")
+        ));
         for agent in &summary.signers {
             if let SignerKind::Agent { run } = &agent.kind {
                 if agent.delegator == Some(s.key_id) {
                     let agent_id = hex::encode(agent.key_id.as_bytes());
-                    out.push_str(&format!("    {agent_id} agent run {}\n", hex::encode(run)));
+                    out.push_str(&format!(
+                        "    {} {}\n",
+                        style.revision_id_unique(&agent_id),
+                        style.signer_agent(&format!("agent run {}", hex::encode(run)))
+                    ));
                 }
             }
         }
@@ -196,8 +218,10 @@ pub fn render(summary: &Summary) -> String {
                 None => "unknown".to_owned(),
             };
             out.push_str(&format!(
-                "  {agent_id} agent run {} (delegated by {delegator_prefix})\n",
-                hex::encode(run)
+                "  {} {} {}\n",
+                style.revision_id_unique(&agent_id),
+                style.signer_agent(&format!("agent run {}", hex::encode(run))),
+                style.dim(&format!("(delegated by {delegator_prefix})"))
             ));
         }
     }

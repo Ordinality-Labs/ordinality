@@ -11,6 +11,7 @@ mod cli_init;
 mod cli_json;
 mod cli_log_who;
 mod cli_preferences;
+mod cli_presentation;
 mod cli_restore;
 mod cli_save;
 mod cli_status;
