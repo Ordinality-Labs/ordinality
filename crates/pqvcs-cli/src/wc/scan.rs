@@ -25,6 +25,7 @@ use crate::git::{binary::Git, colocate, config, index, MAX_EXCLUDE_FILE_BYTES};
 use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
+use crate::wc::file_kind;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{fold_key, is_hfs_repository_alias, portability_warnings, Problem};
 use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
@@ -187,7 +188,8 @@ pub fn snapshot_preserving_conflicts(
 }
 
 /// Commits a [`RevisionScan`]: records `op_type::SNAPSHOT` when the working
-/// copy changed, saves `WC_State`, and returns the resulting [`SnapshotReport`].
+/// copy changed, saves `WC_State` when needed, and returns the resulting
+/// [`SnapshotReport`].
 pub fn record_scan(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -207,8 +209,10 @@ fn record_scan_with_context(
     let RevisionScan {
         changed,
         state,
+        save_state,
         mut report,
     } = scan;
+    let did_change = changed.is_some();
     if let Some((view, rev)) = changed {
         report.op = Some(record(
             repo,
@@ -220,7 +224,9 @@ fn record_scan_with_context(
             None,
         )?);
     }
-    state.save(repo)?;
+    if did_change || save_state {
+        state.save(repo)?;
+    }
     if let Some(ctx) = ctx {
         ctx.set_wc_state(state);
     }
@@ -237,6 +243,11 @@ pub struct RevisionScan {
     /// naming the Revision is appended: until then it describes files the
     /// Operation_Log doesn't hold, and Checkout would replace them unrescued.
     pub state: WcState,
+    /// Whether [`record_scan`] must save `state` to disk: true when the working
+    /// copy changed, `wc-state` did not yet exist on disk, `records` differ, or
+    /// any record newly satisfies [`WcState::is_fresh`] under the new
+    /// `written_ms`.
+    pub(crate) save_state: bool,
     /// Warnings and too-large files; `op` is `None`.
     pub report: SnapshotReport,
 }
@@ -429,7 +440,9 @@ fn scan_revision_with_store_and_preserved(
         Some(&mut opaque),
         EmptyDirs::Keep,
     )?;
-    let old_state = WcState::load(repo)?;
+    let old_state_on_disk = WcState::load_optional(repo)?;
+    let state_existed = old_state_on_disk.is_some();
+    let old_state = old_state_on_disk.unwrap_or_default();
 
     let resolved_include: Vec<Vec<u8>> = if repo.config().case_insensitive {
         include
@@ -516,9 +529,17 @@ fn scan_revision_with_store_and_preserved(
             }
         }
     }
+    let records_changed = old_state.records != new_state.records;
+    let gains_freshness = !records_changed
+        && new_state.records.values().any(|rec| {
+            !old_state.is_fresh(rec, rec.size, rec.mtime_ns)
+                && new_state.is_fresh(rec, rec.size, rec.mtime_ns)
+        });
+    let save_state = changed.is_some() || !state_existed || records_changed || gains_freshness;
     Ok(RevisionScan {
         changed,
         state: new_state,
+        save_state,
         report,
     })
 }
@@ -650,26 +671,6 @@ fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError
     let mut e = Encoder::new(DomainTag::BLOB);
     e.bytes(data);
     Ok(store.put(&e.finish()?)?)
-}
-
-/// The kind of the regular file `meta`: the owner execute bit on Unix.
-#[cfg(unix)]
-fn disk_kind(meta: &Metadata, _old: Option<&Entry>) -> EntryKind {
-    use std::os::unix::fs::PermissionsExt;
-    if meta.permissions().mode() & 0o100 != 0 {
-        EntryKind::Executable
-    } else {
-        EntryKind::File
-    }
-}
-
-/// Elsewhere: the previous Tree's file kind, else file (Requirement 10.4).
-#[cfg(not(unix))]
-fn disk_kind(_meta: &Metadata, old: Option<&Entry>) -> EntryKind {
-    match old.map(|e| e.kind) {
-        Some(EntryKind::Executable) => EntryKind::Executable,
-        _ => EntryKind::File,
-    }
 }
 
 /// What reading a file gave.
@@ -1049,7 +1050,7 @@ impl Scan<'_> {
         let rec = old_state.records.get(&path);
         let state = rec.map(|r| &r.state);
         let old_entry = self.old.get(&path);
-        let kind = disk_kind(meta, old_entry);
+        let kind = file_kind::classify_regular_file(meta, old_entry.map(|e| e.kind));
         let git_link_target =
             if self.symlinks_as_files && !matches!(state, Some(PathState::SymlinkAsFile { .. })) {
                 old_entry
@@ -2877,5 +2878,64 @@ mod tests {
                 .iter()
                 .any(|w| matches!(w, Warning::Unreadable { .. })));
         }
+    }
+
+    #[test]
+    fn clean_snapshot_skips_noop_wc_state_save_and_upgrades_freshness() {
+        let mut f = setup();
+        write(&f, "a.txt", b"hello");
+        // Set mtime 10s in the past so SystemClock.now() is past FAST_PATH_MARGIN_NS.
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(root(&f).join("a.txt"))
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+
+        // First snapshot: creates wc-state and records the file.
+        let report = snap(&mut f);
+        assert!(report.op.is_some());
+        let saved = state(&f);
+        let rec = saved.records.get(&b"a.txt"[..]).unwrap().clone();
+        assert!(saved.is_fresh(&rec, rec.size, rec.mtime_ns));
+
+        // Clean second snapshot: wc-state exists, records match, already fresh -> skip save.
+        let _ = crate::repo::dir_flush_log::take();
+        let report = snap(&mut f);
+        assert!(report.op.is_none());
+        let flushes = crate::repo::dir_flush_log::take();
+        assert!(
+            flushes.is_empty(),
+            "expected no dir flushes on clean no-op snapshot, got {flushes:?}"
+        );
+        assert_eq!(state(&f), saved);
+
+        // Simulate a wc-state written right at the file's mtime (not yet fresh).
+        let mut stale_written = saved.clone();
+        stale_written.written_ms = rec.mtime_ns / 1_000_000;
+        assert!(!stale_written.is_fresh(&rec, rec.size, rec.mtime_ns));
+        stale_written.save(&f.repo).unwrap();
+
+        // Snapshot now sees the record newly satisfy WcState::is_fresh -> saves wc-state.
+        let _ = crate::repo::dir_flush_log::take();
+        let report = snap(&mut f);
+        assert!(report.op.is_none());
+        let flushes = crate::repo::dir_flush_log::take();
+        assert!(
+            !flushes.is_empty(),
+            "expected wc-state save when record gains fast-path freshness"
+        );
+        let upgraded = state(&f);
+        assert!(upgraded.written_ms > stale_written.written_ms);
+        assert!(upgraded.is_fresh(&rec, rec.size, rec.mtime_ns));
+
+        // Missing wc-state on disk must still be written even with no tree change.
+        fs::remove_file(crate::wc::state::path(&f.repo)).unwrap();
+        let _ = crate::repo::dir_flush_log::take();
+        let report = snap(&mut f);
+        assert!(report.op.is_none());
+        assert!(crate::wc::state::path(&f.repo).exists());
+        assert!(!crate::repo::dir_flush_log::take().is_empty());
     }
 }

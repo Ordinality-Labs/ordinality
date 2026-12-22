@@ -1,0 +1,27 @@
+[package]
+name = "pqvcs-server-admission"
+description = "Sans-I/O server admission, object transfer, status routing, fault runners and release closure"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+aws-lc-rs.workspace = true
+pqvcs-server-concealment.workspace = true
+pqvcs-server-error.workspace = true
+pqvcs-server-foundation.workspace = true
+pqvcs-server-governance.workspace = true
+pqvcs-server-hosted.workspace = true
+pqvcs-server-identity.workspace = true
+pqvcs-server-ops.workspace = true
+pqvcs-server-proofs.workspace = true
+pqvcs-server-qualification.workspace = true
+pqvcs-wire.workspace = true
+
+[dev-dependencies]
+pqvcs-wire-test-support.workspace = true
+serde_json.workspace = true
