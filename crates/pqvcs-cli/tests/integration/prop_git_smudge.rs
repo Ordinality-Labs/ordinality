@@ -14,15 +14,15 @@ use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{GitCommitRecord, GitId, GitSyncRecord, ObjectFormat, Origin};
+use pqvcs_kernel::git::{GitCommitRecord, GitId, ObjectFormat, Origin};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry};
-use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
+use crate::common::git::{sync_records, AutoCrlfSpec, EolSpec};
 use crate::common::{self, checked_action, join, Sor};
-use crate::git_common::{init_git, isolate_git};
+use crate::git_common::{git_executable, init_git, isolate_git};
 
 const CASES: u32 = 100;
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
@@ -89,40 +89,6 @@ impl AttrKind {
 
     fn uses_filter(self) -> bool {
         matches!(self, Self::Filter | Self::FilterAuto)
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum AutoCrlfSpec {
-    False,
-    True,
-    Input,
-}
-
-impl AutoCrlfSpec {
-    fn git(self) -> &'static str {
-        match self {
-            Self::False => "false",
-            Self::True => "true",
-            Self::Input => "input",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum EolSpec {
-    Native,
-    Lf,
-    Crlf,
-}
-
-impl EolSpec {
-    fn git(self) -> &'static str {
-        match self {
-            Self::Native => "native",
-            Self::Lf => "lf",
-            Self::Crlf => "crlf",
-        }
     }
 }
 
@@ -347,7 +313,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     command.current_dir(dir).args(args);
     isolate_git(&mut command, sor);
     command.output().expect("run Git in the scratch repository")
@@ -558,25 +524,6 @@ fn flat_tree(repo: &Repo, change: &Change) -> SorEntries {
     let mut flat = BTreeMap::new();
     flatten_tree(repo, &change.tree, b"", &mut flat);
     flat
-}
-
-fn sync_records<'a>(
-    repo: &'a Repo,
-    index: &'a OpIndex,
-) -> impl Iterator<Item = GitSyncRecord> + 'a {
-    index
-        .ops()
-        .iter()
-        .zip(index.records())
-        .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
-        .map(move |(_, stored)| {
-            let op = stored
-                .to_signed::<LocalOperationRecord>()
-                .unwrap()
-                .decode_record()
-                .unwrap();
-            load(repo, &op.outputs[1])
-        })
 }
 
 fn imported_record(repo: &Repo, idx: &OpIndex, wanted: &GitId) -> Option<GitCommitRecord> {
@@ -841,11 +788,19 @@ const SMUDGE_SHARD_SEEDS: [u64; 8] = [
     0x84b6_d029_f175_36ac,
 ];
 
+const SMUDGE_SHARD_OFFSET: usize = 6;
+
 /// Runs one deterministic shard of Property 6. Individual failing seeds can be
 /// replayed with `ORD_TEST_SEEDS=<seed>` via [`common::run_property_shard`].
 fn import_writes_what_git_checkout_writes_shard(shard: usize) {
     let count = u32::try_from(
-        common::shard_indices(common::cases(CASES), shard, SMUDGE_SHARD_SEEDS.len()).len(),
+        common::shard_indices_with_offset(
+            common::cases(CASES),
+            shard,
+            SMUDGE_SHARD_SEEDS.len(),
+            SMUDGE_SHARD_OFFSET,
+        )
+        .len(),
     )
     .expect("shard case count fits in u32");
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {

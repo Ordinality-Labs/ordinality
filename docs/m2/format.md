@@ -1,10 +1,10 @@
 # M2 local daily driver formats (DRAFT)
 
-> **Status: DRAFT (Dec 6, 2026).** The formats the `ord` command-line program (PROPOSED working name) writes in a repository's `.sor` directory. Like the rest of the [file-format specification](../format-spec/README.md), they are not frozen until M8, and any byte layout may still change before 1.0. Nothing has been published in these formats yet.
+> **Status: DRAFT (Dec 6, 2026).** The formats the `ord` command-line program writes in a repository's `.sor` directory. Like the rest of the [file-format specification](../format-spec/README.md), they are not frozen until M8, and any byte layout may still change before 1.0. Nothing has been published in these formats yet.
 
 This document defines the M2 history objects, the Operation_Log and the files next to it, so that an independent verifier can be written from it and the M1 format specification alone. M2 changes no M1 tag or encoding (M2 Requirement 2.1).
 
-Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`), the golden vectors in `crates/pqvcs-kernel/vectors/history/`, which `crates/pqvcs-kernel/tests/integration/golden_history.rs` checks against both the kernel and an independent reference encoder, and the M2 spec in `.kiro/specs/m2-local-daily-driver/`. "Requirement N.M" below means a criterion of that spec's `requirements.md`; "M1 Req. N.M" means `.kiro/specs/m1-trust-kernel/requirements.md`.
+Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`), and the golden vectors in `crates/pqvcs-kernel/vectors/history/`, which `crates/pqvcs-kernel/tests/integration/golden_history.rs` checks against both the kernel and an independent reference encoder. Historical requirement numbers such as "Requirement N.M" and "M1 Req. N.M" are internal milestone labels not shipped in this repository.
 
 ## 1. Conventions
 
@@ -561,7 +561,7 @@ The two composite cases hold the same key bytes bound to different algorithm IDs
 
 ### WC_State (`pqvcs/wcstate/v1`)
 
-`.sor/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The design's layout, which the CLI's `wc/state.rs` implements in M2 task 7.1 (not yet written, so there is no vector for it):
+`.sor/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The layout implemented in `crates/pqvcs-cli/src/wc/state.rs` (there is no golden vector for `WC_State` in `crates/pqvcs-kernel/vectors/history/`):
 
 | # | Field | Encoding |
 | --- | --- | --- |

@@ -10,25 +10,25 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::process::Output;
 
 use pqvcs_cli::keys::{device_signer, publish_delegation, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
-use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
-use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{
-    Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, View,
-};
+use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
-use crate::common::{self, inspect_read_only, join, Rng, Sor};
+use crate::common::fixture::{
+    disk_files as read_disk_files, tree_in_view as read_tree_in_view, DiskSkip,
+};
+use crate::common::{
+    self, inspect_read_only, key_store, run_ok, with_write_repo, write_work, Rng, Sor,
+};
 use crate::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
 };
@@ -64,30 +64,8 @@ fn init_repo(sor: &Sor) {
     assert!(report.op.is_none());
 }
 
-fn key_store(sor: &Sor) -> KeyStore {
-    let dir = sor.key_dir();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    KeyStore::file(dir)
-}
-
-fn with_write_repo<T>(sor: &Sor, run: impl FnOnce(&Repo, &mut OpIndex, &Signer) -> T) -> T {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = key_store(sor);
-    let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
-    run(&repo, &mut idx, &signer)
-}
-
 fn load_view(repo: &Repo, id: &ObjectId) -> View {
     View::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Change {
-    Change::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn agent_for(repo: &Repo, device: &Signer, run: [u8; 16]) -> (Signer, SecretKey) {
@@ -128,22 +106,6 @@ fn record_boundary(repo: &Repo, idx: &mut OpIndex, agent: &Signer, kind: u64) {
     record(repo, idx, agent, kind, &view, &[], None).unwrap();
 }
 
-fn run_ok(out: Output, command: &str) {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{command} failed\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-fn write_work(sor: &Sor, path: &str, bytes: &[u8]) {
-    let path = sor.work().join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
-}
-
 fn remove_work(sor: &Sor, path: &str) {
     let work = sor.work();
     let path = work.join(path);
@@ -170,82 +132,22 @@ fn edit_work(sor: &Sor, before: &FileState, after: &FileState) {
 }
 
 fn disk_files(root: &Path) -> FileState {
-    let mut out = FileState::new();
-    collect_disk(root, b"", &mut out);
-    out
+    read_disk_files(root, DiskSkip::RootSor)
 }
 
-fn collect_disk(dir: &Path, prefix: &[u8], out: &mut FileState) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        let os_name = entry.file_name();
-        let name = os_name.to_str().unwrap().as_bytes();
-        if prefix.is_empty() && name == b".sor" {
-            continue;
-        }
-        let path = join(prefix, name);
-        let file_type = entry.file_type().unwrap();
-        if file_type.is_dir() {
-            collect_disk(&entry.path(), &path, out);
-        } else if file_type.is_file() {
-            out.insert(path, fs::read(entry.path()).unwrap());
-        } else {
-            panic!("unexpected non-file entry in the generated working copy: {entry:?}");
-        }
-    }
-}
-
-fn tree_in_view(repo: &Repo, view_id: &ObjectId) -> ResultTree {
-    let view = load_view(repo, view_id);
-    let change = load_change(repo, &view.working_copy);
-    let mut out = ResultTree::default();
-    flatten_tree(repo, &change.tree, b"", &mut out);
-    out
-}
-
-fn flatten_tree(repo: &Repo, tree_id: &ObjectId, prefix: &[u8], out: &mut ResultTree) {
-    let tree = Tree::decode(&repo.store().get(tree_id).unwrap()).unwrap();
-    assert!(prefix.is_empty() || !tree.entries().is_empty());
-    for entry in tree.entries() {
-        let path = join(prefix, &entry.name);
-        match entry.kind {
-            EntryKind::Directory => flatten_tree(repo, &entry.target, &path, out),
-            EntryKind::File => {
-                out.files
-                    .insert(path, read_file(repo.store(), &entry.target).unwrap());
-            }
-            EntryKind::Conflict => {
-                let conflict = Conflict::decode(&repo.store().get(&entry.target).unwrap()).unwrap();
-                assert_eq!(conflict.origin, ConflictOrigin::UndoRun);
-                out.conflicts.insert(
-                    path,
-                    ModelConflict {
-                        base: read_side(repo, &conflict.base),
-                        current: read_side(repo, &conflict.current),
-                        other: read_side(repo, &conflict.other),
-                    },
-                );
-            }
-            other => panic!("the generated trees contain no {other:?} entries"),
-        }
-    }
-}
-
-fn read_side(repo: &Repo, side: &ConflictSide) -> Option<Side> {
-    match (side.kind, &side.target) {
-        (None, None) => None,
-        (Some(EntryKind::File), Some(target)) => {
-            Some(Side::File(read_file(repo.store(), target).unwrap()))
-        }
-        (Some(EntryKind::Directory), Some(target)) => {
-            let mut subtree = ResultTree::default();
-            flatten_tree(repo, target, b"", &mut subtree);
-            assert!(subtree.conflicts.is_empty());
-            assert!(!subtree.files.is_empty());
-            Some(Side::Directory(subtree.files))
-        }
-        _ => panic!("unexpected conflict side: {side:?}"),
-    }
+pub(crate) fn tree_in_view(repo: &Repo, view_id: &ObjectId) -> ResultTree {
+    read_tree_in_view(
+        repo,
+        view_id,
+        Side::File,
+        Side::Directory,
+        |base, current, other| ModelConflict {
+            base,
+            current,
+            other,
+        },
+        |files, conflicts| ResultTree { files, conflicts },
+    )
 }
 
 fn object_inventory(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -676,8 +578,11 @@ fn run_case(case: u64) {
     }
 }
 
+const UNDO_RUN_SHARD_OFFSET: usize = 4;
+
 fn undo_by_agent_run_reverts_exactly_the_run_shard(shard: usize) {
-    let cases = common::shard_indices(common::cases(100), shard, 8);
+    let cases =
+        common::shard_indices_with_offset(common::cases(100), shard, 8, UNDO_RUN_SHARD_OFFSET);
     common::run_parallel(
         &cases,
         |case| format!("undo-by-run property case seed {case} failed"),
