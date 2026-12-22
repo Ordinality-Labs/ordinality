@@ -402,7 +402,6 @@ class CiScopeTest(unittest.TestCase):
         for path, expected_check_rust in (
             ("scripts/prune-gha-target-caches.py", "false"),
             ("scripts/prune-target-cache.py", "true"),
-            ("scripts/restore-git-mtime.py", "false"),
         ):
             with self.subTest(cache_or_mtime_script=path):
                 self.assertEqual(
@@ -434,12 +433,12 @@ class CiScopeTest(unittest.TestCase):
 
         self.assertEqual(
             self.run_classify_stdin(
-                "scripts/restore-git-mtime.py\nREADME.md\n", mode="check"
+                "scripts/prune-target-cache.py\nREADME.md\n", mode="check"
             ),
             {
-                "rust": "false",
-                "linux_rust": "false",
-                "windows_rust": "false",
+                "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
                 "deps": "false",
                 "actions": "false",
                 "action_pins": "false",
@@ -786,7 +785,6 @@ class CiScopeTest(unittest.TestCase):
             ("scripts/install-hooks.sh", "false", "false", "false"),
             ("scripts/privacy-guard.py", "false", "false", "true"),
             ("scripts/prune-gha-target-caches.py", "false", "false", "true"),
-            ("scripts/restore-git-mtime.py", "false", "false", "true"),
             ("scripts/update-third-party-notice.py", "false", "false", "false"),
         )
         for path, expected_deps, expected_pins, expected_automation in excluded_cases:
@@ -1109,7 +1107,7 @@ class CiScopeTest(unittest.TestCase):
             path.stem for path in automation_dir.glob("test_*.py") if path.is_file()
         )
         self.assertEqual(discovered, expected_discovered)
-        self.assertGreaterEqual(len(discovered), 16)
+        self.assertGreaterEqual(len(discovered), 15)
 
         targeted_cases = (
             (
@@ -1137,7 +1135,6 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/privacy-guard.py"], ["test_githooks", "test_privacy_guard"]),
             (["scripts/prune-target-cache.py"], ["test_prune_target_cache"]),
             (["scripts/prune-gha-target-caches.py"], ["test_prune_gha_target_caches"]),
-            (["scripts/restore-git-mtime.py"], ["test_restore_git_mtime"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary"]),
             (["scripts/automation/pr_brief.py"], ["test_preflight"]),
             (["scripts/automation/review_check.py"], ["test_preflight"]),
@@ -3348,6 +3345,54 @@ elif "files" in payload:
                     proc.returncode,
                     expected_rc,
                     f"{label}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
+                )
+
+
+    def test_static_jobs_check_preinstalled_cargo_deny_before_cache(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        for job_name in ("linux_static", "windows_static"):
+            with self.subTest(job=job_name):
+                job_match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    workflow_text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+                assert job_match is not None
+                job_body = job_match.group(1)
+
+                preinstalled_pos = job_body.find("- name: Check preinstalled cargo-deny")
+                cache_pos = job_body.find("- name: Cache cargo-deny")
+                install_pos = job_body.find("- name: Install cargo-deny")
+                self.assertGreater(preinstalled_pos, -1)
+                self.assertGreater(cache_pos, preinstalled_pos)
+                self.assertGreater(install_pos, cache_pos)
+
+                cache_step = re.search(
+                    r"^      - name: Cache cargo-deny\n(.*?)(?=^      - |\Z)",
+                    job_body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(cache_step)
+                assert cache_step is not None
+                cache_lines = {line.strip() for line in cache_step.group(1).splitlines()}
+                self.assertIn("id: cargo_deny_cache", cache_lines)
+                self.assertIn(
+                    "if: runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'",
+                    cache_lines,
+                )
+
+                install_step = re.search(
+                    r"^      - name: Install cargo-deny\n(.*?)(?=^      - |\Z)",
+                    job_body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(install_step)
+                assert install_step is not None
+                install_lines = {line.strip() for line in install_step.group(1).splitlines()}
+                self.assertIn(
+                    "if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'",
+                    install_lines,
                 )
 
 

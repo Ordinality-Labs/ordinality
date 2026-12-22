@@ -1,15 +1,19 @@
 //! `ord merge <REV>... [-m MSG] [--no-ff]` — conflict-preserving multi-parent
 //! merge creation (or fast-forward when applicable).
 
+use std::collections::HashSet;
+use std::io::{self, IsTerminal};
+
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
+use super::editor;
 use super::integrate::{
     after_snapshot, dedup_preserving_order, empty_tree_id_in, ensure_no_existing_conflicts,
     load_change, load_change_from, load_current_view, merge_base_tree, resolve_revisions,
@@ -43,7 +47,7 @@ pub struct MergeArgs {
     /// Create a merge revision even when fast-forward is possible.
     #[arg(long)]
     pub no_ff: bool,
-    /// Allow merge during a Git operation (reserved for the Git bridge).
+    /// Allow merge during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
 }
@@ -63,18 +67,90 @@ enum MergeOutcomePlan {
 /// Merges two or more divergent revisions into a multi-parent `Change`,
 /// preserving any conflicts as first-class tree entries.
 pub fn merge(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let key_store = KeyStore::device_default()?;
+    merge_with_terminal(args, ctx, &key_store, io::stdin().is_terminal())
+}
+
+/// Test-only entrypoint allowing integration tests to exercise interactive TTY
+/// prompting deterministically without allocating a platform PTY.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn merge_with_terminal_for_test(
+    args: &MergeArgs,
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    is_terminal: bool,
+) -> Result<(), CliError> {
+    merge_with_terminal(args, ctx, key_store, is_terminal)
+}
+
+fn merge_with_terminal(
+    args: &MergeArgs,
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    is_terminal: bool,
+) -> Result<(), CliError> {
+    let message = if args.message.is_none() && is_terminal {
+        let prompt = {
+            let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            refuse_git_in_progress(&repo, args.force)?;
+            let (mut idx, _) = OpIndex::open(&repo)?;
+            let signer = current_signer(&repo, key_store, SystemClock.now())?;
+
+            let (report, _) = super::prepare(&repo, &mut idx, &signer, key_store, &[])?;
+            print_snapshot_warnings(&report);
+            let snapshot_op = report.op.clone();
+
+            match prepare_merge_prompt(&repo, &idx, args)
+                .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
+            {
+                Some(template) => template,
+                None => {
+                    return apply_merge_locked(
+                        &repo,
+                        &mut idx,
+                        &signer,
+                        args,
+                        None,
+                        snapshot_op.as_ref(),
+                    );
+                }
+            }
+        };
+        // `repo` and its write lock are dropped before spawning the editor.
+        Some(editor::prompt_message(&prompt)?)
+    } else {
+        args.message.clone()
+    };
+
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = current_signer(&repo, key_store, SystemClock.now())?;
 
-    let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, _) = super::prepare(&repo, &mut idx, &signer, key_store, &[])?;
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
+    apply_merge_locked(
+        &repo,
+        &mut idx,
+        &signer,
+        args,
+        message.as_deref(),
+        snapshot_op.as_ref(),
+    )
+}
+
+fn apply_merge_locked(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &crate::keys::Signer,
+    args: &MergeArgs,
+    message: Option<&str>,
+    snapshot_op: Option<&ObjectId>,
+) -> Result<(), CliError> {
     let plan =
-        compute_merge(&repo, &idx, args).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+        compute_merge(repo, idx, args, message).map_err(|e| after_snapshot(snapshot_op, e))?;
 
     let MergeOutcomePlan::Apply {
         old_wc_tree,
@@ -85,34 +161,33 @@ pub fn merge(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         conflicted_paths,
     } = plan
     else {
-        return write_stdout("already up to date\n")
-            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+        return write_stdout("already up to date\n").map_err(|e| after_snapshot(snapshot_op, e));
     };
 
     let needs_checkout = old_wc_tree != new_wc_tree;
     if needs_checkout {
-        checkout::begin(&repo, &old_wc_tree, &new_wc_tree)
-            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+        checkout::begin(repo, &old_wc_tree, &new_wc_tree)
+            .map_err(|e| after_snapshot(snapshot_op, e))?;
     }
 
     let op = record(
-        &repo,
-        &mut idx,
-        &signer,
+        repo,
+        idx,
+        signer,
         op_type::MERGE,
         &next_view,
         &created,
         None,
     )
-    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    .map_err(|e| after_snapshot(snapshot_op, e))?;
 
     if needs_checkout {
-        checkout::checkout(&repo, &mut idx, &signer, &old_wc_tree, &new_wc_tree).map_err(
-            |source| CliError::RecordedThenFailed {
+        checkout::checkout(repo, idx, signer, &old_wc_tree, &new_wc_tree).map_err(|source| {
+            CliError::RecordedThenFailed {
                 op: id_prefix(&op),
                 source: Box::new(source),
-            },
-        )?;
+            }
+        })?;
     }
 
     let mut out = summary;
@@ -127,17 +202,179 @@ pub fn merge(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     write_stdout(&out)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| super::finish(repo, idx, signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
         })
 }
 
+/// Checks whether a merge will create a real multi-parent merge commit and, if
+/// so, builds the pre-filled editor comment template listing parents and any
+/// conflicted paths. Returns `Ok(None)` for `UpToDate` or fast-forward cases.
+fn prepare_merge_prompt(
+    repo: &Repo,
+    idx: &OpIndex,
+    args: &MergeArgs,
+) -> Result<Option<String>, CliError> {
+    let view = load_current_view(repo, idx)?;
+    let wc_change = load_change(repo, &view.working_copy)?;
+    let resolved = dedup_preserving_order(resolve_revisions(repo, idx, &args.revisions)?);
+    if resolved.is_empty() {
+        return Err(CliError::Integrate(
+            "merge requires at least one revision".to_owned(),
+        ));
+    }
+
+    let hash_alg = repo.config().hash;
+    let batch = repo.store().batch();
+
+    let out = {
+        let mut cache = TreeCache::new(&batch);
+        let mut clean_trees: HashSet<ObjectId> = HashSet::new();
+
+        let (parents, single_arg_mode) =
+            resolve_merge_parents(&batch, &view, &wc_change, resolved)?;
+
+        if single_arg_mode {
+            if let (Some(ours), Some(theirs)) = (parents.first(), parents.get(1)) {
+                if ours == theirs {
+                    return Ok(None);
+                }
+                if !args.no_ff {
+                    let ours_ancestors = revset::ancestors_of(repo, [ours.clone()])?;
+                    if ours_ancestors.contains(theirs) {
+                        return Ok(None);
+                    }
+                    let theirs_ancestors = revset::ancestors_of(repo, [theirs.clone()])?;
+                    if theirs_ancestors.contains(ours) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+
+        let parents = dedup_preserving_order(parents);
+        if parents.len() < 2 {
+            return Err(CliError::Integrate(
+                "merge requires at least two distinct revisions".to_owned(),
+            ));
+        }
+
+        for parent_id in &parents {
+            let change = load_change_from(&batch, parent_id)?;
+            ensure_no_existing_conflicts(
+                &mut cache,
+                &mut clean_trees,
+                parent_id,
+                &change,
+                "merge",
+            )?;
+        }
+
+        let (_, conflicted_paths) = merge_parent_trees(&mut cache, hash_alg, &parents)?;
+        let mut out = String::from(
+            "\n# Please enter the description for this merge. Lines starting\n\
+             # with '#' will be ignored, and an empty message aborts the merge.\n#\n\
+             # Merging parents:\n",
+        );
+        for parent_id in &parents {
+            let change = load_change_from(&batch, parent_id)?;
+            let change_prefix: String = change.id.render().chars().take(8).collect();
+            out.push_str(&format!(
+                "#   {} ({change_prefix})\n",
+                rev_prefix(parent_id)
+            ));
+        }
+        if !conflicted_paths.is_empty() {
+            out.push_str("#\n# Conflicts:\n");
+            for path in &conflicted_paths {
+                out.push_str(&format!("#   {}\n", escape(path)));
+            }
+        }
+        out
+    };
+    // Discard any staged preview trees; `compute_merge` writes and flushes its
+    // own batch after the editor returns.
+    drop(batch);
+    Ok(Some(out))
+}
+
+fn resolve_merge_parents(
+    store: &dyn ObjectStore,
+    view: &View,
+    wc_change: &Change,
+    resolved: Vec<ObjectId>,
+) -> Result<(Vec<ObjectId>, bool), CliError> {
+    if resolved.len() == 1 {
+        let Some(theirs) = resolved.first().cloned() else {
+            return Err(CliError::Integrate(
+                "merge requires at least one revision".to_owned(),
+            ));
+        };
+        let parent_tree = match wc_change.parents.first() {
+            Some(p) => Some(load_change_from(store, p)?.tree),
+            None => None,
+        };
+        let wc_clean = wc_change.description.is_empty()
+            && wc_change.parents.len() == 1
+            && match &parent_tree {
+                Some(tree) => wc_change.tree == *tree,
+                None => wc_change.tree == empty_tree_id_in(store)?,
+            };
+        let ours = if wc_clean {
+            wc_change
+                .parents
+                .first()
+                .cloned()
+                .unwrap_or_else(|| view.working_copy.clone())
+        } else {
+            view.working_copy.clone()
+        };
+        Ok((vec![ours, theirs], true))
+    } else {
+        Ok((resolved, false))
+    }
+}
+
+fn merge_parent_trees(
+    cache: &mut TreeCache<'_>,
+    hash_alg: HashAlgorithm,
+    parents: &[ObjectId],
+) -> Result<(ObjectId, Vec<Vec<u8>>), CliError> {
+    let Some(first_parent) = parents.first() else {
+        return Err(CliError::Integrate(
+            "merge requires at least two distinct revisions".to_owned(),
+        ));
+    };
+    let mut acc_tree = load_change_from(cache.store(), first_parent)?.tree;
+    let mut prev_rev = first_parent.clone();
+    let mut conflicted_paths: Vec<Vec<u8>> = Vec::new();
+    for next_parent in parents.iter().skip(1) {
+        let base_tree = merge_base_tree(cache, hash_alg, &prev_rev, next_parent)?;
+        let next_tree = load_change_from(cache.store(), next_parent)?.tree;
+        let merged = tree_merge::merge_trees_with_cache(
+            cache,
+            hash_alg,
+            &base_tree,
+            &acc_tree,
+            &next_tree,
+            ConflictOrigin::Merge,
+        )?;
+        acc_tree = merged.tree;
+        conflicted_paths.extend(merged.conflicts);
+        prev_rev = next_parent.clone();
+    }
+    conflicted_paths.sort();
+    conflicted_paths.dedup();
+    Ok((acc_tree, conflicted_paths))
+}
+
 fn compute_merge(
     repo: &Repo,
     idx: &OpIndex,
     args: &MergeArgs,
+    message: Option<&str>,
 ) -> Result<MergeOutcomePlan, CliError> {
     let view = load_current_view(repo, idx)?;
     let wc_change = load_change(repo, &view.working_copy)?;
@@ -155,38 +392,11 @@ fn compute_merge(
 
     let outcome = {
         let mut cache = TreeCache::new(&batch);
-        let mut clean_trees: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
+        let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
         // Determine the parent list to merge.
-        let (parents, single_arg_mode) = if resolved.len() == 1 {
-            let Some(theirs) = resolved.first().cloned() else {
-                return Err(CliError::Integrate(
-                    "merge requires at least one revision".to_owned(),
-                ));
-            };
-            let parent_tree = match wc_change.parents.first() {
-                Some(p) => Some(load_change_from(&batch, p)?.tree),
-                None => None,
-            };
-            let wc_clean = wc_change.description.is_empty()
-                && wc_change.parents.len() == 1
-                && match &parent_tree {
-                    Some(tree) => wc_change.tree == *tree,
-                    None => wc_change.tree == empty_tree_id_in(&batch)?,
-                };
-            let ours = if wc_clean {
-                wc_change
-                    .parents
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| view.working_copy.clone())
-            } else {
-                view.working_copy.clone()
-            };
-            (vec![ours, theirs], true)
-        } else {
-            (resolved, false)
-        };
+        let (parents, single_arg_mode) =
+            resolve_merge_parents(&batch, &view, &wc_change, resolved)?;
 
         // Fast-forward / up-to-date checks for 2-parent single-arg merges.
         if single_arg_mode {
@@ -219,8 +429,7 @@ fn compute_merge(
                         };
                         let next_wc_id = batch.put(&next_wc_change.encode()?)?;
                         let mut branches = view.branches().to_vec();
-                        if let Some(branch) = branch_to_move(&view, Some(ours), attached.as_deref())
-                        {
+                        if let Some(branch) = branch_to_move(&view, Some(ours), &attached) {
                             branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
                             branches.push((branch, theirs.clone()));
                         }
@@ -268,28 +477,9 @@ fn compute_merge(
                 "merge requires at least two distinct revisions".to_owned(),
             ));
         };
-        let mut acc_tree = load_change_from(&batch, first_parent)?.tree;
-        let mut prev_rev = first_parent.clone();
-        let mut conflicted_paths: Vec<Vec<u8>> = Vec::new();
-        for next_parent in parents.iter().skip(1) {
-            let base_tree = merge_base_tree(&mut cache, hash_alg, &prev_rev, next_parent)?;
-            let next_tree = load_change_from(&batch, next_parent)?.tree;
-            let merged = tree_merge::merge_trees_with_cache(
-                &mut cache,
-                hash_alg,
-                &base_tree,
-                &acc_tree,
-                &next_tree,
-                ConflictOrigin::Merge,
-            )?;
-            acc_tree = merged.tree;
-            conflicted_paths.extend(merged.conflicts);
-            prev_rev = next_parent.clone();
-        }
-        conflicted_paths.sort();
-        conflicted_paths.dedup();
+        let (acc_tree, conflicted_paths) = merge_parent_trees(&mut cache, hash_alg, &parents)?;
 
-        let description = args.message.as_deref().unwrap_or("").as_bytes().to_vec();
+        let description = message.unwrap_or("").as_bytes().to_vec();
         let merge_change = Change {
             id: ChangeId::random()?,
             parents: parents.clone(),
@@ -311,7 +501,7 @@ fn compute_merge(
         let next_wc_id = batch.put(&next_wc_change.encode()?)?;
 
         let mut branches = view.branches().to_vec();
-        if let Some(branch) = branch_to_move(&view, Some(first_parent), attached.as_deref()) {
+        if let Some(branch) = branch_to_move(&view, Some(first_parent), &attached) {
             branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
             branches.push((branch, merge_id.clone()));
         }

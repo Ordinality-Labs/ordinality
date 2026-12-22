@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports, unused_macros)]
 
 use pqvcs_server_core::{
     AuthorityDomainId, AuthorityEra, CheckpointStatement, CompositeRootSecret, Digest48,
@@ -89,7 +89,6 @@ pub mod encoding;
 pub mod git_closure_privacy;
 pub mod helpers;
 pub mod hosted;
-pub mod m6_signed_proof;
 pub mod monitor_f3;
 pub mod operations;
 pub mod prepare;
@@ -104,3 +103,21 @@ pub use closure_backup::{b, fill_id, list};
 pub use helpers::{
     charge, root_of, scope, AcceptMarkers, FoldHasher, RingNativeHasher, SharedStorage,
 };
+
+/// Threads bounded parallel integration test pools use:
+/// `ORD_TEST_WORKERS` when set, else at most 2 under `cargo-nextest` (matching
+/// `threads-required = 2` in `.config/nextest.toml` so sharded tests do not
+/// oversubscribe host cores), else the machine's parallelism capped at 8.
+pub fn workers() -> usize {
+    if let Some(override_count) = std::env::var("ORD_TEST_WORKERS")
+        .ok()
+        .and_then(|text| text.trim().parse::<usize>().ok())
+        .filter(|&count| count > 0)
+    {
+        return override_count;
+    }
+    if std::env::var_os("NEXTEST").is_some_and(|value| !value.is_empty()) {
+        return std::thread::available_parallelism().map_or(2, |n| n.get().min(2));
+    }
+    std::thread::available_parallelism().map_or(4, |n| n.get().min(8))
+}

@@ -6,6 +6,8 @@ pub(super) fn flatten_tree(
     prefix: &[u8],
     out: &mut BTreeMap<Vec<u8>, Entry>,
 ) -> Result<(), CliError> {
+    #[cfg(test)]
+    record_flatten_tree_call();
     let mut cache = TreeCache::new(repo.store());
     flatten_tree_cached(&mut cache, tree, prefix, out)
 }

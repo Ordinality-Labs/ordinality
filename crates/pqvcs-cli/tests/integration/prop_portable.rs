@@ -249,9 +249,10 @@ proptest! {
             .iter()
             .filter_map(|p| warning(&root, p, &paths).map(|w| (p.clone(), w)))
             .collect();
-        let got: Vec<(Vec<u8>, Why)> = portability_warnings(&root, &paths)
+        let path_refs: Vec<&[u8]> = paths.iter().map(Vec::as_slice).collect();
+        let got: Vec<(Vec<u8>, Why)> = portability_warnings(&root, &path_refs)
             .into_iter()
-            .map(|(p, problem)| (p, why(problem)))
+            .map(|(p, problem)| (p.to_vec(), why(problem)))
             .collect();
         prop_assert_eq!(got, want, "root {:?}, paths {:?}", root, paths);
     }
@@ -264,10 +265,12 @@ fn path_length_boundary() {
     let root = Path::new("/r");
     let at = |total: usize| {
         let tree_len = total - 3;
-        vec![format!("{}/{}", "a".repeat(100), "b".repeat(tree_len - 101)).into_bytes()]
+        format!("{}/{}", "a".repeat(100), "b".repeat(tree_len - 101)).into_bytes()
     };
-    assert!(portability_warnings(root, &at(260)).is_empty());
-    let got = portability_warnings(root, &at(261));
+    let ok = at(260);
+    assert!(portability_warnings(root, &[ok.as_slice()]).is_empty());
+    let over = at(261);
+    let got = portability_warnings(root, &[over.as_slice()]);
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].1, Problem::PathTooLong);
 }

@@ -607,23 +607,29 @@ impl<'a> TreeCache<'a> {
         new_root: &ObjectId,
         out: &mut BTreeSet<Vec<u8>>,
     ) -> Result<(), CliError> {
+        self.diff_entries_into(old_root, new_root, &mut |path, _| {
+            out.insert(path);
+        })
+    }
+
+    /// Structurally diffs two root trees under [`EmptyDirs::Keep`] semantics,
+    /// invoking `emit` for each changed path and its before/after leaf entry.
+    pub(crate) fn diff_entries_into<F>(
+        &mut self,
+        old_root: &ObjectId,
+        new_root: &ObjectId,
+        emit: &mut F,
+    ) -> Result<(), CliError>
+    where
+        F: FnMut(Vec<u8>, TreeDiffEntry),
+    {
         if old_root == new_root {
             return Ok(());
         }
         let old = self.load(old_root)?;
         let new = self.load(new_root)?;
         let budget = TreeBudget::default();
-        self.diff_trees_at(
-            &old,
-            &new,
-            b"",
-            0,
-            EmptyDirs::Keep,
-            &budget,
-            &mut |path, _| {
-                out.insert(path);
-            },
-        )
+        self.diff_trees_at(&old, &new, b"", 0, EmptyDirs::Keep, &budget, emit)
     }
 
     #[allow(clippy::too_many_arguments)]

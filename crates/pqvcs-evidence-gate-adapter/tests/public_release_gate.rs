@@ -5,7 +5,6 @@ use pqvcs_evidence_gate_adapter::AdapterError;
 use pqvcs_server_qualification::public_release_gate::PublicReleaseError;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::process::Command;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const TREE: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -151,19 +150,6 @@ fn write_packet(name: &str, packet: &Value) -> PathBuf {
     std::fs::write(&path, serde_json::to_vec_pretty(packet).unwrap()).unwrap();
     path
 }
-fn adapter_binary() -> PathBuf {
-    std::env::var_os("NEXTEST_BIN_EXE_pqvcs-evidence-gate-adapter")
-        .or_else(|| std::env::var_os("CARGO_BIN_EXE_pqvcs-evidence-gate-adapter"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pqvcs-evidence-gate-adapter")))
-}
-fn run_cli(path: &PathBuf, commit: &str, tree: &str) -> std::process::Output {
-    Command::new(adapter_binary())
-        .args(["verify-public-release", "--commit", commit, "--tree", tree])
-        .arg(path)
-        .output()
-        .unwrap()
-}
 
 #[test]
 fn closed_packet_passes_adapter_without_implying_publication_rights() {
@@ -191,61 +177,35 @@ fn pending_packet_is_explicitly_external_pending_not_missing_or_fabricated() {
 }
 
 #[test]
-fn cli_exit_zero_is_only_automated_evidence_closure() {
-    let path = write_packet("cli-closed", &closed_packet());
-    let output = run_cli(&path, COMMIT, TREE);
-    assert_eq!(output.status.code(), Some(0));
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("automated public-release evidence closed"));
-    assert!(stdout.contains("publication rights are not implied"));
-    assert!(stdout.contains("separate explicit authority is required"));
-    let _ = std::fs::remove_file(path);
-}
-
-#[test]
-fn cli_exit_seven_for_required_pending_external_signoff() {
-    let path = write_packet("cli-pending", &pending_packet());
-    let output = run_cli(&path, COMMIT, TREE);
-    assert_eq!(output.status.code(), Some(7));
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("pending_signoffs=2"));
-    assert!(stderr.contains("naming_pending=1"));
-    assert!(stderr.contains("not publication authorization"));
-    let _ = std::fs::remove_file(path);
-}
-
-#[test]
-fn cli_exit_one_for_mutated_sanitization_and_wrong_freeze() {
+fn mutated_sanitization_and_wrong_freeze_are_refused() {
     let mut dirty = closed_packet();
     dirty["source_sanitization"]["verdict"] = json!("unknown");
     dirty["source_sanitization"]["tier2_findings"] = json!(1);
-    let path = write_packet("cli-dirty", &dirty);
-    let output = run_cli(&path, COMMIT, TREE);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8(output.stderr)
-        .unwrap()
+    let path = write_packet("dirty", &dirty);
+    let error = verify_public_release_packet(&path, COMMIT, TREE).unwrap_err();
+    assert!(error
+        .to_string()
         .contains("ERR_PUBLIC_RELEASE_GATE_INCOMPLETE"));
     let _ = std::fs::remove_file(&path);
 
-    let path = write_packet("cli-wrong-freeze", &closed_packet());
-    let output = run_cli(&path, TREE, COMMIT);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8(output.stderr)
-        .unwrap()
+    let path = write_packet("wrong-freeze", &closed_packet());
+    let error = verify_public_release_packet(&path, TREE, COMMIT).unwrap_err();
+    assert!(error
+        .to_string()
         .contains("ERR_PUBLIC_RELEASE_GATE_INCOMPLETE"));
     let _ = std::fs::remove_file(path);
 }
 
 #[test]
-fn cli_rejects_unknown_shape_before_gate_evaluation() {
+fn unknown_shape_is_rejected_before_gate_evaluation() {
     let mut malformed = closed_packet();
     malformed["signoffs"][0]["decision"]["unexpected"] = json!(true);
-    let path = write_packet("cli-malformed", &malformed);
-    let output = run_cli(&path, COMMIT, TREE);
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("unexpected field unexpected"));
-    assert!(!stderr.contains("ERR_PUBLIC_RELEASE_GATE_INCOMPLETE"));
+    let path = write_packet("malformed", &malformed);
+    let error = verify_public_release_packet(&path, COMMIT, TREE).unwrap_err();
+    assert!(matches!(error, AdapterError::Shape(_)));
+    let rendered = error.to_string();
+    assert!(rendered.contains("unexpected field unexpected"));
+    assert!(!rendered.contains("ERR_PUBLIC_RELEASE_GATE_INCOMPLETE"));
     let _ = std::fs::remove_file(path);
 }
 
