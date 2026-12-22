@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::common::{Sor, TestDir};
+use crate::common::{OrdHarness, TestDir};
 
 fn stdout(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
@@ -29,7 +29,7 @@ fn assert_no_pref_temps(dir: &Path) {
 
 #[test]
 fn global_config_works_outside_repository_atomically_with_json_scopes() {
-    let sor = Sor::new("prefs-global-outside");
+    let sor = OrdHarness::new("prefs-global-outside");
     let outside = TestDir::new("prefs-outside-cwd");
 
     // `ord config set --global merge.tool meld` works outside any repository.
@@ -104,7 +104,7 @@ fn global_config_works_outside_repository_atomically_with_json_scopes() {
 
 #[test]
 fn layered_precedence_and_validation_preserve_strict_repo_config() {
-    let sor = Sor::new("prefs-layered");
+    let sor = OrdHarness::new("prefs-layered");
     assert_eq!(sor.run(["init", "--no-git"]).status.code(), Some(0));
 
     // Set global and local preferences; local overrides global.
@@ -190,7 +190,7 @@ fn layered_precedence_and_validation_preserve_strict_repo_config() {
 
 #[test]
 fn command_aliases_expand_chain_and_reject_shadowing_or_cycles() {
-    let sor = Sor::new("prefs-cmd-aliases");
+    let sor = OrdHarness::new("prefs-cmd-aliases");
     assert_eq!(sor.run(["init", "--no-git"]).status.code(), Some(0));
 
     // Define `alias.st = status` and run `ord st`.
@@ -261,7 +261,7 @@ fn command_aliases_expand_chain_and_reject_shadowing_or_cycles() {
 
 #[test]
 fn revset_aliases_expand_respect_branch_priority_and_detect_cycles() {
-    let sor = Sor::new("prefs-revset-aliases");
+    let sor = OrdHarness::new("prefs-revset-aliases");
     assert_eq!(sor.run(["init", "--no-git"]).status.code(), Some(0));
 
     fs::write(sor.work().join("a.txt"), b"one\n").unwrap();
@@ -312,7 +312,7 @@ fn revset_aliases_expand_respect_branch_priority_and_detect_cycles() {
 
 #[test]
 fn log_default_revset_and_template_layering_and_escaping() {
-    let sor = Sor::new("prefs-log-templates");
+    let sor = OrdHarness::new("prefs-log-templates");
     assert_eq!(sor.run(["init", "--no-git"]).status.code(), Some(0));
 
     fs::write(sor.work().join("f.txt"), b"v1\n").unwrap();
@@ -378,7 +378,7 @@ fn log_default_revset_and_template_layering_and_escaping() {
 fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
     use std::os::unix::fs::PermissionsExt;
 
-    let sor = Sor::new("prefs-resolve-tool");
+    let sor = OrdHarness::new("prefs-resolve-tool");
     assert_eq!(sor.run(["init", "--no-git"]).status.code(), Some(0));
 
     // Create a 3-way text conflict via `ord merge`.
