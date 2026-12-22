@@ -124,8 +124,10 @@ if [ "$rust" = "true" ]; then
         esac
     done)"
     if [ -n "$staged_rs" ]; then
+        # Pass the workspace edition like cargo fmt does; bare rustfmt defaults to 2015.
+        rustfmt_edition="$(sed -n 's/^edition *= *"\([0-9]*\)".*/\1/p' Cargo.toml | head -n 1)"
         # shellcheck disable=SC2086
-        step "rustfmt --check (staged .rs files)" rustfmt --check $staged_rs
+        step "rustfmt --check (staged .rs files)" rustfmt --edition "${rustfmt_edition:-2021}" --check $staged_rs
     fi
 fi
 
