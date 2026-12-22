@@ -58,7 +58,7 @@ pub fn tuple(count: u64, end: u64, fill: u8) -> Tuple {
     }
 }
 
-fn byte_limits(cap: u64) -> ByteLimits {
+pub fn byte_limits(cap: u64) -> ByteLimits {
     ByteLimits {
         max_encoded_work_bytes: cap,
         max_operations: cap,
@@ -76,7 +76,7 @@ fn byte_limits(cap: u64) -> ByteLimits {
     }
 }
 
-fn quota_limits(cap: u64) -> QuotaLimits {
+pub fn quota_limits(cap: u64) -> QuotaLimits {
     let bytes = byte_limits(cap);
     QuotaLimits {
         per_request: bytes,
