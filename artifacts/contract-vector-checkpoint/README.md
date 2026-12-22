@@ -4,7 +4,7 @@
 consumed by `pqvcs-evidence-gate-adapter verify-contract-vector` for M4 task
 1.100. The packet is immutable runner evidence for one exact freeze tree; the
 adapter validates shape only, and the sans-I/O checkpoint in
-`pqvcs-server-core::contract_vector_checkpoint` evaluates closure predicates.
+`pqvcs-server-qualification::contract_vector_checkpoint` evaluates closure predicates.
 
 A closing packet binds all six evidence legs to the same commit/tree:
 

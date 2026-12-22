@@ -24,7 +24,7 @@ use std::fmt;
 use crate::config::{Profile, ProfileSet};
 use crate::envelope_v2::NativeHash;
 use crate::error::StorageFailure;
-use crate::group_boundary::{Hwm, StorageRole, Tuple};
+use crate::group_boundary::{StorageRole, Tuple};
 use crate::identity_replay::NativeDigest;
 use crate::intake_fence::{
     check_floor_entry, verify_floor_read_response, DenyEntry, FloorChallenge, FloorPins,
@@ -394,14 +394,14 @@ pub fn deny_entry_digest<D: NativeDigest + ?Sized>(
 }
 
 fn tuple_shape(entry: &DenyEntry, quorum: &FloorQuorum) -> bool {
-    let tuple = Tuple {
-        count: entry.old_count,
-        end: entry.old_end,
-        root: entry.old_root.clone(),
-    };
-    Hwm { tuple }
-        .encode(quorum.storage_role, native(quorum.native_hash))
-        .is_ok()
+    Tuple::validate_shape_parts(
+        entry.old_count,
+        entry.old_end,
+        &entry.old_root,
+        quorum.storage_role,
+        native(quorum.native_hash),
+    )
+    .is_ok()
 }
 
 /// Validates `entries` as the exact zero-based floor prefix.

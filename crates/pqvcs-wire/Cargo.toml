@@ -9,14 +9,10 @@ license.workspace = true
 [lib]
 doctest = false
 
-[features]
-# Exposes test-only wire/record encoders to downstream crate tests. Never
-# enable it in a release build; the crate root refuses that combination.
-test-utils = []
-
 [dependencies]
 aws-lc-rs.workspace = true
 pqvcs-server-error.workspace = true
 
 [dev-dependencies]
+pqvcs-wire-test-support.workspace = true
 serde_json.workspace = true

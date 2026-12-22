@@ -8,6 +8,7 @@ mod cli_git_export;
 mod cli_git_import;
 mod cli_git_status_log;
 mod cli_git_verify;
+mod cli_hooks;
 mod cli_hosted;
 mod cli_init;
 mod cli_integrate;
@@ -28,6 +29,8 @@ mod git_commands;
 mod git_common;
 #[cfg(windows)]
 mod git_windows;
+mod golden_wc_state;
+mod m8_evidence;
 mod m8_protected;
 mod proof_verify;
 mod prop_display;

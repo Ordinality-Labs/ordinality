@@ -23,7 +23,7 @@ use proptest::prelude::*;
 
 use crate::common::git::{sync_records, AutoCrlfSpec, EolSpec};
 use crate::common::{self, checked_action, join, Sor};
-use crate::git_common::{init_git, isolate_git};
+use crate::git_common::{git_executable, init_git, isolate_git};
 
 const CASES: u32 = 100;
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
@@ -321,7 +321,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     command.current_dir(dir).args(args);
     isolate_git(&mut command, sor);
     command.output().expect("run Git in the scratch repository")
@@ -787,11 +787,19 @@ const SMUDGE_SHARD_SEEDS: [u64; 8] = [
     0x84b6_d029_f175_36ac,
 ];
 
+const SMUDGE_SHARD_OFFSET: usize = 6;
+
 /// Runs one deterministic shard of Property 6. Individual failing seeds can be
 /// replayed with `ORD_TEST_SEEDS=<seed>` via [`common::run_property_shard`].
 fn import_writes_what_git_checkout_writes_shard(shard: usize) {
     let count = u32::try_from(
-        common::shard_indices(common::cases(CASES), shard, SMUDGE_SHARD_SEEDS.len()).len(),
+        common::shard_indices_with_offset(
+            common::cases(CASES),
+            shard,
+            SMUDGE_SHARD_SEEDS.len(),
+            SMUDGE_SHARD_OFFSET,
+        )
+        .len(),
     )
     .expect("shard case count fits in u32");
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
