@@ -120,8 +120,9 @@ fn discovery_refuses_a_parent_repository_owned_by_another_user() {
     let inner = dir.0.join("inner");
     fs::create_dir(&inner).unwrap();
     let wrong_user = wrong_user_sid();
-    let result = Repo::open_checked(&inner, LockMode::Write, Duration::ZERO, |path, _| {
-        require_owner(path, &wrong_user)
+    let mut checker = WindowsOwnerChecker::new(wrong_user);
+    let result = Repo::open_checked(&inner, LockMode::Write, Duration::ZERO, |path, file| {
+        checker.check_handle(path, file)
     });
     assert!(matches!(
         result,
@@ -348,4 +349,184 @@ fn write_config_replaces_atomically_flushes_dir_and_leaves_no_temp_files() {
         .filter(|name| name.starts_with("config.tmp-"))
         .collect();
     assert!(temps.is_empty(), "leftover temp files: {temps:?}");
+}
+
+#[test]
+fn normalize_cwd_borrows_clean_absolute_paths_and_normalizes_dot_and_relative_paths() {
+    let dir = TestDir::new();
+    let clean = std::path::absolute(&dir.0).unwrap().join("a").join("b");
+    let normalized = normalize_cwd(&clean).unwrap();
+    assert!(
+        matches!(normalized, Cow::Borrowed(_)),
+        "clean absolute path should borrow without calling std::path::absolute"
+    );
+    assert_eq!(normalized.as_ref(), clean.as_path());
+
+    let with_parent = clean.join("..");
+    let normalized_parent = normalize_cwd(&with_parent).unwrap();
+    assert!(matches!(normalized_parent, Cow::Owned(_)));
+    assert_eq!(
+        normalized_parent.as_ref(),
+        std::path::absolute(&with_parent).unwrap()
+    );
+
+    let with_interior_dot = clean.join(".").join("c");
+    let normalized_interior_dot = normalize_cwd(&with_interior_dot).unwrap();
+    assert!(matches!(normalized_interior_dot, Cow::Owned(_)));
+    assert_eq!(
+        normalized_interior_dot.as_ref(),
+        std::path::absolute(&with_interior_dot).unwrap()
+    );
+
+    let with_trailing_dot = clean.join(".");
+    let normalized_trailing_dot = normalize_cwd(&with_trailing_dot).unwrap();
+    assert!(matches!(normalized_trailing_dot, Cow::Owned(_)));
+    assert_eq!(
+        normalized_trailing_dot.as_ref(),
+        std::path::absolute(&with_trailing_dot).unwrap()
+    );
+
+    let relative = Path::new("relative/subdir");
+    let normalized_rel = normalize_cwd(relative).unwrap();
+    assert!(matches!(normalized_rel, Cow::Owned(_)));
+    assert!(normalized_rel.is_absolute());
+    assert_eq!(
+        normalized_rel.as_ref(),
+        std::path::absolute(relative).unwrap()
+    );
+}
+
+#[test]
+fn lazy_admin_cache_skips_admin_sid_for_user_and_reuses_it_across_paths() {
+    use std::cell::Cell;
+
+    let admin_sid_calls = Cell::new(0);
+    let member_calls = Cell::new(0);
+    let mut cache = LazyAdminCache::new();
+
+    for _ in 0..4 {
+        assert!(cache
+            .is_trusted(
+                &"user",
+                &"user",
+                || {
+                    admin_sid_calls.set(admin_sid_calls.get() + 1);
+                    Ok("admins")
+                },
+                || {
+                    member_calls.set(member_calls.get() + 1);
+                    Ok(true)
+                },
+            )
+            .unwrap());
+    }
+    assert_eq!(
+        admin_sid_calls.get(),
+        0,
+        "exact-user owner must not fetch BUILTIN\\Administrators"
+    );
+    assert_eq!(member_calls.get(), 0);
+
+    for _ in 0..4 {
+        assert!(cache
+            .is_trusted(
+                &"admins",
+                &"user",
+                || {
+                    admin_sid_calls.set(admin_sid_calls.get() + 1);
+                    Ok("admins")
+                },
+                || {
+                    member_calls.set(member_calls.get() + 1);
+                    Ok(true)
+                },
+            )
+            .unwrap());
+    }
+    assert_eq!(
+        admin_sid_calls.get(),
+        1,
+        "BUILTIN\\Administrators SID must be fetched once and reused"
+    );
+    assert_eq!(
+        member_calls.get(),
+        1,
+        "admin membership must be queried once and reused"
+    );
+
+    assert!(!cache
+        .is_trusted(
+            &"other",
+            &"user",
+            || {
+                admin_sid_calls.set(admin_sid_calls.get() + 1);
+                Ok("admins")
+            },
+            || {
+                member_calls.set(member_calls.get() + 1);
+                Ok(true)
+            },
+        )
+        .unwrap());
+    assert_eq!(admin_sid_calls.get(), 1);
+    assert_eq!(member_calls.get(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn open_succeeds_from_a_relative_path() {
+    let dir = TestDir::new();
+    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let nested = dir.0.join("nested/dir");
+    fs::create_dir_all(&nested).unwrap();
+
+    let cwd = std::env::current_dir().unwrap();
+    let depth = cwd
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .count();
+    let mut relative = PathBuf::new();
+    for _ in 0..depth {
+        relative.push("..");
+    }
+    for comp in nested.components() {
+        if let Component::Normal(part) = comp {
+            relative.push(part);
+        }
+    }
+    assert!(!relative.is_absolute());
+
+    let repo = Repo::open(&relative, LockMode::Read).unwrap();
+    assert_eq!(
+        fs::canonicalize(repo.root()).unwrap(),
+        fs::canonicalize(&dir.0).unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn open_rejects_symlinked_config_lock_and_oplog() {
+    use std::os::unix::fs::symlink;
+
+    for name in ["config", "lock", "oplog"] {
+        let dir = TestDir::new();
+        drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+        let sor = dir.0.join(".sor");
+        let entry = sor.join(name);
+        let target = dir.0.join(format!("real-{name}"));
+        fs::rename(&entry, &target).unwrap();
+        symlink(&target, &entry).unwrap();
+
+        for mode in [LockMode::Read, LockMode::Write] {
+            let result = Repo::open(&dir.0, mode);
+            assert!(
+                matches!(
+                    &result,
+                    Err(CliError::Io { path, source })
+                        if path == &entry && source.kind() == io::ErrorKind::InvalidData
+                ),
+                "expected InvalidData for symlinked {name} ({mode:?}), got {result:?}"
+            );
+        }
+    }
 }
