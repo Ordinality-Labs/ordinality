@@ -22,8 +22,7 @@ use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
-use crate::cli_git_colocate::{ok, GitProbe};
-use crate::common::git::git_stdin;
+use crate::common::git::{git_stdin, ok, GitProbe};
 use crate::common::{self, checked, OrdHarness, Rng};
 use crate::git_common::{git, init_git};
 

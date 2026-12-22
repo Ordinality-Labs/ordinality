@@ -1,7 +1,7 @@
 //! Shared repository-history fixture and Operation_Log frame helpers.
 //!
 //! Builds repositories through the library, and reads and rewrites their
-//! Operation_Log frames. Shared across `cli_integration` (`cli_verify`,
+//! Operation_Log frames. Shared across the CLI integration targets (`cli_verify`,
 //! `prop_verify`, `prop_git_drift`, `prop_git_no_panic`, `prop_git_verify`)
 //! and `backend_integration` (`backend_verify`).
 

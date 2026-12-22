@@ -137,8 +137,12 @@ pub struct CheckoutReport {
 }
 
 #[cfg(any(test, feature = "fault-injection"))]
+#[path = "checkout_fault.rs"]
 pub mod fault;
+
+/// Normal builds: the points exist and do nothing.
 #[cfg(not(any(test, feature = "fault-injection")))]
+#[path = "checkout_fault.rs"]
 mod fault;
 
 use fault::Point;
