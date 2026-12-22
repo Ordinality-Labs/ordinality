@@ -38,10 +38,9 @@ use pqvcs_kernel::git::{
     git_object_id, parse_commit_body, GitCommitRecord, GitId, GitObjectType, GitSyncRecord,
 };
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Conflict, Tree, View};
 use pqvcs_kernel::identity::verify_delegation;
 use pqvcs_kernel::log::{OpLogFile, ReadReport};
-use pqvcs_kernel::object::{check_object, Chunk, FileManifest, ObjectKind};
+use pqvcs_kernel::object::{inspect_object, InspectedObject, ObjectKind};
 use pqvcs_kernel::record::{
     op_id, op_type, DelegationRecord, LocalOperationRecord, PublicKeyFile, SignedRecord,
     StoredRecord,
@@ -216,7 +215,7 @@ pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
     // Step 6.
     let walk = v.check_objects(&ops)?;
     // The M3 bridge checks, after M2's object checks.
-    v.check_bridge(&ops, &walk)?;
+    v.check_bridge(&ops, &walk);
     // Step 7.
     if let Some((position, reason)) = v.first {
         return Err(CliError::Verify {
@@ -787,19 +786,15 @@ impl<'a> Verify<'a> {
     /// The M3 bridge checks (Requirement 15). The mapping is replayed in
     /// Operation_Log order, with each sync record's commits parents first, so
     /// a commit is checked against exactly the mappings held when it was added.
-    fn check_bridge(&mut self, ops: &[Op], walk: &Walk) -> Result<(), CliError> {
-        let store = self.repo.store();
+    fn check_bridge(&mut self, ops: &[Op], walk: &Walk) {
         let mut mapping = Mapping::empty();
-        let mut claims: HashMap<GitId, ObjectId> = HashMap::new();
-        let mut reachable: HashMap<usize, Vec<ObjectId>> = HashMap::new();
+        let mut claims: HashMap<&GitId, &ObjectId> = HashMap::new();
+        let mut reachable: HashMap<usize, Vec<&ObjectId>> = HashMap::new();
         for (position, commit_id) in &walk.git_commits {
-            reachable
-                .entry(*position)
-                .or_default()
-                .push(commit_id.clone());
+            reachable.entry(*position).or_default().push(commit_id);
         }
         for (k, op) in ops.iter().enumerate().take(self.limit(ops.len())) {
-            let mut in_sync = HashSet::new();
+            let mut in_sync: HashSet<&ObjectId> = HashSet::new();
             if matches!(
                 op.rec.operation_type,
                 op_type::GIT_IMPORT | op_type::GIT_EXPORT
@@ -807,40 +802,30 @@ impl<'a> Verify<'a> {
                 let Some(sync_id) = op.rec.outputs.get(1) else {
                     continue;
                 };
-                let sync = match decode_stored::<GitSyncRecord>(store, sync_id)? {
-                    Ok(sync) => sync,
-                    Err(reason) => {
-                        self.fail(k, reason);
-                        return Ok(());
-                    }
+                let Some(sync) = walk.git_syncs.get(sync_id) else {
+                    self.fail(k, format!("missing object {}", sync_id.render()));
+                    return;
                 };
-                let mut sync_git_ids = HashSet::new();
+                let mut sync_commits = Vec::with_capacity(sync.commits.len());
+                let mut sync_git_ids: HashSet<&GitId> = HashSet::with_capacity(sync.commits.len());
                 for commit_id in &sync.commits {
-                    let commit = match decode_stored::<GitCommitRecord>(store, commit_id)? {
-                        Ok(commit) => commit,
-                        Err(reason) => {
-                            self.fail(k, reason);
-                            return Ok(());
-                        }
+                    let Some(commit) = walk.git_commit_records.get(commit_id) else {
+                        self.fail(k, format!("missing object {}", commit_id.render()));
+                        return;
                     };
-                    sync_git_ids.insert(commit.id.clone());
-                    in_sync.insert(commit_id.clone());
+                    sync_git_ids.insert(&commit.id);
+                    in_sync.insert(commit_id);
+                    sync_commits.push((commit_id, commit));
                 }
-                for commit_id in &sync.commits {
-                    let commit = match decode_stored::<GitCommitRecord>(store, commit_id)? {
-                        Ok(commit) => commit,
-                        Err(reason) => {
-                            self.fail(k, reason);
-                            return Ok(());
-                        }
-                    };
-                    let parents = match check_commit(store, &mapping, commit_id, &commit)? {
-                        Ok(parents) => parents,
-                        Err(reason) => {
-                            self.fail(k, reason);
-                            return Ok(());
-                        }
-                    };
+                for (commit_id, commit) in sync_commits {
+                    let parents =
+                        match check_commit(&walk.change_parents, &mapping, commit_id, commit) {
+                            Ok(parents) => parents,
+                            Err(reason) => {
+                                self.fail(k, reason);
+                                return;
+                            }
+                        };
                     if parents.iter().any(|parent| {
                         sync_git_ids.contains(parent) && mapping.revision_for_git(parent).is_none()
                     }) {
@@ -848,11 +833,11 @@ impl<'a> Verify<'a> {
                             k,
                             "git sync record lists a child before its parent".to_string(),
                         );
-                        return Ok(());
+                        return;
                     }
                     if claims
                         .get(&commit.id)
-                        .is_some_and(|revision| revision != &commit.revision)
+                        .is_some_and(|revision| *revision != &commit.revision)
                     {
                         self.fail(
                             k,
@@ -861,10 +846,10 @@ impl<'a> Verify<'a> {
                                 commit_id.render()
                             ),
                         );
-                        return Ok(());
+                        return;
                     }
-                    claims.insert(commit.id.clone(), commit.revision.clone());
-                    mapping.add_commit(commit_id, &commit);
+                    claims.insert(&commit.id, &commit.revision);
+                    mapping.add_commit(commit_id, commit);
                 }
             }
             let Some(extra) = reachable.get(&k) else {
@@ -874,20 +859,18 @@ impl<'a> Verify<'a> {
                 if in_sync.contains(commit_id) {
                     continue;
                 }
-                let commit = match decode_stored::<GitCommitRecord>(store, commit_id)? {
-                    Ok(commit) => commit,
-                    Err(reason) => {
-                        self.fail(k, reason);
-                        return Ok(());
-                    }
+                let Some(commit) = walk.git_commit_records.get(*commit_id) else {
+                    self.fail(k, format!("missing object {}", commit_id.render()));
+                    return;
                 };
-                if let Err(reason) = check_commit(store, &mapping, commit_id, &commit)? {
+                if let Err(reason) = check_commit(&walk.change_parents, &mapping, commit_id, commit)
+                {
                     self.fail(k, reason);
-                    return Ok(());
+                    return;
                 }
                 if claims
                     .get(&commit.id)
-                    .is_some_and(|revision| revision != &commit.revision)
+                    .is_some_and(|revision| *revision != &commit.revision)
                 {
                     self.fail(
                         k,
@@ -896,23 +879,22 @@ impl<'a> Verify<'a> {
                             commit_id.render()
                         ),
                     );
-                    return Ok(());
+                    return;
                 }
-                claims.insert(commit.id.clone(), commit.revision.clone());
+                claims.insert(&commit.id, &commit.revision);
             }
         }
-        Ok(())
     }
 }
 
 /// Checks one commit record's Git_ID, body, stored Revision and mapped
 /// parents against the Mapping replayed up to that record.
 fn check_commit(
-    store: &FsStore,
+    change_parents: &HashMap<ObjectId, Vec<ObjectId>>,
     mapping: &Mapping,
     commit_id: &ObjectId,
     commit: &GitCommitRecord,
-) -> Result<Result<Vec<GitId>, String>, CliError> {
+) -> Result<Vec<GitId>, String> {
     let shown = commit_id.render();
     let expected = git_object_id(
         commit.id.format(),
@@ -920,52 +902,32 @@ fn check_commit(
         commit.body.as_slice(),
     );
     if expected != commit.id {
-        return Ok(Err(format!(
+        return Err(format!(
             "git commit record {shown} has a Git_ID that doesn't match its body"
-        )));
+        ));
     }
     let parsed = match parse_commit_body(commit.id.format(), &commit.body) {
         Ok(parsed) => parsed,
         Err(e) => {
-            return Ok(Err(format!(
+            return Err(format!(
                 "git commit record {shown} has a commit body that doesn't parse: {e}"
-            )))
+            ))
         }
     };
-    let change = match decode_stored::<Change>(store, &commit.revision)? {
-        Ok(change) => change,
-        Err(reason) => return Ok(Err(reason)),
+    let Some(revision_parents) = change_parents.get(&commit.revision) else {
+        return Err(format!("missing object {}", commit.revision.render()));
     };
     let mapped_parents: Vec<ObjectId> = parsed
         .parents
         .iter()
         .filter_map(|parent| mapping.revision_for_git(parent).cloned())
         .collect();
-    if mapped_parents != change.parents {
-        return Ok(Err(format!(
+    if mapped_parents != *revision_parents {
+        return Err(format!(
             "git commit record {shown} has mapped parents that aren't the revision's parents in order"
-        )));
+        ));
     }
-    Ok(Ok(parsed.parents))
-}
-
-/// Decodes one stored object, turning content or decode failures into verify
-/// reasons and only filesystem failures into I/O errors.
-fn decode_stored<T: Canonical>(
-    store: &FsStore,
-    id: &ObjectId,
-) -> Result<Result<T, String>, CliError> {
-    let shown = id.render();
-    let bytes = match store.get(id) {
-        Ok(bytes) => bytes,
-        Err(KernelError::NotFound(_)) => return Ok(Err(format!("missing object {shown}"))),
-        Err(KernelError::Integrity(_)) => {
-            return Ok(Err(format!("object {shown} doesn't hash to its ID")))
-        }
-        Err(KernelError::Io(e)) => return Err(io_err(&store.object_path(id), e)),
-        Err(e) => return Err(e.into()),
-    };
-    Ok(T::decode(&bytes).map_err(|e| format!("object {shown} doesn't decode: {e}")))
+    Ok(parsed.parents)
 }
 
 /// The type's inputs, outputs and signer kind (design.md, Data Models,
@@ -1079,19 +1041,48 @@ impl Expect {
     }
 }
 
+/// Minimum number of unseen objects in a frontier batch before spawning
+/// scoped worker threads.
+const PARALLEL_OBJECT_THRESHOLD: usize = 4;
+/// Upper bound on concurrent object-verification workers so simultaneous
+/// in-flight reads of large chunks (up to 16 MiB) stay within predictable
+/// memory limits.
+const MAX_OBJECT_VERIFY_WORKERS: usize = 8;
+/// Maximum number of distinct unseen objects verified in one frontier batch.
+const OBJECT_VERIFY_BATCH_SIZE: usize = 64;
+
 #[derive(Debug, Clone, Copy)]
 struct SeenObject {
     kind: Option<ObjectKind>,
     chunk_len: Option<u64>,
 }
 
+enum RetainedObject {
+    GitSync(GitSyncRecord),
+    GitCommit(GitCommitRecord),
+    ChangeParents(Vec<ObjectId>),
+}
+
+struct InspectedEntry {
+    kind: Option<ObjectKind>,
+    chunk_len: Option<u64>,
+    children: Result<Vec<(ObjectId, Expect)>, String>,
+    retained: Option<RetainedObject>,
+}
+
+type FetchOutcome = Result<Result<InspectedEntry, String>, CliError>;
+
 /// The reachability walk's memory: every object checked, with its kind
-/// (`None` for an unknown kind) and decoded chunk length.
+/// (`None` for an unknown kind), decoded chunk length, and retained bridge
+/// records/parents so `check_bridge` needs no extra disk reads.
 struct Walk<'a> {
     repo: &'a Repo,
     seen: HashMap<ObjectId, SeenObject>,
     not_decoded: u64,
     git_commits: Vec<(usize, ObjectId)>,
+    git_syncs: HashMap<ObjectId, GitSyncRecord>,
+    git_commit_records: HashMap<ObjectId, GitCommitRecord>,
+    change_parents: HashMap<ObjectId, Vec<ObjectId>>,
 }
 
 impl<'a> Walk<'a> {
@@ -1101,6 +1092,9 @@ impl<'a> Walk<'a> {
             seen: HashMap::new(),
             not_decoded: 0,
             git_commits: Vec::new(),
+            git_syncs: HashMap::new(),
+            git_commit_records: HashMap::new(),
+            change_parents: HashMap::new(),
         }
     }
 
@@ -1116,151 +1110,315 @@ impl<'a> Walk<'a> {
         let store = self.repo.store();
         // An explicit stack: a hostile repository can nest Trees deeply.
         let mut stack = vec![(root.clone(), expect)];
-        while let Some((id, expect)) = stack.pop() {
-            let shown = id.render();
-            if id.alg() != alg {
-                return Ok(Err(format!("object {shown} uses another hash algorithm")));
+        let mut pending: Vec<(ObjectId, Expect)> = Vec::new();
+        let mut to_fetch: Vec<ObjectId> = Vec::new();
+        let mut fetch_index: HashMap<ObjectId, usize> = HashMap::new();
+
+        while !stack.is_empty() {
+            pending.clear();
+            to_fetch.clear();
+            fetch_index.clear();
+
+            while to_fetch.len() < OBJECT_VERIFY_BATCH_SIZE {
+                let Some((id, expect)) = stack.pop() else {
+                    break;
+                };
+                if id.alg() != alg {
+                    pending.push((id, expect));
+                    break;
+                }
+                if let Some(seen) = self.seen.get(&id).copied() {
+                    if check_seen(&id, expect, seen).is_err() {
+                        pending.push((id, expect));
+                        break;
+                    }
+                    continue;
+                }
+                if !fetch_index.contains_key(&id) {
+                    let idx = to_fetch.len();
+                    fetch_index.insert(id.clone(), idx);
+                    to_fetch.push(id.clone());
+                }
+                pending.push((id, expect));
             }
-            if let Some(seen) = self.seen.get(&id).copied() {
-                if !expect.allows(seen.kind) {
-                    return Ok(Err(format!("object {shown} is not {}", expect.name())));
-                }
-                if expect
-                    .chunk_len()
-                    .is_some_and(|len| seen.chunk_len != Some(len))
-                {
-                    return Ok(Err(format!(
-                        "object {shown} does not have the chunk length its manifest entry declares"
-                    )));
-                }
+
+            if pending.is_empty() {
                 continue;
             }
-            let bytes = match store.get(&id) {
-                Ok(bytes) => bytes,
-                Err(KernelError::NotFound(_)) => return Ok(Err(format!("missing object {shown}"))),
-                Err(KernelError::Integrity(_)) => {
-                    return Ok(Err(format!("object {shown} doesn't hash to its ID")))
+
+            let mut fetched = fetch_and_inspect_batch(store, &to_fetch);
+
+            for (id, expect) in pending.drain(..) {
+                if id.alg() != alg {
+                    return Ok(Err(format!(
+                        "object {} uses another hash algorithm",
+                        id.render()
+                    )));
                 }
-                Err(KernelError::Io(e)) => {
-                    return Err(io_err(&store.object_path(&id), e));
+                if let Some(seen) = self.seen.get(&id).copied() {
+                    if let Err(reason) = check_seen(&id, expect, seen) {
+                        return Ok(Err(reason));
+                    }
+                    continue;
                 }
-                Err(e) => return Err(e.into()),
-            };
-            let kind = match check_object(&bytes) {
-                Ok(kind) => Some(kind),
-                Err(DecodeError::UnknownRecord { .. }) => None,
-                Err(e) => return Ok(Err(format!("object {shown} doesn't decode: {e}"))),
-            };
-            let chunk_len = if kind == Some(ObjectKind::Chunk) {
-                match Chunk::decode(&bytes) {
-                    Ok(chunk) => u64::try_from(chunk.content.len()).ok(),
-                    Err(e) => return Ok(Err(format!("object {shown} doesn't decode: {e}"))),
+                let outcome = fetch_index
+                    .get(&id)
+                    .copied()
+                    .and_then(|idx| fetched.get_mut(idx))
+                    .and_then(Option::take);
+                let Some(outcome) = outcome else {
+                    return Ok(Err(format!("missing object {}", id.render())));
+                };
+                let entry = match outcome? {
+                    Ok(entry) => entry,
+                    Err(reason) => return Ok(Err(reason)),
+                };
+                let seen = SeenObject {
+                    kind: entry.kind,
+                    chunk_len: entry.chunk_len,
+                };
+                if let Err(reason) = check_seen(&id, expect, seen) {
+                    return Ok(Err(reason));
                 }
-            } else {
-                None
-            };
-            if !expect.allows(kind) {
-                return Ok(Err(format!("object {shown} is not {}", expect.name())));
+                let children = match entry.children {
+                    Ok(children) => children,
+                    Err(reason) => return Ok(Err(format!("object {} {reason}", id.render()))),
+                };
+                if entry.kind.is_none() {
+                    self.not_decoded = self.not_decoded.saturating_add(1);
+                }
+                if entry.kind == Some(ObjectKind::GitCommit) {
+                    self.git_commits.push((position, id.clone()));
+                }
+                if let Some(retained) = entry.retained {
+                    match retained {
+                        RetainedObject::GitSync(sync) => {
+                            self.git_syncs.insert(id.clone(), sync);
+                        }
+                        RetainedObject::GitCommit(commit) => {
+                            self.git_commit_records.insert(id.clone(), commit);
+                        }
+                        RetainedObject::ChangeParents(parents) => {
+                            self.change_parents.insert(id.clone(), parents);
+                        }
+                    }
+                }
+                self.seen.insert(id, seen);
+                // Every reference is pushed, so each one's expected kind is
+                // compared; an object is read and expanded only once.
+                stack.extend(children);
             }
-            if expect.chunk_len().is_some_and(|len| chunk_len != Some(len)) {
-                return Ok(Err(format!(
-                    "object {shown} does not have the chunk length its manifest entry declares"
-                )));
-            }
-            let children = match children(kind, &bytes) {
-                Ok(children) => children,
-                Err(reason) => return Ok(Err(format!("object {shown} {reason}"))),
-            };
-            if kind.is_none() {
-                self.not_decoded = self.not_decoded.saturating_add(1);
-            }
-            if kind == Some(ObjectKind::GitCommit) {
-                self.git_commits.push((position, id.clone()));
-            }
-            self.seen.insert(id, SeenObject { kind, chunk_len });
-            // Every reference is pushed, so each one's expected kind is
-            // compared; an object is read and expanded only once.
-            stack.extend(children);
         }
         Ok(Ok(()))
     }
 }
 
-fn decode_failed(e: DecodeError) -> String {
-    format!("doesn't decode: {e}")
+fn check_seen(id: &ObjectId, expect: Expect, seen: SeenObject) -> Result<(), String> {
+    if !expect.allows(seen.kind) {
+        return Err(format!("object {} is not {}", id.render(), expect.name()));
+    }
+    if expect
+        .chunk_len()
+        .is_some_and(|len| seen.chunk_len != Some(len))
+    {
+        return Err(format!(
+            "object {} does not have the chunk length its manifest entry declares",
+            id.render()
+        ));
+    }
+    Ok(())
 }
 
-/// The references inside an object of `kind`, with what each must be.
-fn children(kind: Option<ObjectKind>, bytes: &[u8]) -> Result<Vec<(ObjectId, Expect)>, String> {
-    Ok(match kind {
-        Some(ObjectKind::View) => {
-            let view = View::decode(bytes).map_err(decode_failed)?;
-            std::iter::once(view.working_copy.clone())
+fn inspect_stored_object(store: &FsStore, id: &ObjectId) -> FetchOutcome {
+    let shown = id.render();
+    let bytes = match store.get(id) {
+        Ok(bytes) => bytes,
+        Err(KernelError::NotFound(_)) => return Ok(Err(format!("missing object {shown}"))),
+        Err(KernelError::Integrity(_)) => {
+            return Ok(Err(format!("object {shown} doesn't hash to its ID")))
+        }
+        Err(KernelError::Io(e)) => {
+            return Err(io_err(&store.object_path(id), e));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let entry = match inspect_object(&bytes) {
+        Ok(inspected) => extract_inspected(inspected),
+        Err(DecodeError::UnknownRecord { .. }) => InspectedEntry {
+            kind: None,
+            chunk_len: None,
+            children: Ok(Vec::new()),
+            retained: None,
+        },
+        Err(e) => return Ok(Err(format!("object {shown} doesn't decode: {e}"))),
+    };
+    Ok(Ok(entry))
+}
+
+fn inspect_slice(store: &FsStore, ids: &[ObjectId], out: &mut [Option<FetchOutcome>]) {
+    for (id, slot) in ids.iter().zip(out.iter_mut()) {
+        *slot = Some(inspect_stored_object(store, id));
+    }
+}
+
+fn fetch_and_inspect_batch(store: &FsStore, ids: &[ObjectId]) -> Vec<Option<FetchOutcome>> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let mut results: Vec<Option<FetchOutcome>> = (0..ids.len()).map(|_| None).collect();
+    let workers = if ids.len() < PARALLEL_OBJECT_THRESHOLD {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+            .min(MAX_OBJECT_VERIFY_WORKERS)
+            .min(ids.len())
+    };
+    if workers <= 1 {
+        inspect_slice(store, ids, &mut results);
+        return results;
+    }
+    let chunk_size = ids.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let mut in_chunks = ids.chunks(chunk_size);
+        let mut out_chunks = results.chunks_mut(chunk_size);
+        let last_in = in_chunks.next_back();
+        let last_out = out_chunks.next_back();
+        for (in_chunk, out_chunk) in in_chunks.zip(out_chunks) {
+            scope.spawn(move || inspect_slice(store, in_chunk, out_chunk));
+        }
+        if let (Some(in_chunk), Some(out_chunk)) = (last_in, last_out) {
+            inspect_slice(store, in_chunk, out_chunk);
+        }
+    });
+    results
+}
+
+/// Extracts child references, chunk length, and retained bridge metadata from
+/// one already-inspected object without re-decoding.
+fn extract_inspected(inspected: InspectedObject) -> InspectedEntry {
+    let kind = Some(inspected.kind());
+    match inspected {
+        InspectedObject::Chunk { len } => InspectedEntry {
+            kind,
+            chunk_len: Some(len),
+            children: Ok(Vec::new()),
+            retained: None,
+        },
+        InspectedObject::Blob { .. }
+        | InspectedObject::GitLink(_)
+        | InspectedObject::AgentChangeWarrant(_) => InspectedEntry {
+            kind,
+            chunk_len: None,
+            children: Ok(Vec::new()),
+            retained: None,
+        },
+        InspectedObject::View(view) => {
+            let children = std::iter::once(view.working_copy.clone())
                 .chain(view.branches().iter().map(|(_, id)| id.clone()))
                 .map(|id| (id, Expect::Change))
-                .collect()
+                .collect();
+            InspectedEntry {
+                kind,
+                chunk_len: None,
+                children: Ok(children),
+                retained: None,
+            }
         }
-        Some(ObjectKind::Change) => {
-            let change = Change::decode(bytes).map_err(decode_failed)?;
-            change
+        InspectedObject::Change(change) => {
+            let parents = change.parents.clone();
+            let children = change
                 .parents
                 .into_iter()
                 .chain(change.predecessors)
                 .map(|id| (id, Expect::Change))
                 .chain(std::iter::once((change.tree, Expect::Tree)))
-                .collect()
+                .collect();
+            InspectedEntry {
+                kind,
+                chunk_len: None,
+                children: Ok(children),
+                retained: Some(RetainedObject::ChangeParents(parents)),
+            }
         }
-        Some(ObjectKind::Tree) => Tree::decode(bytes)
-            .map_err(decode_failed)?
-            .entries()
-            .iter()
-            .map(|e| (e.target.clone(), Expect::Any))
-            .collect(),
-        Some(ObjectKind::Conflict) => {
-            let c = Conflict::decode(bytes).map_err(decode_failed)?;
-            [c.base, c.current, c.other]
+        InspectedObject::Tree(tree) => {
+            let children = tree
+                .entries()
+                .iter()
+                .map(|e| (e.target.clone(), Expect::Any))
+                .collect();
+            InspectedEntry {
+                kind,
+                chunk_len: None,
+                children: Ok(children),
+                retained: None,
+            }
+        }
+        InspectedObject::Conflict(c) => {
+            let children = [c.base, c.current, c.other]
                 .into_iter()
                 .filter_map(|side| side.target)
                 .map(|id| (id, Expect::Any))
-                .collect()
+                .collect();
+            InspectedEntry {
+                kind,
+                chunk_len: None,
+                children: Ok(children),
+                retained: None,
+            }
         }
-        Some(ObjectKind::FileManifest) => {
-            let manifest = FileManifest::decode(bytes).map_err(decode_failed)?;
+        InspectedObject::FileManifest(manifest) => {
             let total = manifest
                 .chunks
                 .iter()
                 .try_fold(0u64, |sum, (_, len)| sum.checked_add(*len));
-            if total != Some(manifest.total_length) {
-                return Err(
-                    "has a manifest whose chunk lengths don't add up to its total length".into(),
-                );
+            let children = if total != Some(manifest.total_length) {
+                Err("has a manifest whose chunk lengths don't add up to its total length".into())
+            } else {
+                Ok(manifest
+                    .chunks
+                    .into_iter()
+                    .map(|(id, len)| (id, Expect::Chunk { len }))
+                    .collect())
+            };
+            InspectedEntry {
+                kind,
+                chunk_len: None,
+                children,
+                retained: None,
             }
-            manifest
-                .chunks
-                .into_iter()
-                .map(|(id, len)| (id, Expect::Chunk { len }))
-                .collect()
         }
-        Some(ObjectKind::GitSync) => {
-            let sync = GitSyncRecord::decode(bytes).map_err(decode_failed)?;
-            sync.commits
-                .into_iter()
+        InspectedObject::GitSync(sync) => {
+            let children = sync
+                .commits
+                .iter()
+                .cloned()
                 .map(|id| (id, Expect::GitCommit))
-                .chain(sync.revisions.into_iter().map(|id| (id, Expect::Change)))
-                .collect()
+                .chain(
+                    sync.revisions
+                        .iter()
+                        .cloned()
+                        .map(|id| (id, Expect::Change)),
+                )
+                .collect();
+            InspectedEntry {
+                kind,
+                chunk_len: None,
+                children: Ok(children),
+                retained: Some(RetainedObject::GitSync(sync)),
+            }
         }
-        Some(ObjectKind::GitCommit) => {
-            let commit = GitCommitRecord::decode(bytes).map_err(decode_failed)?;
-            vec![(commit.revision, Expect::Change)]
+        InspectedObject::GitCommit(commit) => {
+            let children = vec![(commit.revision.clone(), Expect::Change)];
+            InspectedEntry {
+                kind,
+                chunk_len: None,
+                children: Ok(children),
+                retained: Some(RetainedObject::GitCommit(commit)),
+            }
         }
-        Some(
-            ObjectKind::Blob
-            | ObjectKind::Chunk
-            | ObjectKind::GitLink
-            | ObjectKind::AgentChangeWarrant,
-        )
-        | None => Vec::new(),
-    })
+    }
 }
 
 /// Reads at most `max` bytes of `path`; a longer file is `InvalidData`.
@@ -1425,5 +1583,392 @@ mod tests {
             let err = shape(&op, position).unwrap_err();
             assert!(err.contains(expected), "{err}");
         }
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "ord-verify-unit-{label}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn init_test_repo(label: &str) -> (TempDir, Repo) {
+        let dir = TempDir::new(label);
+        let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+        (dir, repo)
+    }
+
+    fn store_raw_object(store: &FsStore, bytes: &[u8]) -> ObjectId {
+        let id = ObjectId::of_encoded(store.alg(), bytes);
+        let path = store.object_path(&id);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        id
+    }
+
+    #[test]
+    fn parallel_batch_reports_deterministic_first_failure_in_frontier_order() {
+        use pqvcs_kernel::chunk::ChunkerParams;
+        use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
+        use pqvcs_kernel::object::{Blob, Chunk, FileManifest};
+
+        let (_dir, repo) = init_test_repo("parallel-first-failure");
+        let store = repo.store();
+
+        // Build a tree with 12 blobs (> PARALLEL_OBJECT_THRESHOLD).
+        // `Walk::walk` pops children LIFO, so entry 11 is popped first, then 10, ..., 0.
+        let mut blob_ids = Vec::new();
+        let mut entries = Vec::new();
+        for i in 0u8..12 {
+            let encoded = Blob {
+                content: vec![i; 64],
+            }
+            .encode()
+            .unwrap();
+            let id = store.put(&encoded).unwrap();
+            blob_ids.push((id.clone(), encoded));
+            entries.push(TreeEntry {
+                name: format!("file-{i:02}").into_bytes(),
+                kind: EntryKind::File,
+                target: id,
+            });
+        }
+        let tree_id = store
+            .put(&Tree::new(entries).unwrap().encode().unwrap())
+            .unwrap();
+
+        // Make multiple objects in the same parallel batch fail simultaneously:
+        // index 9 missing, index 7 corrupted, index 5 missing.
+        let path9 = store.object_path(&blob_ids[9].0);
+        let path7 = store.object_path(&blob_ids[7].0);
+        let path5 = store.object_path(&blob_ids[5].0);
+        fs::remove_file(&path9).unwrap();
+        fs::write(&path7, b"corrupted payload").unwrap();
+        fs::remove_file(&path5).unwrap();
+
+        let expected9 = format!("missing object {}", blob_ids[9].0.render());
+        for _ in 0..8 {
+            let mut walk = Walk::new(&repo);
+            let err = walk.walk(&tree_id, Expect::Tree, 0).unwrap().unwrap_err();
+            assert_eq!(err, expected9);
+        }
+
+        // Restore index 9; index 7 (corrupted) must now win over index 5 (missing).
+        fs::write(&path9, &blob_ids[9].1).unwrap();
+        let expected7 = format!("object {} doesn't hash to its ID", blob_ids[7].0.render());
+        for _ in 0..8 {
+            let mut walk = Walk::new(&repo);
+            let err = walk.walk(&tree_id, Expect::Tree, 0).unwrap().unwrap_err();
+            assert_eq!(err, expected7);
+        }
+
+        // Now test a FileManifest with 10 entries (> PARALLEL_OBJECT_THRESHOLD)
+        // mixing wrong kind (index 8), wrong chunk length (index 6), and missing (index 4).
+        let mut chunks = Vec::new();
+        let mut manifest_chunks = Vec::new();
+        for i in 0u8..10 {
+            let encoded = Chunk {
+                content: vec![i; 16],
+            }
+            .encode()
+            .unwrap();
+            let id = store.put(&encoded).unwrap();
+            chunks.push((id.clone(), encoded));
+            manifest_chunks.push((id, 16u64));
+        }
+        let wrong_kind_blob = store
+            .put(
+                &Blob {
+                    content: vec![0xAA; 16],
+                }
+                .encode()
+                .unwrap(),
+            )
+            .unwrap();
+        // Index 8: wrong kind (Blob instead of Chunk).
+        manifest_chunks[8].0 = wrong_kind_blob.clone();
+        // Index 6: declared length 17, actual chunk length 16.
+        manifest_chunks[6].1 = 17;
+        // Index 4: missing chunk file.
+        fs::remove_file(store.object_path(&chunks[4].0)).unwrap();
+
+        let total_length: u64 = manifest_chunks.iter().map(|(_, len)| *len).sum();
+        let manifest = FileManifest {
+            chunker_id: "fastcdc-2020".into(),
+            params: ChunkerParams {
+                min: 1,
+                avg: 2,
+                max: 3,
+                normalization: 1,
+            },
+            total_length,
+            chunks: manifest_chunks.clone(),
+        };
+        let manifest_id = store.put(&manifest.encode().unwrap()).unwrap();
+
+        let expected_kind = format!("object {} is not a chunk", wrong_kind_blob.render());
+        for _ in 0..8 {
+            let mut walk = Walk::new(&repo);
+            let err = walk
+                .walk(&manifest_id, Expect::Any, 0)
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(err, expected_kind);
+        }
+
+        // Fix index 8; index 6 (chunk length mismatch) must now win over index 4 (missing).
+        manifest_chunks[8].0 = chunks[8].0.clone();
+        let manifest2 = FileManifest {
+            chunks: manifest_chunks,
+            ..manifest
+        };
+        let manifest2_id = store.put(&manifest2.encode().unwrap()).unwrap();
+        let expected_len = format!(
+            "object {} does not have the chunk length its manifest entry declares",
+            chunks[6].0.render()
+        );
+        for _ in 0..8 {
+            let mut walk = Walk::new(&repo);
+            let err = walk
+                .walk(&manifest2_id, Expect::Any, 0)
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(err, expected_len);
+        }
+    }
+
+    #[test]
+    fn check_bridge_uses_cached_walk_records_without_reading_store() {
+        use pqvcs_kernel::git::{HeadState, ObjectFormat, Origin};
+        use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
+
+        let (_dir, repo) = init_test_repo("bridge-cache");
+        let store = repo.store();
+
+        let empty_tree = store
+            .put(&Tree::new(vec![]).unwrap().encode().unwrap())
+            .unwrap();
+        let change1 = Change {
+            id: ChangeId([1; 16]),
+            parents: vec![],
+            predecessors: vec![],
+            tree: empty_tree.clone(),
+            description: b"root".to_vec(),
+            time: 1,
+        };
+        let change1_id = store.put(&change1.encode().unwrap()).unwrap();
+        let change2 = Change {
+            id: ChangeId([2; 16]),
+            parents: vec![change1_id.clone()],
+            predecessors: vec![],
+            tree: empty_tree,
+            description: b"child".to_vec(),
+            time: 2,
+        };
+        let change2_id = store.put(&change2.encode().unwrap()).unwrap();
+
+        let view1_id = store
+            .put(
+                &View::new(change1_id.clone(), vec![])
+                    .unwrap()
+                    .encode()
+                    .unwrap(),
+            )
+            .unwrap();
+        let view2_id = store
+            .put(
+                &View::new(change2_id.clone(), vec![])
+                    .unwrap()
+                    .encode()
+                    .unwrap(),
+            )
+            .unwrap();
+
+        let body1 = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
+author Test <test@example.invalid> 1 +0000\n\
+committer Test <test@example.invalid> 1 +0000\n\
+\n\
+root\n"
+            .to_vec();
+        let git_id1 = git_object_id(ObjectFormat::Sha1, GitObjectType::Commit, &body1);
+        let body2 = format!(
+            "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
+parent {}\n\
+author Test <test@example.invalid> 2 +0000\n\
+committer Test <test@example.invalid> 2 +0000\n\
+\n\
+child\n",
+            hex::encode(git_id1.bytes())
+        )
+        .into_bytes();
+        let git_id2 = git_object_id(ObjectFormat::Sha1, GitObjectType::Commit, &body2);
+
+        let commit1 =
+            GitCommitRecord::new(git_id1, body1, change1_id.clone(), Origin::Observed, vec![])
+                .unwrap();
+        let commit1_id = store.put(&commit1.encode().unwrap()).unwrap();
+        let commit2 =
+            GitCommitRecord::new(git_id2, body2, change2_id.clone(), Origin::Observed, vec![])
+                .unwrap();
+        let commit2_id = store.put(&commit2.encode().unwrap()).unwrap();
+
+        let sync = GitSyncRecord::new(
+            ObjectFormat::Sha1,
+            HeadState::Unborn(b"refs/heads/main".to_vec()),
+            vec![],
+            vec![commit1_id.clone(), commit2_id.clone()],
+            vec![change1_id.clone(), change2_id.clone()],
+        )
+        .unwrap();
+        let sync_id = store.put(&sync.encode().unwrap()).unwrap();
+
+        let ops = vec![
+            operation(
+                op_type::INIT,
+                vec![],
+                vec![view1_id.clone(), change1_id],
+                None,
+                None,
+            ),
+            operation(
+                op_type::GIT_IMPORT,
+                vec![view1_id],
+                vec![view2_id, sync_id.clone()],
+                None,
+                None,
+            ),
+        ];
+
+        let mut verify = Verify::new(&repo);
+        let walk = verify.check_objects(&ops).unwrap();
+        assert!(verify.first.is_none(), "{:?}", verify.first);
+        assert!(walk.git_syncs.contains_key(&sync_id));
+        assert!(walk.git_commit_records.contains_key(&commit1_id));
+        assert!(walk.git_commit_records.contains_key(&commit2_id));
+        assert_eq!(
+            walk.change_parents.get(&change2_id),
+            Some(&vec![commit1.revision])
+        );
+
+        // Delete the entire on-disk object store before running check_bridge so any
+        // extra FsStore::get read would fail.
+        fs::remove_dir_all(repo.dir().join("objects")).unwrap();
+
+        verify.check_bridge(&ops, &walk);
+        assert!(verify.first.is_none(), "{:?}", verify.first);
+
+        // Also verify negative bridge checks still fire from cached walk data
+        // with the on-disk object store deleted.
+        let mut bad_walk = walk;
+        let bad_sync = GitSyncRecord::new(
+            ObjectFormat::Sha1,
+            HeadState::Unborn(b"refs/heads/main".to_vec()),
+            vec![],
+            vec![commit2_id.clone(), commit1_id],
+            vec![],
+        )
+        .unwrap();
+        bad_walk.git_syncs.insert(sync_id, bad_sync);
+        let mut verify_bad = Verify::new(&repo);
+        verify_bad.check_bridge(&ops, &bad_walk);
+        assert_eq!(
+            verify_bad.first,
+            Some((
+                1,
+                format!(
+                    "git commit record {} has mapped parents that aren't the revision's parents in order",
+                    commit2_id.render()
+                )
+            ))
+        );
+
+        // When the child revision claims no parents, check_commit passes and
+        // the sync-order check catches child-before-parent from cache.
+        bad_walk.change_parents.insert(change2_id, vec![]);
+        let mut verify_order = Verify::new(&repo);
+        verify_order.check_bridge(&ops, &bad_walk);
+        assert_eq!(
+            verify_order.first,
+            Some((
+                1,
+                "git sync record lists a child before its parent".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn deeply_nested_tree_and_unknown_kinds_walk_without_panicking() {
+        use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
+        use pqvcs_kernel::object::Blob;
+
+        let (_dir, repo) = init_test_repo("deep-tree");
+        let store = repo.store();
+
+        // Leaf tree with 8 blobs and 2 unknown-kind objects (> PARALLEL_OBJECT_THRESHOLD).
+        let mut leaf_entries = Vec::new();
+        for i in 0u8..8 {
+            let id = store
+                .put(
+                    &Blob {
+                        content: vec![i; 8],
+                    }
+                    .encode()
+                    .unwrap(),
+                )
+                .unwrap();
+            leaf_entries.push(TreeEntry {
+                name: format!("b{i}").into_bytes(),
+                kind: EntryKind::File,
+                target: id,
+            });
+        }
+        for i in 0u8..2 {
+            let raw = format!("pqvcs/future/v99\0payload-{i}").into_bytes();
+            let id = store_raw_object(store, &raw);
+            leaf_entries.push(TreeEntry {
+                name: format!("u{i}").into_bytes(),
+                kind: EntryKind::File,
+                target: id,
+            });
+        }
+        let mut current = store
+            .put(&Tree::new(leaf_entries).unwrap().encode().unwrap())
+            .unwrap();
+
+        // Wrap in 400 nested trees to ensure the explicit stack never overflows.
+        for _ in 0..400 {
+            let tree = Tree::new(vec![TreeEntry {
+                name: b"sub".to_vec(),
+                kind: EntryKind::Directory,
+                target: current,
+            }])
+            .unwrap();
+            current = store.put(&tree.encode().unwrap()).unwrap();
+        }
+
+        let mut walk = Walk::new(&repo);
+        walk.walk(&current, Expect::Tree, 0).unwrap().unwrap();
+        assert_eq!(walk.not_decoded, 2);
+        assert_eq!(walk.seen.len(), 401 + 10);
     }
 }
