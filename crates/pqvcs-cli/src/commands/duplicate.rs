@@ -26,6 +26,7 @@ use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
+use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
 /// Arguments of `ord duplicate`.
@@ -78,7 +79,10 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
 
     let plan = (|| -> Result<DuplicatePlan, CliError> {
         let view = load_current_view(repo.store(), &idx)?;
-        compute_duplicate(&repo, repo.store(), &idx, &view, args, false)
+        let batch = repo.store().batch();
+        let plan = compute_duplicate(&repo, &batch, &idx, &view, args, false)?;
+        batch.finish()?;
+        Ok(plan)
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
@@ -172,7 +176,7 @@ fn compute_duplicate(
     args: &DuplicateArgs,
     dry_run: bool,
 ) -> Result<DuplicatePlan, CliError> {
-    let hash = repo.config().hash;
+    let hash_alg = repo.config().hash;
     let old_wc_change = load_change(store, &view.working_copy)?;
     let targets =
         dedup_preserving_order(resolve_revisions(repo, store, idx, view, &args.revisions)?);
@@ -181,6 +185,9 @@ fn compute_duplicate(
             "duplicate requires at least one revision".to_owned(),
         ));
     }
+
+    let mut cache = TreeCache::new(store);
+    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     let destinations = if args.destination.is_empty() {
         None
@@ -199,7 +206,13 @@ fn compute_duplicate(
         }
         for dest_id in &dests {
             let dest_change = load_change(store, dest_id)?;
-            ensure_no_existing_conflicts(store, dest_id, &dest_change, "duplicate onto")?;
+            ensure_no_existing_conflicts(
+                &mut cache,
+                &mut clean_trees,
+                dest_id,
+                &dest_change,
+                "duplicate onto",
+            )?;
         }
         Some(dests)
     };
@@ -209,7 +222,7 @@ fn compute_duplicate(
 
     for rev_id in &order {
         let change = load_change(store, rev_id)?;
-        ensure_no_existing_conflicts(store, rev_id, &change, "duplicate")?;
+        ensure_no_existing_conflicts(&mut cache, &mut clean_trees, rev_id, &change, "duplicate")?;
     }
 
     let now = SystemClock.now();
@@ -242,15 +255,21 @@ fn compute_duplicate(
             )
         };
 
-        let old_parent_tree =
-            parents_tree(store, hash, &old_change.parents, ConflictOrigin::Rebase)?.tree;
-        let new_parent_res = parents_tree(store, hash, &new_parents, ConflictOrigin::Rebase)?;
+        let old_parent_tree = parents_tree(
+            &mut cache,
+            hash_alg,
+            &old_change.parents,
+            ConflictOrigin::Rebase,
+        )?
+        .tree;
+        let new_parent_res =
+            parents_tree(&mut cache, hash_alg, &new_parents, ConflictOrigin::Rebase)?;
         let (new_tree, conflicts) = if old_parent_tree == new_parent_res.tree {
             (old_change.tree.clone(), new_parent_res.conflicts)
         } else {
-            let merged = tree_merge::merge_trees(
-                store,
-                hash,
+            let merged = tree_merge::merge_trees_with_cache(
+                &mut cache,
+                hash_alg,
                 &old_parent_tree,
                 &new_parent_res.tree,
                 &old_change.tree,
