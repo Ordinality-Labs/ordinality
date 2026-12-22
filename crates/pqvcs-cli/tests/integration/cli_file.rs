@@ -261,7 +261,7 @@ fn show_outputs_exact_blob_and_chunked_manifest_bytes_without_mutating_wc_or_ops
     // Working copy and operation log must remain untouched.
     assert_eq!(fs::read(&wc_file).unwrap(), b"untouched working copy");
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
-    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     assert_eq!(idx.ops().len(), op_count_before);
 }
 

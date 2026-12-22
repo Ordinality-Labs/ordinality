@@ -22,9 +22,7 @@ use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use super::log::{
-    device_algorithm, device_key, open_index, print_paged, warn_unreadable_key, Listing,
-};
+use super::log::{device_algorithm, device_key, print_paged, warn_unreadable_key, Listing};
 use super::tree_path::{self, TreeEntry};
 use super::RunContext;
 use crate::display::escape;
@@ -58,7 +56,7 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let text = match &args.path {
         None => {
             if crate::git::colocate::is_colocated(&repo) {
-                if let Ok(idx) = open_index(&repo) {
+                if let Ok(idx) = super::open_index_read_only(&repo) {
                     crate::git::import::warn_if_git_stale(&repo, &idx);
                 }
             }
@@ -152,7 +150,7 @@ fn path_report(
     presentation: Presentation,
 ) -> Result<String, CliError> {
     let names = tree_path::repo_names(repo.root(), cwd, path)?;
-    let idx = open_index(repo)?;
+    let idx = super::open_index_read_only(repo)?;
     crate::git::import::warn_if_git_stale(repo, &idx);
     let mut listing =
         Listing::open_with_presentation(repo, &idx, warn_unreadable_key, presentation)?;
