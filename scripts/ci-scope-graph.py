@@ -20,7 +20,21 @@ from pathlib import Path
 
 FAULT_ROOTS = frozenset({"pqvcs-cli"})
 NO_DEFAULT_ROOTS = frozenset({"pqvcs-kernel", "pqvcs-sign", "pqvcs-cli", "pqvcs-keystore"})
-E5_STATIC_ROOTS = frozenset({"pqvcs-e5-test-adapter", "pqvcs-server-core"})
+E5_STATIC_ROOTS = frozenset(
+    {
+        "pqvcs-e5-test-adapter",
+        "pqvcs-server-admission",
+        "pqvcs-server-concealment",
+        "pqvcs-server-core",
+        "pqvcs-server-foundation",
+        "pqvcs-server-governance",
+        "pqvcs-server-hosted",
+        "pqvcs-server-identity",
+        "pqvcs-server-ops",
+        "pqvcs-server-proofs",
+        "pqvcs-server-qualification",
+    }
+)
 
 # Paths that always fail closed and enable all secondary lanes when Rust checks run.
 FAIL_CLOSED_PATTERNS = (

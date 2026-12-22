@@ -6,13 +6,13 @@ use pqvcs_hosted_store::transaction::ImmutableWriteReceipt;
 use pqvcs_hosted_store::{
     HostedStateStore, JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
 };
-use pqvcs_server_core::change_proof::{decode, sha384, RecordKind};
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_archive::{preview_proof_set, HostedArchiveStore, ProofSetInput};
-use pqvcs_server_core::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
-use pqvcs_server_core::hosted_scope::{HostedCaller, HostedRequestId, HostedScopeService};
-use pqvcs_server_core::storage::{FenceToken, StoragePath};
+use pqvcs_server_error::StorageFailure;
+use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
+use pqvcs_server_hosted::hosted_archive::{preview_proof_set, HostedArchiveStore, ProofSetInput};
+use pqvcs_server_hosted::hosted_scope::{HostedCaller, HostedRequestId, HostedScopeService};
+use pqvcs_server_proofs::change_proof::{decode, sha384, RecordKind};
 use pqvcs_server_sim::SimArchiveStore;
+use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 
 #[allow(dead_code)]
 pub(crate) fn produced() -> &'static crate::real_proof::ProducedProof {
@@ -102,6 +102,32 @@ impl HostedArchiveStore for TestStore {
             return Err(StorageFailure::Timeout);
         }
         self.archive.delete_package(scope, id)
+    }
+
+    fn publish_export_no_replace(
+        &mut self,
+        scope: &HostedScope,
+        export_digest: &[u8; 48],
+        bytes: &[u8],
+    ) -> Result<bool, StorageFailure> {
+        self.archive
+            .publish_export_no_replace(scope, export_digest, bytes)
+    }
+
+    fn read_export_package(
+        &mut self,
+        scope: &HostedScope,
+        export_digest: &[u8; 48],
+    ) -> Result<Vec<u8>, StorageFailure> {
+        self.archive.read_export_package(scope, export_digest)
+    }
+
+    fn delete_export_package(
+        &mut self,
+        scope: &HostedScope,
+        export_digest: &[u8; 48],
+    ) -> Result<(), StorageFailure> {
+        self.archive.delete_export_package(scope, export_digest)
     }
 }
 

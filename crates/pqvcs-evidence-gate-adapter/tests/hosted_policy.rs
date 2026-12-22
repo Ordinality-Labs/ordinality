@@ -8,8 +8,8 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{
     HostedPolicyDecision, HostedPolicyRelease, Signable, SignedRecord, StoredRecord,
 };
-use pqvcs_server_core::change_proof::canonical_policy_digest;
-use pqvcs_server_core::hosted_policy::{HostedPolicyErrorKind, HostedPolicyExpected};
+use pqvcs_server_proofs::change_proof::canonical_policy_digest;
+use pqvcs_wire::hosted_policy::{HostedPolicyErrorKind, HostedPolicyExpected};
 
 fn frame(rule: &[u8], decision: &[u8], reason: &[u8]) -> Vec<u8> {
     let mut out = 3u32.to_be_bytes().to_vec();
