@@ -837,22 +837,4 @@ impl<'a> Ctx<'a> {
             }
         }
     }
-
-    #[cfg(not(unix))]
-    pub(super) fn stage_file_synced(
-        &mut self,
-        path: &[u8],
-        abs: &Path,
-        bytes: &[u8],
-        exec: bool,
-    ) -> io::Result<PathBuf> {
-        let (temp, file) = self.stage_file(path, abs, bytes, exec)?;
-        let res = file.sync_all();
-        drop(file);
-        if let Err(e) = res {
-            let _ = fs::remove_file(&temp);
-            return Err(e);
-        }
-        Ok(temp)
-    }
 }

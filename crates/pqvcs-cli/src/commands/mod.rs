@@ -317,6 +317,11 @@ impl BridgeContext {
         self.git_state.as_ref()
     }
 
+    /// Takes the cached [`GitState`], if any.
+    pub fn take_git_state(&mut self) -> Option<GitState> {
+        self.git_state.take()
+    }
+
     /// Stores a [`GitState`] for reuse in this command.
     pub fn set_git_state(&mut self, state: GitState) {
         self.git_state = Some(state);
@@ -557,7 +562,8 @@ pub(crate) fn finish_with_context(
         None => mapping::load(repo, idx)?,
     };
     if export_needed(repo, idx, &mapping, ctx.as_deref())? {
-        crate::git::sync::export(repo, idx, signer, &mapping)?;
+        let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
+        crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
         if let Some(ctx) = ctx {
             ctx.invalidate_after_export();
         }
@@ -593,7 +599,8 @@ pub(crate) fn finish_sync_with_context(
         Some(mapping) => mapping,
         None => mapping::load(repo, idx)?,
     };
-    let summary = crate::git::sync::export(repo, idx, signer, &mapping)?;
+    let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
+    let summary = crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
     if let Some(ctx) = ctx {
         ctx.invalidate_after_export();
     }
