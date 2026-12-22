@@ -33,6 +33,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
 use crate::common::{checked, TestDir};
+use crate::git_common::git_executable;
 
 const CASES: u32 = 100;
 const KEEP_U: &[u8] = b"keep-u.txt";
@@ -100,7 +101,7 @@ fn isolate_git_env(env: &mut EnvGuard, home: &Path) {
 }
 
 fn git(work: &Path, args: &[&str]) -> Vec<u8> {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     apply_to_command(&mut command);
     let output = command
         .current_dir(work)
@@ -325,7 +326,7 @@ fn hash_link_targets(work: &Path, scratch: &Path) -> Vec<String> {
     }
     let mut args = vec![OsString::from("hash-object"), OsString::from("-w")];
     args.extend(files.iter().map(OsString::from));
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     apply_to_command(&mut command);
     let output = command
         .current_dir(work)

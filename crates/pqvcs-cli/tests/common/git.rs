@@ -87,8 +87,14 @@ static GIT_VERSION_VERIFIED: LazyLock<()> = LazyLock::new(|| {
 
 /// Resolves the system Git executable on `PATH` once per test binary, reusing
 /// `pqvcs_cli::git::binary::find_on_path` so Windows unwraps `Git\cmd\git.exe`.
-fn git_executable() -> &'static Path {
+pub fn git_executable() -> &'static Path {
     RESOLVED_GIT.as_path()
+}
+
+/// Verifies once per test binary that the resolved Git executable is at least
+/// version 2.34.
+pub fn verify_git_version() {
+    LazyLock::force(&GIT_VERSION_VERIFIED);
 }
 
 /// Runs Git in the scratch work tree with isolated config and a fixed identity.
@@ -101,7 +107,7 @@ pub fn git(sor: &Sor, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Outp
 
 /// Initializes the scratch Git repository and sets its local core.autocrlf.
 pub fn init_git(sor: &Sor, autocrlf: &str) {
-    LazyLock::force(&GIT_VERSION_VERIFIED);
+    verify_git_version();
 
     for args in [
         &["init", "--quiet", "--template=", "-b", "main"][..],
