@@ -189,12 +189,14 @@ jobs:
         with:
           tool: nextest@0.9.152
       - name: Build Linux nextest archive
-        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"
+        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json"
       - name: Upload Linux nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-nextest-archive
-          path: ${{ runner.temp }}/linux-nextest-archive.tar.zst
+          path: |
+            ${{ runner.temp }}/linux-nextest-archive.tar.zst
+            ${{ runner.temp }}/linux-nextest-list.json
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -295,20 +297,21 @@ jobs:
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
-      - name: Cache cargo-deny
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-deny*
-          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
       - name: Check preinstalled cargo-deny
         id: preinstalled
         run: |
           if [[ "$(cargo deny --version 2>/dev/null)" == "cargo-deny 0.22.3" ]]; then
             echo "deny=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Cache cargo-deny
+        id: cargo_deny_cache
+        if: runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny*
+          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
       - name: Install cargo-deny
-        if: steps.preinstalled.outputs.deny != 'true'
+        if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: cargo-deny@0.22.3
@@ -510,6 +513,7 @@ jobs:
           chmod +x "$PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN"
           scripts/check.sh --ci-shard "${{ matrix.shard }}" \
             --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" \
+            --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" \
             --evidence-dir "${RUNNER_TEMP}/qualification-evidence"
       - name: Upload Linux qualification evidence (shard ${{ matrix.shard }})
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1008,12 +1012,6 @@ jobs:
           Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
           python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
           "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Cache cargo-deny
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-deny*
-          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
       - name: Check preinstalled cargo-deny
         id: preinstalled
         shell: bash
@@ -1021,8 +1019,15 @@ jobs:
           if [[ "$(cargo deny --version 2>/dev/null)" == "cargo-deny 0.22.3" ]]; then
             echo "deny=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Cache cargo-deny
+        id: cargo_deny_cache
+        if: runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny*
+          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
       - name: Install cargo-deny
-        if: steps.preinstalled.outputs.deny != 'true'
+        if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: cargo-deny@0.22.3

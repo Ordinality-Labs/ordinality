@@ -1,6 +1,10 @@
+#![forbid(unsafe_code)]
+
 use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+
+use pqvcs_evidence_gate_adapter::contract_vector::verify_checkpoint_packet;
+use pqvcs_evidence_gate_adapter::AdapterError;
 
 use pqvcs_server_qualification::conformance_index::{
     m4_conformance_manifest, FD15_GENERATOR_IDENTITY, FD15_GENERATOR_SHA256,
@@ -197,62 +201,55 @@ fn packet_path(name: &str, packet: &Value) -> PathBuf {
     path
 }
 
-fn adapter_binary() -> PathBuf {
-    std::env::var_os("NEXTEST_BIN_EXE_pqvcs-evidence-gate-adapter")
-        .or_else(|| std::env::var_os("CARGO_BIN_EXE_pqvcs-evidence-gate-adapter"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pqvcs-evidence-gate-adapter")))
-}
-
-fn run_adapter(path: &std::path::Path, commit: &str, tree: &str) -> std::process::Output {
-    Command::new(adapter_binary())
-        .args(["verify-contract-vector", "--commit", commit, "--tree", tree])
-        .arg(path)
-        .output()
-        .unwrap()
+fn remove_packet(path: &Path) {
+    let _ = fs::remove_file(path);
+    if let Some(parent) = path.parent() {
+        let _ = fs::remove_dir(parent);
+    }
 }
 
 #[test]
-fn valid_packet_closes_through_the_cli() {
+fn valid_packet_closes_through_the_adapter() {
     let path = packet_path("valid", &valid_packet());
-    let output = run_adapter(&path, COMMIT, TREE);
-    assert_eq!(output.status.code(), Some(0));
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("contract-vector checkpoint closed"));
-    assert!(stdout.contains("record_types=35"));
-    assert!(stdout.contains("negative_cases=90"));
+    let verified = verify_checkpoint_packet(&path, COMMIT, TREE).unwrap();
+    assert_eq!(verified.record_types, 35);
+    assert_eq!(verified.negative_cases, 90);
+    remove_packet(&path);
 }
 
 #[test]
-fn substitute_source_mutant_fails_closed_through_the_cli() {
+fn substitute_source_mutant_fails_closed() {
     let mut packet = valid_packet();
     packet["supply_chain"]["substitute_source_negative_detected"] = json!(false);
     let path = packet_path("substitute-negative", &packet);
-    let output = run_adapter(&path, COMMIT, TREE);
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("contract-vector checkpoint incomplete"));
-    assert!(stderr.contains("supply_chain=1"));
+    let err = verify_checkpoint_packet(&path, COMMIT, TREE).unwrap_err();
+    assert!(matches!(err, AdapterError::Checkpoint(_)));
+    let rendered = err.to_string();
+    assert!(rendered.contains("contract-vector checkpoint incomplete"));
+    assert!(rendered.contains("supply_chain=1"));
+    remove_packet(&path);
 }
 
 #[test]
 fn wrong_freeze_is_refused_before_closure() {
     let packet = valid_packet();
     let path = packet_path("wrong-freeze", &packet);
-    let output = run_adapter(&path, "ffffffffffffffffffffffffffffffffffffffff", TREE);
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("wrong_freeze"));
+    let err = verify_checkpoint_packet(&path, "ffffffffffffffffffffffffffffffffffffffff", TREE)
+        .unwrap_err();
+    assert!(err.to_string().contains("wrong_freeze"));
+    remove_packet(&path);
 }
 
 #[test]
 fn malformed_packet_shape_is_an_input_refusal() {
     let packet = json!({"schema_version": CHECKPOINT_SCHEMA_VERSION});
     let path = packet_path("malformed", &packet);
-    let output = run_adapter(&path, COMMIT, TREE);
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("packet: missing object field freeze"));
+    let err = verify_checkpoint_packet(&path, COMMIT, TREE).unwrap_err();
+    assert!(matches!(err, AdapterError::Shape(_)));
+    assert!(err
+        .to_string()
+        .contains("packet: missing object field freeze"));
+    remove_packet(&path);
 }
 
 #[test]
