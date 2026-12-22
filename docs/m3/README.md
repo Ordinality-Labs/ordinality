@@ -19,6 +19,12 @@ In a project that already has Git, run:
 ord init
 ```
 
+or explicitly pass `--git` (the default; mutually exclusive with `--no-git`):
+
+```console
+ord init --git
+```
+
 This creates `.sor`, uses the existing `.git`, imports the commits at `HEAD` and the local branch tips, and snapshots the working files. Only those tip commits are imported at first; their older parents stay in Git as boundary commits. Later Git work is imported as it becomes reachable.
 
 In a folder with no `.git`, the same command creates one with Git's `git init` when Git is usable.
@@ -29,17 +35,28 @@ To keep Git out of a new repository, run:
 ord init --no-git
 ```
 
-To add Git to an existing `ord` repository, run this at its root:
+### `ord git <colocate | sync | mapping>`
 
-```console
-ord git colocate
-```
+The `ord git` subcommands manage and inspect the colocated Git bridge:
 
-To synchronize once without doing other work, run:
+- `ord git colocate`: adds Git colocation to an existing `ord` repository at its root (exclusive write lock; requires Git 2.34+):
 
-```console
-ord git sync
-```
+  ```console
+  ord git colocate
+  ```
+
+- `ord git sync`: imports Git-side work and exports saved `ord` revisions once without doing other work (exclusive write lock):
+
+  ```console
+  ord git sync
+  ```
+
+- `ord git mapping [--json]`: lists every Git commit recorded in the replayed bridge mapping with its corresponding `ord` revision, sorted as `<Git_ID> <Revision>` lines (including commits from older and undone exports and imports). It opens the repository under a shared read lock (`LockMode::Read`), takes no snapshot, and never reads `.git`. Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `data.entries` (`[{"git":"<hex>","revision":"<revision>"}]`):
+
+  ```console
+  ord git mapping
+  ord git mapping --json
+  ```
 
 Colocation writes the `/.sor/` line in `.git/info/exclude`, writes `.sor/git/config`, and creates an empty bare repository at `.sor/.git`. That marker protects `.sor` from a normal `git clean -fdx`. Except for that exclude line and the files Git itself writes during `git init`, the bridge does not change Git configuration or hooks. The bridge's own plumbing does not run hooks; a user's `git commit` still runs its normal Git hooks.
 
