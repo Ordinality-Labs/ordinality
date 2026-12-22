@@ -3,8 +3,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::OnceLock;
 
 use crate::common::{binary, Sor, TestDir};
+use crate::m8_evidence::{self, BuildOptions, SubstituteOptions};
 use aws_lc_rs::digest;
 use pqvcs_wire::change_proof::{self, PccValue, RecordKind};
 
@@ -157,10 +159,13 @@ fn write_replay_export(
 }
 
 fn run_replay_runner(root: &Path, exports: &[PathBuf]) -> Output {
+    static ORD_SHA384_PIN: OnceLock<String> = OnceLock::new();
     let ord = binary();
-    let ord_bytes = fs::read(&ord).unwrap();
-    let ord_digest = digest::digest(&digest::SHA384, &ord_bytes);
-    let ord_pin = format!("sha384:{}", hex::encode(ord_digest.as_ref()));
+    let ord_pin = ORD_SHA384_PIN.get_or_init(|| {
+        let ord_bytes = fs::read(&ord).unwrap();
+        let ord_digest = digest::digest(&digest::SHA384, &ord_bytes);
+        format!("sha384:{}", hex::encode(ord_digest.as_ref()))
+    });
     let mut command = Command::new("python3");
     command
         .arg(root.join("scripts/m8_replay.py"))
@@ -174,13 +179,15 @@ fn run_replay_runner(root: &Path, exports: &[PathBuf]) -> Output {
     command.output().unwrap()
 }
 
-fn prepare_case(
-    dir: &TestDir,
-    name: &str,
-    self_contained: bool,
-    evidence: &[u8],
-) -> (PathBuf, PathBuf, PathBuf) {
-    let root = workspace_root();
+struct PreparedV1Case {
+    v1: PathBuf,
+    git_evidence: PathBuf,
+    store_objects: PathBuf,
+    trust_anchors: PathBuf,
+    case_dir: PathBuf,
+}
+
+fn prepare_v1_case(dir: &TestDir, name: &str, evidence: &[u8]) -> PreparedV1Case {
     let case = dir.path().join(name);
     fs::create_dir_all(&case).unwrap();
     let sor = Sor::new(name);
@@ -216,9 +223,65 @@ fn prepare_case(
     copy_dir(&sor.work().join(".sor/objects/sha384"), &store_objects);
     let trust_anchors = case.join("trust-anchors");
     copy_dir(&sor.work().join(".sor/signers"), &trust_anchors);
-    let artifact = case.join("artifact");
-    run_evidence_helper(&root, &v1, &git_evidence, &artifact, self_contained);
-    (v1, artifact, trust_anchors)
+    PreparedV1Case {
+        v1,
+        git_evidence,
+        store_objects,
+        trust_anchors,
+        case_dir: case,
+    }
+}
+
+fn prepare_signer_anchors(dir: &TestDir, name: &str) -> PathBuf {
+    let case = dir.path().join(name);
+    fs::create_dir_all(&case).unwrap();
+    let sor = Sor::new(name);
+    assert!(sor.command(["init"]).output().unwrap().status.success());
+    let trust_anchors = case.join("trust-anchors");
+    copy_dir(&sor.work().join(".sor/signers"), &trust_anchors);
+    trust_anchors
+}
+
+fn prepare_case_python(
+    dir: &TestDir,
+    name: &str,
+    self_contained: bool,
+    evidence: &[u8],
+) -> (PathBuf, PathBuf, PathBuf) {
+    let root = workspace_root();
+    let prepared = prepare_v1_case(dir, name, evidence);
+    let artifact = prepared.case_dir.join("artifact");
+    run_evidence_helper(
+        &root,
+        &prepared.v1,
+        &prepared.git_evidence,
+        &artifact,
+        self_contained,
+    );
+    (prepared.v1, artifact, prepared.trust_anchors)
+}
+
+fn prepare_case_native(
+    dir: &TestDir,
+    name: &str,
+    self_contained: bool,
+    evidence: &[u8],
+) -> (PathBuf, PathBuf, PathBuf) {
+    let prepared = prepare_v1_case(dir, name, evidence);
+    let artifact = prepared.case_dir.join("artifact");
+    m8_evidence::build_evidence(&BuildOptions {
+        v1_proof: &prepared.v1,
+        git_evidence: &prepared.git_evidence,
+        object_source: (!self_contained).then_some(prepared.store_objects.as_path()),
+        output_dir: &artifact,
+        epoch: 0,
+        tree_size: 1,
+        evaluation_time: 150,
+        self_contained,
+        cut_sizes: &[],
+        prior_receipts: &[],
+    });
+    (prepared.v1, artifact, prepared.trust_anchors)
 }
 
 fn copy_dir(source: &Path, target: &Path) {
@@ -238,8 +301,10 @@ fn copy_dir(source: &Path, target: &Path) {
 fn m8_protected_compose_and_replay_both_closure_encodings() {
     let dir = TestDir::new("m8-protected-closures");
 
+    // Keep one Python evidence-helper invocation end-to-end to preserve
+    // cross-implementation wire compatibility with Rust.
     let (v1, external_artifact, external_anchors) =
-        prepare_case(&dir, "external", false, b"m8 external git evidence");
+        prepare_case_python(&dir, "external", false, b"m8 external git evidence");
     let external_proof = dir.path().join("protected-external.ocp");
     let compose = compose_with_ord(
         &v1,
@@ -288,7 +353,7 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
     assert_eq!(tree_snapshot(&replay_dir), before);
 
     let (inline_v1, inline_artifact, inline_anchors) =
-        prepare_case(&dir, "inline", true, b"m8 inline git evidence");
+        prepare_case_native(&dir, "inline", true, b"m8 inline git evidence");
     let inline_proof = dir.path().join("protected-inline.ocp");
     let compose = compose_with_ord(
         &inline_v1,
@@ -358,7 +423,7 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
 fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
     let dir = TestDir::new("m8-protected-negatives");
     let (v1, base, base_signer_anchors) =
-        prepare_case(&dir, "base", false, b"base witness evidence");
+        prepare_case_native(&dir, "base", false, b"base witness evidence");
     let base_witness_anchors = base.join("trust-anchors.bin");
     let protected = dir.path().join("protected.ocp");
     let compose = compose_with_ord(&v1, &base, &base_signer_anchors, &protected, true);
@@ -402,66 +467,35 @@ fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
     assert_eq!(missing.status.code(), Some(2), "{missing:?}");
     assert!(String::from_utf8_lossy(&missing.stdout).contains("\"status\":\"incomplete\""));
 
-    let (_, donor, _) = prepare_case(&dir, "donor", false, b"donor witness evidence");
+    let (_, donor, _) = prepare_case_native(&dir, "donor", false, b"donor witness evidence");
     let donor1 = dir.path().join("donor1");
-    let cut = Command::new("python3")
-        .arg(workspace_root().join("docs/m7/protected_journey_evidence.py"))
-        .arg("--v1-proof")
-        .arg(&v1)
-        .arg("--git-evidence")
-        .arg(dir.path().join("donor/git-evidence.bin"))
-        .arg("--object-source")
-        .arg(dir.path().join("donor/store-objects"))
-        .arg("--output-dir")
-        .arg(&donor1)
-        .arg("--epoch")
-        .arg("1")
-        .arg("--tree-size")
-        .arg("2")
-        .arg("--cut-size")
-        .arg("1")
-        .arg("--prior-receipt")
-        .arg(donor.join("receipt.bin"))
-        .output()
-        .unwrap();
-    assert!(
-        cut.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cut.stderr)
-    );
+    let donor_git_evidence = dir.path().join("donor/git-evidence.bin");
+    let donor_store_objects = dir.path().join("donor/store-objects");
+    let prior_receipt = donor.join("receipt.bin");
+    m8_evidence::build_evidence(&BuildOptions {
+        v1_proof: &v1,
+        git_evidence: &donor_git_evidence,
+        object_source: Some(&donor_store_objects),
+        output_dir: &donor1,
+        epoch: 1,
+        tree_size: 2,
+        evaluation_time: 150,
+        self_contained: false,
+        cut_sizes: &[1],
+        prior_receipts: &[prior_receipt.as_path()],
+    });
     let donor = donor1;
     let substituted = dir.path().join("substituted");
-    let mut command = Command::new("python3");
-    command
-        .arg(workspace_root().join("docs/m7/protected_journey_evidence.py"))
-        .arg("--substitute")
-        .arg("--v1-proof")
-        .arg(&v1)
-        .arg("--base-descriptor")
-        .arg(base.join("descriptor.bin"))
-        .arg("--base-reconciliation")
-        .arg(base.join("reconciliation.bin"))
-        .arg("--donor-request")
-        .arg(donor.join("request.bin"))
-        .arg("--donor-receipt")
-        .arg(donor.join("receipt.bin"))
-        .arg("--source-objects")
-        .arg(base.join("objects"))
-        .arg("--output-dir")
-        .arg(&substituted)
-        .arg("--git-evidence")
-        .arg(dir.path().join("base/git-evidence.bin"))
-        .arg("--epoch")
-        .arg("0")
-        .arg("--tree-size")
-        .arg("1");
-    let out = command.output().unwrap();
-    assert!(
-        out.status.success(),
-        "substitute helper: {}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    m8_evidence::build_substituted(&SubstituteOptions {
+        v1_proof: &v1,
+        base_descriptor: &base.join("descriptor.bin"),
+        base_reconciliation: &base.join("reconciliation.bin"),
+        donor_request: &donor.join("request.bin"),
+        donor_receipt: &donor.join("receipt.bin"),
+        source_objects: &base.join("objects"),
+        output_dir: &substituted,
+        evaluation_time: 150,
+    });
     let mismatch = verify_proof(
         &substituted.join("proof.ocp"),
         Some(&substituted.join("objects")),
@@ -479,8 +513,8 @@ fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
 fn m8_protected_refuses_forged_signatures_and_missing_trust_anchors() {
     let dir = TestDir::new("m8-protected-crypto-refusals");
     let (v1, artifact, trust_anchors) =
-        prepare_case(&dir, "forged", true, b"m8 forged signature test");
-    let (_, _, unrelated_anchors) = prepare_case(&dir, "other", true, b"m8 unrelated signer");
+        prepare_case_native(&dir, "forged", true, b"m8 forged signature test");
+    let unrelated_anchors = prepare_signer_anchors(&dir, "other");
 
     // 1. Missing --trust-anchors / --repo must fail closed and not create output.
     let no_anchors_out = dir.path().join("no-anchors.ocp");
