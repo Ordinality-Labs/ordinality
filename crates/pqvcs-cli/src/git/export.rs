@@ -8,7 +8,7 @@ use pqvcs_kernel::git::{
     HeadState, Origin,
 };
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Conflict, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::history::{Change, EntryKind, MultiConflict, Tree, TreeEntry, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -873,8 +873,10 @@ impl TreeBuilder<'_, '_> {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_sor, parent)? {
                     return Ok(Some(id));
                 }
-                let conflict = load::<Conflict>(self.objects.repo, &entry.target)?;
-                let Some(bytes) = conflict::render(store, &conflict)? else {
+                let raw = store.get(&entry.target).map_err(CliError::from)?;
+                let conflict = MultiConflict::decode_any(&raw)
+                    .map_err(|e| CliError::from(KernelError::from(e)))?;
+                let Some(bytes) = conflict::render_multi(store, &conflict)? else {
                     return Ok(None);
                 };
                 bytes

@@ -23,7 +23,7 @@ use proptest::prelude::*;
 
 use crate::common::fixture::copy_dir_linking_objects;
 use crate::common::{checked, OrdHarness};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{git, init_git, isolate_git, test_git_shim};
 use crate::reference::drift_model::{
     self, branch_for_ref, Commit, CommitGraph, Head, Input, State,
 };
@@ -223,10 +223,7 @@ fn copy_template(template: &Template, seed: u64) -> OrdHarness {
 }
 
 fn race_git() -> PathBuf {
-    env::var_os("NEXTEST_BIN_EXE_race_git")
-        .or_else(|| env::var_os("CARGO_BIN_EXE_race_git"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_race_git")))
+    test_git_shim("race_git")
 }
 
 fn real_git() -> PathBuf {
