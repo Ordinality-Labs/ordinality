@@ -236,12 +236,13 @@ fn git_wc_rules(repo: &Repo) -> Result<GitWcRules, CliError> {
     if !colocate::is_colocated(repo) {
         return Ok(rules);
     }
-    let cached = config::read_cache_valid(repo);
+    let dot_git = colocate::validate_dot_git(repo.root())?;
+    let cached = config::read_cache_valid(repo)?;
     let (git, cfg) = if let Some(cfg) = cached {
         rules.symlinks_as_files |= !cfg.symlinks;
-        let sparse_file = repo
-            .root()
-            .join(".git/info/sparse-checkout")
+        let sparse_file = dot_git
+            .join("info")
+            .join("sparse-checkout")
             .try_exists()
             .unwrap_or(false);
         if !cfg.sparse_checkout && !sparse_file {

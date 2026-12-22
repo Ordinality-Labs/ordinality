@@ -310,6 +310,7 @@ fn observe_git(repo: &Repo) -> Result<Option<GitObservation>, CliError> {
     if !colocate::is_colocated(repo) {
         return Ok(None);
     }
+    colocate::validate_dot_git(repo.root())?;
     let git = match Git::find(repo.root()) {
         Ok(git) => git,
         Err(unavailable) => return Ok(Some(GitObservation::Unavailable(unavailable.0))),

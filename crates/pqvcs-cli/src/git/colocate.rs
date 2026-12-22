@@ -20,6 +20,97 @@ const FORMAT: &str = "1";
 const EXCLUDE_LINE: &[u8] = b"/.sor/";
 /// Maximum bytes read from `.git/info/exclude` before refusing as oversized.
 const MAX_EXCLUDE_BYTES: usize = 1 << 20;
+/// Returns whether `meta` (from `fs::symlink_metadata`) represents a Windows
+/// reparse point (such as a symlink or directory junction).
+#[cfg(windows)]
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// Non-Windows platforms do not have Windows reparse points; symlinks are
+/// already identified by `fs::symlink_metadata`.
+#[cfg(not(windows))]
+fn is_reparse_point(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+/// Returns whether `meta` (from `fs::symlink_metadata`) describes a real
+/// directory and not a symlink or Windows reparse point.
+pub(crate) fn is_real_dir_metadata(meta: &fs::Metadata) -> bool {
+    meta.is_dir() && !is_reparse_point(meta)
+}
+
+/// Returns whether `path` is a real directory without following symlinks or
+/// Windows reparse points.
+pub(crate) fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| is_real_dir_metadata(&meta))
+}
+
+/// Returns whether `path` is a real regular file without following symlinks or
+/// Windows reparse points.
+pub(crate) fn is_real_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !is_reparse_point(&meta))
+}
+
+/// Validates that `git_dir` exists and is a real local directory (not missing,
+/// not a symlink, not a Windows reparse point/junction, and not a regular
+/// gitfile).
+pub(crate) fn validate_git_dir(git_dir: &Path) -> Result<(), CliError> {
+    match fs::symlink_metadata(git_dir) {
+        Ok(meta) if is_real_dir_metadata(&meta) => Ok(()),
+        Ok(meta) if meta.file_type().is_symlink() => Err(CliError::NotColocatable(
+            ".git is a symlink; expected a local .git directory",
+        )),
+        #[cfg(windows)]
+        Ok(meta) if is_reparse_point(&meta) => Err(CliError::NotColocatable(
+            ".git is a reparse point or junction; expected a local .git directory",
+        )),
+        Ok(meta) if meta.is_file() => Err(CliError::NotColocatable(
+            ".git is a file (a linked worktree or a submodule)",
+        )),
+        Ok(_) => Err(CliError::NotColocatable(".git is not a directory")),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Err(CliError::NotColocatable(
+            ".git directory is missing in colocated repository",
+        )),
+        Err(source) => Err(io_err(git_dir, source)),
+    }
+}
+
+/// Validates `<root>/.git` and returns its path.
+pub(crate) fn validate_dot_git(root: &Path) -> Result<PathBuf, CliError> {
+    let dot_git = root.join(".git");
+    validate_git_dir(&dot_git)?;
+    Ok(dot_git)
+}
+
+/// Rejects unsupported Git layouts (`core.bare = true` or `core.worktree`).
+pub(crate) fn validate_supported_layout(git_config: &GitConfig) -> Result<(), CliError> {
+    if let Some(layout) = UnsupportedLayout::of(git_config) {
+        return Err(CliError::NotColocatable(layout.reason(false)));
+    }
+    Ok(())
+}
+
+/// Attaches the `ord init --no-git` hint to unsupported-layout errors returned
+/// during [`preflight_init`].
+fn with_no_git_hint(error: CliError) -> CliError {
+    match error {
+        CliError::NotColocatable(reason) if reason == UnsupportedLayout::Bare.reason(false) => {
+            CliError::NotColocatable(UnsupportedLayout::Bare.reason(true))
+        }
+        CliError::NotColocatable(reason) if reason == UnsupportedLayout::Worktree.reason(false) => {
+            CliError::NotColocatable(UnsupportedLayout::Worktree.reason(true))
+        }
+        other => other,
+    }
+}
+
+/// Whether `root` has a regular `.sor/git/config` bridge metadata file.
+pub(crate) fn is_colocated_at(root: &Path) -> bool {
+    is_real_file(&root.join(".sor").join("git").join("config"))
+}
 
 /// The contents of `.sor/git/config`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +123,7 @@ pub struct BridgeConfig {
 /// (Requirement 4.8). It is written last, so a setup that stopped early
 /// leaves the Bridge off.
 pub fn is_colocated(repo: &Repo) -> bool {
-    fs::symlink_metadata(config_path(repo)).is_ok_and(|meta| meta.is_file())
+    is_real_file(&config_path(repo))
 }
 
 /// Reads `.sor/git/config`, or `None` when the Repository isn't colocated.
@@ -59,7 +150,12 @@ pub fn preflight_init(root: &Path) -> Result<(), CliError> {
     };
     let dot_git = root.join(".git");
     match fs::symlink_metadata(&dot_git) {
-        Ok(meta) if meta.is_dir() => {}
+        Ok(meta) if is_real_dir_metadata(&meta) => {}
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(CliError::NotColocatable(
+                ".git is a symlink; run `ord init --no-git` to skip colocation",
+            ));
+        }
         Ok(meta) if meta.is_file() => {
             return Err(CliError::NotColocatable(
                 ".git is a file (a linked worktree or a submodule); run `ord init --no-git` to skip colocation",
@@ -75,7 +171,7 @@ pub fn preflight_init(root: &Path) -> Result<(), CliError> {
     }
     // Reading the configuration runs Git's ownership check before the
     // history probe, which names the Git directory explicitly.
-    let git_config = config::read_uncached(&git)?;
+    let git_config = config::read_uncached(&git).map_err(with_no_git_hint)?;
     if let Some(layout) = UnsupportedLayout::of(&git_config) {
         return Err(CliError::NotColocatable(layout.reason(true)));
     }
@@ -128,7 +224,12 @@ pub fn colocate(repo: &Repo) -> Result<BridgeConfig, CliError> {
         Git::find(repo.root()).map_err(|unavailable| CliError::NotColocatable(unavailable.0))?;
     let dot_git = repo.root().join(".git");
     match fs::symlink_metadata(&dot_git) {
-        Ok(meta) if meta.is_dir() => {}
+        Ok(meta) if is_real_dir_metadata(&meta) => {}
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(CliError::NotColocatable(
+                ".git is a symlink; expected a local .git directory",
+            ));
+        }
         Ok(meta) if meta.is_file() => {
             return Err(CliError::NotColocatable(
                 ".git is a file (a linked worktree or a submodule)",
@@ -856,5 +957,40 @@ mod tests {
         let err = colocate(&repo).unwrap_err();
         assert!(matches!(err, CliError::Io { .. }), "{err}");
         assert!(!is_colocated(&repo));
+    }
+
+    #[test]
+    fn validate_dot_git_rejects_missing_gitfile_and_symlink() {
+        let dir = TestDir::new("validate-dot-git");
+        let root = dir.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+
+        // Missing .git fails closed with NotColocatable.
+        let err = validate_dot_git(&root).unwrap_err();
+        assert!(matches!(err, CliError::NotColocatable(_)), "{err}");
+        assert_eq!(err.stable_kind(), "not_colocatable");
+
+        // Regular gitfile fails closed with NotColocatable.
+        fs::write(root.join(".git"), b"gitdir: ../elsewhere\n").unwrap();
+        let err = validate_dot_git(&root).unwrap_err();
+        assert!(matches!(err, CliError::NotColocatable(_)), "{err}");
+        assert_eq!(err.stable_kind(), "not_colocatable");
+        fs::remove_file(root.join(".git")).unwrap();
+
+        // Real directory succeeds.
+        fs::create_dir(root.join(".git")).unwrap();
+        assert_eq!(validate_dot_git(&root).unwrap(), root.join(".git"));
+        fs::remove_dir(root.join(".git")).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let foreign = dir.path().join("foreign-git");
+            fs::create_dir(&foreign).unwrap();
+            symlink(&foreign, root.join(".git")).unwrap();
+            let err = validate_dot_git(&root).unwrap_err();
+            assert!(matches!(err, CliError::NotColocatable(_)), "{err}");
+            assert_eq!(err.stable_kind(), "not_colocatable");
+        }
     }
 }

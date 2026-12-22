@@ -380,7 +380,9 @@ fn file_patterns(contents: &[u8]) -> impl Iterator<Item = Pattern> + '_ {
 /// wrote `<sor_dir>/git/config` (Requirement 4.4). Until it did, no Repository
 /// is colocated and a Snapshot reads no Git file at all.
 pub fn git_excludes(root: &Path, sor_dir: &Path) -> Option<Vec<(ExcludeSource, PathBuf)>> {
-    if !root.join(".git").is_dir() || !sor_dir.join("git").join("config").is_file() {
+    if !crate::git::colocate::is_real_dir(&root.join(".git"))
+        || !crate::git::colocate::is_real_file(&sor_dir.join("git").join("config"))
+    {
         return None;
     }
     let mut files = Vec::with_capacity(2);
@@ -449,26 +451,21 @@ fn configured_excludes_file(root: &Path) -> Option<ExcludesSetting> {
 /// the repository-local `.git/config` is untrusted and must not follow symlinks.
 fn config_files(root: &Path) -> Vec<(PathBuf, bool)> {
     let mut files = Vec::new();
+    // Ignore `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_GLOBAL` to match
+    // `REMOVED_ENVIRONMENT` in `git/binary.rs`.
     if crate::env::var_os("GIT_CONFIG_NOSYSTEM").is_none() {
-        match crate::env::var_os("GIT_CONFIG_SYSTEM") {
-            Some(path) if !path.is_empty() => files.push((PathBuf::from(path), true)),
-            Some(_) => {}
-            None => files.extend(system_config_file().map(|path| (path, true))),
-        }
+        files.extend(system_config_file().map(|path| (path, true)));
     }
-    match crate::env::var_os("GIT_CONFIG_GLOBAL") {
-        Some(path) if !path.is_empty() => files.push((PathBuf::from(path), true)),
-        Some(_) => {}
-        None => {
-            if let Some(dir) = xdg_config_dir() {
-                files.push((dir.join("git").join("config"), true));
-            }
-            if let Some(home) = home_dir() {
-                files.push((home.join(".gitconfig"), true));
-            }
-        }
+    if let Some(dir) = xdg_config_dir() {
+        files.push((dir.join("git").join("config"), true));
     }
-    files.push((root.join(".git").join("config"), false));
+    if let Some(home) = home_dir() {
+        files.push((home.join(".gitconfig"), true));
+    }
+    let dot_git = root.join(".git");
+    if crate::git::colocate::is_real_dir(&dot_git) {
+        files.push((dot_git.join("config"), false));
+    }
     files
 }
 
@@ -1359,5 +1356,63 @@ mod tests {
             symlink(&fifo_global, &global_link).unwrap();
             assert_eq!(configured_excludes_file(repo.path()), None);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_excludes_rejects_symlinked_dot_git_and_bridge_config() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TestDir::new("excludes-symlink-git");
+        let home = TestDir::new("excludes-symlink-home");
+        let mut env = EnvGuard::new();
+        isolate_git_env(&mut env, home.path());
+
+        let root = dir.path().join("repo");
+        let sor = root.join(".sor");
+        let foreign_git = dir.path().join("foreign-git");
+        fs::create_dir_all(foreign_git.join("info")).unwrap();
+        fs::create_dir_all(sor.join("git")).unwrap();
+        fs::write(sor.join("git").join("config"), b"format = 1\n").unwrap();
+        symlink(&foreign_git, root.join(".git")).unwrap();
+
+        assert!(git_excludes(&root, &sor).is_none());
+
+        // Replace symlinked .git with a real dir, then symlink .sor/git/config.
+        fs::remove_file(root.join(".git")).unwrap();
+        fs::create_dir_all(root.join(".git").join("info")).unwrap();
+        let outside_cfg = dir.path().join("outside-bridge-config");
+        fs::write(&outside_cfg, b"format = 1\n").unwrap();
+        fs::remove_file(sor.join("git").join("config")).unwrap();
+        symlink(&outside_cfg, sor.join("git").join("config")).unwrap();
+        assert!(git_excludes(&root, &sor).is_none());
+    }
+
+    #[test]
+    fn config_files_ignores_git_config_global_and_system_env() {
+        let home = TestDir::new("ignore-env-home");
+        let repo = TestDir::new("ignore-env-repo");
+        let mut env = EnvGuard::new();
+        isolate_git_env(&mut env, home.path());
+        fs::create_dir_all(repo.path().join(".git")).unwrap();
+
+        let injected_global = home.path().join("injected-global");
+        let injected_system = home.path().join("injected-system");
+        fs::write(
+            &injected_global,
+            b"[core]\n\texcludesFile = from-global-env\n",
+        )
+        .unwrap();
+        fs::write(
+            &injected_system,
+            b"[core]\n\texcludesFile = from-system-env\n",
+        )
+        .unwrap();
+        env.set("GIT_CONFIG_GLOBAL", &injected_global);
+        env.set("GIT_CONFIG_SYSTEM", &injected_system);
+        env.remove("GIT_CONFIG_NOSYSTEM");
+
+        let default = Some(home.path().join(".config").join("git").join("ignore"));
+        assert_eq!(user_excludes_file(repo.path()), default);
     }
 }

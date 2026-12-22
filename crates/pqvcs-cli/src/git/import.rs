@@ -47,10 +47,7 @@ fn print_warning(message: &str) {
 }
 
 fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
-    let git_dir = repo.root().join(".git");
-    if !git_dir.is_dir() {
-        return None;
-    }
+    let git_dir = super::colocate::validate_dot_git(repo.root()).ok()?;
     let BoundedFile::Bytes(config) =
         read_bounded(&git_dir.join("config"), MAX_GIT_CONFIG_BYTES).ok()?
     else {
@@ -1947,6 +1944,7 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
     if !super::colocate::is_colocated(repo) {
         return Ok(false);
     }
+    super::colocate::validate_dot_git(repo.root())?;
     let mapping = super::mapping::load(repo, idx)?;
     let effective_sync = mapping.sync_point();
     if let Some(sync) = effective_sync {
@@ -1990,6 +1988,7 @@ fn import_impl(
     if !super::colocate::is_colocated(repo) {
         return Ok(None);
     }
+    super::colocate::validate_dot_git(repo.root())?;
     let mapping = super::mapping::load(repo, idx)?;
     let effective_sync = baseline.or_else(|| mapping.sync_point());
     if baseline.is_none() {
@@ -3894,6 +3893,12 @@ mod tests {
                 Err(CliError::GitData(_))
             ));
             fs::remove_file(&shallow_path).unwrap();
+
+            // Symlinked .git directory -> fast_files_state returns None.
+            let moved_git = root(&f).join("moved-git");
+            fs::rename(root(&f).join(".git"), &moved_git).unwrap();
+            symlink(&moved_git, root(&f).join(".git")).unwrap();
+            assert!(fast_files_state(&f.repo, ObjectFormat::Sha1).is_none());
         }
     }
 }

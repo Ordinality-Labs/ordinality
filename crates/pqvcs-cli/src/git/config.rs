@@ -79,17 +79,19 @@ pub struct GitConfig {
 
 /// Reads the effective Git configuration for the repository.
 pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
+    super::colocate::validate_git_dir(git.git_dir())?;
     let cache_path = repo.dir().join("git").join("config-cache");
     let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
     if let Some(cache) = read_cache(&cache_path) {
         if cache.version == git.version() && cache_key_matches(&cache, &binary) {
+            super::colocate::validate_supported_layout(&cache.config)?;
             return Ok(cache.config);
         }
     }
 
     // Refuse non-regular or oversized `.git/config` before invoking Git, which
     // would otherwise block indefinitely on a FIFO or read unbounded config.
-    check_repo_config_regular(git.git_dir())?;
+    check_repo_config_regular(git.git_dir(), super::colocate::is_colocated(repo))?;
     // A fresh reading first lets Git discover the repository itself, so its
     // ownership check can refuse a repository owned by someone else.
     git.check_discovery()?;
@@ -107,6 +109,7 @@ pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
     let files = config_files(&entries, repo.root())?;
     let candidates = config_candidates(git.exe());
     let config = effective_config(&entries)?;
+    super::colocate::validate_supported_layout(&config)?;
     let cache = Cache {
         version,
         binary,
@@ -137,18 +140,28 @@ pub(crate) fn cached_version(root: &Path, exe: &Path) -> Option<(u32, u32, u32)>
 /// Reads a still-valid cached configuration without starting Git. The cache
 /// ties its version to the Git binary's file key, so an unchanged binary and
 /// unchanged configuration inputs make the cached version the binary's
-/// version. Returns `None` when anything does not match; the caller can then
-/// use [`read`] for a fresh reading.
-pub(crate) fn read_cache_valid(repo: &Repo) -> Option<GitConfig> {
+/// version. Returns `Ok(None)` when anything does not match; the caller can
+/// then use [`read`] for a fresh reading. Fails closed if `.git` is invalid or
+/// the cached configuration describes an unsupported layout.
+pub(crate) fn read_cache_valid(repo: &Repo) -> Result<Option<GitConfig>, CliError> {
+    super::colocate::validate_dot_git(repo.root())?;
     let cache_path = repo.dir().join("git").join("config-cache");
-    let cache = read_cache(&cache_path)?;
+    let Some(cache) = read_cache(&cache_path) else {
+        return Ok(None);
+    };
     if let Some(selected) = super::binary::selected_executable() {
         if selected != cache.binary.path {
-            return None;
+            return Ok(None);
         }
     }
-    let binary = stat_key(&cache.binary.path).ok()?;
-    cache_key_matches(&cache, &binary).then_some(cache.config)
+    let Ok(binary) = stat_key(&cache.binary.path) else {
+        return Ok(None);
+    };
+    if !cache_key_matches(&cache, &binary) {
+        return Ok(None);
+    }
+    super::colocate::validate_supported_layout(&cache.config)?;
+    Ok(Some(cache.config))
 }
 
 /// Whether the non-version parts of a cache key still match the filesystem
@@ -175,7 +188,10 @@ fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
 /// refuse a repository owned by someone else before any repository-controlled
 /// configuration is processed.
 pub fn read_uncached(git: &Git) -> Result<GitConfig, CliError> {
-    check_repo_config_regular(git.git_dir())?;
+    check_repo_config_regular(
+        git.git_dir(),
+        super::colocate::is_colocated_at(git.work_tree()),
+    )?;
     git.check_discovery()?;
     let output = git.run(
         &[
@@ -186,7 +202,9 @@ pub fn read_uncached(git: &Git) -> Result<GitConfig, CliError> {
         ],
         b"",
     )?;
-    effective_config(&parse_config_output(&output)?)
+    let config = effective_config(&parse_config_output(&output)?)?;
+    super::colocate::validate_supported_layout(&config)?;
+    Ok(config)
 }
 
 /// One NUL-terminated origin/key/value pair in `git config -z` output.
@@ -560,12 +578,16 @@ fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
     }
 }
 
-/// Reads and parses a cache file, returning `None` for any unreadable or
-/// malformed cache because the cache is rebuildable.
-fn check_repo_config_regular(git_dir: &Path) -> Result<(), CliError> {
+/// Verifies that `git_dir` is a real local directory and `.git/config` is a
+/// bounded regular file (refusing missing `.git/config` when `require_exists`
+/// is true, i.e., for an already-colocated repository).
+fn check_repo_config_regular(git_dir: &Path, require_exists: bool) -> Result<(), CliError> {
+    super::colocate::validate_git_dir(git_dir)?;
     let path = git_dir.join("config");
     match read_bounded(&path, MAX_GIT_CONFIG_BYTES) {
-        Ok(BoundedFile::Bytes(_) | BoundedFile::NotFound) => Ok(()),
+        Ok(BoundedFile::Bytes(_)) => Ok(()),
+        Ok(BoundedFile::NotFound) if !require_exists => Ok(()),
+        Ok(BoundedFile::NotFound) => Err(CliError::GitData(".git/config is missing")),
         Ok(BoundedFile::NotRegular) => Err(CliError::GitData(".git/config is not a regular file")),
         Ok(BoundedFile::TooLarge) => Err(CliError::GitData(".git/config exceeds size limit")),
         Err(source) => Err(io_err(&path, source)),
@@ -1280,20 +1302,20 @@ mod tests {
 
         let second = read(&git, &repo).unwrap();
         assert_eq!(format!("{first:?}"), format!("{second:?}"));
-        assert!(read_cache_valid(&repo).is_some());
+        assert!(read_cache_valid(&repo).unwrap().is_some());
 
         env.set("ORD_GIT", &real);
         assert!(
-            read_cache_valid(&repo).is_none(),
+            read_cache_valid(&repo).unwrap().is_none(),
             "a different selected Git installation must not reuse the cache"
         );
         env.set("ORD_GIT", dir.path().join("missing-git"));
         assert!(
-            read_cache_valid(&repo).is_some(),
+            read_cache_valid(&repo).unwrap().is_some(),
             "an unavailable Git leaves the last matching configuration usable"
         );
         env.set("ORD_GIT", &wrapped);
-        assert!(read_cache_valid(&repo).is_some());
+        assert!(read_cache_valid(&repo).unwrap().is_some());
 
         let config_path = root.join(".git").join("config");
         let mut changed = fs::read(&config_path).unwrap();
@@ -1433,14 +1455,18 @@ mod tests {
         fs::create_dir_all(&git_dir).unwrap();
         let cfg = git_dir.join("config");
 
-        check_repo_config_regular(&git_dir).unwrap();
+        check_repo_config_regular(&git_dir, false).unwrap();
+        assert!(matches!(
+            check_repo_config_regular(&git_dir, true),
+            Err(CliError::GitData(".git/config is missing"))
+        ));
 
         File::create(&cfg)
             .unwrap()
             .set_len(MAX_GIT_CONFIG_BYTES + 1)
             .unwrap();
         assert!(matches!(
-            check_repo_config_regular(&git_dir),
+            check_repo_config_regular(&git_dir, false),
             Err(CliError::GitData(_))
         ));
         fs::remove_file(&cfg).unwrap();
@@ -1452,17 +1478,102 @@ mod tests {
 
             mkfifoat(CWD, &cfg, Mode::RUSR | Mode::WUSR).unwrap();
             assert!(matches!(
-                check_repo_config_regular(&git_dir),
+                check_repo_config_regular(&git_dir, false),
                 Err(CliError::GitData(_))
             ));
             fs::remove_file(&cfg).unwrap();
 
             symlink("/dev/null", &cfg).unwrap();
             assert!(matches!(
-                check_repo_config_regular(&git_dir),
+                check_repo_config_regular(&git_dir, false),
                 Err(CliError::GitData(_))
             ));
             fs::remove_file(&cfg).unwrap();
+
+            // Symlinked .git directory is rejected before inspecting .git/config.
+            let foreign = dir.path().join("foreign-git");
+            fs::create_dir_all(&foreign).unwrap();
+            fs::write(foreign.join("config"), b"[core]\n").unwrap();
+            let linked_git = dir.path().join("linked-dot-git");
+            symlink(&foreign, &linked_git).unwrap();
+            assert!(matches!(
+                check_repo_config_regular(&linked_git, true),
+                Err(CliError::NotColocatable(_))
+            ));
         }
+    }
+
+    #[test]
+    fn config_read_and_cache_reject_bare_and_worktree_layouts() {
+        let dir = TestDir::new("config-unsupported-layouts");
+        let root = dir.path().join("repo");
+        let mut env = EnvGuard::new();
+        isolate_git_env(&mut env, dir.path());
+        env.remove("ORD_GIT");
+
+        let repo = init_repos(&root);
+        let git = Git::find(&root).unwrap();
+        // Seed a valid config cache first.
+        read(&git, &repo).unwrap();
+        let cache_path = repo.dir().join("git").join("config-cache");
+        let valid_cache = fs::read_to_string(&cache_path).unwrap();
+
+        // Tampering the cached config to bare = true fails on both read_cache_valid and read.
+        let bare_cache = valid_cache.replacen("bare = false\n", "bare = true\n", 1);
+        assert_ne!(bare_cache, valid_cache);
+        fs::write(&cache_path, &bare_cache).unwrap();
+        assert!(matches!(
+            read_cache_valid(&repo),
+            Err(CliError::NotColocatable(_))
+        ));
+        assert!(matches!(
+            read(&git, &repo),
+            Err(CliError::NotColocatable(_))
+        ));
+
+        // Tampering the cached config to set worktree fails on both read_cache_valid and read.
+        let wt_cache = valid_cache.replacen("worktree = none\n", "worktree = some /tmp/wt\n", 1);
+        assert_ne!(wt_cache, valid_cache);
+        fs::write(&cache_path, &wt_cache).unwrap();
+        assert!(matches!(
+            read_cache_valid(&repo),
+            Err(CliError::NotColocatable(_))
+        ));
+        assert!(matches!(
+            read(&git, &repo),
+            Err(CliError::NotColocatable(_))
+        ));
+
+        // Restore valid cache, then set core.bare = true in .git/config -> cache miss + refusal.
+        fs::write(&cache_path, &valid_cache).unwrap();
+        let set_bare = real_git(&root, &["config", "core.bare", "true"]);
+        assert!(set_bare.status.success(), "{set_bare:?}");
+        assert!(matches!(
+            read(&git, &repo),
+            Err(CliError::NotColocatable(_))
+        ));
+        assert!(matches!(
+            read_uncached(&git),
+            Err(CliError::NotColocatable(_))
+        ));
+
+        // Unset core.bare and set core.worktree -> refusal on both read and read_uncached.
+        let unset_bare = real_git(&root, &["config", "core.bare", "false"]);
+        assert!(unset_bare.status.success(), "{unset_bare:?}");
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let set_wt = real_git(
+            &root,
+            &["config", "core.worktree", elsewhere.to_str().unwrap()],
+        );
+        assert!(set_wt.status.success(), "{set_wt:?}");
+        assert!(matches!(
+            read(&git, &repo),
+            Err(CliError::NotColocatable(_))
+        ));
+        assert!(matches!(
+            read_uncached(&git),
+            Err(CliError::NotColocatable(_))
+        ));
     }
 }

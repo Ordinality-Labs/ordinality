@@ -240,7 +240,8 @@ impl Git {
     }
 
     /// Runs Git's repository discovery in the work tree, without naming the
-    /// repository, so Git applies its `safe.directory` ownership check.
+    /// repository, so Git applies its `safe.directory` ownership check and
+    /// confirms discovery resolves to the expected local `.git` directory.
     pub(crate) fn check_discovery(&self) -> Result<(), CliError> {
         let args = [OsStr::new("rev-parse"), OsStr::new("--absolute-git-dir")];
         let mut command = Command::new(&self.exe);
@@ -252,15 +253,34 @@ impl Git {
             .stderr(Stdio::piped());
         crate::env::apply_to_command(&mut command);
         scrub_environment(&mut command);
-        match execute(command, "rev-parse", b"") {
-            Ok(_) => Ok(()),
+        let stdout = match execute(command, "rev-parse", b"") {
+            Ok(stdout) => stdout,
             Err(CliError::Git { stderr, .. })
                 if stderr.to_ascii_lowercase().contains("dubious ownership") =>
             {
-                Err(CliError::GitOwnershipRefused(stderr))
+                return Err(CliError::GitOwnershipRefused(stderr));
             }
-            Err(error) => Err(error),
+            Err(error) => return Err(error),
+        };
+        let trimmed = stdout.strip_suffix(b"\n").unwrap_or(&stdout);
+        let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+        if trimmed.is_empty() || trimmed.contains(&b'\n') || trimmed.contains(&0) {
+            return Err(CliError::GitData(
+                "git rev-parse --absolute-git-dir returned an invalid path",
+            ));
         }
+        let discovered = discovery_path_from_bytes(trimmed)?;
+        let expected = fs::canonicalize(&self.git_dir).map_err(|_| {
+            CliError::NotColocatable("expected local .git directory could not be resolved")
+        })?;
+        let actual = fs::canonicalize(&discovered)
+            .map_err(|_| CliError::GitData("discovered Git directory could not be resolved"))?;
+        if actual != expected {
+            return Err(CliError::NotColocatable(
+                "Git discovered a repository outside the local .git directory",
+            ));
+        }
+        Ok(())
     }
 
     /// Runs `git init -q <args> <dir>` with the hook override. Unlike
@@ -382,6 +402,21 @@ fn cut_stderr(stderr: &[u8]) -> &[u8] {
     stderr
         .get(..STDERR_LIMIT.min(stderr.len()))
         .unwrap_or(stderr)
+}
+
+/// Converts bytes returned by `git rev-parse --absolute-git-dir` to a host path.
+fn discovery_path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Ok(PathBuf::from(OsString::from_vec(bytes.to_vec())))
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8(bytes.to_vec())
+            .map(PathBuf::from)
+            .map_err(|_| CliError::GitData("non-UTF-8 Git path"))
+    }
 }
 
 /// Builds one `--option=<path>` argument without requiring the path to be UTF-8.
@@ -1015,5 +1050,58 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
         env.set("PATHEXT", ".EXE");
 
         assert_eq!(find_on_path(), Some(mingw_bin.join("git.exe")));
+    }
+
+    #[test]
+    fn check_discovery_rejects_mismatched_git_dir() {
+        let dir = TestDir::new("discovery-mismatch");
+        let root = dir.path().join("repo");
+        let foreign = dir.path().join("foreign");
+        init_git(&root);
+        init_git(&foreign);
+        let foreign_git = foreign.join(".git");
+
+        #[cfg(not(windows))]
+        let unix = format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = version ]; then echo 'git version 2.40.0'; exit 0; fi\n  if [ \"$arg\" = rev-parse ]; then printf '%s\\n' {}; exit 0; fi\ndone\nexit 0\n",
+            super::test_support::shell_quote(&foreign_git)
+        );
+        #[cfg(not(windows))]
+        let windows = String::new();
+        #[cfg(windows)]
+        let unix = String::new();
+        #[cfg(windows)]
+        let windows = format!(
+            "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"rev-parse\" (\r\n  echo {}\r\n  exit /b 0\r\n)\r\nshift\r\ngoto scan\r\n",
+            foreign_git.to_string_lossy()
+        );
+        let fake = fake_git(dir.path(), "git-mismatch", &unix, &windows);
+        let mut env = EnvGuard::new();
+        env.set("ORD_GIT", &fake);
+        let git = Git::find(&root).unwrap();
+
+        let err = git.check_discovery().unwrap_err();
+        assert!(matches!(err, CliError::NotColocatable(_)), "{err}");
+        assert_eq!(err.stable_kind(), "not_colocatable");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_discovery_succeeds_under_symlinked_parent_directory() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TestDir::new("discovery-symlink-parent");
+        let real_parent = dir.path().join("real-parent");
+        let link_parent = dir.path().join("link-parent");
+        let root = real_parent.join("repo");
+        init_git(&root);
+        symlink(&real_parent, &link_parent).unwrap();
+
+        let mut env = EnvGuard::new();
+        isolate_git_env(&mut env, dir.path());
+        env.remove("ORD_GIT");
+
+        let git = Git::find(&link_parent.join("repo")).unwrap();
+        git.check_discovery().unwrap();
     }
 }
