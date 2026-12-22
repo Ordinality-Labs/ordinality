@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
-use pqvcs_server_core::error::{BackendError, BackendErrorKind, StorageFailure};
-use pqvcs_server_core::storage::{FenceToken, StoragePath};
+use pqvcs_server_error::{BackendError, BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
 
 use crate::pool::DurableTx;
 use crate::{
@@ -1395,7 +1395,7 @@ impl FencedTransactionStore for PgHostedStore {
         match self.publish_bytes(
             path,
             bytes,
-            pqvcs_server_core::storage::PublishMode::NoReplace,
+            pqvcs_server_foundation::storage::PublishMode::NoReplace,
         ) {
             Ok(receipt) => Ok(ImmutableWriteReceipt {
                 digest,

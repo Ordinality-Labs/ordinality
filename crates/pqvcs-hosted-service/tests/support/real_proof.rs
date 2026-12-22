@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
-use pqvcs_server_core::change_proof::{
+use pqvcs_server_hosted::hosted_archive::{ArchiveObjectInput, ArchiveObjectKind};
+use pqvcs_server_proofs::change_proof::{
     object_closure_roots, sha384, ProofTrustAnchors, RecordKind, TrustedProofKey,
 };
-use pqvcs_server_core::hosted_archive::{ArchiveObjectInput, ArchiveObjectKind};
-use pqvcs_server_core::hosted_enrollment::EvidenceClass;
-use pqvcs_server_core::offline_bundle::{
+use pqvcs_server_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
+use pqvcs_wire::hosted_enrollment::EvidenceClass;
 
 #[allow(dead_code)]
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);

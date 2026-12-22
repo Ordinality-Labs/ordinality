@@ -8,8 +8,8 @@
 use std::fs;
 use std::process::Output;
 
-use crate::common::git::{git_ok, init_git, ok, sor_command};
-use crate::common::Sor;
+use crate::common::git::{git_ok, init_git, ok, ord_command};
+use crate::common::OrdHarness;
 
 fn success(out: Output) -> Output {
     assert_eq!(
@@ -31,18 +31,18 @@ mod backend_tests {
 
     use super::*;
 
-    fn init_no_git(sor: &Sor) {
-        success(sor.run(["init", "--no-git"]));
+    fn init_no_git(ord: &OrdHarness) {
+        success(ord.run(["init", "--no-git"]));
     }
 
     #[test]
     fn init_creates_a_repository_and_device_key() {
-        let sor = Sor::new("backend-smoke-init");
-        success(sor.run(["init", "--no-git"]));
+        let ord = OrdHarness::new("backend-smoke-init");
+        success(ord.run(["init", "--no-git"]));
 
-        assert!(sor.work().join(".sor/config").is_file());
-        assert!(sor.work().join(".sor/oplog").is_file());
-        assert!(sor.key_dir().read_dir().unwrap().any(|entry| entry
+        assert!(ord.work().join(".sor/config").is_file());
+        assert!(ord.work().join(".sor/oplog").is_file());
+        assert!(ord.key_dir().read_dir().unwrap().any(|entry| entry
             .unwrap()
             .file_name()
             .to_string_lossy()
@@ -51,25 +51,25 @@ mod backend_tests {
 
     #[test]
     fn save_records_the_working_copy() {
-        let sor = Sor::new("backend-smoke-save");
-        init_no_git(&sor);
-        fs::write(sor.work().join("note.txt"), "backend smoke\n").unwrap();
+        let ord = OrdHarness::new("backend-smoke-save");
+        init_no_git(&ord);
+        fs::write(ord.work().join("note.txt"), "backend smoke\n").unwrap();
 
-        success(sor.run(["save", "-m", "backend smoke save"]));
+        success(ord.run(["save", "-m", "backend smoke save"]));
 
-        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         assert!(index.ops().iter().any(|op| op.op_type == op_type::SAVE));
     }
 
     #[test]
     fn verify_accepts_a_saved_history() {
-        let sor = Sor::new("backend-smoke-verify");
-        init_no_git(&sor);
-        fs::write(sor.work().join("note.txt"), "verified\n").unwrap();
-        success(sor.run(["save", "-m", "verify me"]));
+        let ord = OrdHarness::new("backend-smoke-verify");
+        init_no_git(&ord);
+        fs::write(ord.work().join("note.txt"), "verified\n").unwrap();
+        success(ord.run(["save", "-m", "verify me"]));
 
-        success(sor.run(["verify"]));
+        success(ord.run(["verify"]));
     }
 
     /// The child `ord agent` runs. It is ignored in the test binary itself;
@@ -90,8 +90,8 @@ mod backend_tests {
 
     #[test]
     fn agent_runs_a_child_and_closes_the_run() {
-        let sor = Sor::new("backend-smoke-agent");
-        init_no_git(&sor);
+        let ord = OrdHarness::new("backend-smoke-agent");
+        init_no_git(&ord);
 
         let helper = std::env::current_exe().unwrap();
         let mut args: Vec<OsString> = ["agent", "--name", "backend-smoke", "--hours", "1", "--"]
@@ -107,31 +107,31 @@ mod backend_tests {
         ] {
             args.push(OsString::from(arg));
         }
-        let mut command = sor.command(args);
+        let mut command = ord.command(args);
         command
             .env("ORD_BACKEND_SMOKE_CHILD", "1")
-            .env("ORD_BACKEND_SMOKE_WORK", sor.work());
+            .env("ORD_BACKEND_SMOKE_WORK", ord.work());
         success(command.output().unwrap());
 
         assert_eq!(
-            fs::read(sor.work().join("agent.txt")).unwrap(),
+            fs::read(ord.work().join("agent.txt")).unwrap(),
             b"written by the agent\n"
         );
-        success(sor.run(["verify"]));
+        success(ord.run(["verify"]));
     }
 
     #[test]
     fn git_sync_exports_a_save() {
-        let sor = Sor::new("backend-smoke-git");
-        init_git(&sor, "false");
-        ok(sor_command(&sor, &["init"]));
-        fs::write(sor.work().join("note.txt"), "exported by smoke\n").unwrap();
-        ok(sor_command(&sor, &["save", "-m", "export smoke"]));
+        let ord = OrdHarness::new("backend-smoke-git");
+        init_git(&ord, "false");
+        ok(ord_command(&ord, &["init"]));
+        fs::write(ord.work().join("note.txt"), "exported by smoke\n").unwrap();
+        ok(ord_command(&ord, &["save", "-m", "export smoke"]));
 
-        ok(sor_command(&sor, &["git", "sync"]));
+        ok(ord_command(&ord, &["git", "sync"]));
 
         assert_eq!(
-            git_ok(&sor, &["show", "HEAD:note.txt"]),
+            git_ok(&ord, &["show", "HEAD:note.txt"]),
             b"exported by smoke\n"
         );
     }

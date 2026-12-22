@@ -25,24 +25,24 @@ use pqvcs_hosted_service::{payload, ExpectedArchiveInventory, LifecycleWorker};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
-use pqvcs_server_core::change_proof::{
-    self, canonical_policy_digest, object_closure_roots, ProofTrustAnchors, RecordKind,
-};
-use pqvcs_server_core::hosted_archive::{
+use pqvcs_server_foundation::rec_codec::{put_b, Reader};
+use pqvcs_server_hosted::hosted_archive::{
     preview_proof_set, ArchiveObjectInput, ArchiveObjectKind, ProofSetInput,
 };
-use pqvcs_server_core::hosted_enrollment::{
+use pqvcs_server_hosted::hosted_scope::{
+    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
+};
+use pqvcs_server_ops::protected_proof::{
+    EvidenceKind, WitnessEvidenceDescriptor, WitnessTrustAnchors,
+};
+use pqvcs_server_proofs::change_proof::{
+    self, canonical_policy_digest, object_closure_roots, ProofTrustAnchors, RecordKind,
+};
+use pqvcs_server_proofs::hosted_witness::{HostedWitnessReceipt, HostedWitnessRequest};
+use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     RetentionTerms, TransferChoices, TransferKind,
 };
-use pqvcs_server_core::hosted_scope::{
-    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
-};
-use pqvcs_server_core::hosted_witness::{HostedWitnessReceipt, HostedWitnessRequest};
-use pqvcs_server_core::protected_proof::{
-    EvidenceKind, WitnessEvidenceDescriptor, WitnessTrustAnchors,
-};
-use pqvcs_server_core::rec_codec::{put_b, Reader};
 
 #[path = "support/control_plane_harness.rs"]
 mod control_plane_harness;
