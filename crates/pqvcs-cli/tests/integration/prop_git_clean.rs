@@ -15,7 +15,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
 use crate::common::git::{git_stdin, AutoCrlfSpec, EolSpec};
-use crate::common::{assert_checked_action, Sor};
+use crate::common::{assert_checked_action, OrdHarness};
 use crate::git_common::{git, init_git};
 
 const CASES: u32 = 100;
@@ -353,8 +353,8 @@ fn conversion_config(autocrlf: AutoCrlfSpec, eol: EolSpec) -> GitConfig {
     }
 }
 
-fn install_crlf_parent(sor: &Sor, files: &[FileCase]) {
-    let object = git_stdin(sor, ["hash-object", "-w", "--stdin"], PARENT_BLOB);
+fn install_crlf_parent(ord: &OrdHarness, files: &[FileCase]) {
+    let object = git_stdin(ord, ["hash-object", "-w", "--stdin"], PARENT_BLOB);
     assert_checked_action(&object, "hash parent blob");
     let oid = String::from_utf8(object.stdout).expect("parent object ID is UTF-8");
     let oid = oid.trim_ascii_end();
@@ -364,15 +364,15 @@ fn install_crlf_parent(sor: &Sor, files: &[FileCase]) {
         args.push(OsString::from("--cacheinfo"));
         args.push(OsString::from(format!("100644,{oid},{}", file.path)));
     }
-    let index = git(sor, args);
+    let index = git(ord, args);
     assert_checked_action(&index, "install CRLF parent index entries");
-    let commit = git(sor, ["commit", "--quiet", "-m", "CRLF parent"]);
+    let commit = git(ord, ["commit", "--quiet", "-m", "CRLF parent"]);
     assert_checked_action(&commit, "commit CRLF parent");
 }
 
-fn write_worktree_files(sor: &Sor, files: &[FileCase]) {
+fn write_worktree_files(ord: &OrdHarness, files: &[FileCase]) {
     for file in files {
-        let path = sor.work().join(&file.path);
+        let path = ord.work().join(&file.path);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).expect("create test file directory");
         }
@@ -380,13 +380,13 @@ fn write_worktree_files(sor: &Sor, files: &[FileCase]) {
     }
 }
 
-fn add_and_list(sor: &Sor, files: &[FileCase]) -> BTreeMap<Vec<u8>, String> {
+fn add_and_list(ord: &OrdHarness, files: &[FileCase]) -> BTreeMap<Vec<u8>, String> {
     let mut args = vec![OsString::from("add"), OsString::from("--")];
     args.extend(files.iter().map(|file| OsString::from(&file.path)));
-    let add = git(sor, args);
+    let add = git(ord, args);
     assert_checked_action(&add, "git add generated files");
 
-    let listed = git(sor, ["ls-files", "-s"]);
+    let listed = git(ord, ["ls-files", "-s"]);
     assert_checked_action(&listed, "git ls-files -s");
     let mut entries = BTreeMap::new();
     for line in listed.stdout.split(|&byte| byte == b'\n') {
@@ -412,15 +412,15 @@ fn add_and_list(sor: &Sor, files: &[FileCase]) -> BTreeMap<Vec<u8>, String> {
     entries
 }
 
-fn cat_file(sor: &Sor, id: &str) -> Vec<u8> {
-    let output = git(sor, ["cat-file", "blob", id]);
+fn cat_file(ord: &OrdHarness, id: &str) -> Vec<u8> {
+    let output = git(ord, ["cat-file", "blob", id]);
     assert_checked_action(&output, "git cat-file blob");
     output.stdout
 }
 
-fn hash_with_git(sor: &Sor, path: &str, bytes: &[u8]) -> String {
+fn hash_with_git(ord: &OrdHarness, path: &str, bytes: &[u8]) -> String {
     let output = git_stdin(
-        sor,
+        ord,
         [
             OsString::from("hash-object"),
             OsString::from("-w"),
@@ -434,7 +434,7 @@ fn hash_with_git(sor: &Sor, path: &str, bytes: &[u8]) -> String {
 }
 
 fn compare_file(
-    sor: &Sor,
+    ord: &OrdHarness,
     entries: &BTreeMap<Vec<u8>, String>,
     case: &CaseInput,
     file: &FileCase,
@@ -452,14 +452,14 @@ fn compare_file(
             (hex::encode(id.bytes()), bytes)
         }
         Cleaned::AskGit => {
-            let id = hash_with_git(sor, &file.path, &file.bytes);
-            let bytes = cat_file(sor, &id);
+            let id = hash_with_git(ord, &file.path, &file.bytes);
+            let bytes = cat_file(ord, &id);
             (id, bytes)
         }
     };
 
     if *actual_id != expected_id {
-        let actual_bytes = cat_file(sor, actual_id);
+        let actual_bytes = cat_file(ord, actual_id);
         prop_assert_eq!(
             actual_bytes,
             expected_bytes,
@@ -481,13 +481,13 @@ fn compare_file(
 }
 
 fn run_case(case: &CaseInput) -> Result<(), TestCaseError> {
-    let sor = Sor::new("git-clean-prop");
-    init_git(&sor, case.autocrlf.git());
+    let ord = OrdHarness::new("git-clean-prop");
+    init_git(&ord, case.autocrlf.git());
     for args in [
         vec!["config", "--local", "core.eol", case.core_eol.git()],
         vec!["config", "--local", "core.quotepath", "false"],
     ] {
-        let output = git(&sor, args);
+        let output = git(&ord, args);
         assert_checked_action(&output, "set scratch Git config");
     }
     if case.attrs.uses_filter() {
@@ -495,18 +495,18 @@ fn run_case(case: &CaseInput) -> Result<(), TestCaseError> {
             vec!["config", "--local", "filter.proptest.clean", "tr a-z A-Z"],
             vec!["config", "--local", "filter.proptest.required", "true"],
         ] {
-            let output = git(&sor, args);
+            let output = git(&ord, args);
             assert_checked_action(&output, "configure proptest filter");
         }
     }
 
-    fs::write(sor.work().join(".gitattributes"), case.attrs.attributes())
+    fs::write(ord.work().join(".gitattributes"), case.attrs.attributes())
         .expect("write .gitattributes");
     if case.crlf_parent {
-        install_crlf_parent(&sor, &case.files);
+        install_crlf_parent(&ord, &case.files);
     }
-    write_worktree_files(&sor, &case.files);
-    let entries = add_and_list(&sor, &case.files);
+    write_worktree_files(&ord, &case.files);
+    let entries = add_and_list(&ord, &case.files);
     prop_assert_eq!(
         entries.len(),
         case.files.len(),
@@ -517,7 +517,7 @@ fn run_case(case: &CaseInput) -> Result<(), TestCaseError> {
     let attrs = case.attrs.path_attrs();
     let cfg = conversion_config(case.autocrlf, case.core_eol);
     for file in &case.files {
-        compare_file(&sor, &entries, case, file, &attrs, &cfg)?;
+        compare_file(&ord, &entries, case, file, &attrs, &cfg)?;
     }
     Ok(())
 }
