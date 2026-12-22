@@ -20,23 +20,23 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use crate::common::Sor;
+use crate::common::OrdHarness;
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn init(sor: &Sor) {
-    let out = sor.run(["init", "--no-git"]);
+fn init(ord: &OrdHarness) {
+    let out = ord.run(["init", "--no-git"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
 }
 
-fn open_repo(sor: &Sor, mode: LockMode) -> Repo {
-    Repo::open(&sor.work(), mode).unwrap()
+fn open_repo(ord: &OrdHarness, mode: LockMode) -> Repo {
+    Repo::open(&ord.work(), mode).unwrap()
 }
 
-fn device(sor: &Sor, repo: &Repo) -> Signer {
-    let store = KeyStore::file(sor.key_dir());
+fn device(ord: &OrdHarness, repo: &Repo) -> Signer {
+    let store = KeyStore::file(ord.key_dir());
     let mut sink = io::sink();
     device_signer(repo, &store, &mut sink).unwrap()
 }
@@ -67,10 +67,10 @@ fn put_blob(repo: &Repo, bytes: &[u8]) -> ObjectId {
         .unwrap()
 }
 
-fn save_fixture(sor: &Sor) {
-    let repo = open_repo(sor, LockMode::Write);
+fn save_fixture(ord: &OrdHarness) {
+    let repo = open_repo(ord, LockMode::Write);
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let signer = device(sor, &repo);
+    let signer = device(ord, &repo);
     let (_, change) = current(&repo, &idx);
     let view_id = idx.current_view().unwrap().clone();
     let view = load_view(&repo, &view_id);
@@ -109,10 +109,10 @@ fn save_fixture(sor: &Sor) {
     .unwrap();
 }
 
-fn rescue_fixture(sor: &Sor) {
-    let repo = open_repo(sor, LockMode::Write);
+fn rescue_fixture(ord: &OrdHarness) {
+    let repo = open_repo(ord, LockMode::Write);
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let signer = device(sor, &repo);
+    let signer = device(ord, &repo);
     let (view, change) = current(&repo, &idx);
     let tree = Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap();
     let rescued_blob = put_blob(&repo, b"rescued bytes");
@@ -145,8 +145,8 @@ fn rescue_fixture(sor: &Sor) {
     .unwrap();
 }
 
-fn inject_checkout_states(sor: &Sor) {
-    let repo = open_repo(sor, LockMode::Write);
+fn inject_checkout_states(ord: &OrdHarness) {
+    let repo = open_repo(ord, LockMode::Write);
     let file = put_blob(&repo, b"wanted");
     let old_disk = put_blob(&repo, b"old disk");
     let current_side = put_blob(&repo, b"current");
@@ -199,7 +199,7 @@ fn inject_checkout_states(sor: &Sor) {
     );
     state.save(&repo).unwrap();
 
-    let locked = sor.work().join("locked.txt");
+    let locked = ord.work().join("locked.txt");
     fs::write(&locked, b"old disk").unwrap();
     let mut permissions = fs::metadata(&locked).unwrap().permissions();
     permissions.set_readonly(true);
@@ -208,30 +208,30 @@ fn inject_checkout_states(sor: &Sor) {
 
 #[test]
 fn status_snapshots_and_shows_each_kind_of_change_against_the_parent() {
-    let sor = Sor::new("status-changes");
-    fs::write(sor.work().join("base.txt"), b"before\n").unwrap();
-    fs::write(sor.work().join("delete.txt"), b"delete\n").unwrap();
-    fs::write(sor.work().join("kind.txt"), b"kind\n").unwrap();
-    fs::create_dir(sor.work().join("dir")).unwrap();
-    fs::write(sor.work().join("dir/base.txt"), b"nested before\n").unwrap();
-    init(&sor);
-    save_fixture(&sor);
+    let ord = OrdHarness::new("status-changes");
+    fs::write(ord.work().join("base.txt"), b"before\n").unwrap();
+    fs::write(ord.work().join("delete.txt"), b"delete\n").unwrap();
+    fs::write(ord.work().join("kind.txt"), b"kind\n").unwrap();
+    fs::create_dir(ord.work().join("dir")).unwrap();
+    fs::write(ord.work().join("dir/base.txt"), b"nested before\n").unwrap();
+    init(&ord);
+    save_fixture(&ord);
 
-    fs::write(sor.work().join("base.txt"), b"after\n").unwrap();
-    fs::write(sor.work().join("dir/base.txt"), b"nested after\n").unwrap();
-    fs::remove_file(sor.work().join("delete.txt")).unwrap();
-    fs::write(sor.work().join("new.txt"), b"new\n").unwrap();
+    fs::write(ord.work().join("base.txt"), b"after\n").unwrap();
+    fs::write(ord.work().join("dir/base.txt"), b"nested after\n").unwrap();
+    fs::remove_file(ord.work().join("delete.txt")).unwrap();
+    fs::write(ord.work().join("new.txt"), b"new\n").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(sor.work().join("kind.txt"))
+        let mut permissions = fs::metadata(ord.work().join("kind.txt"))
             .unwrap()
             .permissions();
         permissions.set_mode(0o755);
-        fs::set_permissions(sor.work().join("kind.txt"), permissions).unwrap();
+        fs::set_permissions(ord.work().join("kind.txt"), permissions).unwrap();
     }
 
-    let out = sor.run(["status"]);
+    let out = ord.run(["status"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
     assert!(stdout.contains("working copy: "), "{stdout}");
@@ -253,13 +253,13 @@ fn status_snapshots_and_shows_each_kind_of_change_against_the_parent() {
 
 #[test]
 fn crlf_bytes_are_stored_exactly_and_a_crlf_only_change_is_labelled() {
-    let sor = Sor::new("status-crlf");
-    fs::write(sor.work().join("crlf.txt"), b"a\nb\n").unwrap();
-    init(&sor);
-    save_fixture(&sor);
-    fs::write(sor.work().join("crlf.txt"), b"a\r\nb\r\n").unwrap();
+    let ord = OrdHarness::new("status-crlf");
+    fs::write(ord.work().join("crlf.txt"), b"a\nb\n").unwrap();
+    init(&ord);
+    save_fixture(&ord);
+    fs::write(ord.work().join("crlf.txt"), b"a\r\nb\r\n").unwrap();
 
-    let out = sor.run(["status"]);
+    let out = ord.run(["status"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
     assert!(
@@ -267,7 +267,7 @@ fn crlf_bytes_are_stored_exactly_and_a_crlf_only_change_is_labelled() {
         "{stdout}"
     );
 
-    let repo = open_repo(&sor, LockMode::Read);
+    let repo = open_repo(&ord, LockMode::Read);
     let (idx, _) = OpIndex::open(&repo).unwrap();
     let (view, _) = current(&repo, &idx);
     let change = load_change(&repo, view.default_working_copy().unwrap());
@@ -281,18 +281,18 @@ fn crlf_bytes_are_stored_exactly_and_a_crlf_only_change_is_labelled() {
 
 #[test]
 fn status_shows_conflicts_special_paths_large_files_rescues_and_portability() {
-    let sor = Sor::new("status-sections");
-    init(&sor);
-    rescue_fixture(&sor);
-    inject_checkout_states(&sor);
-    let config_path = sor.work().join(".sor/config");
+    let ord = OrdHarness::new("status-sections");
+    init(&ord);
+    rescue_fixture(&ord);
+    inject_checkout_states(&ord);
+    let config_path = ord.work().join(".sor/config");
     let config = fs::read_to_string(&config_path)
         .unwrap()
         .replace("max_new_file_size = 1048576", "max_new_file_size = 16");
     fs::write(&config_path, config).unwrap();
-    fs::write(sor.work().join("big.bin"), [7u8; 17]).unwrap();
+    fs::write(ord.work().join("big.bin"), [7u8; 17]).unwrap();
 
-    let out = sor.run(["status"]);
+    let out = ord.run(["status"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
     assert!(stdout.contains("conflicts:\n  conflict.txt"), "{stdout}");
@@ -324,10 +324,10 @@ fn status_shows_conflicts_special_paths_large_files_rescues_and_portability() {
 
 #[test]
 fn status_without_changes_reports_none() {
-    let sor = Sor::new("status-clean");
-    init(&sor);
-    save_fixture(&sor);
-    let out = sor.run(["status"]);
+    let ord = OrdHarness::new("status-clean");
+    init(&ord);
+    save_fixture(&ord);
+    let out = ord.run(["status"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(
         text(&out.stdout).contains("changes: none"),
@@ -338,9 +338,9 @@ fn status_without_changes_reports_none() {
 
 #[test]
 fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key() {
-    let sor = Sor::new("status-keystore-inside-wc");
-    init(&sor);
-    let inside = sor.work().join(".keys");
+    let ord = OrdHarness::new("status-keystore-inside-wc");
+    init(&ord);
+    let inside = ord.work().join(".keys");
     fs::create_dir_all(&inside).unwrap();
     fs::write(
         inside.join("device-key-default"),
@@ -348,8 +348,8 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
     )
     .unwrap();
 
-    let out = sor
-        .command_in(&sor.work(), ["status"])
+    let out = ord
+        .command_in(&ord.work(), ["status"])
         .env("PQVCS_KEY_DIR", &inside)
         .output()
         .unwrap();
@@ -359,7 +359,7 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
     assert!(stderr.contains("inside working copy"), "{stderr}");
 
     // Confirm the key file was never snapshotted into the operation log.
-    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
     let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
     let change = Change::decode(
@@ -374,4 +374,51 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
         tree.entries().iter().all(|e| e.name != b".keys"),
         "key directory must never be recorded in the working copy tree"
     );
+}
+
+#[test]
+fn status_skips_noop_wc_state_rewrite_and_upgrades_freshness() {
+    let ord = OrdHarness::new("status-noop-wc-state");
+    let tracked = ord.work().join("tracked.txt");
+    fs::write(&tracked, b"stable content\n").unwrap();
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&tracked)
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+    init(&ord);
+
+    let wc_state_path = ord.work().join(".sor/wc-state");
+    let before_bytes = fs::read(&wc_state_path).unwrap();
+    let before_state = WcState::load(&open_repo(&ord, LockMode::Read)).unwrap();
+    let rec = before_state
+        .records
+        .get(&b"tracked.txt"[..])
+        .unwrap()
+        .clone();
+    assert!(before_state.is_fresh(&rec, rec.size, rec.mtime_ns));
+
+    // Clean status on an already-fresh wc-state must not rewrite wc-state.
+    let out = ord.run(["status"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let after_bytes = fs::read(&wc_state_path).unwrap();
+    assert_eq!(
+        after_bytes, before_bytes,
+        "clean ord status must not rewrite wc-state when already current"
+    );
+
+    // Rewind written_ms within FAST_PATH_MARGIN_NS so the record is not yet fresh.
+    let mut stale_state = before_state;
+    stale_state.written_ms = rec.mtime_ns / 1_000_000;
+    assert!(!stale_state.is_fresh(&rec, rec.size, rec.mtime_ns));
+    stale_state.save(&open_repo(&ord, LockMode::Write)).unwrap();
+
+    // Status now upgrades written_ms so future scans can take the fast path.
+    let out = ord.run(["status"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let upgraded_state = WcState::load(&open_repo(&ord, LockMode::Read)).unwrap();
+    assert!(upgraded_state.written_ms > stale_state.written_ms);
+    assert!(upgraded_state.is_fresh(&rec, rec.size, rec.mtime_ns));
 }

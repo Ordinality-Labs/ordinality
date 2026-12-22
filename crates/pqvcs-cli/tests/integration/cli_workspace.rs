@@ -14,7 +14,7 @@ use pqvcs_cli::ops::OpIndex;
 #[cfg(unix)]
 use pqvcs_cli::repo::{LockMode, Repo};
 
-use crate::common::{binary, Sor};
+use crate::common::{binary, OrdHarness};
 
 #[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) {
@@ -25,20 +25,20 @@ fn set_mode(path: &Path, mode: u32) {
 #[cfg(not(unix))]
 fn set_mode(_path: &Path, _mode: u32) {}
 
-fn sor_with_private_key_dir(name: &str) -> Sor {
-    let sor = Sor::new(name);
-    set_mode(&sor.key_dir(), 0o700);
-    sor
+fn sor_with_private_key_dir(name: &str) -> OrdHarness {
+    let ord = OrdHarness::new(name);
+    set_mode(&ord.key_dir(), 0o700);
+    ord
 }
 
-fn sibling_dir(sor: &Sor, name: &str) -> PathBuf {
-    sor.work().parent().unwrap().join(name)
+fn sibling_dir(ord: &OrdHarness, name: &str) -> PathBuf {
+    ord.work().parent().unwrap().join(name)
 }
 
-fn run_ord_in(sor: &Sor, dir: &Path, args: &[&str]) -> Output {
+fn run_ord_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> Output {
     let mut cmd = Command::new(binary());
     cmd.current_dir(dir)
-        .env("PQVCS_KEY_DIR", sor.key_dir())
+        .env("PQVCS_KEY_DIR", ord.key_dir())
         .env_remove("ORD_AGENT_RUN")
         .env_remove("ORD_AGENT_KEY")
         .args(args);
@@ -56,11 +56,11 @@ fn assert_ok(out: &Output, label: &str) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
 }
 
-fn init_with_base(sor: &Sor) {
-    assert_ok(&run_ord_in(sor, &sor.work(), &["init"]), "init");
-    fs::write(sor.work().join("base.txt"), b"hello base\n").unwrap();
+fn init_with_base(ord: &OrdHarness) {
+    assert_ok(&run_ord_in(ord, &ord.work(), &["init"]), "init");
+    fs::write(ord.work().join("base.txt"), b"hello base\n").unwrap();
     assert_ok(
-        &run_ord_in(sor, &sor.work(), &["save", "-m", "initial base"]),
+        &run_ord_in(ord, &ord.work(), &["save", "-m", "initial base"]),
         "save base",
     );
 }
