@@ -115,7 +115,8 @@ path = "junit.xml"
 store-success-output = false
 store-failure-output = true
 
-# Dedicated CI profile for the FaultTests lane; inherits `threads-required = 1`
+# Dedicated CI profile for the Windows FaultTests lane and the feature
+# qualification adapter FaultInjection lane; inherits `threads-required = 1`
 # from `profile.ci` and reports per-shard pass lines.
 [profile.ci-fault]
 inherits = "ci"
