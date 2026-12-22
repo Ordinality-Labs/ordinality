@@ -343,3 +343,39 @@ fn session_loader_reads_disk_attributes_once_and_caches_subtrees() {
     ));
     assert_eq!(take_ord_attr_tree_decodes(), 0);
 }
+
+#[test]
+fn has_delegated_rules_detects_direct_macro_and_info_rules() {
+    let mut plain = Attributes::new(false);
+    plain.add_file(b"", b"*.txt text eol=crlf\n*.bin binary\n");
+    assert!(!plain.has_delegated_rules());
+
+    let mut unset_only = Attributes::new(false);
+    unset_only.add_file(
+        b"",
+        b"*.a -filter !ident -working-tree-encoding\n*.b !filter -ident !working-tree-encoding\n",
+    );
+    assert!(!unset_only.has_delegated_rules());
+
+    for rule in [
+        b"*.f filter=custom\n".as_slice(),
+        b"*.f filter\n".as_slice(),
+        b"*.i ident\n".as_slice(),
+        b"*.e working-tree-encoding=UTF-16LE\n".as_slice(),
+        b"[attr]custom filter=demo\n".as_slice(),
+        b"[attr]with_ident ident\n".as_slice(),
+        b"[attr]with_enc working-tree-encoding=UTF-16LE\n".as_slice(),
+    ] {
+        let mut attrs = Attributes::new(false);
+        attrs.add_file(b"", rule);
+        assert!(
+            attrs.has_delegated_rules(),
+            "expected delegated rules for {:?}",
+            String::from_utf8_lossy(rule)
+        );
+    }
+
+    let mut info_only = Attributes::new(false);
+    info_only.info = info_only.parse(b"*.i ident\n", true);
+    assert!(info_only.has_delegated_rules());
+}

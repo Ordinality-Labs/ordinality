@@ -1,9 +1,7 @@
 //! Planning Git exports and constructing their objects.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
 
-use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     git_object_id, parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType,
@@ -421,44 +419,8 @@ impl Exporter<'_> {
     }
 }
 
-fn replace_tree_and_parents(body: &[u8], tree: &GitId, parents: &[GitId]) -> Vec<u8> {
-    let lines = body.split_inclusive(|&byte| byte == b'\n').skip(1);
-    let mut out = format!("tree {}\n", git_hex(tree)).into_bytes();
-    for parent in parents {
-        out.extend_from_slice(format!("parent {}\n", git_hex(parent)).as_bytes());
-    }
-    for line in lines.skip_while(|line| line.starts_with(b"parent ")) {
-        out.extend_from_slice(line);
-    }
-    out
-}
-
-fn git_hex(id: &GitId) -> String {
-    hex::encode(id.bytes())
-}
-
-/// Whether the object is present as a loose object file, without starting
-/// `git cat-file`. Packed objects return false here and are read through Git.
-fn loose_object_exists(git: &Git, id: &GitId) -> bool {
-    let hex = git_hex(id);
-    let Some((shard, name)) = hex.split_at_checked(2) else {
-        return false;
-    };
-    fs::metadata(git.git_dir().join("objects").join(shard).join(name)).is_ok()
-}
-
-fn identity(cfg: &GitConfig, key: KeyId) -> (Vec<u8>, Vec<u8>) {
-    let prefix: String = hex::encode(key.as_bytes()).chars().take(12).collect();
-    let name = cfg
-        .name
-        .clone()
-        .unwrap_or_else(|| format!("ord {prefix}").into_bytes());
-    let email = cfg
-        .email
-        .clone()
-        .unwrap_or_else(|| format!("{prefix}@ord.invalid").into_bytes());
-    (name, email)
-}
+mod format;
+use self::format::{git_hex, identity, loose_object_exists, replace_tree_and_parents};
 
 #[cfg(test)]
 std::thread_local! {
@@ -593,6 +555,7 @@ struct TreeBuilder<'a, 'repo> {
     attrs: &'a Attributes,
     parent_attrs: Option<&'a Attributes>,
     same_tree_attrs: bool,
+    reusable_subtrees: bool,
     scratch: &'a mut AttributeScratch,
     inherited: &'a [ForeignEntry],
     kept: Vec<ForeignEntry>,
@@ -610,12 +573,17 @@ impl<'a, 'repo> TreeBuilder<'a, 'repo> {
         let same_tree_attrs = parent_attrs.is_some_and(|parent| {
             std::ptr::eq(parent, attrs) || parent.tree_files() == attrs.tree_files()
         });
+        let reusable_subtrees = same_tree_attrs
+            && !attrs.has_delegated_rules()
+            && parent_attrs
+                .is_some_and(|parent| std::ptr::eq(parent, attrs) || !parent.has_delegated_rules());
         Self {
             objects,
             attrs_loader,
             attrs,
             parent_attrs,
             same_tree_attrs,
+            reusable_subtrees,
             scratch,
             inherited,
             kept: Vec::new(),
@@ -657,7 +625,10 @@ impl TreeBuilder<'_, '_> {
         budget.check_depth(depth)?;
         let prefix = join(&path, b"");
         let parent_git = if let Some(parent) = &parent {
-            if sor == parent.sor.as_ref() && foreign == below(self.inherited, &prefix) {
+            if sor == parent.sor.as_ref()
+                && foreign == below(self.inherited, &prefix)
+                && self.reusable_subtrees
+            {
                 if self.objects.exists(&parent.git, GitObjectType::Tree)? {
                     for entry in foreign {
                         self.objects.require_foreign(entry)?;
@@ -1147,7 +1118,10 @@ fn plan_refs(
         .observed
         .refs
         .keys()
-        .filter(|name| !desired_refs.contains_key(*name))
+        .filter(|name| {
+            !desired_refs.contains_key(*name)
+                && !pqvcs_kernel::git::is_remote_tracking_ref_name(name)
+        })
         .cloned()
         .collect();
     let mut updates = Vec::new();

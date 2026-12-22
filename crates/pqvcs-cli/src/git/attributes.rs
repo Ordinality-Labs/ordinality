@@ -424,6 +424,36 @@ impl Attributes {
         &self.tree_files
     }
 
+    /// Reports whether subtrees exported/imported under `other` can be reused
+    /// unchanged under `self`.
+    pub fn reusable_with(&self, other: &Self) -> bool {
+        other.tree_files() == self.tree_files()
+            && !self.has_delegated_rules()
+            && !other.has_delegated_rules()
+    }
+
+    /// Reports whether any loaded rule or macro can activate a delegated Git
+    /// conversion attribute (`filter`, `ident`, or `working-tree-encoding`).
+    pub fn has_delegated_rules(&self) -> bool {
+        let activates_delegated = |assignment: &Assignment| {
+            matches!(
+                assignment.name.as_slice(),
+                b"filter" | b"ident" | b"working-tree-encoding"
+            ) && matches!(assignment.value, Value::Set | Value::String(_))
+        };
+        self.info
+            .iter()
+            .flat_map(|rule| &rule.assignments)
+            .any(activates_delegated)
+            || self
+                .files
+                .values()
+                .flatten()
+                .flat_map(|rule| &rule.assignments)
+                .any(activates_delegated)
+            || self.macros.values().flatten().any(activates_delegated)
+    }
+
     /// Resolves attributes independently, from highest to lowest precedence.
     pub fn for_path(&self, path: &[u8]) -> Result<PathAttrs, CliError> {
         let normalized = matcher_bytes(path, self.ignore_case);
