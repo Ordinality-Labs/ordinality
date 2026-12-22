@@ -11,6 +11,7 @@ pub mod portable;
 pub mod scan;
 pub mod state;
 pub(crate) mod tree;
+mod tree_inspect;
 pub mod tree_merge;
 
 /// Builds a hierarchical [`Tree`](pqvcs_kernel::history::Tree) from a flat
