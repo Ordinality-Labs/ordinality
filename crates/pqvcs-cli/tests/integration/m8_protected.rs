@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use crate::common::{binary, Sor, TestDir};
+use crate::common::{binary, OrdHarness, TestDir};
 use aws_lc_rs::digest;
 use pqvcs_wire::change_proof::{self, PccValue, RecordKind};
 
@@ -183,14 +183,14 @@ fn prepare_case(
     let root = workspace_root();
     let case = dir.path().join(name);
     fs::create_dir_all(&case).unwrap();
-    let sor = Sor::new(name);
-    crate::git_common::init_git(&sor, "true");
-    let mut init = sor.command(["init", "--git"]);
-    crate::git_common::isolate_git(&mut init, &sor);
+    let ord = OrdHarness::new(name);
+    crate::git_common::init_git(&ord, "true");
+    let mut init = ord.command(["init", "--git"]);
+    crate::git_common::isolate_git(&mut init, &ord);
     assert!(init.output().unwrap().status.success());
-    fs::write(sor.work().join("human.txt"), evidence).unwrap();
-    let mut create = sor.command(["proof", "create", "--json"]);
-    crate::git_common::isolate_git(&mut create, &sor);
+    fs::write(ord.work().join("human.txt"), evidence).unwrap();
+    let mut create = ord.command(["proof", "create", "--json"]);
+    crate::git_common::isolate_git(&mut create, &ord);
     let create = create.output().unwrap();
     assert!(
         create.status.success(),
@@ -201,7 +201,7 @@ fn prepare_case(
     let marker = "\"proof_path\":\"";
     let start = text.find(marker).unwrap() + marker.len();
     let end = text[start..].find('"').unwrap() + start;
-    let proof = sor.work().join(&text[start..end]);
+    let proof = ord.work().join(&text[start..end]);
     let v1 = case.join("source.ocp");
     fs::copy(&proof, &v1).unwrap();
     let envelope = change_proof::decode(&fs::read(&proof).unwrap()).unwrap();
@@ -213,9 +213,9 @@ fn prepare_case(
     let git_evidence = case.join("git-evidence.bin");
     fs::write(&git_evidence, receipt).unwrap();
     let store_objects = case.join("store-objects");
-    copy_dir(&sor.work().join(".sor/objects/sha384"), &store_objects);
+    copy_dir(&ord.work().join(".sor/objects/sha384"), &store_objects);
     let trust_anchors = case.join("trust-anchors");
-    copy_dir(&sor.work().join(".sor/signers"), &trust_anchors);
+    copy_dir(&ord.work().join(".sor/signers"), &trust_anchors);
     let artifact = case.join("artifact");
     run_evidence_helper(&root, &v1, &git_evidence, &artifact, self_contained);
     (v1, artifact, trust_anchors)

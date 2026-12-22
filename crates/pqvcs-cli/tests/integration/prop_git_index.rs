@@ -16,7 +16,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
-use crate::common::{self, checked, inspect_read_only_clean, Sor};
+use crate::common::{self, checked, inspect_read_only_clean, OrdHarness};
 use crate::git_common::{git, init_git, isolate_git};
 
 const EDIT: &str = "edit.txt";
@@ -65,25 +65,25 @@ fn case_input() -> impl Strategy<Value = Case> {
         })
 }
 
-fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
-    checked(git(sor, args), "git", args)
+fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
+    checked(git(ord, args), "git", args)
 }
 
-fn sor_ok(sor: &Sor, args: &[&str]) {
-    let mut command = sor.command(args);
-    isolate_git(&mut command, sor);
+fn ord_ok(ord: &OrdHarness, args: &[&str]) {
+    let mut command = ord.command(args);
+    isolate_git(&mut command, ord);
     command.env_remove("ORD_GIT");
     checked(command.output().unwrap(), "ord", args);
 }
 
-fn colocated(sor: &Sor) {
-    init_git(sor, "false");
-    sor_ok(sor, &["init", "--no-git"]);
+fn colocated(ord: &OrdHarness) {
+    init_git(ord, "false");
+    ord_ok(ord, &["init", "--no-git"]);
     git_ok(
-        sor,
+        ord,
         &["init", "--bare", "--quiet", "--template=", ".sor/.git"],
     );
-    let work = sor.work();
+    let work = ord.work();
     fs::create_dir_all(work.join(".sor/git/no-hooks")).unwrap();
     fs::create_dir_all(work.join(".git/info")).unwrap();
     fs::write(work.join(".git/info/exclude"), b"/.sor/\n").unwrap();
@@ -94,21 +94,21 @@ fn colocated(sor: &Sor) {
     .unwrap();
 }
 
-fn write(sor: &Sor, path: &str, bytes: &[u8]) {
-    let abs = sor.work().join(path);
+fn write(ord: &OrdHarness, path: &str, bytes: &[u8]) {
+    let abs = ord.work().join(path);
     fs::create_dir_all(abs.parent().unwrap()).unwrap();
     fs::write(abs, bytes).unwrap();
 }
 
-fn staged_diff(sor: &Sor) -> Vec<u8> {
-    git_ok(sor, &["diff", "--cached", "--raw", "-z", "--no-ext-diff"])
+fn staged_diff(ord: &OrdHarness) -> Vec<u8> {
+    git_ok(ord, &["diff", "--cached", "--raw", "-z", "--no-ext-diff"])
 }
 
 /// Reads the saved bits before sparse mode can hide them for files that
 /// exist on disk (e.g. a Pending path).
-fn skip_paths(sor: &Sor) -> BTreeSet<String> {
+fn skip_paths(ord: &OrdHarness) -> BTreeSet<String> {
     let listing = git_ok(
-        sor,
+        ord,
         &["-c", "core.sparseCheckout=false", "ls-files", "-t", "-z"],
     );
     listing
@@ -120,25 +120,25 @@ fn skip_paths(sor: &Sor) -> BTreeSet<String> {
 
 /// The first sync really exports, but HEAD has no commit before or after it.
 /// A nonempty index makes any attempted reset observable.
-fn check_unmoved_export(sor: &Sor) {
-    let index = sor.work().join(".git/index");
+fn check_unmoved_export(ord: &OrdHarness) {
+    let index = ord.work().join(".git/index");
     let before = fs::read(&index).unwrap();
-    let diff = staged_diff(sor);
+    let diff = staged_diff(ord);
     assert!(!diff.is_empty());
-    sor_ok(sor, &["restore", "--from", "@", EDIT]);
+    ord_ok(ord, &["restore", "--from", "@", EDIT]);
     assert_eq!(
         fs::read(index).unwrap(),
         before,
         "unmoved HEAD rewrote index"
     );
-    assert_eq!(staged_diff(sor), diff);
-    let head = git(sor, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+    assert_eq!(staged_diff(ord), diff);
+    let head = git(ord, ["rev-parse", "--verify", "--quiet", "HEAD"]);
     assert_eq!(
         head.status.code(),
         Some(1),
         "expected unborn HEAD: {head:?}"
     );
-    inspect_read_only_clean(sor, |_, idx| {
+    inspect_read_only_clean(ord, |_, idx| {
         assert_eq!(idx.ops().last().unwrap().op_type, op_type::GIT_EXPORT);
         assert!(!idx.ops().iter().any(|op| op.op_type == op_type::RESCUE));
     });
@@ -146,18 +146,18 @@ fn check_unmoved_export(sor: &Sor) {
 
 /// Until task 6.3, use Snapshot's nested-repo rule to retain absent sparse
 /// entries without giving them a Bridge-owned Unmaterialized or Pending mark.
-fn set_sparse_checkout(sor: &Sor, cone: Option<&str>) -> BTreeSet<String> {
+fn set_sparse_checkout(ord: &OrdHarness, cone: Option<&str>) -> BTreeSet<String> {
     let expected = if let Some(cone) = cone {
-        git_ok(sor, &["sparse-checkout", "init", "--cone"]);
-        git_ok(sor, &["sparse-checkout", "set", cone]);
+        git_ok(ord, &["sparse-checkout", "init", "--cone"]);
+        git_ok(ord, &["sparse-checkout", "set", cone]);
         let excluded = if cone == "docs" { "src" } else { "docs" };
-        assert!(!sor.work().join(excluded).join("keep.txt").exists());
-        fs::create_dir_all(sor.work().join(excluded).join(".git")).unwrap();
+        assert!(!ord.work().join(excluded).join("keep.txt").exists());
+        fs::create_dir_all(ord.work().join(excluded).join(".git")).unwrap();
         BTreeSet::from([format!("{excluded}/keep.txt")])
     } else {
         BTreeSet::new()
     };
-    let marked = skip_paths(sor);
+    let marked = skip_paths(ord);
     assert_eq!(marked, expected);
     marked
 }
@@ -183,8 +183,8 @@ impl Drop for ReadOnly {
     }
 }
 
-fn leave_checkout_records(sor: &Sor, case: &Case) -> Option<ReadOnly> {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+fn leave_checkout_records(ord: &OrdHarness, case: &Case) -> Option<ReadOnly> {
+    let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let mut state = WcState::load(&repo).unwrap();
     let unmaterialized = state.records.get_mut(UNMATERIALIZED.as_bytes()).unwrap();
     unmaterialized.state = PathState::Unmaterialized {
@@ -193,10 +193,10 @@ fn leave_checkout_records(sor: &Sor, case: &Case) -> Option<ReadOnly> {
     };
     unmaterialized.size = 0;
     unmaterialized.mtime_ns = 0;
-    fs::remove_file(sor.work().join(UNMATERIALIZED)).unwrap();
+    fs::remove_file(ord.work().join(UNMATERIALIZED)).unwrap();
     let read_only = case.pending.then(|| {
         let disk_bytes = format!("blocked disk content {:016x}\n", case.seed);
-        write(sor, PENDING, disk_bytes.as_bytes());
+        write(ord, PENDING, disk_bytes.as_bytes());
         let disk = store_file(
             repo.store(),
             repo.config().hash,
@@ -212,15 +212,15 @@ fn leave_checkout_records(sor: &Sor, case: &Case) -> Option<ReadOnly> {
         };
         pending.size = disk_bytes.len() as u64;
         pending.mtime_ns = 0;
-        ReadOnly::new(sor.work().join(PENDING))
+        ReadOnly::new(ord.work().join(PENDING))
     });
     state.save(&repo).unwrap();
     read_only
 }
 
-fn rematerialize(sor: &Sor, base: &Files) {
-    write(sor, UNMATERIALIZED, &base[UNMATERIALIZED]);
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+fn rematerialize(ord: &OrdHarness, base: &Files) {
+    write(ord, UNMATERIALIZED, &base[UNMATERIALIZED]);
+    let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let mut state = WcState::load(&repo).unwrap();
     let record = state.records.get_mut(UNMATERIALIZED.as_bytes()).unwrap();
     record.state = PathState::Normal(record.state.entry().unwrap());
@@ -248,12 +248,12 @@ fn read_tree(repo: &Repo, tree_id: &ObjectId, prefix: &str, files: &mut Files) {
 }
 
 fn check_rescues(
-    sor: &Sor,
+    ord: &OrdHarness,
     from: usize,
     expected: Option<&Files>,
     case: &Case,
 ) -> Result<(), TestCaseError> {
-    inspect_read_only_clean(sor, |repo, idx| {
+    inspect_read_only_clean(ord, |repo, idx| {
         let ops = &idx.ops()[from..];
         let exported = ops.last().expect("save appended operations");
         prop_assert_eq!(exported.op_type, op_type::GIT_EXPORT, "{:?}", case);
@@ -277,27 +277,27 @@ fn check_rescues(
 }
 
 fn check_index(
-    sor: &Sor,
+    ord: &OrdHarness,
     old_head: &[u8],
     skip: &BTreeSet<String>,
     case: &Case,
 ) -> Result<Vec<u8>, TestCaseError> {
-    let head = git_ok(sor, &["rev-parse", "--verify", "HEAD"]);
+    let head = git_ok(ord, &["rev-parse", "--verify", "HEAD"]);
     prop_assert_ne!(head.as_slice(), old_head, "HEAD did not move: {:?}", case);
-    let diff = staged_diff(sor);
+    let diff = staged_diff(ord);
     prop_assert!(
         diff.is_empty(),
         "index differs from HEAD: {:?}: {:?}",
         case,
         diff
     );
-    prop_assert_eq!(&skip_paths(sor), skip, "skip-worktree bits: {:?}", case);
+    prop_assert_eq!(&skip_paths(ord), skip, "skip-worktree bits: {:?}", case);
     Ok(head)
 }
 
-fn run_case(case: &Case, keys: &Sor) -> Result<(), TestCaseError> {
-    let sor = Sor::sharing_keys("git-index-prop", keys);
-    colocated(&sor);
+fn run_case(case: &Case, keys: &OrdHarness) -> Result<(), TestCaseError> {
+    let ord = OrdHarness::sharing_keys("git-index-prop", keys);
+    colocated(&ord);
     let base: Files = [
         EDIT,
         REMOVE,
@@ -315,78 +315,78 @@ fn run_case(case: &Case, keys: &Sor) -> Result<(), TestCaseError> {
     })
     .collect();
     for (path, bytes) in &base {
-        write(&sor, path, bytes);
+        write(&ord, path, bytes);
     }
-    git_ok(&sor, &["add", "--", "."]);
-    check_unmoved_export(&sor);
-    sor_ok(&sor, &["save", "-m", "base"]);
-    let old_head = git_ok(&sor, &["rev-parse", "--verify", "HEAD"]);
-    let old_tree = git_ok(&sor, &["rev-parse", "--verify", "HEAD^{tree}"]);
-    let sparse = set_sparse_checkout(&sor, case.cone);
-    let read_only = leave_checkout_records(&sor, case);
+    git_ok(&ord, &["add", "--", "."]);
+    check_unmoved_export(&ord);
+    ord_ok(&ord, &["save", "-m", "base"]);
+    let old_head = git_ok(&ord, &["rev-parse", "--verify", "HEAD"]);
+    let old_tree = git_ok(&ord, &["rev-parse", "--verify", "HEAD^{tree}"]);
+    let sparse = set_sparse_checkout(&ord, case.cone);
+    let read_only = leave_checkout_records(&ord, case);
 
     let mut staged = base.clone();
     if case.staging != Staging::OldHead {
         let bytes = format!("staged edit {:016x}\n", case.seed).into_bytes();
-        write(&sor, EDIT, &bytes);
+        write(&ord, EDIT, &bytes);
         staged.insert(EDIT.to_owned(), bytes);
         let mut paths = vec!["add", "--", EDIT];
         if case.change_paths {
             let bytes = format!("staged addition {:016x}\n", case.seed).into_bytes();
-            write(&sor, ADD, &bytes);
-            fs::remove_file(sor.work().join(REMOVE)).unwrap();
+            write(&ord, ADD, &bytes);
+            fs::remove_file(ord.work().join(REMOVE)).unwrap();
             staged.insert(ADD.to_owned(), bytes);
             staged.remove(REMOVE);
             paths.extend([ADD, REMOVE]);
         }
-        git_ok(&sor, &paths);
+        git_ok(&ord, &paths);
     }
     if case.staging != Staging::WorkingCopy {
         write(
-            &sor,
+            &ord,
             EDIT,
             format!("working edit {:016x}\n", case.seed).as_bytes(),
         );
         if case.staging == Staging::IndexOnly && case.change_paths {
-            fs::remove_file(sor.work().join(ADD)).unwrap();
-            write(&sor, REMOVE, &base[REMOVE]);
+            fs::remove_file(ord.work().join(ADD)).unwrap();
+            write(&ord, REMOVE, &base[REMOVE]);
         }
     }
 
-    let staged_tree = git_ok(&sor, &["write-tree"]);
+    let staged_tree = git_ok(&ord, &["write-tree"]);
     prop_assert_eq!(
         staged_tree == old_tree,
         case.staging == Staging::OldHead,
         "{:?}",
         case
     );
-    let op_count = inspect_read_only_clean(&sor, |_, idx| idx.ops().len());
+    let op_count = inspect_read_only_clean(&ord, |_, idx| idx.ops().len());
     let rescue = case.staging == Staging::IndexOnly;
     if rescue {
-        save_checking_rescue_order(&sor);
+        save_checking_rescue_order(&ord);
     } else {
-        sor_ok(&sor, &SAVE_ADVANCE);
+        ord_ok(&ord, &SAVE_ADVANCE);
     }
     let mut expected_skip = sparse.clone();
     expected_skip.insert(UNMATERIALIZED.to_owned());
     if case.pending {
         expected_skip.insert(PENDING.to_owned());
     }
-    let new_head = check_index(&sor, &old_head, &expected_skip, case)?;
-    let new_tree = git_ok(&sor, &["rev-parse", "--verify", "HEAD^{tree}"]);
+    let new_head = check_index(&ord, &old_head, &expected_skip, case)?;
+    let new_tree = git_ok(&ord, &["rev-parse", "--verify", "HEAD^{tree}"]);
     prop_assert_eq!(
         staged_tree == new_tree,
         case.staging == Staging::WorkingCopy,
         "{:?}",
         case
     );
-    check_rescues(&sor, op_count, rescue.then_some(&staged), case)?;
+    check_rescues(&ord, op_count, rescue.then_some(&staged), case)?;
 
     drop(read_only);
-    rematerialize(&sor, &base);
-    sor_ok(&sor, &["save", "--allow-empty", "-m", "normal paths again"]);
-    check_index(&sor, &new_head, &sparse, case)?;
-    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+    rematerialize(&ord, &base);
+    ord_ok(&ord, &["save", "--allow-empty", "-m", "normal paths again"]);
+    check_index(&ord, &new_head, &sparse, case)?;
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     prop_assert!(
         pqvcs_cli::git::index::bridge_marked(&repo)
             .unwrap()
@@ -398,15 +398,15 @@ fn run_case(case: &Case, keys: &Sor) -> Result<(), TestCaseError> {
 }
 
 #[cfg(not(feature = "fault-injection"))]
-fn save_checking_rescue_order(sor: &Sor) {
-    sor_ok(sor, &SAVE_ADVANCE);
+fn save_checking_rescue_order(ord: &OrdHarness) {
+    ord_ok(ord, &SAVE_ADVANCE);
 }
 
 #[cfg(feature = "fault-injection")]
 const ORDER_CHILD: &str = "ORD_PROP_11_ORDER_CHILD";
 
 #[cfg(feature = "fault-injection")]
-fn save_checking_rescue_order(sor: &Sor) {
+fn save_checking_rescue_order(ord: &OrdHarness) {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     let args = [
         "--exact",
@@ -415,11 +415,11 @@ fn save_checking_rescue_order(sor: &Sor) {
     ];
     command
         .args(args)
-        .current_dir(sor.work())
-        .env("PQVCS_KEY_DIR", sor.key_dir())
-        .env("PQVCS_SIGN_KEY_DIR", sor.sign_key_dir())
+        .current_dir(ord.work())
+        .env("PQVCS_KEY_DIR", ord.key_dir())
+        .env("PQVCS_SIGN_KEY_DIR", ord.sign_key_dir())
         .env(ORDER_CHILD, "1");
-    isolate_git(&mut command, sor);
+    isolate_git(&mut command, ord);
     command.env_remove("ORD_GIT");
     let output = checked(command.output().unwrap(), "rescue order child", &args);
     assert!(String::from_utf8_lossy(&output).contains("rescue order checked"));
@@ -525,7 +525,7 @@ fn index_follows_head_and_staged_work_is_rescued_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let keys = Sor::key_holder("git-index-keys");
+    let keys = OrdHarness::key_holder("git-index-keys");
     common::run_property_shard(count, INDEX_SHARD_SEEDS[shard], case_input, |case| {
         run_case(case, &keys)
     })

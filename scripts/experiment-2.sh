@@ -13,7 +13,7 @@
 #
 # ORD_EXPERIMENT_2_BIN may name an existing ord binary; otherwise the harness
 # builds the release ord binary in the active Cargo target directory. The
-# export fault rows also need a ord built with `--features fault-injection`:
+# export fault rows also need an ord built with `--features fault-injection`:
 # ORD_EXPERIMENT_2_FAULT_BIN may name one; otherwise the harness builds it
 # when it builds ord (only pqvcs-cli recompiles). With ORD_EXPERIMENT_2_BIN
 # set and no fault binary, those rows fail. E2E_SCENARIO_TIMEOUT (whole
@@ -43,7 +43,7 @@ usage: scripts/experiment-2.sh [--git <path>] [--list-only] [--keep-work]
 
 Run Experiment 2 and write docs/m3/experiment-2.md.
 
-  --git <path>  use this Git binary for the matrix and for sor through ORD_GIT
+  --git <path>  use this Git binary for the matrix and for ord through ORD_GIT
   --list-only   print the planned rows without building or running them
   --keep-work   keep the temporary row evidence directory
   --help        show this usage text
@@ -121,7 +121,7 @@ absolute() {
     esac
 }
 
-release_sor() {
+release_ord() {
     local target_dir path
     target_dir="${CARGO_TARGET_DIR:-$E2E_ROOT/target}"
     # Git for Windows bash: turn a native C:\ target directory into /c/...
@@ -137,7 +137,7 @@ release_sor() {
     printf '%s' "$path"
 }
 
-sor_bin="${ORD_EXPERIMENT_2_BIN:-}"
+ord_bin="${ORD_EXPERIMENT_2_BIN:-}"
 fault_bin="${ORD_EXPERIMENT_2_FAULT_BIN:-}"
 if [ -n "$fault_bin" ]; then
     [ -x "$fault_bin" ] || { e2e_error "ORD_EXPERIMENT_2_FAULT_BIN is not executable: $fault_bin"; exit 2; }
@@ -147,8 +147,8 @@ if [ -n "$fault_bin" ]; then
     cp "$fault_bin" "$tmp/fault-bin/$(basename "$fault_bin")" || exit 2
     fault_bin="$tmp/fault-bin/$(basename "$fault_bin")"
 fi
-if [ -n "$sor_bin" ]; then
-    [ -x "$sor_bin" ] || { e2e_error "ORD_EXPERIMENT_2_BIN is not executable: $sor_bin"; exit 2; }
+if [ -n "$ord_bin" ]; then
+    [ -x "$ord_bin" ] || { e2e_error "ORD_EXPERIMENT_2_BIN is not executable: $ord_bin"; exit 2; }
     [ -n "$fault_bin" ] || e2e_error 'warning: ORD_EXPERIMENT_2_FAULT_BIN is not set; the export fault rows will fail'
 else
     if [ -z "$fault_bin" ]; then
@@ -156,23 +156,23 @@ else
         # release build below is the one left in the target directory.
         e2e_log 'building ord --release --features fault-injection'
         cargo build --release --locked -p pqvcs-cli --features fault-injection
-        built="$(release_sor)" || exit 1
+        built="$(release_ord)" || exit 1
         mkdir -p "$tmp/fault-bin"
         fault_bin="$tmp/fault-bin/$(basename "$built")"
         cp "$built" "$fault_bin"
     fi
     e2e_log 'building ord --release'
     cargo build --release --locked -p pqvcs-cli
-    sor_bin="$(release_sor)" || exit 1
+    ord_bin="$(release_ord)" || exit 1
 fi
-E2E_SOR_BIN="$(absolute "$sor_bin")"
-export E2E_SOR_BIN
-E2E_SOR_FAULT_BIN=""
-[ -z "$fault_bin" ] || E2E_SOR_FAULT_BIN="$(absolute "$fault_bin")"
-export E2E_SOR_FAULT_BIN
+E2E_ORD_BIN="$(absolute "$ord_bin")"
+export E2E_ORD_BIN
+E2E_ORD_FAULT_BIN=""
+[ -z "$fault_bin" ] || E2E_ORD_FAULT_BIN="$(absolute "$fault_bin")"
+export E2E_ORD_FAULT_BIN
 
 set +e
-e2e_run_all "$tmp" "$E2E_GIT_BIN" "$E2E_SOR_BIN" "$E2E_ROOT/docs/m3/experiment-2.md"
+e2e_run_all "$tmp" "$E2E_GIT_BIN" "$E2E_ORD_BIN" "$E2E_ROOT/docs/m3/experiment-2.md"
 code=$?
 set -e
 exit "$code"

@@ -4,8 +4,8 @@ mod tests {
     use std::fs;
     use std::process::{Command, Output};
 
-    use crate::cli_git_colocate::{git_ok, ok, sor_command};
-    use crate::common::Sor;
+    use crate::cli_git_colocate::{git_ok, ok, ord_command};
+    use crate::common::OrdHarness;
     use crate::git_common::{git, init_git, isolate_git};
 
     fn stdout(out: &Output) -> String {
@@ -16,32 +16,32 @@ mod tests {
         String::from_utf8_lossy(&out.stderr).into_owned()
     }
 
-    fn save(sor: &Sor, path: &str, bytes: &[u8], message: &str) {
-        fs::write(sor.work().join(path), bytes).unwrap();
-        ok(sor_command(sor, &["save", "-m", message]));
+    fn save(ord: &OrdHarness, path: &str, bytes: &[u8], message: &str) {
+        fs::write(ord.work().join(path), bytes).unwrap();
+        ok(ord_command(ord, &["save", "-m", message]));
     }
 
-    fn git_prefix(sor: &Sor, rev: &str) -> String {
-        let id = git_ok(sor, &["rev-parse", rev]);
+    fn git_prefix(ord: &OrdHarness, rev: &str) -> String {
+        let id = git_ok(ord, &["rev-parse", rev]);
         let id = String::from_utf8(id).unwrap();
         id.trim().chars().take(12).collect()
     }
 
     #[test]
     fn status_labels_a_crlf_only_change_git_sees_as_unchanged() {
-        let sor = Sor::new("git-status-crlf-only");
-        init_git(&sor, "true");
-        ok(sor_command(&sor, &["init"]));
-        save(&sor, "a.txt", b"one\ntwo\n", "LF bytes");
-        fs::write(sor.work().join("a.txt"), b"one\r\ntwo\r\n").unwrap();
+        let ord = OrdHarness::new("git-status-crlf-only");
+        init_git(&ord, "true");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "a.txt", b"one\ntwo\n", "LF bytes");
+        fs::write(ord.work().join("a.txt"), b"one\r\ntwo\r\n").unwrap();
 
-        let out = ok(sor_command(&sor, &["status"]));
+        let out = ok(ord_command(&ord, &["status"]));
         let text = stdout(&out);
         assert!(
             text.contains("  modified a.txt (line endings only (Git sees no change))\n"),
             "{text}"
         );
-        let diff = git(&sor, ["diff", "--quiet"]);
+        let diff = git(&ord, ["diff", "--quiet"]);
         assert!(
             diff.status.success(),
             "Git's clean conversion removes the CRLF-only difference: {diff:?}"
@@ -50,27 +50,27 @@ mod tests {
 
     #[test]
     fn status_shows_branch_detached_head_and_a_bridge_off_reason() {
-        let sor = Sor::new("git-status-head-state");
-        ok(sor_command(&sor, &["init"]));
-        save(&sor, "base.txt", b"base\n", "base");
-        let prefix = git_prefix(&sor, "HEAD");
+        let ord = OrdHarness::new("git-status-head-state");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "base.txt", b"base\n", "base");
+        let prefix = git_prefix(&ord, "HEAD");
 
-        let attached = ok(sor_command(&sor, &["status"]));
+        let attached = ok(ord_command(&ord, &["status"]));
         let text = stdout(&attached);
         assert!(text.contains("  branch: main\n"), "{text}");
         assert!(text.contains(&format!("  HEAD: {prefix}\n")), "{text}");
 
-        let detach = git(&sor, ["checkout", "-q", "--detach", "HEAD"]);
+        let detach = git(&ord, ["checkout", "-q", "--detach", "HEAD"]);
         assert!(detach.status.success(), "{detach:?}");
-        let detached = ok(sor_command(&sor, &["status"]));
+        let detached = ok(ord_command(&ord, &["status"]));
         let text = stdout(&detached);
         assert!(
             text.contains(&format!("  detached HEAD: {prefix}\n")),
             "{text}"
         );
 
-        let mut missing = sor_command(&sor, &["status"]);
-        missing.env("ORD_GIT", sor.dir().join("missing-git"));
+        let mut missing = ord_command(&ord, &["status"]);
+        missing.env("ORD_GIT", ord.dir().join("missing-git"));
         let missing = ok(missing);
         let text = stdout(&missing);
         assert!(
@@ -83,13 +83,13 @@ mod tests {
 
     #[test]
     fn status_escapes_git_ref_names() {
-        let sor = Sor::new("git-status-escaped-ref");
-        ok(sor_command(&sor, &["init"]));
-        save(&sor, "base.txt", b"base\n", "base");
-        let checkout = git(&sor, ["checkout", "-q", "-b", "feature-é"]);
+        let ord = OrdHarness::new("git-status-escaped-ref");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "base.txt", b"base\n", "base");
+        let checkout = git(&ord, ["checkout", "-q", "-b", "feature-é"]);
         assert!(checkout.status.success(), "{checkout:?}");
 
-        let status = ok(sor_command(&sor, &["status"]));
+        let status = ok(ord_command(&ord, &["status"]));
         let text = stdout(&status);
         assert!(text.contains("  branch: feature-\\xc3\\xa9\n"), "{text}");
         assert!(!text.contains('é'), "{text}");
@@ -97,13 +97,13 @@ mod tests {
 
     #[test]
     fn status_shows_a_pending_index_update() {
-        let sor = Sor::new("git-status-pending-index");
-        ok(sor_command(&sor, &["init"]));
-        save(&sor, "note.txt", b"first\n", "first");
-        let lock = sor.work().join(".git/index.lock");
+        let ord = OrdHarness::new("git-status-pending-index");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "note.txt", b"first\n", "first");
+        let lock = ord.work().join(".git/index.lock");
         fs::write(&lock, b"held by another Git process\n").unwrap();
-        fs::write(sor.work().join("note.txt"), b"second\n").unwrap();
-        let mut save_cmd = sor_command(&sor, &["save", "-m", "second"]);
+        fs::write(ord.work().join("note.txt"), b"second\n").unwrap();
+        let mut save_cmd = ord_command(&ord, &["save", "-m", "second"]);
         save_cmd.env(pqvcs_cli::git::sync::INDEX_RETRY_DELAY_ENV, "0");
         let saved = ok(save_cmd);
         assert!(
@@ -111,7 +111,7 @@ mod tests {
             "{saved:?}"
         );
 
-        let mut status_cmd = sor_command(&sor, &["status"]);
+        let mut status_cmd = ord_command(&ord, &["status"]);
         status_cmd.env(pqvcs_cli::git::sync::INDEX_RETRY_DELAY_ENV, "0");
         let status = ok(status_cmd);
         let text = stdout(&status);
@@ -122,22 +122,22 @@ mod tests {
             "{text}"
         );
         fs::remove_file(&lock).unwrap();
-        ok(sor_command(&sor, &["git", "sync"]));
+        ok(ord_command(&ord, &["git", "sync"]));
     }
 
     #[test]
     fn status_lists_git_sparse_checkout_paths_without_deleting_them() {
-        let sor = Sor::new("git-status-sparse-paths");
-        ok(sor_command(&sor, &["init"]));
-        save(&sor, "keep.txt", b"keep\n", "keep");
-        save(&sor, "outside.txt", b"outside\n", "outside");
+        let ord = OrdHarness::new("git-status-sparse-paths");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "keep.txt", b"keep\n", "keep");
+        save(&ord, "outside.txt", b"outside\n", "outside");
 
-        fs::write(sor.work().join(".git/info/sparse-checkout"), b"keep.txt\n").unwrap();
-        let mark = git(&sor, ["update-index", "--skip-worktree", "outside.txt"]);
+        fs::write(ord.work().join(".git/info/sparse-checkout"), b"keep.txt\n").unwrap();
+        let mark = git(&ord, ["update-index", "--skip-worktree", "outside.txt"]);
         assert!(mark.status.success(), "{mark:?}");
-        fs::remove_file(sor.work().join("outside.txt")).unwrap();
+        fs::remove_file(ord.work().join("outside.txt")).unwrap();
 
-        let status = ok(sor_command(&sor, &["status"]));
+        let status = ok(ord_command(&ord, &["status"]));
         let text = stdout(&status);
         assert!(
             text.contains("  outside Git's sparse checkout:\n"),
@@ -147,28 +147,28 @@ mod tests {
         assert!(!text.contains("deleted outside.txt"), "{text}");
     }
 
-    fn make_drift(sor: &Sor) {
-        ok(sor_command(sor, &["init"]));
-        save(sor, "base.txt", b"base\n", "base");
-        fs::write(sor.work().join("sor-side.txt"), b"ord side\n").unwrap();
-        let mut save = sor_command(sor, &["save", "-m", "ord side"]);
-        save.env("ORD_GIT", sor.dir().join("missing-git"));
+    fn make_drift(ord: &OrdHarness) {
+        ok(ord_command(ord, &["init"]));
+        save(ord, "base.txt", b"base\n", "base");
+        fs::write(ord.work().join("ord-side.txt"), b"ord side\n").unwrap();
+        let mut save = ord_command(ord, &["save", "-m", "ord side"]);
+        save.env("ORD_GIT", ord.dir().join("missing-git"));
         ok(save);
-        fs::write(sor.work().join("git-side.txt"), b"git side\n").unwrap();
-        let add = git(sor, ["add", "git-side.txt"]);
+        fs::write(ord.work().join("git-side.txt"), b"git side\n").unwrap();
+        let add = git(ord, ["add", "git-side.txt"]);
         assert!(add.status.success(), "{add:?}");
-        let commit = git(sor, ["commit", "-q", "-m", "losing git commit"]);
+        let commit = git(ord, ["commit", "-q", "-m", "losing git commit"]);
         assert!(commit.status.success(), "{commit:?}");
-        ok(sor_command(sor, &["git", "sync"]));
+        ok(ord_command(ord, &["git", "sync"]));
     }
 
     #[test]
     fn status_and_log_ops_show_parked_branches_and_sync_ref_changes() {
-        let sor = Sor::new("git-status-parked-log-ops");
-        make_drift(&sor);
-        let prefix = git_prefix(&sor, "refs/sor/parked/main/1");
+        let ord = OrdHarness::new("git-status-parked-log-ops");
+        make_drift(&ord);
+        let prefix = git_prefix(&ord, "refs/sor/parked/main/1");
 
-        let status = ok(sor_command(&sor, &["status"]));
+        let status = ok(ord_command(&ord, &["status"]));
         let text = stdout(&status);
         assert!(
             text.contains(&format!(
@@ -177,7 +177,7 @@ mod tests {
             "{text}"
         );
 
-        let ops = ok(sor_command(&sor, &["log", "--ops"]));
+        let ops = ok(ord_command(&ord, &["log", "--ops"]));
         let text = stdout(&ops);
         assert!(text.contains("git import"), "{text}");
         assert!(text.contains("imported 1 commit"), "{text}");
@@ -188,28 +188,28 @@ mod tests {
 
     #[test]
     fn log_and_who_show_git_ids_and_unverified_git_identities_escaped() {
-        let sor = Sor::new("git-log-unverified");
-        ok(sor_command(&sor, &["init"]));
-        save(&sor, "base.txt", b"base\n", "base");
-        fs::write(sor.work().join("seen.txt"), b"seen in git\n").unwrap();
-        let add = git(&sor, ["add", "seen.txt"]);
+        let ord = OrdHarness::new("git-log-unverified");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "base.txt", b"base\n", "base");
+        fs::write(ord.work().join("seen.txt"), b"seen in git\n").unwrap();
+        let add = git(&ord, ["add", "seen.txt"]);
         assert!(add.status.success(), "{add:?}");
         let message = "imported \u{1b}[31mmessage";
         let mut commit = Command::new("git");
         commit
-            .current_dir(sor.work())
+            .current_dir(ord.work())
             .args(["commit", "-q", "-m", message]);
-        isolate_git(&mut commit, &sor);
+        isolate_git(&mut commit, &ord);
         commit
             .env("GIT_AUTHOR_NAME", "Bad \u{1b}Name")
             .env("GIT_COMMITTER_NAME", "C\u{1b}D");
         let commit = commit.output().unwrap();
         assert!(commit.status.success(), "{commit:?}");
-        let prefix = git_prefix(&sor, "HEAD");
-        ok(sor_command(&sor, &["git", "sync"]));
+        let prefix = git_prefix(&ord, "HEAD");
+        ok(ord_command(&ord, &["git", "sync"]));
 
         for args in [&["log"][..], &["who", "seen.txt"][..]] {
-            let out = ok(sor_command(&sor, args));
+            let out = ok(ord_command(&ord, args));
             let text = stdout(&out);
             let git_id = format!(" git:{prefix} ");
             let row = text
@@ -230,7 +230,7 @@ mod tests {
             assert!(!text.contains('\u{1b}'), "{text}");
         }
 
-        let ops = ok(sor_command(&sor, &["log", "--ops"]));
+        let ops = ok(ord_command(&ord, &["log", "--ops"]));
         let text = stdout(&ops);
         assert!(text.contains("git import"), "{text}");
         assert!(text.contains("imported 1 commit"), "{text}");

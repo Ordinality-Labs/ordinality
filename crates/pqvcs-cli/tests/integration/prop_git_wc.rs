@@ -64,9 +64,9 @@ fn isolate_git_env(env: &mut EnvGuard, home: &Path) {
     env.set("GIT_CONFIG_NOSYSTEM", "1");
     env.set("GIT_ATTR_NOSYSTEM", "1");
     env.set("LC_ALL", "C");
-    env.set("GIT_AUTHOR_NAME", "Sor Test Author");
+    env.set("GIT_AUTHOR_NAME", "Ord Test Author");
     env.set("GIT_AUTHOR_EMAIL", "author@ord.invalid");
-    env.set("GIT_COMMITTER_NAME", "Sor Test Committer");
+    env.set("GIT_COMMITTER_NAME", "Ord Test Committer");
     env.set("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
     env.set("GIT_AUTHOR_DATE", "1234567890 +0000");
     env.set("GIT_COMMITTER_DATE", "1234567890 +0000");
@@ -256,7 +256,7 @@ fn interesting_entries(
         .collect()
 }
 
-fn init_sor(work: &Path, key_dir: &Path) -> (Repo, OpIndex, Signer) {
+fn init_ord(work: &Path, key_dir: &Path) -> (Repo, OpIndex, Signer) {
     let repo = Repo::init(work, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, report) = OpIndex::open(&repo).unwrap();
     assert_eq!(report.discarded_tail_bytes, 0);
@@ -291,7 +291,7 @@ fn init_sor(work: &Path, key_dir: &Path) -> (Repo, OpIndex, Signer) {
     (repo, idx, signer)
 }
 
-fn open_sor(work: &Path, key_dir: &Path) -> (Repo, OpIndex, Signer) {
+fn open_ord(work: &Path, key_dir: &Path) -> (Repo, OpIndex, Signer) {
     let repo = Repo::open(work, LockMode::Write).unwrap();
     let (idx, report) = OpIndex::open(&repo).unwrap();
     assert_eq!(report.discarded_tail_bytes, 0);
@@ -439,7 +439,7 @@ struct FixtureTemplate {
 
 fn probe_child_objects(clean: &Path, probe: &Path, key_dir: &Path, mode: DropMode) {
     copy_dir(clean, probe);
-    let (repo, mut idx, signer) = open_sor(probe, key_dir);
+    let (repo, mut idx, signer) = open_ord(probe, key_dir);
     child_commit(probe, mode);
     import::import(&repo, &mut idx, &signer).unwrap();
     copy_missing(&probe.join(".sor/objects"), &clean.join(".sor/objects"));
@@ -456,7 +456,7 @@ fn make_fixture(key_dir: &Path) -> FixtureTemplate {
 
     prepare_git_fixture(&base, &dir.path().join("link-scratch"));
     {
-        let (repo, mut idx, signer) = init_sor(&base, key_dir);
+        let (repo, mut idx, signer) = init_ord(&base, key_dir);
         scan(&repo, &mut idx, &signer);
         let flat = current_flat(&repo, &idx);
         seed_wc_state(&repo, &flat);
@@ -626,7 +626,7 @@ fn run_case(template: &FixtureTemplate, key_dir: &Path, case: &Case) -> Result<(
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, &template.home);
 
-    let (repo, mut idx, signer) = open_sor(&work, key_dir);
+    let (repo, mut idx, signer) = open_ord(&work, key_dir);
     let property_paths = [
         SYMLINK_ENTRIES[case.symlink].0,
         SUBMODULE_ENTRIES[case.submodule].0,

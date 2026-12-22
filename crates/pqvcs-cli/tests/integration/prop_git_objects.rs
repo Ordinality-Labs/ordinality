@@ -21,22 +21,22 @@ use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 use std::io::Write;
 
-use crate::common::Sor;
+use crate::common::OrdHarness;
 use crate::git_common::{git, isolate_git};
 
 struct ScratchRepo {
-    sor: Sor,
+    ord: OrdHarness,
     format: ObjectFormat,
     fixture_parents: Vec<GitId>,
 }
 
 impl ScratchRepo {
     fn new(format: ObjectFormat) -> Self {
-        let sor = Sor::new(match format {
+        let ord = OrdHarness::new(match format {
             ObjectFormat::Sha1 => "git-objects-sha1",
             ObjectFormat::Sha256 => "git-objects-sha256",
         });
-        let version = git(&sor, ["version"]);
+        let version = git(&ord, ["version"]);
         assert!(version.status.success(), "git version: {version:?}");
         let version_text = String::from_utf8_lossy(&version.stdout);
         let mut parts = version_text
@@ -54,24 +54,24 @@ impl ScratchRepo {
             ObjectFormat::Sha1 => "--object-format=sha1",
             ObjectFormat::Sha256 => "--object-format=sha256",
         };
-        let init = git(&sor, ["init", "--quiet", "--template=", format_arg]);
+        let init = git(&ord, ["init", "--quiet", "--template=", format_arg]);
         assert!(init.status.success(), "git init {format_arg}: {init:?}");
 
-        let writer = LooseWriter::new(sor.work().join(".git").join("objects"), format);
+        let writer = LooseWriter::new(ord.work().join(".git").join("objects"), format);
         let empty_tree = writer
             .write(GitObjectType::Tree, b"")
             .expect("write fixture empty tree");
         let first = write_fixture_commit(&writer, empty_tree.clone(), &[], 0x31);
         let second = write_fixture_commit(&writer, empty_tree, std::slice::from_ref(&first), 0x32);
         Self {
-            sor,
+            ord,
             format,
             fixture_parents: vec![first, second],
         }
     }
 
     fn writer(&self) -> LooseWriter {
-        LooseWriter::new(self.sor.work().join(".git").join("objects"), self.format)
+        LooseWriter::new(self.ord.work().join(".git").join("objects"), self.format)
     }
 }
 
@@ -138,12 +138,12 @@ fn output_summary(output: &Output) -> String {
 fn git_with_stdin(repo: &ScratchRepo, args: &[&str], input: &[u8]) -> Result<Output, String> {
     let mut command = Command::new("git");
     command
-        .current_dir(repo.sor.work())
+        .current_dir(repo.ord.work())
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    isolate_git(&mut command, &repo.sor);
+    isolate_git(&mut command, &repo.ord);
     let mut child = command
         .spawn()
         .map_err(|error| format!("spawn git {args:?}: {error}"))?;
@@ -214,7 +214,7 @@ fn write_and_check(repo: &ScratchRepo, ty: GitObjectType, body: &[u8]) -> Result
         ));
     }
 
-    let type_out = git(&repo.sor, ["cat-file", "-t", hex_id.as_str()]);
+    let type_out = git(&repo.ord, ["cat-file", "-t", hex_id.as_str()]);
     if !type_out.status.success() {
         return Err(format!(
             "git cat-file -t {hex_id} failed: {}",
@@ -231,7 +231,7 @@ fn write_and_check(repo: &ScratchRepo, ty: GitObjectType, body: &[u8]) -> Result
         ));
     }
 
-    let body_out = git(&repo.sor, ["cat-file", ty.as_str(), hex_id.as_str()]);
+    let body_out = git(&repo.ord, ["cat-file", ty.as_str(), hex_id.as_str()]);
     if !body_out.status.success() {
         return Err(format!(
             "git cat-file {} {hex_id} failed: {}",
@@ -276,7 +276,7 @@ fn check_fsck(repo: &ScratchRepo) -> Result<(), String> {
     // Loose objects only: no commit-graph or multi-pack index to verify, so
     // skip the two processes fsck would start for them.
     let out = git(
-        &repo.sor,
+        &repo.ord,
         [
             "-c",
             "core.commitGraph=false",
@@ -304,7 +304,7 @@ fn check_fsck(repo: &ScratchRepo) -> Result<(), String> {
 fn object_path(repo: &ScratchRepo, id: &GitId) -> PathBuf {
     let hex_id = hex::encode(id.bytes());
     let (shard, name) = hex_id.split_at(2);
-    repo.sor
+    repo.ord
         .work()
         .join(".git")
         .join("objects")

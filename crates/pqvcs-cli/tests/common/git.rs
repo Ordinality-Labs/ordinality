@@ -17,20 +17,20 @@ use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use super::{checked_args, Sor};
+use super::{checked_args, OrdHarness};
 
-/// Isolates Git configuration for a Git command or a ord command that runs Git.
-pub fn isolate_git(command: &mut Command, sor: &Sor) {
+/// Isolates Git configuration for a Git command or an ord command that runs Git.
+pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
     command
-        .env("HOME", sor.dir())
-        .env("USERPROFILE", sor.dir())
-        .env("XDG_CONFIG_HOME", sor.dir().join(".config"))
+        .env("HOME", ord.dir())
+        .env("USERPROFILE", ord.dir())
+        .env("XDG_CONFIG_HOME", ord.dir().join(".config"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("LC_ALL", "C")
-        .env("GIT_AUTHOR_NAME", "Sor Test Author")
+        .env("GIT_AUTHOR_NAME", "Ord Test Author")
         .env("GIT_AUTHOR_EMAIL", "author@ord.invalid")
-        .env("GIT_COMMITTER_NAME", "Sor Test Committer")
+        .env("GIT_COMMITTER_NAME", "Ord Test Committer")
         .env("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
     for variable in [
         "GIT_DIR",
@@ -92,29 +92,29 @@ fn git_executable() -> &'static Path {
 }
 
 /// Runs Git in the scratch work tree with isolated config and a fixed identity.
-pub fn git(sor: &Sor, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Output {
+pub fn git(ord: &OrdHarness, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Output {
     let mut command = Command::new(git_executable());
-    command.current_dir(sor.work()).args(args);
-    isolate_git(&mut command, sor);
+    command.current_dir(ord.work()).args(args);
+    isolate_git(&mut command, ord);
     command.output().expect("run Git in the scratch repository")
 }
 
 /// Initializes the scratch Git repository and sets its local core.autocrlf.
-pub fn init_git(sor: &Sor, autocrlf: &str) {
+pub fn init_git(ord: &OrdHarness, autocrlf: &str) {
     LazyLock::force(&GIT_VERSION_VERIFIED);
 
     for args in [
         &["init", "--quiet", "--template="][..],
         &["config", "--local", "core.autocrlf", autocrlf],
     ] {
-        let out = git(sor, args);
+        let out = git(ord, args);
         assert!(out.status.success(), "git {args:?}: {out:?}");
     }
 }
 
-pub fn sor_command(sor: &Sor, args: &[&str]) -> Command {
-    let mut command = sor.command(args);
-    isolate_git(&mut command, sor);
+pub fn ord_command(ord: &OrdHarness, args: &[&str]) -> Command {
+    let mut command = ord.command(args);
+    isolate_git(&mut command, ord);
     command.env_remove("ORD_GIT");
     command
 }
@@ -125,27 +125,27 @@ pub fn ok(mut command: Command) -> Output {
     out
 }
 
-pub fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
-    let out = git(sor, args);
+pub fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
+    let out = git(ord, args);
     assert!(out.status.success(), "git {args:?}: {out:?}");
     out.stdout
 }
 
 /// Runs Git in the scratch work tree with isolated config and `input` piped to
 /// standard input.
-pub fn git_stdin<I, S>(sor: &Sor, args: I, input: &[u8]) -> Output
+pub fn git_stdin<I, S>(ord: &OrdHarness, args: I, input: &[u8]) -> Output
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
     let mut command = Command::new(git_executable());
     command
-        .current_dir(sor.work())
+        .current_dir(ord.work())
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    isolate_git(&mut command, sor);
+    isolate_git(&mut command, ord);
     let mut child = command.spawn().expect("spawn Git with piped input");
     child
         .stdin
@@ -157,16 +157,16 @@ where
 }
 
 /// Runs Git in the scratch work tree, asserts success, and returns trimmed UTF-8 stdout.
-pub fn git_text(sor: &Sor, args: &[&str]) -> String {
-    String::from_utf8(git_ok(sor, args))
+pub fn git_text(ord: &OrdHarness, args: &[&str]) -> String {
+    String::from_utf8(git_ok(ord, args))
         .unwrap()
         .trim()
         .to_owned()
 }
 
 /// Runs `ord` with isolated Git environment and asserts success.
-pub fn sor_ok(sor: &Sor, args: &[&str]) {
-    let mut command = sor_command(sor, args);
+pub fn ord_ok(ord: &OrdHarness, args: &[&str]) {
+    let mut command = ord_command(ord, args);
     checked_args(command.output().unwrap(), args);
 }
 
