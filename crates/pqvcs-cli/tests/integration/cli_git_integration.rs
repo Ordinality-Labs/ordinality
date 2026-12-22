@@ -16,5 +16,6 @@ mod git_commands;
 mod git_common;
 #[cfg(windows)]
 mod git_windows;
+mod m8_evidence;
 mod m8_protected;
 mod proof_verify;

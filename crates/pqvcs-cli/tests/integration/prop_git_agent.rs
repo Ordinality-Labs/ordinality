@@ -25,7 +25,7 @@ use crate::common::fixture::{
     disk_files as read_disk_files, tree_in_view as read_tree_in_view, DiskSkip,
 };
 use crate::common::{binary, checked, inspect_read_only_clean, run_ok, Rng, Sor};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{git, git_executable, init_git, isolate_git};
 use crate::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
 };
@@ -295,7 +295,7 @@ fn decode_text(text: &str) -> String {
 }
 
 fn run_child_git(work: &Path, args: &[&str]) -> Vec<u8> {
-    let output = Command::new("git")
+    let output = Command::new(git_executable())
         .current_dir(work)
         .args(args)
         .output()

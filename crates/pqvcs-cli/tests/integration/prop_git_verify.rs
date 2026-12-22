@@ -46,7 +46,7 @@ use proptest::test_runner::{RngSeed, TestRunner};
 
 use crate::common::fixture::{copy_dir, frames, verify_at, write_frames};
 use crate::common::{Sor, TestDir};
-use crate::git_common::{git, isolate_git};
+use crate::git_common::{git, git_executable, isolate_git};
 
 const CASES: u32 = 100;
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
@@ -145,7 +145,7 @@ fn parents_of(case: &CaseInput, i: usize) -> Vec<usize> {
 
 /// Git in the scratch work tree with `input` on standard input.
 fn git_stdin(sor: &Sor, args: &[&str], input: &[u8]) -> Output {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     command
         .current_dir(sor.work())
         .args(args)

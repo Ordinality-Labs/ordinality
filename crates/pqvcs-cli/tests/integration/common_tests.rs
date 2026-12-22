@@ -5,14 +5,57 @@
 
 mod test_dir_tests {
     use std::ffi::OsStr;
+    use std::num::NonZeroUsize;
     #[cfg(target_os = "linux")]
     use std::path::Path;
 
     #[cfg(target_os = "linux")]
     use crate::common::disk_tmp_requested;
     use crate::common::{
-        disk_tmp_disabled, shard_indices, shard_indices_with_offset, shard_range, Sor, TestDir,
+        disk_tmp_disabled, shard_indices, shard_indices_with_offset, shard_range, workers_from,
+        Sor, TestDir,
     };
+
+    #[test]
+    fn workers_from_defaults_to_one_under_nextest_and_respects_overrides() {
+        let four = NonZeroUsize::new(4);
+        let sixteen = NonZeroUsize::new(16);
+
+        // Under NEXTEST with no valid ORD_TEST_WORKERS override, use 1 worker.
+        assert_eq!(workers_from(None, Some(OsStr::new("1")), four), 1);
+        assert_eq!(workers_from(None, Some(OsStr::new("1")), sixteen), 1);
+        assert_eq!(workers_from(None, Some(OsStr::new("1")), None), 1);
+        assert_eq!(
+            workers_from(Some(OsStr::new("")), Some(OsStr::new("1")), four),
+            1
+        );
+        assert_eq!(
+            workers_from(Some(OsStr::new("0")), Some(OsStr::new("1")), four),
+            1
+        );
+        assert_eq!(
+            workers_from(Some(OsStr::new("invalid")), Some(OsStr::new("1")), four),
+            1
+        );
+
+        // ORD_TEST_WORKERS overrides both nextest and non-nextest defaults.
+        assert_eq!(
+            workers_from(Some(OsStr::new("3")), Some(OsStr::new("1")), four),
+            3
+        );
+        assert_eq!(
+            workers_from(Some(OsStr::new(" 6 ")), Some(OsStr::new("1")), four),
+            6
+        );
+        assert_eq!(workers_from(Some(OsStr::new("12")), None, four), 12);
+
+        // Outside nextest (unset or empty NEXTEST), cap available parallelism at 8.
+        assert_eq!(workers_from(None, None, four), 4);
+        assert_eq!(workers_from(None, Some(OsStr::new("")), four), 4);
+        assert_eq!(workers_from(None, None, sixteen), 8);
+        assert_eq!(workers_from(None, None, NonZeroUsize::new(1)), 1);
+        assert_eq!(workers_from(None, None, None), 4);
+    }
 
     #[test]
     fn disk_tmp_override_parses_truthy_and_falsy_values() {
