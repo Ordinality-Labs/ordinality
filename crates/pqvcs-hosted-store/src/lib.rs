@@ -17,17 +17,15 @@ use std::{fmt, str::FromStr, time::Duration};
 use aws_lc_rs::digest;
 use native_tls::{Certificate, Protocol, TlsConnector};
 use postgres::{config::SslMode, Config as PgConfig};
-use pqvcs_server_core::{
-    error::{BackendError, BackendErrorKind, StorageFailure},
-    floor_custody::FloorStorageFs,
-    hosted_archive::HostedArchiveStore,
-    hosted_enrollment::HostedScope,
+use pqvcs_server_error::{BackendError, BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::{
     seams::{AdapterKind, SeamAdapter},
     storage::{
-        FenceToken, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
-        DEFAULT_MAX_OBJECT_BYTES,
+        FenceToken, FloorStorageFs, HostedArchiveStore, PublishMode, PublishReceipt, StorageFs,
+        StorageObjectMetadata, StoragePath, DEFAULT_MAX_OBJECT_BYTES,
     },
 };
+use pqvcs_wire::hosted_enrollment::HostedScope;
 
 mod pool;
 use pool::{ConnectionPool, DurableTx, PgBackend, PoolSettings, PooledClient};
@@ -1972,7 +1970,7 @@ mod tests {
 
     #[test]
     fn store_new_pre_parses_pg_config_and_tls_connector() {
-        let repo = pqvcs_server_core::hosted_enrollment::HostedRepositoryIdentity::new(
+        let repo = pqvcs_wire::hosted_enrollment::HostedRepositoryIdentity::new(
             [1u8; 16],
             1,
             b"sha-384".to_vec(),
@@ -2098,7 +2096,7 @@ mod tests {
             16,
         )
         .expect("valid config");
-        let repository = pqvcs_server_core::hosted_enrollment::HostedRepositoryIdentity::new(
+        let repository = pqvcs_wire::hosted_enrollment::HostedRepositoryIdentity::new(
             [0x11; 16],
             1,
             b"sha-384".to_vec(),

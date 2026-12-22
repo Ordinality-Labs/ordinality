@@ -2,11 +2,11 @@
 //! All timestamps are logical fixture time; no test sleeps or reads a wall clock.
 
 use pqvcs_hosted_service::LifecycleWorker;
-use pqvcs_server_core::hosted_archive::ExportArtifact;
-use pqvcs_server_core::hosted_enrollment::HostedGrant;
-use pqvcs_server_core::hosted_exit::{verify_export_portable, TrustedServiceTime};
-use pqvcs_server_core::hosted_scope::{HostOutcome, HostedCaller};
-use pqvcs_server_core::time::TimeIntervalMs;
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_archive::ExportArtifact;
+use pqvcs_server_hosted::hosted_exit::{verify_export_portable, TrustedServiceTime};
+use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller};
+use pqvcs_wire::hosted_enrollment::HostedGrant;
 
 mod support;
 
@@ -41,7 +41,7 @@ fn m8_lifecycle_checked_intervals_gate_freeze_release_expiry_and_purge() {
             )
             .unwrap(),
     );
-    let decoded = pqvcs_server_core::hosted_archive::verify_export_inventory(&export).unwrap();
+    let decoded = pqvcs_server_hosted::hosted_archive::verify_export_inventory(&export).unwrap();
     assert_eq!(decoded.proof_ids, vec![receipt.proof_id]);
     assert_eq!(decoded.proof_sets.len(), 1);
     assert_eq!(decoded.proof_sets[0].objects.len(), input.objects.len() + 1);
@@ -316,7 +316,7 @@ fn m8_lifecycle_interrupted_purge_resumes_without_duplication_or_resurrection() 
         .bytes
         .clone();
     let service =
-        pqvcs_server_core::hosted_archive::HostedArchiveService::decode_state_snapshot(&snapshot)
+        pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(&snapshot)
             .unwrap();
     assert!(matches!(
         service.read_proof_set(
@@ -425,23 +425,23 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
             .unwrap(),
     );
 
-    let decoded = pqvcs_server_core::hosted_archive::verify_export_inventory(&artifact).unwrap();
+    let decoded = pqvcs_server_hosted::hosted_archive::verify_export_inventory(&artifact).unwrap();
     assert_eq!(decoded.proof_ids, vec![receipt.proof_id]);
     let replay = verify_export_portable(&artifact.bytes, &produced().trust_anchors).unwrap();
     assert_eq!(replay.proof_ids, vec![receipt.proof_id]);
     assert!(matches!(
         verify_export_portable(
             &artifact.bytes,
-            &pqvcs_server_core::change_proof::ProofTrustAnchors::empty(),
+            &pqvcs_server_proofs::change_proof::ProofTrustAnchors::empty(),
         ),
-        Err(pqvcs_server_core::hosted_exit::HostedExitError::PortableReplayRefused(_))
+        Err(pqvcs_server_hosted::hosted_exit::HostedExitError::PortableReplayRefused(_))
     ));
 
     let mut altered_package = artifact.bytes.clone();
     let last = altered_package.len() - 1;
     altered_package[last] ^= 1;
     assert!(
-        pqvcs_server_core::hosted_archive::verify_export_inventory(&ExportArtifact {
+        pqvcs_server_hosted::hosted_archive::verify_export_inventory(&ExportArtifact {
             receipt: artifact.receipt.clone(),
             bytes: altered_package,
         })
@@ -449,7 +449,7 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
     );
     let mut false_receipt = artifact.clone();
     false_receipt.receipt.object_count += 1;
-    assert!(pqvcs_server_core::hosted_archive::verify_export_inventory(&false_receipt).is_err());
+    assert!(pqvcs_server_hosted::hosted_archive::verify_export_inventory(&false_receipt).is_err());
 
     let snapshot = worker
         .store_mut()
@@ -459,10 +459,10 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
         .bytes
         .clone();
     assert!(
-        pqvcs_server_core::hosted_archive::HostedArchiveService::decode_state_snapshot(&snapshot)
+        pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(&snapshot)
             .is_ok()
     );
-    assert!(snapshot.starts_with(pqvcs_server_core::hosted_archive::STATE_SNAPSHOT_V2_TAG));
+    assert!(snapshot.starts_with(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG));
     let proof_bytes = produced().proof_bytes.as_slice();
     assert!(
         snapshot
@@ -478,7 +478,7 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
     let mut rebuilt = snapshot;
     rebuilt[digest_offset] ^= 1;
     assert!(
-        pqvcs_server_core::hosted_archive::HostedArchiveService::decode_state_snapshot(&rebuilt)
+        pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(&rebuilt)
             .is_err()
     );
 }
@@ -560,13 +560,13 @@ mod f2_transactional_lifecycle {
         HostedAuditReplay, HostedStateStore, JournalSnapshot, PendingResolution, StateCommit,
         StateSnapshot,
     };
-    use pqvcs_server_core::change_proof::sha384;
-    use pqvcs_server_core::error::StorageFailure;
-    use pqvcs_server_core::hosted_archive::HostedArchiveStore;
-    use pqvcs_server_core::hosted_enrollment::HostedScope;
-    use pqvcs_server_core::hosted_operations::{AuditAction, AuditChain, AuditEvent};
-    use pqvcs_server_core::storage::{FenceToken, StoragePath};
+    use pqvcs_server_error::StorageFailure;
+    use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
+    use pqvcs_server_hosted::hosted_archive::HostedArchiveStore;
+    use pqvcs_server_ops::hosted_operations::{AuditAction, AuditChain, AuditEvent};
+    use pqvcs_server_proofs::change_proof::sha384;
     use pqvcs_server_sim::SimArchiveStore;
+    use pqvcs_wire::hosted_enrollment::HostedScope;
 
     #[derive(Debug, Default)]
     struct SharedTxLifecycleState {
@@ -1475,7 +1475,7 @@ mod f2_transactional_lifecycle {
         scope: &HostedScope,
         padding_bytes: usize,
         label: &str,
-    ) -> pqvcs_server_core::hosted_archive::ProofSetInput {
+    ) -> pqvcs_server_hosted::hosted_archive::ProofSetInput {
         let mut proof_input = input(scope);
         let mut payload = vec![0x5a_u8; padding_bytes];
         for (idx, b) in label.as_bytes().iter().enumerate() {
@@ -1486,10 +1486,10 @@ mod f2_transactional_lifecycle {
         let object_id = sha384(&payload);
         proof_input
             .objects
-            .push(pqvcs_server_core::hosted_archive::ArchiveObjectInput {
+            .push(pqvcs_server_hosted::hosted_archive::ArchiveObjectInput {
                 name: format!("objects/{label}.bin"),
-                kind: pqvcs_server_core::hosted_archive::ArchiveObjectKind::Policy,
-                class: pqvcs_server_core::hosted_enrollment::EvidenceClass::DependencyObjects,
+                kind: pqvcs_server_hosted::hosted_archive::ArchiveObjectKind::Policy,
+                class: pqvcs_wire::hosted_enrollment::EvidenceClass::DependencyObjects,
                 object_id,
                 bytes: payload,
                 in_declared_closure: false,
@@ -1507,10 +1507,10 @@ mod f2_transactional_lifecycle {
         v2_bytes: &[u8],
         store: &SharedTxLifecycleStore,
     ) -> Vec<u8> {
-        use pqvcs_server_core::rec_codec::{put_b, put_n, put_u64, Reader};
+        use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
         let mut reader = Reader::new(v2_bytes);
         reader
-            .tag(pqvcs_server_core::hosted_archive::STATE_SNAPSHOT_V2_TAG)
+            .tag(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG)
             .expect("v2 tag");
 
         let mut out = Vec::new();
@@ -1754,7 +1754,7 @@ mod f2_transactional_lifecycle {
         ));
 
         let v2_after = upgraded_store.state_bytes();
-        assert!(v2_after.starts_with(pqvcs_server_core::hosted_archive::STATE_SNAPSHOT_V2_TAG));
+        assert!(v2_after.starts_with(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG));
         assert!(
             v2_after.len() < v1_bytes.len(),
             "v2 snapshot ({} B) should be smaller than legacy v1 ({} B)",
@@ -1783,7 +1783,7 @@ mod f2_transactional_lifecycle {
             HostOutcome::DenyScope
         ));
         let decoded_service =
-            pqvcs_server_core::hosted_archive::HostedArchiveService::decode_state_snapshot(
+            pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(
                 &v2_after,
             )
             .unwrap();
@@ -1836,7 +1836,7 @@ mod f2_transactional_lifecycle {
 
         // 20 MiB of archived proofs committed, yet state snapshot stays < 64 KiB.
         let snapshot = store.state_bytes();
-        assert!(snapshot.starts_with(pqvcs_server_core::hosted_archive::STATE_SNAPSHOT_V2_TAG));
+        assert!(snapshot.starts_with(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG));
         assert!(
             snapshot.len() < 65_536,
             "state snapshot should stay < 64 KiB for 20 MiB archived proofs, got {} bytes",
@@ -2025,7 +2025,7 @@ mod f2_transactional_lifecycle {
         assert!(!store.is_export_published(&fixture.scope, export.receipt.export_digest));
 
         let service =
-            pqvcs_server_core::hosted_archive::HostedArchiveService::decode_state_snapshot(
+            pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(
                 &store.state_bytes(),
             )
             .unwrap();
@@ -2110,7 +2110,7 @@ mod f2_transactional_lifecycle {
         );
 
         // Committed retries via TransactionCoordinator perform 0 decode_state_snapshot calls.
-        let decodes_before = pqvcs_server_core::hosted_archive::state_snapshot_decode_count();
+        let decodes_before = pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count();
         set_ctx(&mut worker, "c1", &fixture1.scope, b"rc-arch-1");
         assert!(matches!(
             worker
@@ -2139,7 +2139,7 @@ mod f2_transactional_lifecycle {
                 .unwrap(),
             HostOutcome::InertRetry(_)
         ));
-        let decodes_after = pqvcs_server_core::hosted_archive::state_snapshot_decode_count();
+        let decodes_after = pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count();
         assert_eq!(
             decodes_after - decodes_before,
             0,
@@ -2237,7 +2237,7 @@ mod f2_transactional_lifecycle {
         }
         let dl_total_us = dl_start.elapsed().as_micros();
 
-        let decodes_before = pqvcs_server_core::hosted_archive::state_snapshot_decode_count();
+        let decodes_before = pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count();
         let retry_start = Instant::now();
         for _ in 0..50 {
             set_ctx(&mut worker, "bench-client", &fixture.scope, b"bench-arch-0");
@@ -2255,7 +2255,7 @@ mod f2_transactional_lifecycle {
         }
         let retry_total_us = retry_start.elapsed().as_micros();
         let decodes_delta =
-            pqvcs_server_core::hosted_archive::state_snapshot_decode_count() - decodes_before;
+            pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count() - decodes_before;
         assert_eq!(decodes_delta, 0);
 
         let first10_avg = archive_durations_us[..10].iter().sum::<u128>() / 10;
