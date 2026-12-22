@@ -102,7 +102,7 @@ def extract_job_property(job_block: list[str], key: str) -> str | None:
     return None
 
 
-def extract_pull_request_trigger_block(text: str) -> list[str]:
+def extract_trigger_block(text: str, trigger_name: str) -> list[str]:
     lines = text.splitlines()
     on_idx = None
     for idx, line in enumerate(lines):
@@ -113,13 +113,44 @@ def extract_pull_request_trigger_block(text: str) -> list[str]:
         raise AssertionError("missing top-level on: section in workflow")
 
     on_block = extract_indented_block(lines, on_idx, 0)
-    pr_pattern = re.compile(r"^(?P<indent> +)pull_request:\s*(?:#.*)?$")
+    trigger_pattern = re.compile(
+        rf"^(?P<indent> +){re.escape(trigger_name)}:\s*(?:#.*)?$"
+    )
     for idx, line in enumerate(on_block):
-        match = pr_pattern.match(line)
+        match = trigger_pattern.match(line)
         if not match:
             continue
         return extract_indented_block(on_block, idx, len(match.group("indent")))
-    raise AssertionError("missing pull_request trigger under on:")
+    raise AssertionError(f"missing {trigger_name} trigger under on:")
+
+
+def extract_pull_request_trigger_block(text: str) -> list[str]:
+    return extract_trigger_block(text, "pull_request")
+
+
+def extract_trigger_paths(trigger_block: list[str]) -> list[str]:
+    inline_re = re.compile(r"^\s+paths:\s*\[(?P<items>[^\]]*)\]\s*(?:#.*)?$")
+    block_re = re.compile(r"^(?P<indent>\s+)paths:\s*(?:#.*)?$")
+    for idx, line in enumerate(trigger_block):
+        inline_match = inline_re.match(line)
+        if inline_match:
+            return [
+                strip_yaml_scalar(item)
+                for item in inline_match.group("items").split(",")
+                if item.strip()
+            ]
+        block_match = block_re.match(line)
+        if block_match:
+            paths_block = extract_indented_block(
+                trigger_block, idx, len(block_match.group("indent"))
+            )
+            paths: list[str] = []
+            for item_line in paths_block:
+                stripped = item_line.strip()
+                if stripped.startswith("- "):
+                    paths.append(strip_yaml_scalar(stripped[2:]))
+            return paths
+    return []
 
 
 def extract_trigger_branches(pr_block: list[str]) -> list[str]:
@@ -276,7 +307,7 @@ def _sample_compliant_ruleset() -> dict:
             {
                 "type": "required_status_checks",
                 "parameters": {
-                    "strict_required_status_checks_policy": False,
+                    "strict_required_status_checks_policy": True,
                     "do_not_enforce_on_create": False,
                     "required_status_checks": [
                         {
@@ -298,6 +329,26 @@ class RulesetSyncContractTest(unittest.TestCase):
     def test_compliant_ruleset_has_no_drift(self) -> None:
         ruleset = _sample_compliant_ruleset()
         self.assertEqual(ruleset_sync.find_ruleset_drift(ruleset), [])
+
+    def test_drift_detected_when_strict_status_checks_policy_is_disabled(self) -> None:
+        for bad_value in (False, None):
+            with self.subTest(strict_policy=bad_value):
+                drifted = _sample_compliant_ruleset()
+                drifted["rules"][2]["parameters"][
+                    "strict_required_status_checks_policy"
+                ] = bad_value
+                drift = ruleset_sync.find_ruleset_drift(drifted)
+                joined = "\n".join(drift)
+                self.assertIn("strict_required_status_checks_policy", joined)
+                self.assertIn("expected True", joined)
+                self.assertIn(f"got {bad_value!r}", joined)
+
+        missing = _sample_compliant_ruleset()
+        del missing["rules"][2]["parameters"]["strict_required_status_checks_policy"]
+        drift = ruleset_sync.find_ruleset_drift(missing)
+        joined = "\n".join(drift)
+        self.assertIn("strict_required_status_checks_policy", joined)
+        self.assertIn("expected True, got None", joined)
 
     def test_drift_detected_for_missing_checks_and_missing_integration_id(self) -> None:
         drifted = _sample_compliant_ruleset()
@@ -350,7 +401,7 @@ class RulesetSyncContractTest(unittest.TestCase):
             {
                 "type": "required_status_checks",
                 "parameters": {
-                    "strict_required_status_checks_policy": True,
+                    "strict_required_status_checks_policy": False,
                     "do_not_enforce_on_create": True,
                     "required_status_checks": [
                         {"context": "check (linux)"},
@@ -392,6 +443,21 @@ class RulesetSyncContractTest(unittest.TestCase):
         # Resulting payload satisfies drift check
         self.assertEqual(ruleset_sync.find_ruleset_drift(payload), [])
 
+    def test_build_payload_creates_strict_status_checks_rule_when_missing(self) -> None:
+        live = _sample_compliant_ruleset()
+        live["rules"] = [
+            {"type": "deletion"},
+            {"type": "non_fast_forward"},
+        ]
+        payload = ruleset_sync.build_ruleset_update_payload(live)
+        status_rule = next(
+            r for r in payload["rules"] if r["type"] == "required_status_checks"
+        )
+        self.assertIs(
+            status_rule["parameters"]["strict_required_status_checks_policy"], True
+        )
+        self.assertEqual(ruleset_sync.find_ruleset_drift(payload), [])
+
     def test_cli_verify_fails_clearly_when_required_token_env_missing(self) -> None:
         stderr = io.StringIO()
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -407,6 +473,7 @@ class RulesetSyncContractTest(unittest.TestCase):
 
     def test_cli_verify_reports_drift_and_repair_command(self) -> None:
         drifted = _sample_compliant_ruleset()
+        drifted["rules"][2]["parameters"]["strict_required_status_checks_policy"] = False
         drifted["rules"][2]["parameters"]["required_status_checks"] = [
             {"context": "check (linux)"},
             {"context": "check (windows)"},
@@ -423,6 +490,8 @@ class RulesetSyncContractTest(unittest.TestCase):
 
         self.assertEqual(exit_code, 1)
         output = stderr.getvalue()
+        self.assertIn("strict_required_status_checks_policy", output)
+        self.assertIn("Expected strict_required_status_checks_policy: True", output)
         self.assertIn("Gitleaks secret scan", output)
         self.assertIn("Privacy & hygiene guard", output)
         self.assertIn("python3 scripts/automation/ruleset_sync.py --apply", output)
@@ -441,9 +510,11 @@ class RulesetSyncContractTest(unittest.TestCase):
 
         self.assertEqual(exit_code, 0)
         self.assertIn("matches contract", stdout.getvalue())
+        self.assertIn("strict_required_status_checks_policy=True", stdout.getvalue())
 
     def test_cli_apply_sends_put_payload_and_verifies_result(self) -> None:
         drifted = _sample_compliant_ruleset()
+        drifted["rules"][2]["parameters"]["strict_required_status_checks_policy"] = False
         drifted["rules"][2]["parameters"]["required_status_checks"] = [
             {"context": "check (linux)"},
             {"context": "check (windows)"},
@@ -468,9 +539,23 @@ class RulesetSyncContractTest(unittest.TestCase):
         put_payload = captured_calls[1][1]
         self.assertIsNotNone(put_payload)
         self.assertEqual(ruleset_sync.find_ruleset_drift(put_payload), [])
+        self.assertIn("strict_required_status_checks_policy=True", stdout.getvalue())
 
     def test_ruleset_drift_workflow_is_read_only_and_uses_audit_token(self) -> None:
         text = RULESET_DRIFT_WORKFLOW.read_text(encoding="utf-8")
+        push_block = extract_trigger_block(text, "push")
+        self.assertEqual(extract_trigger_branches(push_block), ["main"])
+        self.assertEqual(
+            extract_trigger_paths(push_block),
+            [
+                "scripts/automation/ruleset_sync.py",
+                ".github/workflows/ruleset-drift.yml",
+                ".mergify.yml",
+                ".github/workflows/check.yml",
+                ".github/workflows/gitleaks.yml",
+                ".github/workflows/privacy-guard.yml",
+            ],
+        )
         self.assertIn("schedule:", text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("contents: read", text)
