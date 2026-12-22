@@ -108,16 +108,69 @@ pub fn git(ord: &OrdHarness, args: impl IntoIterator<Item = impl AsRef<OsStr>>) 
     command.output().expect("run Git in the scratch repository")
 }
 
-/// Initializes the scratch Git repository and sets its local core.autocrlf.
-pub fn init_git(ord: &OrdHarness, autocrlf: &str) {
+/// Initializes the scratch Git repository on `branch` with an empty template
+/// directory, spawning a single `git init` subprocess.
+pub fn init_git_on_branch(ord: &OrdHarness, branch: &str) {
     verify_git_version();
 
-    for args in [
-        &["init", "--quiet", "--template="][..],
-        &["config", "--local", "core.autocrlf", autocrlf],
-    ] {
-        let out = git(ord, args);
-        assert!(out.status.success(), "git {args:?}: {out:?}");
+    let args = ["init", "--quiet", "--template=", "-b", branch];
+    let out = git(ord, args);
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// Appends raw Git config text directly to `.git/config` in `ord.work()`.
+pub fn append_git_config(ord: &OrdHarness, config: &str) {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+
+    OpenOptions::new()
+        .append(true)
+        .open(ord.work().join(".git/config"))
+        .expect("open scratch .git/config")
+        .write_all(config.as_bytes())
+        .expect("append scratch .git/config");
+}
+
+/// Initializes the scratch Git repository on `main` and sets its local
+/// `core.autocrlf` without spawning a second `git config` subprocess.
+pub fn init_git(ord: &OrdHarness, autocrlf: &str) {
+    init_git_on_branch(ord, "main");
+    append_git_config(ord, &format!("\n[core]\n\tautocrlf = {autocrlf}\n"));
+}
+
+/// A pre-initialized repository directory kept read-only after creation so
+/// parallel cases within a shard can copy its worktree and share its key
+/// directories instead of spawning per-case initialization subprocesses.
+pub struct RepoTemplate {
+    ord: OrdHarness,
+}
+
+impl RepoTemplate {
+    /// Builds a clean template repository in a fresh isolated environment.
+    pub fn new(name: &str, init: impl FnOnce(&OrdHarness)) -> Self {
+        let ord = OrdHarness::new(name);
+        init(&ord);
+        Self { ord }
+    }
+
+    /// Builds a clean template repository sharing `keys`'s key directories.
+    pub fn sharing_keys(name: &str, keys: &OrdHarness, init: impl FnOnce(&OrdHarness)) -> Self {
+        let ord = OrdHarness::sharing_keys(name, keys);
+        init(&ord);
+        Self { ord }
+    }
+
+    /// The underlying read-only template environment.
+    pub fn ord(&self) -> &OrdHarness {
+        &self.ord
+    }
+
+    /// Instantiates a fresh case environment by copying the template worktree
+    /// and sharing the template's key directories.
+    pub fn instantiate(&self, name: &str) -> OrdHarness {
+        let ord = OrdHarness::sharing_keys(name, &self.ord);
+        super::fixture::copy_dir(&self.ord.work(), &ord.work());
+        ord
     }
 }
 

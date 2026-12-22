@@ -20,6 +20,7 @@ std::thread_local! {
 #[cfg(test)]
 fn record_tree_budget_read() {
     TREE_BUDGET_READS.with(|count| count.set(count.get().saturating_add(1)));
+    super::record_checkout_move_git_tree_read_if_active();
 }
 
 #[cfg(test)]
