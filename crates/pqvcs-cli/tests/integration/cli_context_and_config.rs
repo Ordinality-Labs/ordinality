@@ -570,3 +570,67 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
     assert_eq!(before, after, ".sor/config must remain unchanged on errors");
     assert_no_config_temps(&sor.work());
 }
+
+#[test]
+fn config_supports_mutable_hook_keys_and_validates_values() {
+    let sor = Sor::new("config-hooks");
+    let init = sor.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    // Defaults: pre_save_hook is null/empty, git_pre_commit_hook is false.
+    let get_git = sor.run(["config", "get", "git_pre_commit_hook"]);
+    assert_eq!(get_git.status.code(), Some(0), "{}", stderr(&get_git));
+    assert_eq!(stdout(&get_git), "false\n");
+
+    let get_hook_json = sor.run(["config", "get", "pre_save_hook", "--json"]);
+    assert_eq!(
+        get_hook_json.status.code(),
+        Some(0),
+        "{}",
+        stderr(&get_hook_json)
+    );
+    assert_eq!(
+        stdout(&get_hook_json),
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"config get\",\"ok\":true,\"data\":{\"key\":\"pre_save_hook\",\"value\":null,\"mutable\":true}}\n"
+    );
+
+    // Set and read back both keys.
+    let set_hook = sor.run(["config", "set", "pre_save_hook", "echo ok"]);
+    assert_eq!(set_hook.status.code(), Some(0), "{}", stderr(&set_hook));
+    assert_eq!(stdout(&set_hook), "pre_save_hook = echo ok\n");
+
+    let set_git = sor.run(["config", "set", "git_pre_commit_hook", "true"]);
+    assert_eq!(set_git.status.code(), Some(0), "{}", stderr(&set_git));
+    assert_eq!(stdout(&set_git), "git_pre_commit_hook = true\n");
+
+    let list_json = sor.run(["config", "list", "--json"]);
+    assert_eq!(list_json.status.code(), Some(0), "{}", stderr(&list_json));
+    let list_text = stdout(&list_json);
+    assert!(
+        list_text.contains("\"pre_save_hook\":\"echo ok\""),
+        "{list_text}"
+    );
+    assert!(
+        list_text.contains("\"git_pre_commit_hook\":true"),
+        "{list_text}"
+    );
+
+    // Invalid values are rejected without corrupting config.
+    let bad_bool = sor.run(["config", "set", "git_pre_commit_hook", "yes"]);
+    assert_eq!(bad_bool.status.code(), Some(1));
+    let bad_cmd = sor.run(["config", "set", "pre_save_hook", "   "]);
+    assert_eq!(bad_cmd.status.code(), Some(1));
+
+    // Unset restores defaults and omits optional lines from rendered config.
+    let unset_hook = sor.run(["config", "unset", "pre_save_hook"]);
+    assert_eq!(unset_hook.status.code(), Some(0), "{}", stderr(&unset_hook));
+    let unset_git = sor.run(["config", "unset", "git_pre_commit_hook"]);
+    assert_eq!(unset_git.status.code(), Some(0), "{}", stderr(&unset_git));
+    assert_eq!(stdout(&unset_git), "git_pre_commit_hook = false\n");
+
+    let disk = fs::read(sor.work().join(".sor/config")).unwrap();
+    let parsed = Config::parse(&disk).unwrap();
+    assert_eq!(parsed.pre_save_hook, None);
+    assert!(!parsed.git_pre_commit_hook);
+    assert_no_config_temps(&sor.work());
+}

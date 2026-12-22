@@ -8,6 +8,7 @@ mod cli_git_export;
 mod cli_git_import;
 mod cli_git_status_log;
 mod cli_git_verify;
+mod cli_hooks;
 mod cli_hosted;
 mod cli_init;
 mod cli_integrate;

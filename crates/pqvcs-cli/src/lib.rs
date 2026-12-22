@@ -28,6 +28,7 @@ pub mod error;
 pub(crate) mod executable;
 pub mod git;
 pub(crate) mod helpers;
+pub mod hooks;
 pub mod json;
 pub mod keys;
 pub mod ops;
