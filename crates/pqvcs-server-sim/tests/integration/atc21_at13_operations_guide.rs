@@ -24,7 +24,7 @@ use pqvcs_server_core::operations_guide::{
     OPERATIONS_GUIDE_EXECUTION_SCHEMA_VERSION, OPERATIONS_GUIDE_SCHEMA_VERSION,
 };
 use pqvcs_server_core::{StorageFailure, StorageFs, StoragePath};
-use pqvcs_server_sim::{SimFs, SimStorageCounts, SimStorageFs};
+use pqvcs_server_sim::{SimFs, SimStorageFs};
 
 use crate::at06_at18_warm_artifact::{fixture as warm_fixture, run as verify_warm_fixture};
 use crate::at18_at19_witness_intake_reconciliation::{
@@ -41,11 +41,7 @@ fn sha384(bytes: &[u8]) -> [u8; 48] {
         .expect("SHA-384 is 48 bytes")
 }
 
-fn mutation_delta(before: SimStorageCounts, after: SimStorageCounts) -> u64 {
-    (after.create_exclusive - before.create_exclusive)
-        + (after.publish - before.publish)
-        + (after.sync_dir - before.sync_dir)
-}
+use crate::common::storage::mutation_delta;
 
 fn automation() -> OperationsAutomation {
     OperationsAutomation::new(
@@ -361,18 +357,7 @@ impl ExportOperation for ArchiveExportOperation {
     }
 }
 
-fn export_floor() -> CertainFloor {
-    CertainFloor {
-        floor_fence: 9,
-        pinned_hwm: pqvcs_server_core::group_boundary::Tuple {
-            count: 7,
-            end: 700,
-            root: vec![0x51; 48],
-        },
-        quorum_operators: 3,
-        intersection_operators: 2,
-    }
-}
+use crate::common::operations::export_floor;
 
 fn seeded_export(
     answers: Vec<Result<FloorEvidence, OperationsProbeError>>,

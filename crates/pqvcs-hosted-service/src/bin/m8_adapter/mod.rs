@@ -10,6 +10,8 @@ pub(crate) mod restore;
 pub(crate) mod review;
 pub(crate) mod rollout;
 pub(crate) mod store;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub(crate) mod witness;
 
 use serde_json::Value;
