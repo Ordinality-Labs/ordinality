@@ -83,10 +83,12 @@ pub struct GitConfig {
 
 /// Reads the effective Git configuration for the repository.
 pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
+    super::colocate::validate_git_dir(git.git_dir())?;
     let cache_path = repo.dir().join("git").join("config-cache");
     let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
     if let Some(cache) = read_cache(&cache_path) {
         if cache.version == git.version() && cache_key_matches(&cache, &binary) {
+            super::colocate::validate_supported_layout(&cache.config)?;
             return Ok(cache.config);
         }
     }
@@ -122,7 +124,7 @@ pub(crate) fn probe_uncached(git: &Git, root: &Path) -> Result<ProbedConfig, Cli
     let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
     // Refuse non-regular or oversized `.git/config` before invoking Git, which
     // would otherwise block indefinitely on a FIFO or read unbounded config.
-    check_repo_config_regular(git.git_dir())?;
+    check_repo_config_regular(git.git_dir(), super::colocate::is_colocated_at(root))?;
     // A fresh reading first lets Git discover the repository itself, so its
     // ownership check can refuse a repository owned by someone else.
     git.check_discovery()?;
@@ -140,6 +142,7 @@ pub(crate) fn probe_uncached(git: &Git, root: &Path) -> Result<ProbedConfig, Cli
     let files = config_files(&entries, root)?;
     let candidates = config_candidates(git.exe());
     let config = effective_config(&entries)?;
+    super::colocate::validate_supported_layout(&config)?;
     Ok(ProbedConfig {
         cache: Cache {
             version,
@@ -176,18 +179,28 @@ pub(crate) fn cached_version(root: &Path, exe: &Path) -> Option<(u32, u32, u32)>
 /// Reads a still-valid cached configuration without starting Git. The cache
 /// ties its version to the Git binary's file key, so an unchanged binary and
 /// unchanged configuration inputs make the cached version the binary's
-/// version. Returns `None` when anything does not match; the caller can then
-/// use [`read`] for a fresh reading.
-pub(crate) fn read_cache_valid(repo: &Repo) -> Option<GitConfig> {
+/// version. Returns `Ok(None)` when anything does not match; the caller can
+/// then use [`read`] for a fresh reading. Fails closed if `.git` is invalid or
+/// the cached configuration describes an unsupported layout.
+pub(crate) fn read_cache_valid(repo: &Repo) -> Result<Option<GitConfig>, CliError> {
+    super::colocate::validate_dot_git(repo.root())?;
     let cache_path = repo.dir().join("git").join("config-cache");
-    let cache = read_cache(&cache_path)?;
+    let Some(cache) = read_cache(&cache_path) else {
+        return Ok(None);
+    };
     if let Some(selected) = super::binary::selected_executable() {
         if selected != cache.binary.path {
-            return None;
+            return Ok(None);
         }
     }
-    let binary = stat_key(&cache.binary.path).ok()?;
-    cache_key_matches(&cache, &binary).then_some(cache.config)
+    let Ok(binary) = stat_key(&cache.binary.path) else {
+        return Ok(None);
+    };
+    if !cache_key_matches(&cache, &binary) {
+        return Ok(None);
+    }
+    super::colocate::validate_supported_layout(&cache.config)?;
+    Ok(Some(cache.config))
 }
 
 /// Whether the non-version parts of a cache key still match the filesystem
@@ -214,7 +227,10 @@ fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
 /// refuse a repository owned by someone else before any repository-controlled
 /// configuration is processed.
 pub fn read_uncached(git: &Git) -> Result<GitConfig, CliError> {
-    check_repo_config_regular(git.git_dir())?;
+    check_repo_config_regular(
+        git.git_dir(),
+        super::colocate::is_colocated_at(git.work_tree()),
+    )?;
     git.check_discovery()?;
     let output = git.run(
         &[
@@ -225,7 +241,9 @@ pub fn read_uncached(git: &Git) -> Result<GitConfig, CliError> {
         ],
         b"",
     )?;
-    effective_config(&parse_config_output(&output)?)
+    let config = effective_config(&parse_config_output(&output)?)?;
+    super::colocate::validate_supported_layout(&config)?;
+    Ok(config)
 }
 
 /// One NUL-terminated origin/key/value pair in `git config -z` output.
@@ -627,11 +645,19 @@ fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
     }
 }
 
-/// Validates `.git/config` is a bounded regular file before invoking Git.
-pub(crate) fn check_repo_config_regular(git_dir: &Path) -> Result<(), CliError> {
+/// Verifies that `git_dir` is a real local directory and `.git/config` is a
+/// bounded regular file (refusing missing `.git/config` when `require_exists`
+/// is true, i.e., for an already-colocated repository).
+pub(crate) fn check_repo_config_regular(
+    git_dir: &Path,
+    require_exists: bool,
+) -> Result<(), CliError> {
+    super::colocate::validate_git_dir(git_dir)?;
     let path = git_dir.join("config");
     match read_bounded(&path, MAX_GIT_CONFIG_BYTES) {
-        Ok(BoundedFile::Bytes(_) | BoundedFile::NotFound) => Ok(()),
+        Ok(BoundedFile::Bytes(_)) => Ok(()),
+        Ok(BoundedFile::NotFound) if !require_exists => Ok(()),
+        Ok(BoundedFile::NotFound) => Err(CliError::GitData(".git/config is missing")),
         Ok(BoundedFile::NotRegular) => Err(CliError::GitData(".git/config is not a regular file")),
         Ok(BoundedFile::TooLarge) => Err(CliError::GitData(".git/config exceeds size limit")),
         Err(source) => Err(io_err(&path, source)),
