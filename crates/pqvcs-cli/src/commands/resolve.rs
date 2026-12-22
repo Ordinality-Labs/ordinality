@@ -1721,4 +1721,5 @@ fn render_resolved(paths: &[Vec<u8>], how: &str, report: Option<&CheckoutReport>
 }
 
 #[cfg(test)]
+#[path = "resolve_tests.rs"]
 mod tests;

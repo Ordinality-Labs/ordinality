@@ -28,21 +28,21 @@ fn batch_path(path: &Path) -> String {
 /// invocation fails loudly, proving whether a later cache read ran Git.
 fn cached_probe_git(dir: &Path, real: &Path, marker: &Path) -> PathBuf {
     #[cfg(not(windows))]
-    let unix = format!(
-        "#!/bin/sh\nif [ -e {} ]; then\n    echo 'wrapper disabled' >&2\n    exit 42\nfi\nexec {} \"$@\"\n",
-        shell_quote(marker),
-        shell_quote(real)
-    );
+        let unix = format!(
+            "#!/bin/sh\nif [ -e {} ]; then\n    echo 'wrapper disabled' >&2\n    exit 42\nfi\nexec {} \"$@\"\n",
+            shell_quote(marker),
+            shell_quote(real)
+        );
     #[cfg(not(windows))]
     let windows = String::new();
     #[cfg(windows)]
     let unix = String::new();
     #[cfg(windows)]
-    let windows = format!(
-        "@echo off\r\nif exist \"{}\" (\r\n  echo wrapper disabled 1>&2\r\n  exit /b 42\r\n)\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
-        batch_path(marker),
-        batch_path(real)
-    );
+        let windows = format!(
+            "@echo off\r\nif exist \"{}\" (\r\n  echo wrapper disabled 1>&2\r\n  exit /b 42\r\n)\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
+            batch_path(marker),
+            batch_path(real)
+        );
     fake_git(dir, "git-probe", &unix, &windows)
 }
 
@@ -50,19 +50,19 @@ fn cached_probe_git(dir: &Path, real: &Path, marker: &Path) -> PathBuf {
 /// writes `probe` if `config` is ever invoked.
 fn ownership_refusing_git(dir: &Path, probe: &Path) -> PathBuf {
     #[cfg(not(windows))]
-    let unix = format!(
-        "#!/bin/sh\nfor arg in \"$@\"; do\n    if [ \"$arg\" = version ]; then\n        echo 'git version 2.40.0'\n        exit 0\n    fi\n    if [ \"$arg\" = rev-parse ]; then\n        echo 'fatal: unsafe repository' >&2\n        exit 128\n    fi\n    if [ \"$arg\" = config ]; then\n        echo reached > {}\n        exit 0\n    fi\ndone\nexit 0\n",
-        shell_quote(probe)
-    );
+        let unix = format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n    if [ \"$arg\" = version ]; then\n        echo 'git version 2.40.0'\n        exit 0\n    fi\n    if [ \"$arg\" = rev-parse ]; then\n        echo 'fatal: unsafe repository' >&2\n        exit 128\n    fi\n    if [ \"$arg\" = config ]; then\n        echo reached > {}\n        exit 0\n    fi\ndone\nexit 0\n",
+            shell_quote(probe)
+        );
     #[cfg(not(windows))]
     let windows = String::new();
     #[cfg(windows)]
     let unix = String::new();
     #[cfg(windows)]
-    let windows = format!(
-        "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"rev-parse\" (\r\n  echo fatal: unsafe repository 1>&2\r\n  exit /b 128\r\n)\r\nif \"%~1\"==\"config\" (\r\n  echo reached>\"{}\"\r\n  exit /b 0\r\n)\r\nshift\r\ngoto scan\r\n",
-        batch_path(probe)
-    );
+        let windows = format!(
+            "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"rev-parse\" (\r\n  echo fatal: unsafe repository 1>&2\r\n  exit /b 128\r\n)\r\nif \"%~1\"==\"config\" (\r\n  echo reached>\"{}\"\r\n  exit /b 0\r\n)\r\nshift\r\ngoto scan\r\n",
+            batch_path(probe)
+        );
     fake_git(dir, "git", &unix, &windows)
 }
 

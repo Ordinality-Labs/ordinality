@@ -44,60 +44,9 @@ fn print_warning(message: &str) {
     eprintln!("ord: warning: {message}");
 }
 
-enum FastFilesRead {
-    State(GitState),
-    Fallback {
-        git_dir: std::path::PathBuf,
-        format: ObjectFormat,
-    },
-    Skipped,
-}
-
-fn fast_files_state_with_mapping(
-    repo: &Repo,
-    format: pqvcs_kernel::git::ObjectFormat,
-    mapping: Option<&Mapping>,
-) -> FastFilesRead {
-    let git_dir = repo.root().join(".git");
-    if !git_dir.is_dir() {
-        return FastFilesRead::Skipped;
-    }
-    let Ok(BoundedFile::Bytes(config)) =
-        read_bounded(&git_dir.join("config"), MAX_GIT_CONFIG_BYTES)
-    else {
-        return FastFilesRead::Skipped;
-    };
-    let lower = config.to_ascii_lowercase();
-    if lower
-        .windows(b"refstorage".len())
-        .any(|w| w == b"refstorage")
-        && lower.windows(b"reftable".len()).any(|w| w == b"reftable")
-    {
-        return FastFilesRead::Skipped;
-    }
-    match refs::read_files_state_fast(&git_dir, format, mapping) {
-        Ok(Some(state)) => FastFilesRead::State(state),
-        Ok(None) => FastFilesRead::Fallback { git_dir, format },
-        Err(_) => FastFilesRead::Skipped,
-    }
-}
-
-#[cfg(test)]
-fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
-    match fast_files_state_with_mapping(repo, format, None) {
-        FastFilesRead::State(state) => Some(state),
-        FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
-    }
-}
-
-fn same_git_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
-    a == b
-        || std::fs::canonicalize(a)
-            .ok()
-            .zip(std::fs::canonicalize(b).ok())
-            .is_some_and(|(ca, cb)| ca == cb)
-}
-
+#[path = "import_fast_state.rs"]
+mod fast_files;
+use fast_files::{fast_files_state_with_mapping, same_git_dir, FastFilesRead};
 fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
