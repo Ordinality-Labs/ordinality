@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
-use pqvcs_server_core::error::{BackendError, BackendErrorKind, StorageFailure};
-use pqvcs_server_core::storage::{FenceToken, StoragePath};
+use pqvcs_server_error::{BackendError, BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
 
 use crate::pool::DurableTx;
 use crate::{
@@ -121,6 +121,13 @@ pub struct CommitInput {
     pub outbox: Vec<Vec<u8>>,
     /// Quota charges evaluated and persisted atomically.
     pub quota: Vec<QuotaCharge>,
+    /// Optional append-only journal entry inserted at `next_revision` inside the
+    /// same atomic transaction. `None` preserves existing full-state behavior.
+    pub journal_entry: Option<Vec<u8>>,
+    /// Optional legacy snapshot events migrated atomically into
+    /// `pqvcs_hosted_store.journal` at sequences `1..=len` on the first
+    /// journaled transactional commit. Empty for steady-state commits.
+    pub journal_backfill: Vec<Vec<u8>>,
 }
 
 /// Complete fenced operation input.
@@ -585,6 +592,24 @@ fn validate_commit(commit: &CommitInput) -> Result<(), &'static str> {
             return Err("duplicate quota resource");
         }
     }
+    if let Some(entry) = &commit.journal_entry {
+        if entry.is_empty() || entry.len() > MAX_RECORD_BYTES {
+            return Err("journal entry boundary");
+        }
+    }
+    if !commit.journal_backfill.is_empty() {
+        if commit.journal_entry.is_none() {
+            return Err("journal backfill requires journal entry");
+        }
+        if (commit.journal_backfill.len() as u64) > commit.expected_revision {
+            return Err("journal backfill revision boundary");
+        }
+        for entry in &commit.journal_backfill {
+            if entry.is_empty() || entry.len() > MAX_RECORD_BYTES {
+                return Err("journal backfill entry boundary");
+            }
+        }
+    }
     Ok(())
 }
 
@@ -677,6 +702,10 @@ fn receipt_for(
         preimage.extend_from_slice(digest);
     }
     put_len_prefixed(&mut preimage, &commit.result);
+    if let Some(entry) = &commit.journal_entry {
+        preimage.extend_from_slice(b"pqvcs/hosted-store/tx-journal/v1\0");
+        preimage.extend_from_slice(&sha384(entry));
+    }
     let effect_digest = sha384(&preimage);
     FencedCommitReceipt {
         revision,
@@ -738,6 +767,19 @@ fn validate_commit_store(commit: &CommitInput) -> Result<(), StorageFailure> {
         }
         if !resources.insert(charge.resource.as_slice()) {
             return Err(StorageFailure::BoundsExceeded);
+        }
+    }
+    if let Some(entry) = &commit.journal_entry {
+        check_record(entry)?;
+    }
+    if !commit.journal_backfill.is_empty() {
+        if commit.journal_entry.is_none()
+            || (commit.journal_backfill.len() as u64) > commit.expected_revision
+        {
+            return Err(StorageFailure::BoundsExceeded);
+        }
+        for entry in &commit.journal_backfill {
+            check_record(entry)?;
         }
     }
     Ok(())
@@ -905,6 +947,44 @@ impl PgHostedStore {
             || state_row.get::<_, Vec<u8>>(2) != commit.state
         {
             return Err(CORRUPT);
+        }
+        if let Some(entry) = &commit.journal_entry {
+            let seq_bytes = receipt.revision.to_be_bytes();
+            let journal_row = fresh
+                .query_opt(
+                    "SELECT payload FROM pqvcs_hosted_store.journal WHERE scope_key=$1 AND subject=$2 AND sequence=$3",
+                    &[&&self.scope_key[..], &intent.subject, &&seq_bytes[..]],
+                )?
+                .ok_or(CORRUPT)?;
+            let stored_entry: Vec<u8> = journal_row.get(0);
+            if stored_entry != *entry {
+                return Err(CORRUPT);
+            }
+        }
+        if !commit.journal_backfill.is_empty() {
+            let sequences: Vec<Vec<u8>> = (1..=commit.journal_backfill.len() as u64)
+                .map(|seq| seq.to_be_bytes().to_vec())
+                .collect();
+            let rows = fresh.query(
+                "SELECT sequence,payload FROM pqvcs_hosted_store.journal WHERE scope_key=$1 AND subject=$2 AND sequence=ANY($3::bytea[])",
+                &[&&self.scope_key[..], &intent.subject, &sequences],
+            )?;
+            let mut stored_backfill = BTreeMap::new();
+            for row in rows {
+                stored_backfill.insert(
+                    decode_u64(&row.get::<_, Vec<u8>>(0))?,
+                    row.get::<_, Vec<u8>>(1),
+                );
+            }
+            if stored_backfill.len() != commit.journal_backfill.len() {
+                return Err(CORRUPT);
+            }
+            for (index, expected) in commit.journal_backfill.iter().enumerate() {
+                let seq = (index as u64) + 1;
+                if stored_backfill.get(&seq) != Some(expected) {
+                    return Err(CORRUPT);
+                }
+            }
         }
         if !objects.is_empty() {
             let paths: Vec<Vec<u8>> = objects
@@ -1087,6 +1167,39 @@ impl PgHostedStore {
                     &commit.state,
                 ],
             )?;
+        }
+        if !commit.journal_backfill.is_empty() {
+            let sequences: Vec<Vec<u8>> = (1..=commit.journal_backfill.len() as u64)
+                .map(|seq| seq.to_be_bytes().to_vec())
+                .collect();
+            let inserted = tx.execute(
+                "INSERT INTO pqvcs_hosted_store.journal(scope_key,subject,sequence,payload) \
+                 SELECT $1,$2,u.sequence,u.payload \
+                 FROM unnest($3::bytea[],$4::bytea[]) AS u(sequence,payload)",
+                &[
+                    &&scope_key[..],
+                    &intent.subject,
+                    &sequences,
+                    &commit.journal_backfill,
+                ],
+            )?;
+            if inserted as usize != commit.journal_backfill.len() {
+                return Err(CORRUPT);
+            }
+        }
+        if let Some(entry) = &commit.journal_entry {
+            let inserted = tx.execute(
+                "INSERT INTO pqvcs_hosted_store.journal(scope_key,subject,sequence,payload) VALUES($1,$2,$3,$4)",
+                &[
+                    &&scope_key[..],
+                    &intent.subject,
+                    &&next_revision.to_be_bytes()[..],
+                    entry,
+                ],
+            )?;
+            if inserted != 1 {
+                return Err(CORRUPT);
+            }
         }
 
         let revision_i64 = i64_exact(next_revision)?;
@@ -1282,7 +1395,7 @@ impl FencedTransactionStore for PgHostedStore {
         match self.publish_bytes(
             path,
             bytes,
-            pqvcs_server_core::storage::PublishMode::NoReplace,
+            pqvcs_server_foundation::storage::PublishMode::NoReplace,
         ) {
             Ok(receipt) => Ok(ImmutableWriteReceipt {
                 digest,
@@ -1490,6 +1603,8 @@ mod tests {
             audit: b"audit".to_vec(),
             outbox: vec![b"outbox-1".to_vec()],
             quota: Vec::new(),
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         }
     }
 
@@ -1516,6 +1631,7 @@ mod tests {
         intents: BTreeMap<Vec<u8>, MemoryIntent>,
         subjects: BTreeMap<Vec<u8>, Vec<u8>>,
         states: BTreeMap<Vec<u8>, (u64, u64, Vec<u8>)>,
+        journal: BTreeMap<(Vec<u8>, u64), Vec<u8>>,
         quota: BTreeMap<Vec<u8>, u64>,
         audit: Vec<Vec<u8>>,
         outbox: Vec<Vec<u8>>,
@@ -1761,6 +1877,16 @@ mod tests {
                 intent.subject.clone(),
                 (revision, fence, commit.state.clone()),
             );
+            for (idx, legacy_entry) in commit.journal_backfill.iter().enumerate() {
+                self.journal.insert(
+                    (intent.subject.clone(), (idx as u64) + 1),
+                    legacy_entry.clone(),
+                );
+            }
+            if let Some(entry) = &commit.journal_entry {
+                self.journal
+                    .insert((intent.subject.clone(), revision), entry.clone());
+            }
             self.audit.push(commit.audit.clone());
             self.outbox.extend(commit.outbox.clone());
             self.subjects
@@ -2128,6 +2254,57 @@ mod tests {
         assert!(TRANSACTION_SCHEMA_SQL.contains("effect_digest"));
         assert!(TRANSACTION_SCHEMA_SQL.contains("reservation_fence"));
         assert!(TRANSACTION_SCHEMA_SQL.contains("reserved_at"));
+    }
+
+    #[test]
+    fn m8_transaction_journal_entry_persists_atomically_and_binds_effect_digest() {
+        let mut coordinator = coordinator();
+        let mut req_without = test_request("enroll", "req-plain", "subject-a", 1, 0, 0, b"head-1");
+        let mut req_with = test_request("enroll", "req-journal", "subject-b", 1, 0, 0, b"head-1");
+        req_with.commit.journal_entry = Some(b"event-1".to_vec());
+
+        let plain = coordinator.execute(req_without.clone()).unwrap();
+        let journaled = coordinator.execute(req_with.clone()).unwrap();
+        assert_eq!(plain.receipt.state_digest, journaled.receipt.state_digest);
+        assert_ne!(
+            plain.receipt.effect_digest, journaled.receipt.effect_digest,
+            "journal_entry must cryptographically bind into effect_digest"
+        );
+
+        let (store, _) = coordinator_mut_parts(&mut coordinator);
+        assert_eq!(
+            store.journal.get(&(b"subject-b".to_vec(), 1)),
+            Some(&b"event-1".to_vec())
+        );
+        assert!(!store.journal.contains_key(&(b"subject-a".to_vec(), 1)));
+
+        // Empty journal entry is rejected before touching the store.
+        req_without.intent.request_id = b"req-empty-journal".to_vec();
+        req_without.commit.expected_revision = 1;
+        req_without.commit.expected_fence = plain.receipt.fence;
+        req_without.commit.journal_entry = Some(Vec::new());
+        assert_eq!(
+            coordinator.execute(req_without),
+            Err(TransactionFailure::InvalidInput("journal entry boundary"))
+        );
+
+        // Backfill without journal_entry is rejected.
+        let mut req_bad_backfill = test_request(
+            "enroll",
+            "req-bad-backfill",
+            "subject-b",
+            2,
+            1,
+            1,
+            b"head-2",
+        );
+        req_bad_backfill.commit.journal_backfill = vec![b"legacy".to_vec()];
+        assert_eq!(
+            coordinator.execute(req_bad_backfill),
+            Err(TransactionFailure::InvalidInput(
+                "journal backfill requires journal entry"
+            ))
+        );
     }
 
     fn coordinator_mut_parts(

@@ -6,6 +6,9 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[lib]
+doctest = false
+
 [features]
 default = ["mldsa-context"]
 mldsa-context = ["pqvcs-kernel/mldsa-context"]
@@ -15,7 +18,13 @@ aws-lc-rs.workspace = true
 pqvcs-hosted-net.workspace = true
 pqvcs-hosted-store.workspace = true
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
-pqvcs-server-core.workspace = true
+pqvcs-server-error.workspace = true
+pqvcs-server-foundation.workspace = true
+pqvcs-server-hosted.workspace = true
+pqvcs-server-identity.workspace = true
+pqvcs-server-ops.workspace = true
+pqvcs-server-proofs.workspace = true
+pqvcs-wire.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]

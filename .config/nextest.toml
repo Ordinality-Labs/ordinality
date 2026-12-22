@@ -112,22 +112,28 @@ inherits = "ci"
 status-level = "pass"
 
 [test-groups]
-windows-subprocess-heavy = { max-threads = 2 }
-windows-ord-property = { max-threads = 2 }
+windows-subprocess-heavy = { max-threads = 3 }
+windows-ord-property = { max-threads = 3 }
 
 # Dedicated CI profile for Windows heavy property shards. Bounds Git subprocess
-# property suites to two concurrent slots (`windows-subprocess-heavy`) and
-# non-Git `ord` subprocess property suites to two concurrent slots
+# property suites to three concurrent slots (`windows-subprocess-heavy`) and
+# non-Git `ord` subprocess property suites to three concurrent slots
 # (`windows-ord-property`) with one internal worker each (ORD_TEST_WORKERS=1)
 # so NTFS temp-directory contention stays bounded on 4-vCPU runners while
-# lighter property and in-memory modules utilize remaining CPU slots.
+# leaving an unreserved slot for fast non-property tests to backfill.
 [profile.ci-windows-shard]
 inherits = "ci"
+
+# Promote late-finishing heavy property modules to top priority on Windows
+# shards so they start immediately instead of queueing behind shorter tests.
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_index|prop_no_escape)::/)'
+priority = 100
 
 # Start heavy non-sharded Git import tests early in their assigned shard so
 # they backfill the non-property slots instead of landing in the shard tail.
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(git::import::tests|cli_git_import)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(git::import::tests|cli_git_import|unit_git_import)::/)'
 priority = 80
 
 [[profile.ci-windows-shard.overrides]]

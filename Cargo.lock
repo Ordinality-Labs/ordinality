@@ -99,30 +99,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
-name = "bit-set"
-version = "0.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56d87354e4229f54a44f7bf2435906a4656dba36026ab6eaca629a2c436a691c"
-dependencies = [
- "bit-vec 0.10.2",
-]
-
-[[package]]
 name = "bit-vec"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
 dependencies = [
- "serde",
-]
-
-[[package]]
-name = "bit-vec"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0"
-dependencies = [
- "borsh",
  "serde",
 ]
 
@@ -139,30 +120,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "43e7eabd7bc4da18c621ff9b7b3c6709f373bc4894616cdc37a72d4cf98b5e88"
 dependencies = [
  "hybrid-array",
-]
-
-[[package]]
-name = "borsh"
-version = "1.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "553c5d846a6ba5150c65e3b1b8ec073bcf1abc20f9b7220de384a4443ea4e20a"
-dependencies = [
- "borsh-derive",
- "bytes",
- "cfg_aliases",
-]
-
-[[package]]
-name = "borsh-derive"
-version = "1.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12cdfe656708a01f89b451a7d36466e6fe6c414de0aa18fc54f864f6f9ca9f56"
-dependencies = [
- "once_cell",
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]
@@ -200,12 +157,6 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
-
-[[package]]
-name = "cfg_aliases"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "chacha20"
@@ -368,12 +319,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
-name = "equivalent"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
-
-[[package]]
 name = "errno"
 version = "0.3.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -406,12 +351,6 @@ name = "find-msvc-tools"
 version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
-
-[[package]]
-name = "fnv"
-version = "1.0.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "foreign-types"
@@ -505,12 +444,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hashbrown"
-version = "0.17.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
-
-[[package]]
 name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -538,16 +471,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "typenum",
-]
-
-[[package]]
-name = "indexmap"
-version = "2.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
-dependencies = [
- "equivalent",
- "hashbrown",
 ]
 
 [[package]]
@@ -906,18 +829,28 @@ dependencies = [
  "aws-lc-rs",
  "clap",
  "fs-mac-unicode",
+ "getrandom 0.4.3",
  "hex",
  "pqvcs-cli",
+ "pqvcs-dev-feature-unify",
  "pqvcs-hosted-net",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-wire",
  "proptest",
+ "rand",
  "rustix",
  "thiserror",
  "unicode-normalization",
  "windows-sys 0.101.0",
  "zeroize",
+]
+
+[[package]]
+name = "pqvcs-dev-feature-unify"
+version = "0.1.0"
+dependencies = [
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -934,8 +867,9 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "pqvcs-kernel",
- "pqvcs-server-core",
+ "pqvcs-server-proofs",
  "pqvcs-server-qualification",
+ "pqvcs-wire",
  "serde_json",
 ]
 
@@ -967,8 +901,14 @@ dependencies = [
  "pqvcs-hosted-net",
  "pqvcs-hosted-store",
  "pqvcs-kernel",
- "pqvcs-server-core",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-hosted",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops",
+ "pqvcs-server-proofs",
  "pqvcs-server-sim",
+ "pqvcs-wire",
  "rcgen",
  "rustix",
  "serde_json",
@@ -983,7 +923,9 @@ dependencies = [
  "native-tls",
  "postgres",
  "postgres-native-tls",
- "pqvcs-server-core",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-wire",
  "serde_json",
 ]
 
@@ -996,8 +938,9 @@ dependencies = [
  "crc32c",
  "fastcdc",
  "hex",
- "pqvcs-kernel",
+ "pqvcs-dev-feature-unify",
  "proptest",
+ "rand",
  "rustix",
  "thiserror",
  "zeroize",
@@ -1007,9 +950,10 @@ dependencies = [
 name = "pqvcs-keystore"
 version = "0.1.0"
 dependencies = [
+ "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
- "pqvcs-keystore",
  "proptest",
+ "rand",
  "rustix",
  "thiserror",
  "zeroize",
@@ -1023,14 +967,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "pqvcs-server-admission"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-server-concealment",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-governance",
+ "pqvcs-server-hosted",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops",
+ "pqvcs-server-proofs",
+ "pqvcs-server-qualification",
+ "pqvcs-wire",
+ "pqvcs-wire-test-support",
+ "serde_json",
+]
+
+[[package]]
+name = "pqvcs-server-concealment"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-identity",
+ "pqvcs-wire",
+ "pqvcs-wire-test-support",
+]
+
+[[package]]
 name = "pqvcs-server-core"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "pqvcs-kernel",
+ "pqvcs-server-admission",
+ "pqvcs-server-concealment",
  "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-governance",
+ "pqvcs-server-hosted",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops",
+ "pqvcs-server-proofs",
  "pqvcs-server-qualification",
  "pqvcs-wire",
+ "pqvcs-wire-test-support",
  "serde_json",
  "zeroize",
 ]
@@ -1038,6 +1021,90 @@ dependencies = [
 [[package]]
 name = "pqvcs-server-error"
 version = "0.1.0"
+
+[[package]]
+name = "pqvcs-server-foundation"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-error",
+ "pqvcs-wire",
+ "pqvcs-wire-test-support",
+]
+
+[[package]]
+name = "pqvcs-server-governance"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-kernel",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops",
+ "pqvcs-server-qualification",
+ "pqvcs-wire",
+ "pqvcs-wire-test-support",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "pqvcs-server-hosted"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-kernel",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops",
+ "pqvcs-server-proofs",
+ "pqvcs-wire",
+ "pqvcs-wire-test-support",
+ "serde_json",
+]
+
+[[package]]
+name = "pqvcs-server-identity"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-wire",
+ "pqvcs-wire-test-support",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "pqvcs-server-ops"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "crc32c",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-wire",
+ "pqvcs-wire-test-support",
+ "serde_json",
+]
+
+[[package]]
+name = "pqvcs-server-proofs"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-kernel",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops",
+ "pqvcs-server-qualification",
+ "pqvcs-wire",
+ "pqvcs-wire-test-support",
+ "serde_json",
+]
 
 [[package]]
 name = "pqvcs-server-qualification"
@@ -1064,9 +1131,11 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "hex",
+ "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "proptest",
+ "rand",
  "thiserror",
  "zeroize",
 ]
@@ -1077,17 +1146,13 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "pqvcs-server-error",
+ "pqvcs-wire-test-support",
  "serde_json",
 ]
 
 [[package]]
-name = "proc-macro-crate"
-version = "3.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
-dependencies = [
- "toml_edit",
-]
+name = "pqvcs-wire-test-support"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"
@@ -1104,8 +1169,6 @@ version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0"
 dependencies = [
- "bit-set",
- "bit-vec 0.10.2",
  "bitflags",
  "chacha20",
  "core_detect",
@@ -1113,16 +1176,8 @@ dependencies = [
  "rand",
  "rand_xorshift",
  "regex-syntax",
- "rusty-fork",
- "tempfile",
  "unarray",
 ]
-
-[[package]]
-name = "quick-error"
-version = "1.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1d01941d82fa2ab50be1e79e6714289dd7cde78eba4c074bc5a4374f650dfe0"
 
 [[package]]
 name = "quote"
@@ -1277,18 +1332,6 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
-
-[[package]]
-name = "rusty-fork"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc6bf79ff24e648f6da1f8d1f011e9cac26491b619e6b9280f2b47f1774e6ee2"
-dependencies = [
- "fnv",
- "quick-error",
- "tempfile",
- "wait-timeout",
-]
 
 [[package]]
 name = "schannel"
@@ -1587,36 +1630,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "toml_datetime"
-version = "1.1.3+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49"
-dependencies = [
- "serde_core",
-]
-
-[[package]]
-name = "toml_edit"
-version = "0.25.21+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88497dab46de5bf343ec66b05c251e48c6213f3e9170c70a70a823f7abe886a4"
-dependencies = [
- "indexmap",
- "toml_datetime",
- "toml_parser",
- "winnow",
-]
-
-[[package]]
-name = "toml_parser"
-version = "1.1.7+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
-dependencies = [
- "winnow",
-]
-
-[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1672,15 +1685,6 @@ name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
-
-[[package]]
-name = "wait-timeout"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11"
-dependencies = [
- "libc",
-]
 
 [[package]]
 name = "wasi"
@@ -1886,15 +1890,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
-name = "winnow"
-version = "1.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1906,7 +1901,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
 dependencies = [
- "bit-vec 0.9.1",
+ "bit-vec",
  "time",
 ]
 

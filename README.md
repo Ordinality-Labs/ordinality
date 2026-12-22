@@ -85,8 +85,9 @@ replace Git, your forge, or your artifact-signing pipeline.
 
 ## Command reference
 
-The `ord` CLI ships 19 local commands covering everyday version control,
-history editing, agent attribution, portable proofs, and Git colocation.
+The `ord` CLI ships 21 local commands covering everyday version control,
+history editing, agent attribution, portable proofs, offline hosted controls,
+and Git colocation.
 
 ### Repository and everyday workflow
 
@@ -95,6 +96,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord init` | Create an Ordinality repository in the current or target directory (colocated with Git by default, or standalone with `--no-git`). |
 | `ord status` | Show what changed in the working copy. |
 | `ord save` | Describe the current change and start a new one. |
+| `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
 | `ord restore` | Take files back from another revision. |
 | `ord undo` | Take back the last operation—or an entire agent run via `ord undo --run <prefix>`—files included. |
 | `ord config` | Inspect or update repository configuration. |
@@ -115,6 +117,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | --- | --- |
 | `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect recorded runs (`list`, `show`). |
 | `ord proof` | Create, warrant, inspect, or offline-verify portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
+| `ord hosted` | Manage strictly local, offline hosted-enrollment state, publisher trust, and policy/sync controls (never contacts a server). |
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord who` | Show this computer's device key, or who changed a path. |
 
@@ -143,8 +146,9 @@ history editing, agent attribution, portable proofs, and Git colocation.
   not hardware-backed keys.
 - `pqvcs-sign` signatures do not yet have a witnessed transparency log, trusted
   timestamp, revocation mechanism, or completeness proof.
-- The default composite profile is not represented as CNSA 2.0 compliant, and
-  no FIPS-validated build or cryptographic certification is offered.
+- Neither the default composite profile nor the strict ML-DSA-87 profile is
+  represented as CNSA 2.0 compliant, and no FIPS-validated build or
+  cryptographic certification is offered.
 - macOS is not a supported platform for native local CLI builds in this
   preview. Linux and Windows-specific behavior is implemented, and macOS
   evaluators can run the Linux CLI inside the evaluation container below, but
@@ -258,6 +262,32 @@ pwsh scripts/install-hooks.ps1  # Windows
 ```
 
 ## Disposable-repository quickstart
+
+### Five-minute agent-proof demo
+
+After building `ord` with `cargo build --locked --release -p pqvcs-cli -p pqvcs-sign`,
+run the automated five-minute Ordinality Proof demo in one command (requires
+Python 3):
+
+```bash
+# Linux
+bash scripts/m5-demo-contract.sh
+```
+
+```powershell
+# Native Windows PowerShell
+pwsh scripts/m5-demo-contract.ps1
+```
+
+The runner automatically detects `target/release/ord` (or `target\release\ord.exe`
+on Windows) and falls back to `target/debug/ord` when no release build is present;
+pass `--ord <path>` or set `ORD_BIN` to override the binary. It runs entirely
+locally in a temporary Git-colocated repository with disposable software keys,
+draft file formats, and no server or daemon—exercising an in-scope agent change
+with a portable proof receipt, an out-of-scope refusal (`ERR_ACW_SCOPE`) with
+zero durable or Git mutations, and offline copied-bundle verification. See
+[`docs/m5/demand-test-kit.md`](docs/m5/demand-test-kit.md) for the presenter
+walkthrough and archive options.
 
 ### Linux shell
 
@@ -400,9 +430,15 @@ resulting history offline against byte-exact golden vectors.
 
 ## Technical documentation
 
+Browse the [documentation hub](docs/README.md) for a topic-indexed guide to all
+user documentation, draft format specifications, and archived engineering
+directories, or jump directly to a guide below:
+
 - [Five-minute proof demo and demand-test kit](docs/m5/demand-test-kit.md)
 - [Local CLI user guide](docs/m2/README.md)
 - [Git colocation user guide](docs/m3/README.md)
+- [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md)
+- [Local proof bundles and offline hosted controls guide](docs/guides/proofs-and-hosted.md)
 - [Signing CLI user guide](docs/onramp/README.md)
 - [Core file-format specification](docs/format-spec/README.md)
 - [Local history formats](docs/m2/format.md)

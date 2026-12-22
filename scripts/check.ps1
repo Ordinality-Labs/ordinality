@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-ActiveUnitsFile <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-ActiveUnitsFile <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -9,6 +9,8 @@
 #                 tests on every check; checkpoint tasks use the full run.
 #                 Also runs at most 16 cases per property test (PROPTEST_CASES),
 #                 since Linux CI runs the full counts on every PR.
+#   -Worker       local static checks plus targeted nextest runs with
+#                 PROPTEST_CASES=16, not full CI (counterpart of check.sh --worker).
 #   -CiBuild      build the workspace nextest archive at -ArchiveFile for
 #                 Windows CI shards (or the FaultTests archive when combined
 #                 with -CiLane FaultTests).
@@ -34,6 +36,7 @@
 param(
     [string]$Features = "",
     [switch]$Quick,
+    [switch]$Worker,
     [switch]$CiBuild,
     [switch]$CiStatic,
     [ValidateSet("", "FaultTests", "NoDefaultTests", "E5")]
@@ -43,7 +46,9 @@ param(
     [ValidateRange(1, [int]::MaxValue)]
     [int]$CiShardCount = 4,
     [string]$ArchiveFile = "",
-    [string]$ActiveUnitsFile = ""
+    [string]$ActiveUnitsFile = "",
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$WorkerArgs = @()
 )
 
 $isFaultBuild = ($CiBuild -and $CiLane -eq "FaultTests")
@@ -64,6 +69,13 @@ if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
 }
 if ($Quick -and ($CiBuild -or $CiStatic -or $CiLane -ne "")) {
     throw "-Quick cannot be used with -CiBuild, -CiStatic, or -CiLane."
+}
+if ($Worker -and ($Quick -or $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0)) {
+    throw "-Worker cannot be combined with other mode flags."
+}
+if ($Worker -and ($WorkerArgs.Count -eq 0 -or -not (Get-Command cargo-nextest -ErrorAction SilentlyContinue))) {
+    [Console]::Error.WriteLine("Worker checks require cargo-nextest and explicit test arguments (e.g. -p pqvcs-cli -E 'test(prop_verify)').")
+    exit 2
 }
 if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
     throw "-ArchiveFile requires -CiBuild (optionally with -CiLane FaultTests) or -CiShard <1-N> (optionally with -CiLane FaultTests and -CiShardCount <N>)."
@@ -251,7 +263,7 @@ function Test-SccacheLive([string]$ExePath) {
 }
 
 try {
-    if ($Quick -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "16" }
+    if (($Quick -or $Worker) -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "16" }
     if ($env:CI -and $null -eq $originalIncremental) { $env:CARGO_INCREMENTAL = "0" }
 
     # Put Git's real binary first on PATH. The Git\cmd launcher starts a second
@@ -431,13 +443,18 @@ try {
     # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
         Format = "static"
+        FileSizeRatchet = "static"
         BuildFirewall = "static"
         ClippyDefault = "static"
         ClippyFaultHostedClient = "static"
         ClippyNoDefault = "static"
         StandaloneFormat = "static"
+        CliDocsCoverage = "static"
         M5Corpus = "static"
         M8Lab = "static"
+        ArtifactSchemas = "static"
+        CheckFmtTests = "static"
+        DocHonesty = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
         CargoDeny = "static"
@@ -448,8 +465,11 @@ try {
     }
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
+        if ($Worker) {
+            return ($name -in @("Format", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
+        }
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab")) {
+            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
                 return $false
             }
             return $true
@@ -751,7 +771,12 @@ try {
     }
 
     if (Test-StepEnabled "Format") {
-        Step "cargo fmt --check" { cargo fmt --all -- --check }
+        $pythonCommand = Resolve-PythonCommand "the parallel rustfmt check"
+        Step "cargo fmt --check" { & $pythonCommand scripts/check_fmt.py }
+    }
+    if (Test-StepEnabled "FileSizeRatchet") {
+        $pythonCommand = Resolve-PythonCommand "the file-size ratchet check"
+        Step "file-size ratchet" { & $pythonCommand scripts/check-file-size-ratchet.py }
     }
     if (Test-StepEnabled "BuildFirewall") {
         if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
@@ -814,9 +839,24 @@ try {
     if (Test-StepEnabled "ClippyNoDefault") {
         Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings }
     }
+    if ($Worker) {
+        Step-TestRun "worker: targeted nextest" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @WorkerArgs }
+        $pythonCommand = Resolve-PythonCommand "scripts/automation/review_check.py"
+        $review = (& $pythonCommand scripts/automation/review_check.py | Out-String).Trim()
+        if ($review) {
+            Write-Host $review
+            Step-TestRun "worker: M4 binding, retry and durability regressions" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-server-core -p pqvcs-server-sim --lib --test integration -E 'test(/^proof_composition::tests::(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)' }
+        }
+        Write-Host "Worker checks passed (targeted tests only; full CI still required)." -ForegroundColor Green
+        exit 0
+    }
     if (Test-StepEnabled "StandaloneFormat") {
         $pythonCommand = Resolve-PythonCommand "the standalone format publication conformance tests"
         Step "standalone format publication conformance" { & $pythonCommand -m unittest discover -s docs/m4 -p test_standalone_format.py }
+    }
+    if (Test-StepEnabled "CliDocsCoverage") {
+        $pythonCommand = Resolve-PythonCommand "the CLI user-guide documentation coverage check"
+        Step "CLI user-guide documentation coverage" { & $pythonCommand scripts/check-cli-docs-coverage.py }
     }
     if (Test-StepEnabled "M5Corpus") {
         $pythonCommand = Resolve-PythonCommand "the M5/M6 mutation, refusal, demo, and baseline corpus tests"
@@ -825,6 +865,18 @@ try {
     if (Test-StepEnabled "M8Lab") {
         $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
         Step "M8 lab harness unit tests" { & $pythonCommand -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
+    }
+    if (Test-StepEnabled "ArtifactSchemas") {
+        $pythonCommand = Resolve-PythonCommand "the artifact JSON Schema validation tests"
+        Step "artifact JSON Schema validation" { & $pythonCommand -m unittest scripts/test_artifact_schemas.py }
+    }
+    if (Test-StepEnabled "CheckFmtTests") {
+        $pythonCommand = Resolve-PythonCommand "the parallel rustfmt helper unit tests"
+        Step "parallel rustfmt helper unit tests" { & $pythonCommand -m unittest scripts/test_check_fmt.py }
+    }
+    if (Test-StepEnabled "DocHonesty") {
+        $pythonCommand = Resolve-PythonCommand "the documentation honesty checks"
+        Step "documentation honesty check" { & $pythonCommand -m unittest discover -s scripts -p 'test_doc_honesty.py' }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
@@ -846,9 +898,21 @@ try {
                 Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration }
             }
         } else {
-            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
+            $e5ExcludeArgs = @(
+                "--exclude", "pqvcs-server-admission",
+                "--exclude", "pqvcs-server-concealment",
+                "--exclude", "pqvcs-server-core",
+                "--exclude", "pqvcs-server-foundation",
+                "--exclude", "pqvcs-server-governance",
+                "--exclude", "pqvcs-server-hosted",
+                "--exclude", "pqvcs-server-identity",
+                "--exclude", "pqvcs-server-ops",
+                "--exclude", "pqvcs-server-proofs",
+                "--exclude", "pqvcs-server-qualification"
+            )
+            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (workspace)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json --workspace --exclude pqvcs-server-core @featureArgs }
+                Record-CargoJsonUnits "record active Cargo units (workspace)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json --workspace @e5ExcludeArgs @featureArgs }
             }
         }
     } elseif ($CiStatic) {
@@ -866,7 +930,7 @@ try {
             Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
                 Record-CargoJsonUnits "record active Cargo units (E5 adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }
-                Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-server-core @featureArgs }
+                Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-core -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted -p pqvcs-server-identity -p pqvcs-server-ops -p pqvcs-server-proofs -p pqvcs-server-qualification @featureArgs }
             }
         }
         if (Test-StepEnabled "DocTests") {
@@ -977,11 +1041,23 @@ try {
         } else {
             $shardConfigDir = $null
             try {
+                $e5ExcludeArgs = @(
+                    "--exclude", "pqvcs-server-admission",
+                    "--exclude", "pqvcs-server-concealment",
+                    "--exclude", "pqvcs-server-core",
+                    "--exclude", "pqvcs-server-foundation",
+                    "--exclude", "pqvcs-server-governance",
+                    "--exclude", "pqvcs-server-hosted",
+                    "--exclude", "pqvcs-server-identity",
+                    "--exclude", "pqvcs-server-ops",
+                    "--exclude", "pqvcs-server-proofs",
+                    "--exclude", "pqvcs-server-qualification"
+                )
                 if ($CiShardCount -eq 8) {
                     $shardConfigDir = Join-Path $extractBase ("nextest-shard-config-" + [Guid]::NewGuid().ToString("N"))
                     New-Item -ItemType Directory -Force -Path $shardConfigDir | Out-Null
                     $nonShardedFilter = "not ($nextestShardedPropertyFilter)"
-                    $listJson = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs --message-format json --partition "hash:${CiShard}/${CiShardCount}" -E $nonShardedFilter | Out-String)
+                    $listJson = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs --message-format json --partition "hash:${CiShard}/${CiShardCount}" -E $nonShardedFilter | Out-String)
                     if ($LASTEXITCODE -ne 0) {
                         Write-Host "FAILED: cargo nextest list$nextestShardSuffix" -ForegroundColor Red
                         exit $LASTEXITCODE
@@ -989,10 +1065,10 @@ try {
                     $shardConfigPath = Join-Path $shardConfigDir "nextest-shard.toml"
                     New-CombinedShardNextestConfig -listJson $listJson -shardedPropertyFilter $nextestShardedPropertyRunFilter -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
                     $env:ORD_TEST_WORKERS = "1"
-                    Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --config-file $shardConfigPath --profile ci-windows-shard-combined @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
+                    Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --config-file $shardConfigPath --profile ci-windows-shard-combined @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
                 } else {
                     $env:ORD_TEST_WORKERS = "1"
-                    Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestShardPartitionArgs --workspace --exclude pqvcs-server-core @featureArgs }
+                    Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestShardPartitionArgs --workspace @e5ExcludeArgs @featureArgs }
                 }
             } finally {
                 if ($hadOrdTestWorkers) {
@@ -1013,7 +1089,19 @@ try {
         # matrix. Quick mode also keeps a direct workspace lane because Quick
         # skips the feature-qualification adapter below.
         if ($Quick -or $featureArgs.Count -gt 0) {
-            Step-TestRun "cargo nextest run" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
+            $e5ExcludeArgs = @(
+                "--exclude", "pqvcs-server-admission",
+                "--exclude", "pqvcs-server-concealment",
+                "--exclude", "pqvcs-server-core",
+                "--exclude", "pqvcs-server-foundation",
+                "--exclude", "pqvcs-server-governance",
+                "--exclude", "pqvcs-server-hosted",
+                "--exclude", "pqvcs-server-identity",
+                "--exclude", "pqvcs-server-ops",
+                "--exclude", "pqvcs-server-proofs",
+                "--exclude", "pqvcs-server-qualification"
+            )
+            Step-TestRun "cargo nextest run" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
         }
         if (Test-StepEnabled "E5") {
             $e5AdapterArgs = @("--workspace-build")

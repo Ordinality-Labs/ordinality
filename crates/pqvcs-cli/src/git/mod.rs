@@ -13,6 +13,7 @@ pub mod mapping;
 pub mod objects;
 pub mod refs;
 pub mod sync;
+pub mod validate;
 
 /// Maximum size for Git configuration files (`.git/config`, global/system configs).
 pub(crate) const MAX_GIT_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
@@ -26,3 +27,5 @@ pub(crate) const MAX_ATTRIBUTES_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const MAX_BRIDGE_CONFIG_BYTES: u64 = 1024 * 1024;
 /// Maximum size for `.sor/git/export-pending`.
 pub(crate) const MAX_EXPORT_MARKER_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum size for `.sor/git/mapping-cache`.
+pub(crate) const MAX_MAPPING_CACHE_BYTES: u64 = 16 * 1024 * 1024;

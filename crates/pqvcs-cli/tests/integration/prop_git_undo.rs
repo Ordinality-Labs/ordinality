@@ -26,7 +26,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture::{disk_files as read_disk_files, DiskSkip};
-use crate::common::{checked, inspect_read_only_clean, join, write_work, Rng, Sor};
+use crate::common::{checked, inspect_read_only_clean, join, write_work, OrdHarness, Rng};
 use crate::git_common::{git, init_git, isolate_git};
 use crate::reference::undo_model::{FileState, OpKind, UndoModel};
 
@@ -39,19 +39,19 @@ fn args(args: &[&str]) -> Vec<String> {
     args.iter().map(ToString::to_string).collect()
 }
 
-fn git_ok(sor: &Sor, argv: &[&str]) -> Vec<u8> {
-    checked(git(sor, argv), "git", &args(argv))
+fn git_ok(ord: &OrdHarness, argv: &[&str]) -> Vec<u8> {
+    checked(git(ord, argv), "git", &args(argv))
 }
 
-fn sor_ok(sor: &Sor, argv: &[&str]) {
-    let mut command = sor.command(argv);
-    isolate_git(&mut command, sor);
+fn ord_ok(ord: &OrdHarness, argv: &[&str]) {
+    let mut command = ord.command(argv);
+    isolate_git(&mut command, ord);
     command.env_remove("ORD_GIT");
     checked(command.output().unwrap(), "ord", &args(argv));
 }
 
-fn remove_work(sor: &Sor, path: &str) {
-    match fs::remove_file(sor.work().join(path)) {
+fn remove_work(ord: &OrdHarness, path: &str) {
+    match fs::remove_file(ord.work().join(path)) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => panic!("remove {path}: {error}"),
@@ -127,8 +127,8 @@ fn collect_objects(dir: &Path, root: &Path, out: &mut BTreeMap<String, Vec<u8>>)
     }
 }
 
-fn assert_objects_preserved(before: &BTreeMap<String, Vec<u8>>, sor: &Sor, context: &str) {
-    let after = object_inventory(&sor.work());
+fn assert_objects_preserved(before: &BTreeMap<String, Vec<u8>>, ord: &OrdHarness, context: &str) {
+    let after = object_inventory(&ord.work());
     for (path, bytes) in before {
         assert_eq!(
             after.get(path),
@@ -156,11 +156,11 @@ fn variant_of(files: &FileState, path: &str) -> u8 {
     }
 }
 
-fn set_work(sor: &Sor, path: &str, variant: u8) {
+fn set_work(ord: &OrdHarness, path: &str, variant: u8) {
     if variant == 0 {
-        remove_work(sor, path);
+        remove_work(ord, path);
     } else {
-        write_work(sor, path, &content(path, variant));
+        write_work(ord, path, &content(path, variant));
     }
 }
 
@@ -195,24 +195,24 @@ fn setup_model() -> UndoModel {
     model
 }
 
-fn build_template() -> Sor {
-    let sor = Sor::new("git-undo-template");
-    init_git(&sor, "false");
-    sor_ok(&sor, &["init"]);
-    sor_ok(&sor, &["save", "--allow-empty", "-m", "empty save point"]);
+fn build_template() -> OrdHarness {
+    let ord = OrdHarness::new("git-undo-template");
+    init_git(&ord, "false");
+    ord_ok(&ord, &["init"]);
+    ord_ok(&ord, &["save", "--allow-empty", "-m", "empty save point"]);
     assert_eq!(
-        git_ok(&sor, &["symbolic-ref", "HEAD"]),
+        git_ok(&ord, &["symbolic-ref", "HEAD"]),
         b"refs/heads/main\n"
     );
-    sor
+    ord
 }
 
-fn clone_template(template: &Sor, seed: u64) -> Sor {
-    let sor = Sor::new(&format!("git-undo-case-{seed:016x}"));
-    copy_dir(&template.work(), &sor.work());
-    copy_dir(&template.key_dir(), &sor.key_dir());
-    copy_dir(&template.sign_key_dir(), &sor.sign_key_dir());
-    sor
+fn clone_template(template: &OrdHarness, seed: u64) -> OrdHarness {
+    let ord = OrdHarness::new(&format!("git-undo-case-{seed:016x}"));
+    copy_dir(&template.work(), &ord.work());
+    copy_dir(&template.key_dir(), &ord.key_dir());
+    copy_dir(&template.sign_key_dir(), &ord.sign_key_dir());
+    ord
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -263,7 +263,7 @@ fn choose_variant(rng: &mut Rng, current: u8) -> u8 {
     choices[rng.below(choices.len())]
 }
 
-fn do_git_commit(sor: &Sor, state: &mut CaseState, step: StepContext) {
+fn do_git_commit(ord: &OrdHarness, state: &mut CaseState, step: StepContext) {
     let path = state.pending.map_or_else(
         || PATHS[state.rng.below(PATHS.len())],
         |pending_import| pending_import.path,
@@ -273,10 +273,10 @@ fn do_git_commit(sor: &Sor, state: &mut CaseState, step: StepContext) {
         |pending_import| pending_import.variant,
     );
     let variant = choose_variant(&mut state.rng, current);
-    set_work(sor, path, variant);
-    git_ok(sor, &["add", "--", path]);
+    set_work(ord, path, variant);
+    git_ok(ord, &["add", "--", path]);
     let message = step.message();
-    git_ok(sor, &["commit", "-q", "-m", &message]);
+    git_ok(ord, &["commit", "-q", "-m", &message]);
     match &mut state.pending {
         Some(pending_import) => {
             pending_import.variant = variant;
@@ -287,14 +287,19 @@ fn do_git_commit(sor: &Sor, state: &mut CaseState, step: StepContext) {
     }
 }
 
-fn op_types_from(sor: &Sor, position: usize) -> Vec<u64> {
-    inspect_read_only_clean(sor, |_, idx| {
+fn op_types_from(ord: &OrdHarness, position: usize) -> Vec<u64> {
+    inspect_read_only_clean(ord, |_, idx| {
         idx.ops()[position..].iter().map(|op| op.op_type).collect()
     })
 }
 
-fn check_undo_target(sor: &Sor, position: usize, import_pending: bool, context: &str) -> bool {
-    inspect_read_only_clean(sor, |_, idx| {
+fn check_undo_target(
+    ord: &OrdHarness,
+    position: usize,
+    import_pending: bool,
+    context: &str,
+) -> bool {
+    inspect_read_only_clean(ord, |_, idx| {
         let undo = idx.ops()[position..]
             .iter()
             .find(|op| op.op_type == op_type::UNDO)
@@ -324,8 +329,8 @@ struct CommandOpsCheck {
     command: u64,
 }
 
-fn check_command_ops(sor: &Sor, check: CommandOpsCheck, context: &str) -> bool {
-    let types = op_types_from(sor, check.before);
+fn check_command_ops(ord: &OrdHarness, check: CommandOpsCheck, context: &str) -> bool {
+    let types = op_types_from(ord, check.before);
     let mut expected = Vec::new();
     if check.import_pending {
         expected.push(op_type::GIT_IMPORT);
@@ -346,7 +351,7 @@ fn check_command_ops(sor: &Sor, check: CommandOpsCheck, context: &str) -> bool {
         "wrong operation sequence in {context}: {types:?}"
     );
     check.command == op_type::UNDO
-        && check_undo_target(sor, check.before, check.import_pending, context)
+        && check_undo_target(ord, check.before, check.import_pending, context)
 }
 
 struct GitOracle {
@@ -362,8 +367,8 @@ enum HeadOracle {
     Unborn,
 }
 
-fn oracle_data(sor: &Sor) -> GitOracle {
-    inspect_read_only_clean(sor, |repo, idx| {
+fn oracle_data(ord: &OrdHarness) -> GitOracle {
+    inspect_read_only_clean(ord, |repo, idx| {
         let view: View = load(repo, idx.current_view().unwrap());
         let working: Change = load(repo, &view.working_copy);
         let mapping = mapping::load(repo, idx).unwrap();
@@ -405,8 +410,8 @@ fn oracle_data(sor: &Sor) -> GitOracle {
     })
 }
 
-fn actual_refs(sor: &Sor) -> BTreeMap<String, String> {
-    let output = git_ok(sor, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+fn actual_refs(ord: &OrdHarness) -> BTreeMap<String, String> {
+    let output = git_ok(ord, &["for-each-ref", "--format=%(refname) %(objectname)"]);
     std::str::from_utf8(&output)
         .unwrap()
         .lines()
@@ -417,8 +422,8 @@ fn actual_refs(sor: &Sor) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn git_head(sor: &Sor) -> Option<String> {
-    let output = git(sor, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+fn git_head(ord: &OrdHarness) -> Option<String> {
+    let output = git(ord, ["rev-parse", "--verify", "--quiet", "HEAD"]);
     if output.status.success() {
         Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     } else {
@@ -427,43 +432,43 @@ fn git_head(sor: &Sor) -> Option<String> {
     }
 }
 
-fn check_git_oracle(sor: &Sor, context: &str) {
-    let oracle = oracle_data(sor);
+fn check_git_oracle(ord: &OrdHarness, context: &str) {
+    let oracle = oracle_data(ord);
     assert_eq!(
-        actual_refs(sor),
+        actual_refs(ord),
         oracle.refs,
         "managed refs do not equal the export of the View in {context}"
     );
-    check_head_oracle(sor, &oracle.head, context);
-    check_head_tree_oracle(sor, &oracle, context);
-    check_git_status_oracle(sor, &oracle, context);
+    check_head_oracle(ord, &oracle.head, context);
+    check_head_tree_oracle(ord, &oracle, context);
+    check_git_status_oracle(ord, &oracle, context);
 }
 
-fn check_head_oracle(sor: &Sor, head: &HeadOracle, context: &str) {
+fn check_head_oracle(ord: &OrdHarness, head: &HeadOracle, context: &str) {
     match head {
         HeadOracle::AttachedMain(id) => {
             assert_eq!(
-                git_ok(sor, &["symbolic-ref", "HEAD"]),
+                git_ok(ord, &["symbolic-ref", "HEAD"]),
                 b"refs/heads/main\n",
                 "HEAD is not attached to main in {context}"
             );
             assert_eq!(
-                git_head(sor).as_deref(),
+                git_head(ord).as_deref(),
                 Some(id.as_str()),
                 "HEAD commit mismatch in {context}"
             );
         }
         HeadOracle::Detached(id) => {
             assert_eq!(
-                git_head(sor).as_deref(),
+                git_head(ord).as_deref(),
                 Some(id.as_str()),
                 "detached HEAD commit mismatch in {context}"
             );
         }
         HeadOracle::Unborn => {
-            assert_eq!(git_head(sor), None, "HEAD should be unborn in {context}");
+            assert_eq!(git_head(ord), None, "HEAD should be unborn in {context}");
             assert_eq!(
-                git_ok(sor, &["symbolic-ref", "HEAD"]),
+                git_ok(ord, &["symbolic-ref", "HEAD"]),
                 b"refs/heads/main\n",
                 "unborn HEAD is not main in {context}"
             );
@@ -471,9 +476,9 @@ fn check_head_oracle(sor: &Sor, head: &HeadOracle, context: &str) {
     }
 }
 
-fn check_head_tree_oracle(sor: &Sor, oracle: &GitOracle, context: &str) {
-    if git_head(sor).is_some() {
-        let listing = git_ok(sor, &["ls-tree", "-r", "--name-only", "-z", "HEAD"]);
+fn check_head_tree_oracle(ord: &OrdHarness, oracle: &GitOracle, context: &str) {
+    if git_head(ord).is_some() {
+        let listing = git_ok(ord, &["ls-tree", "-r", "--name-only", "-z", "HEAD"]);
         let actual: Vec<Vec<u8>> = listing
             .split(|byte| *byte == 0)
             .filter(|path| !path.is_empty())
@@ -508,9 +513,9 @@ fn untracked_status_entries(oracle: &GitOracle) -> Vec<String> {
         .collect()
 }
 
-fn check_git_status_oracle(sor: &Sor, oracle: &GitOracle, context: &str) {
+fn check_git_status_oracle(ord: &OrdHarness, oracle: &GitOracle, context: &str) {
     let status = git_ok(
-        sor,
+        ord,
         &[
             "status",
             "--porcelain=v1",
@@ -534,10 +539,10 @@ fn check_git_status_oracle(sor: &Sor, oracle: &GitOracle, context: &str) {
     );
 }
 
-fn check_model_state(sor: &Sor, model: &UndoModel, context: &str) {
-    inspect_read_only_clean(sor, |repo, idx| {
+fn check_model_state(ord: &OrdHarness, model: &UndoModel, context: &str) {
+    inspect_read_only_clean(ord, |repo, idx| {
         assert_eq!(
-            disk_files(&sor.work()),
+            disk_files(&ord.work()),
             *model.disk(),
             "working copy mismatch in {context}"
         );
@@ -549,14 +554,14 @@ fn check_model_state(sor: &Sor, model: &UndoModel, context: &str) {
     });
 }
 
-fn do_save(sor: &Sor, state: &mut CaseState, step: StepContext, dirty: bool) {
-    let before = inspect_read_only_clean(sor, |_, idx| idx.ops().len());
+fn do_save(ord: &OrdHarness, state: &mut CaseState, step: StepContext, dirty: bool) {
+    let before = inspect_read_only_clean(ord, |_, idx| idx.ops().len());
     let imported = apply_pending_import(&mut state.model, &mut state.pending);
     if dirty {
         let path = PATHS[state.rng.below(PATHS.len())];
         let current = variant_of(state.model.disk(), path);
         let variant = choose_variant(&mut state.rng, current);
-        set_work(sor, path, variant);
+        set_work(ord, path, variant);
         if variant == 0 {
             state.model.remove(path.as_bytes());
         } else {
@@ -565,11 +570,11 @@ fn do_save(sor: &Sor, state: &mut CaseState, step: StepContext, dirty: bool) {
     }
     state.model.save();
     let message = step.message();
-    sor_ok(sor, &["save", "--allow-empty", "-m", &message]);
+    ord_ok(ord, &["save", "--allow-empty", "-m", &message]);
     let context = step.context("save");
     assert!(
         !check_command_ops(
-            sor,
+            ord,
             CommandOpsCheck {
                 before,
                 import_pending: imported,
@@ -580,11 +585,11 @@ fn do_save(sor: &Sor, state: &mut CaseState, step: StepContext, dirty: bool) {
         ),
         "a save was reported as an import-targeting undo"
     );
-    check_model_state(sor, &state.model, &context);
+    check_model_state(ord, &state.model, &context);
 }
 
-fn do_undo(sor: &Sor, state: &mut CaseState, step: StepContext) -> bool {
-    let before = inspect_read_only_clean(sor, |_, idx| idx.ops().len());
+fn do_undo(ord: &OrdHarness, state: &mut CaseState, step: StepContext) -> bool {
+    let before = inspect_read_only_clean(ord, |_, idx| idx.ops().len());
     let imported = apply_pending_import(&mut state.model, &mut state.pending);
     let positions = state.model.undo_plain();
     assert_eq!(
@@ -592,12 +597,12 @@ fn do_undo(sor: &Sor, state: &mut CaseState, step: StepContext) -> bool {
         OpKind::Undo,
         "the model produced no undo Operation"
     );
-    let objects = object_inventory(&sor.work());
-    let old_head = git_head(sor);
-    sor_ok(sor, &["undo"]);
+    let objects = object_inventory(&ord.work());
+    let old_head = git_head(ord);
+    ord_ok(ord, &["undo"]);
     let context = step.context("undo");
     let import_undone = check_command_ops(
-        sor,
+        ord,
         CommandOpsCheck {
             before,
             import_pending: imported,
@@ -606,16 +611,16 @@ fn do_undo(sor: &Sor, state: &mut CaseState, step: StepContext) -> bool {
         },
         &context,
     );
-    assert_objects_preserved(&objects, sor, &context);
+    assert_objects_preserved(&objects, ord, &context);
     if let Some(old_head) = old_head {
-        let exists = git(sor, ["cat-file", "-e", old_head.as_str()]);
+        let exists = git(ord, ["cat-file", "-e", old_head.as_str()]);
         assert!(
             exists.status.success(),
             "undone Git commit {old_head} is missing in {context}: {exists:?}"
         );
     }
-    check_model_state(sor, &state.model, &context);
-    check_git_oracle(sor, &context);
+    check_model_state(ord, &state.model, &context);
+    check_git_oracle(ord, &context);
     import_undone
 }
 
@@ -627,8 +632,8 @@ enum Action {
     Undo,
 }
 
-fn run_case(seed: u64, template: &Sor) -> bool {
-    let sor = clone_template(template, seed);
+fn run_case(seed: u64, template: &OrdHarness) -> bool {
+    let ord = clone_template(template, seed);
     let mut state = CaseState {
         model: setup_model(),
         pending: None,
@@ -636,7 +641,7 @@ fn run_case(seed: u64, template: &Sor) -> bool {
     };
     let mut undo_count = 0usize;
     let mut import_undo_count = 0usize;
-    check_model_state(&sor, &state.model, "cloned template");
+    check_model_state(&ord, &state.model, "cloned template");
 
     let actions: &[Action] = match seed % 20 {
         16 => &[Action::GitCommit, Action::GitCommit, Action::Undo],
@@ -648,12 +653,12 @@ fn run_case(seed: u64, template: &Sor) -> bool {
     for (index, action) in actions.iter().copied().enumerate() {
         let step = StepContext { seed, index };
         match action {
-            Action::GitCommit => do_git_commit(&sor, &mut state, step),
-            Action::Save => do_save(&sor, &mut state, step, false),
-            Action::DirtySave => do_save(&sor, &mut state, step, true),
+            Action::GitCommit => do_git_commit(&ord, &mut state, step),
+            Action::Save => do_save(&ord, &mut state, step, false),
+            Action::DirtySave => do_save(&ord, &mut state, step, true),
             Action::Undo => {
                 undo_count += 1;
-                import_undo_count += usize::from(do_undo(&sor, &mut state, step));
+                import_undo_count += usize::from(do_undo(&ord, &mut state, step));
             }
         }
     }
@@ -661,8 +666,10 @@ fn run_case(seed: u64, template: &Sor) -> bool {
     import_undo_count > 0
 }
 
+const GIT_UNDO_SHARD_OFFSET: usize = 0;
+
 fn undo_reaches_across_the_bridge_shard(shard: usize) {
-    let cases = crate::common::shard_indices(cases(), shard, 8);
+    let cases = crate::common::shard_indices_with_offset(cases(), shard, 8, GIT_UNDO_SHARD_OFFSET);
     if cases.is_empty() {
         return;
     }

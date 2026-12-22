@@ -172,6 +172,11 @@ fn git_commit_vectors() {
     for case in &cases {
         let format = spec_format(case.u64("format"));
         let foreign = spec_foreign(case);
+        let boundary_parents: Vec<Vec<u8>> = case
+            .all("boundary_parent")
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
         let reference = spec::git_commit(
             format,
             case.one("git_id"),
@@ -179,16 +184,22 @@ fn git_commit_vectors() {
             &one_spec_id(case, "revision"),
             case.u64("origin"),
             &foreign,
+            &boundary_parents,
         );
         check_reference(case, &reference);
 
         let format = production_format(case.u64("format"));
-        let record = GitCommitRecord::new(
+        let prod_boundary_parents = boundary_parents
+            .iter()
+            .map(|id| GitId::new(format, id).unwrap())
+            .collect();
+        let record = GitCommitRecord::with_boundary_parents(
             GitId::new(format, case.one("git_id")).unwrap(),
             case.one("body").to_vec(),
             one_id(case, "revision"),
             Origin::from_code(case.u64("origin")).unwrap(),
             production_foreign(format, case),
+            prod_boundary_parents,
         )
         .unwrap();
         check_encoding(case, &record);
@@ -553,6 +564,7 @@ fn commit_record_reference(format: spec::ObjectFormat, origin: u64, with_foreign
         &revision_fields(0x41),
         origin,
         &foreign_entries(format, with_foreign),
+        &[],
     )
 }
 
@@ -561,8 +573,9 @@ fn write_commit_records() {
         "Golden vectors for Git_Commit_Record objects (pqvcs/gitcommit/v1). Part of the open file-format spec.
 Fields after the domain tag: object format (u64), Git_ID (bytes), commit body (bytes), revision
 Object_ID, origin (u64: 1 exported, 2 observed), foreign entries (list of path bytes, mode u64,
-Git_ID bytes), strictly ascending by path. The body is object-ids.txt's fixed commit for the same
-format, so git_id is that commit's Git object ID. Foreign IDs are illustrative Git object IDs.
+Git_ID bytes), strictly ascending by path, and boundary parents (list of Git_ID bytes), strictly
+ascending by Git_ID bytes. The body is object-ids.txt's fixed commit for the same format, so
+git_id is that commit's Git object ID. Foreign IDs are illustrative Git object IDs.
 {FORMAT_NOTE}"
     ));
     for format in [spec::ObjectFormat::Sha1, spec::ObjectFormat::Sha256] {
@@ -586,6 +599,7 @@ format, so git_id is that commit's Git object ID. Foreign IDs are illustrative G
                     &object_id("sha384", &revision_digest),
                     origin,
                     &foreign,
+                    &[],
                 );
                 out.case(
                     &id,

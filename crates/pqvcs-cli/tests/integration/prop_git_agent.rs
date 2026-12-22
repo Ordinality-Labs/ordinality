@@ -21,11 +21,29 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::{disk_files as read_disk_files, DiskSkip};
-use crate::common::{binary, checked, inspect_read_only_clean, run_ok, Rng, Sor};
+use crate::common::fixture::{
+    disk_files as read_disk_files, tree_in_view as read_tree_in_view, DiskSkip,
+};
+use crate::common::{binary, checked, inspect_read_only_clean, run_ok, OrdHarness, Rng};
 use crate::git_common::{git, git_executable, init_git, isolate_git};
-use crate::prop_undo_run::tree_in_view;
-use crate::reference::undo_run_model::{FileState, OpKind, ResultTree, UndoRunModel};
+use crate::reference::undo_run_model::{
+    Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
+};
+
+fn tree_in_view(repo: &Repo, view_id: &ObjectId) -> ResultTree {
+    read_tree_in_view(
+        repo,
+        view_id,
+        Side::File,
+        Side::Directory,
+        |base, current, other| ModelConflict {
+            base,
+            current,
+            other,
+        },
+        |files, conflicts| ResultTree { files, conflicts },
+    )
+}
 
 const SHARED: &str = "shared.txt";
 const REVERT: &str = "revert.txt";
@@ -355,43 +373,46 @@ fn child_helper() {
     }
 }
 
-fn sor_command(sor: &Sor, args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> Command {
-    let mut command = sor.command(args);
-    isolate_git(&mut command, sor);
+fn ord_command(
+    ord: &OrdHarness,
+    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+) -> Command {
+    let mut command = ord.command(args);
+    isolate_git(&mut command, ord);
     command.env_remove("ORD_GIT");
     command
 }
 
-fn run_sor_ok(sor: &Sor, args: &[&str], context: &str) {
-    run_ok(sor_command(sor, args).output().unwrap(), context);
+fn run_ord_ok(ord: &OrdHarness, args: &[&str], context: &str) {
+    run_ok(ord_command(ord, args).output().unwrap(), context);
 }
 
-fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
-    checked(git(sor, args), "git", args)
+fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
+    checked(git(ord, args), "git", args)
 }
 
-fn write_work(sor: &Sor, path: &str, bytes: &[u8]) {
-    write_work_path(&sor.work(), path, bytes);
+fn write_work(ord: &OrdHarness, path: &str, bytes: &[u8]) {
+    write_work_path(&ord.work(), path, bytes);
 }
 
 struct Template {
-    sor: Sor,
+    ord: OrdHarness,
     base_head: String,
 }
 
 fn build_template() -> Template {
-    let sor = Sor::new("prop-git-agent-template");
-    init_git(&sor, "false");
-    git_ok(&sor, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    run_sor_ok(&sor, &["init"], "ord init");
+    let ord = OrdHarness::new("prop-git-agent-template");
+    init_git(&ord, "false");
+    git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    run_ord_ok(&ord, &["init"], "ord init");
     for (path, bytes) in base_files() {
-        write_work(&sor, std::str::from_utf8(&path).unwrap(), &bytes);
+        write_work(&ord, std::str::from_utf8(&path).unwrap(), &bytes);
     }
-    run_sor_ok(&sor, &["save", "-m", "property 14 base"], "ord save base");
-    let head = git_ok(&sor, &["rev-parse", "--verify", "HEAD"]);
+    run_ord_ok(&ord, &["save", "-m", "property 14 base"], "ord save base");
+    let head = git_ok(&ord, &["rev-parse", "--verify", "HEAD"]);
     let base_head = String::from_utf8(head).unwrap().trim().to_owned();
     assert_eq!(base_head.len(), 40);
-    Template { sor, base_head }
+    Template { ord, base_head }
 }
 
 fn template() -> &'static Template {
@@ -431,15 +452,15 @@ fn make_private_key_copy(dir: &Path) {
 #[cfg(not(unix))]
 fn make_private_key_copy(_dir: &Path) {}
 
-fn copy_template(template: &Template, sor: &Sor) {
-    copy_contents(&template.sor.work(), &sor.work());
-    copy_contents(&template.sor.key_dir(), &sor.key_dir());
-    copy_contents(&template.sor.sign_key_dir(), &sor.sign_key_dir());
-    make_private_key_copy(&sor.key_dir());
-    make_private_key_copy(&sor.sign_key_dir());
+fn copy_template(template: &Template, ord: &OrdHarness) {
+    copy_contents(&template.ord.work(), &ord.work());
+    copy_contents(&template.ord.key_dir(), &ord.key_dir());
+    copy_contents(&template.ord.sign_key_dir(), &ord.sign_key_dir());
+    make_private_key_copy(&ord.key_dir());
+    make_private_key_copy(&ord.sign_key_dir());
 }
 
-fn agent_command(sor: &Sor, plan: &Path) -> Command {
+fn agent_command(ord: &OrdHarness, plan: &Path) -> Command {
     let helper = std::env::current_exe().unwrap();
     let mut args: Vec<std::ffi::OsString> = ["agent", "--name", "prop14", "--hours", "1", "--"]
         .into_iter()
@@ -454,7 +475,7 @@ fn agent_command(sor: &Sor, plan: &Path) -> Command {
     ] {
         args.push(std::ffi::OsString::from(arg));
     }
-    let mut command = sor_command(sor, args);
+    let mut command = ord_command(ord, args);
     command.env("ORD_PROP14_PLAN", plan);
     command
 }
@@ -463,13 +484,13 @@ fn disk_files(root: &Path) -> FileState {
     read_disk_files(root, DiskSkip::RootSorAndGit)
 }
 
-fn edit_work(sor: &Sor, before: &FileState, after: &FileState) {
+fn edit_work(ord: &OrdHarness, before: &FileState, after: &FileState) {
     for path in before.keys().filter(|path| !after.contains_key(*path)) {
-        remove_work_path(&sor.work(), std::str::from_utf8(path).unwrap());
+        remove_work_path(&ord.work(), std::str::from_utf8(path).unwrap());
     }
     for (path, bytes) in after {
         if before.get(path) != Some(bytes) {
-            write_work(sor, std::str::from_utf8(path).unwrap(), bytes);
+            write_work(ord, std::str::from_utf8(path).unwrap(), bytes);
         }
     }
 }
@@ -478,12 +499,12 @@ fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
     T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
-fn indexed_ops(sor: &Sor) -> Vec<IndexedOp> {
-    inspect_read_only_clean(sor, |_, idx| idx.ops().to_vec())
+fn indexed_ops(ord: &OrdHarness) -> Vec<IndexedOp> {
+    inspect_read_only_clean(ord, |_, idx| idx.ops().to_vec())
 }
 
-fn git_head_id(sor: &Sor) -> String {
-    let git_dir = sor.work().join(".git");
+fn git_head_id(ord: &OrdHarness) -> String {
+    let git_dir = ord.work().join(".git");
     let head = fs::read_to_string(git_dir.join("HEAD")).unwrap();
     let reference = head.trim().strip_prefix("ref: ").unwrap();
     let reference_path = git_dir.join(reference);
@@ -503,8 +524,13 @@ fn git_head_id(sor: &Sor) -> String {
         .unwrap()
 }
 
-fn validate_agent_imports(sor: &Sor, base_head: &str, head_id: &str, expected_messages: &[String]) {
-    inspect_read_only_clean(sor, |repo, idx| {
+fn validate_agent_imports(
+    ord: &OrdHarness,
+    base_head: &str,
+    head_id: &str,
+    expected_messages: &[String],
+) {
+    inspect_read_only_clean(ord, |repo, idx| {
         let start = idx
             .ops()
             .iter()
@@ -571,8 +597,8 @@ fn validate_agent_imports(sor: &Sor, base_head: &str, head_id: &str, expected_me
     });
 }
 
-fn only_run_hex(sor: &Sor) -> String {
-    let runs = sor.work().join(".sor").join("runs");
+fn only_run_hex(ord: &OrdHarness) -> String {
+    let runs = ord.work().join(".sor").join("runs");
     let names: Vec<String> = fs::read_dir(&runs)
         .unwrap()
         .map(|entry| {
@@ -585,8 +611,8 @@ fn only_run_hex(sor: &Sor) -> String {
     names[0].clone()
 }
 
-fn validate_undo(sor: &Sor, start: &IndexedOp, expected: &ResultTree) {
-    inspect_read_only_clean(sor, |repo, idx| {
+fn validate_undo(ord: &OrdHarness, start: &IndexedOp, expected: &ResultTree) {
+    inspect_read_only_clean(ord, |repo, idx| {
         let undo: Vec<&IndexedOp> = idx
             .ops()
             .iter()
@@ -605,20 +631,20 @@ fn validate_undo(sor: &Sor, start: &IndexedOp, expected: &ResultTree) {
 
 fn run_case(case: u64, template: &Template) {
     let scenario = Scenario::generate(case);
-    let sor = Sor::new(&format!("prop-git-agent-{case}"));
-    copy_template(template, &sor);
+    let ord = OrdHarness::new(&format!("prop-git-agent-{case}"));
+    copy_template(template, &ord);
     let steps = plan_steps(case, &scenario);
-    let plan = sor.dir().join("prop14-plan");
+    let plan = ord.dir().join("prop14-plan");
     write_plan(&plan, &steps);
 
-    let out = agent_command(&sor, &plan).output().unwrap();
+    let out = agent_command(&ord, &plan).output().unwrap();
     run_ok(out, "ord agent with Git commits");
     assert_eq!(
-        disk_files(&sor.work()),
+        disk_files(&ord.work()),
         scenario.after,
         "working copy after agent run"
     );
-    inspect_read_only_clean(&sor, |repo, idx| {
+    inspect_read_only_clean(&ord, |repo, idx| {
         assert_eq!(
             tree_in_view(repo, idx.current_view().unwrap()).files,
             scenario.after,
@@ -632,36 +658,36 @@ fn run_case(case: u64, template: &Template) {
         .enumerate()
         .map(|(phase, _)| format!("case {case} commit {phase}"))
         .collect();
-    let head_id = git_head_id(&sor);
-    validate_agent_imports(&sor, &template.base_head, &head_id, &expected_messages);
+    let head_id = git_head_id(&ord);
+    validate_agent_imports(&ord, &template.base_head, &head_id, &expected_messages);
 
     let mut model = UndoRunModel::new(&scenario.before);
     for state in &scenario.record_states {
         model.record(OpKind::Agent, state);
     }
-    edit_work(&sor, &scenario.after, &scenario.later);
+    edit_work(&ord, &scenario.after, &scenario.later);
     assert_eq!(
-        disk_files(&sor.work()),
+        disk_files(&ord.work()),
         scenario.later,
         "later device edits"
     );
     let expected = model.undo(&scenario.later);
-    let start = indexed_ops(&sor)
+    let start = indexed_ops(&ord)
         .into_iter()
         .find(|op| op.op_type == op_type::RUN_START)
         .unwrap();
-    let run_hex = only_run_hex(&sor);
-    run_sor_ok(
-        &sor,
+    let run_hex = only_run_hex(&ord);
+    run_ord_ok(
+        &ord,
         &["undo", "--run", &run_hex, "--yes"],
         "ord undo --run",
     );
     assert_eq!(
-        disk_files(&sor.work()),
+        disk_files(&ord.work()),
         expected.disk(),
         "undo --run checkout"
     );
-    validate_undo(&sor, &start, &expected);
+    validate_undo(&ord, &start, &expected);
 }
 
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
@@ -674,8 +700,15 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+const AGENT_SHARD_OFFSET: usize = 0;
+
 fn agent_runs_cover_git_commits_shard(shard: usize) {
-    let cases = crate::common::shard_indices(crate::common::cases(100), shard, 8);
+    let cases = crate::common::shard_indices_with_offset(
+        crate::common::cases(100),
+        shard,
+        8,
+        AGENT_SHARD_OFFSET,
+    );
     if cases.is_empty() {
         return;
     }
