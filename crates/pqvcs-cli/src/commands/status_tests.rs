@@ -1,5 +1,6 @@
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, ObjectFormat};
-use pqvcs_kernel::history::{Change, Tree};
+use pqvcs_kernel::history::{Change, Conflict, Tree};
 use pqvcs_kernel::object::Blob;
 
 use super::*;
@@ -21,6 +22,7 @@ fn test_config(autocrlf: AutoCrlf) -> GitConfig {
         sparse_checkout: false,
         worktree: None,
         bare: false,
+        filters: std::collections::BTreeMap::new(),
     }
 }
 
@@ -45,7 +47,7 @@ fn modification_render(repo: &Repo, before: &[u8], after: &[u8], autocrlf: AutoC
     let mut lazy = LazyStatusAttributes::new(repo, &tree, &config);
     let changes = changed_paths(repo, &parent, &current, Some(&mut lazy)).unwrap();
     assert_eq!(changes.len(), 1);
-    changes[0].render()
+    changes[0].render(Style::plain())
 }
 
 #[test]
@@ -89,7 +91,10 @@ fn unreadable_attributes_file_keeps_plain_line_endings_label() {
     let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
     let changes = changed_paths(&f.repo, &parent, &current, Some(&mut lazy)).unwrap();
     assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].render(), "  modified a.txt (line endings only)");
+    assert_eq!(
+        changes[0].render(Style::plain()),
+        "  modified a.txt (line endings only)"
+    );
 }
 
 #[test]
@@ -120,7 +125,13 @@ fn git_section_escapes_refs_paths_and_reports_git_state() {
         upstream: None,
     };
     let mut out = String::new();
-    render_git_section(&mut out, &observation, &view);
+    render_git_section(
+        &mut out,
+        &observation,
+        &view,
+        &HashMap::new(),
+        Style::plain(),
+    );
     assert!(out.contains("git:\n"), "{out}");
     assert!(out.contains("  branch: fe\\x1bature\n"), "{out}");
     assert!(out.contains("  HEAD: abababababab\n"), "{out}");
@@ -253,7 +264,7 @@ fn render_status_handles_clean_dirty_empty_dirs_conflicts_portability_and_rescue
     let report = scan::SnapshotReport::default();
     let mut bridge = BridgeContext::default();
     bridge.set_wc_state(WcState::new(0));
-    let clean_text = render_status(&f.repo, &f.idx, &report, &mut bridge).unwrap();
+    let clean_text = render_status(&f.repo, &f.idx, &report, &mut bridge, Style::plain()).unwrap();
     assert!(clean_text.contains("changes: none\n"), "{clean_text}");
 
     // Dirty working copy with modified, added, deleted, conflict, portability warning,
@@ -336,7 +347,7 @@ fn render_status_handles_clean_dirty_empty_dirs_conflicts_portability_and_rescue
     )
     .unwrap();
 
-    let dirty_text = render_status(&f.repo, &f.idx, &report, &mut bridge).unwrap();
+    let dirty_text = render_status(&f.repo, &f.idx, &report, &mut bridge, Style::plain()).unwrap();
     assert!(dirty_text.contains("  added CON.txt\n"), "{dirty_text}");
     assert!(
         dirty_text.contains("  added conflicted.txt\n"),
@@ -394,7 +405,7 @@ fn lazy_status_attributes_skips_tree_walk_unless_line_ending_only_change() {
     let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
     let changes = changed_paths(&f.repo, &parent, &current, Some(&mut lazy)).unwrap();
     assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].render(), "  modified a.txt");
+    assert_eq!(changes[0].render(Style::plain()), "  modified a.txt");
     assert!(
         lazy.loaded.is_none(),
         "non-line-ending edits must not load Git attributes"
@@ -407,7 +418,7 @@ fn lazy_status_attributes_skips_tree_walk_unless_line_ending_only_change() {
     let changes = changed_paths(&f.repo, &parent, &crlf_current, Some(&mut lazy)).unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(
-        changes[0].render(),
+        changes[0].render(Style::plain()),
         "  modified a.txt (line endings only (Git sees no change))"
     );
     assert!(

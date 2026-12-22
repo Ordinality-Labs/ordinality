@@ -5,7 +5,7 @@ use pqvcs_kernel::history::Tree;
 
 use super::*;
 use crate::ops::test_support::{fixture, init, Fixture};
-use crate::wc::tree::flatten;
+use crate::wc::tree::{build_tree, flatten};
 
 fn setup() -> Fixture {
     let mut f = fixture();
@@ -71,6 +71,49 @@ fn current_change(f: &Fixture) -> (ObjectId, Change) {
     let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
     let change = Change::decode(&store.get(&view.working_copy).unwrap()).unwrap();
     (view.working_copy, change)
+}
+
+fn file(content: &str) -> (EntryKind, Vec<u8>) {
+    (EntryKind::File, content.as_bytes().to_vec())
+}
+
+#[cfg(unix)]
+fn set_tree(f: &mut Fixture, entries: &[(&str, Entry)]) {
+    let store = f.repo.store();
+    let map: BTreeMap<Vec<u8>, Entry> = entries
+        .iter()
+        .map(|(p, e)| (p.as_bytes().to_vec(), e.clone()))
+        .collect();
+    let tree = build_tree(store, &map).unwrap();
+    let (old, change) = current_change(f);
+    let change = Change {
+        tree,
+        predecessors: vec![old],
+        ..change
+    };
+    let rev = store.put(&change.encode().unwrap()).unwrap();
+    let view = View::new(rev.clone(), vec![]).unwrap();
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SNAPSHOT,
+        &view,
+        &[rev],
+        None,
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+fn blob(f: &Fixture, bytes: &[u8]) -> ObjectId {
+    store_file(
+        f.repo.store(),
+        HashAlgorithm::Sha384,
+        bytes,
+        &ChunkerParams::default(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -277,5 +320,160 @@ fn clean_and_incremental_scans_avoid_redundant_tree_puts() {
     assert_eq!(
         tree_puts, 3,
         "single-file depth-2 edit should encode only 3 ancestor trees, got {tree_puts}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn execute_only_nested_repository_keeps_tracked_entries_and_warns() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut f = setup();
+    write(&f, "sub/a", b"tracked");
+    snap(&mut f);
+    write(&f, "sub/a", b"modified inside nested repo");
+    fs::create_dir(root(&f).join("sub/.git")).unwrap();
+    let sub = root(&f).join("sub");
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o111)).unwrap();
+    if fs::read_dir(&sub).is_ok() {
+        // Running as root: chmod 0111 does not deny read_dir.
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let r = snap(&mut f);
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(r.op, None);
+    assert_eq!(tree(&f)["sub/a"], file("tracked"));
+    assert_eq!(
+        r.warnings,
+        [Warning::NestedRepository {
+            path: b"sub".to_vec()
+        }]
+    );
+}
+
+#[test]
+fn case_variant_gitignore_follows_filesystem_case_sensitivity() {
+    let mut f = setup();
+    write(&f, ".GitIgnore", b"*.tmp\n");
+    write(&f, "skip.tmp", b"temp");
+    write(&f, "keep.txt", b"keep");
+    let case_insensitive_fs = fs::symlink_metadata(root(&f).join(".gitignore")).is_ok();
+    let r = snap(&mut f);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let t = tree(&f);
+    assert!(t.contains_key("keep.txt"));
+    if case_insensitive_fs {
+        assert!(!t.contains_key("skip.tmp"));
+    } else {
+        assert!(t.contains_key("skip.tmp"));
+    }
+}
+
+#[test]
+fn ignored_directory_with_tracked_file_ignores_untracked_siblings() {
+    let mut f = setup();
+    write(&f, "ignored_dir/tracked.txt", b"v1");
+    snap(&mut f);
+    write(&f, ".gitignore", b"ignored_dir/\n");
+    write(&f, "ignored_dir/tracked.txt", b"v2");
+    write(&f, "ignored_dir/untracked.txt", b"should stay ignored");
+    let r = snap(&mut f);
+    assert!(r.op.is_some());
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let t = tree(&f);
+    assert_eq!(t["ignored_dir/tracked.txt"], file("v2"));
+    assert!(!t.contains_key("ignored_dir/untracked.txt"));
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_fast_path_respects_racy_margin_and_non_symlink_records() {
+    use std::os::unix::fs::symlink;
+
+    let mut f = setup();
+    let link_path = root(&f).join("link");
+    symlink("real_target", &link_path).unwrap();
+    let meta = fs::symlink_metadata(&link_path).unwrap();
+    let fake = blob(&f, b"fake_target");
+    let mtime = mtime_ns(&meta);
+    let mtime_ms = mtime / 1_000_000;
+    let make_record = |written_ms: u64, state: PathState| {
+        let mut s = WcState::new(written_ms);
+        s.records.insert(
+            b"link".to_vec(),
+            WcRecord {
+                state,
+                size: meta.len(),
+                mtime_ns: mtime,
+            },
+        );
+        s
+    };
+
+    // Under 2 seconds: bypasses fast-path and reads the real link target.
+    make_record(
+        mtime_ms + 1_000,
+        PathState::Normal(Entry {
+            kind: EntryKind::Symlink,
+            target: fake.clone(),
+        }),
+    )
+    .save(&f.repo)
+    .unwrap();
+    snap(&mut f);
+    assert_eq!(
+        tree(&f)["link"],
+        (EntryKind::Symlink, b"real_target".to_vec())
+    );
+
+    // At 2 seconds or more: trusts the fresh symlink record without reading disk.
+    set_tree(&mut f, &[]);
+    make_record(
+        mtime_ms + 2_001,
+        PathState::Normal(Entry {
+            kind: EntryKind::Symlink,
+            target: fake.clone(),
+        }),
+    )
+    .save(&f.repo)
+    .unwrap();
+    snap(&mut f);
+    assert_eq!(
+        tree(&f)["link"],
+        (EntryKind::Symlink, b"fake_target".to_vec())
+    );
+    let s = state(&f);
+    assert!(matches!(
+        &s.records[&b"link"[..]].state,
+        PathState::Normal(e) if e.kind == EntryKind::Symlink && e.target == fake
+    ));
+
+    // Symlink replacing a regular file record must bypass the symlink fast-path.
+    set_tree(&mut f, &[]);
+    make_record(
+        mtime_ms + 2_001,
+        PathState::Normal(Entry {
+            kind: EntryKind::File,
+            target: fake.clone(),
+        }),
+    )
+    .save(&f.repo)
+    .unwrap();
+    snap(&mut f);
+    assert_eq!(
+        tree(&f)["link"],
+        (EntryKind::Symlink, b"real_target".to_vec())
+    );
+
+    // Non-normal record (SymlinkAsFile) must bypass the symlink fast-path.
+    set_tree(&mut f, &[]);
+    make_record(mtime_ms + 2_001, PathState::SymlinkAsFile { target: fake })
+        .save(&f.repo)
+        .unwrap();
+    snap(&mut f);
+    assert_eq!(
+        tree(&f)["link"],
+        (EntryKind::Symlink, b"real_target".to_vec())
     );
 }
