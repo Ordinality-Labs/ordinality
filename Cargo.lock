@@ -946,7 +946,6 @@ dependencies = [
  "hex",
  "lz4_flex",
  "pqvcs-dev-feature-unify",
- "pqvcs-kernel",
  "proptest",
  "rand",
  "rustix",
@@ -960,7 +959,6 @@ version = "0.1.0"
 dependencies = [
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
- "pqvcs-keystore",
  "proptest",
  "rand",
  "rustix",
@@ -1010,7 +1008,6 @@ name = "pqvcs-server-core"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
- "pqvcs-kernel",
  "pqvcs-server-admission",
  "pqvcs-server-concealment",
  "pqvcs-server-error",
@@ -1045,7 +1042,6 @@ name = "pqvcs-server-governance"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
- "pqvcs-kernel",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-server-identity",
@@ -1062,7 +1058,6 @@ name = "pqvcs-server-hosted"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
- "pqvcs-kernel",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-server-identity",
@@ -1104,7 +1099,6 @@ name = "pqvcs-server-proofs"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
- "pqvcs-kernel",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-server-identity",
@@ -1131,6 +1125,7 @@ dependencies = [
  "pqvcs-evidence-gate-adapter",
  "pqvcs-kernel",
  "pqvcs-server-core",
+ "pqvcs-wire-test-support",
  "serde_json",
 ]
 
