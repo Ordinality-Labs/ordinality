@@ -314,6 +314,26 @@ class CiScopeTest(unittest.TestCase):
                         },
                     )
 
+        for path in (
+            "scripts/ci-runner/Containerfile",
+            "scripts/ci-runner/entrypoint.sh",
+            "scripts/ci-runner/run.sh",
+            "scripts/ci-runner/runner_staleness.py",
+            "scripts/ci-runner/warm-cache.sh",
+        ):
+            for mode in ("check", "codeql"):
+                with self.subTest(ci_runner_path=path, mode=mode):
+                    self.assertEqual(
+                        self.run_classify_stdin(f"{path}\n", mode=mode),
+                        {
+                            "rust": "false",
+                            "deps": "false",
+                            "actions": "false",
+                            "action_pins": "false",
+                            "automation": "true",
+                        },
+                    )
+
     def test_classify_stdin_newly_classified_automation_paths(self) -> None:
         cases = (
             (
