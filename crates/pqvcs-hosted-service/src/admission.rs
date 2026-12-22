@@ -17,14 +17,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use pqvcs_kernel::crypto::{verify_signature, PublicKey, Signature};
-use pqvcs_server_core::change_proof::sha384;
-use pqvcs_server_core::hosted_enrollment::HostedScope;
-use pqvcs_server_core::hosted_scope::{HostedCaller, HostedOperation, HostedScopeService};
-use pqvcs_server_core::hosted_terms::{
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_scope::{HostedCaller, HostedOperation, HostedScopeService};
+use pqvcs_server_ops::hosted_terms::{
     evaluate_external_admission, ExternalAdmission, ExternalAdmissionContext,
     ExternalAdmissionError, ExternalApprovalV1, ExternalTermsV1, TenantConsent,
 };
-use pqvcs_server_core::time::TimeIntervalMs;
+use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_wire::hosted_enrollment::HostedScope;
 
 /// Domain separation tag for G1 approver signatures (`founder`, `operations`, `legal`).
 pub const G1_SIGNATURE_DOMAIN_TAG: &[u8] = b"pqvcs/hosted-terms/g1-signature/v1\0";
