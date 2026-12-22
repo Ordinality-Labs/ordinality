@@ -35,7 +35,7 @@ use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture;
 use crate::common::{checked_args, OrdHarness, Rng};
-use crate::git_common::{compile_git_shim, git, git_executable, init_git, isolate_git};
+use crate::git_common::{git, git_executable, init_git, isolate_git, test_git_shim};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -276,11 +276,7 @@ fn check_process(seed: u64, target: &'static str, input: &[u8], output: &Output)
 }
 
 fn fake_git() -> PathBuf {
-    use std::sync::OnceLock;
-
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| compile_git_shim("fake_git", include_str!("../bin/fake_git.rs")))
-        .clone()
+    test_git_shim("fake_git")
 }
 
 struct Template {

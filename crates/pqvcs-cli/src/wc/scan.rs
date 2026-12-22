@@ -252,11 +252,10 @@ pub struct RevisionScan {
     pub report: SnapshotReport,
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions))]
 impl RevisionScan {
     /// Constructs a synthetic [`RevisionScan`] for tests without widening
     /// `save_state` visibility in production builds.
-    #[doc(hidden)]
     pub fn synthetic(
         changed: Option<(View, ObjectId)>,
         state: WcState,
@@ -442,7 +441,7 @@ fn scan_revision_with_store_and_preserved(
     preserve_conflicts: &[Vec<u8>],
     scan_store: &dyn ObjectStore,
     change_time: Option<u64>,
-    ctx: Option<&mut crate::commands::BridgeContext>,
+    mut ctx: Option<&mut crate::commands::BridgeContext>,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
     let store = repo.store();
@@ -466,7 +465,13 @@ fn scan_revision_with_store_and_preserved(
         Some(&mut opaque),
         EmptyDirs::Keep,
     )?;
-    let old_state_on_disk = WcState::load_optional(repo)?;
+    let old_state_on_disk = match ctx
+        .as_deref_mut()
+        .and_then(crate::commands::BridgeContext::take_wc_state)
+    {
+        Some(state) => Some(state),
+        None => WcState::load_optional(repo)?,
+    };
     let state_existed = old_state_on_disk.is_some();
     let old_state = old_state_on_disk.unwrap_or_default();
 
@@ -565,9 +570,10 @@ fn scan_revision_with_store_and_preserved(
                 && new_state.is_fresh(rec, rec.size, rec.mtime_ns)
         });
     let save_state = changed.is_some() || !state_existed || records_changed || gains_freshness;
+    let state = if save_state { new_state } else { old_state };
     Ok(RevisionScan {
         changed,
-        state: new_state,
+        state,
         save_state,
         report,
     })

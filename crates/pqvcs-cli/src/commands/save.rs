@@ -61,8 +61,7 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
 /// prompting deterministically without allocating a platform PTY.
-#[cfg(debug_assertions)]
-#[doc(hidden)]
+#[cfg(any(test, debug_assertions))]
 pub fn save_with_terminal_for_test(
     args: &SaveArgs,
     ctx: &RunContext,

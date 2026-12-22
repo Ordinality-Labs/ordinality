@@ -1,14 +1,13 @@
 //! Process environment lookups with thread-local test overlays.
 //!
-//! In release builds (`not(debug_assertions)`), this module delegates
-//! directly to `std::env` with zero thread-local state.
-//! In debug and test builds (`debug_assertions`), [`EnvGuard`] installs
-//! per-thread overrides that are consulted before `std::env::var_os` and
-//! applied to child [`std::process::Command`]s via [`apply_to_command`],
-//! eliminating process-wide `std::env::set_var` / `std::env::remove_var`
-//! mutations.
+//! In production release builds (neither `test` nor `debug_assertions`), this
+//! module delegates directly to `std::env` with zero thread-local state.
+//! In test and debug builds, [`EnvGuard`] installs per-thread overrides
+//! that are consulted before `std::env::var_os` and applied to child
+//! [`std::process::Command`]s via [`apply_to_command`], eliminating process-wide
+//! `std::env::set_var` / `std::env::remove_var` mutations.
 
-#[cfg(not(debug_assertions))]
+#[cfg(not(any(test, debug_assertions)))]
 mod prod {
     use std::ffi::OsString;
     use std::process::Command;
@@ -24,10 +23,10 @@ mod prod {
     pub(crate) fn apply_to_command(_command: &mut Command) {}
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(not(any(test, debug_assertions)))]
 pub(crate) use prod::{apply_to_command, var, var_os};
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions))]
 mod overlay {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -135,12 +134,12 @@ mod overlay {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions))]
 pub use overlay::{apply_to_command, EnvGuard};
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions))]
 pub(crate) use overlay::{var, var_os};
 
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 mod tests {
     use std::ffi::OsString;
 

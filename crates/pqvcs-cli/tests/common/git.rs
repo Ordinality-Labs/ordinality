@@ -445,75 +445,6 @@ pub fn sync_records<'a>(
         })
 }
 
-/// Compiles a standalone test-only Git shim source file on demand with `rustc`
-/// into a content- and compiler-version-hashed cache executable so `pqvcs-cli`
-/// needs no self dev-dependency or `[[bin]]` test shim target.
-pub fn compile_git_shim(name: &str, src: &str) -> PathBuf {
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| std::ffi::OsString::from("rustc"));
-    let version = Command::new(&rustc)
-        .arg("--version")
-        .output()
-        .unwrap_or_else(|err| panic!("invoke rustc --version for {name} shim: {err}"));
-    assert!(
-        version.status.success(),
-        "rustc --version failed: {}",
-        String::from_utf8_lossy(&version.stderr)
-    );
-    // FNV-1a 64-bit hash over source + rustc version so cached binaries
-    // stay isolated across source edits and compiler upgrades.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in src.as_bytes().iter().chain(version.stdout.iter()) {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    let cache_dir = std::env::temp_dir().join("ord-git-shim-cache");
-    std::fs::create_dir_all(&cache_dir)
-        .unwrap_or_else(|err| panic!("create {name} cache dir: {err}"));
-    let bin_path = cache_dir.join(format!(
-        "{name}-{hash:016x}{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    if bin_path.is_file() {
-        return bin_path;
-    }
-    let pid = std::process::id();
-    let src_path = cache_dir.join(format!("{name}-{hash:016x}-{pid}.rs"));
-    let tmp_bin = cache_dir.join(format!(
-        "{name}-{hash:016x}-{pid}.tmp{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    std::fs::write(&src_path, src).unwrap_or_else(|err| panic!("write {name} source: {err}"));
-    let output = Command::new(&rustc)
-        .args(["--edition", "2021", "-C", "opt-level=1", "-o"])
-        .arg(&tmp_bin)
-        .arg(&src_path)
-        .output()
-        .unwrap_or_else(|err| panic!("compile {name} shim with rustc: {err}"));
-    let _ = std::fs::remove_file(&src_path);
-    assert!(
-        output.status.success(),
-        "failed to compile {name} shim:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    match std::fs::hard_link(&tmp_bin, &bin_path) {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&tmp_bin);
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            let _ = std::fs::remove_file(&tmp_bin);
-        }
-        Err(_) => {
-            if let Err(rename_err) = std::fs::rename(&tmp_bin, &bin_path) {
-                if !bin_path.is_file() {
-                    panic!("publish {name} shim: {rename_err}");
-                }
-                let _ = std::fs::remove_file(&tmp_bin);
-            }
-        }
-    }
-    bin_path
-}
-
 #[derive(Clone, Copy, Debug)]
 pub enum AutoCrlfSpec {
     False,
@@ -562,4 +493,70 @@ impl EolSpec {
             Self::Crlf => Eol::Crlf,
         }
     }
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .to_path_buf()
+}
+
+fn target_profile_dir() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    if let Some(deps_dir) = exe.parent() {
+        if deps_dir.file_name().is_some_and(|name| name == "deps") {
+            if let Some(profile_dir) = deps_dir.parent() {
+                return profile_dir.to_path_buf();
+            }
+        }
+    }
+    for ancestor in exe.ancestors().skip(1) {
+        if ancestor.file_name().is_some_and(|name| name == "debug") {
+            return ancestor.to_path_buf();
+        }
+    }
+    workspace_root().join("target/debug")
+}
+
+/// Locates a helper binary from `pqvcs-test-git-shim` (e.g. `race_git` or
+/// `fake_git`), building it on demand if invoked via a single-package test run.
+pub fn test_git_shim(name: &str) -> PathBuf {
+    let nextest_var = format!("NEXTEST_BIN_EXE_{name}");
+    let cargo_var = format!("CARGO_BIN_EXE_{name}");
+    if let Some(path) = std::env::var_os(&nextest_var).or_else(|| std::env::var_os(&cargo_var)) {
+        return PathBuf::from(path);
+    }
+    let filename = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
+    let binary = target_profile_dir().join(filename);
+    if !binary.is_file() {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+        let status = Command::new(cargo)
+            .args([
+                "build",
+                "--locked",
+                "-p",
+                "pqvcs-test-git-shim",
+                "--bin",
+                name,
+            ])
+            .current_dir(workspace_root())
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "cargo build --locked -p pqvcs-test-git-shim --bin {name} failed"
+        );
+    }
+    assert!(
+        binary.is_file(),
+        "{name} binary is missing at {}",
+        binary.display()
+    );
+    binary
 }

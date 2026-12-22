@@ -4,7 +4,7 @@
 //! the public key, sign a digest, report how many signatures remain, and
 //! attest its state. It has no operation that returns a private key or
 //! private state (Requirement 13.2), so an HSM-backed signer can replace
-//! `TestRootSigner` without changing any caller.
+//! [`TestRootSigner`] without changing any caller.
 //!
 //! A [`LogKeyCertificate`] names a Log_Key's Key_ID, Profile and validity
 //! period. [`issue_log_key_certificate`] has a root sign it:
@@ -85,7 +85,7 @@ pub trait RootSigner {
 /// A software root signer for tests only: a Default_Profile composite key held
 /// in memory (Requirements 13.3 to 13.5).
 #[cfg(all(debug_assertions, test))]
-pub(crate) struct TestRootSigner {
+pub struct TestRootSigner {
     key: KeyPair,
 }
 
@@ -105,7 +105,7 @@ impl TestRootSigner {
     ///
     /// `production` is the caller's production flag. [`KernelError::ProductionProfile`]
     /// if it is set: this signer must never run in production (Requirement 13.5).
-    pub(crate) fn new(production: bool) -> Result<Self, KernelError> {
+    pub fn new(production: bool) -> Result<Self, KernelError> {
         if production {
             return Err(KernelError::ProductionProfile);
         }

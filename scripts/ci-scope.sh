@@ -3,16 +3,17 @@
 # Decides whether changed files can affect Rust checks (rust), dependency /
 # build-firewall / policy checks (deps), GitHub Actions workflows/actions
 # (actions), action SHA pin validation (action_pins), automation / hook
-# scripts (automation), or the M8 local lab harness (m8_lab). Fails open when
-# the diff cannot be read or classified so a checkout or history problem never
-# becomes a silent skipped check.
+# scripts (automation), the M8 local lab harness (m8_lab), or the actions/sign
+# composite smoke test (sign_action). Fails open when the diff cannot be read
+# or classified so a checkout or history problem never becomes a silent skipped
+# check.
 #
 # Modes:
 #   scripts/ci-scope.sh [--mode check|codeql]
 #                                       GitHub Actions mode (writes rust=<bool>,
 #                                       linux_rust=<bool>, windows_rust=<bool>,
-#                                       actions=<bool>, tier=<tier>, and
-#                                       affected_crates=<csv> to GITHUB_OUTPUT;
+#                                       actions=<bool>, sign_action=<bool>, tier=<tier>,
+#                                       and affected_crates=<csv> to GITHUB_OUTPUT;
 #                                       in check mode, deps=true promotes rust=true,
 #                                       linux_rust=true, and windows_rust=true
 #                                       so policy checks run, and fault, no_default,
@@ -22,8 +23,8 @@
 #                                       Reads newline-delimited paths from stdin and prints
 #                                       rust=<bool>, linux_rust=<bool>, windows_rust=<bool>,
 #                                       deps=<bool>, actions=<bool>, action_pins=<bool>,
-#                                       automation=<bool>, m8_lab=<bool>, tier=<tier>, and
-#                                       affected_crates=<csv> to stdout.
+#                                       automation=<bool>, m8_lab=<bool>, sign_action=<bool>,
+#                                       tier=<tier>, and affected_crates=<csv> to stdout.
 set -euo pipefail
 
 mode="${SCOPE_MODE:-check}"
@@ -102,6 +103,7 @@ classify_paths() {
     action_pins=true
     automation=true
     m8_lab=true
+    sign_action=true
     tier=high-risk-core
     affected_crates=""
 
@@ -119,6 +121,7 @@ classify_paths() {
     action_pins=false
     automation=false
     m8_lab=false
+    sign_action=false
     tier=docs
     while IFS= read -r path; do
         path="${path%$'\r'}"
@@ -209,6 +212,11 @@ classify_paths() {
                 path_deps=true
                 ;;
         esac
+        case "$path" in
+            actions/sign/*|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml)
+                sign_action=true
+                ;;
+        esac
 
         if [[ "$path" =~ ^crates/([^/]+)/ ]]; then
             local crate_name="${BASH_REMATCH[1]}"
@@ -251,6 +259,7 @@ classify_paths() {
         action_pins=true
         automation=true
         m8_lab=true
+        sign_action=true
         tier=high-risk-core
         affected_crates=""
     fi
@@ -268,11 +277,12 @@ if [[ "$classify_stdin" == true ]]; then
         action_pins=true
         automation=true
         m8_lab=true
+        sign_action=true
         tier=high-risk-core
         affected_crates=""
     fi
-    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ntier=%s\naffected_crates=%s\n' \
-        "$rust" "$linux_rust" "$windows_rust" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$tier" "$affected_crates"
+    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\nsign_action=%s\ntier=%s\naffected_crates=%s\n' \
+        "$rust" "$linux_rust" "$windows_rust" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$sign_action" "$tier" "$affected_crates"
     exit 0
 fi
 
@@ -336,6 +346,7 @@ linux_rust=true
 windows_rust=true
 deps=true
 actions=true
+sign_action=true
 tier=high-risk-core
 affected_crates=""
 changed=""
@@ -404,6 +415,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         windows_rust=true
         deps=true
         actions=true
+        sign_action=true
         tier=high-risk-core
         affected_crates=""
     else
@@ -477,11 +489,12 @@ if [[ "$mode" == "check" ]]; then
     [[ "$e5" == "true" ]] && windows_lanes+=("E5")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust actions=$actions tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust actions=$actions sign_action=$sign_action tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
     echo "linux_rust=$gha_linux_rust" >> "$GITHUB_OUTPUT"
     echo "windows_rust=$gha_windows_rust" >> "$GITHUB_OUTPUT"
     echo "actions=$actions" >> "$GITHUB_OUTPUT"
+    echo "sign_action=$sign_action" >> "$GITHUB_OUTPUT"
     echo "tier=$tier" >> "$GITHUB_OUTPUT"
     echo "affected_crates=$affected_crates" >> "$GITHUB_OUTPUT"
     echo "fault=$fault" >> "$GITHUB_OUTPUT"
@@ -490,11 +503,12 @@ if [[ "$mode" == "check" ]]; then
     echo "linux_secondary_lanes=$linux_secondary_lanes" >> "$GITHUB_OUTPUT"
     echo "windows_secondary_lanes=$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
 else
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust actions=$actions tier=$tier affected_crates=$affected_crates"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust actions=$actions sign_action=$sign_action tier=$tier affected_crates=$affected_crates"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
     echo "linux_rust=$gha_linux_rust" >> "$GITHUB_OUTPUT"
     echo "windows_rust=$gha_windows_rust" >> "$GITHUB_OUTPUT"
     echo "actions=$actions" >> "$GITHUB_OUTPUT"
+    echo "sign_action=$sign_action" >> "$GITHUB_OUTPUT"
     echo "tier=$tier" >> "$GITHUB_OUTPUT"
     echo "affected_crates=$affected_crates" >> "$GITHUB_OUTPUT"
 fi
