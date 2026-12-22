@@ -372,7 +372,7 @@ def _sample_compliant_ruleset() -> dict:
             {
                 "type": "required_status_checks",
                 "parameters": {
-                    "strict_required_status_checks_policy": True,
+                    "strict_required_status_checks_policy": False,
                     "do_not_enforce_on_create": False,
                     "required_status_checks": [
                         {
@@ -395,8 +395,8 @@ class RulesetSyncContractTest(unittest.TestCase):
         ruleset = _sample_compliant_ruleset()
         self.assertEqual(ruleset_sync.find_ruleset_drift(ruleset), [])
 
-    def test_drift_detected_when_strict_status_checks_policy_is_disabled(self) -> None:
-        for bad_value in (False, None):
+    def test_drift_detected_when_strict_status_checks_policy_is_enabled(self) -> None:
+        for bad_value in (True, None):
             with self.subTest(strict_policy=bad_value):
                 drifted = _sample_compliant_ruleset()
                 drifted["rules"][2]["parameters"][
@@ -405,7 +405,7 @@ class RulesetSyncContractTest(unittest.TestCase):
                 drift = ruleset_sync.find_ruleset_drift(drifted)
                 joined = "\n".join(drift)
                 self.assertIn("strict_required_status_checks_policy", joined)
-                self.assertIn("expected True", joined)
+                self.assertIn("expected False", joined)
                 self.assertIn(f"got {bad_value!r}", joined)
 
         missing = _sample_compliant_ruleset()
@@ -413,7 +413,7 @@ class RulesetSyncContractTest(unittest.TestCase):
         drift = ruleset_sync.find_ruleset_drift(missing)
         joined = "\n".join(drift)
         self.assertIn("strict_required_status_checks_policy", joined)
-        self.assertIn("expected True, got None", joined)
+        self.assertIn("expected False, got None", joined)
 
     def test_drift_detected_for_missing_checks_and_missing_integration_id(self) -> None:
         drifted = _sample_compliant_ruleset()
@@ -466,7 +466,7 @@ class RulesetSyncContractTest(unittest.TestCase):
             {
                 "type": "required_status_checks",
                 "parameters": {
-                    "strict_required_status_checks_policy": False,
+                    "strict_required_status_checks_policy": True,
                     "do_not_enforce_on_create": True,
                     "required_status_checks": [
                         {"context": "check (linux)"},
@@ -494,7 +494,7 @@ class RulesetSyncContractTest(unittest.TestCase):
         self.assertIn("required_linear_history", rule_types)
 
         status_rule = next(r for r in payload["rules"] if r["type"] == "required_status_checks")
-        self.assertTrue(status_rule["parameters"]["strict_required_status_checks_policy"])
+        self.assertFalse(status_rule["parameters"]["strict_required_status_checks_policy"])
         self.assertTrue(status_rule["parameters"]["do_not_enforce_on_create"])
         self.assertEqual(
             status_rule["parameters"]["required_status_checks"],
@@ -508,7 +508,7 @@ class RulesetSyncContractTest(unittest.TestCase):
         # Resulting payload satisfies drift check
         self.assertEqual(ruleset_sync.find_ruleset_drift(payload), [])
 
-    def test_build_payload_creates_strict_status_checks_rule_when_missing(self) -> None:
+    def test_build_payload_creates_loose_status_checks_rule_when_missing(self) -> None:
         live = _sample_compliant_ruleset()
         live["rules"] = [
             {"type": "deletion"},
@@ -519,7 +519,7 @@ class RulesetSyncContractTest(unittest.TestCase):
             r for r in payload["rules"] if r["type"] == "required_status_checks"
         )
         self.assertIs(
-            status_rule["parameters"]["strict_required_status_checks_policy"], True
+            status_rule["parameters"]["strict_required_status_checks_policy"], False
         )
         self.assertEqual(ruleset_sync.find_ruleset_drift(payload), [])
 
@@ -538,7 +538,7 @@ class RulesetSyncContractTest(unittest.TestCase):
 
     def test_cli_verify_reports_drift_and_repair_command(self) -> None:
         drifted = _sample_compliant_ruleset()
-        drifted["rules"][2]["parameters"]["strict_required_status_checks_policy"] = False
+        drifted["rules"][2]["parameters"]["strict_required_status_checks_policy"] = True
         drifted["rules"][2]["parameters"]["required_status_checks"] = [
             {"context": "check (linux)"},
             {"context": "check (windows)"},
@@ -556,7 +556,7 @@ class RulesetSyncContractTest(unittest.TestCase):
         self.assertEqual(exit_code, 1)
         output = stderr.getvalue()
         self.assertIn("strict_required_status_checks_policy", output)
-        self.assertIn("Expected strict_required_status_checks_policy: True", output)
+        self.assertIn("Expected strict_required_status_checks_policy: False", output)
         self.assertIn("Gitleaks secret scan", output)
         self.assertIn("Privacy & hygiene guard", output)
         self.assertIn("python3 scripts/automation/ruleset_sync.py --apply", output)
@@ -575,11 +575,11 @@ class RulesetSyncContractTest(unittest.TestCase):
 
         self.assertEqual(exit_code, 0)
         self.assertIn("matches contract", stdout.getvalue())
-        self.assertIn("strict_required_status_checks_policy=True", stdout.getvalue())
+        self.assertIn("strict_required_status_checks_policy=False", stdout.getvalue())
 
     def test_cli_apply_sends_put_payload_and_verifies_result(self) -> None:
         drifted = _sample_compliant_ruleset()
-        drifted["rules"][2]["parameters"]["strict_required_status_checks_policy"] = False
+        drifted["rules"][2]["parameters"]["strict_required_status_checks_policy"] = True
         drifted["rules"][2]["parameters"]["required_status_checks"] = [
             {"context": "check (linux)"},
             {"context": "check (windows)"},
@@ -604,7 +604,7 @@ class RulesetSyncContractTest(unittest.TestCase):
         put_payload = captured_calls[1][1]
         self.assertIsNotNone(put_payload)
         self.assertEqual(ruleset_sync.find_ruleset_drift(put_payload), [])
-        self.assertIn("strict_required_status_checks_policy=True", stdout.getvalue())
+        self.assertIn("strict_required_status_checks_policy=False", stdout.getvalue())
 
     def test_ruleset_drift_workflow_is_read_only_and_uses_audit_token(self) -> None:
         text = RULESET_DRIFT_WORKFLOW.read_text(encoding="utf-8")
