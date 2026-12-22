@@ -94,15 +94,15 @@ not block M9a.
   (`m9_rehearse_inventory_*`); before/after digest helper shared with
   later tasks; schema case in `docs/m9/test_m9_schemas.py`.
 
-- [ ] Each of the seven availability states is reached by a fixture, with
+- [x] Each of the seven availability states is reached by a fixture, with
       its reason and next step.
-- [ ] Missing objects, shallow bases and format mismatch never appear as
+- [x] Missing objects, shallow bases and format mismatch never appear as
       `available`.
 - [ ] Output order is identical across two runs and both systems.
-- [ ] 1,024 candidates list fully; 1,025 report `truncated`.
-- [ ] Working tree, ord repository directory, `.git` and refs have equal
+- [x] 1,024 candidates list fully; 1,025 report `truncated`.
+- [x] Working tree, ord repository directory, `.git` and refs have equal
       digests before and after (`READONLY`).
-- [ ] `--github` without `gh` or network marks candidates `unknown`;
+- [x] `--github` without `gh` or network marks candidates `unknown`;
       without `--github` no network call is made.
 - [ ] `RUST-WORKER`, `SCHEMAS` and `FROZEN` pass.
 - [ ] **Done** on native Linux and native Windows.
