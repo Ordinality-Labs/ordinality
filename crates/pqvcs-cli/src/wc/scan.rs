@@ -578,7 +578,17 @@ fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
 
 /// Stores `data` as one Blob, never chunked: symlink targets (Requirement 8.4).
 fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError> {
-    let mut e = Encoder::new(DomainTag::BLOB);
+    let cap = if u32::try_from(data.len()).is_ok() {
+        DomainTag::BLOB
+            .name()
+            .len()
+            .checked_add(5)
+            .and_then(|n| n.checked_add(data.len()))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let mut e = Encoder::with_capacity(DomainTag::BLOB, cap);
     e.bytes(data);
     Ok(store.put(&e.finish()?)?)
 }
