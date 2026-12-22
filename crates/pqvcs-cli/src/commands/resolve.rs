@@ -1056,61 +1056,76 @@ fn rewrite_and_replay(
 ) -> Result<RewritePlan, CliError> {
     let now = SystemClock.now();
     let old_wc_tree = load_change(repo, &view.working_copy)?.tree;
-
-    let resolved_change = Change {
-        id: target_change.id,
-        parents: target_change.parents.clone(),
-        predecessors: vec![target_rev.clone()],
-        tree: target_tree,
-        description: target_change.description.clone(),
-        time: now,
-    };
-    let resolved_id = repo.store().put(&resolved_change.encode()?)?;
-
     let children = reachable_children(repo, idx)?;
     let descendants = descendants_of([target_rev.clone()], &children);
     let desc_order = topo_sort(repo, &descendants)?;
 
-    let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
-    rewritten.insert(target_rev.clone(), resolved_id.clone());
-    let mut created: Vec<ObjectId> = vec![resolved_id.clone()];
+    let hash_alg = repo.config().hash;
+    let batch = repo.store().batch();
+    let plan = {
+        let mut cache = crate::wc::tree::TreeCache::new(&batch);
 
-    for desc_id in desc_order {
-        let desc_change = load_change(repo, &desc_id)?;
-        let new_parents = dedup_preserving_order(
-            desc_change
-                .parents
-                .iter()
-                .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
-                .collect(),
-        );
-        let (new_id, _conflicts) = replay_revision(repo, &desc_id, &desc_change, new_parents, now)?;
-        rewritten.insert(desc_id, new_id.clone());
-        created.push(new_id);
-    }
+        let resolved_change = Change {
+            id: target_change.id,
+            parents: target_change.parents.clone(),
+            predecessors: vec![target_rev.clone()],
+            tree: target_tree,
+            description: target_change.description.clone(),
+            time: now,
+        };
+        let resolved_id = batch.put(&resolved_change.encode()?)?;
 
-    let next_wc = rewritten
-        .get(&view.working_copy)
-        .cloned()
-        .unwrap_or_else(|| view.working_copy.clone());
-    let next_branches: Vec<(Vec<u8>, ObjectId)> = view
-        .branches()
-        .iter()
-        .map(|(name, tip)| {
-            let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
-    let new_wc_tree = load_change(repo, &next_wc)?.tree;
+        let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
+        rewritten.insert(target_rev.clone(), resolved_id.clone());
+        let mut created: Vec<ObjectId> = vec![resolved_id.clone()];
 
-    Ok(RewritePlan {
-        resolved_id,
-        next_view,
-        created,
-        old_wc_tree,
-        new_wc_tree,
-    })
+        for desc_id in desc_order {
+            let desc_change = super::integrate::load_change_from(&batch, &desc_id)?;
+            let new_parents = dedup_preserving_order(
+                desc_change
+                    .parents
+                    .iter()
+                    .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
+                    .collect(),
+            );
+            let (new_id, _conflicts) = replay_revision(
+                &mut cache,
+                hash_alg,
+                &desc_id,
+                &desc_change,
+                new_parents,
+                now,
+            )?;
+            rewritten.insert(desc_id, new_id.clone());
+            created.push(new_id);
+        }
+
+        let next_wc = rewritten
+            .get(&view.working_copy)
+            .cloned()
+            .unwrap_or_else(|| view.working_copy.clone());
+        let next_branches: Vec<(Vec<u8>, ObjectId)> = view
+            .branches()
+            .iter()
+            .map(|(name, tip)| {
+                let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
+                (name.clone(), updated)
+            })
+            .collect();
+        let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
+        let new_wc_tree = super::integrate::load_change_from(&batch, &next_wc)?.tree;
+
+        RewritePlan {
+            resolved_id,
+            next_view,
+            created,
+            old_wc_tree,
+            new_wc_tree,
+        }
+    };
+
+    batch.finish()?;
+    Ok(plan)
 }
 
 fn render_partial_tool_summary(committed: &[Vec<u8>], remaining: &[Vec<u8>]) -> String {
