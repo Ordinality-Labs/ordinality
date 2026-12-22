@@ -9,18 +9,18 @@ use pqvcs_hosted_service::admission::{
     SignedRevisionInputs,
 };
 use pqvcs_kernel::crypto::{KeyPair, Profile};
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    RetentionTerms, TransferChoices, TransferKind,
-};
-use pqvcs_server_core::hosted_scope::{
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_scope::{
     HostOutcome, HostedCaller, HostedOperation, HostedRequestId, HostedScopeService,
 };
-use pqvcs_server_core::hosted_terms::{
+use pqvcs_server_ops::hosted_terms::{
     ExternalAdmissionError, ExternalApprovalV1, ExternalTermsV1, G1Signature, G2Disposition,
     RolloutAuthority, TenantConsent,
 };
-use pqvcs_server_core::time::TimeIntervalMs;
+use pqvcs_wire::hosted_enrollment::{
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
+    RetentionTerms, TransferChoices, TransferKind,
+};
 
 const BUILD: [u8; 48] = [5; 48];
 const ADMIN: [u8; 16] = [10; 16];
