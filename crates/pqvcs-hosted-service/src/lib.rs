@@ -44,7 +44,6 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::{
     current_peer_identity, HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole,
     ServiceHandler, TransportError,
@@ -60,7 +59,7 @@ use pqvcs_kernel::crypto::{verify_signature, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, StoredRecord};
 use pqvcs_server_core::change_proof::{
-    self, ProofRecord, ProofSignatureVerifier, ProofTrustAnchors, RecordKind,
+    self, sha384, ProofRecord, ProofSignatureVerifier, ProofTrustAnchors, RecordKind,
     SignatureVerificationRefusal, TrustedProofKey,
 };
 use pqvcs_server_core::error::StorageFailure;
@@ -132,12 +131,6 @@ const R_TRUST_ANCHORS: u64 = 6;
 const R_GET: u64 = 20;
 const R_LIST: u64 = 21;
 
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let d = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(d.as_ref());
-    out
-}
 fn principal(identity: &str) -> [u8; 16] {
     let mut x = b"pqvcs/hosted-principal/v1\0".to_vec();
     x.extend_from_slice(identity.as_bytes());

@@ -1,11 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::env;
-use std::time::Duration;
+use std::collections::BTreeMap;
 
-use pqvcs_hosted_net::{
-    CancellationToken, Deadline, HostedRequest, HostedScope, HostedTransport, TransportError,
-    MAX_FRAME_BYTES, MAX_PAYLOAD_BYTES,
-};
 use pqvcs_hosted_service::operations::ServiceOperationsAdapter;
 use pqvcs_hosted_service::recovery::RecoveryCoordinator;
 use pqvcs_hosted_store::recovery::{
@@ -17,7 +11,7 @@ use pqvcs_hosted_store::transaction::{
     OperationRequest, QuotaCharge, TransactionCoordinator, TransactionCoverage,
     TransactionDisposition, TransactionFailure,
 };
-use pqvcs_hosted_store::{HostedStateStore, PgHostedStore, StoreConfig};
+use pqvcs_hosted_store::HostedStateStore;
 use pqvcs_server_core::error::StorageFailure;
 use pqvcs_server_core::hosted_enrollment::HostedScope as CoreScope;
 use pqvcs_server_core::hosted_incident::{IncidentRole, OnCallSchedule, OnCallSlot};
@@ -30,9 +24,9 @@ use pqvcs_server_core::storage::{FenceToken, StoragePath};
 use serde_json::{json, Value};
 
 use super::common::{
-    array, digest_text, endpoint_for_logical, endpoint_socket, error, perform_channel_probe,
-    probe_postgres, profile_identity_digest, read_runtime_file, sha384, string, tls_client,
-    topology_refs, validate_binding_endpoint_pin, CaseExecution, ChannelObservation,
+    digest_text, error, map_assertions, open_pg_store, probe_postgres, probe_topology_channels,
+    runtime_core_scope, sha384, string, topology_refs, validate_distinct_endpoint_identities,
+    validate_frame_limit_bounds, wrong_scope_probe, CaseExecution, ChannelObservation,
     PostgresObservation, RuntimeConfig,
 };
 use super::unsupported;
@@ -83,93 +77,6 @@ impl SafetyFloorAuthenticator for Sha384FloorAuth {
     }
 }
 
-fn open_pg_store(runtime: &RuntimeConfig, scope: CoreScope) -> Result<PgHostedStore, String> {
-    let postgres = runtime.postgres.as_ref().ok_or_else(|| {
-        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no PostgreSQL connection environment reference"
-            .to_owned()
-    })?;
-    let connection = env::var(&postgres.connection_env).map_err(|_| {
-        format!(
-            "ERR_M8_ADAPTER_PREREQUISITE: PostgreSQL connection env {} is absent",
-            postgres.connection_env
-        )
-    })?;
-    let mut config = StoreConfig::new(connection)
-        .map_err(|_| "ERR_M8_ADAPTER_CONFIG: invalid PostgreSQL store configuration".to_owned())?;
-    if let Some(path) = &postgres.root_certificate_pem {
-        config = config.with_root_certificate_pem(read_runtime_file(
-            path,
-            false,
-            "postgres.rootCertificatePem",
-        )?);
-    }
-    PgHostedStore::new(config, scope)
-        .map_err(|_| "ERR_M8_ADAPTER_CONFIG: invalid PostgreSQL hosted scope".to_owned())
-}
-
-fn runtime_core_scope(runtime: &RuntimeConfig) -> Result<CoreScope, String> {
-    runtime.core_scope.clone().ok_or_else(|| {
-        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted store scope".to_owned()
-    })
-}
-
-fn validate_distinct_endpoint_identities(request: &Value, refs: &[String]) -> Result<(), String> {
-    let mut endpoint_identities = BTreeSet::new();
-    for logical in refs {
-        if !endpoint_identities.insert(profile_identity_digest(request, logical)?) {
-            return error(
-                "ERR_M8_ADAPTER_CASE",
-                "endpoint identities are not distinct across the pinned topology",
-            );
-        }
-    }
-    Ok(())
-}
-
-fn probe_topology_channels(
-    runtime: &RuntimeConfig,
-    request: &Value,
-    case_id: &str,
-    refs: &[String],
-) -> Result<Vec<ChannelObservation>, String> {
-    let mut channels = Vec::new();
-    for logical in refs {
-        if logical == "STORE-PG-01" {
-            continue;
-        }
-        let binding = runtime
-            .client_bindings
-            .iter()
-            .find(|binding| &binding.logical_id == logical && !binding.negative_control)
-            .ok_or_else(|| {
-                format!("ERR_M8_ADAPTER_PREREQUISITE: no pinned client TLS binding for {logical}")
-            })?;
-        channels.push(perform_channel_probe(runtime, request, case_id, binding)?);
-    }
-    if channels.is_empty() {
-        return error("ERR_M8_ADAPTER_CASE", "store case selected no TLS channel");
-    }
-    Ok(channels)
-}
-
-fn foreign_scope_copy(scope: &HostedScope) -> Result<HostedScope, String> {
-    let mut foreign_team = scope.team;
-    foreign_team[0] ^= 0xff;
-    let target = if scope.target.len() + "-beta-copy".len() <= 256 {
-        format!("{}-beta-copy", scope.target)
-    } else {
-        "m8-beta-copy".to_owned()
-    };
-    HostedScope::new(
-        foreign_team,
-        scope.repository,
-        scope.authority_journal,
-        scope.target_log,
-        target,
-    )
-    .map_err(|_| "ERR_M8_ADAPTER_CASE: could not construct foreign scope copy".to_owned())
-}
-
 fn foreign_core_scope(scope: &CoreScope) -> Result<CoreScope, String> {
     let mut foreign_team = scope.team_id;
     foreign_team[0] ^= 0xff;
@@ -181,106 +88,6 @@ fn foreign_core_scope(scope: &CoreScope) -> Result<CoreScope, String> {
         b"m8-beta-copy".to_vec(),
     )
     .map_err(|_| "ERR_M8_ADAPTER_CASE: could not construct foreign core scope".to_owned())
-}
-
-fn wrong_scope_probe(
-    runtime: &RuntimeConfig,
-    request: &Value,
-    logical_id: &str,
-) -> Result<String, String> {
-    let binding = runtime
-        .client_bindings
-        .iter()
-        .find(|binding| binding.logical_id == logical_id && !binding.negative_control)
-        .ok_or_else(|| {
-            format!("ERR_M8_ADAPTER_PREREQUISITE: no client TLS binding for {logical_id}")
-        })?;
-    validate_binding_endpoint_pin(request, binding)?;
-    let endpoint = endpoint_socket(&endpoint_for_logical(request, logical_id)?)?;
-    let scope = runtime.scope.clone().ok_or_else(|| {
-        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
-    })?;
-    let foreign = foreign_scope_copy(&scope)?;
-    let client = tls_client(binding, endpoint, false)?;
-    let result = client.exchange(
-        HostedRequest {
-            scope: foreign,
-            operation: "policy-fetch".to_owned(),
-            request_id: b"m8-store-cross-team-quota-negative".to_vec(),
-            expected_revision: 0,
-            payload: Vec::new(),
-        },
-        Deadline::after(Duration::from_secs(3)),
-        &CancellationToken::new(),
-    );
-    let outcome = match result {
-        Ok(response) if response.outcome == "host-deny-scope" => "host-deny-scope",
-        Err(TransportError::ScopeDenied) => "scope-denied",
-        Err(TransportError::AuthenticationFailed) => "authentication-failed",
-        Ok(response) => {
-            return error(
-                "ERR_M8_ADAPTER_CASE",
-                format!(
-                    "cross-team quota isolation control unexpectedly returned {}",
-                    response.outcome
-                ),
-            );
-        }
-        Err(transport_error) => {
-            return error(
-                "ERR_M8_ADAPTER_CASE",
-                format!(
-                    "cross-team quota isolation control returned unexpected transport error {}",
-                    transport_error.code()
-                ),
-            );
-        }
-    };
-    let fact = format!("m8-store-wrong-scope-refusal/v1\0{logical_id}\0{outcome}");
-    Ok(digest_text(fact.as_bytes()))
-}
-
-fn validate_frame_limit_bounds(scope: &HostedScope) -> Result<String, String> {
-    if MAX_FRAME_BYTES != 1_048_576 || MAX_PAYLOAD_BYTES != MAX_FRAME_BYTES - 256 {
-        return error(
-            "ERR_M8_ADAPTER_CASE",
-            "pinned frame or payload limit constant does not match 1 MiB contract",
-        );
-    }
-    let at_limit = HostedRequest {
-        scope: scope.clone(),
-        operation: "policy-fetch".to_owned(),
-        request_id: b"m8-store-frame-at-limit".to_vec(),
-        expected_revision: 0,
-        payload: vec![0u8; MAX_PAYLOAD_BYTES],
-    };
-    let encoded_len = at_limit
-        .encode()
-        .map_err(|err| format!("ERR_M8_ADAPTER_CASE: at-limit frame encode failed: {err}"))?
-        .len();
-    if encoded_len > MAX_FRAME_BYTES {
-        return error(
-            "ERR_M8_ADAPTER_CASE",
-            "at-limit encoded frame exceeded MAX_FRAME_BYTES",
-        );
-    }
-    let one_over = HostedRequest {
-        scope: scope.clone(),
-        operation: "policy-fetch".to_owned(),
-        request_id: b"m8-store-frame-one-over".to_vec(),
-        expected_revision: 0,
-        payload: vec![0u8; MAX_PAYLOAD_BYTES + 1],
-    };
-    if one_over.encode().err() != Some(TransportError::MalformedFrame("request")) {
-        return error(
-            "ERR_M8_ADAPTER_CASE",
-            "one-over-limit payload was not rejected before dispatch",
-        );
-    }
-    let fact = format!(
-        "m8-store-frame-bounds/v1\0max={MAX_FRAME_BYTES}\0payload={MAX_PAYLOAD_BYTES}\0encoded={encoded_len}"
-    );
-    Ok(digest_text(fact.as_bytes()))
 }
 
 fn audit_loss_blocks_mutation_check() -> Result<String, String> {
@@ -441,27 +248,6 @@ fn build_store_execution(
     }
 }
 
-fn map_assertions(
-    case: &Value,
-    resolved: &BTreeMap<&'static str, String>,
-) -> Result<BTreeMap<String, String>, String> {
-    let mut details = BTreeMap::new();
-    for assertion in array(case, "assertions", "$.cases")? {
-        let id = assertion
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "ERR_M8_ADAPTER_CASE: assertion id absent".to_owned())?;
-        let Some(detail) = resolved.get(id) else {
-            return error(
-                "ERR_M8_ADAPTER_UNSUPPORTED",
-                format!("no real store execution is registered for assertion {id}"),
-            );
-        };
-        details.insert(id.to_owned(), detail.clone());
-    }
-    Ok(details)
-}
-
 fn execute_store_001(
     case: &Value,
     request: &Value,
@@ -473,7 +259,7 @@ fn execute_store_001(
     validate_distinct_endpoint_identities(request, &refs)?;
     let core_scope = runtime_core_scope(runtime)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "store")?;
 
     let subject = format!("m8-store-001-{run_id}").into_bytes();
     let op = b"m8-store-001-cas".to_vec();
@@ -632,7 +418,7 @@ fn execute_store_001(
         "effect-accounting",
         "exactly 1 durable fenced effect committed; loser retry and duplicate subject added 0 effects".to_owned(),
     );
-    let details = map_assertions(case, &resolved)?;
+    let details = map_assertions(case, &resolved, "store")?;
     Ok(build_store_execution(
         &before_pg,
         &after_pg,
@@ -658,7 +444,7 @@ fn execute_store_002(
     validate_distinct_endpoint_identities(request, &refs)?;
     let core_scope = runtime_core_scope(runtime)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "store")?;
 
     let subject = format!("m8-store-002-{run_id}").into_bytes();
     let op = b"m8-store-002-retry".to_vec();
@@ -756,7 +542,7 @@ fn execute_store_002(
         "exactly 1 original committed effect; inert retry and conflicting intent added 0 effects"
             .to_owned(),
     );
-    let details = map_assertions(case, &resolved)?;
+    let details = map_assertions(case, &resolved, "store")?;
     Ok(build_store_execution(
         &before_pg,
         &after_pg,
@@ -782,7 +568,7 @@ fn execute_store_003(
     validate_distinct_endpoint_identities(request, &refs)?;
     let core_scope = runtime_core_scope(runtime)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "store")?;
 
     let subject = format!("m8-store-003-{run_id}").into_bytes();
     let op = b"m8-store-003-precommit".to_vec();
@@ -884,7 +670,7 @@ fn execute_store_003(
         "effect-accounting",
         "zero durable effects for pre-commit loss and negative controls".to_owned(),
     );
-    let details = map_assertions(case, &resolved)?;
+    let details = map_assertions(case, &resolved, "store")?;
     Ok(build_store_execution(
         &before_pg,
         &after_pg,
@@ -910,7 +696,7 @@ fn execute_store_004(
     validate_distinct_endpoint_identities(request, &refs)?;
     let core_scope = runtime_core_scope(runtime)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "store")?;
 
     let subject = format!("m8-store-004-{run_id}").into_bytes();
     let op = b"m8-store-004-fence".to_vec();
@@ -1044,7 +830,7 @@ fn execute_store_004(
         "effect-accounting",
         "only current fenced generation advanced; stale write, stale delete and rollback added 0 effects".to_owned(),
     );
-    let details = map_assertions(case, &resolved)?;
+    let details = map_assertions(case, &resolved, "store")?;
     Ok(build_store_execution(
         &before_pg,
         &after_pg,
@@ -1069,9 +855,14 @@ fn execute_store_005(
         "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
     })?;
     let core_scope = runtime_core_scope(runtime)?;
-    let bounds_digest = validate_frame_limit_bounds(scope)?;
+    let bounds_digest = validate_frame_limit_bounds(
+        scope,
+        b"m8-store-frame-at-limit",
+        b"m8-store-frame-one-over",
+        "m8-store-frame-bounds/v1",
+    )?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "store")?;
 
     let store_alpha = open_pg_store(runtime, core_scope.clone())?;
     let resource = format!("m8-quota-{run_id}").into_bytes();
@@ -1183,7 +974,14 @@ fn execute_store_005(
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: beta isolated quota failed: {err}"))?
     };
 
-    let wrong_scope_digest = wrong_scope_probe(runtime, request, "SVC-HOSTED-01")?;
+    let wrong_scope_digest = wrong_scope_probe(
+        runtime,
+        request,
+        "SVC-HOSTED-01",
+        b"m8-store-cross-team-quota-negative",
+        "cross-team quota isolation control",
+        "m8-store-wrong-scope-refusal/v1",
+    )?;
     let after_pg = probe_postgres(runtime, request, &case_id, "after")?;
     let tx_digest = digest_text(&at_limit_ok.receipt.effect_digest);
     let beta_digest = digest_text(&beta_ok.receipt.effect_digest);
@@ -1207,7 +1005,7 @@ fn execute_store_005(
         "exact-at-limit effects committed; one-over and cross-team probes added 0 effects"
             .to_owned(),
     );
-    let details = map_assertions(case, &resolved)?;
+    let details = map_assertions(case, &resolved, "store")?;
     Ok(build_store_execution(
         &before_pg,
         &after_pg,
@@ -1233,7 +1031,7 @@ fn execute_store_006(
     validate_distinct_endpoint_identities(request, &refs)?;
     let core_scope = runtime_core_scope(runtime)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "store")?;
 
     let subject = format!("m8-store-006-{run_id}").into_bytes();
     let req = OperationRequest {
@@ -1328,7 +1126,7 @@ fn execute_store_006(
         "effect-accounting",
         "zero acknowledged effects until independent coverage verified; reread repeated 0 mutations".to_owned(),
     );
-    let details = map_assertions(case, &resolved)?;
+    let details = map_assertions(case, &resolved, "store")?;
     Ok(build_store_execution(
         &before_pg,
         &after_pg,
@@ -1365,18 +1163,9 @@ pub(crate) fn execute(
 mod tests {
     use serde_json::json;
 
+    use super::super::common::foreign_scope_copy;
+    use super::super::test_support::{assert_frame_limit_bounds, empty_runtime, test_scope};
     use super::*;
-
-    fn empty_runtime() -> RuntimeConfig {
-        RuntimeConfig {
-            services: Vec::new(),
-            scope: None,
-            core_scope: None,
-            postgres: None,
-            client_bindings: Vec::new(),
-            revoked_worker_binding_id: None,
-        }
-    }
 
     fn test_case(case_id: &str) -> Value {
         json!({
@@ -1387,10 +1176,6 @@ mod tests {
                 {"id": "positive-exact-effect", "expect": "exact positive effect"}
             ]
         })
-    }
-
-    fn test_scope() -> HostedScope {
-        HostedScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main").expect("scope")
     }
 
     #[test]
@@ -1432,15 +1217,18 @@ mod tests {
             "assertions": [{"id": "unknown-assertion", "expect": "nope"}]
         });
         let resolved = BTreeMap::new();
-        let err = map_assertions(&case, &resolved).expect_err("unknown assertion must fail closed");
+        let err = map_assertions(&case, &resolved, "store")
+            .expect_err("unknown assertion must fail closed");
         assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
     }
 
     #[test]
     fn frame_limit_bounds_accepts_exact_limit_and_rejects_one_over() {
-        let digest = validate_frame_limit_bounds(&test_scope()).expect("frame bounds hold");
-        assert!(digest.starts_with("sha384:"));
-        assert_eq!(digest.len(), 103);
+        assert_frame_limit_bounds(
+            b"m8-store-frame-at-limit",
+            b"m8-store-frame-one-over",
+            "m8-store-frame-bounds/v1",
+        );
     }
 
     #[test]

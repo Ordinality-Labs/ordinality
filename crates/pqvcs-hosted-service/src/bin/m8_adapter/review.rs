@@ -1,13 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::env;
+use std::collections::BTreeMap;
 
 use pqvcs_hosted_store::transaction::{
-    CommitInput, FencedCommitReceipt, OperationIntent, OperationRequest, TransactionCoordinator,
-    TransactionCoverage,
+    CommitInput, OperationIntent, OperationRequest, TransactionCoordinator,
 };
-use pqvcs_hosted_store::{HostedStateStore, PgHostedStore, StoreConfig};
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_enrollment::HostedScope as CoreScope;
+use pqvcs_hosted_store::HostedStateStore;
 use pqvcs_server_core::hosted_review::{
     FailureProjection, HostedReviewError, IngestOutcome, QueueFilter, QueueItemKind, QueueOutcome,
     RefusalReportSubmission, ReviewPolicyPin, ReviewState, ServiceProjection, SharedExceptionQueue,
@@ -16,88 +12,11 @@ use pqvcs_server_core::storage::FenceToken;
 use serde_json::{json, Value};
 
 use super::common::{
-    array, digest_text, error, perform_channel_probe, probe_postgres, profile_identity_digest,
-    read_runtime_file, sha384, string, topology_refs, CaseExecution, ChannelObservation,
-    PostgresObservation, RuntimeConfig,
+    digest_text, error, map_assertions, open_pg_store, probe_postgres, probe_topology_channels,
+    runtime_core_scope, sha384, string, topology_refs, validate_distinct_endpoint_identities,
+    AllowCoverage, CaseExecution, ChannelObservation, PostgresObservation, RuntimeConfig,
 };
 use super::unsupported;
-
-struct AllowCoverage;
-
-impl TransactionCoverage for AllowCoverage {
-    fn covers_commit(&mut self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
-        Ok(true)
-    }
-}
-
-fn open_pg_store(runtime: &RuntimeConfig, scope: CoreScope) -> Result<PgHostedStore, String> {
-    let postgres = runtime.postgres.as_ref().ok_or_else(|| {
-        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no PostgreSQL connection environment reference"
-            .to_owned()
-    })?;
-    let connection = env::var(&postgres.connection_env).map_err(|_| {
-        format!(
-            "ERR_M8_ADAPTER_PREREQUISITE: PostgreSQL connection env {} is absent",
-            postgres.connection_env
-        )
-    })?;
-    let mut config = StoreConfig::new(connection)
-        .map_err(|_| "ERR_M8_ADAPTER_CONFIG: invalid PostgreSQL store configuration".to_owned())?;
-    if let Some(path) = &postgres.root_certificate_pem {
-        config = config.with_root_certificate_pem(read_runtime_file(
-            path,
-            false,
-            "postgres.rootCertificatePem",
-        )?);
-    }
-    PgHostedStore::new(config, scope)
-        .map_err(|_| "ERR_M8_ADAPTER_CONFIG: invalid PostgreSQL hosted scope".to_owned())
-}
-
-fn runtime_core_scope(runtime: &RuntimeConfig) -> Result<CoreScope, String> {
-    runtime.core_scope.clone().ok_or_else(|| {
-        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted store scope".to_owned()
-    })
-}
-
-fn validate_distinct_endpoint_identities(request: &Value, refs: &[String]) -> Result<(), String> {
-    let mut endpoint_identities = BTreeSet::new();
-    for logical in refs {
-        if !endpoint_identities.insert(profile_identity_digest(request, logical)?) {
-            return error(
-                "ERR_M8_ADAPTER_CASE",
-                "endpoint identities are not distinct across the pinned topology",
-            );
-        }
-    }
-    Ok(())
-}
-
-fn probe_topology_channels(
-    runtime: &RuntimeConfig,
-    request: &Value,
-    case_id: &str,
-    refs: &[String],
-) -> Result<Vec<ChannelObservation>, String> {
-    let mut channels = Vec::new();
-    for logical in refs {
-        if logical == "STORE-PG-01" {
-            continue;
-        }
-        let binding = runtime
-            .client_bindings
-            .iter()
-            .find(|binding| &binding.logical_id == logical && !binding.negative_control)
-            .ok_or_else(|| {
-                format!("ERR_M8_ADAPTER_PREREQUISITE: no pinned client TLS binding for {logical}")
-            })?;
-        channels.push(perform_channel_probe(runtime, request, case_id, binding)?);
-    }
-    if channels.is_empty() {
-        return error("ERR_M8_ADAPTER_CASE", "review case selected no TLS channel");
-    }
-    Ok(channels)
-}
 
 fn sample_refusal_submission(
     attempt_id: &[u8],
@@ -208,27 +127,6 @@ fn build_review_execution(
     }
 }
 
-fn map_assertions(
-    case: &Value,
-    resolved: &BTreeMap<&'static str, String>,
-) -> Result<BTreeMap<String, String>, String> {
-    let mut details = BTreeMap::new();
-    for assertion in array(case, "assertions", "$.cases")? {
-        let id = assertion
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "ERR_M8_ADAPTER_CASE: assertion id absent".to_owned())?;
-        let Some(detail) = resolved.get(id) else {
-            return error(
-                "ERR_M8_ADAPTER_UNSUPPORTED",
-                format!("no real review execution is registered for assertion {id}"),
-            );
-        };
-        details.insert(id.to_owned(), detail.clone());
-    }
-    Ok(details)
-}
-
 fn execute_rev_001(
     case: &Value,
     request: &Value,
@@ -240,7 +138,7 @@ fn execute_rev_001(
     validate_distinct_endpoint_identities(request, &refs)?;
     let core_scope = runtime_core_scope(runtime)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "review")?;
 
     let mut queue = SharedExceptionQueue::new();
     let sub = sample_refusal_submission(
@@ -371,7 +269,7 @@ fn execute_rev_001(
         "exactly 3 ordered review transitions persisted; negative controls added 0 effects"
             .to_owned(),
     );
-    let details = map_assertions(case, &resolved)?;
+    let details = map_assertions(case, &resolved, "review")?;
     Ok(build_review_execution(
         &before_pg,
         &after_pg,
@@ -394,7 +292,7 @@ fn execute_rev_002(
     validate_distinct_endpoint_identities(request, &refs)?;
     let core_scope = runtime_core_scope(runtime)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "review")?;
 
     let mut queue = SharedExceptionQueue::new();
     let sub = sample_refusal_submission(
@@ -497,7 +395,7 @@ fn execute_rev_002(
         "effect-accounting",
         "exactly 1 refusal record persisted and 0 accepted artifacts created".to_owned(),
     );
-    let details = map_assertions(case, &resolved)?;
+    let details = map_assertions(case, &resolved, "review")?;
     Ok(build_review_execution(
         &before_pg,
         &after_pg,
@@ -523,7 +421,7 @@ fn execute_rev_003(
     validate_distinct_endpoint_identities(request, &refs)?;
     let core_scope = runtime_core_scope(runtime)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "review")?;
 
     let mut queue = SharedExceptionQueue::new();
     let sub1 = sample_refusal_submission(
@@ -642,7 +540,7 @@ fn execute_rev_003(
         "effect-accounting",
         "exactly 1 current review lineage persisted with 0 inherited approvals".to_owned(),
     );
-    let details = map_assertions(case, &resolved)?;
+    let details = map_assertions(case, &resolved, "review")?;
     Ok(build_review_execution(
         &before_pg,
         &after_pg,
@@ -668,7 +566,7 @@ fn execute_rev_004(
     validate_distinct_endpoint_identities(request, &refs)?;
     let core_scope = runtime_core_scope(runtime)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "review")?;
 
     let mut queue = SharedExceptionQueue::new();
     let sub = sample_refusal_submission(
@@ -782,7 +680,7 @@ fn execute_rev_004(
         "effect-accounting",
         "exactly 1 grouped review history persisted with preserved first failure".to_owned(),
     );
-    let details = map_assertions(case, &resolved)?;
+    let details = map_assertions(case, &resolved, "review")?;
     Ok(build_review_execution(
         &before_pg,
         &after_pg,
@@ -817,18 +715,8 @@ pub(crate) fn execute(
 mod tests {
     use serde_json::json;
 
+    use super::super::test_support::empty_runtime;
     use super::*;
-
-    fn empty_runtime() -> RuntimeConfig {
-        RuntimeConfig {
-            services: Vec::new(),
-            scope: None,
-            core_scope: None,
-            postgres: None,
-            client_bindings: Vec::new(),
-            revoked_worker_binding_id: None,
-        }
-    }
 
     fn test_case(case_id: &str) -> Value {
         json!({
@@ -872,7 +760,7 @@ mod tests {
             "suite": "review",
             "assertions": [{"id": "unknown-assertion", "expect": "nope"}]
         });
-        let err = map_assertions(&case, &BTreeMap::new())
+        let err = map_assertions(&case, &BTreeMap::new(), "review")
             .expect_err("unknown assertion must fail closed");
         assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
     }
