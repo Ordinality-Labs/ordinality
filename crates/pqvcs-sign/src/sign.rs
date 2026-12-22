@@ -418,11 +418,33 @@ fn write_and_place(
             Err(_) => return Err(ToolError::NoHardLinks(p.out.clone())),
         }
     }
-    sync_dir(&p.dir).map_err(|source| ToolError::PublicationUncertain {
+    sync_dir_for_publish(&p.dir).map_err(|source| ToolError::PublicationUncertain {
         path: p.out.clone(),
         source,
     })?;
     Ok(())
+}
+
+#[cfg(not(test))]
+fn sync_dir_for_publish(dir: &Path) -> io::Result<()> {
+    sync_dir(dir)
+}
+
+#[cfg(test)]
+fn sync_dir_for_publish(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(fault) = backend_tests::take_dir_sync_fault(dir) {
+        return match fault {
+            backend_tests::DirSyncFault::Open => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "injected directory open failure",
+            )),
+            backend_tests::DirSyncFault::Flush => {
+                Err(io::Error::other("injected directory flush failure"))
+            }
+        };
+    }
+    sync_dir(dir)
 }
 
 fn io_error(path: &Path, source: io::Error) -> ToolError {
@@ -523,6 +545,33 @@ mod backend_tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum DirSyncFault {
+        Open,
+        Flush,
+    }
+
+    #[cfg(unix)]
+    thread_local! {
+        static DIR_SYNC_FAULTS: std::cell::RefCell<std::collections::VecDeque<(PathBuf, DirSyncFault)>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+
+    #[cfg(unix)]
+    fn fail_next_dir_sync_for_test(dir: impl Into<PathBuf>, fault: DirSyncFault) {
+        DIR_SYNC_FAULTS.with(|faults| faults.borrow_mut().push_back((dir.into(), fault)));
+    }
+
+    #[cfg(unix)]
+    pub(super) fn take_dir_sync_fault(dir: &Path) -> Option<DirSyncFault> {
+        DIR_SYNC_FAULTS.with(|faults| {
+            let mut faults = faults.borrow_mut();
+            let index = faults.iter().position(|(target, _)| target == dir)?;
+            faults.remove(index).map(|(_, fault)| fault)
+        })
+    }
+
     /// Directory-open and directory-flush failures are injected only after a
     /// hard link or rename has succeeded. The output is therefore present,
     /// the result is uncertain rather than success or clean failure, and a
@@ -532,8 +581,6 @@ mod backend_tests {
     #[cfg(unix)]
     #[test]
     fn directory_sync_failure_after_publication_is_uncertain() {
-        use pqvcs_keystore::file::{fail_next_dir_sync_for_test, DirSyncFault};
-
         let (key, _) = KeyPair::generate_exportable(Profile::Strict).unwrap();
         for force in [false, true] {
             for fault in [DirSyncFault::Open, DirSyncFault::Flush] {

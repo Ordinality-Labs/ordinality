@@ -10,6 +10,7 @@ mod spec_records;
 mod cases;
 mod strategies;
 mod test_dir;
+mod test_root;
 mod vector_file;
 
 mod backend_golden_history;

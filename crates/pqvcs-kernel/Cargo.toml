@@ -34,5 +34,3 @@ rustix.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-# Integration tests link this crate again with the test-only root signer visible.
-pqvcs-kernel = { path = ".", default-features = false, features = ["test-utils"] }

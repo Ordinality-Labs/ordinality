@@ -391,7 +391,7 @@ impl<'a> Reader<'a> {
 
 /// Independent test-side encoder for the primitives. It shares no code with
 /// [`Reader`], so a codec bug cannot hide behind a matching encoder bug.
-#[cfg(any(test, feature = "test-utils"))]
+#[cfg(test)]
 #[doc(hidden)]
 #[allow(dead_code, missing_docs)]
 pub mod testenc {

@@ -611,7 +611,7 @@ pub fn put_id_list(out: &mut Vec<u8>, ids: &[TypedId]) -> Result<(), RecordError
 
 /// Independent byte-level encoders for tests. They share no code with the
 /// production writers above.
-#[cfg(any(test, feature = "test-utils"))]
+#[cfg(test)]
 #[doc(hidden)]
 #[allow(
     dead_code,

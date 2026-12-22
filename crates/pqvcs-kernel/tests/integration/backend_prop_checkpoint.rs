@@ -11,6 +11,7 @@ use crate::spec_records;
 
 use std::sync::Arc;
 
+use crate::test_root::TestRootSigner;
 use pqvcs_kernel::clock::FixedClock;
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, PublicKey, Signature};
 use pqvcs_kernel::encoding::Canonical;
@@ -22,7 +23,7 @@ use pqvcs_kernel::log::{
 use pqvcs_kernel::record::{ActionRecord, ActionScope, ActionType, SignedRecord};
 use pqvcs_kernel::root::{
     issue_log_key_certificate, log_key_certificate_digest, LogKeyCertificate, RootSigner,
-    SignedLogKeyCertificate, TestRootSigner,
+    SignedLogKeyCertificate,
 };
 use proptest::prelude::*;
 use reference::encoding::{checkpoint_fields, encode_record};

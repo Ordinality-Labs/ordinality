@@ -995,7 +995,6 @@ dependencies = [
  "crc32c",
  "fastcdc",
  "hex",
- "pqvcs-kernel",
  "proptest",
  "rustix",
  "thiserror",
@@ -1007,7 +1006,6 @@ name = "pqvcs-keystore"
 version = "0.1.0"
 dependencies = [
  "pqvcs-kernel",
- "pqvcs-keystore",
  "proptest",
  "rustix",
  "thiserror",

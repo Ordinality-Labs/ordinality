@@ -846,7 +846,7 @@ name = "pqvcs-hosted-net"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default"]
+features = []
 
 [[package]]
 name = "pqvcs-hosted-service"
@@ -874,7 +874,7 @@ name = "pqvcs-keystore"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "mldsa-context", "test-hooks"]
+features = ["default", "mldsa-context"]
 
 [[package]]
 name = "pqvcs-nextest-adapter-common"
@@ -923,7 +923,7 @@ name = "pqvcs-wire"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["test-utils"]
+features = []
 
 [[package]]
 name = "proc-macro-crate"
