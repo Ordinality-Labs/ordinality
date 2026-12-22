@@ -928,6 +928,8 @@ impl<'a> Ctx<'a> {
         };
 
         let cleanup = |ctx: &mut Self| {
+            #[cfg(not(unix))]
+            let _ = ctx;
             #[cfg(unix)]
             if cleanup_via_fd {
                 let (parent, _) = split_last(path);
