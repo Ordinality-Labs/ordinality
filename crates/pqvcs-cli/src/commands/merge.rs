@@ -11,8 +11,9 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use super::integrate::{
-    after_snapshot, dedup_preserving_order, empty_tree_id, ensure_no_existing_conflicts,
-    load_change, load_current_view, merge_base_tree, resolve_revisions, rev_prefix,
+    after_snapshot, dedup_preserving_order, empty_tree_id_in, ensure_no_existing_conflicts,
+    load_change, load_change_from, load_current_view, merge_base_tree, resolve_revisions,
+    rev_prefix,
 };
 use super::save::{
     attached_sync_point_branch, branch_to_move, id_prefix, print_snapshot_warnings, write_stdout,
@@ -26,6 +27,7 @@ use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
+use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
 /// Arguments of `ord merge`.
@@ -148,167 +150,194 @@ fn compute_merge(
 
     let attached = attached_sync_point_branch(repo, idx)?;
     let now = SystemClock.now();
+    let hash_alg = repo.config().hash;
+    let batch = repo.store().batch();
 
-    // Determine the parent list to merge.
-    let (parents, single_arg_mode) = if resolved.len() == 1 {
-        let Some(theirs) = resolved.first().cloned() else {
-            return Err(CliError::Integrate(
-                "merge requires at least one revision".to_owned(),
-            ));
-        };
-        let parent_tree = match wc_change.parents.first() {
-            Some(p) => Some(load_change(repo, p)?.tree),
-            None => None,
-        };
-        let wc_clean = wc_change.description.is_empty()
-            && wc_change.parents.len() == 1
-            && match &parent_tree {
-                Some(tree) => wc_change.tree == *tree,
-                None => wc_change.tree == empty_tree_id(repo)?,
+    let outcome = {
+        let mut cache = TreeCache::new(&batch);
+        let mut clean_trees: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
+
+        // Determine the parent list to merge.
+        let (parents, single_arg_mode) = if resolved.len() == 1 {
+            let Some(theirs) = resolved.first().cloned() else {
+                return Err(CliError::Integrate(
+                    "merge requires at least one revision".to_owned(),
+                ));
             };
-        let ours = if wc_clean {
-            wc_change
-                .parents
-                .first()
-                .cloned()
-                .unwrap_or_else(|| view.working_copy.clone())
+            let parent_tree = match wc_change.parents.first() {
+                Some(p) => Some(load_change_from(&batch, p)?.tree),
+                None => None,
+            };
+            let wc_clean = wc_change.description.is_empty()
+                && wc_change.parents.len() == 1
+                && match &parent_tree {
+                    Some(tree) => wc_change.tree == *tree,
+                    None => wc_change.tree == empty_tree_id_in(&batch)?,
+                };
+            let ours = if wc_clean {
+                wc_change
+                    .parents
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| view.working_copy.clone())
+            } else {
+                view.working_copy.clone()
+            };
+            (vec![ours, theirs], true)
         } else {
-            view.working_copy.clone()
+            (resolved, false)
         };
-        (vec![ours, theirs], true)
-    } else {
-        (resolved, false)
-    };
 
-    // Fast-forward / up-to-date checks for 2-parent single-arg merges.
-    if single_arg_mode {
-        if let (Some(ours), Some(theirs)) = (parents.first(), parents.get(1)) {
-            if ours == theirs {
-                return Ok(MergeOutcomePlan::UpToDate);
-            }
-            if !args.no_ff {
-                let ours_ancestors = revset::ancestors_of(repo, [ours.clone()])?;
-                if ours_ancestors.contains(theirs) {
+        // Fast-forward / up-to-date checks for 2-parent single-arg merges.
+        if single_arg_mode {
+            if let (Some(ours), Some(theirs)) = (parents.first(), parents.get(1)) {
+                if ours == theirs {
                     return Ok(MergeOutcomePlan::UpToDate);
                 }
-                let theirs_ancestors = revset::ancestors_of(repo, [theirs.clone()])?;
-                if theirs_ancestors.contains(ours) {
-                    let theirs_change = load_change(repo, theirs)?;
-                    ensure_no_existing_conflicts(repo, theirs, &theirs_change, "merge")?;
-                    let next_wc_change = Change {
-                        id: ChangeId::random()?,
-                        parents: vec![theirs.clone()],
-                        predecessors: Vec::new(),
-                        tree: theirs_change.tree.clone(),
-                        description: Vec::new(),
-                        time: now,
-                    };
-                    let next_wc_id = repo.store().put(&next_wc_change.encode()?)?;
-                    let mut branches = view.branches().to_vec();
-                    if let Some(branch) = branch_to_move(&view, Some(ours), &attached) {
-                        branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
-                        branches.push((branch, theirs.clone()));
+                if !args.no_ff {
+                    let ours_ancestors = revset::ancestors_of(repo, [ours.clone()])?;
+                    if ours_ancestors.contains(theirs) {
+                        return Ok(MergeOutcomePlan::UpToDate);
                     }
-                    let next_view =
-                        View::new_with_tags(next_wc_id.clone(), branches, view.tags().to_vec())?;
-                    return Ok(MergeOutcomePlan::Apply {
-                        old_wc_tree: wc_change.tree,
-                        new_wc_tree: theirs_change.tree,
-                        next_view: Box::new(next_view),
-                        created: vec![next_wc_id],
-                        summary: format!("fast-forwarded to {}\n", rev_prefix(theirs)),
-                        conflicted_paths: Vec::new(),
-                    });
+                    let theirs_ancestors = revset::ancestors_of(repo, [theirs.clone()])?;
+                    if theirs_ancestors.contains(ours) {
+                        let theirs_change = load_change_from(&batch, theirs)?;
+                        ensure_no_existing_conflicts(
+                            &mut cache,
+                            &mut clean_trees,
+                            theirs,
+                            &theirs_change,
+                            "merge",
+                        )?;
+                        let next_wc_change = Change {
+                            id: ChangeId::random()?,
+                            parents: vec![theirs.clone()],
+                            predecessors: Vec::new(),
+                            tree: theirs_change.tree.clone(),
+                            description: Vec::new(),
+                            time: now,
+                        };
+                        let next_wc_id = batch.put(&next_wc_change.encode()?)?;
+                        let mut branches = view.branches().to_vec();
+                        if let Some(branch) = branch_to_move(&view, Some(ours), &attached) {
+                            branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
+                            branches.push((branch, theirs.clone()));
+                        }
+                        let next_view = View::new_with_tags(
+                            next_wc_id.clone(),
+                            branches,
+                            view.tags().to_vec(),
+                        )?;
+                        drop(cache);
+                        batch.finish()?;
+                        return Ok(MergeOutcomePlan::Apply {
+                            old_wc_tree: wc_change.tree,
+                            new_wc_tree: theirs_change.tree,
+                            next_view: Box::new(next_view),
+                            created: vec![next_wc_id],
+                            summary: format!("fast-forwarded to {}\n", rev_prefix(theirs)),
+                            conflicted_paths: Vec::new(),
+                        });
+                    }
                 }
             }
         }
-    }
 
-    let parents = dedup_preserving_order(parents);
-    if parents.len() < 2 {
-        return Err(CliError::Integrate(
-            "merge requires at least two distinct revisions".to_owned(),
-        ));
-    }
+        let parents = dedup_preserving_order(parents);
+        if parents.len() < 2 {
+            return Err(CliError::Integrate(
+                "merge requires at least two distinct revisions".to_owned(),
+            ));
+        }
 
-    for parent_id in &parents {
-        let change = load_change(repo, parent_id)?;
-        ensure_no_existing_conflicts(repo, parent_id, &change, "merge")?;
-    }
+        for parent_id in &parents {
+            let change = load_change_from(&batch, parent_id)?;
+            ensure_no_existing_conflicts(
+                &mut cache,
+                &mut clean_trees,
+                parent_id,
+                &change,
+                "merge",
+            )?;
+        }
 
-    // Sequentially 3-way merge all parents.
-    let Some(first_parent) = parents.first() else {
-        return Err(CliError::Integrate(
-            "merge requires at least two distinct revisions".to_owned(),
-        ));
+        // Sequentially 3-way merge all parents.
+        let Some(first_parent) = parents.first() else {
+            return Err(CliError::Integrate(
+                "merge requires at least two distinct revisions".to_owned(),
+            ));
+        };
+        let mut acc_tree = load_change_from(&batch, first_parent)?.tree;
+        let mut prev_rev = first_parent.clone();
+        let mut conflicted_paths: Vec<Vec<u8>> = Vec::new();
+        for next_parent in parents.iter().skip(1) {
+            let base_tree = merge_base_tree(&mut cache, hash_alg, &prev_rev, next_parent)?;
+            let next_tree = load_change_from(&batch, next_parent)?.tree;
+            let merged = tree_merge::merge_trees_with_cache(
+                &mut cache,
+                hash_alg,
+                &base_tree,
+                &acc_tree,
+                &next_tree,
+                ConflictOrigin::Merge,
+            )?;
+            acc_tree = merged.tree;
+            conflicted_paths.extend(merged.conflicts);
+            prev_rev = next_parent.clone();
+        }
+        conflicted_paths.sort();
+        conflicted_paths.dedup();
+
+        let description = args.message.as_deref().unwrap_or("").as_bytes().to_vec();
+        let merge_change = Change {
+            id: ChangeId::random()?,
+            parents: parents.clone(),
+            predecessors: Vec::new(),
+            tree: acc_tree.clone(),
+            description: description.clone(),
+            time: now,
+        };
+        let merge_id = batch.put(&merge_change.encode()?)?;
+
+        let next_wc_change = Change {
+            id: ChangeId::random()?,
+            parents: vec![merge_id.clone()],
+            predecessors: Vec::new(),
+            tree: acc_tree.clone(),
+            description: Vec::new(),
+            time: now,
+        };
+        let next_wc_id = batch.put(&next_wc_change.encode()?)?;
+
+        let mut branches = view.branches().to_vec();
+        if let Some(branch) = branch_to_move(&view, Some(first_parent), &attached) {
+            branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
+            branches.push((branch, merge_id.clone()));
+        }
+        let next_view = View::new_with_tags(next_wc_id.clone(), branches, view.tags().to_vec())?;
+
+        let mut summary = format!(
+            "merged {} parents into {} ({})",
+            parents.len(),
+            merge_change.id.render(),
+            rev_prefix(&merge_id)
+        );
+        if !description.is_empty() {
+            summary.push_str(": ");
+            summary.push_str(&escape(&description));
+        }
+        summary.push('\n');
+
+        MergeOutcomePlan::Apply {
+            old_wc_tree: wc_change.tree,
+            new_wc_tree: acc_tree,
+            next_view: Box::new(next_view),
+            created: vec![merge_id, next_wc_id],
+            summary,
+            conflicted_paths,
+        }
     };
-    let mut acc_tree = load_change(repo, first_parent)?.tree;
-    let mut prev_rev = first_parent.clone();
-    let mut conflicted_paths: Vec<Vec<u8>> = Vec::new();
-    for next_parent in parents.iter().skip(1) {
-        let base_tree = merge_base_tree(repo, &prev_rev, next_parent)?;
-        let next_tree = load_change(repo, next_parent)?.tree;
-        let merged = tree_merge::merge_trees(
-            repo.store(),
-            repo.config().hash,
-            &base_tree,
-            &acc_tree,
-            &next_tree,
-            ConflictOrigin::Merge,
-        )?;
-        acc_tree = merged.tree;
-        conflicted_paths.extend(merged.conflicts);
-        prev_rev = next_parent.clone();
-    }
-    conflicted_paths.sort();
-    conflicted_paths.dedup();
 
-    let description = args.message.as_deref().unwrap_or("").as_bytes().to_vec();
-    let merge_change = Change {
-        id: ChangeId::random()?,
-        parents: parents.clone(),
-        predecessors: Vec::new(),
-        tree: acc_tree.clone(),
-        description: description.clone(),
-        time: now,
-    };
-    let merge_id = repo.store().put(&merge_change.encode()?)?;
-
-    let next_wc_change = Change {
-        id: ChangeId::random()?,
-        parents: vec![merge_id.clone()],
-        predecessors: Vec::new(),
-        tree: acc_tree.clone(),
-        description: Vec::new(),
-        time: now,
-    };
-    let next_wc_id = repo.store().put(&next_wc_change.encode()?)?;
-
-    let mut branches = view.branches().to_vec();
-    if let Some(branch) = branch_to_move(&view, Some(first_parent), &attached) {
-        branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
-        branches.push((branch, merge_id.clone()));
-    }
-    let next_view = View::new_with_tags(next_wc_id.clone(), branches, view.tags().to_vec())?;
-
-    let mut summary = format!(
-        "merged {} parents into {} ({})",
-        parents.len(),
-        merge_change.id.render(),
-        rev_prefix(&merge_id)
-    );
-    if !description.is_empty() {
-        summary.push_str(": ");
-        summary.push_str(&escape(&description));
-    }
-    summary.push('\n');
-
-    Ok(MergeOutcomePlan::Apply {
-        old_wc_tree: wc_change.tree,
-        new_wc_tree: acc_tree,
-        next_view: Box::new(next_view),
-        created: vec![merge_id, next_wc_id],
-        summary,
-        conflicted_paths,
-    })
+    batch.finish()?;
+    Ok(outcome)
 }
