@@ -28,11 +28,36 @@ case "$_cargo_env_os" in
             && _cargo_env_mold_link_works; then
             export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
         fi
+        # Keep DWARF line tables in sidecar .dwo files on Linux so the linker skips
+        # merging .debug_* sections into binaries while RUST_BACKTRACE=1 still
+        # resolves file:line:col frames. Set CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=off
+        # or CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=off (or CARGO_PROFILE_DEV_DEBUG=2)
+        # in the shell to override for a local debugger session.
+        if [ -z "${CARGO_PROFILE_DEV_SPLIT_DEBUGINFO:-}" ]; then
+            export CARGO_PROFILE_DEV_SPLIT_DEBUGINFO="unpacked"
+        fi
+        if [ -z "${CARGO_PROFILE_TEST_SPLIT_DEBUGINFO:-}" ]; then
+            export CARGO_PROFILE_TEST_SPLIT_DEBUGINFO="unpacked"
+        fi
         ;;
     MINGW*|MSYS*|CYGWIN*|Windows_NT)
-        if [ -z "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER:-}" ] \
-            && command -v lld-link >/dev/null 2>&1; then
-            export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER="lld-link"
+        if [ -z "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER:-}" ]; then
+            if command -v lld-link >/dev/null 2>&1; then
+                export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER="lld-link"
+            elif command -v rustc >/dev/null 2>&1; then
+                if _cargo_env_sysroot="$(rustc --print sysroot 2>/dev/null)"; then
+                    _cargo_env_cr="$(printf '\r')"
+                    _cargo_env_sysroot="${_cargo_env_sysroot%"$_cargo_env_cr"}"
+                    if [ -n "$_cargo_env_sysroot" ]; then
+                        _cargo_env_sysroot_bin="$_cargo_env_sysroot/lib/rustlib/x86_64-pc-windows-msvc/bin"
+                        if [ -f "$_cargo_env_sysroot_bin/gcc-ld/lld-link.exe" ]; then
+                            export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER="$_cargo_env_sysroot_bin/gcc-ld/lld-link.exe"
+                        elif [ -f "$_cargo_env_sysroot_bin/rust-lld.exe" ]; then
+                            export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER="$_cargo_env_sysroot_bin/rust-lld.exe"
+                        fi
+                    fi
+                fi
+            fi
         fi
         ;;
 esac
@@ -46,5 +71,5 @@ if [ -z "${CARGO_INCREMENTAL:-}" ]; then
     esac
 fi
 
-unset _cargo_env_os _cargo_env_arch
+unset _cargo_env_os _cargo_env_arch _cargo_env_sysroot _cargo_env_cr _cargo_env_sysroot_bin
 unset -f _cargo_env_mold_link_works

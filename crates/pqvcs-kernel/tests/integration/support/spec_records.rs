@@ -25,6 +25,13 @@ pub fn alg_name(alg: HashAlgorithm) -> &'static str {
     }
 }
 
+/// A domain tag followed by its NUL terminator byte.
+pub fn tag_prefix(tag: &str) -> Vec<u8> {
+    let mut prefix = tag.as_bytes().to_vec();
+    prefix.push(0);
+    prefix
+}
+
 /// An Object_ID inside an encoding: algorithm name, then raw digest.
 pub fn object_id(id: &ObjectId) -> Vec<Field> {
     vec![

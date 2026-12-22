@@ -970,6 +970,7 @@ dependencies = [
  "pqvcs-server-core",
  "pqvcs-server-sim",
  "rcgen",
+ "rustix",
  "serde_json",
 ]
 

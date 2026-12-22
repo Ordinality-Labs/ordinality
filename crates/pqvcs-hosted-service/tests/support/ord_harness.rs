@@ -34,23 +34,7 @@ impl Drop for TestDir {
     }
 }
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .to_path_buf()
-}
-
-fn target_debug() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    for ancestor in exe.ancestors().skip(1) {
-        if ancestor.file_name().is_some_and(|name| name == "debug") {
-            return ancestor.to_path_buf();
-        }
-    }
-    workspace_root().join("target/debug")
-}
+use super::real_proof::{target_debug, workspace_root};
 
 /// Resolves the `ord` binary from nextest/cargo environment variables or
 /// `target/debug/ord`, building `pqvcs-cli` on demand if missing.

@@ -14,7 +14,7 @@ use support::exit_harness::{
     admitted_exit_terms, artifact_from, default_exit_client_grants, exit_fixture, retain_at,
     EXIT_CANCEL_EXPORT_LONG, EXIT_CANCEL_EXPORT_SHORT, EXIT_EXPORTER, EXIT_NOW,
 };
-use support::test_store::{expected, input, produced, request, worker, CLIENT};
+use support::test_store::{self, expected, input, produced, request, worker, CLIENT};
 
 fn interval(lo_ms: u64, hi_ms: u64) -> TrustedServiceTime {
     TrustedServiceTime::Known(TimeIntervalMs::new(lo_ms, hi_ms).unwrap())
@@ -540,7 +540,6 @@ mod f2_transactional_lifecycle {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use aws_lc_rs::digest::{digest, SHA384};
     use pqvcs_hosted_service::{
         ControlPlaneOperationsAudit, LifecycleTransactionContext, ARCHIVE_STATE_SUBJECT,
     };
@@ -552,19 +551,13 @@ mod f2_transactional_lifecycle {
         HostedAuditReplay, HostedStateStore, JournalSnapshot, PendingResolution, StateCommit,
         StateSnapshot,
     };
+    use pqvcs_server_core::change_proof::sha384;
     use pqvcs_server_core::error::StorageFailure;
     use pqvcs_server_core::hosted_archive::HostedArchiveStore;
     use pqvcs_server_core::hosted_enrollment::HostedScope;
     use pqvcs_server_core::hosted_operations::{AuditAction, AuditChain, AuditEvent};
     use pqvcs_server_core::storage::{FenceToken, StoragePath};
     use pqvcs_server_sim::SimArchiveStore;
-
-    fn sha384(bytes: &[u8]) -> [u8; 48] {
-        let d = digest(&SHA384, bytes);
-        let mut out = [0u8; 48];
-        out.copy_from_slice(d.as_ref());
-        out
-    }
 
     #[derive(Debug, Default)]
     struct SharedTxLifecycleState {
@@ -865,24 +858,19 @@ mod f2_transactional_lifecycle {
 
         fn write_no_replace(
             &mut self,
-            _path: &StoragePath,
+            path: &StoragePath,
             bytes: &[u8],
         ) -> Result<ImmutableWriteReceipt, StorageFailure> {
-            Ok(ImmutableWriteReceipt {
-                digest: sha384(bytes),
-                generation: 1,
-                fence: FenceToken::new(1),
-                existed: false,
-            })
+            test_store::stub_write_no_replace(path, bytes)
         }
 
         fn delete_no_replace(
             &mut self,
-            _path: &StoragePath,
-            _generation: u64,
-            _fence: FenceToken,
+            path: &StoragePath,
+            generation: u64,
+            fence: FenceToken,
         ) -> Result<(), StorageFailure> {
-            Ok(())
+            test_store::stub_delete_no_replace(path, generation, fence)
         }
 
         fn commit_operation(

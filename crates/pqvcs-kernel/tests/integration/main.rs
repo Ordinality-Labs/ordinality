@@ -3,9 +3,10 @@
 mod reference;
 mod support;
 
-use support::{der, spec_records};
+use support::{der, golden, spec_git, spec_records};
 
 mod cases;
+mod fixtures;
 mod strategies;
 mod test_dir;
 mod vector_file;

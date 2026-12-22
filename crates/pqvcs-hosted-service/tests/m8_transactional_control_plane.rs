@@ -1,10 +1,9 @@
 //! Focused M8 regression tests for transaction-coordinated control-plane commits.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::{
     HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole, ServiceHandler,
     TransportError,
@@ -22,21 +21,16 @@ use pqvcs_hosted_store::{
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
-use pqvcs_server_core::change_proof::canonical_policy_digest;
+use pqvcs_server_core::change_proof::{canonical_policy_digest, sha384};
 use pqvcs_server_core::error::{BackendError, BackendErrorKind, StorageFailure};
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    RetentionTerms, TransferChoices, TransferKind,
-};
+use pqvcs_server_core::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 use pqvcs_server_core::hosted_operations::{AuditAction, AuditEvent, AuditOutcome};
 use pqvcs_server_core::storage::{FenceToken, StoragePath};
 
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let d = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(d.as_ref());
-    out
-}
+mod support;
+
+use support::control_plane_harness::{preview, wire};
+use support::test_store;
 
 fn unavailable() -> StorageFailure {
     StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable))
@@ -275,24 +269,19 @@ impl FencedTransactionStore for SharedTxStore {
 
     fn write_no_replace(
         &mut self,
-        _path: &StoragePath,
+        path: &StoragePath,
         bytes: &[u8],
     ) -> Result<ImmutableWriteReceipt, StorageFailure> {
-        Ok(ImmutableWriteReceipt {
-            digest: sha384(bytes),
-            generation: 1,
-            fence: FenceToken::new(1),
-            existed: false,
-        })
+        test_store::stub_write_no_replace(path, bytes)
     }
 
     fn delete_no_replace(
         &mut self,
-        _path: &StoragePath,
-        _generation: u64,
-        _fence: FenceToken,
+        path: &StoragePath,
+        generation: u64,
+        fence: FenceToken,
     ) -> Result<(), StorageFailure> {
-        Ok(())
+        test_store::stub_delete_no_replace(path, generation, fence)
     }
 
     fn commit_operation(
@@ -415,45 +404,6 @@ fn scope_with_team(team: u8) -> HostedScope {
         [3; 16],
         [4; 16],
         b"refs/heads/main".to_vec(),
-    )
-    .unwrap()
-}
-
-fn wire(scope: &HostedScope) -> WireScope {
-    WireScope::new(
-        scope.team_id,
-        scope.repository.repository_id,
-        scope.authority_journal_id,
-        scope.target_log_id,
-        "refs/heads/main",
-    )
-    .unwrap()
-}
-
-fn preview(key: &KeyPair, scope: &HostedScope) -> EnrollmentPreview {
-    let transfers = TransferChoices::none()
-        .with(TransferKind::PolicyDistribution)
-        .with(TransferKind::ReviewSharing);
-    EnrollmentPreview::new(
-        scope.clone(),
-        *key.key_id().as_bytes(),
-        BTreeSet::from([
-            HostedGrant::EnrolledReader,
-            HostedGrant::PolicyPublisher,
-            HostedGrant::Reviewer,
-        ]),
-        transfers,
-        BTreeSet::from([
-            EvidenceClass::PolicyReleases,
-            EvidenceClass::AcceptedProofBytes,
-            EvidenceClass::RefusalReports,
-            EvidenceClass::ReviewEvents,
-        ]),
-        RetentionTerms {
-            retention_ms: 30_000,
-            cancellation_export_ms: 5_000,
-        },
-        [5; 48],
     )
     .unwrap()
 }

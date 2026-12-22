@@ -17,6 +17,7 @@ use proptest::prelude::*;
 use crate::reference;
 use crate::reference::encoding::{encode_record, Field};
 use crate::reference::git as spec;
+use crate::spec_git::spec_format;
 use crate::spec_records::alg_name;
 use crate::strategies::{
     byte_string, git_commit_record_for, git_id_for, git_link_for, git_record, git_sync_record_for,
@@ -29,13 +30,6 @@ fn spec_object_id(id: &ObjectId) -> Vec<Field> {
 
 fn spec_object_ids(ids: &[ObjectId]) -> Vec<Vec<Field>> {
     ids.iter().map(spec_object_id).collect()
-}
-
-fn spec_format(format: ObjectFormat) -> spec::ObjectFormat {
-    match format {
-        ObjectFormat::Sha1 => spec::ObjectFormat::Sha1,
-        ObjectFormat::Sha256 => spec::ObjectFormat::Sha256,
-    }
 }
 
 fn spec_foreign_entries(entries: &[ForeignEntry]) -> Vec<spec::ForeignEntry> {

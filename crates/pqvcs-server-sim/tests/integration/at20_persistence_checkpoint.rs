@@ -30,12 +30,7 @@ use crate::at09_at15_atc19_fenced_sealed_install as fenced;
 use crate::at15_stop_priority as stop;
 
 mod work {
-    use pqvcs_server_core::{
-        HeadroomCharge, ObligationId, ObligationInput, ObligationKind, StoragePath,
-        UnpublishedWorkLedger, UnpublishedWorkLimits, WorkCharge,
-    };
-    use pqvcs_server_sim::SimFs;
-    use std::collections::BTreeMap;
+    use pqvcs_server_core::StoragePath;
 
     pub(super) fn ledger_event_path(sequence: u64) -> StoragePath {
         StoragePath::parse(format!("unpublished/ledger/{sequence:016x}").as_bytes())
@@ -44,63 +39,9 @@ mod work {
 
     pub(super) use crate::common::charge;
 
-    pub(super) fn input(
-        id: u64,
-        kind: ObligationKind,
-        direct: WorkCharge,
-        headroom: HeadroomCharge,
-    ) -> ObligationInput {
-        ObligationInput {
-            id: ObligationId::from_u64(id),
-            domain: [1u8; 16],
-            account: [2u8; 16],
-            generation: id,
-            kind,
-            direct,
-            headroom,
-        }
-    }
-
-    pub(super) fn latch_input() -> ObligationInput {
-        input(
-            1,
-            ObligationKind::ClosedLatch,
-            charge(1, 64, 0, 0, 128),
-            HeadroomCharge::ZERO,
-        )
-    }
-
-    pub(super) fn open_ledger() -> UnpublishedWorkLedger<SimFs> {
-        UnpublishedWorkLedger::recover(
-            SimFs::new(),
-            UnpublishedWorkLimits::finite_domain(),
-            BTreeMap::new(),
-        )
-        .expect("empty ledger opens")
-        .0
-    }
-
-    pub(super) fn open_latched() -> UnpublishedWorkLedger<SimFs> {
-        let mut ledger = open_ledger();
-        let latch = ledger.reserve(latch_input()).expect("latch preallocates");
-        ledger
-            .commit(latch.id, 3, HeadroomCharge::ZERO)
-            .expect("preallocated latch becomes durable");
-        ledger
-    }
-
-    pub(super) fn open_with_limits(limits: UnpublishedWorkLimits) -> UnpublishedWorkLedger<SimFs> {
-        UnpublishedWorkLedger::recover(SimFs::new(), limits, BTreeMap::new())
-            .expect("empty ledger opens")
-            .0
-    }
-
-    pub(super) fn small_finite_limits(events: u64) -> UnpublishedWorkLimits {
-        UnpublishedWorkLimits {
-            max_journal_events: events,
-            ..UnpublishedWorkLimits::finite_domain()
-        }
-    }
+    pub(super) use crate::common::unpublished_work::{
+        input, latch_input, open_latched, open_ledger, open_with_limits, small_finite_limits,
+    };
 }
 
 fn fact(case: PersistenceCase, observation: PersistenceObservation) -> PersistenceCaseFact {
