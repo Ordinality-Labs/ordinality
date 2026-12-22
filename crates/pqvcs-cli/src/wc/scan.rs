@@ -669,15 +669,6 @@ impl Scan<'_> {
         })
     }
 
-    /// Whether the old Tree has a non-directory entry exactly at `path`.
-    /// Empty-directory markers are Git round-trip metadata, not tracked file
-    /// content, so they do not make a replacement file tracked.
-    fn has_nondirectory_entry(&self, path: &[u8]) -> bool {
-        self.old
-            .get(path)
-            .is_some_and(|entry| entry.kind != EntryKind::Directory)
-    }
-
     /// Puts `entry` at `path`, removing new entries and records at, below and
     /// above it. Returns whether any were removed.
     fn put_entry(&mut self, path: Vec<u8>, entry: Entry) -> bool {
@@ -755,16 +746,69 @@ impl Scan<'_> {
         let names = match list_dir(abs) {
             Ok(n) => n,
             Err(e) => {
+                // An execute-only (`0111`) nested repository fails `list_dir`
+                // with `PermissionDenied` but still allows `symlink_metadata`
+                // on `.sor`/`.git`. Fall back to `nested_repository` on
+                // non-root `list_dir` failures so `Warning::NestedRepository`
+                // and tracked-entry retention still fire.
+                if !rel.is_empty() && matches!(nested_repository(abs), Ok(true)) {
+                    if self.tracked_under(rel) {
+                        self.kept.push(rel.to_vec());
+                        self.warn(Warning::NestedRepository { path: rel.to_vec() });
+                    }
+                    return Ok(());
+                }
                 self.unreadable(rel, &e);
                 return Ok(());
             }
         };
+        if !rel.is_empty() {
+            let mut exact_marker = false;
+            let mut case_variant_marker = false;
+            for (name, _) in &names {
+                let Some(n) = name.as_deref() else {
+                    continue;
+                };
+                if n == b".sor" || n == b".git" {
+                    exact_marker = true;
+                    break;
+                }
+                if n.eq_ignore_ascii_case(b".sor") || n.eq_ignore_ascii_case(b".git") {
+                    case_variant_marker = true;
+                }
+            }
+            let is_nested = if exact_marker {
+                true
+            } else if case_variant_marker {
+                match nested_repository(abs) {
+                    Ok(nested) => nested,
+                    Err(e) => {
+                        self.unreadable(rel, &e);
+                        return Ok(());
+                    }
+                }
+            } else {
+                false
+            };
+            if is_nested {
+                if self.tracked_under(rel) {
+                    self.kept.push(rel.to_vec());
+                    self.warn(Warning::NestedRepository { path: rel.to_vec() });
+                }
+                return Ok(());
+            }
+        }
         // A `.gitignore` this directory can't read would let ignored files in,
         // so the whole directory is kept as it was instead.
-        // It is opened by name rather than matched in the listing, so the
-        // disk's own name rules apply: a case-insensitive disk finds
-        // `.GitIgnore` too, as Git does there.
-        if !ignored {
+        // Gate the probe on a case-insensitive listing check, then open by
+        // name so the disk's own name rules apply: a case-insensitive disk
+        // finds `.GitIgnore` too, as Git does there.
+        if !ignored
+            && names.iter().any(|(name, _)| {
+                name.as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(b".gitignore"))
+            })
+        {
             let file = abs.join(".gitignore");
             match fs::symlink_metadata(&file).and_then(|m| {
                 if m.is_file() {
@@ -830,27 +874,26 @@ impl Scan<'_> {
         self.seen.insert(path.clone());
         let ft = meta.file_type();
         if ft.is_dir() {
-            match nested_repository(abs) {
-                Ok(false) => {}
-                Ok(true) => {
-                    if self.tracked_under(&path) {
-                        self.kept.push(path.clone());
-                        self.warn(Warning::NestedRepository { path });
-                    }
-                    return Ok(());
-                }
-                Err(e) => {
-                    self.unreadable(&path, &e);
-                    return Ok(());
-                }
-            }
             // A Submodule_Entry is kept whole and its path is not entered,
-            // whatever the submodule checkout holds (Requirement 11.2).
+            // whatever the submodule checkout holds (Requirement 11.2). Check
+            // for nested-repository markers directly here so checked-out
+            // submodules still emit `Warning::NestedRepository` without
+            // listing their contents.
             if self
                 .old
                 .get(&path)
                 .is_some_and(|entry| entry.kind == EntryKind::Submodule)
             {
+                match nested_repository(abs) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        if self.tracked_under(&path) {
+                            self.kept.push(path.clone());
+                            self.warn(Warning::NestedRepository { path });
+                        }
+                    }
+                    Err(e) => self.unreadable(&path, &e),
+                }
                 return Ok(());
             }
             let ignored = ignored || self.rules.is_ignored_entry(&path, true);
@@ -861,26 +904,33 @@ impl Scan<'_> {
         }
         // A file or link has nothing below it, so only an entry or a
         // Checkout record at exactly this path makes it tracked.
-        let ignored = ignored || self.rules.is_ignored_entry(&path, false);
-        let checkout_record = self
-            .old_state
-            .records
-            .get(&path)
-            .is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
-        if ignored && !self.has_nondirectory_entry(&path) && !checkout_record {
+        let old = self.old;
+        let old_state = self.old_state;
+        let old_entry = old.get(&path);
+        let old_rec = old_state.records.get(&path);
+        // Empty-directory markers are Git round-trip metadata, not tracked
+        // file content, so they do not make a replacement file tracked.
+        let has_nondirectory_entry =
+            old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+        let checkout_record = old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
+        if !has_nondirectory_entry
+            && !checkout_record
+            && (ignored || self.rules.is_ignored_entry(&path, false))
+        {
             return Ok(());
         }
         // Step 4 keeps an Unmaterialized_Path's entry over whatever is here,
         // file, link or anything else, and warns.
-        if let Some(PathState::Unmaterialized { .. }) =
-            self.old_state.records.get(&path).map(|r| &r.state)
-        {
+        if matches!(
+            old_rec.map(|r| &r.state),
+            Some(PathState::Unmaterialized { .. })
+        ) {
             return Ok(());
         }
         if ft.is_symlink() {
-            self.symlink(abs, path, &meta)
+            self.symlink(abs, path, &meta, old_rec)
         } else if ft.is_file() {
-            self.file(abs, path, &meta)
+            self.file(abs, path, &meta, old_entry, old_rec)
         } else {
             // A socket, device or FIFO: nothing to read, so the previous
             // entry stays rather than reading as deleted.
@@ -890,7 +940,31 @@ impl Scan<'_> {
         }
     }
 
-    fn symlink(&mut self, abs: &Path, path: Vec<u8>, meta: &Metadata) -> Result<(), CliError> {
+    fn symlink(
+        &mut self,
+        abs: &Path,
+        path: Vec<u8>,
+        meta: &Metadata,
+        old_rec: Option<&WcRecord>,
+    ) -> Result<(), CliError> {
+        let mtime = mtime_ns(meta);
+        if let Some(rec) = old_rec {
+            if let PathState::Normal(entry) = &rec.state {
+                if entry.kind == EntryKind::Symlink
+                    && self.old_state.is_fresh(rec, meta.len(), mtime)
+                {
+                    let entry = entry.clone();
+                    self.record(
+                        path,
+                        PathState::Normal(entry.clone()),
+                        entry,
+                        meta.len(),
+                        mtime,
+                    );
+                    return Ok(());
+                }
+            }
+        }
         let target = match fs::read_link(abs) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -916,7 +990,7 @@ impl Scan<'_> {
             PathState::Normal(entry.clone()),
             entry,
             meta.len(),
-            mtime_ns(meta),
+            mtime,
         );
         Ok(())
     }
@@ -973,12 +1047,17 @@ impl Scan<'_> {
         self.new.insert(path, entry);
     }
 
-    fn file(&mut self, abs: &Path, path: Vec<u8>, meta: &Metadata) -> Result<(), CliError> {
+    fn file(
+        &mut self,
+        abs: &Path,
+        path: Vec<u8>,
+        meta: &Metadata,
+        old_entry: Option<&Entry>,
+        old_rec: Option<&WcRecord>,
+    ) -> Result<(), CliError> {
         let mtime = mtime_ns(meta);
-        let old_state = self.old_state;
-        let rec = old_state.records.get(&path);
+        let rec = old_rec;
         let state = rec.map(|r| &r.state);
-        let old_entry = self.old.get(&path);
         let kind = disk_kind(meta, old_entry);
         let git_link_target =
             if self.symlinks_as_files && !matches!(state, Some(PathState::SymlinkAsFile { .. })) {
@@ -997,8 +1076,10 @@ impl Scan<'_> {
         };
         // Pending_Paths, conflicts and links written as files are Checkout's
         // own, so the size cap is only for plain untracked files.
+        let has_nondirectory_entry =
+            old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
         if matches!(state, None | Some(PathState::Normal(_)))
-            && !self.has_nondirectory_entry(&path)
+            && !has_nondirectory_entry
             && self.max_new != 0
             && meta.len() > self.max_new
             && !self.include.iter().any(|p| under(&path, p))
@@ -2807,5 +2888,160 @@ mod tests {
                 .iter()
                 .any(|w| matches!(w, Warning::Unreadable { .. })));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn execute_only_nested_repository_keeps_tracked_entries_and_warns() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut f = setup();
+        write(&f, "sub/a", b"tracked");
+        snap(&mut f);
+        write(&f, "sub/a", b"modified inside nested repo");
+        fs::create_dir(root(&f).join("sub/.git")).unwrap();
+        let sub = root(&f).join("sub");
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o111)).unwrap();
+        if fs::read_dir(&sub).is_ok() {
+            // Running as root: chmod 0111 does not deny read_dir.
+            fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let r = snap(&mut f);
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(r.op, None);
+        assert_eq!(tree(&f)["sub/a"], file("tracked"));
+        assert_eq!(
+            r.warnings,
+            [Warning::NestedRepository {
+                path: b"sub".to_vec()
+            }]
+        );
+    }
+
+    #[test]
+    fn case_variant_gitignore_follows_filesystem_case_sensitivity() {
+        let mut f = setup();
+        write(&f, ".GitIgnore", b"*.tmp\n");
+        write(&f, "skip.tmp", b"temp");
+        write(&f, "keep.txt", b"keep");
+        let case_insensitive_fs = fs::symlink_metadata(root(&f).join(".gitignore")).is_ok();
+        let r = snap(&mut f);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let t = tree(&f);
+        assert!(t.contains_key("keep.txt"));
+        if case_insensitive_fs {
+            assert!(!t.contains_key("skip.tmp"));
+        } else {
+            assert!(t.contains_key("skip.tmp"));
+        }
+    }
+
+    #[test]
+    fn ignored_directory_with_tracked_file_ignores_untracked_siblings() {
+        let mut f = setup();
+        write(&f, "ignored_dir/tracked.txt", b"v1");
+        snap(&mut f);
+        write(&f, ".gitignore", b"ignored_dir/\n");
+        write(&f, "ignored_dir/tracked.txt", b"v2");
+        write(&f, "ignored_dir/untracked.txt", b"should stay ignored");
+        let r = snap(&mut f);
+        assert!(r.op.is_some());
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let t = tree(&f);
+        assert_eq!(t["ignored_dir/tracked.txt"], file("v2"));
+        assert!(!t.contains_key("ignored_dir/untracked.txt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_fast_path_respects_racy_margin_and_non_symlink_records() {
+        use std::os::unix::fs::symlink;
+
+        let mut f = setup();
+        let link_path = root(&f).join("link");
+        symlink("real_target", &link_path).unwrap();
+        let meta = fs::symlink_metadata(&link_path).unwrap();
+        let fake = blob(&f, b"fake_target");
+        let mtime = mtime_ns(&meta);
+        let mtime_ms = mtime / 1_000_000;
+        let make_record = |written_ms: u64, state: PathState| {
+            let mut s = WcState::new(written_ms);
+            s.records.insert(
+                b"link".to_vec(),
+                WcRecord {
+                    state,
+                    size: meta.len(),
+                    mtime_ns: mtime,
+                },
+            );
+            s
+        };
+
+        // Under 2 seconds: bypasses fast-path and reads the real link target.
+        make_record(
+            mtime_ms + 1_000,
+            PathState::Normal(Entry {
+                kind: EntryKind::Symlink,
+                target: fake.clone(),
+            }),
+        )
+        .save(&f.repo)
+        .unwrap();
+        snap(&mut f);
+        assert_eq!(
+            tree(&f)["link"],
+            (EntryKind::Symlink, b"real_target".to_vec())
+        );
+
+        // At 2 seconds or more: trusts the fresh symlink record without reading disk.
+        set_tree(&mut f, &[]);
+        make_record(
+            mtime_ms + 2_001,
+            PathState::Normal(Entry {
+                kind: EntryKind::Symlink,
+                target: fake.clone(),
+            }),
+        )
+        .save(&f.repo)
+        .unwrap();
+        snap(&mut f);
+        assert_eq!(
+            tree(&f)["link"],
+            (EntryKind::Symlink, b"fake_target".to_vec())
+        );
+        let s = state(&f);
+        assert!(matches!(
+            &s.records[&b"link"[..]].state,
+            PathState::Normal(e) if e.kind == EntryKind::Symlink && e.target == fake
+        ));
+
+        // Symlink replacing a regular file record must bypass the symlink fast-path.
+        set_tree(&mut f, &[]);
+        make_record(
+            mtime_ms + 2_001,
+            PathState::Normal(Entry {
+                kind: EntryKind::File,
+                target: fake.clone(),
+            }),
+        )
+        .save(&f.repo)
+        .unwrap();
+        snap(&mut f);
+        assert_eq!(
+            tree(&f)["link"],
+            (EntryKind::Symlink, b"real_target".to_vec())
+        );
+
+        // Non-normal record (SymlinkAsFile) must bypass the symlink fast-path.
+        set_tree(&mut f, &[]);
+        make_record(mtime_ms + 2_001, PathState::SymlinkAsFile { target: fake })
+            .save(&f.repo)
+            .unwrap();
+        snap(&mut f);
+        assert_eq!(
+            tree(&f)["link"],
+            (EntryKind::Symlink, b"real_target".to_vec())
+        );
     }
 }

@@ -652,7 +652,7 @@ fn verdict_in_list(
     has_slash: bool,
     is_dir: bool,
 ) -> Option<bool> {
-    let mut segs_buf = SegsBuf::new();
+    let mut segs_buf: Option<SegsBuf<'_>> = None;
     for p in list.iter().rev() {
         if !is_dir && p.dir_only {
             continue;
@@ -670,7 +670,7 @@ impl Pattern {
         rel: &'a [u8],
         basename: &[u8],
         has_slash: bool,
-        segs_buf: &mut SegsBuf<'a>,
+        segs_buf: &mut Option<SegsBuf<'a>>,
     ) -> bool {
         match &self.kind {
             PatternKind::Basename(m) => m.matches(basename),
@@ -706,7 +706,7 @@ impl Pattern {
                         return false;
                     }
                 }
-                let path_segs = segs_buf.get_or_init(rel);
+                let path_segs = segs_buf.get_or_insert_with(SegsBuf::new).get_or_init(rel);
                 star_match(
                     segs,
                     path_segs,
@@ -1359,5 +1359,24 @@ mod tests {
             symlink(&fifo_global, &global_link).unwrap();
             assert_eq!(configured_excludes_file(repo.path()), None);
         }
+    }
+
+    #[test]
+    fn lazy_segs_buf_matches_general_and_non_general_patterns() {
+        let r = rules(&[(
+            "",
+            "*.log\n/root_only\nsrc/gen/*.rs\na/**/middle/**/end.txt\n!a/**/keep/**/end.txt\nout/**\n",
+        )]);
+        assert!(ignored(&r, "debug.log"));
+        assert!(ignored(&r, "root_only"));
+        assert!(!ignored(&r, "sub/root_only"));
+        assert!(ignored(&r, "src/gen/foo.rs"));
+        assert!(!ignored(&r, "src/gen/sub/foo.rs"));
+        // Fast-reject on first_m / last_m and full General matching reusing SegsBuf.
+        assert!(!ignored(&r, "b/x/middle/y/end.txt"));
+        assert!(!ignored(&r, "a/x/middle/y/other.txt"));
+        assert!(ignored(&r, "a/x/middle/y/end.txt"));
+        assert!(!ignored(&r, "a/x/middle/keep/y/end.txt"));
+        assert!(ignored(&r, "out/a/b/c"));
     }
 }
