@@ -26,7 +26,7 @@ use std::fs::File;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 
-use clap::{Args, ValueEnum};
+use clap::Args;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
@@ -40,8 +40,9 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
 use super::file_diff;
-use super::log_export::{self, ExportNode};
-use super::log_graph::{self, GraphNode, GraphStyle, NodeKind, RenderOptions};
+#[cfg(test)]
+use super::log_graph::GraphStyle;
+use super::log_graph::{self, GraphNode, RenderOptions};
 use super::tree_path::{self, TreeEntry};
 use super::RunContext;
 use crate::display::escape;
@@ -55,7 +56,14 @@ use crate::revset::{self, DateBound, RevsetContext};
 use crate::wc::state::Entry;
 use crate::wc::tree::{self, EmptyDirs, TreeCache};
 
+mod format;
 mod topo;
+
+use format::{
+    classify_node, collect_conflicts, empty_format_output, render_export_format,
+    render_local_operation, resolve_render_options, ExportInput,
+};
+pub use format::{ColorArg, GraphStyleArg, LogFormat};
 
 use topo::{
     find_effective_parents, find_effective_parents_within_explored, make_topo_key,
@@ -75,39 +83,6 @@ const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 const MAX_STAT_BLOB_BYTES: usize = 1024 * 1024;
 /// Maximum width of the `+/-` bar in `--stat` output.
 const MAX_STAT_BAR_WIDTH: usize = 20;
-
-/// Graph connector and glyph style for `ord log`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum GraphStyleArg {
-    /// Use Unicode box-drawing connectors on an interactive terminal when `NO_COLOR` is unset, otherwise ASCII.
-    Auto,
-    /// Always use Unicode box-drawing connectors and glyphs.
-    Unicode,
-    /// Always use plain ASCII connectors and glyphs.
-    Ascii,
-}
-
-/// ANSI color mode for `ord log`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum ColorArg {
-    /// Emit ANSI colors only on an interactive terminal when `NO_COLOR` is unset.
-    Auto,
-    /// Always emit ANSI colors for graph lanes and semantic glyphs.
-    Always,
-    /// Never emit ANSI escape sequences.
-    Never,
-}
-
-/// Output format for `ord log`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum LogFormat {
-    /// Human-readable terminal listing with optional DAG graph.
-    Text,
-    /// Graphviz DOT digraph export.
-    Dot,
-    /// Mermaid top-down flowchart export.
-    Mermaid,
-}
 
 /// Arguments of `ord log`.
 #[derive(Debug, Args)]
@@ -186,40 +161,6 @@ pub struct LogArgs {
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
-}
-
-fn resolve_render_options(
-    graph_style: GraphStyleArg,
-    color: ColorArg,
-    is_terminal: bool,
-    no_color_unset: bool,
-) -> RenderOptions {
-    let auto_rich = is_terminal && no_color_unset;
-    let style = match graph_style {
-        GraphStyleArg::Auto => {
-            if auto_rich {
-                GraphStyle::Unicode
-            } else {
-                GraphStyle::Ascii
-            }
-        }
-        GraphStyleArg::Unicode => GraphStyle::Unicode,
-        GraphStyleArg::Ascii => GraphStyle::Ascii,
-    };
-    let use_color = match color {
-        ColorArg::Auto => auto_rich,
-        ColorArg::Always => true,
-        ColorArg::Never => false,
-    };
-    RenderOptions { style, use_color }
-}
-
-fn empty_format_output(format: LogFormat) -> String {
-    match format {
-        LogFormat::Text => String::new(),
-        LogFormat::Dot => log_export::render_dot(&[]),
-        LogFormat::Mermaid => log_export::render_mermaid(&[]),
-    }
 }
 
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
@@ -845,22 +786,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             }
         }
 
-        let mut tree_cache = TreeCache::new(self.store);
-        let mut conflict_by_tree: HashMap<ObjectId, bool> = HashMap::with_capacity(ordered.len());
-        let mut conflict_by_rev: HashMap<ObjectId, bool> = HashMap::with_capacity(ordered.len());
-        for id in ordered {
-            let Some(change) = changes.get(id) else {
-                continue;
-            };
-            let has_conflict = if let Some(&cached) = conflict_by_tree.get(&change.tree) {
-                cached
-            } else {
-                let found = tree_cache.has_conflict(&change.tree).unwrap_or(false);
-                conflict_by_tree.insert(change.tree.clone(), found);
-                found
-            };
-            conflict_by_rev.insert(id.clone(), has_conflict);
-        }
+        let conflict_by_rev = collect_conflicts(self.store, ordered, changes);
         let working_copy = view.map(|v| &v.working_copy);
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
@@ -884,38 +810,17 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         if matches!(query.format, LogFormat::Dot | LogFormat::Mermaid) {
-            let mut export_nodes = Vec::with_capacity(ordered.len());
-            for id in ordered {
-                let Some(change) = changes.get(id) else {
-                    continue;
-                };
-                let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
-                let is_wc = working_copy == Some(id);
-                let is_agent = self.idx.creator(id).is_some_and(|op| op.run.is_some());
-                let kind = classify_node(is_wc, has_conflict, is_agent);
-                let branches = branch_map.get(id).cloned().unwrap_or_default();
-                let parents = effective_parents.get(id).map_or_else(Vec::new, |ps| {
-                    ps.iter()
-                        .filter(|p| displayed_set.contains(*p))
-                        .cloned()
-                        .collect()
-                });
-                export_nodes.push(ExportNode {
-                    id: id.clone(),
-                    parents,
-                    change_prefix: prefix(&change.id.render(), CHANGE_PREFIX).to_owned(),
-                    rev_prefix: hex_prefix(id.digest(), HEX_PREFIX),
-                    description: escape(&change.description),
-                    branches,
-                    kind,
-                    has_conflict,
-                });
-            }
-            return Ok(match query.format {
-                LogFormat::Dot => log_export::render_dot(&export_nodes),
-                LogFormat::Mermaid => log_export::render_mermaid(&export_nodes),
-                LogFormat::Text => String::new(),
-            });
+            return Ok(render_export_format(&ExportInput {
+                format: query.format,
+                ordered,
+                displayed_set: &displayed_set,
+                effective_parents,
+                changes,
+                conflict_by_rev: &conflict_by_rev,
+                branch_map: &branch_map,
+                working_copy,
+                idx: self.idx,
+            }));
         }
 
         if query.no_graph {
@@ -1760,55 +1665,6 @@ fn changed_git_refs(previous: Option<&GitSyncRecord>, current: &GitSyncRecord) -
     } else {
         refs
     }
-}
-
-fn classify_node(is_working_copy: bool, has_conflict: bool, is_agent: bool) -> NodeKind {
-    if is_working_copy {
-        NodeKind::WorkingCopy
-    } else if has_conflict {
-        NodeKind::Conflicted
-    } else if is_agent {
-        NodeKind::Agent
-    } else {
-        NodeKind::Regular
-    }
-}
-
-/// Formats affected revision details for a non-Git operation:
-/// `<Change_ID prefix> <Revision prefix> (<N> file(s))[ <escaped description>]`.
-fn render_local_operation(
-    repo: &Repo,
-    tree_cache: &mut TreeCache<'_>,
-    created: &[ObjectId],
-) -> Option<String> {
-    let primary_id = created.first()?;
-    let bytes = repo.store().get(primary_id).ok()?;
-    let change = Change::decode(&bytes).ok()?;
-    let rendered_id = change.id.render();
-    let change_prefix = prefix(&rendered_id, CHANGE_PREFIX);
-    let rev_prefix = hex_prefix(primary_id.digest(), HEX_PREFIX);
-
-    let file_count = if let Some(parent_id) = change.parents.first() {
-        repo.store()
-            .get(parent_id)
-            .ok()
-            .and_then(|parent_bytes| Change::decode(&parent_bytes).ok())
-            .and_then(|parent| tree_cache.diff_trees(&parent.tree, &change.tree).ok())
-            .map(|diff| diff.len())
-    } else {
-        tree_cache.leaf_count(&change.tree).ok()
-    };
-
-    let mut summary = format!("{change_prefix} {rev_prefix}");
-    if let Some(count) = file_count {
-        let word = if count == 1 { "file" } else { "files" };
-        let _ = write!(summary, " ({count} {word})");
-    }
-    if !change.description.is_empty() {
-        summary.push(' ');
-        summary.push_str(&escape(&change.description));
-    }
-    Some(summary)
 }
 
 fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) -> String {
