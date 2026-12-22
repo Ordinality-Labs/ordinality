@@ -27,6 +27,7 @@ use super::save::id_prefix;
 use crate::commands::agent::{
     changed_by_run_with_cache, filter_changed_paths, resolve_run, run_end,
 };
+use crate::commands::dry_run::run_dry_run;
 use crate::commands::save::{paths_for_repo, print_snapshot_warnings};
 use crate::commands::undo::UndoArgs;
 use crate::commands::RunContext;
@@ -38,8 +39,6 @@ use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
 use crate::wc::merge::{self, MergeOutcome};
-use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::scan_revision_with_store;
 use crate::wc::state::Entry;
 use crate::wc::tree::{build_tree, flatten, EmptyDirs, TreeCache};
 
@@ -204,48 +203,36 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// shared lock and never calls `commands::prepare`, `confirm`, or mutates
 /// `.sor/oplog`, `.sor/objects`, `.sor/wc-state`, or the working copy.
 fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
-    let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
-    let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;
-    let case_insensitive = repo.config().case_insensitive;
-    let idx = super::log::open_index(&repo)?;
-    crate::commands::undo::warn_dry_run_preflight(&repo, &idx)?;
-
-    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let simulated_view = if idx.current_view().is_some() {
-        let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-        print_snapshot_warnings(&scan.report);
-        scan.changed.map(|(view, _)| view)
-    } else {
-        None
-    };
-
-    let prepared = prepare(
-        &overlay,
-        &idx,
-        args,
-        simulated_view,
-        &include,
-        &exclude,
-        case_insensitive,
-    )?;
-    if prepared.plans.is_empty() {
-        let text = format!("nothing to undo for run {}\n", prepared.run_hex);
-        return write_stdout(&text);
-    }
-    let preview = render_preview(&prepared.plans);
-    write_stdout(&preview)?;
-    if let Some(plan) = prepared
-        .plans
-        .iter()
-        .find(|plan| plan.action == Action::Refuse)
-    {
-        return Err(CliError::UndoRunExistingConflict {
-            path: escape(&plan.path),
-        });
-    }
-    Ok(())
+    run_dry_run(ctx, args.force, "ord undo", |state| {
+        let include = paths_for_repo(state.repo, ctx.work_dir(), &args.paths)?;
+        let exclude = paths_for_repo(state.repo, ctx.work_dir(), &args.exclude)?;
+        let case_insensitive = state.repo.config().case_insensitive;
+        let prepared = prepare(
+            state.overlay,
+            state.idx,
+            args,
+            state.simulated_view.clone(),
+            &include,
+            &exclude,
+            case_insensitive,
+        )?;
+        if prepared.plans.is_empty() {
+            let text = format!("nothing to undo for run {}\n", prepared.run_hex);
+            return write_stdout(&text);
+        }
+        let preview = render_preview(&prepared.plans);
+        write_stdout(&preview)?;
+        if let Some(plan) = prepared
+            .plans
+            .iter()
+            .find(|plan| plan.action == Action::Refuse)
+        {
+            return Err(CliError::UndoRunExistingConflict {
+                path: escape(&plan.path),
+            });
+        }
+        Ok(())
+    })
 }
 
 /// Resolves the run, computes its before and after Trees, and plans every
