@@ -396,14 +396,32 @@ fn check_ref_order(refs: &[(Vec<u8>, GitId)]) -> Result<(), DecodeError> {
     }
 }
 
+/// Whether `name` is a remote-tracking ref `refs/remotes/<remote>/<branch>`,
+/// excluding the symbolic default-branch pointer `refs/remotes/<remote>/HEAD`.
+pub fn is_remote_tracking_ref_name(name: &[u8]) -> bool {
+    let Some(rest) = name.strip_prefix(b"refs/remotes/") else {
+        return false;
+    };
+    let Some(slash) = rest.iter().position(|&b| b == b'/') else {
+        return false;
+    };
+    let remote = rest.get(..slash).unwrap_or_default();
+    let branch = rest.get(slash.saturating_add(1)..).unwrap_or_default();
+    !remote.is_empty() && !branch.is_empty() && branch != b"HEAD"
+}
+
 /// Whether `name` is a Managed_Ref other than `HEAD`: `refs/heads/<name>`,
-/// `refs/tags/<name>`, or `refs/ord/parked/<branch>/<n>` with a decimal `<n>`.
+/// `refs/tags/<name>`, `refs/remotes/<remote>/<branch>`, or
+/// `refs/ord/parked/<branch>/<n>` with a decimal `<n>`.
 fn is_managed_ref_name(name: &[u8]) -> bool {
     if let Some(branch) = name.strip_prefix(b"refs/heads/") {
         return !branch.is_empty();
     }
     if let Some(tag) = name.strip_prefix(b"refs/tags/") {
         return !tag.is_empty();
+    }
+    if is_remote_tracking_ref_name(name) {
+        return true;
     }
     let Some(parked) = name.strip_prefix(b"refs/ord/parked/") else {
         return false;
@@ -1007,6 +1025,8 @@ mod tests {
             b"refs/ord/parked/HEAD/3",
             b"refs/tags/v1",
             b"refs/tags/release/v1.0.0",
+            b"refs/remotes/origin/main",
+            b"refs/remotes/upstream/feature/x",
         ] {
             let sync = GitSyncRecord::new(
                 ObjectFormat::Sha1,
@@ -1022,7 +1042,12 @@ mod tests {
             &b"refs/tags/"[..],
             b"HEAD",
             b"refs/heads/",
-            b"refs/remotes/origin/main",
+            b"refs/remotes/",
+            b"refs/remotes/origin",
+            b"refs/remotes/origin/",
+            b"refs/remotes//main",
+            b"refs/remotes/origin/HEAD",
+            b"refs/notes/commits",
             b"refs/ord/other",
             b"refs/ord/parked/main",
             b"refs/ord/parked/main/",

@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{ChangeId, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
@@ -77,10 +78,11 @@ fn resolve_with_aliases(
         return Err(unknown());
     }
     let view = current_view(repo, idx)?;
+    let remotes = current_remote_branches(repo, idx)?;
     let mut remaining = expr;
     let mut steps: Vec<ParentStep> = Vec::new();
     loop {
-        if let Some(base) = resolve_exact_base(view.as_ref(), remaining) {
+        if let Some(base) = resolve_exact_base(view.as_ref(), &remotes, remaining) {
             return walk_parents(repo, base, &steps, expr);
         }
         if let Some(target) = aliases.get(remaining) {
@@ -137,20 +139,37 @@ fn resolve_with_aliases(
     }
 }
 
-/// Resolves `@`, `tag:<name>`, or an exact branch/tag name in `view`.
-/// When a branch and a tag share the same name, the branch takes precedence;
-/// `tag:<name>` always resolves from `view.tags()`.
-fn resolve_exact_base(view: Option<&View>, name: &str) -> Option<ObjectId> {
-    let view = view?;
-    if name == "@" {
-        return Some(view.working_copy.clone());
+/// Resolves `@`, `tag:<name>`, `remote:<name>`, `refs/remotes/<name>`, or an
+/// exact local branch, tag, or remote-tracking branch name.
+/// When a local branch collides with a tag or remote-tracking ref, the local
+/// branch takes precedence; `tag:<name>`, `remote:<name>`, and
+/// `refs/remotes/<name>` disambiguate explicitly.
+fn resolve_exact_base(
+    view: Option<&View>,
+    remotes: &BTreeMap<Vec<u8>, ObjectId>,
+    name: &str,
+) -> Option<ObjectId> {
+    if let Some(remote_name) = name
+        .strip_prefix("remote:")
+        .or_else(|| name.strip_prefix("refs/remotes/"))
+    {
+        return remotes.get(remote_name.as_bytes()).cloned();
     }
-    if let Some(tag_name) = name.strip_prefix("tag:") {
-        return view.tag(tag_name.as_bytes()).cloned();
+    if let Some(view) = view {
+        if name == "@" {
+            return Some(view.working_copy.clone());
+        }
+        if let Some(tag_name) = name.strip_prefix("tag:") {
+            return view.tag(tag_name.as_bytes()).cloned();
+        }
+        if let Some(rev) = view
+            .branch(name.as_bytes())
+            .or_else(|| view.tag(name.as_bytes()))
+        {
+            return Some(rev.clone());
+        }
     }
-    view.branch(name.as_bytes())
-        .or_else(|| view.tag(name.as_bytes()))
-        .cloned()
+    remotes.get(name.as_bytes()).cloned()
 }
 
 /// Strips a trailing `~N` offset with `N >= 1` (ASCII digits only).
@@ -307,6 +326,26 @@ fn current_view(repo: &Repo, idx: &OpIndex) -> Result<Option<View>, CliError> {
     };
     let bytes = repo.store().get(id)?;
     Ok(Some(View::decode(&bytes).map_err(KernelError::from)?))
+}
+
+/// Remote-tracking refs from the latest `GitSyncRecord`, mapped to Revisions.
+fn current_remote_branches(
+    repo: &Repo,
+    idx: &OpIndex,
+) -> Result<BTreeMap<Vec<u8>, ObjectId>, CliError> {
+    let Some(latest_sync_id) = idx.git_syncs().last() else {
+        return Ok(BTreeMap::new());
+    };
+    let latest_sync =
+        GitSyncRecord::decode(&repo.store().get(latest_sync_id)?).map_err(KernelError::from)?;
+    if !latest_sync
+        .refs()
+        .iter()
+        .any(|(name, _)| crate::git::drift::remote_branch_for_ref(name).is_some())
+    {
+        return Ok(BTreeMap::new());
+    }
+    Ok(crate::git::mapping::load(repo, idx)?.remote_branches())
 }
 
 /// Metadata lookup used by revset predicates such as `author(...)`, `mine()`,
@@ -644,10 +683,12 @@ pub fn all_reachable(repo: &Repo, idx: &OpIndex) -> Result<HashSet<ObjectId>, Cl
     let Some(view) = current_view(repo, idx)? else {
         return Ok(HashSet::new());
     };
+    let remotes = current_remote_branches(repo, idx)?;
     let mut roots = Vec::with_capacity(
         view.branches()
             .len()
             .saturating_add(view.tags().len())
+            .saturating_add(remotes.len())
             .saturating_add(1),
     );
     roots.push(view.working_copy.clone());
@@ -655,6 +696,9 @@ pub fn all_reachable(repo: &Repo, idx: &OpIndex) -> Result<HashSet<ObjectId>, Cl
         roots.push(rev.clone());
     }
     for (_, rev) in view.tags() {
+        roots.push(rev.clone());
+    }
+    for rev in remotes.values() {
         roots.push(rev.clone());
     }
     ancestors_of(repo, roots)
@@ -697,9 +741,10 @@ pub fn resolve_set(
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let view = current_view(repo, idx)?;
+    let remotes = current_remote_branches(repo, idx)?;
     let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
     let mut seen = BTreeSet::new();
-    let ast = parse_revset_with_aliases(expr, view.as_ref(), &aliases, &mut seen, 0)?;
+    let ast = parse_revset_with_aliases(expr, view.as_ref(), &remotes, &aliases, &mut seen, 0)?;
     let mut eval = Evaluator {
         repo,
         idx,
@@ -724,9 +769,10 @@ pub fn resolve_log_set(
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let view = current_view(repo, idx)?;
+    let remotes = current_remote_branches(repo, idx)?;
     let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
     let mut seen = BTreeSet::new();
-    let ast = parse_revset_with_aliases(expr, view.as_ref(), &aliases, &mut seen, 0)?;
+    let ast = parse_revset_with_aliases(expr, view.as_ref(), &remotes, &aliases, &mut seen, 0)?;
     let effective = match ast {
         RevsetExpr::Symbol(sym) => RevsetExpr::Ancestors(Box::new(RevsetExpr::Symbol(sym))),
         other => other,
@@ -772,9 +818,12 @@ enum RevsetExpr {
     Diff(Box<RevsetExpr>, Box<RevsetExpr>),
 }
 
+/// Parses `input` into a [`RevsetExpr`], checking exact branch and remote ref
+/// names before operator splitting and revset alias expansion.
 fn parse_revset_with_aliases(
     input: &str,
     view: Option<&View>,
+    remotes: &BTreeMap<Vec<u8>, ObjectId>,
     aliases: &BTreeMap<String, String>,
     seen: &mut BTreeSet<String>,
     depth: usize,
@@ -785,15 +834,16 @@ fn parse_revset_with_aliases(
             "empty revset expression".to_owned(),
         ));
     }
-    // Exact branch name (or offset on an exact branch name) takes priority over
-    // operator ambiguity and revset aliases so branches containing `-`, `~`,
+    // Exact branch or remote ref name (or offset on one) takes priority over
+    // operator ambiguity and revset aliases so names containing `-`, `~`,
     // `/`, `:` resolve cleanly.
-    if is_exact_branch_or_offset(view, trimmed) {
+    if is_exact_ref_or_offset(view, remotes, trimmed) {
         return Ok(RevsetExpr::Symbol(trimmed.to_owned()));
     }
     let mut parser = Parser {
         rest: trimmed,
         view,
+        remotes,
         aliases,
         seen,
         depth,
@@ -809,15 +859,22 @@ fn parse_revset_with_aliases(
     Ok(expr)
 }
 
-/// Whether `word` is an exact branch name in `view` (or an exact branch name
-/// followed by `-` / `~N` / `^` / `^N` parent offsets).
-fn is_exact_branch_or_offset(view: Option<&View>, word: &str) -> bool {
-    let Some(view) = view else {
-        return false;
-    };
+/// Whether `word` is an exact branch or remote-tracking ref name (or followed
+/// by `-` / `~N` / `^` / `^N` parent offsets).
+fn is_exact_ref_or_offset(
+    view: Option<&View>,
+    remotes: &BTreeMap<Vec<u8>, ObjectId>,
+    word: &str,
+) -> bool {
     let mut remaining = word;
     loop {
-        if view.branch(remaining.as_bytes()).is_some() {
+        let is_branch = view.is_some_and(|v| v.branch(remaining.as_bytes()).is_some());
+        let is_remote = remotes.contains_key(remaining.as_bytes())
+            || remaining
+                .strip_prefix("remote:")
+                .or_else(|| remaining.strip_prefix("refs/remotes/"))
+                .is_some_and(|r| remotes.contains_key(r.as_bytes()));
+        if is_branch || is_remote {
             return true;
         }
         if let Some(prefix) = remaining.strip_suffix('-') {
@@ -848,6 +905,7 @@ fn is_exact_branch_or_offset(view: Option<&View>, word: &str) -> bool {
 struct Parser<'a> {
     rest: &'a str,
     view: Option<&'a View>,
+    remotes: &'a BTreeMap<Vec<u8>, ObjectId>,
     aliases: &'a BTreeMap<String, String>,
     seen: &'a mut BTreeSet<String>,
     depth: usize,
@@ -987,14 +1045,14 @@ impl<'a> Parser<'a> {
             return self.parse_function(word);
         }
 
-        // Exact branch name (or branch + parent offset) wins before splitting on `~`.
-        if is_exact_branch_or_offset(self.view, word) {
+        // Exact branch or remote ref name (or + parent offset) wins before splitting on `~`.
+        if is_exact_ref_or_offset(self.view, self.remotes, word) {
             self.rest = after_word;
             return Ok(RevsetExpr::Symbol(word.to_owned()));
         }
 
-        // Expand exact revset alias (when not shadowed by a branch or tag).
-        if resolve_exact_base(self.view, word).is_none() {
+        // Expand exact revset alias (when not shadowed by a branch, tag, or remote ref).
+        if resolve_exact_base(self.view, self.remotes, word).is_none() {
             if let Some(target) = self.aliases.get(word) {
                 if !self.seen.insert(word.to_owned()) {
                     return Err(CliError::InvalidRevset(format!(
@@ -1011,6 +1069,7 @@ impl<'a> Parser<'a> {
                 let expanded = parse_revset_with_aliases(
                     target,
                     self.view,
+                    self.remotes,
                     self.aliases,
                     self.seen,
                     self.depth.saturating_add(1),

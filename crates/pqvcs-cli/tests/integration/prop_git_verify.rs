@@ -44,7 +44,7 @@ use pqvcs_kernel::store::FsStore;
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
-use crate::cli_verify::fixture::{copy_dir, frames, verify_at, write_frames};
+use crate::common::fixture::{copy_dir, frames, verify_at, write_frames};
 use crate::common::{OrdHarness, TestDir};
 use crate::git_common::{git, git_executable, isolate_git};
 
