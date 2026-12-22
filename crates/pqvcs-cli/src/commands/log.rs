@@ -152,6 +152,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
         .transpose()?;
     let idx = open_index(&repo)?;
+    crate::git::import::warn_if_git_stale(&repo, &idx);
     let mut listing =
         Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
     let limit = args
@@ -266,6 +267,14 @@ pub(crate) fn type_name(t: u64) -> String {
         other => return format!("type {other}"),
     }
     .to_owned()
+}
+
+/// Escaped branch, remote-tracking, and tag badges attached to a revision row.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct RowDecorations<'a> {
+    pub(crate) branches: &'a [String],
+    pub(crate) remotes: &'a [String],
+    pub(crate) tags: &'a [String],
 }
 
 /// The first `n` characters of `s`, all of it when it is shorter. `s` is
@@ -639,6 +648,7 @@ impl<'a> Listing<'a> {
         let style = self.presentation.style();
 
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         if let Some(view) = &view {
             for (name, rev) in view.branches() {
@@ -650,6 +660,9 @@ impl<'a> Listing<'a> {
             for (name, rev) in view.tags() {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
+        }
+        for (name, rev) in self.mapping.remote_branches() {
+            remote_map.entry(rev).or_default().push(escape(&name));
         }
 
         if query.no_graph {
@@ -680,8 +693,13 @@ impl<'a> Listing<'a> {
                         .and_then(|s| rev_unique.get(s))
                         .copied()
                         .unwrap_or(MIN_UNIQUE_PREFIX);
-                    let row =
-                        self.revision_row_with_prefixes(id, change, &[], &[], change_u, rev_u);
+                    let row = self.revision_row_with_prefixes(
+                        id,
+                        change,
+                        RowDecorations::default(),
+                        change_u,
+                        rev_u,
+                    );
                     let _ = writeln!(out, "{marker} {row}");
                 }
                 if let Some(details) = details_map.get(id) {
@@ -716,6 +734,7 @@ impl<'a> Listing<'a> {
                 continue;
             };
             let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
+            let remotes = remote_map.get(id).map_or(&[][..], Vec::as_slice);
             let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
             let is_wc = working_copy.as_ref() == Some(id);
             let row = match query.template {
@@ -731,7 +750,17 @@ impl<'a> Listing<'a> {
                         .and_then(|s| rev_unique.get(s))
                         .copied()
                         .unwrap_or(MIN_UNIQUE_PREFIX);
-                    self.revision_row_with_prefixes(id, change, branches, tags, change_u, rev_u)
+                    self.revision_row_with_prefixes(
+                        id,
+                        change,
+                        RowDecorations {
+                            branches,
+                            remotes,
+                            tags,
+                        },
+                        change_u,
+                        rev_u,
+                    )
                 }
             };
             let parents = if query.reverse {
@@ -840,21 +869,30 @@ impl<'a> Listing<'a> {
     /// for a Revision.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn revision_row(&mut self, id: &ObjectId, change: &Change) -> String {
-        self.revision_row_with_prefixes(id, change, &[], &[], MIN_UNIQUE_PREFIX, MIN_UNIQUE_PREFIX)
+        self.revision_row_with_prefixes(
+            id,
+            change,
+            RowDecorations::default(),
+            MIN_UNIQUE_PREFIX,
+            MIN_UNIQUE_PREFIX,
+        )
     }
 
-    /// Formats a revision row with optional escaped branch and tag decorations
-    /// from `View::branches` and `View::tags` and precomputed shortest-unique
-    /// prefix lengths.
+    /// Formats a revision row with optional escaped branch, remote-tracking,
+    /// and tag decorations and precomputed shortest-unique prefix lengths.
     pub(crate) fn revision_row_with_prefixes(
         &mut self,
         id: &ObjectId,
         change: &Change,
-        branches: &[String],
-        tags: &[String],
+        decorations: RowDecorations<'_>,
         change_unique_len: usize,
         rev_unique_len: usize,
     ) -> String {
+        let RowDecorations {
+            branches,
+            remotes,
+            tags,
+        } = decorations;
         let (time, signer, tag) = self.revision_origin(id, change);
         let style = self.presentation.style();
         let change_full = change.id.render();
@@ -894,13 +932,21 @@ impl<'a> Listing<'a> {
                 style.branch_badge(&format!("[{}]", branches.join(", ")))
             )
         };
+        let remote_badge = if remotes.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " {}",
+                style.branch_badge(&format!("[{}]", remotes.join(", ")))
+            )
+        };
         let tag_badge = if tags.is_empty() {
             String::new()
         } else {
             format!(" {}", style.branch_badge(&format!("[{}]", tags.join(", "))))
         };
         let mut row = format!(
-            "{change_styled} {rev_styled}{git} {time_styled} {signer_styled}{tag_styled}{branch_badge}{tag_badge}",
+            "{change_styled} {rev_styled}{git} {time_styled} {signer_styled}{tag_styled}{branch_badge}{remote_badge}{tag_badge}",
         );
         if let Some(identity) = self.observed.get(id) {
             row.push_str("  git author ");

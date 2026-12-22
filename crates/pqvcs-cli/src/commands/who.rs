@@ -54,7 +54,14 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
     let presentation = ctx.presentation();
     let text = match &args.path {
-        None => key_report(&repo, presentation.style())?,
+        None => {
+            if crate::git::colocate::is_colocated(&repo) {
+                if let Ok(idx) = open_index(&repo) {
+                    crate::git::import::warn_if_git_stale(&repo, &idx);
+                }
+            }
+            key_report(&repo, presentation.style())?
+        }
         Some(path) => path_report(
             &repo,
             ctx.work_dir(),
@@ -127,6 +134,7 @@ fn path_report(
 ) -> Result<String, CliError> {
     let names = tree_path::repo_names(repo.root(), cwd, path)?;
     let idx = open_index(repo)?;
+    crate::git::import::warn_if_git_stale(repo, &idx);
     let mut listing =
         Listing::open_with_presentation(repo, &idx, warn_unreadable_key, presentation)?;
     let mut out = String::new();
@@ -199,8 +207,13 @@ fn path_report(
             .get(rev_hex)
             .copied()
             .unwrap_or(MIN_UNIQUE_PREFIX);
-        let row =
-            listing.revision_row_with_prefixes(&rev_id, &rev_change, &[], &[], change_u, rev_u);
+        let row = listing.revision_row_with_prefixes(
+            &rev_id,
+            &rev_change,
+            super::log::RowDecorations::default(),
+            change_u,
+            rev_u,
+        );
         let _ = writeln!(out, "{label} {row}");
     }
     if out.is_empty() {
