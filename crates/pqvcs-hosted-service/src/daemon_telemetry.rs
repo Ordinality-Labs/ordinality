@@ -402,7 +402,8 @@ impl TelemetryDaemon {
     fn audit_event_path(&self, scope: &[u8; 48], index: u64) -> PathBuf {
         self.audit_dir(scope).join(format!("{index:016x}.event"))
     }
-    fn read_audit_chain(&self, scope: &[u8; 48]) -> Result<AuditChain, TransportError> {
+    /// Replays every persisted `.event` file for one scope from genesis to head.
+    pub fn read_audit_chain(&self, scope: &[u8; 48]) -> Result<AuditChain, TransportError> {
         let head_bytes = read_bounded(&self.audit_head_path(scope), 256)
             .map_err(|_| rejected("ERR_M7_AUDIT_UNAVAILABLE"))?;
         let head = AuditHead::decode(&head_bytes)?;
@@ -417,6 +418,29 @@ impl TelemetryDaemon {
             return Err(rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT"));
         }
         Ok(chain)
+    }
+
+    fn load_audit_chain_head(&self, scope: &[u8; 48]) -> Result<AuditChain, TransportError> {
+        let head_bytes = read_bounded(&self.audit_head_path(scope), 256)
+            .map_err(|_| rejected("ERR_M7_AUDIT_UNAVAILABLE"))?;
+        let head = AuditHead::decode(&head_bytes)?;
+        if head.count == 0 {
+            return Err(rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT"));
+        }
+        let tip_bytes = read_bounded(&self.audit_event_path(scope, head.count), 4_096)
+            .map_err(|_| rejected("ERR_M7_AUDIT_UNAVAILABLE"))?;
+        let tip_event = AuditEvent::decode(&tip_bytes).map_err(op_error)?;
+        let expected_genesis_prior = head.count == 1;
+        let actual_genesis_prior = tip_event.prior_event_digest() == &[0u8; 48];
+        if tip_event.digest() != &head.head
+            || tip_event.fact().scope_digest != *scope
+            || tip_event.fact().time_ms != head.last_time
+            || expected_genesis_prior != actual_genesis_prior
+        {
+            return Err(rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT"));
+        }
+        AuditChain::from_verified_head(*scope, head.head, head.last_time, head.count)
+            .map_err(op_error)
     }
 
     fn check_payload_scope(
@@ -489,19 +513,20 @@ impl TelemetryDaemon {
         fact.validate().map_err(op_error)?;
         let scope = fact.scope_digest;
         let head_path = self.audit_head_path(&scope);
-        let chain = if read_bounded(&head_path, 256).is_ok() {
-            self.read_audit_chain(&scope)?
-        } else {
-            AuditChain::new(scope).map_err(op_error)?
+        let mut chain = match head_path.try_exists() {
+            Ok(true) => self.load_audit_chain_head(&scope)?,
+            Ok(false) => AuditChain::new(scope).map_err(op_error)?,
+            Err(_) => return Err(rejected("ERR_M7_AUDIT_UNAVAILABLE")),
         };
         let event = chain.prepare_event(fact).map_err(op_error)?;
-        let next = chain.event_count().saturating_add(1);
+        chain.accept_committed(event.clone()).map_err(op_error)?;
+        let next = chain.event_count();
         write_immutable(&self.audit_event_path(&scope, next), event.payload(), false)
             .map_err(|_| rejected("ERR_M7_AUDIT_UNAVAILABLE"))?;
         let head = AuditHead {
-            head: *event.digest(),
+            head: *chain.head_digest(),
             count: next,
-            last_time: fact.time_ms,
+            last_time: chain.last_time_ms(),
         };
         write_private_atomic(&head_path, &head.encode())
             .map_err(|_| rejected("ERR_M7_AUDIT_UNAVAILABLE"))?;
@@ -522,7 +547,7 @@ impl TelemetryDaemon {
             return Err(TransportError::ScopeDenied);
         }
         let checkpoint_time = ru(reader, "checkpointTime")?;
-        let chain = self.read_audit_chain(&scope)?;
+        let chain = self.load_audit_chain_head(&scope)?;
         let checkpoint = chain.checkpoint(checkpoint_time).map_err(op_error)?;
         verify_audit_checkpoint(&chain, &checkpoint).map_err(op_error)?;
         let path = self
@@ -637,156 +662,5 @@ impl ServiceHandler for TelemetryService {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn metric_observation_round_trips_and_validates_fixed_shape() {
-        let observation = OperationsObservation::Metric(MetricObservation {
-            operation: ServiceOperation::Archive,
-            phase: MetricPhase::Storage,
-            result: OperationOutcome::HostAccepted,
-            deployment: Deployment::Active,
-            severity: AlertSeverity::None,
-            value: MetricValue::DurationMs(7),
-            time_ms: 100,
-        });
-        let encoded = encode_observation(&observation).unwrap();
-        assert_eq!(decode_observation(&encoded).unwrap(), observation);
-        let mut trailing = encoded;
-        trailing.push(0);
-        assert!(decode_observation(&trailing).is_err());
-    }
-
-    #[test]
-    fn audit_chain_persists_and_checkpoint_verifies() {
-        let dir = std::env::temp_dir().join(format!("pqvcs-telemetry-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let daemon = TelemetryDaemon::new(dir.clone()).unwrap();
-        let scope = [1; 48];
-        let payload = encode_request(ACTION_APPEND_AUDIT, |out| {
-            encode_key_field(out, &scope);
-            let _ = put_b(out, &[2; 16]);
-            encode_key_field(out, &[3; 48]);
-            encode_u64_field(out, AuditAction::Archive.code());
-            encode_key_field(out, &[4; 48]);
-            encode_u64_field(out, 1);
-            encode_u64_field(out, AuditOutcome::Accepted.code());
-            encode_u64_field(out, 100);
-        });
-        let response = daemon.dispatch(&payload, &scope).unwrap();
-        assert!(response.starts_with(TELEMETRY_RESPONSE_TAG));
-        let checkpoint = encode_request(ACTION_CHECKPOINT_AUDIT, |out| {
-            encode_key_field(out, &scope);
-            encode_u64_field(out, 100);
-        });
-        assert!(daemon.dispatch(&checkpoint, &scope).is_ok());
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn mismatched_audit_payload_scope_is_denied_before_storage_or_retry() {
-        let dir =
-            std::env::temp_dir().join(format!("pqvcs-telemetry-scope-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let daemon = TelemetryDaemon::new(dir.clone()).unwrap();
-        let scope_a =
-            pqvcs_hosted_net::HostedScope::new([1; 16], [1; 16], [1; 16], [1; 16], "scope-a")
-                .unwrap();
-        let scope_b =
-            pqvcs_hosted_net::HostedScope::new([2; 16], [2; 16], [2; 16], [2; 16], "scope-b")
-                .unwrap();
-        let digest_a = canonical_scope_digest(&scope_a);
-        let digest_b = canonical_scope_digest(&scope_b);
-        assert_ne!(digest_a, digest_b);
-
-        let append_b = encode_request(ACTION_APPEND_AUDIT, |out| {
-            encode_key_field(out, &digest_b);
-            let _ = put_b(out, &[2; 16]);
-            encode_key_field(out, &[3; 48]);
-            encode_u64_field(out, AuditAction::Archive.code());
-            encode_key_field(out, &[4; 48]);
-            encode_u64_field(out, 1);
-            encode_u64_field(out, AuditOutcome::Accepted.code());
-            encode_u64_field(out, 100);
-        });
-        let accepted_b = daemon
-            .handle_request(
-                "tenant-b",
-                &HostedRequest {
-                    scope: scope_b.clone(),
-                    operation: "archive".into(),
-                    request_id: b"shared-audit-req".to_vec(),
-                    expected_revision: 0,
-                    payload: append_b.clone(),
-                },
-            )
-            .unwrap();
-        assert_eq!(accepted_b.outcome, "host-accepted");
-
-        // Tenant A using the same request_id on Scope A succeeds (retry key is namespaced).
-        let append_a = encode_request(ACTION_APPEND_AUDIT, |out| {
-            encode_key_field(out, &digest_a);
-            let _ = put_b(out, &[5; 16]);
-            encode_key_field(out, &[6; 48]);
-            encode_u64_field(out, AuditAction::Archive.code());
-            encode_key_field(out, &[7; 48]);
-            encode_u64_field(out, 1);
-            encode_u64_field(out, AuditOutcome::Accepted.code());
-            encode_u64_field(out, 100);
-        });
-        let accepted_a = daemon
-            .handle_request(
-                "tenant-a",
-                &HostedRequest {
-                    scope: scope_a.clone(),
-                    operation: "archive".into(),
-                    request_id: b"shared-audit-req".to_vec(),
-                    expected_revision: 0,
-                    payload: append_a,
-                },
-            )
-            .unwrap();
-        assert_eq!(accepted_a.outcome, "host-accepted");
-
-        // Cross-scope append and checkpoint from tenant-a (authenticated with Scope A, targeting Scope B)
-        // must both return ScopeDenied before retry lookup or storage access.
-        let checkpoint_b = encode_request(ACTION_CHECKPOINT_AUDIT, |out| {
-            encode_key_field(out, &digest_b);
-            encode_u64_field(out, 100);
-        });
-        for (req_id, payload) in [
-            (b"cross-append".as_slice(), append_b.clone()),
-            (b"shared-audit-req".as_slice(), append_b),
-            (b"cross-checkpoint".as_slice(), checkpoint_b.clone()),
-            (b"shared-audit-req".as_slice(), checkpoint_b),
-        ] {
-            let err = daemon
-                .handle_request(
-                    "tenant-a",
-                    &HostedRequest {
-                        scope: scope_a.clone(),
-                        operation: "archive".into(),
-                        request_id: req_id.to_vec(),
-                        expected_revision: 0,
-                        payload,
-                    },
-                )
-                .unwrap_err();
-            assert_eq!(err, TransportError::ScopeDenied);
-        }
-        assert!(
-            !daemon
-                .retry_path(&TelemetryDaemon::retry_key(
-                    "tenant-a",
-                    &digest_a,
-                    b"cross-append"
-                ))
-                .exists(),
-            "mismatched audit request must not write retry cache"
-        );
-        // Scope B's audit chain remains untouched (count == 1).
-        assert_eq!(daemon.read_audit_chain(&digest_b).unwrap().event_count(), 1);
-        let _ = fs::remove_dir_all(dir);
-    }
-}
+#[path = "daemon_telemetry_tests.rs"]
+mod tests;
