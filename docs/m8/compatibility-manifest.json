@@ -381,8 +381,8 @@
       "path": "docs/format-spec/README.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 4797,
-      "sha384": "sha384:7e440c9a5d2ad4ff593ab21221b9f4f551f174739f25e2aa74298175796f89a9cc4f8caf4fbe6d5765c6909e41531c83",
+      "bytes": 4820,
+      "sha384": "sha384:5eb7d1e56df9ae846812cad2e1f83df59372069eae3b38ad544e57df8c09628f1f0d032450a993efcd9da53eb9975737",
       "notes": "kernel format-spec index and open points"
     },
     {
@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 41732,
-      "sha384": "sha384:38812a31e379cb0907224a0fc6bf15edd2f0be4b2c6d3137bf623843cbb7663991ce899d3b1c2b8aca1985ab83b66051",
+      "bytes": 41670,
+      "sha384": "sha384:ff622270b77922832179d8a131cf88cf34d13588ee4699c42082ad052e458cd3cf85fc27d325b166d9deaaab5525d9bc",
       "notes": "M2 local daily-driver formats"
     },
     {
@@ -462,8 +462,8 @@
       "path": "docs/onramp/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 19886,
-      "sha384": "sha384:2f02a406d0915f9ecf9c0f8af471aef16bbdb93c7deed183b10f835a2cd9316cb17babbbbf764cab48a3a3aace2c639b",
+      "bytes": 19846,
+      "sha384": "sha384:104a45b7c8fbc995eda80461ebcc76f7df6ec9863c6e4cc4df001de826ac22d5c67ed5f6e073a14fa8a428ae19d2642b",
       "notes": "signing on-ramp formats"
     },
     {
@@ -923,8 +923,8 @@
       "path": "docs/m4/test_standalone_format.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 13475,
-      "sha384": "sha384:873d95d61af542b31f4ab2eca0c11bcdb7548858eb594efe256a6bec5669b5bd0d870958d21fc7dd6c01642ae67858d8",
+      "bytes": 14107,
+      "sha384": "sha384:ae1e38343cef966004983fe58ae5e58d277c05e9dceb579a08bd27e06baaf197fd516dc45ee68effa760c9e26bcf2627",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1058,8 +1058,8 @@
       "path": "docs/m5/verifier_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 52969,
-      "sha384": "sha384:6c3ef00045e940e1338f3306f3c60f364c59a86d621ccba80a3acf7750ab7a497d10fdce99a24c9ee5945f3fc98fff49",
+      "bytes": 56511,
+      "sha384": "sha384:532af6aad9b7facb4ea83cd5b5a064d7dfee0850d588c119b5ffccf8947074afb1bf947b875e72dcbedf8fa0d19a8dbc",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1067,8 +1067,8 @@
       "path": "docs/m5/test_verifier_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 29431,
-      "sha384": "sha384:1947fe2521855e10a844c135c77a75176c349ef81dd712ae5fabbd5a227733444a20934eb8ed0ea58ccef5341b2adb6f",
+      "bytes": 32641,
+      "sha384": "sha384:ff9dac01bc4bf40c42939d949108649b42dab9e8523975b76fa6cf4ade6f9c09f409801bed187f17c7d8c5baf2aa8465",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
