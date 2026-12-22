@@ -25,7 +25,7 @@ use crate::git::config::{self, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
 use crate::git::{colocate, index, MAX_EXPORT_MARKER_BYTES};
-use crate::keys::{current_signer, ensure_key_store_outside_repo};
+use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::wc::conflict;
@@ -45,8 +45,7 @@ pub fn status(ctx: &RunContext) -> Result<(), CliError> {
         write_warning("discarded an unacknowledged operation log tail into a sidecar file");
     }
     let key_store = KeyStore::device_default()?;
-    ensure_key_store_outside_repo(repo.root(), &key_store)?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let ops_before = idx.ops().len();
     let snapshot = super::prepare(&repo, &mut idx, &signer, &key_store, &[]);
     let snapshot_op = if idx.ops().len() == ops_before {

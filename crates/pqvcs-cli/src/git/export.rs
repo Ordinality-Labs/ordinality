@@ -27,7 +27,7 @@ use super::objects::{
 };
 use super::refs::{self, GitState, RefUpdate};
 use crate::display::escape;
-use crate::keys::Signer;
+use crate::keys::SignerProvider;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::conflict;
@@ -69,7 +69,7 @@ pub struct ExportReport {
 pub fn export(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     mapping: &Mapping,
     git: &Git,
 ) -> Result<ExportReport, CliError> {
@@ -84,7 +84,7 @@ pub fn export(
 pub(crate) fn export_with_config(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     mapping: &Mapping,
     git: &Git,
     cfg: &GitConfig,
@@ -182,17 +182,17 @@ enum Visit {
     Finish(ObjectId, Change),
 }
 
-struct Exporter<'a> {
+struct Exporter<'a, S: SignerProvider + ?Sized> {
     objects: Objects<'a>,
     idx: &'a OpIndex,
-    signer: &'a Signer,
+    signer: &'a S,
     mapping: &'a Mapping,
     resolved: Resolved,
     written: HashMap<GitId, usize>,
     commits: Vec<ExportedCommit>,
 }
 
-impl Exporter<'_> {
+impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
     fn resolve(&mut self, root: &ObjectId, wc: &ObjectId) -> Result<(), CliError> {
         let mut work = vec![Visit::Enter(root.clone())];
         let mut active = HashSet::new();
@@ -333,10 +333,10 @@ impl Exporter<'_> {
         let body = if let Some(old) = old {
             self.rebuild_body(old, &tree, &change.parents, &parents)?
         } else {
-            let key = self
-                .idx
-                .creator(revision)
-                .map_or_else(|| self.signer.key().key_id(), |op| op.signer);
+            let key = match self.idx.creator(revision) {
+                Some(op) => op.signer,
+                None => self.signer.resolve()?.key().key_id(),
+            };
             let (name, email) = identity(self.objects.cfg, key);
             commit_body(&NewCommit {
                 tree,

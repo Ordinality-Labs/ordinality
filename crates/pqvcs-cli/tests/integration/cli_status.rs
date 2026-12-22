@@ -369,3 +369,42 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
         "key directory must never be recorded in the working copy tree"
     );
 }
+
+#[test]
+fn clean_status_does_not_create_or_load_device_key() {
+    let sor = Sor::new("status-lazy-signer");
+    init(&sor);
+    save_fixture(&sor);
+
+    let fresh_key_dir = sor.key_dir().parent().unwrap().join("unused-keys");
+    assert!(!fresh_key_dir.exists());
+
+    let out = sor
+        .command_in(&sor.work(), ["status"])
+        .env("PQVCS_KEY_DIR", &fresh_key_dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("changes: none"),
+        "{}",
+        text(&out.stdout)
+    );
+    assert!(
+        !fresh_key_dir.exists(),
+        "clean `ord status` must not create or load a device key"
+    );
+
+    // Making the working copy dirty requires snapshotting and therefore signing.
+    fs::write(sor.work().join("dirty.txt"), b"hello").unwrap();
+    let dirty = sor
+        .command_in(&sor.work(), ["status"])
+        .env("PQVCS_KEY_DIR", &fresh_key_dir)
+        .output()
+        .unwrap();
+    assert_eq!(dirty.status.code(), Some(0), "{}", text(&dirty.stderr));
+    assert!(
+        fresh_key_dir.exists(),
+        "dirty `ord status` should initialize the device key on demand"
+    );
+}

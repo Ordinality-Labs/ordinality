@@ -12,7 +12,7 @@ use std::sync::{Arc, Barrier};
 
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
 use pqvcs_keystore::file::{DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR};
-use pqvcs_keystore::{device_entry_name, Created, KeyStore, KeyStoreError};
+use pqvcs_keystore::{device_entry_name, durability_marker_name, Created, KeyStore, KeyStoreError};
 use proptest::prelude::*;
 
 /// A directory under the system temp dir, removed on drop (no `tempfile`
@@ -87,6 +87,15 @@ fn names(dir: &Path) -> Vec<OsString> {
         .collect();
     names.sort();
     names
+}
+
+fn expected_confirmed_names(entry: &str) -> Vec<OsString> {
+    let mut expected = vec![
+        OsString::from(entry),
+        OsString::from(durability_marker_name(entry)),
+    ];
+    expected.sort();
+    expected
 }
 
 /// Whether this platform has a rename that refuses to replace, so the publish
@@ -180,8 +189,9 @@ proptest! {
             }
         }
         if any_create {
-            // Exactly the one key file, and no temporary or lock file, is left.
-            prop_assert_eq!(names(&dir), vec![OsString::from(entry)]);
+            // Exactly the one key file and its durability confirmation marker,
+            // and no temporary or lock file, are left.
+            prop_assert_eq!(names(&dir), expected_confirmed_names(entry));
             let stored = KeyStore::file(&dir).load(entry).unwrap().unwrap();
             prop_assert_eq!(stored.key_id(), ids[0]);
         } else {
@@ -238,7 +248,7 @@ proptest! {
             );
             prop_assert!(err.to_string().contains(entry), "{}", err);
             prop_assert_eq!(&std::fs::read(&path).unwrap(), &bytes);
-            prop_assert_eq!(names(store.dir()), vec![OsString::from(entry)]);
+            prop_assert_eq!(names(store.dir()), expected_confirmed_names(entry));
         }
     }
 
@@ -287,7 +297,7 @@ proptest! {
             let entry = entry_for(profile);
             let (_, created) = device.load_or_create(entry, profile).unwrap();
             prop_assert_eq!(created, Created::New);
-            prop_assert_eq!(names(device.dir()), vec![OsString::from(entry)]);
+            prop_assert_eq!(names(device.dir()), expected_confirmed_names(entry));
             if let Some(sign) = &sign {
                 prop_assert!(!sign.dir().exists(), "{}", sign.dir().display());
             }
@@ -337,7 +347,11 @@ fn concurrent_creators_without_hard_links_all_use_the_one_kept_key() {
         assert_eq!(created, 1, "round {round}: {results:?}");
         let ids: Vec<KeyId> = results.iter().filter_map(|(id, _)| *id).collect();
         assert!(ids.iter().all(|id| *id == ids[0]), "round {round}: {ids:?}");
-        assert_eq!(names(&dir), vec![OsString::from(entry)], "round {round}");
+        assert_eq!(
+            names(&dir),
+            expected_confirmed_names(entry),
+            "round {round}"
+        );
         let stored = KeyStore::file(&dir).load(entry).unwrap().unwrap();
         assert_eq!(stored.key_id(), ids[0]);
     }

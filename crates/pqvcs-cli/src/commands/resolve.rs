@@ -19,7 +19,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::display::escape;
 use crate::error::CliError;
-use crate::keys::current_signer;
+use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutReport};
@@ -376,7 +376,7 @@ fn apply_resolution(
     super::undo::refuse_git_in_progress(&repo, force)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let paths = if all {
         Vec::new()
     } else {
@@ -480,10 +480,13 @@ fn apply_resolution(
 
     checkout::begin(&repo, &current.tree, &target_tree)
         .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
+    let resolved_signer = signer
+        .resolve()
+        .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        resolved_signer,
         op_type::RESTORE,
         &next_view,
         std::slice::from_ref(&resolved_id),
@@ -536,7 +539,7 @@ fn apply_tool_workflow(
         let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
         super::undo::refuse_git_in_progress(&repo, force)?;
         let (mut idx, _) = OpIndex::open(&repo)?;
-        let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+        let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
         let paths = if all {
             Vec::new()
         } else {
@@ -719,7 +722,7 @@ fn commit_tool_resolution(
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
-    let signer = current_signer(&repo, key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
     super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
 
     let wc = load_working_copy(&repo, &idx)?;
@@ -771,7 +774,7 @@ fn commit_tool_resolution(
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_type::RESTORE,
         &next_view,
         std::slice::from_ref(&resolved_id),

@@ -22,7 +22,7 @@ use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::keys::current_signer;
+use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -76,7 +76,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     refuse_git_in_progress(&repo, args.force)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
 
     let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
@@ -95,10 +95,13 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
             .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     }
 
+    let resolved_signer = signer
+        .resolve()
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        resolved_signer,
         op_type::REBASE,
         &plan.next_view,
         &plan.created,

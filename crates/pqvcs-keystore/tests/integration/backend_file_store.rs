@@ -15,7 +15,7 @@ use pqvcs_keystore::file::{fail_next_dir_sync_for_test, DirSyncFault};
 use pqvcs_keystore::file::{
     unsupported_rename_error_for_test, DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR, MAX_KEY_FILE_LEN,
 };
-use pqvcs_keystore::{device_entry_name, Created, KeyStore, KeyStoreError};
+use pqvcs_keystore::{device_entry_name, durability_marker_name, Created, KeyStore, KeyStoreError};
 
 /// A directory under the system temp dir, removed on drop (no `tempfile`
 /// crate is pinned; as in `crates/pqvcs-kernel/tests/test_dir.rs`).
@@ -264,11 +264,17 @@ fn each_location_variable_gets_the_key_file() {
         assert_eq!(created, Created::New, "{var}");
         let file = expected.join(entry);
         assert!(file.is_file(), "{var}");
-        let names: Vec<_> = std::fs::read_dir(&expected)
+        let mut names: Vec<_> = std::fs::read_dir(&expected)
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names, vec![OsString::from(entry)], "{var}");
+        names.sort();
+        let mut expected_names = vec![
+            OsString::from(entry),
+            OsString::from(durability_marker_name(entry)),
+        ];
+        expected_names.sort();
+        assert_eq!(names, expected_names, "{var}");
         let again = store.load(entry).unwrap().unwrap();
         assert_eq!(again.key_id(), key.key_id(), "{var}");
     }
@@ -797,7 +803,9 @@ fn the_fallback_leaves_a_file_named_like_a_lock_byte_for_byte() {
     let mut expected = vec![OsString::from(format!("{entry}.lock"))];
     if FALLBACK_PUBLISHES {
         assert!(matches!(r, Ok((_, Created::New))), "{r:?}");
-        expected.insert(0, OsString::from(entry));
+        expected.push(OsString::from(entry));
+        expected.push(OsString::from(durability_marker_name(entry)));
+        expected.sort();
     } else {
         assert!(
             matches!(r, Err(KeyStoreError::NoAtomicCreate { .. })),
@@ -838,8 +846,14 @@ fn the_fallback_keeps_a_key_created_just_before_its_publish() {
         );
     }
     assert_eq!(std::fs::read(dir.join(entry)).unwrap(), rival);
-    // The temporary file is gone and nothing else was made.
-    assert_eq!(sorted_names(&dir), vec![OsString::from(entry)]);
+    // The temporary file is gone and only the entry (and, after confirmed
+    // lost-race recovery, its durability marker) is present.
+    let mut expected = vec![OsString::from(entry)];
+    if FALLBACK_PUBLISHES {
+        expected.push(OsString::from(durability_marker_name(entry)));
+        expected.sort();
+    }
+    assert_eq!(sorted_names(&dir), expected);
 }
 
 /// Where no no-replace rename exists, a store without hard links creates
@@ -974,4 +988,164 @@ fn directory_sync_failure_before_publish_is_not_uncertain_publication() {
             .unwrap();
         assert_eq!(created, Created::New);
     }
+}
+
+/// Once a key's durability has been confirmed, subsequent `load_or_create` and
+/// `confirm_durability` calls skip `sync_dir_and_parents` completely.
+#[cfg(unix)]
+#[test]
+fn confirmed_key_skips_directory_and_parent_sync_on_subsequent_loads() {
+    let t = TestDir::new("confirmed-skip-sync");
+    let dir = t.path().join("keys");
+    let store = KeyStore::file(&dir);
+    let entry = "device-key-strict";
+    let (created_key, created) = store.load_or_create(entry, Profile::Strict).unwrap();
+    assert_eq!(created, Created::New);
+    let marker_path = store.durability_marker_path(entry);
+    assert!(marker_path.is_file());
+    let marker_text = std::fs::read_to_string(&marker_path).unwrap();
+    let secret_text = created_key.to_text().unwrap();
+    assert!(!marker_text.contains(secret_text.as_str()));
+
+    // Queue faults on both the keystore directory and its parent. Because the
+    // entry is already confirmed, neither fault should be triggered.
+    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+    fail_next_dir_sync_for_test(t.path(), DirSyncFault::Flush);
+
+    let (loaded, status) = store.load_or_create(entry, Profile::Strict).unwrap();
+    assert_eq!(status, Created::Existing);
+    assert_eq!(loaded.key_id(), created_key.key_id());
+    store.confirm_durability(entry).unwrap();
+
+    // Removing the marker makes the entry unconfirmed again, so the queued
+    // faults are now hit and return PublicationUncertain.
+    std::fs::remove_file(&marker_path).unwrap();
+    let err = store.confirm_durability(entry).unwrap_err();
+    assert!(
+        matches!(err, KeyStoreError::PublicationUncertain { .. }),
+        "{err:?}"
+    );
+    assert!(!marker_path.exists());
+    // Drain the remaining fault on `dir`.
+    let err2 = store.confirm_durability(entry).unwrap_err();
+    assert!(
+        matches!(err2, KeyStoreError::PublicationUncertain { .. }),
+        "{err2:?}"
+    );
+    assert!(!marker_path.exists());
+    // Now confirmation succeeds and recreates the marker.
+    store.confirm_durability(entry).unwrap();
+    assert!(marker_path.is_file());
+}
+
+/// An externally created key (no confirmation marker) is flushed once on first
+/// load, then confirmed so later loads skip directory syncs.
+#[cfg(unix)]
+#[test]
+fn external_unconfirmed_key_is_confirmed_once_then_skips_sync() {
+    let t = TestDir::new("external-confirm-once");
+    let other = t.path().join("other");
+    let dir = t.path().join("keys");
+    let entry = "device-key-strict";
+    let (ext_key, _) = KeyStore::file(&other)
+        .load_or_create(entry, Profile::Strict)
+        .unwrap();
+    let raw = std::fs::read(other.join(entry)).unwrap();
+
+    std::fs::create_dir(&dir).unwrap();
+    set_mode(&dir, 0o700);
+    std::fs::write(dir.join(entry), &raw).unwrap();
+    set_mode(&dir.join(entry), 0o600);
+
+    let store = KeyStore::file(&dir);
+    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+    let err = store.load_or_create(entry, Profile::Strict).unwrap_err();
+    assert!(
+        matches!(err, KeyStoreError::PublicationUncertain { .. }),
+        "{err:?}"
+    );
+    assert!(!store.durability_marker_path(entry).exists());
+
+    // Retry succeeds and writes the confirmation marker.
+    let (loaded, created) = store.load_or_create(entry, Profile::Strict).unwrap();
+    assert_eq!(created, Created::Existing);
+    assert_eq!(loaded.key_id(), ext_key.key_id());
+    assert!(store.durability_marker_path(entry).is_file());
+
+    // Subsequent load skips sync_dir_and_parents.
+    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+    let (again, created) = store.load_or_create(entry, Profile::Strict).unwrap();
+    assert_eq!(created, Created::Existing);
+    assert_eq!(again.key_id(), ext_key.key_id());
+    // Clean up unused fault on this thread.
+    let _ = pqvcs_keystore::file::sync_dir(&dir);
+}
+
+/// A rival file sitting at `<entry>.durable` (without our marker header) is
+/// never overwritten or deleted, and the store conservatively re-runs
+/// `confirm_durability`.
+#[cfg(unix)]
+#[test]
+fn rival_file_at_marker_path_is_never_overwritten_and_remains_unconfirmed() {
+    let t = TestDir::new("rival-marker");
+    let dir = t.path().join("keys");
+    let entry = "device-key-strict";
+    std::fs::create_dir(&dir).unwrap();
+    set_mode(&dir, 0o700);
+    let rival_path = dir.join(durability_marker_name(entry));
+    let rival_bytes = b"not a durability marker - rival user file\n";
+    std::fs::write(&rival_path, rival_bytes).unwrap();
+    set_mode(&rival_path, 0o600);
+
+    let store = KeyStore::file(&dir);
+    let (key, created) = store.load_or_create(entry, Profile::Strict).unwrap();
+    assert_eq!(created, Created::New);
+    assert_eq!(std::fs::read(&rival_path).unwrap(), rival_bytes);
+
+    // Because the rival file was not overwritten, the entry stays unconfirmed
+    // and conservatively flushes on load.
+    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+    let err = store.load_or_create(entry, Profile::Strict).unwrap_err();
+    assert!(
+        matches!(err, KeyStoreError::PublicationUncertain { .. }),
+        "{err:?}"
+    );
+    assert_eq!(std::fs::read(&rival_path).unwrap(), rival_bytes);
+    let (loaded, _) = store.load_or_create(entry, Profile::Strict).unwrap();
+    assert_eq!(loaded.key_id(), key.key_id());
+    assert_eq!(std::fs::read(&rival_path).unwrap(), rival_bytes);
+}
+
+/// A stale marker with our header for a different Key_ID is treated as
+/// unconfirmed, runs `sync_dir_and_parents`, and updates the marker to match.
+#[cfg(unix)]
+#[test]
+fn stale_marker_for_different_key_id_reconfirms_and_updates() {
+    let t = TestDir::new("stale-marker");
+    let dir = t.path().join("keys");
+    let entry = "device-key-strict";
+    let store = KeyStore::file(&dir);
+    let (key, _) = store.load_or_create(entry, Profile::Strict).unwrap();
+    let marker_path = store.durability_marker_path(entry);
+    std::fs::write(
+        &marker_path,
+        b"pqvcs-keystore-durable-v1\n0000000000000000000000000000000000000000000000000000000000000000\n",
+    )
+    .unwrap();
+    set_mode(&marker_path, 0o600);
+
+    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+    let err = store.load_or_create(entry, Profile::Strict).unwrap_err();
+    assert!(
+        matches!(err, KeyStoreError::PublicationUncertain { .. }),
+        "{err:?}"
+    );
+
+    let (loaded, _) = store.load_or_create(entry, Profile::Strict).unwrap();
+    assert_eq!(loaded.key_id(), key.key_id());
+
+    // Now updated: subsequent load skips sync.
+    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+    store.confirm_durability(entry).unwrap();
+    let _ = pqvcs_keystore::file::sync_dir(&dir);
 }

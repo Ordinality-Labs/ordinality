@@ -416,18 +416,30 @@ mod tests {
     use pqvcs_keystore::file::{fail_next_dir_sync_for_test, DirSyncFault};
     use std::fs;
 
-    /// Loading an existing Laptop_Key for signing repeats the durability
-    /// barrier: a key left visible by an uncertain publication must not be
-    /// used as if it were already durable.
+    /// Loading an unconfirmed existing Laptop_Key for signing repeats the
+    /// durability barrier: a key left visible by an uncertain publication must
+    /// not be used as if it were already durable. Once confirmed, subsequent
+    /// loads skip repeated directory flushes.
     #[test]
     fn an_existing_laptop_key_is_confirmed_before_use() {
         let dir =
             std::env::temp_dir().join(format!("pqvcs-sign-key-confirm-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         let store = KeyStore::file(&dir);
-        let (created, _) = store
+        // Simulate an uncertain publication so the key exists on disk without
+        // a durability confirmation marker.
+        fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+        let init_err = store
             .load_or_create(KEY_FILE_NAME, Profile::Strict)
-            .unwrap();
+            .unwrap_err();
+        assert!(
+            matches!(init_err, KeyStoreError::PublicationUncertain { .. }),
+            "{init_err:?}"
+        );
+        let created = store.load(KEY_FILE_NAME).unwrap().unwrap();
         let env = |name: &str| (name == KEY_DIR_VAR).then(|| dir.clone().into_os_string());
         fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
 
@@ -439,6 +451,12 @@ mod tests {
 
         let selected = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap();
         assert_eq!(selected.pair.key_id(), created.key_id());
+
+        // Now confirmed: a subsequent load skips sync_dir even if a fault is queued.
+        fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+        let again = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap();
+        assert_eq!(again.pair.key_id(), created.key_id());
+        let _ = pqvcs_keystore::file::sync_dir(&dir);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

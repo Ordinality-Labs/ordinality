@@ -22,7 +22,7 @@ use pqvcs_keystore::KeyStore;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::keys::current_signer;
+use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
@@ -48,38 +48,36 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
-    let (proof_path, report) = match &signer {
-        crate::keys::Signer::Agent { .. } => {
-            super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
-            let intent = args.message.as_deref().unwrap_or("").as_bytes();
-            let captured = proof::capture_working_copy(
-                &repo,
-                &idx,
-                &include,
-                CaptureInput {
-                    authority: AuthorityScope {
-                        authority_domain: repo.config().repository,
-                        authority_journal_id: repo.config().repository,
-                        target_log_id: repo.config().repository,
-                    },
-                    signer: &signer,
-                    intent,
+    let (proof_path, report) = if signer.is_agent() {
+        let resolved = signer.resolve()?;
+        super::prepare_before_snapshot(&repo, &mut idx, resolved, &key_store)?;
+        let intent = args.message.as_deref().unwrap_or("").as_bytes();
+        let captured = proof::capture_working_copy(
+            &repo,
+            &idx,
+            &include,
+            CaptureInput {
+                authority: AuthorityScope {
+                    authority_domain: repo.config().repository,
+                    authority_journal_id: repo.config().repository,
+                    target_log_id: repo.config().repository,
                 },
-            )
-            .map_err(|error| match error {
-                proof::ProofSnapshotError::Cli(error) => error,
-                error => CliError::Proof(error.to_string()),
-            })?;
-            let proof_path = create_agent_proof(&repo, &signer, &key_store, &captured.snapshot)?;
-            let report = crate::wc::scan::record_scan(&repo, &mut idx, &signer, captured.scan)?;
-            (Some(proof_path), report)
-        }
-        crate::keys::Signer::Device(_) => {
-            let report = super::prepare(&repo, &mut idx, &signer, &key_store, &include)?;
-            (None, report)
-        }
+                signer: resolved,
+                intent,
+            },
+        )
+        .map_err(|error| match error {
+            proof::ProofSnapshotError::Cli(error) => error,
+            error => CliError::Proof(error.to_string()),
+        })?;
+        let proof_path = create_agent_proof(&repo, resolved, &key_store, &captured.snapshot)?;
+        let report = crate::wc::scan::record_scan(&repo, &mut idx, resolved, captured.scan)?;
+        (Some(proof_path), report)
+    } else {
+        let report = super::prepare(&repo, &mut idx, &signer, &key_store, &include)?;
+        (None, report)
     };
     print_snapshot_warnings(&report);
 
@@ -107,7 +105,7 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let recorded = record_save_commit(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         &view,
         &view.working_copy,
         &current,

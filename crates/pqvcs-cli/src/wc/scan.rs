@@ -22,7 +22,7 @@ use pqvcs_kernel::KernelError;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::{binary::Git, colocate, config, index, MAX_EXCLUDE_FILE_BYTES};
-use crate::keys::Signer;
+use crate::keys::SignerProvider;
 use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
@@ -125,7 +125,7 @@ pub struct SnapshotReport {
 pub fn snapshot(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
 ) -> Result<Option<ObjectId>, CliError> {
     let report = snapshot_with(repo, idx, signer, &[])?;
     for w in &report.warnings {
@@ -151,7 +151,7 @@ pub fn snapshot(
 pub fn snapshot_with(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     include: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
     let scan = scan_revision_with_preserved(repo, idx, include, &[])?;
@@ -165,7 +165,7 @@ pub fn snapshot_with(
 pub fn snapshot_preserving_conflicts(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     preserve_conflicts: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
     let scan = scan_revision_with_preserved(repo, idx, &[], preserve_conflicts)?;
@@ -177,7 +177,7 @@ pub fn snapshot_preserving_conflicts(
 pub fn record_scan(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     scan: RevisionScan,
 ) -> Result<SnapshotReport, CliError> {
     let RevisionScan {
@@ -189,7 +189,7 @@ pub fn record_scan(
         report.op = Some(record(
             repo,
             idx,
-            signer,
+            signer.resolve()?,
             op_type::SNAPSHOT,
             &view,
             std::slice::from_ref(&rev),
@@ -1256,6 +1256,7 @@ mod tests {
 
     use super::*;
     use crate::git::binary::test_support::{isolate_git_env, EnvGuard, TestDir as GitTestDir};
+    use crate::keys::Signer;
     use crate::ops::test_support::{fixture, init, Fixture, TestDir};
 
     fn setup() -> Fixture {

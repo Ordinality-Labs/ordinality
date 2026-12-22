@@ -32,7 +32,7 @@ use super::objects::{parse_tree, CatFile};
 use super::refs::{self, GitState};
 use super::{MAX_GIT_CONFIG_BYTES, MAX_SHALLOW_FILE_BYTES};
 use crate::display::escape;
-use crate::keys::Signer;
+use crate::keys::SignerProvider;
 use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
 use crate::wc::state::{Entry, PathState, WcState};
@@ -1983,7 +1983,7 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
 fn import_impl(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     baseline: Option<&GitSyncRecord>,
     publish: Option<&GitSyncRecord>,
 ) -> Result<Option<(GitState, ImportSummary)>, CliError> {
@@ -2067,7 +2067,7 @@ fn import_impl(
     record(
         repo,
         idx,
-        signer,
+        signer.resolve()?,
         op_type::GIT_IMPORT,
         &prepared.view,
         std::slice::from_ref(&sync_id),
@@ -2080,7 +2080,11 @@ fn import_impl(
 }
 
 /// Imports Git-side changes using the command's signer.
-pub fn import(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+pub fn import(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
     import_impl(repo, idx, signer, None, None)?;
     Ok(())
 }
@@ -2090,7 +2094,7 @@ pub fn import(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), Cli
 pub fn import_with_summary(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
 ) -> Result<ImportSummary, CliError> {
     Ok(import_impl(repo, idx, signer, None, None)?
         .map(|(_, summary)| summary)
@@ -2103,7 +2107,7 @@ pub fn import_with_summary(
 pub(crate) fn import_with_baseline(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     baseline: Option<&GitSyncRecord>,
 ) -> Result<(), CliError> {
     import_impl(repo, idx, signer, baseline, None)?;
@@ -2118,7 +2122,7 @@ pub(crate) fn import_with_baseline(
 pub(crate) fn import_transient(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     baseline: Option<&GitSyncRecord>,
     publish: Option<&GitSyncRecord>,
 ) -> Result<Option<(GitState, ImportSummary)>, CliError> {

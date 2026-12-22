@@ -16,7 +16,7 @@ use pqvcs_keystore::KeyStore;
 use crate::commands::{prepare, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::keys::current_signer;
+use crate::keys::LazySigner;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
@@ -92,7 +92,7 @@ pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     refuse_git_in_progress(&repo, args.force)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
 
     // Every writing command starts with `prepare`.
     let report = prepare(&repo, &mut idx, &signer, &key_store, &[])?;
@@ -121,7 +121,7 @@ pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_type::UNDO,
         &view,
         &[],

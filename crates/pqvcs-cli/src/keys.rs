@@ -19,7 +19,9 @@
 //! Key text is read into a `Zeroizing` buffer, and no error, notice or
 //! `Debug` output holds key bytes or Secret_Key_Text (Requirement 7.9).
 
+use std::cell::{OnceCell, RefCell};
 use std::ffi::OsString;
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -77,6 +79,129 @@ impl Signer {
         match self {
             Self::Device(key) | Self::Agent { key, .. } => key,
         }
+    }
+}
+
+/// A source of a [`Signer`] that may already be loaded or resolved lazily on
+/// the first operation that actually needs to sign.
+pub trait SignerProvider {
+    /// Returns the resolved [`Signer`], loading or creating it on first use.
+    fn resolve(&self) -> Result<&Signer, CliError>;
+}
+
+impl SignerProvider for Signer {
+    fn resolve(&self) -> Result<&Signer, CliError> {
+        Ok(self)
+    }
+}
+
+enum LazySignerMode {
+    Device,
+    Agent {
+        run: OsString,
+        key_text: RefCell<Option<Zeroizing<String>>>,
+    },
+}
+
+/// A lazy signer handle that validates keystore location and agent environment
+/// variables at construction, while deferring [`KeyStore::load_or_create`] and
+/// [`SecretKey::key_pair`] expansion until an operation needs to sign.
+pub struct LazySigner<'a> {
+    repo: &'a Repo,
+    store: &'a KeyStore,
+    now: u64,
+    mode: LazySignerMode,
+    resolved: OnceCell<Signer>,
+}
+
+impl fmt::Debug for LazySigner<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LazySigner")
+            .field("is_agent", &self.is_agent())
+            .field("resolved", &self.resolved.get().is_some())
+            .finish()
+    }
+}
+
+impl<'a> LazySigner<'a> {
+    /// Creates a lazy signer handle, eagerly validating that `store` is outside
+    /// `repo.root()` and that the agent environment variables are well-paired
+    /// and valid UTF-8 if set. Does not read or create the device key file or
+    /// expand any cryptographic key pair until [`Self::resolve`] is called.
+    pub fn new(repo: &'a Repo, store: &'a KeyStore, now: u64) -> Result<Self, CliError> {
+        Self::from_env(repo, store, now, |name| std::env::var_os(name))
+    }
+
+    /// Like [`Self::new`], reading variables through `env`.
+    fn from_env(
+        repo: &'a Repo,
+        store: &'a KeyStore,
+        now: u64,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Self, CliError> {
+        ensure_key_store_outside_repo(repo.root(), store)?;
+        let run = env(AGENT_RUN_VAR).filter(|v| !v.is_empty());
+        // Into a clearing buffer at once, before anything can fail.
+        let key = env(AGENT_KEY_VAR)
+            .filter(|v| !v.is_empty())
+            .map(secret_string);
+        let mode = match (run, key) {
+            (None, None) => LazySignerMode::Device,
+            (Some(run), Some(key)) => LazySignerMode::Agent {
+                run,
+                key_text: RefCell::new(Some(key?)),
+            },
+            (Some(_), None) => {
+                return Err(CliError::AgentEnv(
+                    "ORD_AGENT_RUN is set but ORD_AGENT_KEY is not",
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(CliError::AgentEnv(
+                    "ORD_AGENT_KEY is set but ORD_AGENT_RUN is not",
+                ));
+            }
+        };
+        Ok(Self {
+            repo,
+            store,
+            now,
+            mode,
+            resolved: OnceCell::new(),
+        })
+    }
+
+    /// Whether this handle is configured for an Agent_Run.
+    pub fn is_agent(&self) -> bool {
+        matches!(self.mode, LazySignerMode::Agent { .. })
+    }
+
+    /// Resolves and caches the underlying [`Signer`], writing the one-time
+    /// device key creation notice to stderr if a new device key is created.
+    pub fn resolve(&self) -> Result<&Signer, CliError> {
+        self.resolve_with_notice(&mut io::stderr())
+    }
+
+    fn resolve_with_notice(&self, notice: &mut dyn Write) -> Result<&Signer, CliError> {
+        if let Some(signer) = self.resolved.get() {
+            return Ok(signer);
+        }
+        let signer = match &self.mode {
+            LazySignerMode::Device => device_signer(self.repo, self.store, notice)?,
+            LazySignerMode::Agent { run, key_text } => {
+                let text = key_text.borrow_mut().take().ok_or(CliError::AgentEnv(
+                    "ORD_AGENT_KEY is not a valid secret key",
+                ))?;
+                agent_signer(self.repo, self.now, run, text)?
+            }
+        };
+        Ok(self.resolved.get_or_init(|| signer))
+    }
+}
+
+impl SignerProvider for LazySigner<'_> {
+    fn resolve(&self) -> Result<&Signer, CliError> {
+        LazySigner::resolve(self)
     }
 }
 
@@ -1365,5 +1490,60 @@ mod backend_tests {
             fallback_msg.contains(env_setting_placeholder()),
             "{fallback_msg}"
         );
+    }
+
+    #[test]
+    fn lazy_signer_validates_eagerly_and_defers_key_creation_until_resolve() {
+        let dir = TestDir::new();
+        let root = dir.0.join("wc");
+        fs::create_dir(&root).unwrap();
+        let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+
+        // Keystore inside repo is rejected eagerly at construction.
+        let inside_store = KeyStore::file(root.join(".keys"));
+        let err = LazySigner::from_env(&repo, &inside_store, NOW, no_env).unwrap_err();
+        assert!(
+            matches!(err, CliError::KeyStoreInWorkingCopy { .. }),
+            "{err:?}"
+        );
+        assert!(!root.join(".keys").exists());
+
+        // Mismatched agent env vars are rejected eagerly at construction.
+        let store = KeyStore::file(dir.0.join("keys"));
+        let err = LazySigner::from_env(
+            &repo,
+            &store,
+            NOW,
+            env_of(&[(AGENT_RUN_VAR, "00000000000000000000000000000000")]),
+        )
+        .unwrap_err();
+        assert!(matches!(err, CliError::AgentEnv(_)), "{err:?}");
+        assert!(!store.dir().exists());
+
+        // Valid LazySigner does NOT create or touch the keystore until resolve().
+        let lazy = LazySigner::from_env(&repo, &store, NOW, no_env).unwrap();
+        assert!(!lazy.is_agent());
+        assert!(
+            !store.dir().exists(),
+            "LazySigner::new must not touch keystore"
+        );
+
+        let mut notice = Vec::new();
+        let first_id = lazy
+            .resolve_with_notice(&mut notice)
+            .unwrap()
+            .key()
+            .key_id();
+        assert!(!notice.is_empty());
+        assert!(store.dir().is_dir());
+
+        let mut notice2 = Vec::new();
+        let second_id = lazy
+            .resolve_with_notice(&mut notice2)
+            .unwrap()
+            .key()
+            .key_id();
+        assert!(notice2.is_empty());
+        assert_eq!(first_id, second_id);
     }
 }

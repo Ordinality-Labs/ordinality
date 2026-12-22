@@ -11,10 +11,13 @@
 //! key directory is flushed. A directory-open or directory-flush error there is
 //! [`KeyStoreError::PublicationUncertain`]: publication happened, durability is
 //! uncertain. A retry must load the published key rather than generate a
-//! replacement, and `load_or_create` repeats the directory and ancestry
-//! barriers before returning any existing key because an earlier uncertain
-//! publication is otherwise indistinguishable from a durable one. Where hard
-//! links fail, the complete
+//! replacement. After a key's directory and ancestry barriers succeed, the
+//! store records a per-entry durability confirmation file (`<entry>.durable`)
+//! bound to that key's `Key_ID`. Subsequent loads of an already-confirmed key
+//! skip repeated ancestor directory `fsync` barriers; unconfirmed keys (such
+//! as after an earlier uncertain publication or an externally created key)
+//! still run the full barrier and record confirmation only after it succeeds.
+//! Where hard links fail, the complete
 //! temporary file is renamed into place with a rename that refuses to replace
 //! (`renameat2(RENAME_NOREPLACE)` on Linux and Android, `renameatx_np(RENAME_EXCL)`
 //! on Apple systems), so a reader never sees a partial key and `AlreadyExists`
@@ -23,7 +26,8 @@
 //! changed. Key directory creation flushes every parent directory on Unix,
 //! including on retries after a partial creation attempt. No call ever
 //! rewrites, renames or deletes an existing
-//! entry, and the store makes no file other than the entry and its own
+//! entry or rival file, and the store makes no file other than the entry, its
+//! per-entry durability confirmation marker, and its own
 //! temporary file. Windows has no portable directory fsync, so durability
 //! there remains the platform's best effort.
 //!
@@ -47,7 +51,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey, SecretText, SigAlgorithm};
+use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretKey, SecretText, SigAlgorithm};
 use pqvcs_kernel::KernelError;
 use zeroize::Zeroizing;
 
@@ -107,6 +111,16 @@ pub const DEVICE_KEY_DIR_NAME: &str = "pqvcs";
 /// composite vector is 428 bytes with `\r\n`. The 512-byte cap accepts both
 /// with headroom while refusing arbitrary large reads.
 pub const MAX_KEY_FILE_LEN: usize = 512;
+/// Magic header for a per-entry durability confirmation marker.
+const DURABILITY_MARKER_HEADER: &str = "pqvcs-keystore-durable-v1\n";
+/// Largest durability confirmation marker read. The format is the header plus
+/// the hex-encoded `Key_ID` and a newline (under 160 bytes).
+const MAX_DURABILITY_MARKER_LEN: usize = 256;
+
+/// The per-entry durability confirmation file name for `entry`.
+pub fn durability_marker_name(entry: &str) -> String {
+    format!("{entry}.durable")
+}
 
 /// The Device_Key entry name for an algorithm binding (Requirement 7.5).
 pub fn device_entry_name(alg: SigAlgorithm) -> &'static str {
@@ -233,6 +247,11 @@ impl KeyStore {
         self.dir.join(entry)
     }
 
+    /// The durability confirmation marker file for `entry`.
+    pub fn durability_marker_path(&self, entry: &str) -> PathBuf {
+        self.dir.join(durability_marker_name(entry))
+    }
+
     /// Loads `entry`, or `None` if it doesn't exist. Checks the directory's
     /// and the file's permissions first on Unix. Never changes the file.
     pub fn load(&self, entry: &str) -> Result<Option<SecretKey>, KeyStoreError> {
@@ -244,10 +263,14 @@ impl KeyStore {
     }
 
     /// Establishes the directory barriers for an existing `entry` before it
-    /// is used as a durable key. This does not rewrite the file: it flushes
-    /// the key directory after its ancestry, closing the window left by an
-    /// earlier uncertain publication or partially flushed directory creation.
+    /// is used as a durable key. Skips directory and ancestry `fsync` barriers
+    /// when `entry` already has a valid durability confirmation matching its
+    /// `Key_ID`; otherwise flushes the key directory after its ancestry and
+    /// records confirmation only after the flush succeeds.
     pub fn confirm_durability(&self, entry: &str) -> Result<(), KeyStoreError> {
+        if let Ok(key) = self.load_existing(entry) {
+            return self.confirm_durability_for(entry, key.key_id());
+        }
         sync_dir_and_parents(&self.dir).map_err(|(_path, source)| {
             KeyStoreError::PublicationUncertain {
                 entry: entry.to_owned(),
@@ -257,29 +280,107 @@ impl KeyStore {
         })
     }
 
+    /// Confirms durability for `entry` with known `key_id`, skipping
+    /// `sync_dir_and_parents` when a matching confirmation marker is already
+    /// present and valid.
+    fn confirm_durability_for(&self, entry: &str, key_id: KeyId) -> Result<(), KeyStoreError> {
+        if self.is_durability_confirmed(entry, key_id) {
+            return Ok(());
+        }
+        sync_dir_and_parents(&self.dir).map_err(|(_path, source)| {
+            KeyStoreError::PublicationUncertain {
+                entry: entry.to_owned(),
+                dir: self.dir.clone(),
+                source,
+            }
+        })?;
+        self.record_durability_confirmation(entry, key_id);
+        Ok(())
+    }
+
+    /// Whether `entry` has a valid, private durability confirmation marker
+    /// matching `key_id`. Any missing, unreadable, non-private, symlinked, or
+    /// mismatched marker conservatively returns `false`.
+    fn is_durability_confirmed(&self, entry: &str, key_id: KeyId) -> bool {
+        let marker_name = durability_marker_name(entry);
+        let marker_path = self.dir.join(&marker_name);
+        let Ok(Some(bytes)) = read_private_marker(&self.dir, &marker_name, &marker_path) else {
+            return false;
+        };
+        bytes == format_durability_marker(key_id).as_bytes()
+    }
+
+    /// Persists the durability confirmation marker for `entry` after the key
+    /// directory and ancestry barriers have succeeded. Never overwrites or
+    /// deletes a rival file that does not carry our marker header.
+    fn record_durability_confirmation(&self, entry: &str, key_id: KeyId) {
+        let marker_name = durability_marker_name(entry);
+        let marker_path = self.dir.join(&marker_name);
+        let expected = format_durability_marker(key_id);
+
+        let replace_stale = match fs::symlink_metadata(&marker_path) {
+            Ok(_) => match read_private_marker(&self.dir, &marker_name, &marker_path) {
+                Ok(Some(existing)) if existing == expected.as_bytes() => return,
+                Ok(Some(existing)) if existing.starts_with(DURABILITY_MARKER_HEADER.as_bytes()) => {
+                    true
+                }
+                // Rival file, symlink, wrong permissions, or unreadable: never touch it.
+                _ => return,
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(_) => return,
+        };
+
+        let (tmp, file) = create_temp(&self.dir, OsStr::new(&marker_name), create_private);
+        let Ok(mut file) = file else {
+            return;
+        };
+        let written = file
+            .write_all(expected.as_bytes())
+            .and_then(|()| file.sync_all());
+        drop(file);
+        if written.is_ok() {
+            if replace_stale {
+                let _ = fs::rename(&tmp, &marker_path);
+            } else {
+                match self.hard_link(&tmp, &marker_path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(_) => {
+                        let _ = rename_no_replace(&tmp, &marker_path);
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_file(&tmp);
+    }
+
     /// Loads `entry`, or creates it with a new `profile` key if it doesn't
     /// exist (Requirements 7.1, 7.3, 7.6). When two runs create it at once,
-    /// both return the one key that was kept. Before an existing key is
-    /// returned, the key directory and its ancestry are flushed: an earlier
-    /// uncertain publication is otherwise indistinguishable from a durable
-    /// key, so this retry path conservatively establishes the barrier.
+    /// both return the one key that was kept. Existing keys with a valid
+    /// durability confirmation skip repeated directory and ancestry flushes;
+    /// newly created, lost-race, or unconfirmed keys flush first and record
+    /// confirmation only after the barrier succeeds.
     pub fn load_or_create(
         &self,
         entry: &str,
         profile: Profile,
     ) -> Result<(SecretKey, Created), KeyStoreError> {
         if let Some(key) = self.load(entry)? {
-            self.confirm_durability(entry)?;
+            self.confirm_durability_for(entry, key.key_id())?;
             return Ok((key, Created::Existing));
         }
         self.create_dir()?;
         let (_pair, secret) = KeyPair::generate_exportable(profile)?;
         let text = secret.to_text()?;
         match self.write_new(entry, &text)? {
-            Written::Created => Ok((secret, Created::New)),
+            Written::Created => {
+                self.record_durability_confirmation(entry, secret.key_id());
+                Ok((secret, Created::New))
+            }
             Written::LostRace => {
                 let key = self.load_existing(entry)?;
-                self.confirm_durability(entry)?;
+                self.confirm_durability_for(entry, key.key_id())?;
                 Ok((key, Created::Existing))
             }
         }
@@ -671,6 +772,82 @@ fn read_private_entry(
         KeyStoreError::Io { source, .. } => unreadable(entry, source),
         other => other,
     })
+}
+
+fn format_durability_marker(key_id: KeyId) -> String {
+    use std::fmt::Write as _;
+
+    let bytes = key_id.as_bytes();
+    let mut out = String::with_capacity(
+        DURABILITY_MARKER_HEADER
+            .len()
+            .saturating_add(bytes.len().saturating_mul(2))
+            .saturating_add(1),
+    );
+    out.push_str(DURABILITY_MARKER_HEADER);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out.push('\n');
+    out
+}
+
+#[cfg(unix)]
+fn read_private_marker(
+    dir: &Path,
+    marker_name: &str,
+    path: &Path,
+) -> Result<Option<Vec<u8>>, KeyStoreError> {
+    use rustix::fs::{openat, Mode, OFlags};
+
+    let dir_file = open_private_dir(dir)?;
+    let file = File::from(
+        openat(
+            &dir_file,
+            marker_name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|source| io_error(path, source.into()))?,
+    );
+    let metadata = file.metadata().map_err(|source| io_error(path, source))?;
+    let (mut file, meta) =
+        require_regular_file(file, metadata).map_err(|source| io_error(path, source))?;
+    check_private(path, &meta)?;
+    read_bounded_from_file(&mut file, MAX_DURABILITY_MARKER_LEN)
+        .map_err(|source| io_error(path, source))
+}
+
+#[cfg(not(unix))]
+fn read_private_marker(
+    dir: &Path,
+    _marker_name: &str,
+    path: &Path,
+) -> Result<Option<Vec<u8>>, KeyStoreError> {
+    check_private_dir(dir)?;
+    let (mut file, meta) = open_regular_nofollow(path).map_err(|source| io_error(path, source))?;
+    check_private(path, &meta)?;
+    read_bounded_from_file(&mut file, MAX_DURABILITY_MARKER_LEN)
+        .map_err(|source| io_error(path, source))
+}
+
+fn read_bounded_from_file(file: &mut File, max_len: usize) -> io::Result<Option<Vec<u8>>> {
+    let cap = max_len.saturating_add(1);
+    let mut buf = vec![0u8; cap];
+    let mut filled = 0usize;
+    while let Some(rest) = buf.get_mut(filled..).filter(|r| !r.is_empty()) {
+        match file.read(rest) {
+            Ok(0) => break,
+            Ok(n) => filled = filled.saturating_add(n),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if filled > max_len {
+        return Ok(None);
+    }
+    buf.truncate(filled);
+    Ok(Some(buf))
 }
 
 fn read_key_from_file(file: &mut File) -> io::Result<Option<Zeroizing<Vec<u8>>>> {

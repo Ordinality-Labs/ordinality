@@ -13,7 +13,7 @@ use crate::display::escape;
 use crate::git::import::ImportSummary;
 use crate::git::sync::{ExportSummary, RefChangeKind};
 use crate::json::{self, Json};
-use crate::keys::current_signer;
+use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::CliError;
@@ -46,15 +46,12 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
     }
 }
 
-/// Opens the repository with its writing lock and loads this command's signer.
-fn open_write(
-    ctx: &RunContext,
-) -> Result<(Repo, OpIndex, crate::keys::Signer, KeyStore), CliError> {
+/// Opens the repository with its writing lock and locates the key store.
+fn open_write(ctx: &RunContext) -> Result<(Repo, OpIndex, KeyStore), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
-    Ok((repo, idx, signer, key_store))
+    Ok((repo, idx, key_store))
 }
 
 /// Prints `<Git_ID> <Revision>` per line, sorted, for every Git commit in the
@@ -93,7 +90,8 @@ fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn colocate(ctx: &RunContext) -> Result<(), CliError> {
-    let (repo, mut idx, signer, key_store) = open_write(ctx)?;
+    let (repo, mut idx, key_store) = open_write(ctx)?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     if crate::git::colocate::read_config(&repo)?.is_some() {
         return super::save::write_stdout("already colocated with Git; nothing to do\n");
     }
@@ -107,7 +105,8 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn sync(ctx: &RunContext) -> Result<(), CliError> {
-    let (repo, mut idx, signer, key_store) = open_write(ctx)?;
+    let (repo, mut idx, key_store) = open_write(ctx)?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }

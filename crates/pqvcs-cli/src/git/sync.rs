@@ -38,7 +38,7 @@ use super::objects::{parse_tree, CatFile};
 use super::refs::{self, GitState, HeadUpdate, RefError, RefUpdate};
 use super::MAX_EXPORT_MARKER_BYTES;
 use crate::display::escape;
-use crate::keys::Signer;
+use crate::keys::SignerProvider;
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, Repo};
 use crate::wc::checkout::RESCUE_DESCRIPTION;
@@ -1067,7 +1067,7 @@ fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, Cli
 fn record_rescue_operation(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     revision: &ObjectId,
 ) -> Result<(), CliError> {
     if idx.creator(revision).is_some() {
@@ -1077,7 +1077,7 @@ fn record_rescue_operation(
     record(
         repo,
         idx,
-        signer,
+        signer.resolve()?,
         op_type::RESCUE,
         &view,
         std::slice::from_ref(revision),
@@ -1089,7 +1089,7 @@ fn record_rescue_operation(
 fn ensure_rescue(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     git: &Git,
     cfg: &GitConfig,
     staged_tree: &GitId,
@@ -1188,7 +1188,7 @@ fn note_index_pending(
 fn perform_index_update(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     git: &Git,
     cfg: &GitConfig,
     old_commit: Option<&GitId>,
@@ -1744,7 +1744,7 @@ fn planned_interference(planned: &GitSyncRecord, actual: &GitState) -> Interfere
 fn import_interference_if_needed(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     cfg: &GitConfig,
     source: Option<&GitState>,
     actual: &GitState,
@@ -1782,7 +1782,7 @@ fn export_sync_already_recorded(idx: &OpIndex, sync_id: &ObjectId, cursor: usize
 fn record_export_operation(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     format: pqvcs_kernel::git::ObjectFormat,
     state: GitState,
     commits: &[ObjectId],
@@ -1798,7 +1798,7 @@ fn record_export_operation(
     record(
         repo,
         idx,
-        signer,
+        signer.resolve()?,
         op_type::GIT_EXPORT,
         &view,
         std::slice::from_ref(&sync_id),
@@ -1886,7 +1886,7 @@ enum AttemptOutcome {
 fn export_once(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     mapping: &Mapping,
     expected: Option<&GitState>,
     carried_deletions: &BTreeSet<Vec<u8>>,
@@ -2101,7 +2101,7 @@ fn export_once(
 pub fn export(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     mapping: &Mapping,
 ) -> Result<ExportSummary, CliError> {
     if idx.take_git_recovery_interference() {
@@ -2156,7 +2156,7 @@ pub fn export(
 fn reimport_and_export(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     imports_left: usize,
     format: pqvcs_kernel::git::ObjectFormat,
     mut expected: Option<GitState>,
@@ -2248,7 +2248,7 @@ fn reimport_and_export(
 fn restore_sync_point(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     sync_id: Option<&ObjectId>,
 ) -> Result<(), CliError> {
     let Some(sync_id) = sync_id else {
@@ -2261,7 +2261,7 @@ fn restore_sync_point(
     record(
         repo,
         idx,
-        signer,
+        signer.resolve()?,
         op_type::GIT_IMPORT,
         &view,
         std::slice::from_ref(sync_id),
@@ -2480,7 +2480,7 @@ fn recovery_interference_baseline(
 pub(crate) fn import_before_snapshot(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
 ) -> Result<(), CliError> {
     super::import::import(repo, idx, signer)
 }
@@ -2490,13 +2490,17 @@ pub(crate) fn import_before_snapshot(
 pub(crate) fn import_before_snapshot_with_summary(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
 ) -> Result<super::import::ImportSummary, CliError> {
     super::import::import_with_summary(repo, idx, signer)
 }
 
 /// Resumes an interrupted export or pending Git index update before import.
-pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+pub fn resume_export(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
     if !marker_exists(repo) {
         return Ok(());
     }

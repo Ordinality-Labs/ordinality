@@ -35,7 +35,8 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::json::{self, Json};
 use crate::keys::{
-    device_signer, existing_device_signer, publish_delegation, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR,
+    device_signer, existing_device_signer, publish_delegation, Signer, SignerProvider,
+    AGENT_KEY_VAR, AGENT_RUN_VAR,
 };
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{flush_dir, LockMode, Repo};
@@ -478,7 +479,7 @@ pub fn close_dead_runs(
     repo: &Repo,
     idx: &mut OpIndex,
     key_store: &KeyStore,
-    current_signer: &Signer,
+    current_signer: &(impl SignerProvider + ?Sized),
 ) -> Result<(), CliError> {
     // shortcut: std can't catch Ctrl-C; if a signal-handling crate is ever pinned, the wrapper can close its own runs instead.
     struct OpenRun {
@@ -517,6 +518,7 @@ pub fn close_dead_runs(
         return Ok(());
     }
 
+    let current_signer = current_signer.resolve()?;
     let existing_device;
     let device = match current_signer {
         Signer::Device(_) => current_signer,

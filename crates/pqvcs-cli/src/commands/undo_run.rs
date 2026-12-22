@@ -28,7 +28,7 @@ use crate::commands::undo::UndoArgs;
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::keys::current_signer;
+use crate::keys::LazySigner;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
@@ -113,7 +113,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
 
     // Requirement 8.1 comes first even though the undo-by-run design lists
     // run lookup first: recovery, dead-run closure and the automatic Snapshot
@@ -153,10 +153,13 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         build_target(&repo, &prepared).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     checkout::begin(&repo, &prepared.current_change.tree, &target.tree)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let resolved_signer = signer
+        .resolve()
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        resolved_signer,
         op_type::UNDO_RUN,
         &target.view,
         std::slice::from_ref(&target.revision),

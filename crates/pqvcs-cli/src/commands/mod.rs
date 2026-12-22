@@ -49,7 +49,7 @@ use crate::error::CliError;
 use crate::git::import::ImportSummary;
 use crate::git::mapping::{self, Mapping};
 use crate::git::sync::ExportSummary;
-use crate::keys::Signer;
+use crate::keys::SignerProvider;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc;
@@ -210,7 +210,7 @@ fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
 pub fn prepare_before_snapshot(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
 ) -> Result<(), CliError> {
     prepare_before_snapshot_with_summary(repo, idx, signer, key_store).map(|_| ())
@@ -219,7 +219,7 @@ pub fn prepare_before_snapshot(
 fn prepare_before_snapshot_with_summary(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
 ) -> Result<ImportSummary, CliError> {
     crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
@@ -246,7 +246,7 @@ fn prepare_before_snapshot_with_summary(
 pub fn prepare(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
     include: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
@@ -259,7 +259,7 @@ pub fn prepare(
 pub(crate) fn prepare_sync(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
 ) -> Result<(SnapshotReport, ImportSummary), CliError> {
     let import_summary = prepare_before_snapshot_with_summary(repo, idx, signer, key_store)?;
@@ -336,7 +336,11 @@ fn export_needed(repo: &Repo, idx: &OpIndex, mapping: &Mapping) -> Result<bool, 
 /// Completes a successful writing command while its repository lock is held:
 /// export to colocated Git when the View, skip-worktree marks, or exportable
 /// revision set requires it. Read-only commands never call this hook.
-pub fn finish(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+pub fn finish(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
     if !has_colocated_git(repo) {
         return Ok(());
     }
@@ -353,7 +357,7 @@ pub fn finish(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), Cli
 pub fn finish_sync(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
 ) -> Result<ExportSummary, CliError> {
     if !has_colocated_git(repo) {
         return Err(CliError::NotColocated);

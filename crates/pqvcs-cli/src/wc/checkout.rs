@@ -48,7 +48,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::{DecodeError, KernelError};
 
 use crate::error::CliError;
-use crate::keys::Signer;
+use crate::keys::{Signer, SignerProvider};
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, Repo};
 use crate::wc::conflict;
@@ -412,18 +412,22 @@ fn remove_marker(repo: &Repo) -> Result<(), CliError> {
 pub fn checkout(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     from: &ObjectId,
     to: &ObjectId,
 ) -> Result<CheckoutReport, CliError> {
     fault::hit(Point::Started)?;
     let marker = read_marker(repo)?;
-    run(repo, idx, signer, from, to, Mode::Normal, marker)
+    run(repo, idx, signer.resolve()?, from, to, Mode::Normal, marker)
 }
 
 /// Finishes or discards a Checkout that a crash interrupted (Requirement
 /// 9.8). With no marker, does nothing. See [`resume_report`].
-pub fn resume(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+pub fn resume(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
     resume_report(repo, idx, signer).map(|_| ())
 }
 
@@ -439,7 +443,7 @@ pub fn resume(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), Cli
 pub fn resume_report(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
 ) -> Result<Option<CheckoutReport>, CliError> {
     let Some(marker) = read_marker(repo)? else {
         return Ok(None);
@@ -457,13 +461,26 @@ pub fn resume_report(
     }
     let from = marker.from.clone();
     let to = marker.to.clone();
-    run(repo, idx, signer, &from, &to, Mode::Resume, Some(marker)).map(Some)
+    run(
+        repo,
+        idx,
+        signer.resolve()?,
+        &from,
+        &to,
+        Mode::Resume,
+        Some(marker),
+    )
+    .map(Some)
 }
 
 /// Tries each Pending_Path once more, before the command's Snapshot
 /// (Requirement 9.6). A path whose disk content changed since it became
 /// pending is the user's edit and is left to the Snapshot.
-pub fn retry_pending(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+pub fn retry_pending(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
     retry_pending_report(repo, idx, signer).map(|_| ())
 }
 
@@ -471,7 +488,7 @@ pub fn retry_pending(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
 pub fn retry_pending_report(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
 ) -> Result<CheckoutReport, CliError> {
     let old = WcState::load(repo)?;
     let mut pending_removals: Vec<(Vec<u8>, ObjectId)> = Vec::new();
@@ -490,6 +507,7 @@ pub fn retry_pending_report(
     if pending_removals.is_empty() && pending_writes.is_empty() {
         return Ok(CheckoutReport::default());
     }
+    let signer = signer.resolve()?;
     pending_removals.sort_by(|a, b| depth(&b.0).cmp(&depth(&a.0)).then_with(|| b.0.cmp(&a.0)));
     pending_writes.sort_by(|a, b| depth(&a.0).cmp(&depth(&b.0)).then_with(|| a.0.cmp(&b.0)));
 
