@@ -2,9 +2,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use pqvcs_server_core::{
-    CasStore, ConflictKind, DomainError, ErrorClass, PublishMode, PublishReceipt, RequestIndex,
-    RequestIndexOutcome, RequestIntent, RequestScope, RequestToken, StorageFailure, StorageFs,
-    StorageObjectMetadata, StoragePath, TOKEN_PAYLOAD_MISMATCH_HTTP_STATUS,
+    CasStore, ConflictKind, DomainError, ErrorClass, RequestIndex, RequestIndexOutcome,
+    RequestScope, RequestToken, StorageFailure, StorageFs, StorageObjectMetadata, StoragePath,
+    TOKEN_PAYLOAD_MISMATCH_HTTP_STATUS,
 };
 use pqvcs_server_sim::SimStorageFs;
 
@@ -41,14 +41,7 @@ impl SharedStorage {
 }
 
 impl StorageFs for SharedStorage {
-    fn read_at(
-        &mut self,
-        path: &StoragePath,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        self.inner.borrow_mut().read_at(path, offset, buf)
-    }
+    crate::common::storage::delegate_storage_fs!(read_at => self.inner.borrow_mut());
 
     fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
         self.inner.borrow_mut().stat(path)
@@ -70,14 +63,7 @@ impl StorageFs for SharedStorage {
         self.inner.borrow_mut().create_exclusive(path, bytes)
     }
 
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        self.inner.borrow_mut().publish(path, bytes, mode)
-    }
+    crate::common::storage::delegate_storage_fs!(publish => self.inner.borrow_mut());
 
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         if path.as_bytes() == b"request-index" && self.fail_request_index_sync_once.replace(false) {
@@ -95,15 +81,7 @@ fn index(storage: SharedStorage) -> RequestIndex<SharedStorage, FoldHasher> {
     RequestIndex::new(CasStore::new(storage, FoldHasher))
 }
 
-fn intent(scope: RequestScope, token: u64, payload: &[u8], signed: &[u8]) -> RequestIntent {
-    RequestIntent::new(
-        scope,
-        RequestToken::from_u64(token),
-        payload.to_vec(),
-        signed.to_vec(),
-    )
-    .expect("valid request intent")
-}
+use crate::common::delivery::intent;
 
 fn conflict_error() -> DomainError {
     DomainError::Conflict(ConflictKind::TokenPayloadMismatch)
