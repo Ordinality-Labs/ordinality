@@ -500,8 +500,9 @@ fn filter_updates(
     let mut updates = Vec::new();
     let mut deferred = false;
     for update in planned {
-        let skip_for_operation =
-            operation.is_some() && attached.is_some_and(|name| name == update.name.as_slice());
+        let skip_for_operation = operation.is_some()
+            && (update.name.starts_with(b"refs/heads/")
+                || attached.is_some_and(|name| name == update.name.as_slice()));
         if skip_for_operation {
             deferred = true;
             print_warning(&format!(
@@ -1629,6 +1630,7 @@ fn export_once(
     expected: Option<&GitState>,
     carried_deletions: &BTreeSet<Vec<u8>>,
 ) -> Result<AttemptOutcome, AttemptError> {
+    super::colocate::validate_dot_git(repo.root())?;
     let git = match Git::find(repo.root()) {
         Ok(git) => git,
         Err(unavailable) => {
@@ -2243,6 +2245,7 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
     if !marker_exists(repo) {
         return Ok(());
     }
+    super::colocate::validate_dot_git(repo.root())?;
     let git = match Git::find(repo.root()) {
         Ok(git) => git,
         Err(unavailable) => {

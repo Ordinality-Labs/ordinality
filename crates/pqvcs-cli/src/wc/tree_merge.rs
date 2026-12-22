@@ -729,7 +729,7 @@ fn try_merge_text_entries(
                 target,
             }))
         }
-        MergeOutcome::Conflict(_) => Ok(None),
+        MergeOutcome::Conflict { .. } => Ok(None),
     }
 }
 

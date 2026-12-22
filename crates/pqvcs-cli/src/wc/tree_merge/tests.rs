@@ -98,7 +98,7 @@ mod reference_flat {
                     target,
                 }))
             }
-            MergeOutcome::Conflict(_) => Ok(None),
+            MergeOutcome::Conflict { .. } => Ok(None),
         }
     }
 
