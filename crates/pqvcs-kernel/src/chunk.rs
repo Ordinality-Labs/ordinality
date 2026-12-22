@@ -14,7 +14,13 @@ use crate::encoding::{Canonical, DomainTag, Encoder};
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::object::{check_object, Blob, Chunk, FileManifest, ObjectKind};
-use crate::store::ObjectStore;
+use crate::store::{try_map_parallel, ObjectStore};
+
+/// Maximum number of chunks processed in one parallel batch window.
+const MAX_BATCH_CHUNKS: usize = 64;
+
+/// Soft byte cap per parallel batch window to keep peak memory bounded.
+const MAX_BATCH_BYTES: u64 = 32 << 20;
 
 /// Files of this many bytes or more are chunked (Requirement 4.1, 4.2).
 pub const CHUNK_THRESHOLD: u64 = 1 << 20;
@@ -121,6 +127,42 @@ fn put_with(
     }
 }
 
+/// Stores a batch of encoded objects and checks the store named every object with `alg`.
+fn put_batch_with(
+    store: &dyn ObjectStore,
+    alg: HashAlgorithm,
+    encoded: &[&[u8]],
+) -> Result<Vec<ObjectId>, KernelError> {
+    let ids = store.put_batch(encoded)?;
+    if ids.len() != encoded.len() {
+        return Err(KernelError::InvalidParams(
+            "the store returned a different number of object IDs than requested",
+        ));
+    }
+    if ids.iter().all(|id| id.alg() == alg) {
+        Ok(ids)
+    } else {
+        Err(KernelError::InvalidParams(
+            "the store's hash algorithm differs from the one requested",
+        ))
+    }
+}
+
+/// Returns how many leading items fit in the next bounded batch window (at least 1 when non-empty).
+fn next_window_len<T>(items: &[T], item_len: impl Fn(&T) -> u64) -> usize {
+    let mut count: usize = 0;
+    let mut bytes: u64 = 0;
+    for item in items.iter().take(MAX_BATCH_CHUNKS) {
+        let len = item_len(item);
+        if count > 0 && bytes.saturating_add(len) > MAX_BATCH_BYTES {
+            break;
+        }
+        bytes = bytes.saturating_add(len);
+        count = count.saturating_add(1);
+    }
+    count
+}
+
 /// Stores a file and returns its Object_ID.
 ///
 /// Under [`CHUNK_THRESHOLD`] bytes the file is one [`Blob`] (Requirement 4.2).
@@ -152,7 +194,7 @@ pub fn store_file(
         size(params.max)?,
         level,
     );
-    let mut chunks = Vec::new();
+    let mut slices: Vec<(&[u8], u64)> = Vec::new();
     for c in cdc {
         let end = c
             .offset
@@ -161,10 +203,33 @@ pub fn store_file(
         let content = data
             .get(c.offset..end)
             .ok_or(KernelError::InvalidParams("chunk past end of file"))?;
-        let id = put_with(store, alg, &encode_chunk(content)?)?;
         let len = u64::try_from(c.length)
             .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
-        chunks.push((id, len));
+        slices.push((content, len));
+    }
+
+    let mut chunks = Vec::with_capacity(slices.len());
+    match slices.as_slice() {
+        [] => {}
+        [(content, len)] => {
+            let id = put_with(store, alg, &encode_chunk(content)?)?;
+            chunks.push((id, *len));
+        }
+        mut remaining => {
+            while !remaining.is_empty() {
+                let take = next_window_len(remaining, |(_, len)| *len);
+                let Some((window, rest)) = remaining.split_at_checked(take) else {
+                    break;
+                };
+                remaining = rest;
+                let encoded = try_map_parallel(window, |(content, _)| encode_chunk(content))?;
+                let refs: Vec<&[u8]> = encoded.iter().map(Vec::as_slice).collect();
+                let ids = put_batch_with(store, alg, &refs)?;
+                for (id, (_, len)) in ids.into_iter().zip(window.iter()) {
+                    chunks.push((id, *len));
+                }
+            }
+        }
     }
     let manifest = FileManifest {
         chunker_id: CHUNKER_ID.to_owned(),
@@ -276,18 +341,49 @@ pub fn read_file(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, Kern
             // Grow as chunks arrive: the manifest's lengths are not trusted for allocation.
             let mut out = Vec::new();
             let mut total: u64 = 0;
-            for (chunk_id, len) in &manifest.chunks {
-                let chunk = Chunk::decode(&store.get(chunk_id)?)?;
-                if u64::try_from(chunk.content.len()).ok() != Some(*len) {
-                    return Err(bad());
+            match manifest.chunks.as_slice() {
+                [] => {}
+                [(chunk_id, len)] => {
+                    let chunk = Chunk::decode(&store.get(chunk_id)?)?;
+                    if u64::try_from(chunk.content.len()).ok() != Some(*len) {
+                        return Err(bad());
+                    }
+                    total = total.checked_add(*len).ok_or_else(bad)?;
+                    if total > manifest.total_length {
+                        return Err(bad());
+                    }
+                    out.try_reserve(chunk.content.len())
+                        .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;
+                    out.extend_from_slice(&chunk.content);
                 }
-                total = total.checked_add(*len).ok_or_else(bad)?;
-                if total > manifest.total_length {
-                    return Err(bad());
+                mut remaining => {
+                    while !remaining.is_empty() {
+                        let take = next_window_len(remaining, |(_, len)| *len);
+                        let Some((window, rest)) = remaining.split_at_checked(take) else {
+                            break;
+                        };
+                        remaining = rest;
+                        let ids: Vec<&ObjectId> = window.iter().map(|(cid, _)| cid).collect();
+                        let fetched = store.get_batch(&ids)?;
+                        if fetched.len() != window.len() {
+                            return Err(bad());
+                        }
+                        for ((_, len), encoded_chunk) in window.iter().zip(fetched) {
+                            let chunk = Chunk::decode(&encoded_chunk)?;
+                            if u64::try_from(chunk.content.len()).ok() != Some(*len) {
+                                return Err(bad());
+                            }
+                            total = total.checked_add(*len).ok_or_else(bad)?;
+                            if total > manifest.total_length {
+                                return Err(bad());
+                            }
+                            out.try_reserve(chunk.content.len()).map_err(|_| {
+                                KernelError::InvalidParams("file cannot fit in memory")
+                            })?;
+                            out.extend_from_slice(&chunk.content);
+                        }
+                    }
                 }
-                out.try_reserve(chunk.content.len())
-                    .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;
-                out.extend_from_slice(&chunk.content);
             }
             if total == manifest.total_length {
                 Ok(out)
@@ -635,6 +731,101 @@ mod tests {
                 "{manifest:?}"
             );
         }
+    }
+
+    #[test]
+    fn store_and_read_file_work_with_non_sync_store_and_fs_batch() {
+        use std::cell::RefCell;
+
+        struct NonSyncStore {
+            inner: MemoryStore,
+            puts: RefCell<usize>,
+            gets: RefCell<usize>,
+        }
+
+        impl ObjectStore for NonSyncStore {
+            fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+                *self.puts.borrow_mut() += 1;
+                self.inner.put(encoded)
+            }
+
+            fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+                *self.gets.borrow_mut() += 1;
+                self.inner.get(id)
+            }
+
+            fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+                self.inner.contains(id)
+            }
+        }
+
+        let data = filler(3 * MIB);
+        let params = ChunkerParams::default();
+        let non_sync = NonSyncStore {
+            inner: MemoryStore::new(HashAlgorithm::Sha384),
+            puts: RefCell::new(0),
+            gets: RefCell::new(0),
+        };
+        let id = store_file(&non_sync, HashAlgorithm::Sha384, &data, &params).unwrap();
+        assert!(*non_sync.puts.borrow() > 2);
+        assert_eq!(read_file(&non_sync, &id).unwrap(), data);
+        assert!(*non_sync.gets.borrow() > 2);
+
+        // Bit-for-bit identical ObjectId with MemoryStore and FsStoreBatch.
+        let mem = MemoryStore::new(HashAlgorithm::Sha384);
+        assert_eq!(
+            store_file(&mem, HashAlgorithm::Sha384, &data, &params).unwrap(),
+            id
+        );
+        assert_eq!(read_file(&mem, &id).unwrap(), data);
+
+        let dir = crate::store::test_dir::TestDir::new("chunk-fs-batch");
+        let fs_store = crate::store::FsStore::new(dir.path(), HashAlgorithm::Sha384);
+        let batch = fs_store.batch();
+        assert_eq!(
+            store_file(&batch, HashAlgorithm::Sha384, &data, &params).unwrap(),
+            id
+        );
+        batch.finish().unwrap();
+        assert_eq!(read_file(&fs_store, &id).unwrap(), data);
+    }
+
+    #[test]
+    fn read_file_reports_deterministic_integrity_and_not_found_in_parallel_batches() {
+        let dir = crate::store::test_dir::TestDir::new("chunk-parallel-errors");
+        let store = crate::store::FsStore::new(dir.path(), HashAlgorithm::Sha384);
+        let data = filler(3 * MIB);
+        let params = ChunkerParams::default();
+        let batch = store.batch();
+        let id = store_file(&batch, HashAlgorithm::Sha384, &data, &params).unwrap();
+        batch.finish().unwrap();
+
+        let manifest = FileManifest::decode(&store.get(&id).unwrap()).unwrap();
+        assert!(manifest.chunks.len() >= 4);
+
+        // Corrupt chunk 2 and chunk 3: chunk 2 must be reported deterministically.
+        let c2 = &manifest.chunks[2].0;
+        let c3 = &manifest.chunks[3].0;
+        for cid in [c2, c3] {
+            let path = store.object_path(cid);
+            let mut bytes = std::fs::read(&path).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            std::fs::write(&path, &bytes).unwrap();
+        }
+        let err = read_file(&store, &id).unwrap_err();
+        assert!(
+            matches!(err, KernelError::Integrity(ref bad_id) if bad_id == c2),
+            "expected Integrity({c2}), got {err:?}"
+        );
+
+        // Remove chunk 1: chunk 1 NotFound must precede chunk 2 Integrity.
+        let c1 = &manifest.chunks[1].0;
+        std::fs::remove_file(store.object_path(c1)).unwrap();
+        let err = read_file(&store, &id).unwrap_err();
+        assert!(
+            matches!(err, KernelError::NotFound(ref missing_id) if missing_id == c1),
+            "expected NotFound({c1}), got {err:?}"
+        );
     }
 
     #[test]
