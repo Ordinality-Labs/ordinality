@@ -27,6 +27,7 @@ fastcdc.workspace = true
 thiserror.workspace = true
 hex.workspace = true
 crc32c.workspace = true
+lz4_flex.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]

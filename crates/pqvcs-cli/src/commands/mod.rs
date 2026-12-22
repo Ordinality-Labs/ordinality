@@ -7,6 +7,7 @@ pub mod duplicate;
 pub mod file;
 pub(crate) mod file_diff;
 pub(crate) mod file_search;
+pub mod gc;
 pub mod git;
 pub mod hosted;
 pub mod init;

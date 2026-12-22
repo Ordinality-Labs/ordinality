@@ -183,8 +183,10 @@ pub fn record_scan(
     let RevisionScan {
         changed,
         state,
+        state_changed,
         mut report,
     } = scan;
+    let recorded_op = changed.is_some();
     if let Some((view, rev)) = changed {
         report.op = Some(record(
             repo,
@@ -196,7 +198,9 @@ pub fn record_scan(
             None,
         )?);
     }
-    state.save(repo)?;
+    if recorded_op || state_changed {
+        state.save(repo)?;
+    }
     Ok(report)
 }
 
@@ -210,6 +214,9 @@ pub struct RevisionScan {
     /// naming the Revision is appended: until then it describes files the
     /// Operation_Log doesn't hold, and Checkout would replace them unrescued.
     pub state: WcState,
+    /// Whether `state` differs from the on-disk `.sor/wc-state` (or promotes
+    /// a racily-clean record into the fast path) and therefore should be saved.
+    pub state_changed: bool,
     /// Warnings and too-large files; `op` is `None`.
     pub report: SnapshotReport,
 }
@@ -446,9 +453,20 @@ fn scan_revision_with_store_and_preserved(
             }
         }
     }
+    let wc_state_existed = crate::wc::state::path(repo).try_exists().unwrap_or(false);
+    let promoted_freshness = old_state.records.iter().any(|(_, rec)| {
+        rec.mtime_ns != 0
+            && !old_state.is_fresh(rec, rec.size, rec.mtime_ns)
+            && new_state.is_fresh(rec, rec.size, rec.mtime_ns)
+    });
+    let state_changed = changed.is_some()
+        || !wc_state_existed
+        || new_state.records != old_state.records
+        || promoted_freshness;
     Ok(RevisionScan {
         changed,
         state: new_state,
+        state_changed,
         report,
     })
 }
