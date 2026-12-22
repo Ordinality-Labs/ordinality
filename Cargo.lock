@@ -976,6 +976,7 @@ name = "pqvcs-server-core"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "crc32c",
  "pqvcs-kernel",
  "pqvcs-server-error",
  "pqvcs-server-qualification",
