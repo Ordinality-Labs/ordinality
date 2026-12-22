@@ -1020,3 +1020,168 @@ fn evaluates_new_revset_predicates_and_rejects_bad_args() {
         );
     }
 }
+
+#[test]
+fn resolves_remote_tracking_refs_with_local_precedence_and_explicit_disambiguation() {
+    use pqvcs_kernel::git::{
+        git_object_id, GitCommitRecord, GitObjectType, GitSyncRecord, HeadState, ObjectFormat,
+        Origin,
+    };
+
+    let mut f = fixture();
+    init(&mut f);
+    let r0 = revision(&f.repo, ChangeId::random().unwrap(), None, b"r0");
+    let r_remote = revision(
+        &f.repo,
+        ChangeId::random().unwrap(),
+        Some(&r0),
+        b"remote main",
+    );
+    let r_local_collision = revision(
+        &f.repo,
+        ChangeId::random().unwrap(),
+        Some(&r0),
+        b"local collision",
+    );
+    let wc = revision(&f.repo, ChangeId::random().unwrap(), Some(&r_remote), b"wc");
+
+    for rev in [&r0, &r_remote, &r_local_collision] {
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SNAPSHOT,
+            &view(rev, None),
+            std::slice::from_ref(rev),
+            None,
+        )
+        .unwrap();
+    }
+    let v = View::new(
+        wc.clone(),
+        vec![
+            (b"main".to_vec(), r0.clone()),
+            (b"origin/clash".to_vec(), r_local_collision.clone()),
+        ],
+    )
+    .unwrap();
+    let body_r0 = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
+        author Test <test@example.invalid> 0 +0000\n\
+        committer Test <test@example.invalid> 0 +0000\n\n\
+        r0\n"
+        .to_vec();
+    let git_r0 = git_object_id(ObjectFormat::Sha1, GitObjectType::Commit, &body_r0);
+    let rec_r0 = f
+        .repo
+        .store()
+        .put(
+            &GitCommitRecord::new(
+                git_r0.clone(),
+                body_r0,
+                r0.clone(),
+                Origin::Observed,
+                Vec::new(),
+            )
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let body_remote = format!(
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
+         parent {}\n\
+         author Test <test@example.invalid> 0 +0000\n\
+         committer Test <test@example.invalid> 0 +0000\n\n\
+         remote main\n",
+        hex::encode(git_r0.bytes())
+    )
+    .into_bytes();
+    let remote_main_git = git_object_id(ObjectFormat::Sha1, GitObjectType::Commit, &body_remote);
+    let rec_main = f
+        .repo
+        .store()
+        .put(
+            &GitCommitRecord::new(
+                remote_main_git.clone(),
+                body_remote,
+                r_remote.clone(),
+                Origin::Observed,
+                Vec::new(),
+            )
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let sync = f
+        .repo
+        .store()
+        .put(
+            &GitSyncRecord::new(
+                ObjectFormat::Sha1,
+                HeadState::Attached(b"refs/heads/main".to_vec()),
+                vec![
+                    (
+                        b"refs/remotes/origin/clash".to_vec(),
+                        remote_main_git.clone(),
+                    ),
+                    (b"refs/remotes/origin/main".to_vec(), remote_main_git),
+                ],
+                vec![rec_r0, rec_main],
+                vec![r0.clone(), r_remote.clone()],
+            )
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SNAPSHOT,
+        &v,
+        std::slice::from_ref(&wc),
+        None,
+    )
+    .unwrap();
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::GIT_IMPORT,
+        &v,
+        &[sync],
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(resolve(&f.repo, &f.idx, "origin/main").unwrap(), r_remote);
+    assert_eq!(resolve(&f.repo, &f.idx, "origin/main~1").unwrap(), r0);
+    assert_eq!(
+        resolve(&f.repo, &f.idx, "remote:origin/main").unwrap(),
+        r_remote
+    );
+    assert_eq!(
+        resolve(&f.repo, &f.idx, "refs/remotes/origin/main").unwrap(),
+        r_remote
+    );
+
+    // Local branch wins on bare collision; explicit remote prefixes disambiguate.
+    assert_eq!(
+        resolve(&f.repo, &f.idx, "origin/clash").unwrap(),
+        r_local_collision
+    );
+    assert_eq!(
+        resolve(&f.repo, &f.idx, "remote:origin/clash").unwrap(),
+        r_remote
+    );
+    assert_eq!(
+        resolve(&f.repo, &f.idx, "refs/remotes/origin/clash").unwrap(),
+        r_remote
+    );
+
+    let mut ctx = NoAuthorContext;
+    let range = resolve_set(&f.repo, &f.idx, "origin/main..@", &mut ctx).unwrap();
+    assert_eq!(range, [wc].into_iter().collect());
+}
