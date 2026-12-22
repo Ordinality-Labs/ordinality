@@ -13,6 +13,7 @@
 //! - `ord file search`: searches tracked text files at a revision, skipping
 //!   binary blobs cleanly.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{self, Write};
@@ -37,7 +38,7 @@ use super::tree_path;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::state::Entry;
@@ -202,35 +203,44 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
             );
         }
         let line_bytes = target_lines.get(idx_0).copied().unwrap_or(&[]);
-        rows.push((idx_0.saturating_add(1), origin_id.clone(), line_bytes));
+        rows.push((idx_0.saturating_add(1), origin_id, line_bytes));
     }
 
     let path_bytes = join_names(&names);
     if args.json {
-        let json_lines: Vec<Json> = rows
+        let rev_hex = hex::encode(rev_id.digest());
+        let path_str = bytes_to_json_str(&path_bytes);
+        let content_bytes: usize = rows
             .iter()
-            .filter_map(|(line_no, origin_id, line_bytes)| {
-                let meta = rev_meta.get(origin_id)?;
-                Some(Json::Object(vec![
-                    (
-                        "line_number",
-                        Json::Number(u64::try_from(*line_no).unwrap_or(0)),
-                    ),
-                    ("change_id", Json::text(meta.change_id.clone())),
-                    ("revision", Json::text(meta.revision_hex.clone())),
-                    ("time", Json::Number(meta.time)),
-                    ("timestamp", Json::text(meta.timestamp.clone())),
-                    ("signer", Json::text(meta.signer.clone())),
-                    ("content", Json::text(bytes_to_json_string(line_bytes))),
-                ]))
-            })
-            .collect();
-        let data = Json::Object(vec![
-            ("revision", Json::text(hex::encode(rev_id.digest()))),
-            ("path", Json::text(bytes_to_json_string(&path_bytes))),
-            ("lines", Json::Array(json_lines)),
-        ]);
-        return print(&json::success("file annotate", data));
+            .fold(0usize, |acc, (_, _, line)| acc.saturating_add(line.len()));
+        let capacity = 256usize
+            .saturating_add(path_str.len())
+            .saturating_add(rows.len().saturating_mul(280))
+            .saturating_add(content_bytes);
+        let out = json::success_stream("file annotate", capacity, |w| {
+            w.object(|data| {
+                data.field_str("revision", &rev_hex);
+                data.field_str("path", &path_str);
+                data.field_array("lines", |arr| {
+                    for &(line_no, origin_id, line_bytes) in &rows {
+                        let Some(meta) = rev_meta.get(origin_id) else {
+                            continue;
+                        };
+                        let content = bytes_to_json_str(line_bytes);
+                        arr.object(|line| {
+                            line.field_u64("line_number", u64::try_from(line_no).unwrap_or(0));
+                            line.field_str("change_id", &meta.change_id);
+                            line.field_str("revision", &meta.revision_hex);
+                            line.field_u64("time", meta.time);
+                            line.field_str("timestamp", &meta.timestamp);
+                            line.field_str("signer", &meta.signer);
+                            line.field_str("content", &content);
+                        });
+                    }
+                });
+            });
+        });
+        return print(&out);
     }
 
     let max_signer_width = rows
@@ -303,21 +313,31 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
         .collect();
 
     if args.json {
-        let files = matched_entries
-            .iter()
-            .map(|(p, _)| Json::text(bytes_to_json_string(p)))
-            .collect();
-        let conflicted = matched_entries
-            .iter()
-            .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
-            .map(|(p, _)| Json::text(bytes_to_json_string(p)))
-            .collect();
-        let data = Json::Object(vec![
-            ("revision", Json::text(hex::encode(rev_id.digest()))),
-            ("files", Json::Array(files)),
-            ("conflicted", Json::Array(conflicted)),
-        ]);
-        return print(&json::success("file list", data));
+        let rev_hex = hex::encode(rev_id.digest());
+        let paths_bytes: usize = matched_entries.iter().fold(0usize, |acc, (p, _)| {
+            acc.saturating_add(p.len()).saturating_add(3)
+        });
+        let capacity = 256usize.saturating_add(paths_bytes);
+        let out = json::success_stream("file list", capacity, |w| {
+            w.object(|data| {
+                data.field_str("revision", &rev_hex);
+                data.field_array("files", |arr| {
+                    for (path, _) in &matched_entries {
+                        let path_str = bytes_to_json_str(path);
+                        arr.str(&path_str);
+                    }
+                });
+                data.field_array("conflicted", |arr| {
+                    for (path, entry) in &matched_entries {
+                        if entry.kind == EntryKind::Conflict {
+                            let path_str = bytes_to_json_str(path);
+                            arr.str(&path_str);
+                        }
+                    }
+                });
+            });
+        });
+        return print(&out);
     }
 
     let mut out = String::new();
@@ -341,6 +361,63 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let change = load_change(&repo, &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
     validate_path_filters(&entries, &filters)?;
+
+    if args.json {
+        let rev_hex = hex::encode(rev_id.digest());
+        let capacity = 4096usize.saturating_add(args.pattern.len());
+        let mut skipped_conflicted: Vec<&[u8]> = Vec::new();
+        let out = json::try_success_stream("file search", capacity, |w| {
+            w.object(|data| -> Result<(), CliError> {
+                data.field_str("revision", &rev_hex);
+                data.field_str("pattern", &args.pattern);
+                data.field_array("matches", |arr| -> Result<(), CliError> {
+                    for (path, entry) in &entries {
+                        if !matches_any_filter(path, &filters) {
+                            continue;
+                        }
+                        if entry.kind == EntryKind::Conflict {
+                            skipped_conflicted.push(path.as_slice());
+                            continue;
+                        }
+                        if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
+                            continue;
+                        }
+                        let bytes = read_file(repo.store(), &entry.target)?;
+                        if is_binary_content(&bytes) {
+                            continue;
+                        }
+                        let path_str = bytes_to_json_str(path);
+                        for (idx_0, line) in split_lines(&bytes).into_iter().enumerate() {
+                            if matcher.is_match(line) {
+                                let line_no = u64::try_from(idx_0.saturating_add(1)).unwrap_or(0);
+                                let line_str = bytes_to_json_str(line);
+                                arr.object(|m| {
+                                    m.field_str("path", &path_str);
+                                    m.field_u64("line_number", line_no);
+                                    m.field_str("line", &line_str);
+                                });
+                            }
+                        }
+                    }
+                    Ok(())
+                })?;
+                data.field_array("skipped_conflicted", |arr| {
+                    for path in &skipped_conflicted {
+                        let path_str = bytes_to_json_str(path);
+                        arr.str(&path_str);
+                    }
+                });
+                Ok(())
+            })
+        })?;
+        for path in &skipped_conflicted {
+            eprintln!(
+                "ord: warning: skipping conflicted path {}; run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
+                escape(path)
+            );
+        }
+        return print(&out);
+    }
 
     let mut matches: Vec<(Vec<u8>, usize, Vec<u8>)> = Vec::new();
     let mut skipped_conflicted: Vec<&[u8]> = Vec::new();
@@ -372,34 +449,6 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
             escape(path)
         );
     }
-
-    if args.json {
-        let json_matches = matches
-            .iter()
-            .map(|(path, line_no, line)| {
-                Json::Object(vec![
-                    ("path", Json::text(bytes_to_json_string(path))),
-                    (
-                        "line_number",
-                        Json::Number(u64::try_from(*line_no).unwrap_or(0)),
-                    ),
-                    ("line", Json::text(bytes_to_json_string(line))),
-                ])
-            })
-            .collect();
-        let json_skipped = skipped_conflicted
-            .iter()
-            .map(|p| Json::text(bytes_to_json_string(p)))
-            .collect();
-        let data = Json::Object(vec![
-            ("revision", Json::text(hex::encode(rev_id.digest()))),
-            ("pattern", Json::text(args.pattern.clone())),
-            ("matches", Json::Array(json_matches)),
-            ("skipped_conflicted", Json::Array(json_skipped)),
-        ]);
-        return print(&json::success("file search", data));
-    }
-
     let mut out = String::new();
     for (path, line_no, line) in &matches {
         let _ = writeln!(out, "{}:{}:{}", escape(path), line_no, escape(line));
@@ -727,10 +776,10 @@ fn parse_line_range(spec: &str) -> Result<(usize, usize), CliError> {
     Ok((start, end))
 }
 
-fn bytes_to_json_string(bytes: &[u8]) -> String {
+fn bytes_to_json_str(bytes: &[u8]) -> Cow<'_, str> {
     match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_owned(),
-        Err(_) => escape(bytes),
+        Ok(text) => Cow::Borrowed(text),
+        Err(_) => Cow::Owned(escape(bytes)),
     }
 }
 
