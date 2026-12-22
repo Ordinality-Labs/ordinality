@@ -23,8 +23,7 @@
 //! frames and roots match the files is the verifier's job; this module checks
 //! shape, CRC and the cross-tuple rules. It reads no file and holds no state.
 //!
-//! The CRC is CRC-32C (Castagnoli), computed bit by bit here because the core
-//! takes no dependency for it.
+//! The CRC is CRC-32C (Castagnoli), delegated to the workspace `crc32c` crate.
 
 use crate::envelope_v2::NativeHash;
 use crate::wire::{Reader, WireError, WireErrorKind};
@@ -60,15 +59,7 @@ impl StorageRole {
 /// CRC-32C (Castagnoli): reflected polynomial 0x82F63B78, initial value and
 /// final XOR 0xFFFFFFFF.
 pub fn crc32c(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for byte in data {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            let mask = 0u32.wrapping_sub(crc & 1);
-            crc = (crc >> 1) ^ (0x82F6_3B78 & mask);
-        }
-    }
-    !crc
+    ::crc32c::crc32c(data)
 }
 
 /// A durable prefix: frame count, exclusive end offset and the raw native
@@ -409,10 +400,42 @@ mod tests {
         v
     }
 
+    fn reference_crc32c(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for byte in data {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                let mask = 0u32.wrapping_sub(crc & 1);
+                crc = (crc >> 1) ^ (0x82F6_3B78 & mask);
+            }
+        }
+        !crc
+    }
+
     #[test]
     fn crc32c_known_answer() {
         assert_eq!(crc32c(b"123456789"), 0xE306_9283);
         assert_eq!(crc32c(b""), 0);
+        // RFC 3720 Castagnoli vectors: 32 bytes of 0x00, 0xFF, ascending 0..32.
+        assert_eq!(crc32c(&[0x00; 32]), 0x8A91_36AA);
+        assert_eq!(crc32c(&[0xFF; 32]), 0x62A8_AB43);
+        let ascending: Vec<u8> = (0u8..32).collect();
+        assert_eq!(crc32c(&ascending), 0x46DD_794E);
+
+        // Unaligned slices and multi-kilobyte inputs crossing SIMD block boundaries.
+        let payload: Vec<u8> = (0usize..16_411)
+            .map(|i| ((i.wrapping_mul(131)).wrapping_add(17) & 0xFF) as u8)
+            .collect();
+        for offset in 0..16 {
+            for len in [0usize, 1, 7, 8, 15, 16, 31, 63, 257, 4_097, 16_385] {
+                let slice = &payload[offset..offset + len];
+                assert_eq!(
+                    crc32c(slice),
+                    reference_crc32c(slice),
+                    "mismatch for offset={offset} len={len}"
+                );
+            }
+        }
     }
 
     #[test]

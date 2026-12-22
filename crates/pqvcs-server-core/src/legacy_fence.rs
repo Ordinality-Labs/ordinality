@@ -199,17 +199,9 @@ fn fail<T>(
     Err(LegacyFenceError::new(kind, 0, position, field))
 }
 
-/// CRC32C (Castagnoli) of a frame body, implemented here so the crate gains no dependency.
+/// CRC32C (Castagnoli) of a frame body, delegated to the workspace `crc32c` crate via [`crate::group_boundary::crc32c`].
 pub fn crc32c(bytes: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for byte in bytes {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0x82f6_3b78u32 & mask);
-        }
-    }
-    !crc
+    crate::group_boundary::crc32c(bytes)
 }
 
 /// One good v1 frame.
@@ -2000,6 +1992,23 @@ mod tests {
 
     fn exact_refusal(error: &LegacyFenceError, reason: RefusalReason) {
         assert_eq!(error.domain, DomainError::refused(reason));
+    }
+
+    #[test]
+    fn legacy_fence_crc32c_matches_castagnoli_and_group_boundary() {
+        assert_eq!(crc32c(b""), 0);
+        assert_eq!(crc32c(b"123456789"), 0xe306_9283);
+        assert_eq!(crc32c(&[0x00; 32]), 0x8a91_36aa);
+        assert_eq!(crc32c(&[0xff; 32]), 0x62a8_ab43);
+        let payload: Vec<u8> = (0usize..8_209)
+            .map(|i| ((i.wrapping_mul(73)).wrapping_add(29) & 0xff) as u8)
+            .collect();
+        for offset in 0..16 {
+            for len in [0usize, 1, 9, 32, 255, 4_097, 8_193] {
+                let slice = &payload[offset..offset + len];
+                assert_eq!(crc32c(slice), crate::group_boundary::crc32c(slice));
+            }
+        }
     }
 
     #[test]
