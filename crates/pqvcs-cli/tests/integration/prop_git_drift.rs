@@ -21,7 +21,7 @@ use pqvcs_kernel::history::View;
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
-use crate::cli_verify::fixture::copy_dir;
+use crate::common::fixture::copy_dir;
 use crate::common::{checked, OrdHarness};
 use crate::git_common::{git, init_git, isolate_git};
 use crate::reference::drift_model::{
