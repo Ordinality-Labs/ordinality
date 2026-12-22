@@ -6,14 +6,14 @@ use std::sync::{Arc, Mutex};
 use pqvcs_hosted_service::operations::{
     FileOperationsSink, OperationsReadinessInput, ServiceOperationsAdapter, TelemetryEmission,
 };
-use pqvcs_server_core::hosted_incident::{
+use pqvcs_server_ops::hosted_incident::{
     AcknowledgementOutcome, EvidenceAccessClass, IncidentEvidenceCapability,
     IncidentEvidencePermit, IncidentRole, IncidentTrigger, NotificationDelivery,
     NotificationTemplate, OnCallSchedule, OnCallSlot, RecoveryApproval, ScopedAccessDecision,
     SimulatedRecipient,
 };
-use pqvcs_server_core::hosted_operations::Deployment;
-use pqvcs_server_core::hosted_operations::{
+use pqvcs_server_ops::hosted_operations::Deployment;
+use pqvcs_server_ops::hosted_operations::{
     AlarmKind, AlarmLifecycle, AlarmTransition, AlertSeverity, AuditAction, AuditAtomicCommitter,
     AuditCommitReceipt, AuditEvent, AuditOutcome, CanaryKind, CanaryObservation, CanaryResult,
     DependencyHealth, DetectorConfig, DetectorUpdate, FairProgress, HostedOperationsError,
@@ -37,7 +37,7 @@ struct TestCommitter {
 impl AuditAtomicCommitter for TestCommitter {
     fn commit_mutation_with_audit(
         &mut self,
-        _mutation: &pqvcs_server_core::hosted_operations::ScopedMutationFact,
+        _mutation: &pqvcs_server_ops::hosted_operations::ScopedMutationFact,
         _audit_event: &AuditEvent,
     ) -> Result<AuditCommitReceipt, HostedOperationsError> {
         if let Some(error) = &self.failure {
@@ -83,8 +83,8 @@ where
         .expect("operations adapter")
 }
 
-fn audit_fact(time_ms: u64) -> pqvcs_server_core::hosted_operations::AuditEventFact {
-    pqvcs_server_core::hosted_operations::AuditEventFact {
+fn audit_fact(time_ms: u64) -> pqvcs_server_ops::hosted_operations::AuditEventFact {
+    pqvcs_server_ops::hosted_operations::AuditEventFact {
         scope_digest: d48(1),
         actor_alias: d16(2),
         request_digest: d48(3),
@@ -96,8 +96,8 @@ fn audit_fact(time_ms: u64) -> pqvcs_server_core::hosted_operations::AuditEventF
     }
 }
 
-fn mutation() -> pqvcs_server_core::hosted_operations::ScopedMutationFact {
-    pqvcs_server_core::hosted_operations::ScopedMutationFact {
+fn mutation() -> pqvcs_server_ops::hosted_operations::ScopedMutationFact {
+    pqvcs_server_ops::hosted_operations::ScopedMutationFact {
         subject_digest: d48(4),
         revision: 1,
         effect_digest: d48(5),
@@ -110,7 +110,7 @@ fn metric() -> OperationsObservation {
         phase: MetricPhase::EndToEnd,
         result: OperationOutcome::HostAccepted,
         deployment: Deployment::Canary,
-        severity: pqvcs_server_core::hosted_operations::AlertSeverity::None,
+        severity: pqvcs_server_ops::hosted_operations::AlertSeverity::None,
         value: MetricValue::DurationMs(25),
         time_ms: 1_000,
     })
@@ -542,7 +542,7 @@ fn m8_operations_integrity_incident_freezes_writes_until_dual_recovery_approval(
             .evaluate_unsafe_read(d48(1), 61_000)
             .expect("freeze read evaluation"),
         ScopedAccessDecision::UnsafeReadFrozen {
-            reason: pqvcs_server_core::hosted_incident::WriteFreezeReason::SeverityIntegrity,
+            reason: pqvcs_server_ops::hosted_incident::WriteFreezeReason::SeverityIntegrity,
             since_ms: 60_000,
         }
     );

@@ -554,7 +554,7 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     let raw_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
-    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
 
     let view_id = idx
@@ -653,7 +653,8 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
             }
         }
         wc_state.save(&repo)?;
-        super::finish(&repo, &mut idx, &signer)?;
+        bridge.set_wc_state(wc_state);
+        super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
         if args.json {
             let files = matched_list
                 .iter()
