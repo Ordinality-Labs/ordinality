@@ -111,8 +111,32 @@ impl Drop for Batch {
 type GitVersion = (u32, u32, u32);
 type VersionCache = BTreeMap<PathBuf, GitVersion>;
 
+/// Environment variables that determine which Git executable is selected.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct ExecutableEnvKey {
+    ord_git: Option<OsString>,
+    path: Option<OsString>,
+    pathext: Option<OsString>,
+    msystem: Option<OsString>,
+}
+
+impl ExecutableEnvKey {
+    fn current() -> Self {
+        Self {
+            ord_git: crate::env::var_os("ORD_GIT"),
+            path: crate::env::var_os("PATH"),
+            pathext: crate::env::var_os("PATHEXT"),
+            msystem: crate::env::var_os("MSYSTEM"),
+        }
+    }
+}
+
+type ExecutableCache = BTreeMap<ExecutableEnvKey, PathBuf>;
+
 /// Verified Git versions cached per resolved executable path for this process.
 static VERIFIED_VERSIONS: Mutex<VersionCache> = Mutex::new(BTreeMap::new());
+/// Resolved Git executable paths cached per environment key for this process.
+static SELECTED_EXECUTABLES: Mutex<ExecutableCache> = Mutex::new(BTreeMap::new());
 
 fn cached_process_version(exe: &Path) -> Option<GitVersion> {
     VERIFIED_VERSIONS
@@ -137,18 +161,58 @@ impl Git {
         let exe = selected_executable().ok_or(Unavailable("git not found"))?;
         let cached_version = cached_process_version(&exe)
             .or_else(|| crate::git::config::cached_version(&root, &exe));
+        if let Some(version) = cached_version {
+            if let Some(git) = Self::from_cached_version(root.clone(), exe.clone(), version) {
+                return Ok(git);
+            }
+        }
+        Self::find_without_config_cache(root, exe)
+    }
+
+    /// Constructs a [`Git`] handle from a version validated by a caller's
+    /// `config-cache` check, without re-reading `config-cache` or invoking Git.
+    pub(crate) fn from_cached_version(
+        root: PathBuf,
+        exe: PathBuf,
+        version: GitVersion,
+    ) -> Option<Git> {
+        if version < MINIMUM_VERSION {
+            return None;
+        }
+        if cached_process_version(&exe).is_some_and(|cached| cached != version) {
+            return None;
+        }
+        cache_process_version(exe.clone(), version);
+        Some(Git {
+            exe,
+            version,
+            git_dir: root.join(".git"),
+            work_tree: root,
+        })
+    }
+
+    /// Resolves and verifies a [`Git`] handle for `root` and `exe` using the
+    /// in-process version cache or `git version`, without reading `config-cache`.
+    pub(crate) fn find_without_config_cache(
+        root: PathBuf,
+        exe: PathBuf,
+    ) -> Result<Git, Unavailable> {
+        if let Some(version) = cached_process_version(&exe) {
+            if version >= MINIMUM_VERSION {
+                return Ok(Git {
+                    exe,
+                    version,
+                    git_dir: root.join(".git"),
+                    work_tree: root,
+                });
+            }
+        }
         let git = Git {
             exe,
             version: (0, 0, 0),
             git_dir: root.join(".git"),
             work_tree: root,
         };
-        if let Some(version) = cached_version {
-            if version >= MINIMUM_VERSION {
-                cache_process_version(git.exe.clone(), version);
-                return Ok(Git { version, ..git });
-            }
-        }
         let output = git
             .run(&[OsStr::new("version")], b"")
             .map_err(|_| Unavailable("git version failed"))?;
@@ -174,7 +238,11 @@ impl Git {
     pub fn run(&self, args: &[&OsStr], stdin: &[u8]) -> Result<Vec<u8>, CliError> {
         let mut command = self.command(args);
         command
-            .stdin(Stdio::piped())
+            .stdin(if stdin.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let name = command_name(args);
@@ -195,7 +263,11 @@ impl Git {
         command
             .env("GIT_INDEX_FILE", index)
             .env(WORK_TREE_ENV, &self.work_tree)
-            .stdin(Stdio::piped())
+            .stdin(if stdin.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let name = command_name(args);
@@ -302,9 +374,24 @@ impl Git {
 }
 
 /// The Git executable the next lookup would use, resolved like [`Git::find`]
-/// resolves it, without starting the executable.
+/// resolves it, without starting the executable. Positive results are cached
+/// per environment selection key for this process.
 pub(crate) fn selected_executable() -> Option<PathBuf> {
-    select_executable().map(|path| resolved_path(&path))
+    let key = ExecutableEnvKey::current();
+    if let Some(cached) = SELECTED_EXECUTABLES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned()
+    {
+        return Some(cached);
+    }
+    let resolved = select_executable().map(|path| resolved_path(&path))?;
+    SELECTED_EXECUTABLES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, resolved.clone());
+    Some(resolved)
 }
 
 /// Parses the first three dot-separated numbers after `git version `.
@@ -344,15 +431,17 @@ fn spawn_command(command: &mut Command) -> io::Result<Child> {
 fn execute(mut command: Command, name: &str, stdin: &[u8]) -> Result<Vec<u8>, CliError> {
     let mut child =
         spawn_command(&mut command).map_err(|e| git_error(name, None, e.to_string()))?;
-    let input = child.stdin.take();
-    let (output_result, write_result) = match input {
-        Some(mut input) => std::thread::scope(|scope| {
+    let (output_result, write_result) = match child.stdin.take() {
+        Some(mut input) if !stdin.is_empty() => std::thread::scope(|scope| {
             let writer = scope.spawn(move || input.write_all(stdin));
             let output_result = child.wait_with_output();
             let write_result = writer.join();
             (output_result, write_result)
         }),
-        None => (child.wait_with_output(), Ok(Ok(()))),
+        input => {
+            drop(input);
+            (child.wait_with_output(), Ok(Ok(())))
+        }
     };
     let output = output_result.map_err(|e| git_error(name, None, e.to_string()))?;
     if !output.status.success() {
@@ -451,12 +540,18 @@ pub fn find_on_path() -> Option<PathBuf> {
             let candidate = directory.join(&name);
             if is_executable(&candidate) {
                 #[cfg(windows)]
-                let candidate = unwrap_cmd_trampoline(candidate);
+                let candidate = unwrap_cmd_trampoline(candidate, &path);
                 return Some(candidate);
             }
         }
     }
     None
+}
+
+/// Whether `sh.exe` is already reachable on `path`.
+#[cfg(any(windows, test))]
+fn has_sh_on_path(path: &OsStr) -> bool {
+    std::env::split_paths(path).any(|directory| is_executable(&directory.join("sh.exe")))
 }
 
 /// Git for Windows' `Git\cmd\git.exe` is a small trampoline that starts
@@ -465,11 +560,13 @@ pub fn find_on_path() -> Option<PathBuf> {
 ///
 /// The trampoline also puts Git's bundled `usr\bin` (and so `sh`) on the
 /// child's PATH. The real binary only does that itself when `MSYSTEM` is
-/// unset or empty, so keep the trampoline when `MSYSTEM` is set; otherwise
-/// filters and other shell commands could fail to find `sh`.
-#[cfg(windows)]
-fn unwrap_cmd_trampoline(candidate: PathBuf) -> PathBuf {
-    if crate::env::var_os("MSYSTEM").is_some_and(|value| !value.is_empty()) {
+/// unset or empty, so keep the trampoline when `MSYSTEM` is set unless
+/// `sh.exe` is already on `PATH`; otherwise filters and other shell commands
+/// could fail to find `sh`.
+#[cfg(any(windows, test))]
+fn unwrap_cmd_trampoline(candidate: PathBuf, path: &OsStr) -> PathBuf {
+    if crate::env::var_os("MSYSTEM").is_some_and(|value| !value.is_empty()) && !has_sh_on_path(path)
+    {
         return candidate;
     }
     let name_matches = candidate
@@ -1015,5 +1112,181 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
         env.set("PATHEXT", ".EXE");
 
         assert_eq!(find_on_path(), Some(mingw_bin.join("git.exe")));
+    }
+
+    #[test]
+    fn empty_stdin_runs_without_piping_and_non_empty_pipes_input() {
+        let dir = TestDir::new("empty-stdin");
+        let root = dir.path().join("repo");
+        let mut env = EnvGuard::new();
+        isolate_git_env(&mut env, dir.path());
+        env.remove("ORD_GIT");
+        init_git(&root);
+
+        let git = Git::find(&root).unwrap();
+        let empty_hash = git
+            .run(&[OsStr::new("hash-object"), OsStr::new("--stdin")], b"")
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(empty_hash).unwrap().trim(),
+            "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+        );
+
+        let non_empty_hash = git
+            .run(
+                &[OsStr::new("hash-object"), OsStr::new("--stdin")],
+                b"hello\n",
+            )
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(non_empty_hash).unwrap().trim(),
+            "ce013625030ba8dba906f756967f9e9ca394464a"
+        );
+
+        let index = dir.path().join("alt-index");
+        let run_in_empty = git
+            .run_in(
+                &root,
+                &index,
+                &[OsStr::new("hash-object"), OsStr::new("--stdin")],
+                b"",
+            )
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(run_in_empty).unwrap().trim(),
+            "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+        );
+        let run_in_non_empty = git
+            .run_in(
+                &root,
+                &index,
+                &[OsStr::new("hash-object"), OsStr::new("--stdin")],
+                b"hello\n",
+            )
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(run_in_non_empty).unwrap().trim(),
+            "ce013625030ba8dba906f756967f9e9ca394464a"
+        );
+    }
+
+    #[test]
+    fn selected_executable_caches_positive_results_per_env_and_never_caches_none() {
+        let dir = TestDir::new("selected-exe-cache");
+        let bin_a = dir.path().join("bin-a");
+        let bin_b = dir.path().join("bin-b");
+        fs::create_dir_all(&bin_a).unwrap();
+        fs::create_dir_all(&bin_b).unwrap();
+
+        let mut env = EnvGuard::new();
+        env.remove("ORD_GIT");
+        env.set("PATH", &bin_a);
+        env.remove("MSYSTEM");
+
+        // Missing executable returns None and is NOT cached.
+        assert_eq!(selected_executable(), None);
+
+        let git_a = fake_git(
+            &bin_a,
+            "git",
+            "#!/bin/sh\necho 'git version 2.40.0'\n",
+            "@echo off\r\necho git version 2.40.0\r\n",
+        );
+        let expected_a = resolved_path(&git_a);
+        assert_eq!(selected_executable(), Some(expected_a.clone()));
+
+        // Positive lookup is cached for the same environment key even if the file disappears.
+        fs::remove_file(&git_a).unwrap();
+        assert_eq!(selected_executable(), Some(expected_a));
+
+        // Changing PATH misses the cache and probes the new environment.
+        let git_b = fake_git(
+            &bin_b,
+            "git",
+            "#!/bin/sh\necho 'git version 2.41.0'\n",
+            "@echo off\r\necho git version 2.41.0\r\n",
+        );
+        let expected_b = resolved_path(&git_b);
+        env.set("PATH", &bin_b);
+        assert_eq!(selected_executable(), Some(expected_b));
+
+        // Changing ORD_GIT overrides PATH and caches separately.
+        let custom_dir = dir.path().join("custom");
+        fs::create_dir_all(&custom_dir).unwrap();
+        let custom_missing = custom_dir.join("git");
+        env.set("ORD_GIT", &custom_missing);
+        assert_eq!(selected_executable(), None);
+        let custom_git = fake_git(
+            &custom_dir,
+            "git",
+            "#!/bin/sh\necho 'git version 2.42.0'\n",
+            "@echo off\r\necho git version 2.42.0\r\n",
+        );
+        env.set("ORD_GIT", &custom_git);
+        let expected_custom = resolved_path(&custom_git);
+        assert_eq!(selected_executable(), Some(expected_custom));
+    }
+
+    #[test]
+    fn unwrap_cmd_trampoline_respects_msystem_and_sh_on_path() {
+        let make_exec = |path: &Path| {
+            fs::write(path, b"stub").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+
+        let dir = TestDir::new("msystem-trampoline");
+        let installation = dir.path().join("Git");
+        let cmd = installation.join("cmd");
+        let mingw_bin = installation.join("mingw64").join("bin");
+        let fallback_bin = installation.join("bin");
+        let usr_bin = installation.join("usr").join("bin");
+        fs::create_dir_all(&cmd).unwrap();
+        fs::create_dir_all(&mingw_bin).unwrap();
+        fs::create_dir_all(&fallback_bin).unwrap();
+        fs::create_dir_all(&usr_bin).unwrap();
+
+        let trampoline = cmd.join("git.exe");
+        let mingw_git = mingw_bin.join("git.exe");
+        let fallback_git = fallback_bin.join("git.exe");
+        let sh_exe = usr_bin.join("sh.exe");
+        make_exec(&trampoline);
+        make_exec(&mingw_git);
+        make_exec(&fallback_git);
+        make_exec(&sh_exe);
+
+        let path_without_sh = std::env::join_paths([&cmd]).unwrap();
+        let path_with_sh = std::env::join_paths([&cmd, &usr_bin]).unwrap();
+
+        let mut env = EnvGuard::new();
+        // MSYSTEM unset: unwraps to mingw64\bin\git.exe even without sh.exe on PATH.
+        env.remove("MSYSTEM");
+        assert_eq!(
+            unwrap_cmd_trampoline(trampoline.clone(), &path_without_sh),
+            mingw_git
+        );
+
+        // MSYSTEM set and sh.exe absent from PATH: keeps trampoline.
+        env.set("MSYSTEM", "MINGW64");
+        assert_eq!(
+            unwrap_cmd_trampoline(trampoline.clone(), &path_without_sh),
+            trampoline
+        );
+
+        // MSYSTEM set and sh.exe present on PATH: unwraps to mingw64\bin\git.exe.
+        assert_eq!(
+            unwrap_cmd_trampoline(trampoline.clone(), &path_with_sh),
+            mingw_git
+        );
+
+        // Fallback to bin\git.exe when mingw64\bin\git.exe is absent.
+        fs::remove_file(&mingw_git).unwrap();
+        assert_eq!(
+            unwrap_cmd_trampoline(trampoline.clone(), &path_with_sh),
+            fallback_git
+        );
     }
 }

@@ -252,13 +252,11 @@ fn git_wc_rules(repo: &Repo) -> Result<GitWcRules, CliError> {
             Err(_) => return Ok(rules),
         }
     } else {
-        let git = match Git::find(repo.root()) {
-            Ok(git) => git,
-            Err(_) => return Ok(rules),
-        };
-        let cfg = match config::read(&git, repo) {
-            Ok(cfg) => cfg,
-            Err(CliError::GitOwnershipRefused(_)) => return Ok(rules),
+        let (git, cfg) = match config::find_and_read(repo) {
+            Ok(config::FoundGitConfig::Ready(git, cfg)) => (git, cfg),
+            Ok(config::FoundGitConfig::Unavailable(_)) | Err(CliError::GitOwnershipRefused(_)) => {
+                return Ok(rules)
+            }
             Err(error) => return Err(error),
         };
         rules.symlinks_as_files |= !cfg.symlinks;

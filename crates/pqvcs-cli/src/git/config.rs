@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
-use super::binary::Git;
+use super::binary::{Git, Unavailable};
 use super::MAX_GIT_CONFIG_BYTES;
 use crate::display::escape;
 use crate::repo::Repo;
@@ -77,6 +77,44 @@ pub struct GitConfig {
     pub bare: bool,
 }
 
+/// Result of finding Git and reading its effective configuration in one
+/// `config-cache` validation pass.
+#[derive(Debug)]
+pub(crate) enum FoundGitConfig {
+    /// A supported Git binary and its effective configuration.
+    Ready(Git, GitConfig),
+    /// No supported Git binary is available.
+    Unavailable(Unavailable),
+}
+
+/// Finds a supported Git binary and reads the repository's effective Git
+/// configuration while validating `config-cache` at most once.
+pub(crate) fn find_and_read(repo: &Repo) -> Result<FoundGitConfig, CliError> {
+    let Ok(root) = std::path::absolute(repo.root()) else {
+        return Ok(FoundGitConfig::Unavailable(Unavailable(
+            "repository root unavailable",
+        )));
+    };
+    let Some(exe) = super::binary::selected_executable() else {
+        return Ok(FoundGitConfig::Unavailable(Unavailable("git not found")));
+    };
+    let cache_path = repo.dir().join("git").join("config-cache");
+    let binary = stat_key(&exe).map_err(|e| io_err(&exe, e))?;
+    if let Some(cache) = read_cache(&cache_path) {
+        if cache_key_matches(&cache, &binary) {
+            if let Some(git) = Git::from_cached_version(root.clone(), exe.clone(), cache.version) {
+                return Ok(FoundGitConfig::Ready(git, cache.config));
+            }
+        }
+    }
+    let git = match Git::find_without_config_cache(root, exe) {
+        Ok(git) => git,
+        Err(unavailable) => return Ok(FoundGitConfig::Unavailable(unavailable)),
+    };
+    let config = read_fresh(&git, repo, &cache_path, binary)?;
+    Ok(FoundGitConfig::Ready(git, config))
+}
+
 /// Reads the effective Git configuration for the repository.
 pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
     let cache_path = repo.dir().join("git").join("config-cache");
@@ -86,7 +124,16 @@ pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
             return Ok(cache.config);
         }
     }
+    read_fresh(git, repo, &cache_path, binary)
+}
 
+/// Reads Git configuration directly from `git` and updates `config-cache`.
+fn read_fresh(
+    git: &Git,
+    repo: &Repo,
+    cache_path: &Path,
+    binary: FileKey,
+) -> Result<GitConfig, CliError> {
     // Refuse non-regular or oversized `.git/config` before invoking Git, which
     // would otherwise block indefinitely on a FIFO or read unbounded config.
     check_repo_config_regular(git.git_dir())?;
@@ -118,7 +165,7 @@ pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
         userprofile: env_bytes("USERPROFILE"),
         config,
     };
-    write_cache(&cache_path, &cache)?;
+    write_cache(cache_path, &cache)?;
     Ok(cache.config)
 }
 
@@ -1464,5 +1511,50 @@ mod tests {
             ));
             fs::remove_file(&cfg).unwrap();
         }
+    }
+
+    #[test]
+    fn find_and_read_reuses_cache_without_git_and_refreshes_on_change() {
+        let dir = TestDir::new("find-and-read-cache");
+        let root = dir.path().join("repo");
+        let mut env = EnvGuard::new();
+        isolate_git_env(&mut env, dir.path());
+        env.remove("ORD_GIT");
+
+        let repo = init_repos(&root);
+        let real = Git::find(&root).unwrap().exe().to_path_buf();
+        let bin_dir = dir.path().join("bin");
+        fs::create_dir(&bin_dir).unwrap();
+        let marker = dir.path().join("git-disabled");
+        let wrapped = cached_probe_git(&bin_dir, &real, &marker);
+        env.set("ORD_GIT", &wrapped);
+
+        let FoundGitConfig::Ready(first_git, first_cfg) = find_and_read(&repo).unwrap() else {
+            panic!("expected Git to be ready");
+        };
+        assert!(repo.dir().join("git").join("config-cache").exists());
+
+        // Disable the wrapped binary; find_and_read must succeed from config-cache
+        // without invoking Git at all.
+        fs::write(&marker, b"disabled").unwrap();
+        let FoundGitConfig::Ready(second_git, second_cfg) = find_and_read(&repo).unwrap() else {
+            panic!("expected cached Git to be ready");
+        };
+        assert_eq!(second_git.version(), first_git.version());
+        assert_eq!(format!("{first_cfg:?}"), format!("{second_cfg:?}"));
+
+        // Mutating .git/config invalidates the cache and forces a fresh Git call.
+        let config_path = root.join(".git").join("config");
+        let mut changed = fs::read(&config_path).unwrap();
+        changed.extend_from_slice(b"\n; changed\n");
+        fs::write(&config_path, changed).unwrap();
+        assert!(matches!(find_and_read(&repo), Err(CliError::Git { .. })));
+
+        // Unavailable Git is reported via FoundGitConfig::Unavailable.
+        env.set("ORD_GIT", dir.path().join("missing-git"));
+        assert!(matches!(
+            find_and_read(&repo).unwrap(),
+            FoundGitConfig::Unavailable(Unavailable("git not found"))
+        ));
     }
 }

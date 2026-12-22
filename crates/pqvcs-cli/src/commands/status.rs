@@ -20,8 +20,7 @@ use super::RunContext;
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::git::attributes::Attributes;
-use crate::git::binary::Git;
-use crate::git::config::{self, GitConfig};
+use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
 use crate::git::{colocate, index, MAX_EXPORT_MARKER_BYTES};
@@ -310,12 +309,11 @@ fn observe_git(repo: &Repo) -> Result<Option<GitObservation>, CliError> {
     if !colocate::is_colocated(repo) {
         return Ok(None);
     }
-    let git = match Git::find(repo.root()) {
-        Ok(git) => git,
-        Err(unavailable) => return Ok(Some(GitObservation::Unavailable(unavailable.0))),
-    };
-    let config = match config::read(&git, repo) {
-        Ok(config) => config,
+    let (git, config) = match config::find_and_read(repo) {
+        Ok(FoundGitConfig::Ready(git, config)) => (git, config),
+        Ok(FoundGitConfig::Unavailable(unavailable)) => {
+            return Ok(Some(GitObservation::Unavailable(unavailable.0)));
+        }
         Err(CliError::GitOwnershipRefused(message)) => {
             return Ok(Some(GitObservation::OwnershipRefused(message)));
         }

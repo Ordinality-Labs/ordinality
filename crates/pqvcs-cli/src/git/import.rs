@@ -21,7 +21,7 @@ use pqvcs_kernel::KernelError;
 
 use super::attributes::Attributes;
 use super::binary::Git;
-use super::config::{self, GitConfig};
+use super::config::{self, FoundGitConfig, GitConfig};
 use super::convert::{self, AttributeScratch, Smudged};
 use super::drift::{
     base_for_parked_branch, base_for_ref, branch_for_ref, parked_message, ref_for_branch, Parked,
@@ -1958,13 +1958,11 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
             }
         }
     }
-    let git = match Git::find(repo.root()) {
-        Ok(git) => git,
-        Err(_) => return Ok(false),
-    };
-    let cfg = match config::read(&git, repo) {
-        Ok(cfg) => cfg,
-        Err(CliError::GitOwnershipRefused(_)) => return Ok(false),
+    let (git, cfg) = match config::find_and_read(repo) {
+        Ok(FoundGitConfig::Ready(git, cfg)) => (git, cfg),
+        Ok(FoundGitConfig::Unavailable(_)) | Err(CliError::GitOwnershipRefused(_)) => {
+            return Ok(false);
+        }
         Err(error) => return Err(error),
     };
     let state = refs::read_state(git.git_dir(), &cfg, &git)?;
@@ -2003,18 +2001,15 @@ fn import_impl(
             }
         }
     }
-    let git = match Git::find(repo.root()) {
-        Ok(git) => git,
-        Err(unavailable) => {
+    let (git, cfg) = match config::find_and_read(repo) {
+        Ok(FoundGitConfig::Ready(git, cfg)) => (git, cfg),
+        Ok(FoundGitConfig::Unavailable(unavailable)) => {
             print_warning(&format!(
                 "Git bridge is off for this command ({}); install or repair Git 2.34 or newer, then run 'ord git sync'",
                 unavailable.0
             ));
             return Ok(None);
         }
-    };
-    let cfg = match config::read(&git, repo) {
-        Ok(cfg) => cfg,
         Err(CliError::GitOwnershipRefused(message)) => {
             print_warning(&format!(
                 "Git bridge is off for this command: Git refused the repository ({}); review safe.directory, then run 'ord git sync'",

@@ -9,7 +9,7 @@ use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::binary::Git;
-use super::config::{self, GitConfig};
+use super::config::{self, FoundGitConfig, GitConfig};
 use super::MAX_BRIDGE_CONFIG_BYTES;
 use crate::repo::{flush_dir, Repo};
 use crate::CliError;
@@ -124,24 +124,33 @@ pub fn colocate(repo: &Repo) -> Result<BridgeConfig, CliError> {
     if let Some(existing) = read_config(repo)? {
         return Ok(existing);
     }
-    let git =
-        Git::find(repo.root()).map_err(|unavailable| CliError::NotColocatable(unavailable.0))?;
     let dot_git = repo.root().join(".git");
-    match fs::symlink_metadata(&dot_git) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(meta) if meta.is_file() => {
-            return Err(CliError::NotColocatable(
-                ".git is a file (a linked worktree or a submodule)",
-            ));
+    let (git, git_config) = match fs::symlink_metadata(&dot_git) {
+        Ok(meta) if meta.is_dir() => match config::find_and_read(repo)? {
+            FoundGitConfig::Ready(git, git_config) => (git, git_config),
+            FoundGitConfig::Unavailable(unavailable) => {
+                return Err(CliError::NotColocatable(unavailable.0));
+            }
+        },
+        meta => {
+            let git = Git::find(repo.root())
+                .map_err(|unavailable| CliError::NotColocatable(unavailable.0))?;
+            match meta {
+                Ok(meta) if meta.is_file() => {
+                    return Err(CliError::NotColocatable(
+                        ".git is a file (a linked worktree or a submodule)",
+                    ));
+                }
+                Ok(_) => return Err(CliError::NotColocatable(".git is not a directory")),
+                Err(source) if source.kind() == io::ErrorKind::NotFound => {
+                    git.init(&[], repo.root())?;
+                }
+                Err(source) => return Err(io_err(&dot_git, source)),
+            }
+            let git_config = config::read(&git, repo)?;
+            (git, git_config)
         }
-        Ok(_) => return Err(CliError::NotColocatable(".git is not a directory")),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            git.init(&[], repo.root())?;
-        }
-        Err(source) => return Err(io_err(&dot_git, source)),
-    }
-
-    let git_config = config::read(&git, repo)?;
+    };
     if let Some(layout) = UnsupportedLayout::of(&git_config) {
         return Err(CliError::NotColocatable(layout.reason(false)));
     }
