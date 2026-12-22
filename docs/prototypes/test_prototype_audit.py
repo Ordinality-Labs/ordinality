@@ -12,18 +12,29 @@ PROTOTYPES_DIR = Path(__file__).resolve().parent
 if str(PROTOTYPES_DIR) not in sys.path:
     sys.path.insert(0, str(PROTOTYPES_DIR))
 
-from prototype_audit import audit_html_text, main, run_audit
+from prototype_audit import audit, audit_home_workbench, audit_html_text, main, run_audit
 
 
 class PrototypeAuditTest(unittest.TestCase):
     def test_shipped_1280px_prototypes_have_zero_clutter_and_zero_sor(self) -> None:
         results, total_clutter, total_sor, total_unshipped = run_audit([PROTOTYPES_DIR])
         names = [res.path.name for res in results]
-        self.assertEqual(names, ["Home.html", "HowItWorks.html", "TryIt.html"])
+        self.assertEqual(names, ["Home.html", "HowItWorks.html", "TryIt.html", "index.html"])
         self.assertEqual(total_clutter, 0)
         self.assertEqual(total_sor, 0)
         self.assertEqual(total_unshipped, 0)
         self.assertEqual(main([str(PROTOTYPES_DIR)]), 0)
+
+    def test_core_workflow_prototype_suite_passes_audit(self) -> None:
+        report = audit()
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 5)
+        self.assertEqual(report["core_view_prototype_coverage"]["total"], 5)
+        self.assertEqual(report["legacy_naming_count"], 0)
+        self.assertEqual(report["honesty_violation_count"], 0)
+        self.assertEqual(report["decorative_clutter_count"], 0)
+        self.assertEqual(report["a11y_error_count"], 0)
+        self.assertEqual(main(["--json"]), 0)
 
     def test_rejects_each_decorative_clutter_class(self) -> None:
         cases = [
@@ -48,6 +59,29 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertEqual(res.legacy_sor, 2)
         self.assertEqual(res.unshipped_counts["forge-server"], 1)
         self.assertEqual(res.unshipped_counts["unverified-compliance"], 1)
+
+    def test_home_workbench_replaces_canned_swaps_with_direct_controls(self) -> None:
+        report = audit_home_workbench(PROTOTYPES_DIR)
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["canned_swap_count"], 0)
+        self.assertEqual(report["direct_controls_missing"], [])
+        self.assertEqual(report["decorative_clutter_count"], 0)
+        self.assertEqual(report["legacy_naming_count"], 0)
+        self.assertEqual(report["honesty_violation_count"], 0)
+
+    def test_home_workbench_rejects_reintroduced_canned_swaps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "Home.html").write_text(
+                '<button class="sim-tab"></button><button id="graph-toggle-btn"></button>',
+                encoding="utf-8",
+            )
+            (tmp / "home-fixtures.js").write_text("const x = 1;\n", encoding="utf-8")
+            (tmp / "home-workbench.js").write_text("var simData = {};\n", encoding="utf-8")
+            report = audit_home_workbench(tmp)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["canned_swap_count"], 3)
+            self.assertGreater(len(report["direct_controls_missing"]), 0)
 
     def test_main_raises_assertion_error_when_clutter_or_sor_present(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

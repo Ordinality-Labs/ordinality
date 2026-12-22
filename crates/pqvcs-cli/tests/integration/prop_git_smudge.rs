@@ -24,7 +24,7 @@ use crate::common::fixture::copy_dir;
 use crate::common::git::{sync_records, AutoCrlfSpec, EolSpec};
 use crate::common::{self, checked_action, join, Sor};
 use crate::git_common::{
-    append_git_config, init_git, init_git_on_branch, isolate_git, RepoTemplate,
+    append_git_config, git_executable, init_git, init_git_on_branch, isolate_git, RepoTemplate,
 };
 
 const CASES: u32 = 100;
@@ -316,7 +316,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     command.current_dir(dir).args(args);
     isolate_git(&mut command, sor);
     command.output().expect("run Git in the scratch repository")

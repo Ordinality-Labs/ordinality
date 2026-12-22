@@ -1,7 +1,8 @@
 //! Isolated scratch Git repositories for bridge integration tests.
 
 pub(super) use crate::common::git::{
-    append_git_config, git, init_git, init_git_on_branch, isolate_git, RepoTemplate,
+    append_git_config, git, git_executable, init_git, init_git_on_branch, isolate_git,
+    verify_git_version, RepoTemplate,
 };
 
 #[cfg(test)]
