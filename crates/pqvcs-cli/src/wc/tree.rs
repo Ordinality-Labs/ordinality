@@ -373,7 +373,7 @@ pub(crate) struct TreeDiffEntry {
     pub(crate) new: Option<Entry>,
 }
 
-enum EntryClass {
+pub(crate) enum EntryClass {
     ExpandedDir(Rc<Tree>),
     Leaf,
 }
@@ -455,6 +455,16 @@ impl<'a> TreeCache<'a> {
         }
     }
 
+    /// Returns the underlying object store backing this cache.
+    pub(crate) fn store(&self) -> &'a dyn ObjectStore {
+        self.store
+    }
+
+    /// Caches a newly constructed [`Tree`] object under its [`ObjectId`].
+    pub(crate) fn insert(&mut self, id: ObjectId, tree: Rc<Tree>) {
+        self.trees.insert(id, Some(tree));
+    }
+
     /// Loads and caches a required [`Tree`] object, returning a decode error if
     /// the object is not a valid canonical tree.
     pub(crate) fn load(&mut self, id: &ObjectId) -> Result<Rc<Tree>, CliError> {
@@ -512,6 +522,10 @@ impl<'a> TreeCache<'a> {
         self.trees.insert(id.clone(), None);
         self.kinds.insert(id.clone(), kind);
         Ok(CachedObject::Other(kind))
+    }
+
+    pub(crate) fn classify_entry(&mut self, entry: &TreeEntry) -> Result<EntryClass, CliError> {
+        self.classify_entry_with(entry, EmptyDirs::Keep)
     }
 
     fn classify_entry_with(
@@ -1579,5 +1593,4 @@ pub(crate) fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-#[path = "tree_tests.rs"]
 mod tests;
