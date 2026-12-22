@@ -1,6 +1,7 @@
 //! Executable workspace build firewall.
 
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -12,9 +13,36 @@ fn print_usage(program: &str) {
     eprintln!("usage: {program} [--sources <dir>] [workspace-root]");
 }
 
-fn compare_builds_command(paths: &[String]) -> ExitCode {
-    let [left, right] = paths else {
-        eprintln!("usage: pqvcs-build-firewall compare-builds <record-a> <record-b>");
+fn compare_builds_command(args: &[String]) -> ExitCode {
+    let mut checksums_out: Option<PathBuf> = None;
+    let mut paths: Vec<&String> = Vec::new();
+    let mut index = 0_usize;
+    while let Some(arg) = args.get(index) {
+        match arg.as_str() {
+            "--checksums-out" => {
+                index = index.saturating_add(1);
+                let Some(path) = args.get(index) else {
+                    eprintln!("error: --checksums-out requires a file path");
+                    return ExitCode::from(2);
+                };
+                if checksums_out.is_some() {
+                    eprintln!("error: --checksums-out may be given at most once");
+                    return ExitCode::from(2);
+                }
+                checksums_out = Some(PathBuf::from(path));
+            }
+            _ if arg.starts_with('-') => {
+                eprintln!("error: unknown option {arg}");
+                return ExitCode::from(2);
+            }
+            _ => paths.push(arg),
+        }
+        index = index.saturating_add(1);
+    }
+    let [left, right] = paths.as_slice() else {
+        eprintln!(
+            "usage: pqvcs-build-firewall compare-builds [--checksums-out <path>] <record-a> <record-b>"
+        );
         return ExitCode::from(2);
     };
     let load = |path: &String| {
@@ -31,6 +59,27 @@ fn compare_builds_command(paths: &[String]) -> ExitCode {
     };
     match compare_builds(&left, &right) {
         Ok(release) => {
+            if let Some(path) = checksums_out {
+                if let Some(parent) = path
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                {
+                    if let Err(error) = fs::create_dir_all(parent) {
+                        eprintln!(
+                            "reproducibility: ERROR (failed to create directory {}: {error})",
+                            parent.display()
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                }
+                if let Err(error) = fs::write(&path, release.to_sha256sums()) {
+                    eprintln!(
+                        "reproducibility: ERROR (failed to write checksums to {}: {error})",
+                        path.display()
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
             println!(
                 "reproducibility: PASS ({} artifacts identical)",
                 release.artifacts.len()
