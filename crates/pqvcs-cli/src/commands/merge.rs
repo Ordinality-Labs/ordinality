@@ -73,7 +73,7 @@ pub fn merge(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
 /// prompting deterministically without allocating a platform PTY.
-#[cfg(any(test, feature = "test-utils"))]
+#[cfg(any(test, debug_assertions))]
 pub fn merge_with_terminal_for_test(
     args: &MergeArgs,
     ctx: &RunContext,

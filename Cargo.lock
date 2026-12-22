@@ -773,7 +773,6 @@ dependencies = [
  "fs-mac-unicode",
  "getrandom 0.4.3",
  "hex",
- "pqvcs-cli",
  "pqvcs-dev-feature-unify",
  "pqvcs-hosted-net",
  "pqvcs-kernel",
@@ -1079,6 +1078,10 @@ dependencies = [
  "thiserror",
  "zeroize",
 ]
+
+[[package]]
+name = "pqvcs-test-git-shim"
+version = "0.1.0"
 
 [[package]]
 name = "pqvcs-wire"
