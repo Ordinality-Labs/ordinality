@@ -27,6 +27,7 @@ compile_error!(
 );
 
 pub mod artifact;
+pub mod atomic_rename;
 pub mod chunk;
 pub mod clock;
 pub mod crypto;
