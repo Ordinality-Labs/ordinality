@@ -12,7 +12,9 @@
 #                                       actions=<bool>, tier=<tier>, and
 #                                       affected_crates=<csv> to GITHUB_OUTPUT;
 #                                       in check mode, deps=true promotes rust=true
-#                                       so policy checks run)
+#                                       so policy checks run, and fault, no_default,
+#                                       e5, linux_secondary_lanes, and
+#                                       windows_secondary_lanes are also emitted)
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
 #                                       Reads newline-delimited paths from stdin and prints
 #                                       rust=<bool>, deps=<bool>, actions=<bool>,
@@ -126,7 +128,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|.githooks/*|scripts/ci-scope.sh|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check-cli-docs-coverage.py|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/repro.yml|.github/workflows/bencher.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml)
+            scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|.githooks/*|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check-cli-docs-coverage.py|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/repro.yml|.github/workflows/bencher.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml)
                 automation=true
                 path_automation=true
                 ;;
@@ -162,7 +164,7 @@ classify_paths() {
                     path_rust=true
                     ;;
                 .github/workflows/*|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|LICENSE*|NOTICE|.gitignore|.mergify.yml|\
-                .githooks/*|scripts/ci-scope.sh|scripts/privacy-guard.py|scripts/check-action-pins.py|scripts/install-hooks.*|scripts/install-ord.sh|\
+                .githooks/*|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/privacy-guard.py|scripts/check-action-pins.py|scripts/install-hooks.*|scripts/install-ord.sh|\
                 scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\
                 scripts/experiment-2*|scripts/evidence-gate.*|scripts/final-unresolved-items-register.*|scripts/independent-acceptance.*|scripts/onramp-action-test.sh|scripts/public-release-gate.*|scripts/repro-record.ps1|scripts/update-third-party-notice.py|scripts/verifier-admission-checkpoint.*|\
                 .github/codeql/codeql-config.yml|.github/dependabot.yml|.github/hooks/entire.json|.gitleaks.toml|actions/sign/*|\
@@ -276,13 +278,29 @@ resolve_main_push_base() {
     printf '%s\n' "$resolved"
 }
 
+build_json_array() {
+    local first=true
+    local item
+    printf '['
+    for item in "$@"; do
+        if [[ "$first" == true ]]; then
+            first=false
+        else
+            printf ','
+        fi
+        printf '"%s"' "$item"
+    done
+    printf ']'
+}
+
 rust=true
 deps=true
 actions=true
 tier=high-risk-core
 affected_crates=""
+changed=""
+can_scope_secondary=false
 if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; then
-    changed=""
     can_diff=true
     repo="${GH_REPO:-${GITHUB_REPOSITORY:-}}"
 
@@ -348,6 +366,9 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         affected_crates=""
     else
         classify_paths "$changed"
+        if [[ "${EVENT_NAME:-}" == "pull_request" && "$can_diff" == true ]]; then
+            can_scope_secondary=true
+        fi
     fi
 fi
 
@@ -356,8 +377,74 @@ if [[ "$mode" == "check" && "$deps" == "true" ]]; then
     gha_rust=true
 fi
 
-echo "Changed scope (mode=$mode): rust=$gha_rust actions=$actions tier=$tier affected_crates=$affected_crates"
-echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
-echo "actions=$actions" >> "$GITHUB_OUTPUT"
-echo "tier=$tier" >> "$GITHUB_OUTPUT"
-echo "affected_crates=$affected_crates" >> "$GITHUB_OUTPUT"
+if [[ "$mode" == "check" ]]; then
+    if [[ "$gha_rust" != "true" ]]; then
+        fault=false
+        no_default=false
+        e5=false
+    else
+        fault=true
+        no_default=true
+        e5=true
+        if [[ "$can_scope_secondary" == true ]]; then
+            script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+            graph_helper="${script_dir}/ci-scope-graph.py"
+            py_bin=""
+            if command -v python3 >/dev/null 2>&1; then
+                py_bin="python3"
+            elif command -v python >/dev/null 2>&1; then
+                py_bin="python"
+            fi
+            if [[ -n "$py_bin" && -f "$graph_helper" ]]; then
+                if graph_out="$(printf '%s\n' "$changed" | "$py_bin" "$graph_helper" --repo-root "$PWD" 2>/dev/null)"; then
+                    parsed_fault=""
+                    parsed_no_default=""
+                    parsed_e5=""
+                    while IFS='=' read -r k v; do
+                        v="${v%$'\r'}"
+                        case "$k" in
+                            fault) parsed_fault="$v" ;;
+                            no_default) parsed_no_default="$v" ;;
+                            e5) parsed_e5="$v" ;;
+                        esac
+                    done <<< "$graph_out"
+                    if [[ ( "$parsed_fault" == "true" || "$parsed_fault" == "false" ) &&
+                          ( "$parsed_no_default" == "true" || "$parsed_no_default" == "false" ) &&
+                          ( "$parsed_e5" == "true" || "$parsed_e5" == "false" ) ]]; then
+                        fault="$parsed_fault"
+                        no_default="$parsed_no_default"
+                        e5="$parsed_e5"
+                    fi
+                fi
+            fi
+        fi
+    fi
+
+    linux_lanes=()
+    [[ "$no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend")
+    [[ "$fault" == "true" ]] && linux_lanes+=("FaultInjection")
+    [[ "$e5" == "true" ]] && linux_lanes+=("E5")
+    linux_secondary_lanes="$(build_json_array "${linux_lanes[@]}")"
+
+    windows_lanes=()
+    [[ "$no_default" == "true" ]] && windows_lanes+=("NoDefaultTests")
+    [[ "$e5" == "true" ]] && windows_lanes+=("E5")
+    windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
+
+    echo "Changed scope (mode=$mode): rust=$gha_rust actions=$actions tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
+    echo "actions=$actions" >> "$GITHUB_OUTPUT"
+    echo "tier=$tier" >> "$GITHUB_OUTPUT"
+    echo "affected_crates=$affected_crates" >> "$GITHUB_OUTPUT"
+    echo "fault=$fault" >> "$GITHUB_OUTPUT"
+    echo "no_default=$no_default" >> "$GITHUB_OUTPUT"
+    echo "e5=$e5" >> "$GITHUB_OUTPUT"
+    echo "linux_secondary_lanes=$linux_secondary_lanes" >> "$GITHUB_OUTPUT"
+    echo "windows_secondary_lanes=$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
+else
+    echo "Changed scope (mode=$mode): rust=$gha_rust actions=$actions tier=$tier affected_crates=$affected_crates"
+    echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
+    echo "actions=$actions" >> "$GITHUB_OUTPUT"
+    echo "tier=$tier" >> "$GITHUB_OUTPUT"
+    echo "affected_crates=$affected_crates" >> "$GITHUB_OUTPUT"
+fi
