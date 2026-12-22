@@ -138,6 +138,8 @@ fn operation_request(run_id: &str, case: &str) -> OperationRequest {
                 amount: 1,
                 limit: 2,
             }],
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         },
     }
 }
@@ -165,6 +167,8 @@ fn baseline_request(run_id: &str, subject: &[u8]) -> OperationRequest {
                 amount: 1,
                 limit: 2,
             }],
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         },
     }
 }
@@ -277,6 +281,24 @@ fn snapshot(
         })
         .collect();
 
+    let journal_rows = client
+        .query(
+            "SELECT sequence,payload FROM pqvcs_hosted_store.journal WHERE scope_key=$1 AND subject=$2 ORDER BY sequence",
+            &[&&scope_key[..], &subject],
+        )
+        .expect("read journal rows");
+    let journal: Vec<Value> = journal_rows
+        .iter()
+        .map(|row| {
+            let sequence: Vec<u8> = row.get(0);
+            let payload: Vec<u8> = row.get(1);
+            json!({
+                "sequence": decode_u64(&sequence),
+                "payloadSha384": digest_hex(&payload),
+            })
+        })
+        .collect();
+
     let fence_sequence = client
         .query_one(
             "SELECT last_value,is_called FROM pqvcs_hosted_store.fence_seq",
@@ -286,6 +308,7 @@ fn snapshot(
 
     json!({
         "state": {"rowCount": state.len(), "rows": state},
+        "journal": {"rowCount": journal.len(), "rows": journal},
         "audit": {"rowCount": audit.len(), "rows": audit},
         "outbox": {"rowCount": outbox.len(), "rows": outbox},
         "intent": {"rowCount": intents.len(), "rows": intents},
