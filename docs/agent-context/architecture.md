@@ -6,24 +6,24 @@
 - `crates/pqvcs-sign/` - signing CLI and signature operations.
 - `crates/pqvcs-keystore/` - key storage and key lifecycle.
 - `crates/pqvcs-cli/` - `ord` command orchestration, repository, working copy, Git bridge.
-- `crates/pqvcs-server-core/` - sans-I/O server composition facade and shared domain re-exports.
-- `crates/pqvcs-server-admission/` - sans-I/O admission and landing policy logic.
-- `crates/pqvcs-server-concealment/` - sans-I/O concealment and visibility logic.
-- `crates/pqvcs-server-foundation/` - sans-I/O server foundation types and helpers.
-- `crates/pqvcs-server-governance/` - sans-I/O governance and key-policy logic.
-- `crates/pqvcs-server-hosted/` - sans-I/O hosted-service protocol and dispatch logic.
-- `crates/pqvcs-server-identity/` - sans-I/O server identity and signer verification logic.
-- `crates/pqvcs-server-ops/` - sans-I/O server operation processing and reconciliation logic.
-- `crates/pqvcs-server-proofs/` - sans-I/O proof composition, checkpoints, and witness verification logic.
+- `crates/pqvcs-wire/` - sans-I/O portable wire, policy, enrollment, and proof-carrying change codecs and verifiers.
+- `crates/pqvcs-wire-test-support/` - dev-only independent byte encoders for `pqvcs-wire` and `pqvcs-server-core` tests.
+- `crates/pqvcs-server-admission/` - sans-I/O server admission, object transfer, status routing, fault runners, and release closure.
+- `crates/pqvcs-server-concealment/` - sans-I/O server concealment ACL and borrow-checked `ScopePermit`.
+- `crates/pqvcs-server-foundation/` - sans-I/O server foundation types: identities, time, record codec, wire constants, config, seams, and storage.
+- `crates/pqvcs-server-governance/` - sans-I/O server governance workflows: reviews, carry-forward, holds, conflict resolution, detectors, and harnesses.
+- `crates/pqvcs-server-hosted/` - sans-I/O server hosted archive, exit, review, scope, backup, disposal, tombstones, and stop observation.
+- `crates/pqvcs-server-identity/` - sans-I/O server identity replay, certificates, signing, delegations, and hard authorization.
+- `crates/pqvcs-server-ops/` - sans-I/O server foundation-only operations: CAS, envelopes, merge, quota, holds, hosted incident, and operations.
+- `crates/pqvcs-server-proofs/` - sans-I/O server proof composition, change proofs, offline bundles, merkle projection, and witness quorum.
+- `crates/pqvcs-server-core/` - sans-I/O server core compatibility facade re-exporting extracted domain crates.
 - `crates/pqvcs-server-error/` - shared server error types.
 - `crates/pqvcs-server-qualification/` - server qualification contracts.
-- `crates/pqvcs-wire/` - shared wire protocol encoding and framing primitives.
-- `crates/pqvcs-wire-test-support/` - dev-only independent byte encoders for `pqvcs-wire` and `pqvcs-server-core` tests.
 - `crates/pqvcs-server-sim/` - integration simulation and scenarios.
-- `crates/pqvcs-nextest-adapter-common/` - shared nextest adapter execution and parsing helpers.
 - `crates/pqvcs-hosted-net/` - mTLS 1.3 hosted transport layer.
 - `crates/pqvcs-hosted-store/` - fenced PostgreSQL hosted store and custody adapters.
 - `crates/pqvcs-hosted-service/` - hosted service dispatch, admission, and standalone daemon binaries.
+- `crates/pqvcs-nextest-adapter-common/` - shared cargo-nextest subprocess runner and JSON evidence parsers for qualification adapters.
 - `crates/pqvcs-evidence-gate-adapter/` - strict JSON evidence and handoff adapters.
 - `crates/pqvcs-feature-qualification-adapter/` - feature qualification executable adapter.
 - `crates/pqvcs-e5-test-adapter/` - E5 test lane adapter.
