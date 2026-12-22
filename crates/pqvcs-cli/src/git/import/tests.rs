@@ -992,6 +992,12 @@ fn fast_files_state_and_shallow_commits_reject_oversized_and_non_regular_files()
             Err(CliError::GitData(_))
         ));
         fs::remove_file(&shallow_path).unwrap();
+
+        // Symlinked .git directory -> fast_files_state returns None.
+        let moved_git = root(&f).join("moved-git");
+        fs::rename(root(&f).join(".git"), &moved_git).unwrap();
+        symlink(&moved_git, root(&f).join(".git")).unwrap();
+        assert!(fast_files_state(&f.repo, ObjectFormat::Sha1).is_none());
     }
 }
 

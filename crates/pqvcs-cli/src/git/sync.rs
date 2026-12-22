@@ -1629,6 +1629,7 @@ fn export_once(
     expected: Option<&GitState>,
     carried_deletions: &BTreeSet<Vec<u8>>,
 ) -> Result<AttemptOutcome, AttemptError> {
+    super::colocate::validate_dot_git(repo.root())?;
     let git = match Git::find(repo.root()) {
         Ok(git) => git,
         Err(unavailable) => {
@@ -2243,6 +2244,7 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
     if !marker_exists(repo) {
         return Ok(());
     }
+    super::colocate::validate_dot_git(repo.root())?;
     let git = match Git::find(repo.root()) {
         Ok(git) => git,
         Err(unavailable) => {
