@@ -186,7 +186,7 @@ pub fn check_object(encoded: &[u8]) -> Result<ObjectKind, DecodeError> {
         Tree::decode(encoded).map(|_| ObjectKind::Tree)
     } else if has_tag(Change::TAG) {
         Change::decode(encoded).map(|_| ObjectKind::Change)
-    } else if has_tag(View::TAG) {
+    } else if has_tag(View::TAG) || has_tag(DomainTag::VIEW_V2) {
         View::decode(encoded).map(|_| ObjectKind::View)
     } else if has_tag(Conflict::TAG) {
         Conflict::decode(encoded).map(|_| ObjectKind::Conflict)
