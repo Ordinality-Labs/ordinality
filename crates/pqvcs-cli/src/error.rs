@@ -130,6 +130,9 @@ pub enum CliError {
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord rehearse` was given an argument it cannot use.
+    #[error("{0}")]
+    Rehearse(String),
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
@@ -264,6 +267,7 @@ impl CliError {
             Self::Resolve(_) => "resolve_error",
             Self::Integrate(_) => "integration_error",
             Self::Tag(_) => "tag_error",
+            Self::Rehearse(_) => "rehearse_error",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
