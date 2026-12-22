@@ -15,6 +15,7 @@ use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::revset::{self, NoAuthorContext};
+use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge::{self, TreeMergeResult};
 
 /// Maximum recursion depth for virtual merge-base construction during
@@ -116,12 +117,12 @@ pub(crate) fn resolve_single(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<O
 /// Refuses to integrate a revision whose tree already contains an unresolved
 /// [`EntryKind::Conflict`](pqvcs_kernel::history::EntryKind::Conflict).
 pub(crate) fn ensure_no_existing_conflicts(
-    repo: &Repo,
+    cache: &mut TreeCache<'_>,
     rev_id: &ObjectId,
     change: &Change,
     verb: &str,
 ) -> Result<(), CliError> {
-    if let Some(path) = tree_merge::first_conflict_path(repo.store(), &change.tree)? {
+    if let Some(path) = tree_merge::first_conflict_path_with_cache(cache, &change.tree)? {
         return Err(CliError::Integrate(format!(
             "cannot {verb} revision {} because it contains an unresolved conflict at {}; run 'ord resolve' first",
             rev_prefix(rev_id),
@@ -276,14 +277,16 @@ pub(crate) fn find_lcas(
 ///   to deterministic selection if recursion exceeds `MAX_VIRTUAL_BASE_DEPTH`.
 pub(crate) fn merge_base_tree(
     repo: &Repo,
+    cache: &mut TreeCache<'_>,
     a: &ObjectId,
     b: &ObjectId,
 ) -> Result<ObjectId, CliError> {
-    merge_base_tree_depth(repo, a, b, 0)
+    merge_base_tree_depth(repo, cache, a, b, 0)
 }
 
 fn merge_base_tree_depth(
     repo: &Repo,
+    cache: &mut TreeCache<'_>,
     a: &ObjectId,
     b: &ObjectId,
     depth: usize,
@@ -299,10 +302,11 @@ fn merge_base_tree_depth(
     let mut acc_tree = load_change(repo, first)?.tree;
     let mut acc_rev = first.clone();
     for next_lca in lcas.iter().skip(1) {
-        let sub_base = merge_base_tree_depth(repo, &acc_rev, next_lca, depth.saturating_add(1))?;
+        let sub_base =
+            merge_base_tree_depth(repo, cache, &acc_rev, next_lca, depth.saturating_add(1))?;
         let next_tree = load_change(repo, next_lca)?.tree;
-        let merged = tree_merge::merge_trees(
-            repo.store(),
+        let merged = tree_merge::merge_trees_with_cache(
+            cache,
             repo.config().hash,
             &sub_base,
             &acc_tree,
@@ -321,6 +325,7 @@ fn merge_base_tree_depth(
 /// - 2+ parents: sequentially merges parent trees using their merge bases
 pub(crate) fn parents_tree(
     repo: &Repo,
+    cache: &mut TreeCache<'_>,
     parents: &[ObjectId],
     origin: ConflictOrigin,
 ) -> Result<TreeMergeResult, CliError> {
@@ -338,10 +343,10 @@ pub(crate) fn parents_tree(
             let mut acc_conflicts = Vec::new();
             let mut prev_rev = first.clone();
             for next in rest {
-                let base = merge_base_tree(repo, &prev_rev, next)?;
+                let base = merge_base_tree(repo, cache, &prev_rev, next)?;
                 let next_tree = load_change(repo, next)?.tree;
-                let merged = tree_merge::merge_trees(
-                    repo.store(),
+                let merged = tree_merge::merge_trees_with_cache(
+                    cache,
                     repo.config().hash,
                     &base,
                     &acc_tree,

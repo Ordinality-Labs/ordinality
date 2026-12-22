@@ -25,6 +25,7 @@ use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
+use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
 /// Arguments of `ord duplicate`.
@@ -140,6 +141,7 @@ fn compute_duplicate(
         ));
     }
 
+    let mut tree_cache = TreeCache::new(repo.store());
     let destinations = if args.destination.is_empty() {
         None
     } else {
@@ -151,7 +153,7 @@ fn compute_duplicate(
         }
         for dest_id in &dests {
             let dest_change = load_change(repo, dest_id)?;
-            ensure_no_existing_conflicts(repo, dest_id, &dest_change, "duplicate onto")?;
+            ensure_no_existing_conflicts(&mut tree_cache, dest_id, &dest_change, "duplicate onto")?;
         }
         Some(dests)
     };
@@ -161,7 +163,7 @@ fn compute_duplicate(
 
     for rev_id in &order {
         let change = load_change(repo, rev_id)?;
-        ensure_no_existing_conflicts(repo, rev_id, &change, "duplicate")?;
+        ensure_no_existing_conflicts(&mut tree_cache, rev_id, &change, "duplicate")?;
     }
 
     let now = SystemClock.now();
@@ -189,13 +191,20 @@ fn compute_duplicate(
             )
         };
 
-        let old_parent_tree = parents_tree(repo, &old_change.parents, ConflictOrigin::Rebase)?.tree;
-        let new_parent_res = parents_tree(repo, &new_parents, ConflictOrigin::Rebase)?;
+        let old_parent_tree = parents_tree(
+            repo,
+            &mut tree_cache,
+            &old_change.parents,
+            ConflictOrigin::Rebase,
+        )?
+        .tree;
+        let new_parent_res =
+            parents_tree(repo, &mut tree_cache, &new_parents, ConflictOrigin::Rebase)?;
         let (new_tree, conflicts) = if old_parent_tree == new_parent_res.tree {
             (old_change.tree.clone(), new_parent_res.conflicts)
         } else {
-            let merged = tree_merge::merge_trees(
-                repo.store(),
+            let merged = tree_merge::merge_trees_with_cache(
+                &mut tree_cache,
                 repo.config().hash,
                 &old_parent_tree,
                 &new_parent_res.tree,

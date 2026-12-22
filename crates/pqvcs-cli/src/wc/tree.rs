@@ -13,7 +13,7 @@ use crate::wc::state::Entry;
 
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 128 << 20;
-const MAX_DEPTH: usize = 256;
+pub(crate) const MAX_DEPTH: usize = 256;
 
 #[derive(Debug)]
 pub(crate) struct TreeBudget {
@@ -371,7 +371,7 @@ pub(crate) struct TreeDiffEntry {
     pub(crate) new: Option<Entry>,
 }
 
-enum EntryClass {
+pub(crate) enum EntryClass {
     ExpandedDir(Rc<Tree>),
     Leaf,
 }
@@ -411,6 +411,18 @@ impl<'a> TreeCache<'a> {
         }
     }
 
+    pub(crate) fn store(&self) -> &'a dyn ObjectStore {
+        self.store
+    }
+
+    /// Persists a newly constructed [`Tree`] to the backing store and caches it
+    /// so subsequent merges in the same operation do not re-read or re-decode it.
+    pub(crate) fn store_tree(&mut self, tree: Tree) -> Result<ObjectId, CliError> {
+        let id = self.store.put(&tree.encode()?)?;
+        self.trees.insert(id.clone(), Some(Rc::new(tree)));
+        Ok(id)
+    }
+
     /// Loads and caches a required [`Tree`] object, returning a decode error if
     /// the object is not a valid canonical tree.
     pub(crate) fn load(&mut self, id: &ObjectId) -> Result<Rc<Tree>, CliError> {
@@ -442,7 +454,7 @@ impl<'a> TreeCache<'a> {
         }
     }
 
-    fn classify_entry(&mut self, entry: &TreeEntry) -> Result<EntryClass, CliError> {
+    pub(crate) fn classify_entry(&mut self, entry: &TreeEntry) -> Result<EntryClass, CliError> {
         if entry.kind != EntryKind::Directory {
             return Ok(EntryClass::Leaf);
         }

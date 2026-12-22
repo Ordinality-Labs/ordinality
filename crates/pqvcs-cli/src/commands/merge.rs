@@ -26,6 +26,7 @@ use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
+use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
 /// Arguments of `ord merge`.
@@ -194,7 +195,8 @@ fn compute_merge(
                 let theirs_ancestors = revset::ancestors_of(repo, [theirs.clone()])?;
                 if theirs_ancestors.contains(ours) {
                     let theirs_change = load_change(repo, theirs)?;
-                    ensure_no_existing_conflicts(repo, theirs, &theirs_change, "merge")?;
+                    let mut tree_cache = TreeCache::new(repo.store());
+                    ensure_no_existing_conflicts(&mut tree_cache, theirs, &theirs_change, "merge")?;
                     let next_wc_change = Change {
                         id: ChangeId::random()?,
                         parents: vec![theirs.clone()],
@@ -230,9 +232,10 @@ fn compute_merge(
         ));
     }
 
+    let mut tree_cache = TreeCache::new(repo.store());
     for parent_id in &parents {
         let change = load_change(repo, parent_id)?;
-        ensure_no_existing_conflicts(repo, parent_id, &change, "merge")?;
+        ensure_no_existing_conflicts(&mut tree_cache, parent_id, &change, "merge")?;
     }
 
     // Sequentially 3-way merge all parents.
@@ -245,10 +248,10 @@ fn compute_merge(
     let mut prev_rev = first_parent.clone();
     let mut conflicted_paths: Vec<Vec<u8>> = Vec::new();
     for next_parent in parents.iter().skip(1) {
-        let base_tree = merge_base_tree(repo, &prev_rev, next_parent)?;
+        let base_tree = merge_base_tree(repo, &mut tree_cache, &prev_rev, next_parent)?;
         let next_tree = load_change(repo, next_parent)?.tree;
-        let merged = tree_merge::merge_trees(
-            repo.store(),
+        let merged = tree_merge::merge_trees_with_cache(
+            &mut tree_cache,
             repo.config().hash,
             &base_tree,
             &acc_tree,
