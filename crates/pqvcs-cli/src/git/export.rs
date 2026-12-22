@@ -1224,7 +1224,7 @@ pub(crate) fn rehydrate_commits(
                     .map_err(KernelError::from)
             })
             .transpose()?;
-        let parent_sor = match change.parents.first() {
+        let parent_ord = match change.parents.first() {
             Some(id) => match load::<Change>(repo, id) {
                 Ok(parent_change) => Some(parent_change.tree),
                 Err(CliError::Kernel(KernelError::NotFound(_))) => None,
@@ -1233,11 +1233,11 @@ pub(crate) fn rehydrate_commits(
             None => None,
         };
         let parent = first_parent_git_tree.map(|git| ParentDir {
-            sor: parent_sor.clone(),
+            ord: parent_ord.clone(),
             git,
         });
         let attrs = Attributes::from_tree(repo, &change.tree, cfg)?;
-        let parent_attrs = match parent.as_ref().and_then(|parent| parent.sor.as_ref()) {
+        let parent_attrs = match parent.as_ref().and_then(|parent| parent.ord.as_ref()) {
             Some(tree) => match Attributes::from_tree(repo, tree, cfg) {
                 Ok(parent_attrs) => Some(parent_attrs),
                 Err(CliError::Kernel(KernelError::NotFound(_))) => None,
