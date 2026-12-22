@@ -664,6 +664,8 @@ class CiScopeTest(unittest.TestCase):
                 "scripts/naming-guard.py",
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -671,6 +673,8 @@ class CiScopeTest(unittest.TestCase):
                 },
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -681,6 +685,8 @@ class CiScopeTest(unittest.TestCase):
                 "scripts/naming-guard-baseline.json",
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -688,6 +694,8 @@ class CiScopeTest(unittest.TestCase):
                 },
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
