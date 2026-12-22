@@ -441,6 +441,40 @@ fn mutant_inactive_scope_purpose_expiry_and_bad_pop_are_refused() {
 }
 
 #[test]
+fn mutant_legacy_sor_enroll_pop_context_is_refused() {
+    assert_eq!(POP_CONTEXT, b"ord/enroll-pop/1\0");
+    let (typed, public, key) = typed_key();
+    let (scope, valid_sig, canonical_input) = proof(30, &typed, &public);
+    assert!(canonical_input.starts_with(b"ord/enroll-pop/1\0"));
+
+    let mut legacy_input = b"sor/enroll-pop/1\0".to_vec();
+    legacy_input.extend_from_slice(&canonical_input[POP_CONTEXT.len()..]);
+    let legacy_sig = mac(ALG_STRICT, &public, &legacy_input);
+
+    let mut roster = TestRoster::default();
+    roster
+        .keys
+        .insert(key, facts(30, key, LineageStatus::Active));
+
+    let valid_proof = FirstLandProof {
+        scope,
+        lookup_typed_pk: &typed,
+        pop_signature: &valid_sig,
+    };
+    assert!(evaluate_first_land(&state(), &roster, &valid_proof, &TestVerifier).is_ok());
+
+    let legacy_proof = FirstLandProof {
+        scope,
+        lookup_typed_pk: &typed,
+        pop_signature: &legacy_sig,
+    };
+    assert_eq!(
+        evaluate_first_land(&state(), &roster, &legacy_proof, &TestVerifier),
+        Err(EnrollmentPinError::PopInvalid { key })
+    );
+}
+
+#[test]
 fn mutant_unconfirmed_tofu_blocks_first_land_before_roster_or_pop_uses_authority() {
     let (typed, public, key) = typed_key();
     let (scope, signature, _) = proof(30, &typed, &public);
