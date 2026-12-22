@@ -23,10 +23,10 @@ use pqvcs_hosted_net::{
     ServiceHandler, TransportError, MAX_PAYLOAD_BYTES,
 };
 use pqvcs_hosted_store::HostedStateStore;
-use pqvcs_server_core::change_proof::sha384;
-use pqvcs_server_core::hosted_enrollment::HostedScope as CoreScope;
-use pqvcs_server_core::hosted_scope::{HostedCaller, HostedOperation, HostedScopeService};
-use pqvcs_server_core::time::TimeIntervalMs;
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_scope::{HostedCaller, HostedOperation, HostedScopeService};
+use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 
 use crate::admission::{
     ControlCredential, ScopedAdmissionReceipt, ScopedAdmissionRequest, ScopedServiceAdmission,
