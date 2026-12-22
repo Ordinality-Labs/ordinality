@@ -659,6 +659,7 @@ mod tests {
                 operations: 4,
                 signers: Vec::new(),
                 objects: 12,
+                object_counts: super::verify::ObjectKindCounts::default(),
                 not_decoded: 0,
                 report: ReadReport {
                     unrecovered_tail_bytes: 0,

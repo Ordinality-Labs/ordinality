@@ -366,6 +366,7 @@ mod tests {
             normalization: crate::wc::portable::Normalization::None,
             max_new_file_size: crate::repo::DEFAULT_MAX_NEW_FILE_SIZE,
             git_provenance_trailers: crate::repo::DEFAULT_GIT_PROVENANCE_TRAILERS,
+            mergetool: None,
             pre_save_hook: None,
             git_pre_commit_hook: false,
         }
