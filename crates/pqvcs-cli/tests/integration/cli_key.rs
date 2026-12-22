@@ -13,7 +13,7 @@ use pqvcs_kernel::history::{ChangeId, EntryKind};
 use pqvcs_kernel::record::{op_type, PublicKeyFile};
 
 use crate::common::fixture::{Built, By, Hist, Item};
-use crate::common::{ok_output as ok, Sor};
+use crate::common::{ok_output as ok, OrdHarness};
 
 fn stdout(out: &Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
@@ -25,7 +25,7 @@ fn stderr(out: &Output) -> String {
 
 #[test]
 fn export_and_trust_across_two_devices_installs_signer_and_lists_json() {
-    let laptop = Sor::new("key-export-laptop");
+    let laptop = OrdHarness::new("key-export-laptop");
     ok(laptop.run(["init", "--no-git"]));
 
     // Export device public key to a file and to stdout; both must match and
@@ -46,7 +46,7 @@ fn export_and_trust_across_two_devices_installs_signer_and_lists_json() {
     assert_eq!(by_id.stdout, file_bytes);
 
     // Desktop initializes its own repository and trusts laptop's exported key.
-    let desktop = Sor::new("key-trust-desktop");
+    let desktop = OrdHarness::new("key-trust-desktop");
     ok(desktop.run(["init", "--no-git"]));
     let trust_out = ok(desktop.run([
         "key",
@@ -192,7 +192,7 @@ fn labels_appear_across_log_who_annotate_blame_and_verify_with_escaping() {
 
 #[test]
 fn local_store_overrides_global_label_and_trust() {
-    let sor = Sor::new("key-precedence");
+    let sor = OrdHarness::new("key-precedence");
     ok(sor.run(["init", "--no-git"]));
 
     // Extract active device Key_ID from `ord who`.
@@ -235,7 +235,7 @@ fn local_store_overrides_global_label_and_trust() {
 
 #[test]
 fn untrust_keeps_signer_file_and_verify_trusted_only_checks_device_and_agent_delegators() {
-    let sor = Sor::new("key-trusted-only");
+    let sor = OrdHarness::new("key-trusted-only");
     let mut h = Hist::new(&sor.work(), HashAlgorithm::Sha384, Profile::Default);
     h.init();
 
