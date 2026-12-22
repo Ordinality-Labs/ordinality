@@ -5,10 +5,9 @@ use std::ffi::OsStr;
 
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{EntryKind, MultiConflict, Tree, View};
+use pqvcs_kernel::history::{EntryKind, MultiConflict, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
@@ -35,7 +34,7 @@ use crate::wc::conflict;
 use crate::wc::portable::portability_warnings;
 use crate::wc::scan::{self, Warning};
 use crate::wc::state::{Entry, PathState, WcState};
-use crate::wc::tree::{flatten, EmptyDirs};
+use crate::wc::tree::{EmptyDirs, TreeCache, TreeDiffEntry};
 
 /// Snapshots the working copy and shows what changed.
 pub fn status(ctx: &RunContext) -> Result<(), CliError> {
@@ -109,30 +108,16 @@ fn render_status(
     ))?;
     let view = load_view(repo.store(), view_id)?;
     let change = load_change(repo.store(), &view.working_copy)?;
-    let current_tree = load_tree(repo, &change.tree)?;
-    let (parent_revision, parent_tree) = match change.parents.first() {
+    let (parent_revision, parent_tree_id) = match change.parents.first() {
         Some(parent) => {
             let parent_change = load_change(repo.store(), parent)?;
-            (Some(parent.clone()), load_tree(repo, &parent_change.tree)?)
+            (Some(parent.clone()), Some(parent_change.tree))
         }
-        None => (None, Tree::empty()),
+        None => (None, None),
     };
-    let mut parent_entries = BTreeMap::new();
-    flatten(
-        repo.store(),
-        &parent_tree,
-        &mut parent_entries,
-        None,
-        EmptyDirs::Omit,
-    )?;
+    let mut cache = TreeCache::new(repo.store());
     let mut current_entries = BTreeMap::new();
-    flatten(
-        repo.store(),
-        &current_tree,
-        &mut current_entries,
-        None,
-        EmptyDirs::Omit,
-    )?;
+    cache.flatten(&change.tree, &mut current_entries, None, EmptyDirs::Omit)?;
     let git = observe_git(repo, idx, bridge)?;
     let mut lazy_attrs = match &git {
         Some(GitObservation::Active { config, .. }) => {
@@ -140,7 +125,6 @@ fn render_status(
         }
         _ => None,
     };
-    let changes = changed_paths(repo, &parent_entries, &current_entries, lazy_attrs.as_mut())?;
     let loaded_state;
     let state = match bridge.wc_state() {
         Some(state) => state,
@@ -149,13 +133,27 @@ fn render_status(
             &loaded_state
         }
     };
+    let changes = match parent_tree_id.as_ref() {
+        Some(parent_id) if parent_id == &change.tree => Vec::new(),
+        Some(parent_id) => {
+            let diff = cache.diff_trees(parent_id, &change.tree)?;
+            changed_paths_from_diff(repo, &mut cache, diff, lazy_attrs.as_mut())?
+        }
+        None => current_entries
+            .keys()
+            .map(|path| PathChange {
+                path: path.clone(),
+                kind: PathChangeKind::Added,
+            })
+            .collect(),
+    };
     let conflicts: Vec<(&Vec<u8>, &Entry)> = current_entries
         .iter()
         .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
         .collect();
     let tree_paths: Vec<&[u8]> = current_entries.keys().map(Vec::as_slice).collect();
     let portable = portability_warnings(repo.root(), &tree_paths);
-    let rescues = rescue_entries(repo, idx)?;
+    let rescues = rescue_entries(repo, idx, &mut cache)?;
 
     let wc_change_full = change.id.render();
     let mut visible_changes: Vec<&str> = vec![wc_change_full.as_str()];
@@ -400,9 +398,12 @@ impl<'a> LazyStatusAttributes<'a> {
         }
     }
 
-    fn get(&mut self) -> Result<Option<(&Attributes, &GitConfig)>, CliError> {
+    fn get(
+        &mut self,
+        cache: &mut TreeCache<'_>,
+    ) -> Result<Option<(&Attributes, &GitConfig)>, CliError> {
         if self.loaded.is_none() {
-            self.loaded = Some(status_attributes(self.repo, self.tree, self.config)?);
+            self.loaded = Some(status_attributes(self.repo, cache, self.tree, self.config)?);
         }
         Ok(self
             .loaded
@@ -418,18 +419,15 @@ impl<'a> LazyStatusAttributes<'a> {
 /// line-endings label instead of failing.
 fn status_attributes(
     repo: &Repo,
+    cache: &mut TreeCache<'_>,
     tree: &ObjectId,
     config: &GitConfig,
 ) -> Result<Option<Attributes>, CliError> {
-    match Attributes::from_tree(repo, tree, config) {
+    match Attributes::from_tree_cached(repo, cache, tree, config) {
         Ok(attrs) => Ok(Some(attrs)),
         Err(CliError::Io { .. }) => Ok(None),
         Err(other) => Err(other),
     }
-}
-
-fn load_tree(repo: &Repo, id: &ObjectId) -> Result<Tree, CliError> {
-    Ok(Tree::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
 /// Upstream tracking status for the attached Git branch.
@@ -898,6 +896,59 @@ impl PathChange {
     }
 }
 
+fn classify_path_change(
+    repo: &Repo,
+    cache: &mut TreeCache<'_>,
+    path: &[u8],
+    before: Option<&Entry>,
+    after: Option<&Entry>,
+    git: Option<&mut LazyStatusAttributes<'_>>,
+) -> Result<Option<PathChangeKind>, CliError> {
+    Ok(match (before, after) {
+        (None, Some(_)) => Some(PathChangeKind::Added),
+        (Some(_), None) => Some(PathChangeKind::Deleted),
+        (Some(old), Some(new)) if old.kind != new.kind => Some(PathChangeKind::KindChanged {
+            from: old.kind,
+            to: new.kind,
+        }),
+        (Some(old), Some(new)) if old.target != new.target => Some(PathChangeKind::Modified {
+            line_endings: line_endings(repo, cache, path, old, new, git)?,
+        }),
+        _ => None,
+    })
+}
+
+fn changed_paths_from_diff(
+    repo: &Repo,
+    cache: &mut TreeCache<'_>,
+    diff: BTreeMap<Vec<u8>, TreeDiffEntry>,
+    mut git: Option<&mut LazyStatusAttributes<'_>>,
+) -> Result<Vec<PathChange>, CliError> {
+    let mut out = Vec::new();
+    for (path, TreeDiffEntry { old, new }) in diff {
+        let before = match old {
+            Some(entry) if !cache.is_empty_dir_entry(&entry)? => Some(entry),
+            _ => None,
+        };
+        let after = match new {
+            Some(entry) if !cache.is_empty_dir_entry(&entry)? => Some(entry),
+            _ => None,
+        };
+        if let Some(kind) = classify_path_change(
+            repo,
+            cache,
+            &path,
+            before.as_ref(),
+            after.as_ref(),
+            git.as_deref_mut(),
+        )? {
+            out.push(PathChange { path, kind });
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
 fn changed_paths(
     repo: &Repo,
     parent: &BTreeMap<Vec<u8>, Entry>,
@@ -905,23 +956,17 @@ fn changed_paths(
     mut git: Option<&mut LazyStatusAttributes<'_>>,
 ) -> Result<Vec<PathChange>, CliError> {
     let paths: BTreeSet<Vec<u8>> = parent.keys().chain(current.keys()).cloned().collect();
+    let mut cache = TreeCache::new(repo.store());
     let mut out = Vec::new();
     for path in paths {
-        let before = parent.get(&path);
-        let after = current.get(&path);
-        let kind = match (before, after) {
-            (None, Some(_)) => Some(PathChangeKind::Added),
-            (Some(_), None) => Some(PathChangeKind::Deleted),
-            (Some(old), Some(new)) if old.kind != new.kind => Some(PathChangeKind::KindChanged {
-                from: old.kind,
-                to: new.kind,
-            }),
-            (Some(old), Some(new)) if old.target != new.target => Some(PathChangeKind::Modified {
-                line_endings: line_endings(repo, &path, old, new, git.as_deref_mut())?,
-            }),
-            _ => None,
-        };
-        if let Some(kind) = kind {
+        if let Some(kind) = classify_path_change(
+            repo,
+            &mut cache,
+            &path,
+            parent.get(&path),
+            current.get(&path),
+            git.as_deref_mut(),
+        )? {
             out.push(PathChange { path, kind });
         }
     }
@@ -930,6 +975,7 @@ fn changed_paths(
 
 fn line_endings(
     repo: &Repo,
+    cache: &mut TreeCache<'_>,
     path: &[u8],
     old: &Entry,
     new: &Entry,
@@ -949,7 +995,7 @@ fn line_endings(
         return Ok(LineEndings::No);
     }
     if let Some(lazy) = git {
-        if let Some((attrs, config)) = lazy.get()? {
+        if let Some((attrs, config)) = lazy.get(cache)? {
             if clean_removes_difference(attrs, config, path, &before, &after) == Some(true) {
                 return Ok(LineEndings::GitIgnoresOnly);
             }
@@ -1006,7 +1052,11 @@ fn kind_name(kind: EntryKind) -> &'static str {
     }
 }
 
-fn rescue_entries(repo: &Repo, idx: &OpIndex) -> Result<Vec<(usize, String)>, CliError> {
+fn rescue_entries(
+    repo: &Repo,
+    idx: &OpIndex,
+    cache: &mut TreeCache<'_>,
+) -> Result<Vec<(usize, String)>, CliError> {
     let mut out = Vec::new();
     for op in idx.ops().iter().filter(|op| op.op_type == op_type::RESCUE) {
         for revision in &op.created {
@@ -1015,25 +1065,9 @@ fn rescue_entries(repo: &Repo, idx: &OpIndex) -> Result<Vec<(usize, String)>, Cl
                 Some(input_view) => {
                     let before_view = load_view(repo.store(), input_view)?;
                     let before_change = load_change(repo.store(), &before_view.working_copy)?;
-                    let before_tree = load_tree(repo, &before_change.tree)?;
-                    let rescue_tree = load_tree(repo, &change.tree)?;
-                    let mut before = BTreeMap::new();
-                    flatten(
-                        repo.store(),
-                        &before_tree,
-                        &mut before,
-                        None,
-                        EmptyDirs::Omit,
-                    )?;
-                    let mut after = BTreeMap::new();
-                    flatten(
-                        repo.store(),
-                        &rescue_tree,
-                        &mut after,
-                        None,
-                        EmptyDirs::Omit,
-                    )?;
-                    changed_entry_count(&before, &after)
+                    let mut changed = BTreeSet::new();
+                    cache.diff_paths_into(&before_change.tree, &change.tree, &mut changed)?;
+                    changed.len()
                 }
                 None => 0,
             };
@@ -1041,17 +1075,6 @@ fn rescue_entries(repo: &Repo, idx: &OpIndex) -> Result<Vec<(usize, String)>, Cl
         }
     }
     Ok(out)
-}
-
-fn changed_entry_count(
-    before: &BTreeMap<Vec<u8>, Entry>,
-    after: &BTreeMap<Vec<u8>, Entry>,
-) -> usize {
-    let paths: BTreeSet<Vec<u8>> = before.keys().chain(after.keys()).cloned().collect();
-    paths
-        .iter()
-        .filter(|path| before.get(path.as_slice()) != after.get(path.as_slice()))
-        .count()
 }
 
 fn revision_prefix(id: &ObjectId) -> String {
