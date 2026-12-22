@@ -11,8 +11,7 @@ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use pqvcs_server_core::rec_codec::HashAlg;
 use pqvcs_server_core::{
     verify_intake_response, BoundedStorageFs, ExactCutRequest, IndependentStopObservation,
-    IntakeChallenge, MonitorPins, StopObservationError, StopObservationSignFailure, StorageBounds,
-    VerifyError,
+    MonitorPins, StopObservationError, StopObservationSignFailure, StorageBounds, VerifyError,
 };
 use pqvcs_server_sim::SimFs;
 
@@ -34,18 +33,7 @@ fn cut_request(lo: u64, hi: u64, expires: u64) -> ExactCutRequest {
     }
 }
 
-fn challenge(request: &ExactCutRequest) -> IntakeChallenge {
-    IntakeChallenge {
-        lineage: request.lineage,
-        nonce: request.nonce,
-        note_digest32: request.note_digest32,
-        j_head: request.j_head.clone(),
-        cut_size: request.cut_size,
-        cut_root: request.cut_root.clone(),
-        policy: request.policy.clone(),
-        expires_ms: request.expires_ms,
-    }
-}
+use crate::common::operations::challenge;
 
 fn pins<'a>(fixture: &'a MonitorFixture, domain: [u8; 16]) -> MonitorPins<'a> {
     MonitorPins {
