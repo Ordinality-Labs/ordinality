@@ -21,7 +21,7 @@ use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::git::attributes::Attributes;
 use crate::git::binary::Git;
-use crate::git::config::{self, GitConfig};
+use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
 use crate::git::{colocate, index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
@@ -475,17 +475,10 @@ fn observe_git(
         return Ok(None);
     }
     colocate::validate_dot_git(repo.root())?;
-    let git = match bridge.take_git() {
-        Some(git) => git,
-        None => match Git::find(repo.root()) {
-            Ok(git) => git,
-            Err(unavailable) => return Ok(Some(GitObservation::Unavailable(unavailable.0))),
-        },
-    };
-    let config = match bridge.take_config() {
-        Some(config) => config,
-        None => match config::read(&git, repo) {
-            Ok(config) => config,
+    let (git, config) = match (bridge.take_git(), bridge.take_config()) {
+        (Some(git), Some(config)) => (git, config),
+        (Some(git), None) => match config::read(&git, repo) {
+            Ok(config) => (git, config),
             Err(CliError::GitOwnershipRefused(message)) => {
                 bridge.set_git(git);
                 return Ok(Some(GitObservation::OwnershipRefused(message)));
@@ -494,6 +487,23 @@ fn observe_git(
                 bridge.set_git(git);
                 return Err(error);
             }
+        },
+        (None, Some(config)) => match Git::find(repo.root()) {
+            Ok(git) => (git, config),
+            Err(unavailable) => {
+                bridge.set_config(config);
+                return Ok(Some(GitObservation::Unavailable(unavailable.0)));
+            }
+        },
+        (None, None) => match config::find_and_read(repo) {
+            Ok(FoundGitConfig::Ready(git, config)) => (git, *config),
+            Ok(FoundGitConfig::Unavailable(unavailable)) => {
+                return Ok(Some(GitObservation::Unavailable(unavailable.0)));
+            }
+            Err(CliError::GitOwnershipRefused(message)) => {
+                return Ok(Some(GitObservation::OwnershipRefused(message)));
+            }
+            Err(error) => return Err(error),
         },
     };
     let state = match bridge.git_state() {

@@ -249,20 +249,21 @@ fn git_wc_rules(
         };
         (git, cfg)
     } else {
-        let git = match ctx
+        let (git, cfg) = match ctx
             .as_deref_mut()
             .and_then(crate::commands::BridgeContext::take_git)
         {
-            Some(git) => git,
-            None => match Git::find(repo.root()) {
-                Ok(git) => git,
-                Err(_) => return Ok(rules),
+            Some(git) => match config::read(&git, repo) {
+                Ok(cfg) => (git, cfg),
+                Err(CliError::GitOwnershipRefused(_)) => return Ok(rules),
+                Err(error) => return Err(error),
             },
-        };
-        let cfg = match config::read(&git, repo) {
-            Ok(cfg) => cfg,
-            Err(CliError::GitOwnershipRefused(_)) => return Ok(rules),
-            Err(error) => return Err(error),
+            None => match config::find_and_read(repo) {
+                Ok(config::FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
+                Ok(config::FoundGitConfig::Unavailable(_))
+                | Err(CliError::GitOwnershipRefused(_)) => return Ok(rules),
+                Err(error) => return Err(error),
+            },
         };
         rules.symlinks_as_files |= !cfg.symlinks;
         (git, cfg)

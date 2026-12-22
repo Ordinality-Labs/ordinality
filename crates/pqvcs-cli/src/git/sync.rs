@@ -24,7 +24,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::binary::Git;
-use super::config::{self, GitConfig};
+use super::config::{self, FoundGitConfig, GitConfig};
 use super::drift::{branch_for_ref, tag_for_ref};
 use super::export::ExportReport;
 use super::index::{self, CaptureOutcome, MarkOutcome, PendingReset, ResetOutcome, ResetTarget};
@@ -1448,15 +1448,12 @@ fn export_once(
     carried_deletions: &BTreeSet<Vec<u8>>,
 ) -> Result<AttemptOutcome, AttemptError> {
     super::colocate::validate_dot_git(repo.root())?;
-    let git = match Git::find(repo.root()) {
-        Ok(git) => git,
-        Err(unavailable) => {
+    let (git, cfg) = match config::find_and_read(repo) {
+        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
+        Ok(FoundGitConfig::Unavailable(unavailable)) => {
             print_git_unavailable(unavailable.0);
             return Ok(AttemptOutcome::Unavailable);
         }
-    };
-    let cfg = match config::read(&git, repo) {
-        Ok(cfg) => cfg,
         Err(CliError::GitOwnershipRefused(message)) => {
             print_git_ownership_refused(&message);
             return Ok(AttemptOutcome::Unavailable);
@@ -2075,15 +2072,12 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
         return Ok(());
     }
     super::colocate::validate_dot_git(repo.root())?;
-    let git = match Git::find(repo.root()) {
-        Ok(git) => git,
-        Err(unavailable) => {
+    let (git, cfg) = match config::find_and_read(repo) {
+        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
+        Ok(FoundGitConfig::Unavailable(unavailable)) => {
             print_git_unavailable(unavailable.0);
             return Ok(());
         }
-    };
-    let cfg = match config::read(&git, repo) {
-        Ok(cfg) => cfg,
         Err(CliError::GitOwnershipRefused(message)) => {
             print_git_ownership_refused(&message);
             return Ok(());
