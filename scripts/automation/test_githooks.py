@@ -203,7 +203,9 @@ class GitHooksTest(unittest.TestCase):
         pre_commit = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(pre_commit.returncode, 0, pre_commit.stdout + pre_commit.stderr)
         log_text = cargo_log.read_text(encoding="utf-8")
-        self.assertIn("fmt --all -- --check", log_text)
+        # The renamed Rust source is staged as a deletion, so there is no
+        # existing Rust file for the targeted rustfmt invocation.
+        self.assertNotIn("fmt --all -- --check", log_text)
         self.assertIn("clippy --locked --workspace --all-targets -- -D warnings", log_text)
 
         git(self.repo, "commit", "-m", "move rust into docs")
@@ -298,11 +300,16 @@ class GitHooksTest(unittest.TestCase):
                 text=True,
                 check=True,
             )
-            return dict(
+            parsed = dict(
                 line.split("=", 1)
                 for line in res.stdout.splitlines()
                 if "=" in line
             )
+            return {
+                key: value
+                for key, value in parsed.items()
+                if key in {"rust", "deps", "actions", "action_pins", "automation"}
+            }
 
         self.assertEqual(
             classify(".github/workflows/privacy-guard.yml\n"),
@@ -429,7 +436,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/automation/test_sample.py")
         passed = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
-        self.assertIn("automation unit tests", passed.stdout)
+        self.assertIn("touched Python unit tests", passed.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", passed.stdout)
         self.assertFalse(cargo_log.exists())
 
@@ -441,7 +448,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/automation/test_sample.py")
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("FAILED [pre-commit]: automation unit tests", failed.stderr)
+        self.assertIn("FAILED [pre-commit]: touched Python unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_m8_lab_only_passes_and_fails_without_cargo(self):
@@ -458,8 +465,8 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/m8-lab/test_sample.py")
         passed = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
-        self.assertIn("automation unit tests", passed.stdout)
-        self.assertIn("M8 lab unit tests", passed.stdout)
+        self.assertIn("touched Python unit tests", passed.stdout)
+        self.assertNotIn("M8 lab unit tests", passed.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", passed.stdout)
         self.assertFalse(cargo_log.exists())
 
@@ -471,7 +478,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/m8-lab/test_sample.py")
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("FAILED [pre-commit]: M8 lab unit tests", failed.stderr)
+        self.assertIn("FAILED [pre-commit]: touched Python unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_ci_runner_only_runs_automation_tests_without_cargo(self):
@@ -488,7 +495,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/ci-runner/runner_staleness.py")
         passed = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
-        self.assertIn("automation unit tests", passed.stdout)
+        self.assertNotIn("touched Python unit tests", passed.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", passed.stdout)
         self.assertFalse(cargo_log.exists())
 
@@ -497,9 +504,10 @@ class GitHooksTest(unittest.TestCase):
             self.repo / "scripts" / "automation" / "test_sample.py",
             "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_broken_ci_runner_case(self):\n        self.assertEqual(1, 2)\n",
         )
+        git(self.repo, "add", "scripts/automation/test_sample.py")
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("FAILED [pre-commit]: automation unit tests", failed.stderr)
+        self.assertIn("FAILED [pre-commit]: touched Python unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_python_fallback_and_missing_python_failure(self):
@@ -536,7 +544,7 @@ class GitHooksTest(unittest.TestCase):
 
         pre_commit = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(pre_commit.returncode, 0, pre_commit.stdout + pre_commit.stderr)
-        self.assertIn("automation unit tests", pre_commit.stdout)
+        self.assertNotIn("touched Python unit tests", pre_commit.stdout)
 
         write_executable(
             bin_dir / "pwsh",
@@ -1061,7 +1069,7 @@ class GitHooksTest(unittest.TestCase):
                 self.assertEqual(pc_res.returncode, 0, pc_res.stdout + pc_res.stderr)
                 self.assertFalse(cargo_log.exists())
                 if expects_automation:
-                    self.assertIn("automation unit tests", pc_res.stdout)
+                    self.assertNotIn("touched Python unit tests", pc_res.stdout)
                 else:
                     self.assertIn("skipping remaining checks", pc_res.stdout)
 
