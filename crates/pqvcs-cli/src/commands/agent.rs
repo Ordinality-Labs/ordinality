@@ -23,11 +23,15 @@ use pqvcs_kernel::crypto::{KeyId, SecretKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, View};
+use pqvcs_kernel::identity::{
+    delegation_covers, scope_covers_path, split_scope_patterns, DENY_PATTERN_PREFIX,
+};
 use pqvcs_kernel::record::{
-    op_type, ActionType, DelegationRecord, DelegationScope, LocalOperationRecord, SignedRecord,
+    op_type, ActionRecord, ActionScope, ActionType, DelegationRecord, DelegationScope,
+    LocalOperationRecord, SignedRecord,
 };
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel::{DelegationError, KernelError};
 use pqvcs_keystore::KeyStore;
 
 use super::RunContext;
@@ -115,6 +119,12 @@ pub struct AgentArgs {
     /// How long the agent's delegation lasts, 1 to 168 hours.
     #[arg(long, default_value_t = 8)]
     pub hours: u64,
+    /// Allowed repository-relative path glob(s) (repeatable; defaults to `**`).
+    #[arg(long = "scope", value_name = "GLOB")]
+    pub scope: Vec<String>,
+    /// Denied repository-relative path glob(s) overriding `--scope` (repeatable).
+    #[arg(long = "deny-path", value_name = "GLOB")]
+    pub deny_path: Vec<String>,
     /// The command to run, after `--`.
     #[arg(last = true, required = true)]
     pub command: Vec<OsString>,
@@ -185,6 +195,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         .ok_or(CliError::BadAgentArgs("the delegation expiry overflows"))?;
     let mut workload = b"local:".to_vec();
     workload.extend_from_slice(args.name.as_bytes());
+    let patterns = build_delegation_patterns(&args.scope, &args.deny_path)?;
     let delegation = DelegationRecord {
         delegator: device_key.key_id(),
         agent_public_key: agent_key.public().clone(),
@@ -192,7 +203,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         agent_run: run.to_vec(),
         scopes: vec![DelegationScope {
             repository: repo.config().repository.to_vec(),
-            patterns: vec![b"**".to_vec()],
+            patterns,
             actions: vec![ActionType::Land],
         }],
         not_before: now,
@@ -290,7 +301,207 @@ fn check_args(args: &AgentArgs) -> Result<(), CliError> {
     if args.command.is_empty() {
         return Err(CliError::BadAgentArgs("the command is empty"));
     }
+    for pattern in &args.scope {
+        normalize_scope_pattern(pattern)?;
+    }
+    for pattern in &args.deny_path {
+        normalize_scope_pattern(pattern)?;
+    }
     Ok(())
+}
+
+/// Validates and normalizes a repository-relative path glob passed to `--scope`
+/// or `--deny-path`. Rejects empty patterns, NUL bytes, leading `!`, absolute
+/// paths, backslashes, empty segments, and `..` segments.
+fn normalize_scope_pattern(raw: &str) -> Result<Vec<u8>, CliError> {
+    if raw.is_empty() {
+        return Err(CliError::BadAgentArgs(
+            "path scope pattern must not be empty",
+        ));
+    }
+    if raw.as_bytes().contains(&0) {
+        return Err(CliError::BadAgentArgs(
+            "path scope pattern must not contain NUL bytes",
+        ));
+    }
+    if raw.starts_with('!') {
+        return Err(CliError::BadAgentArgs(
+            "path scope pattern must not start with '!' (use --deny-path instead)",
+        ));
+    }
+    if raw.starts_with('/') || raw.starts_with('\\') || has_windows_drive_prefix(raw) {
+        return Err(CliError::BadAgentArgs(
+            "path scope pattern must be repository-relative, not absolute",
+        ));
+    }
+    if raw.contains('\\') {
+        return Err(CliError::BadAgentArgs(
+            "path scope pattern must use '/' separators",
+        ));
+    }
+    let mut normalized = Vec::new();
+    for segment in raw.split('/') {
+        if segment.is_empty() {
+            return Err(CliError::BadAgentArgs(
+                "path scope pattern must not contain empty segments or trailing '/'",
+            ));
+        }
+        if segment == ".." {
+            return Err(CliError::BadAgentArgs(
+                "path scope pattern must not contain '..'",
+            ));
+        }
+        if segment == "." {
+            continue;
+        }
+        normalized.push(segment);
+    }
+    if normalized.is_empty() {
+        return Err(CliError::BadAgentArgs(
+            "path scope pattern must not be empty",
+        ));
+    }
+    Ok(normalized.join("/").into_bytes())
+}
+
+fn has_windows_drive_prefix(raw: &str) -> bool {
+    matches!(raw.as_bytes(), [first, b':', ..] if first.is_ascii_alphabetic())
+}
+
+/// Builds the signed `DelegationScope.patterns` list from validated `--scope`
+/// and `--deny-path` arguments. Defaults to `**` only when `--scope` is omitted.
+fn build_delegation_patterns(
+    scopes: &[String],
+    deny_paths: &[String],
+) -> Result<Vec<Vec<u8>>, CliError> {
+    let mut patterns = Vec::new();
+    if scopes.is_empty() {
+        patterns.push(b"**".to_vec());
+    } else {
+        for raw in scopes {
+            let pat = normalize_scope_pattern(raw)?;
+            if !patterns.contains(&pat) {
+                patterns.push(pat);
+            }
+        }
+    }
+    for raw in deny_paths {
+        let pat = normalize_scope_pattern(raw)?;
+        let mut deny = Vec::with_capacity(pat.len().saturating_add(1));
+        deny.push(DENY_PATTERN_PREFIX);
+        deny.extend_from_slice(&pat);
+        if !patterns.contains(&deny) {
+            patterns.push(deny);
+        }
+    }
+    Ok(patterns)
+}
+
+/// Collects escaped `(allow_patterns, deny_patterns)` for `repository` from a
+/// [`DelegationRecord`], preserving order without duplicates.
+pub(crate) fn delegation_scope_patterns(
+    delegation: &DelegationRecord,
+    repository: &[u8],
+) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let mut allow = Vec::new();
+    let mut deny = Vec::new();
+    for scope in delegation
+        .scopes
+        .iter()
+        .filter(|s| s.repository == repository)
+    {
+        let (a, d) = split_scope_patterns(&scope.patterns);
+        for pat in a {
+            let owned = pat.to_vec();
+            if !allow.contains(&owned) {
+                allow.push(owned);
+            }
+        }
+        for pat in d {
+            let owned = pat.to_vec();
+            if !deny.contains(&owned) {
+                deny.push(owned);
+            }
+        }
+    }
+    (allow, deny)
+}
+
+/// Returns the paths in `paths` that are not covered by any scope in
+/// `delegation` for `repository` permitting `action_type`.
+pub(crate) fn uncovered_paths(
+    delegation: &DelegationRecord,
+    repository: &[u8],
+    action_type: ActionType,
+    paths: &[Vec<u8>],
+) -> Vec<Vec<u8>> {
+    let matching_scopes: Vec<_> = delegation
+        .scopes
+        .iter()
+        .filter(|s| s.repository == repository && s.actions.contains(&action_type))
+        .collect();
+    paths
+        .iter()
+        .filter(|path| !matching_scopes.iter().any(|s| scope_covers_path(s, path)))
+        .cloned()
+        .collect()
+}
+
+/// Enforces `pqvcs_kernel::identity::delegation_covers` for an agent signer
+/// before minting a warrant or recording a snapshot. Fails closed with
+/// [`CliError::AgentScopeViolation`] when any path is outside scope.
+pub(crate) fn enforce_agent_scope(
+    repo: &Repo,
+    signer: &Signer,
+    paths: &[Vec<u8>],
+    now: u64,
+) -> Result<(), CliError> {
+    let Signer::Agent {
+        key,
+        delegation,
+        delegation_id,
+        run,
+    } = signer
+    else {
+        return Ok(());
+    };
+    let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
+    let action = ActionRecord {
+        action_type: ActionType::Land,
+        actor: key.key_id(),
+        device: delegation_record.workload.clone(),
+        delegation: Some(delegation_id.clone()),
+        agent_run: Some(run.to_vec()),
+        scope: ActionScope {
+            repository: repo.config().repository.to_vec(),
+            paths: paths.to_vec(),
+        },
+        base: None,
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        intent: None,
+        client_time: now,
+    };
+    match delegation_covers(&delegation_record, &action, now) {
+        Ok(()) => Ok(()),
+        Err(DelegationError::OutsideWindow) => Err(CliError::AgentWindow),
+        Err(DelegationError::NotCovered { reason: "paths" }) => {
+            let rejected = uncovered_paths(
+                &delegation_record,
+                &repo.config().repository,
+                ActionType::Land,
+                paths,
+            );
+            let (allow, deny) =
+                delegation_scope_patterns(&delegation_record, &repo.config().repository);
+            Err(CliError::AgentScopeViolation {
+                paths: rejected.iter().map(|p| escape(p)).collect(),
+                allow_patterns: allow.iter().map(|p| escape(p)).collect(),
+                deny_patterns: deny.iter().map(|p| escape(p)).collect(),
+            })
+        }
+        Err(err) => Err(KernelError::Delegation(err).into()),
+    }
 }
 
 /// The writing-command preparation needed at `ord agent` start. Pending and
@@ -346,7 +557,34 @@ fn import_git_before_end_snapshot(
 /// Snapshot was refused, and the next writing command closes the run as dead.
 fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
     let ended = import_git_before_end_snapshot(repo, idx, agent)
-        .and_then(|()| wc::scan::snapshot(repo, idx, agent))
+        .and_then(|()| {
+            let scan = wc::scan::scan_revision(repo, idx, &[])?;
+            if let Some((ref new_view, _)) = scan.changed {
+                let mut changed_paths = BTreeSet::new();
+                if let Some(before_view_id) = idx.current_view() {
+                    let before_view = View::decode(&repo.store().get(before_view_id)?)
+                        .map_err(KernelError::from)?;
+                    let before_change =
+                        Change::decode(&repo.store().get(&before_view.working_copy)?)
+                            .map_err(KernelError::from)?;
+                    let after_change = Change::decode(&repo.store().get(&new_view.working_copy)?)
+                        .map_err(KernelError::from)?;
+                    let mut tree_cache = TreeCache::new(repo.store());
+                    tree_cache.diff_paths_into(
+                        &before_change.tree,
+                        &after_change.tree,
+                        &mut changed_paths,
+                    )?;
+                }
+                let paths: Vec<Vec<u8>> = changed_paths.into_iter().collect();
+                enforce_agent_scope(repo, agent, &paths, SystemClock.now())?;
+            }
+            let report = wc::scan::record_scan(repo, idx, agent, scan)?;
+            for warning in &report.warnings {
+                eprintln!("ord: warning: {warning}");
+            }
+            Ok(report.op)
+        })
         .and_then(|_| {
             let view = current_view(repo, idx)?;
             record(repo, idx, agent, op_type::RUN_END, &view, &[], None)
@@ -792,9 +1030,25 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let end = run_end(&idx, start);
     let summary = summarize_run(&repo, &idx, start, end)?;
     let changed = changed_by_run(&repo, &idx, start, end)?;
+    let start_record = decode_record(&idx, start.position)?;
+    let scope_patterns = start
+        .run
+        .as_deref()
+        .zip(start_record.delegation.as_deref())
+        .and_then(|(run, named)| super::log::read_delegation_record(&repo, run, named))
+        .map(|record| delegation_scope_patterns(&record, &repo.config().repository));
 
     if args.json {
         let mut members = run_summary_fields(&summary);
+        let (allow_json, deny_json) = match &scope_patterns {
+            Some((allow, deny)) => (
+                allow.iter().map(|p| Json::text(escape(p))).collect(),
+                deny.iter().map(|p| Json::text(escape(p))).collect(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        members.push(("scope", Json::Array(allow_json)));
+        members.push(("deny_paths", Json::Array(deny_json)));
         let paths = changed
             .iter()
             .map(|path| Json::text(escape(path)))
@@ -811,6 +1065,32 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let _ = writeln!(out, "run:        {}", summary.run_id);
     let _ = writeln!(out, "workload:   {workload}");
     let _ = writeln!(out, "status:     {}", summary.status.as_str());
+    match &scope_patterns {
+        Some((allow, deny)) => {
+            let allow_text = if allow.is_empty() {
+                "(none)".to_owned()
+            } else {
+                allow
+                    .iter()
+                    .map(|p| escape(p))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let deny_text = if deny.is_empty() {
+                "(none)".to_owned()
+            } else {
+                deny.iter()
+                    .map(|p| escape(p))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let _ = writeln!(out, "scope:      {allow_text}");
+            let _ = writeln!(out, "deny:       {deny_text}");
+        }
+        None => {
+            let _ = writeln!(out, "scope:      (scope unknown)");
+        }
+    }
     let _ = writeln!(
         out,
         "started:    {}  {}",
@@ -1798,5 +2078,69 @@ mod backend_tests {
             .unwrap();
         let same_end = run_index.end_of(same_entry);
         assert_eq!(run_index.operation_count(same_entry.start, same_end), 2);
+    }
+
+    #[test]
+    fn scope_pattern_validation_accepts_relative_globs_and_rejects_bad_inputs() {
+        assert_eq!(normalize_scope_pattern("docs/**").unwrap(), b"docs/**");
+        assert_eq!(normalize_scope_pattern("./docs/**").unwrap(), b"docs/**");
+        assert_eq!(
+            normalize_scope_pattern("crates/./a/*.rs").unwrap(),
+            b"crates/a/*.rs"
+        );
+        assert_eq!(
+            normalize_scope_pattern("Cargo.lock").unwrap(),
+            b"Cargo.lock"
+        );
+
+        for bad in [
+            "",
+            ".",
+            "./",
+            "../outside",
+            "docs/../outside",
+            "/etc/passwd",
+            "\\etc\\passwd",
+            "C:/Windows/System32",
+            "docs\\**",
+            "docs/",
+            "docs//guide.md",
+            "!Cargo.lock",
+            "docs/\0bad",
+        ] {
+            assert!(
+                matches!(normalize_scope_pattern(bad), Err(CliError::BadAgentArgs(_))),
+                "expected BadAgentArgs for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_delegation_patterns_defaults_to_wildcard_only_when_scope_omitted() {
+        assert_eq!(
+            build_delegation_patterns(&[], &[]).unwrap(),
+            vec![b"**".to_vec()]
+        );
+        assert_eq!(
+            build_delegation_patterns(&["docs/**".to_owned()], &[]).unwrap(),
+            vec![b"docs/**".to_vec()]
+        );
+        assert_eq!(
+            build_delegation_patterns(
+                &["crates/**".to_owned(), "docs/**".to_owned()],
+                &["Cargo.lock".to_owned(), ".github/**".to_owned()],
+            )
+            .unwrap(),
+            vec![
+                b"crates/**".to_vec(),
+                b"docs/**".to_vec(),
+                b"!Cargo.lock".to_vec(),
+                b"!.github/**".to_vec(),
+            ]
+        );
+        assert_eq!(
+            build_delegation_patterns(&[], &["Cargo.lock".to_owned()]).unwrap(),
+            vec![b"**".to_vec(), b"!Cargo.lock".to_vec()]
+        );
     }
 }

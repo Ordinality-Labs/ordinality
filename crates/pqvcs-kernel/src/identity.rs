@@ -34,8 +34,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::crypto::{KeyId, Profile, PublicKey};
 use crate::error::{DelegationError, KernelError};
 use crate::record::{
-    ActionRecord, ApprovalRecord, ApproverRole, DelegationRecord, IdentityChange, IdentityRecord,
-    SignedRecord,
+    ActionRecord, ApprovalRecord, ApproverRole, DelegationRecord, DelegationScope, IdentityChange,
+    IdentityRecord, SignedRecord,
 };
 
 /// The state of a key at an Identity_Position (Requirement 11.9).
@@ -428,6 +428,43 @@ fn segment_matches(pattern: &[u8], text: &[u8]) -> bool {
         .is_some_and(|rest| rest.iter().all(|&b| b == b'*'))
 }
 
+/// Prefix byte marking a deny path pattern inside [`DelegationScope::patterns`].
+///
+/// Any pattern starting with `!` negates matching paths and overrides allow
+/// patterns in the same scope regardless of order.
+pub const DENY_PATTERN_PREFIX: u8 = b'!';
+
+/// Splits raw scope patterns into `(allow, deny)` slices, stripping the leading
+/// [`DENY_PATTERN_PREFIX`] from deny patterns.
+pub fn split_scope_patterns(patterns: &[Vec<u8>]) -> (Vec<&[u8]>, Vec<&[u8]>) {
+    let mut allow = Vec::new();
+    let mut deny = Vec::new();
+    for pat in patterns {
+        if let Some(rest) = pat.strip_prefix(&[DENY_PATTERN_PREFIX]) {
+            deny.push(rest);
+        } else {
+            allow.push(pat.as_slice());
+        }
+    }
+    (allow, deny)
+}
+
+/// Whether `scope` permits `path`: at least one allow pattern matches via
+/// [`path_matches`] and no `!`-prefixed deny pattern matches.
+pub fn scope_covers_path(scope: &DelegationScope, path: &[u8]) -> bool {
+    let mut allowed = false;
+    for pat in &scope.patterns {
+        if let Some(deny) = pat.strip_prefix(&[DENY_PATTERN_PREFIX]) {
+            if path_matches(deny, path) {
+                return false;
+            }
+        } else if path_matches(pat, path) {
+            allowed = true;
+        }
+    }
+    allowed
+}
+
 /// Whether `path` matches `pattern` (design.md, "Path patterns"; Requirement 11.5).
 ///
 /// Both are `/`-separated, repo-relative byte strings. A pattern segment `**`
@@ -522,7 +559,7 @@ pub fn delegation_covers(
             .scope
             .paths
             .iter()
-            .all(|path| s.patterns.iter().any(|pat| path_matches(pat, path)))
+            .all(|path| scope_covers_path(s, path))
     });
     if covered {
         Ok(())
@@ -1118,6 +1155,67 @@ mod backend_tests {
         assert_eq!(
             delegation_covers(&d, &action(ActionType::Attestation, repo, &[b"ci/x"]), 150),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn deny_patterns_override_allow_patterns_regardless_of_order() {
+        let mut d = delegation(100, 200);
+        d.scopes = vec![DelegationScope {
+            repository: b"acme/widgets".to_vec(),
+            patterns: vec![
+                b"!Cargo.lock".to_vec(),
+                b"crates/**".to_vec(),
+                b"!crates/secret/**".to_vec(),
+                b"**".to_vec(),
+            ],
+            actions: vec![ActionType::Land],
+        }];
+        let repo = b"acme/widgets";
+        assert_eq!(
+            delegation_covers(
+                &d,
+                &action(ActionType::Land, repo, &[b"crates/a/lib.rs"]),
+                150
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            delegation_covers(&d, &action(ActionType::Land, repo, &[b"Cargo.lock"]), 150),
+            Err(DelegationError::NotCovered { reason: "paths" })
+        );
+        assert_eq!(
+            delegation_covers(
+                &d,
+                &action(
+                    ActionType::Land,
+                    repo,
+                    &[b"crates/a/lib.rs", b"crates/secret/key.rs"]
+                ),
+                150
+            ),
+            Err(DelegationError::NotCovered { reason: "paths" })
+        );
+        let (allow, deny) = split_scope_patterns(&d.scopes[0].patterns);
+        assert_eq!(allow, vec![&b"crates/**"[..], &b"**"[..]]);
+        assert_eq!(deny, vec![&b"Cargo.lock"[..], &b"crates/secret/**"[..]]);
+    }
+
+    #[test]
+    fn deny_only_scope_allows_nothing() {
+        let mut d = delegation(100, 200);
+        d.scopes = vec![DelegationScope {
+            repository: b"acme/widgets".to_vec(),
+            patterns: vec![b"!Cargo.lock".to_vec()],
+            actions: vec![ActionType::Land],
+        }];
+        assert_eq!(
+            delegation_covers(
+                &d,
+                &action(ActionType::Land, b"acme/widgets", &[b"docs/guide.md"]),
+                150
+            ),
+            Err(DelegationError::NotCovered { reason: "paths" })
         );
     }
 

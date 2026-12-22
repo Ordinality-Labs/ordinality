@@ -904,9 +904,13 @@ fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) -> String {
     )
 }
 
-/// The workload ID in `.sor/runs/<run>/delegation`, only if its Entry_ID is
-/// `named`, the Delegation the Operation says it ran under.
-pub(crate) fn read_workload(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Vec<u8>> {
+/// The decoded [`DelegationRecord`] in `.sor/runs/<run>/delegation`, only if
+/// its Entry_ID is `named`, the Delegation the Operation says it ran under.
+pub(crate) fn read_delegation_record(
+    repo: &Repo,
+    run: &[u8],
+    named: &[u8],
+) -> Option<DelegationRecord> {
     let run: [u8; 16] = run.try_into().ok()?;
     let mut bytes = Vec::new();
     File::open(delegation_path(repo, &run))
@@ -924,7 +928,13 @@ pub(crate) fn read_workload(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Vec
     if signed.entry_id(repo.config().hash) != named {
         return None;
     }
-    Some(signed.decode_record().ok()?.workload)
+    signed.decode_record().ok()
+}
+
+/// The workload ID in `.sor/runs/<run>/delegation`, only if its Entry_ID is
+/// `named`, the Delegation the Operation says it ran under.
+pub(crate) fn read_workload(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Vec<u8>> {
+    Some(read_delegation_record(repo, run, named)?.workload)
 }
 
 /// A time in milliseconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SSZ`
