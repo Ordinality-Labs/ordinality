@@ -1,6 +1,5 @@
 //! AT-C21/AT-C11 signed capability-DAG profile-promotion evidence (task 6.11).
 
-use aws_lc_rs::digest;
 use pqvcs_server_core::profile_promotion::{
     evaluate_before_startup, evaluate_profile_promotion, CapabilityDagNode, CapabilityDagSignature,
     CapabilityOutcome, CapabilityProducer, EvidenceClaim, EvidenceKind, EvidenceReference,
@@ -18,14 +17,7 @@ const TASKS: [&str; 10] = [
 ];
 const ROOTS: [&str; 1] = ["90.10"];
 
-fn sha256_hex(bytes: &[u8]) -> &'static str {
-    let digest = digest::digest(&digest::SHA256, bytes);
-    let mut hex = String::with_capacity(digest.as_ref().len() * 2);
-    for byte in digest.as_ref() {
-        hex.push_str(&format!("{byte:02x}"));
-    }
-    Box::leak(hex.into_boxed_str())
-}
+use crate::common::encoding::sha256_hex;
 
 fn task_hash(task: &str, producer: CapabilityProducer) -> &'static str {
     sha256_hex(format!("m4-task-pin\n{task}\n{}\n", producer.id()).as_bytes())
@@ -245,10 +237,7 @@ fn failure_report(
 }
 
 fn task_index(task: &str) -> usize {
-    TASKS
-        .iter()
-        .position(|candidate| *candidate == task)
-        .expect("fixture task exists")
+    crate::common::operations::task_index(&TASKS, task)
 }
 
 // Feature: m4-server-core, Property AT-C11/AT-C21: a signed capability DAG with exact task/evidence hashes and artifact-consumption edges qualifies the production profile without enabling production by completion
