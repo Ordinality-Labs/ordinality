@@ -49,6 +49,25 @@ impl ParsedGitTreeCache {
         }
     }
 
+    fn insert_parsed(&mut self, tree_id: &GitId, parsed: &Rc<[GitTreeEntry]>) {
+        let count = parsed.len();
+        if self.max_trees > 0 && count <= self.max_entries {
+            while self.entries.len() >= self.max_trees
+                || self.total_entries.saturating_add(count) > self.max_entries
+            {
+                let Some((evicted_id, evicted_count)) = self.order.pop_front() else {
+                    break;
+                };
+                if self.entries.remove(&evicted_id).is_some() {
+                    self.total_entries = self.total_entries.saturating_sub(evicted_count);
+                }
+            }
+            self.entries.insert(tree_id.clone(), Rc::clone(parsed));
+            self.order.push_back((tree_id.clone(), count));
+            self.total_entries = self.total_entries.saturating_add(count);
+        }
+    }
+
     pub(super) fn get_or_parse(
         &mut self,
         reader: &mut CatFile,
@@ -62,23 +81,32 @@ impl ParsedGitTreeCache {
         record_parsed_git_tree_miss();
         let body = object(reader, tree_id, GitObjectType::Tree)?;
         let parsed: Rc<[GitTreeEntry]> = Rc::from(parse_tree(format, &body)?);
-        let count = parsed.len();
-        if self.max_trees > 0 && count <= self.max_entries {
-            while self.entries.len() >= self.max_trees
-                || self.total_entries.saturating_add(count) > self.max_entries
-            {
-                let Some((evicted_id, evicted_count)) = self.order.pop_front() else {
-                    break;
-                };
-                if self.entries.remove(&evicted_id).is_some() {
-                    self.total_entries = self.total_entries.saturating_sub(evicted_count);
-                }
-            }
-            self.entries.insert(tree_id.clone(), Rc::clone(&parsed));
-            self.order.push_back((tree_id.clone(), count));
-            self.total_entries = self.total_entries.saturating_add(count);
-        }
+        self.insert_parsed(tree_id, &parsed);
         Ok(parsed)
+    }
+
+    pub(super) fn get_or_parse_optional(
+        &mut self,
+        reader: &mut CatFile,
+        format: ObjectFormat,
+        tree_id: &GitId,
+    ) -> Result<Option<Rc<[GitTreeEntry]>>, CliError> {
+        if let Some(cached) = self.entries.get(tree_id) {
+            return Ok(Some(Rc::clone(cached)));
+        }
+        match reader.read(tree_id)? {
+            Some((GitObjectType::Tree, body)) => {
+                #[cfg(test)]
+                record_parsed_git_tree_miss();
+                let parsed: Rc<[GitTreeEntry]> = Rc::from(parse_tree(format, &body)?);
+                self.insert_parsed(tree_id, &parsed);
+                Ok(Some(parsed))
+            }
+            Some(_) => Err(CliError::GitData(
+                "unexpected Git object type during import",
+            )),
+            None => Ok(None),
+        }
     }
 }
 
@@ -90,6 +118,7 @@ std::thread_local! {
 #[cfg(test)]
 fn record_tree_budget_read() {
     TREE_BUDGET_READS.with(|count| count.set(count.get().saturating_add(1)));
+    super::record_checkout_move_git_tree_read_if_active();
 }
 
 #[cfg(test)]
