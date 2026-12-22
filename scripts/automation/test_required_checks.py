@@ -70,6 +70,26 @@ def extract_mergify_check_names(conditions: list[str]) -> list[str]:
     return [cond[len(prefix) :] for cond in conditions if cond.startswith(prefix)]
 
 
+def extract_workflow_job_ids(text: str) -> list[str]:
+    lines = text.splitlines()
+    jobs_idx = None
+    for idx, line in enumerate(lines):
+        if re.match(r"^jobs:\s*(?:#.*)?$", line):
+            jobs_idx = idx
+            break
+    if jobs_idx is None:
+        raise AssertionError("missing top-level jobs: section in workflow")
+
+    jobs_block = extract_indented_block(lines, jobs_idx, 0)
+    job_pattern = re.compile(r"^  (?P<job_id>[A-Za-z0-9_-]+):\s*(?:#.*)?$")
+    job_ids: list[str] = []
+    for line in jobs_block:
+        match = job_pattern.match(line)
+        if match:
+            job_ids.append(match.group("job_id"))
+    return job_ids
+
+
 def extract_workflow_job_block(text: str, job_id: str) -> list[str]:
     lines = text.splitlines()
     jobs_idx = None
@@ -221,6 +241,51 @@ class RequiredChecksContractTest(unittest.TestCase):
                     extract_job_property(job_block, "if"),
                     f"{workflow_path.name} job {job_id!r} must not have a job-level if condition",
                 )
+
+    def test_target_cache_jobs_with_cache_miss_save_gate_hash_rust_sources(self) -> None:
+        check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        key_re = re.compile(r"^\s+key:\s*(?P<value>rust-target-.+?)\s*$")
+        checked_jobs: set[str] = set()
+
+        for job_id in extract_workflow_job_ids(check_text):
+            job_block = extract_workflow_job_block(check_text, job_id)
+            primary_keys = [
+                strip_yaml_scalar(match.group("value"))
+                for line in job_block
+                if (match := key_re.match(line))
+            ]
+            has_cache_miss_save_gate = any(
+                "steps.target_cache.outputs.cache-hit != 'true'" in line
+                for line in job_block
+            )
+            if not primary_keys or not has_cache_miss_save_gate:
+                continue
+
+            checked_jobs.add(job_id)
+            for key_value in primary_keys:
+                with self.subTest(job_id=job_id):
+                    self.assertIn(
+                        "'crates/**/*.rs'",
+                        key_value,
+                        f"{CHECK_WORKFLOW.name} job {job_id!r} gates cache saving on a "
+                        f"cache miss and must include 'crates/**/*.rs' in its primary "
+                        f"rust-target-* cache key: {key_value}",
+                    )
+
+        expected_jobs = {
+            "linux_build",
+            "linux_static",
+            "linux_secondary",
+            "windows_build",
+            "windows_fault_build",
+            "windows_static",
+            "windows_secondary",
+        }
+        self.assertTrue(
+            expected_jobs.issubset(checked_jobs),
+            f"expected all target-cache jobs {sorted(expected_jobs)} to be checked, "
+            f"got {sorted(checked_jobs)}",
+        )
 
     def test_parsers_detect_filters_and_branch_styles(self) -> None:
         block_list_workflow = (
