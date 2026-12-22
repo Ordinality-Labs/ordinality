@@ -407,6 +407,7 @@ try {
         StandaloneFormat = "static"
         M5Corpus = "static"
         M8Lab = "static"
+        CheckFmtTests = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
         CargoDeny = "static"
@@ -418,7 +419,7 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab")) {
+            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab" -or $name -eq "CheckFmtTests")) {
                 return $false
             }
             return $true
@@ -639,7 +640,8 @@ try {
     }
 
     if (Test-StepEnabled "Format") {
-        Step "cargo fmt --check" { cargo fmt --all -- --check }
+        $pythonCommand = Resolve-PythonCommand "the parallel rustfmt check"
+        Step "cargo fmt --check" { & $pythonCommand scripts/check_fmt.py }
     }
     if (Test-StepEnabled "BuildFirewall") {
         Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
@@ -712,6 +714,10 @@ try {
     if (Test-StepEnabled "M8Lab") {
         $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
         Step "M8 lab harness unit tests" { & $pythonCommand -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
+    }
+    if (Test-StepEnabled "CheckFmtTests") {
+        $pythonCommand = Resolve-PythonCommand "the parallel rustfmt helper unit tests"
+        Step "parallel rustfmt helper unit tests" { & $pythonCommand -m unittest scripts/test_check_fmt.py }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
