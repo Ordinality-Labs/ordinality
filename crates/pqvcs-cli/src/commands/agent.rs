@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Read as _, Seek as _, Write as _};
+use std::io;
 use std::path::Path;
 use std::process::Child;
 
@@ -501,117 +501,9 @@ fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
     }
 }
 
-/// Acquires the per-workspace active-run lock at
-/// `<shared_dir>/workspaces/<workspace>/active-run`.
-///
-/// Rejects overlapping runs in the same workspace with
-/// [`CliError::WorkspaceAgentActive`] while allowing concurrent runs in
-/// distinct workspaces.
-fn acquire_workspace_active_lock(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
-    let path = repo.active_run_lock_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
-    }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(|e| io_err(&path, e))?;
-    match file.try_lock() {
-        Ok(()) => {
-            file.set_len(0).map_err(|e| io_err(&path, e))?;
-            file.seek(io::SeekFrom::Start(0))
-                .map_err(|e| io_err(&path, e))?;
-            let line = format!("{}\n", hex::encode(run));
-            file.write_all(line.as_bytes())
-                .map_err(|e| io_err(&path, e))?;
-            file.sync_all().map_err(|e| io_err(&path, e))?;
-            flush_dir_for_file(&path).map_err(|e| io_err(&path, e))?;
-            Ok(file)
-        }
-        Err(TryLockError::WouldBlock) => {
-            let run_id = read_locked_run_id(&mut file);
-            Err(CliError::WorkspaceAgentActive {
-                workspace: repo.workspace().to_owned(),
-                run_id,
-            })
-        }
-        Err(TryLockError::Error(source)) => Err(io_err(&path, source)),
-    }
-}
-
-/// Returns the active run ID hex string if an agent run currently holds the
-/// active-run lock for `repo.workspace()`.
-pub(crate) fn active_run_in_workspace(repo: &Repo) -> Result<Option<String>, CliError> {
-    active_run_in_workspace_name(repo, repo.workspace())
-}
-
-/// Returns the active run ID hex string if an agent run currently holds the
-/// active-run lock for workspace `name`.
-pub(crate) fn active_run_in_workspace_name(
-    repo: &Repo,
-    name: &str,
-) -> Result<Option<String>, CliError> {
-    let path = repo.active_run_lock_path_for(name);
-    let mut file = match File::open(&path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(io_err(&path, source)),
-    };
-    match file.try_lock_shared() {
-        Ok(()) => {
-            drop(file);
-            Ok(None)
-        }
-        Err(TryLockError::WouldBlock) => Ok(Some(read_locked_run_id(&mut file))),
-        Err(TryLockError::Error(source)) => Err(io_err(&path, source)),
-    }
-}
-
-fn read_locked_run_id(file: &mut File) -> String {
-    let _ = file.seek(io::SeekFrom::Start(0));
-    let mut content = String::new();
-    let _ = file.read_to_string(&mut content);
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
-        "active".to_owned()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
-/// Persists the workspace name associated with `run` in `.sor/runs/<run>/workspace`.
-fn write_run_workspace(repo: &Repo, run: &[u8; 16], workspace: &str) -> Result<(), CliError> {
-    let path = repo
-        .dir()
-        .join("runs")
-        .join(hex::encode(run))
-        .join("workspace");
-    let mut file = File::create(&path).map_err(|e| io_err(&path, e))?;
-    file.write_all(format!("{workspace}\n").as_bytes())
-        .map_err(|e| io_err(&path, e))?;
-    file.sync_all().map_err(|e| io_err(&path, e))?;
-    flush_dir_for_file(&path).map_err(|e| io_err(&path, e))?;
-    Ok(())
-}
-
-/// Reads the workspace name recorded for `run`, if present.
-fn read_run_workspace(repo: &Repo, run: &[u8]) -> Option<String> {
-    let path = repo
-        .dir()
-        .join("runs")
-        .join(hex::encode(run))
-        .join("workspace");
-    let text = fs::read_to_string(path).ok()?;
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_owned())
-    }
-}
+mod workspace_lock;
+use workspace_lock::{acquire_workspace_active_lock, read_run_workspace, write_run_workspace};
+pub(crate) use workspace_lock::{active_run_in_workspace, active_run_in_workspace_name};
 
 /// Flushes the parent directory of a file just created in it.
 fn flush_dir_for_file(path: &Path) -> io::Result<()> {
@@ -1091,42 +983,90 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
         ));
     }
 
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
+    let run_unique = crate::term::shortest_unique_prefixes(
+        runs.iter().map(|r| r.run_id.as_str()),
+        crate::term::MIN_UNIQUE_PREFIX,
+    );
+    let started_strings: Vec<String> = runs
+        .iter()
+        .map(|run| crate::term::format_timestamp(run.started_at, presentation.time, now_ms))
+        .collect();
+    let ended_strings: Vec<String> = runs
+        .iter()
+        .map(|run| {
+            run.ended_at.map_or_else(
+                || "-".to_owned(),
+                |t| crate::term::format_timestamp(t, presentation.time, now_ms),
+            )
+        })
+        .collect();
+    let started_w = started_strings.iter().map(String::len).max().unwrap_or(0);
+    let ended_w = ended_strings
+        .iter()
+        .map(String::len)
+        .max()
+        .unwrap_or(0)
+        .max(20);
+
     let mut out = String::new();
-    for run in &runs {
-        let prefix = super::log::prefix(&run.run_id, super::log::RUN_PREFIX);
+    for ((run, started_plain), ended_plain) in runs.iter().zip(&started_strings).zip(&ended_strings)
+    {
+        let displayed = super::log::prefix(&run.run_id, super::log::RUN_PREFIX);
+        let unique_len = run_unique
+            .get(&run.run_id)
+            .copied()
+            .unwrap_or(crate::term::MIN_UNIQUE_PREFIX);
+        let prefix_styled =
+            style.format_unique_prefix(displayed, unique_len, crate::term::Style::change_id_unique);
+        let status_padded = format!("{:<6}", run.status.as_str());
+        let status_styled = style_run_status(run.status, &status_padded, style);
+        let started_padded = format!("{started_plain:<started_w$}");
+        let started_styled = style.timestamp(&started_padded);
+        let ended_padded = format!("{ended_plain:<ended_w$}");
+        let ended_styled = if run.ended_at.is_some() {
+            style.timestamp(&ended_padded)
+        } else {
+            style.dim(&ended_padded)
+        };
         let workload = run
             .workload
             .as_deref()
-            .map_or_else(|| "(workload unknown)".to_owned(), escape);
-        let started = super::log::format_time(run.started_at);
-        let ended = run
-            .ended_at
-            .map_or_else(|| "-".to_owned(), super::log::format_time);
-        let duration = format_duration(run.duration_secs);
+            .map_or_else(|| style.dim("(workload unknown)"), escape);
+        let duration_padded = format!("{:<7}", format_duration(run.duration_secs));
+        let duration_styled = style.dim(&duration_padded);
         let ops_word = if run.operations == 1 { "op" } else { "ops" };
-        let undone = if run.undone { "  [undone]" } else { "" };
-        if let Some(ws) = run
+        let undone = if run.undone {
+            format!("  {}", style.warning("[undone]"))
+        } else {
+            String::new()
+        };
+        let workspace = match run
             .workspace
             .as_deref()
             .filter(|w| *w != View::DEFAULT_WORKSPACE)
         {
-            let _ = writeln!(
-                out,
-                "{prefix}  {:<6}  {started}  {ended:<20}  {duration:<7}  {} {ops_word}  {workload}{undone}  [{}]",
-                run.status.as_str(),
-                run.operations,
-                escape(ws.as_bytes()),
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                "{prefix}  {:<6}  {started}  {ended:<20}  {duration:<7}  {} {ops_word}  {workload}{undone}",
-                run.status.as_str(),
-                run.operations,
-            );
-        }
+            Some(ws) => format!("  {}", style.dim(&format!("[{}]", escape(ws.as_bytes())))),
+            None => String::new(),
+        };
+        let _ = writeln!(
+            out,
+            "{prefix_styled}  {status_styled}  {started_styled}  {ended_styled}  {duration_styled}  {} {ops_word}  {workload}{undone}{workspace}",
+            run.operations,
+        );
     }
-    super::log::print(&out)
+    super::log::print_paged(&out, ctx)
+}
+
+fn style_run_status(status: RunStatus, text: &str, style: crate::term::Style) -> String {
+    match status {
+        RunStatus::Active => style.branch_badge(text),
+        RunStatus::Ended => style.ok(text),
+        RunStatus::Closed => style.warning(text),
+        RunStatus::Dead => style.conflict(text),
+    }
 }
 
 /// Shows metadata, changed files with diffstats, and operation timeline for one
@@ -1198,57 +1138,112 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         return super::log::print(&json::success("agent show", Json::Object(members)));
     }
 
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
+
     let mut out = String::new();
     let workload = summary
         .workload
         .as_deref()
-        .map_or_else(|| "(workload unknown)".to_owned(), escape);
-    let _ = writeln!(out, "run:        {}", summary.run_id);
-    let _ = writeln!(out, "workload:   {workload}");
-    if let Some(ws) = summary.workspace.as_deref() {
-        let _ = writeln!(out, "workspace:  {}", escape(ws.as_bytes()));
-    }
-    let undone_suffix = if summary.undone { " [undone]" } else { "" };
+        .map_or_else(|| style.dim("(workload unknown)"), escape);
     let _ = writeln!(
         out,
-        "status:     {}{undone_suffix}",
-        summary.status.as_str()
+        "{}        {}",
+        style.header("run:"),
+        style.change_id_unique(&summary.run_id)
+    );
+    let _ = writeln!(out, "{}   {workload}", style.header("workload:"));
+    if let Some(ws) = summary.workspace.as_deref() {
+        let _ = writeln!(
+            out,
+            "{}  {}",
+            style.header("workspace:"),
+            escape(ws.as_bytes())
+        );
+    }
+    let undone_suffix = if summary.undone {
+        format!(" {}", style.warning("[undone]"))
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        out,
+        "{}     {}{undone_suffix}",
+        style.header("status:"),
+        style_run_status(summary.status, summary.status.as_str(), style)
     );
     let _ = writeln!(
         out,
-        "started:    {}  {}",
-        super::log::format_time(summary.started_at),
-        super::log::hex_prefix(summary.start_op.digest(), super::log::HEX_PREFIX),
+        "{}    {}  {}",
+        style.header("started:"),
+        style.timestamp(&crate::term::format_timestamp(
+            summary.started_at,
+            presentation.time,
+            now_ms,
+        )),
+        style.revision_id_unique(&super::log::hex_prefix(
+            summary.start_op.digest(),
+            super::log::HEX_PREFIX,
+        )),
     );
     if let (Some(ended_at), Some(end_op)) = (summary.ended_at, summary.end_op.as_ref()) {
         let _ = writeln!(
             out,
-            "ended:      {}  {}",
-            super::log::format_time(ended_at),
-            super::log::hex_prefix(end_op.digest(), super::log::HEX_PREFIX),
+            "{}      {}  {}",
+            style.header("ended:"),
+            style.timestamp(&crate::term::format_timestamp(
+                ended_at,
+                presentation.time,
+                now_ms,
+            )),
+            style.revision_id_unique(&super::log::hex_prefix(
+                end_op.digest(),
+                super::log::HEX_PREFIX,
+            )),
         );
     }
     if summary.duration_secs.is_some() {
         let _ = writeln!(
             out,
-            "duration:   {}",
-            format_duration(summary.duration_secs)
+            "{}   {}",
+            style.header("duration:"),
+            style.dim(&format_duration(summary.duration_secs))
         );
     }
-    let _ = writeln!(out, "operations: {}", summary.operations);
+    let _ = writeln!(
+        out,
+        "{} {}",
+        style.header("operations:"),
+        summary.operations
+    );
     if changes.is_empty() {
-        let _ = writeln!(out, "changed:    (none)");
+        let _ = writeln!(
+            out,
+            "{}    {}",
+            style.header("changed:"),
+            style.dim("(none)")
+        );
     } else {
-        let _ = writeln!(out, "changed ({}):", changes.len());
+        let _ = writeln!(
+            out,
+            "{}",
+            style.header(&format!("changed ({}):", changes.len()))
+        );
         for change in &changes {
             let escaped = escape(&change.path);
-            let code = change.action.code();
+            let code = style_file_action(change.action, style);
             match change.stat {
                 DiffStat::Lines { added, removed } => {
-                    let _ = writeln!(out, "  {code}  {escaped}  (+{added}/-{removed})");
+                    let stat = format!(
+                        "({}/{})",
+                        style.added(&format!("+{added}")),
+                        style.deleted(&format!("-{removed}"))
+                    );
+                    let _ = writeln!(out, "  {code}  {escaped}  {stat}");
                 }
                 DiffStat::Binary => {
-                    let _ = writeln!(out, "  {code}  {escaped}  (binary)");
+                    let _ = writeln!(out, "  {code}  {escaped}  {}", style.dim("(binary)"));
                 }
                 DiffStat::Unavailable => {
                     let _ = writeln!(out, "  {code}  {escaped}");
@@ -1256,14 +1251,28 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
     }
-    let _ = writeln!(out, "timeline ({}):", timeline.len());
+    let _ = writeln!(
+        out,
+        "{}",
+        style.header(&format!("timeline ({}):", timeline.len()))
+    );
     for entry in &timeline {
-        let time = super::log::format_time(entry.time);
-        let op_prefix = super::log::hex_prefix(entry.op_id.digest(), super::log::HEX_PREFIX);
+        let time = style.timestamp(&crate::term::format_timestamp(
+            entry.time,
+            presentation.time,
+            now_ms,
+        ));
+        let op_prefix = style.revision_id_unique(&super::log::hex_prefix(
+            entry.op_id.digest(),
+            super::log::HEX_PREFIX,
+        ));
         let kind = super::log::type_name(entry.op_type);
         match (entry.revision.as_ref(), entry.description.as_deref()) {
             (Some(rev), Some(desc)) => {
-                let rev_prefix = super::log::hex_prefix(rev.digest(), super::log::HEX_PREFIX);
+                let rev_prefix = style.revision_id_unique(&super::log::hex_prefix(
+                    rev.digest(),
+                    super::log::HEX_PREFIX,
+                ));
                 let _ = writeln!(
                     out,
                     "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}  {}",
@@ -1271,7 +1280,10 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 );
             }
             (Some(rev), None) => {
-                let rev_prefix = super::log::hex_prefix(rev.digest(), super::log::HEX_PREFIX);
+                let rev_prefix = style.revision_id_unique(&super::log::hex_prefix(
+                    rev.digest(),
+                    super::log::HEX_PREFIX,
+                ));
                 let _ = writeln!(out, "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}");
             }
             (None, _) => {
@@ -1280,6 +1292,14 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
     super::log::print(&out)
+}
+
+fn style_file_action(action: FileAction, style: crate::term::Style) -> String {
+    match action {
+        FileAction::Added => style.added(action.code()),
+        FileAction::Modified => style.modified(action.code()),
+        FileAction::Deleted => style.deleted(action.code()),
+    }
 }
 
 fn run_summary_fields(summary: &RunSummary) -> Vec<(&'static str, Json)> {

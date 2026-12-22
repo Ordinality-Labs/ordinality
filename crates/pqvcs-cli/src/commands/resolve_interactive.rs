@@ -514,3 +514,15 @@ pub(super) fn show_conflicts(
     }
     write_stdout(&out)
 }
+
+pub(super) fn render_partial_tool_summary(committed: &[Vec<u8>], remaining: &[Vec<u8>]) -> String {
+    let saved_list: Vec<String> = committed.iter().map(|p| escape(p)).collect();
+    let remaining_list: Vec<String> = remaining.iter().map(|p| escape(p)).collect();
+    format!(
+        "saved {} resolved file(s): {}\nremaining conflict(s) ({}): {}\n",
+        committed.len(),
+        saved_list.join(", "),
+        remaining.len(),
+        remaining_list.join(", "),
+    )
+}

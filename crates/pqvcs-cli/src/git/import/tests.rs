@@ -622,6 +622,7 @@ fn checkout_tree_for_move_probes_directory_deleted_from_working_copy() {
     let c3 = commit_empty(&f, "c3");
     let c3_id = GitId::new(cfg.object_format, &hex::decode(&c3).unwrap()).unwrap();
     let mut budget_cache = TreeBudgetCache::new();
+    let mut scratch = AttributeScratch::new(&f.repo, &cfg);
     let wc_tree = checkout_tree_for_move(
         &f.repo,
         &git_bin,
@@ -636,6 +637,7 @@ fn checkout_tree_for_move_probes_directory_deleted_from_working_copy() {
         },
         &mut cache,
         &mut budget_cache,
+        &mut scratch,
     )
     .unwrap();
     let wc_flat = flat(&f, &wc_tree);
@@ -1201,6 +1203,110 @@ fn fallback_on_loose_annotated_tag_scans_loose_refs_only_once() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn filtered_import_batches_cat_file_and_skips_config_list() {
+    let (mut f, mut env) = start_repo("batch-import-counts");
+    let root = root(&f);
+    fs::write(root.join(".gitattributes"), b"*.txt ident\n").unwrap();
+    for i in 0..20 {
+        fs::write(
+            root.join(format!("file_{i:02}.txt")),
+            format!("v1 {i} $Id$\n"),
+        )
+        .unwrap();
+    }
+    git(&root, &["add", "-A"]);
+    commit_empty(&f, "c1: 20 ident files");
+
+    // Second commit keeps the exact same .gitattributes and edits 2 files.
+    fs::write(root.join("file_00.txt"), b"v2 0 $Id$\n").unwrap();
+    fs::write(root.join("file_01.txt"), b"v2 1 $Id$\n").unwrap();
+    git(&root, &["add", "-A"]);
+    commit_empty(&f, "c2: same gitattributes");
+
+    // Third commit changes .gitattributes and edits 1 file.
+    fs::write(root.join(".gitattributes"), b"*.txt ident\n*.extra ident\n").unwrap();
+    fs::write(root.join("file_02.txt"), b"v3 2 $Id$\n").unwrap();
+    git(&root, &["add", "-A"]);
+    commit_empty(&f, "c3: changed gitattributes");
+
+    super::super::colocate::colocate(&f.repo).unwrap();
+
+    let log_path = f.repo.dir().join("git-invocations.log");
+    let wrapper_dir = f.repo.dir().join("wrapper-bin");
+    fs::create_dir(&wrapper_dir).unwrap();
+    let real_git_path = crate::git::binary::find_on_path().unwrap();
+    let wrapper = crate::git::binary::test_support::fake_git(
+        &wrapper_dir,
+        "git",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+            crate::git::binary::test_support::shell_quote(&log_path),
+            crate::git::binary::test_support::shell_quote(&real_git_path),
+        ),
+        "",
+    );
+    env.set("ORD_GIT", &wrapper);
+
+    import_now(&mut f);
+
+    // Verify all 20 ident files in HEAD were smudged accurately.
+    let sync = latest_sync(&f);
+    let head_record: GitCommitRecord = object(&f, sync.commits.last().unwrap());
+    let head_change = change(&f, &head_record.revision);
+    let head_flat = flat(&f, &head_change.tree);
+    for i in 0..20 {
+        let name = format!("file_{i:02}.txt");
+        let blob_hex = text(&git(&root, &["rev-parse", &format!("HEAD:{name}")]));
+        let content =
+            pqvcs_kernel::chunk::read_file(f.repo.store(), &head_flat[name.as_bytes()].target)
+                .unwrap();
+        let prefix = match i {
+            0 => "v2 0",
+            1 => "v2 1",
+            2 => "v3 2",
+            _ => &format!("v1 {i}"),
+        };
+        assert_eq!(
+            content,
+            format!("{prefix} $Id: {blob_hex} $\n").into_bytes()
+        );
+    }
+
+    let log = fs::read_to_string(&log_path).unwrap();
+    let batch_filters_count = log
+        .lines()
+        .filter(|line| line.contains("cat-file --batch --filters"))
+        .count();
+    let single_filters_count = log
+        .lines()
+        .filter(|line| line.contains("cat-file --filters"))
+        .count();
+    let scratch_config_list_count = log
+        .lines()
+        .filter(|line| line.contains("config -z --list") && !line.contains("--show-origin"))
+        .count();
+
+    // At most 1 batch reader per distinct .gitattributes state (2 states across 3 commits).
+    assert!(
+        batch_filters_count <= 2,
+        "expected <= 2 cat-file --batch --filters spawns, got {batch_filters_count}\nlog:\n{log}"
+    );
+    assert!(
+        batch_filters_count >= 1,
+        "expected at least 1 cat-file --batch --filters spawn\nlog:\n{log}"
+    );
+    assert_eq!(
+        single_filters_count, 0,
+        "expected 0 per-file cat-file --filters spawns\nlog:\n{log}"
+    );
+    assert_eq!(
+        scratch_config_list_count, 0,
+        "expected 0 AttributeScratch config -z --list spawns\nlog:\n{log}"
+    );
+}
+
 #[test]
 fn checkout_tree_for_move_skips_unchanged_subtrees_on_single_file_head_move() {
     let (mut f, _env) = start_repo("move-read-count");
@@ -1306,6 +1412,7 @@ fn reference_checkout_tree_for_move(
     .unwrap();
     let attr_tree = probe.unwrap_or_else(|| empty_tree.clone());
     let attrs = Attributes::from_tree(repo, &attr_tree, cfg).unwrap();
+    let mut scratch = AttributeScratch::new(repo, cfg);
     let mut conversion = Conversion {
         repo,
         git: git_bin,
@@ -1315,7 +1422,7 @@ fn reference_checkout_tree_for_move(
         reader,
         budget_cache: &mut budget_cache,
         inherited: &[],
-        scratch: AttributeScratch::new(repo, cfg),
+        scratch: &mut scratch,
         foreign: Vec::new(),
         warnings: Vec::new(),
     };
@@ -1594,6 +1701,7 @@ fn checkout_tree_for_move_structural_diff_matches_reference_across_edge_cases() 
     let mut reader = CatFile::start_without_replacements(&git_bin).unwrap();
     let mut probe_cache = HashMap::new();
     let mut budget_cache = TreeBudgetCache::new();
+    let mut scratch = AttributeScratch::new(&f.repo, &cfg);
 
     let actual = checkout_tree_for_move(
         &f.repo,
@@ -1609,6 +1717,7 @@ fn checkout_tree_for_move_structural_diff_matches_reference_across_edge_cases() 
         },
         &mut probe_cache,
         &mut budget_cache,
+        &mut scratch,
     )
     .unwrap();
     let expected = reference_checkout_tree_for_move(
@@ -1730,6 +1839,7 @@ fn checkout_tree_for_move_falls_back_when_needed_old_subtree_is_pruned() {
         },
     );
     let old_working_tree = crate::wc::tree::build_tree(f.repo.store(), &wc_entries).unwrap();
+    let mut scratch = AttributeScratch::new(&f.repo, &cfg);
 
     let result = checkout_tree_for_move(
         &f.repo,
@@ -1745,6 +1855,7 @@ fn checkout_tree_for_move_falls_back_when_needed_old_subtree_is_pruned() {
         },
         &mut probe_cache,
         &mut budget_cache,
+        &mut scratch,
     )
     .unwrap();
     assert_eq!(result, fallback_tree);

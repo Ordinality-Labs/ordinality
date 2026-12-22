@@ -1,5 +1,6 @@
 //! `ord proof show PATH`: print an explicitly diagnostic view of a proof.
 
+use std::fmt::Write as _;
 use std::io::Read;
 use std::path::PathBuf;
 
@@ -8,6 +9,7 @@ use pqvcs_kernel::regular_file;
 use pqvcs_wire::change_proof::{self, ProofEnvelope, ProofRecord, RecordKind, PCC_MAX_BYTES};
 
 use super::RunContext;
+use crate::display::escape;
 use crate::json::{self, Json};
 use crate::CliError;
 
@@ -204,12 +206,115 @@ fn projection_json(envelope: &ProofEnvelope) -> Json {
     ])
 }
 
+fn hex_display(record: Option<&ProofRecord>, id: u64) -> String {
+    record
+        .and_then(|record| record.bytes(id))
+        .map(hex::encode)
+        .unwrap_or_else(|| "(none)".to_owned())
+}
+
+fn text_display(record: Option<&ProofRecord>, id: u64) -> String {
+    record
+        .and_then(|record| record.bytes(id))
+        .map(escape)
+        .unwrap_or_else(|| "(none)".to_owned())
+}
+
+fn bool_display(record: Option<&ProofRecord>, id: u64) -> &'static str {
+    match record.and_then(|record| record.bool(id)) {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "(none)",
+    }
+}
+
 fn render(envelope: &ProofEnvelope) -> String {
-    let data = projection_json(envelope);
-    format!(
-        "diagnostic proof projection (not a verification result)\n{}\n",
-        data.render()
-    )
+    let record = |kind| envelope.record(kind);
+    let header = record(RecordKind::Header);
+    let repository = record(RecordKind::Repository);
+    let proposal = record(RecordKind::Proposal);
+    let warrant = record(RecordKind::Warrant);
+    let publication = record(RecordKind::Publication);
+    let result = record(RecordKind::Result);
+
+    let result_code = result.and_then(|r| r.bytes(2)).unwrap_or_default();
+    let result_field = result.and_then(|r| r.bytes(3)).unwrap_or_default();
+    let has_refusal =
+        !((result_code.is_empty() || result_code == b"OK") && result_field.is_empty());
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "diagnostic proof projection (not a verification result)"
+    );
+    let _ = writeln!(out, "Schema:                {}", text_display(header, 1));
+    let _ = writeln!(out, "Producer status claim: {}", text_display(result, 5));
+
+    let _ = writeln!(out, "\nIDs:");
+    let _ = writeln!(out, "  bundle_id:       {}", hex_display(header, 2));
+    let _ = writeln!(
+        out,
+        "  proof_digest:    {}",
+        hex::encode(envelope.transport_digest)
+    );
+    let _ = writeln!(out, "  repository_id:   {}", hex_display(repository, 2));
+    let _ = writeln!(out, "  change_id:       {}", hex_display(proposal, 1));
+    let _ = writeln!(out, "  proposal_digest: {}", hex_display(proposal, 9));
+    let _ = writeln!(out, "  warrant_id:      {}", hex_display(warrant, 3));
+
+    let _ = writeln!(out, "\nEvidence statuses (unverified):");
+    for name in [
+        "repository",
+        "proposal",
+        "policy",
+        "warrant",
+        "authorization",
+        "integration",
+        "durability",
+        "publication",
+    ] {
+        let _ = writeln!(out, "  {name:<15} present_unverified");
+    }
+
+    let _ = writeln!(out, "\nWarrant scope:");
+    let _ = writeln!(out, "  present: {}", bool_display(warrant, 1));
+    match warrant.and_then(|r| r.bytes_list(13)) {
+        Some(items) if !items.is_empty() => {
+            let _ = writeln!(out, "  paths:");
+            for item in items {
+                let _ = writeln!(out, "    - {}", escape(item));
+            }
+        }
+        Some(_) => {
+            let _ = writeln!(out, "  paths:   (empty)");
+        }
+        None => {
+            let _ = writeln!(out, "  paths:   (none)");
+        }
+    }
+
+    let _ = writeln!(out, "\nPublication:");
+    let _ = writeln!(out, "  kind:             {}", text_display(publication, 1));
+    let _ = writeln!(out, "  target_ref:       {}", text_display(publication, 2));
+    let _ = writeln!(out, "  before_git_head:  {}", hex_display(publication, 3));
+    let _ = writeln!(out, "  after_git_commit: {}", hex_display(publication, 4));
+    let _ = writeln!(out, "  git_tree:         {}", hex_display(publication, 5));
+    let _ = writeln!(out, "  ordinal_head:     {}", hex_display(publication, 6));
+    let _ = writeln!(out, "  mapping_record:   {}", hex_display(publication, 7));
+    let _ = writeln!(out, "  receipt:          {}", hex_display(publication, 8));
+    let _ = writeln!(out, "  reread:           {}", bool_display(publication, 9));
+    let _ = writeln!(out, "  producer_status:  {}", text_display(publication, 10));
+
+    let _ = writeln!(out, "\nFirst refusal:");
+    if has_refusal {
+        let _ = writeln!(out, "  source: producer_result_record");
+        let _ = writeln!(out, "  code:   {}", escape(result_code));
+        let _ = writeln!(out, "  field:  {}", escape(result_field));
+    } else {
+        let _ = writeln!(out, "  (none)");
+    }
+
+    out
 }
 
 #[cfg(test)]
@@ -287,25 +392,61 @@ mod tests {
     fn proof_show_human_snapshot_is_diagnostic_and_includes_first_refusal() {
         let rendered = render(&sample());
         let id = |byte: u8, count: usize| hex::encode(vec![byte; count]);
-        let statuses = [
-            "repository",
-            "proposal",
-            "policy",
-            "warrant",
-            "authorization",
-            "integration",
-            "durability",
-            "publication",
-        ]
-        .iter()
-        .map(|name| format!("\"{name}\":\"present_unverified\""))
-        .collect::<Vec<_>>()
-        .join(",");
         let proof_digest = hex::encode([0; 48]);
-        assert_eq!(
-            rendered,
-            format!("diagnostic proof projection (not a verification result)\n{{\"diagnosticOnly\":true,\"schema\":\"pqvcs/change-proof/v1\",\"ids\":{{\"bundleId\":\"{bundle}\",\"proofDigest\":\"{proof_digest}\",\"repositoryId\":\"{repository}\",\"changeId\":\"{change}\",\"proposalDigest\":\"{proposal}\",\"warrantId\":\"{warrant}\"}},\"evidenceStatuses\":{{{statuses}}},\"producerStatusClaim\":\"producer-status-bytes\",\"warrantScope\":{{\"present\":true,\"paths\":[\"src/lib.rs\"]}},\"publication\":{{\"kind\":\"git-colocation\",\"targetRef\":\"refs/heads/main\",\"beforeGitHead\":null,\"afterGitCommit\":null,\"gitTree\":null,\"ordinalHead\":null,\"mappingRecord\":null,\"receipt\":null,\"reread\":true,\"producerStatus\":\"published\"}},\"firstRefusal\":{{\"source\":\"producer_result_record\",\"code\":\"ERR_ACW_SCOPE\",\"field\":\"warrant.paths\"}}}}\n", bundle=id(0x11,48), repository=id(0x22,16), change=id(0x33,48), proposal=id(0x44,48), warrant=id(0x55,48))
+        let expected = format!(
+            concat!(
+                "diagnostic proof projection (not a verification result)\n",
+                "Schema:                pqvcs/change-proof/v1\n",
+                "Producer status claim: producer-status-bytes\n",
+                "\n",
+                "IDs:\n",
+                "  bundle_id:       {bundle}\n",
+                "  proof_digest:    {proof_digest}\n",
+                "  repository_id:   {repository}\n",
+                "  change_id:       {change}\n",
+                "  proposal_digest: {proposal}\n",
+                "  warrant_id:      {warrant}\n",
+                "\n",
+                "Evidence statuses (unverified):\n",
+                "  repository      present_unverified\n",
+                "  proposal        present_unverified\n",
+                "  policy          present_unverified\n",
+                "  warrant         present_unverified\n",
+                "  authorization   present_unverified\n",
+                "  integration     present_unverified\n",
+                "  durability      present_unverified\n",
+                "  publication     present_unverified\n",
+                "\n",
+                "Warrant scope:\n",
+                "  present: true\n",
+                "  paths:\n",
+                "    - src/lib.rs\n",
+                "\n",
+                "Publication:\n",
+                "  kind:             git-colocation\n",
+                "  target_ref:       refs/heads/main\n",
+                "  before_git_head:  (none)\n",
+                "  after_git_commit: (none)\n",
+                "  git_tree:         (none)\n",
+                "  ordinal_head:     (none)\n",
+                "  mapping_record:   (none)\n",
+                "  receipt:          (none)\n",
+                "  reread:           true\n",
+                "  producer_status:  published\n",
+                "\n",
+                "First refusal:\n",
+                "  source: producer_result_record\n",
+                "  code:   ERR_ACW_SCOPE\n",
+                "  field:  warrant.paths\n",
+            ),
+            bundle = id(0x11, 48),
+            proof_digest = proof_digest,
+            repository = id(0x22, 16),
+            change = id(0x33, 48),
+            proposal = id(0x44, 48),
+            warrant = id(0x55, 48),
         );
+        assert_eq!(rendered, expected);
         assert!(rendered.contains("ERR_ACW_SCOPE"));
         assert!(rendered.contains("src/lib.rs"));
         assert!(!rendered.contains("\"accepted\""));

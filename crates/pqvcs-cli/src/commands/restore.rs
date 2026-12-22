@@ -8,12 +8,13 @@ use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, EntryKind, Tree};
+use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
@@ -38,12 +39,24 @@ pub struct RestoreArgs {
     /// Allow restore during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
+    /// Show what restore would change without modifying the repository or working copy.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
     /// The paths to restore (default: every path).
     pub paths: Vec<PathBuf>,
 }
 
+struct RestorePlan {
+    current: Change,
+    target_tree: ObjectId,
+    resolved_paths: Vec<Vec<u8>>,
+}
+
 /// Takes paths from another revision and checks them out.
 pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.dry_run {
+        return restore_dry_run(args, ctx);
+    }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, args.force)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
@@ -53,8 +66,6 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
 
-    let source_revision = revset::resolve(&repo, &idx, args.from.as_deref().unwrap_or("@-"))?;
-    let source_change = load_change(&repo, &source_revision)?;
     let view_id = idx
         .current_view()
         .cloned()
@@ -63,15 +74,116 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         ))?;
     let view = load_view(repo.store(), &view_id)?;
     let wc_rev_id = view.working_copy(repo.workspace())?.clone();
-    let current = load_change(&repo, &wc_rev_id)?;
+    let from_expr = args.from.as_deref().unwrap_or("@-");
+    let plan = plan_restore(&repo, repo.store(), &idx, &view, from_expr, &paths)?;
+
+    let restored_change = Change {
+        id: plan.current.id,
+        parents: plan.current.parents.clone(),
+        predecessors: vec![wc_rev_id],
+        tree: plan.target_tree.clone(),
+        description: plan.current.description.clone(),
+        time: SystemClock.now(),
+    };
+    let restored = repo.store().put(&restored_change.encode()?)?;
+    let next_view = view.with_workspace(repo.workspace().as_bytes().to_vec(), restored.clone())?;
+
+    checkout::begin(&repo, &plan.current.tree, &plan.target_tree)?;
+    let op = record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::RESTORE,
+        &next_view,
+        std::slice::from_ref(&restored),
+        None,
+    )?;
+    let report = match checkout::checkout(
+        &repo,
+        &mut idx,
+        &signer,
+        &plan.current.tree,
+        &plan.target_tree,
+    ) {
+        Ok(report) => report,
+        Err(source) => {
+            return Err(CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })
+        }
+    };
+    let text = render_restore(&plan.resolved_paths, &report);
+    write_stdout(&text)
+        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        })
+}
+
+/// Read-only preview of `ord restore --dry-run`. Opens under the shared lock
+/// and never mutates `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, or the
+/// working copy.
+fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
+    run_dry_run(ctx, args.force, "ord restore", |state| {
+        let paths = paths_for_repo(state.repo, ctx.work_dir(), &args.paths)?;
+        let view = state.effective_view()?;
+        let from_expr = args.from.as_deref().unwrap_or("@-");
+        let plan = plan_restore(
+            state.repo,
+            state.overlay,
+            state.idx,
+            &view,
+            from_expr,
+            &paths,
+        )?;
+        let header = if plan.resolved_paths.is_empty() {
+            format!(
+                "would restore all paths from {}",
+                escape(from_expr.as_bytes())
+            )
+        } else {
+            format!(
+                "would restore {} {} from {}",
+                plan.resolved_paths.len(),
+                if plan.resolved_paths.len() == 1 {
+                    "path"
+                } else {
+                    "paths"
+                },
+                escape(from_expr.as_bytes()),
+            )
+        };
+        let out = render_dry_run_preview(
+            state.overlay,
+            &header,
+            &plan.current.tree,
+            &plan.target_tree,
+        )?;
+        write_stdout(&out)
+    })
+}
+
+fn plan_restore(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: &View,
+    from_expr: &str,
+    paths: &[Vec<u8>],
+) -> Result<RestorePlan, CliError> {
+    let source_revision = revset::resolve_with(repo, store, idx, Some(view), from_expr)?;
+    let source_change = load_change(store, &source_revision)?;
+    let current = load_change(store, view.working_copy(repo.workspace())?)?;
+    let case_insensitive = repo.config().case_insensitive;
 
     let mut resolved_paths = Vec::with_capacity(paths.len());
     let target_tree = if paths.is_empty() {
         source_change.tree.clone()
     } else {
-        let mut cache = TreeCache::new(repo.store());
-        let case_insensitive = repo.config().case_insensitive;
-        for path in &paths {
+        let mut cache = TreeCache::new(store);
+        for path in paths {
             resolved_paths.push(resolve_restore_path(
                 &mut cache,
                 &current.tree,
@@ -87,43 +199,11 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
             &resolved_paths,
         )?
     };
-    let restored_change = Change {
-        id: current.id,
-        parents: current.parents.clone(),
-        predecessors: vec![wc_rev_id],
-        tree: target_tree.clone(),
-        description: current.description.clone(),
-        time: SystemClock.now(),
-    };
-    let restored = repo.store().put(&restored_change.encode()?)?;
-    let next_view = view.with_workspace(repo.workspace().as_bytes().to_vec(), restored.clone())?;
-
-    checkout::begin(&repo, &current.tree, &target_tree)?;
-    let op = record(
-        &repo,
-        &mut idx,
-        &signer,
-        op_type::RESTORE,
-        &next_view,
-        std::slice::from_ref(&restored),
-        None,
-    )?;
-    let report = match checkout::checkout(&repo, &mut idx, &signer, &current.tree, &target_tree) {
-        Ok(report) => report,
-        Err(source) => {
-            return Err(CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            })
-        }
-    };
-    let text = render_restore(&resolved_paths, &report);
-    write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })
+    Ok(RestorePlan {
+        current,
+        target_tree,
+        resolved_paths,
+    })
 }
 
 /// Resolves a user restore path against `current_root` and `source_root`.

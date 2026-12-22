@@ -695,7 +695,6 @@ fn apply_resolution(
         let target_tree = build_tree(repo.store(), &target_flat)?;
         let rewrite = rewrite_and_replay(
             &repo,
-            &idx,
             &target.view,
             &target.rev_id,
             &target.change,
@@ -946,7 +945,8 @@ fn apply_tool_workflow(
             Err(err) => {
                 if !committed_paths.is_empty() {
                     let remaining = resolved_paths.get(index..).unwrap_or(&[]);
-                    let summary = render_partial_tool_summary(&committed_paths, remaining);
+                    let summary =
+                        interactive::render_partial_tool_summary(&committed_paths, remaining);
                     let _ = write_stdout(&summary);
                     return Err(err);
                 }
@@ -1101,7 +1101,6 @@ fn commit_tool_resolution(
     let target_tree = build_tree(repo.store(), &target_flat)?;
     let rewrite = rewrite_and_replay(
         &repo,
-        &idx,
         &target.view,
         &target.rev_id,
         &target.change,
@@ -1152,7 +1151,6 @@ fn commit_tool_resolution(
 
 fn rewrite_and_replay(
     repo: &Repo,
-    idx: &OpIndex,
     view: &View,
     target_rev: &ObjectId,
     target_change: &Change,
@@ -1160,10 +1158,10 @@ fn rewrite_and_replay(
 ) -> Result<RewritePlan, CliError> {
     let now = SystemClock.now();
     let wc_rev_id = view.working_copy(repo.workspace())?.clone();
-    let old_wc_tree = load_change(repo, &wc_rev_id)?.tree;
-    let children = reachable_children(repo, idx)?;
+    let old_wc_tree = load_change(repo.store(), &wc_rev_id)?.tree;
+    let children = reachable_children(repo.store(), view)?;
     let descendants = descendants_of([target_rev.clone()], &children);
-    let desc_order = topo_sort(repo, &descendants)?;
+    let desc_order = topo_sort(repo.store(), &descendants)?;
 
     let hash_alg = repo.config().hash;
     let batch = repo.store().batch();
@@ -1185,7 +1183,7 @@ fn rewrite_and_replay(
         let mut created: Vec<ObjectId> = vec![resolved_id.clone()];
 
         for desc_id in desc_order {
-            let desc_change = super::integrate::load_change_from(&batch, &desc_id)?;
+            let desc_change = super::integrate::load_change(&batch, &desc_id)?;
             let new_parents = dedup_preserving_order(
                 desc_change
                     .parents
@@ -1224,7 +1222,7 @@ fn rewrite_and_replay(
             .collect();
         let next_view =
             View::with_workspaces_and_tags(next_workspaces, next_branches, view.tags().to_vec())?;
-        let new_wc_tree = super::integrate::load_change_from(&batch, &next_wc)?.tree;
+        let new_wc_tree = super::integrate::load_change(&batch, &next_wc)?.tree;
 
         RewritePlan {
             resolved_id,
@@ -1237,18 +1235,6 @@ fn rewrite_and_replay(
 
     batch.finish()?;
     Ok(plan)
-}
-
-fn render_partial_tool_summary(committed: &[Vec<u8>], remaining: &[Vec<u8>]) -> String {
-    let saved_list: Vec<String> = committed.iter().map(|p| escape(p)).collect();
-    let remaining_list: Vec<String> = remaining.iter().map(|p| escape(p)).collect();
-    format!(
-        "saved {} resolved file(s): {}\nremaining conflict(s) ({}): {}\n",
-        committed.len(),
-        saved_list.join(", "),
-        remaining.len(),
-        remaining_list.join(", "),
-    )
 }
 
 fn load_target_revision(
@@ -1266,7 +1252,7 @@ fn load_target_revision(
     let wc_rev_id = view.working_copy(repo.workspace())?;
     let rev_id = match rev_expr {
         None => wc_rev_id.clone(),
-        Some(expr) => resolve_single(repo, idx, expr)?,
+        Some(expr) => resolve_single(repo, repo.store(), idx, &view, expr)?,
     };
     let is_wc = &rev_id == wc_rev_id;
     let change = Change::decode(&repo.store().get(&rev_id)?).map_err(KernelError::from)?;

@@ -784,6 +784,155 @@ fn colocated_git_exports_merge_commit_and_rebased_commits() {
     verify_ok(&ord);
 }
 
+fn collect_dir_bytes(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    out: &mut std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_dir() {
+            collect_dir_bytes(root, &path, out);
+        } else {
+            let rel = path.strip_prefix(root).unwrap().to_path_buf();
+            out.insert(rel, fs::read(&path).unwrap());
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct StoreSnapshot {
+    oplog: Vec<u8>,
+    wc_state: Option<Vec<u8>>,
+    objects: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+}
+
+fn store_snapshot(ord: &OrdHarness) -> StoreSnapshot {
+    let sor_dir = ord.work().join(".sor");
+    let oplog = fs::read(sor_dir.join("oplog")).unwrap();
+    let wc_state = fs::read(sor_dir.join("wc-state")).ok();
+    let mut objects = std::collections::BTreeMap::new();
+    let objects_dir = sor_dir.join("objects");
+    collect_dir_bytes(&objects_dir, &objects_dir, &mut objects);
+    StoreSnapshot {
+        oplog,
+        wc_state,
+        objects,
+    }
+}
+
+fn run_ok<const N: usize>(ord: &OrdHarness, args: [&str; N]) -> std::process::Output {
+    let out = ord.run(args);
+    assert!(
+        out.status.success(),
+        "ord {:?} failed:\nstdout: {}\nstderr: {}",
+        args,
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    out
+}
+
+#[test]
+fn rebase_merge_and_duplicate_dry_run_preview_conflicts_and_unsaved_edits_without_mutation() {
+    let sor = OrdHarness::new("integrate-dry-run");
+    run_ok(&sor, ["init"]);
+
+    write_work(&sor, "shared.txt", b"base\n");
+    write_work(&sor, "keep.txt", b"keep\n");
+    run_ok(&sor, ["save", "-m", "base"]);
+    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+
+    // Create a divergent `other` branch that modifies `shared.txt` and adds `other.txt`.
+    let other_id = create_commit(
+        &sor,
+        vec![base_id.clone()],
+        &[
+            (b"shared.txt", EntryKind::File, b"other-change\n"),
+            (b"keep.txt", EntryKind::File, b"keep\n"),
+            (b"other.txt", EntryKind::File, b"from-other\n"),
+        ],
+        "other edit",
+    );
+    set_branch_and_wc(&sor, b"other", other_id.clone(), None);
+
+    // Unsaved working-copy edit on top of `base` that conflicts with `other` on `shared.txt`.
+    write_work(&sor, "shared.txt", b"unsaved-local-change\n");
+    let state_before = store_snapshot(&sor);
+
+    // 1. `ord rebase --dry-run` / `-n` on unsaved working copy `@` onto `other`.
+    for flag in ["--dry-run", "-n"] {
+        let dry = run_ok(&sor, ["rebase", "-s", "@", "-d", "other", flag]);
+        let out = text(&dry.stdout);
+        assert!(
+            out.contains("would rebase 1 revision\n"),
+            "flag={flag}: {out}"
+        );
+        assert!(
+            out.contains("conflicts:\n  shared.txt\n"),
+            "flag={flag}: {out}"
+        );
+        assert!(out.contains("restore other.txt\n"), "flag={flag}: {out}");
+        assert!(out.contains("revert shared.txt\n"), "flag={flag}: {out}");
+        assert_eq!(store_snapshot(&sor), state_before);
+        assert_eq!(read_work(&sor, "shared.txt"), b"unsaved-local-change\n");
+        assert!(!sor.work().join("other.txt").exists());
+    }
+
+    // 2. `ord merge --dry-run` / `-n` merging `other` into dirty working copy.
+    for flag in ["--dry-run", "-n"] {
+        let dry = run_ok(&sor, ["merge", "other", "-m", "preview merge", flag]);
+        let out = text(&dry.stdout);
+        assert!(
+            out.contains("would merge 2 parents into "),
+            "flag={flag}: {out}"
+        );
+        assert!(out.contains("preview merge\n"), "flag={flag}: {out}");
+        assert!(
+            out.contains("conflicts:\n  shared.txt\n"),
+            "flag={flag}: {out}"
+        );
+        assert!(out.contains("restore other.txt\n"), "flag={flag}: {out}");
+        assert!(out.contains("revert shared.txt\n"), "flag={flag}: {out}");
+        assert_eq!(store_snapshot(&sor), state_before);
+        assert_eq!(read_work(&sor, "shared.txt"), b"unsaved-local-change\n");
+    }
+
+    // 3. `ord duplicate --dry-run` / `-n` duplicating `@` onto `other`.
+    for flag in ["--dry-run", "-n"] {
+        let dry = run_ok(&sor, ["duplicate", "@", "-d", "other", flag]);
+        let out = text(&dry.stdout);
+        assert!(out.contains("would duplicate "), "flag={flag}: {out}");
+        assert!(
+            out.contains("conflicts:\n  shared.txt\n"),
+            "flag={flag}: {out}"
+        );
+        assert!(out.contains("restore other.txt\n"), "flag={flag}: {out}");
+        assert!(out.contains("revert shared.txt\n"), "flag={flag}: {out}");
+        assert_eq!(store_snapshot(&sor), state_before);
+        assert_eq!(read_work(&sor, "shared.txt"), b"unsaved-local-change\n");
+    }
+
+    // 4. Up-to-date merge dry-run (merging `main` when already based on `main` and clean).
+    write_work(&sor, "shared.txt", b"base\n");
+    let clean_before = store_snapshot(&sor);
+    let up_to_date = run_ok(&sor, ["merge", "main", "--dry-run"]);
+    assert_eq!(text(&up_to_date.stdout), "already up to date\n");
+    assert_eq!(store_snapshot(&sor), clean_before);
+
+    // 5. Fast-forward merge dry-run when working copy is clean at `base` and merging `other`.
+    let ff = run_ok(&sor, ["merge", "other", "--dry-run"]);
+    let ff_out = text(&ff.stdout);
+    assert!(ff_out.contains("would fast-forward to "), "{ff_out}");
+    assert!(ff_out.contains("restore other.txt\n"), "{ff_out}");
+    assert!(ff_out.contains("revert shared.txt\n"), "{ff_out}");
+    assert_eq!(store_snapshot(&sor), clean_before);
+}
+
 #[test]
 fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_descendants() {
     let sor = OrdHarness::new("rebase-stack-rev-resolve");
@@ -1250,6 +1399,7 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
         message: None,
         no_ff: false,
         force: false,
+        dry_run: false,
     };
     merge_with_terminal_for_test(&up_to_date_args, &ctx, &key_store, true).unwrap();
 
@@ -1259,6 +1409,7 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
         message: None,
         no_ff: false,
         force: false,
+        dry_run: false,
     };
     merge_with_terminal_for_test(&ff_args, &ctx, &key_store, true).unwrap();
     assert_eq!(load_view(&ord).branch(b"main"), Some(&ff_id));
@@ -1299,6 +1450,7 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
         message: None,
         no_ff: false,
         force: false,
+        dry_run: false,
     };
     merge_with_terminal_for_test(&real_merge_args, &ctx, &key_store, true).unwrap();
 
