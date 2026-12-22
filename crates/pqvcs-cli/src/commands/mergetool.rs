@@ -537,7 +537,9 @@ pub(crate) fn run_merge_tool(
     write_private_file(&paths.other, other_bytes)?;
     write_private_file(&paths.output, initial_output)?;
 
-    let mut cmd = Command::new(&spec.program);
+    let resolved_program = crate::executable::resolve_executable(&spec.program, None)
+        .unwrap_or_else(|| PathBuf::from(&spec.program));
+    let mut cmd = Command::new(&resolved_program);
     crate::env::apply_to_command(&mut cmd);
     cmd.args(&spec.args)
         .env("BASE", &paths.base)
