@@ -189,12 +189,14 @@ jobs:
         with:
           tool: nextest@0.9.152
       - name: Build Linux nextest archive
-        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"
+        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json"
       - name: Upload Linux nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-nextest-archive
-          path: ${{ runner.temp }}/linux-nextest-archive.tar.zst
+          path: |
+            ${{ runner.temp }}/linux-nextest-archive.tar.zst
+            ${{ runner.temp }}/linux-nextest-list.json
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -511,6 +513,7 @@ jobs:
           chmod +x "$PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN"
           scripts/check.sh --ci-shard "${{ matrix.shard }}" \
             --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" \
+            --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" \
             --evidence-dir "${RUNNER_TEMP}/qualification-evidence"
       - name: Upload Linux qualification evidence (shard ${{ matrix.shard }})
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

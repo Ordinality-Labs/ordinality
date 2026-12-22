@@ -80,7 +80,7 @@ pub struct Unavailable(
 #[derive(Debug)]
 pub struct Batch {
     child: Child,
-    stdin: BufWriter<ChildStdin>,
+    stdin: Option<BufWriter<ChildStdin>>,
     stdout: BufReader<ChildStdout>,
 }
 
@@ -102,18 +102,41 @@ impl BufRead for Batch {
 
 impl Write for Batch {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.stdin.write(buf)
+        match &mut self.stdin {
+            Some(stdin) => stdin.write(buf),
+            None => Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "batch stdin is closed",
+            )),
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.stdin.flush()
+        match &mut self.stdin {
+            Some(stdin) => stdin.flush(),
+            None => Ok(()),
+        }
     }
 }
 
 impl Drop for Batch {
     fn drop(&mut self) {
+        if let Some(mut stdin) = self.stdin.take() {
+            let _ = stdin.flush();
+            drop(stdin);
+        }
         if matches!(self.child.try_wait(), Ok(Some(_))) {
             return;
+        }
+        for delay_ms in [0u64, 1, 2, 5, 10, 20, 50] {
+            if delay_ms == 0 {
+                std::thread::yield_now();
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -236,7 +259,7 @@ impl Git {
         };
         Ok(Batch {
             child,
-            stdin: BufWriter::new(stdin),
+            stdin: Some(BufWriter::new(stdin)),
             stdout: BufReader::new(stdout),
         })
     }
@@ -801,6 +824,39 @@ mod tests {
             fs::read_to_string(&count_b).unwrap().lines().count(),
             1,
             "switching ORD_GIT to a different executable must probe the new binary"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn batch_drop_closes_stdin_before_waiting() {
+        let dir = TestDir::new("batch-drop-eof");
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let marker = dir.path().join("eof.marker");
+        let marker_quoted = super::test_support::shell_quote(&marker);
+        let fake = fake_git(
+            dir.path(),
+            "git-eof",
+            &format!(
+                "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"version\" ]; then\n    echo 'git version 2.40.0'\n    exit 0\n  fi\ndone\ncat >/dev/null\necho eof > {marker_quoted}\nexit 0\n"
+            ),
+            "",
+        );
+        let mut env = EnvGuard::new();
+        env.set("ORD_GIT", &fake);
+        let git = Git::find(&root).unwrap();
+        {
+            let mut batch = git
+                .batch(&[OsStr::new("cat-file"), OsStr::new("--batch")])
+                .unwrap();
+            writeln!(batch, "ping").unwrap();
+            batch.flush().unwrap();
+        }
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap().trim(),
+            "eof",
+            "Batch::drop should close stdin and let the child exit cleanly on EOF"
         );
     }
 
