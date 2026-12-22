@@ -1,7 +1,13 @@
+use std::path::PathBuf;
+
+use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::history::Tree;
+
 use super::*;
 use crate::ops::test_support::{fixture, init, Fixture};
-use pqvcs_kernel::chunk::read_file;
-use std::path::PathBuf;
+#[cfg(unix)]
+use crate::wc::tree::build_tree;
+use crate::wc::tree::flatten;
 
 fn setup() -> Fixture {
     let mut f = fixture();
@@ -253,6 +259,70 @@ fn clean_snapshot_skips_noop_wc_state_save_and_upgrades_freshness() {
     assert!(report.op.is_none());
     assert!(crate::wc::state::path(&f.repo).exists());
     assert!(!crate::repo::dir_flush_log::take().is_empty());
+}
+
+#[test]
+fn clean_and_incremental_scans_avoid_redundant_tree_puts() {
+    struct CountingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        puts: std::cell::RefCell<Vec<Vec<u8>>>,
+    }
+    impl ObjectStore for CountingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.puts.borrow_mut().push(encoded.to_vec());
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let mut f = setup();
+    for d1 in 0..4u8 {
+        for d2 in 0..4u8 {
+            write(&f, &format!("d{d1}/s{d2}/a.txt"), &[d1, d2, 1]);
+            write(&f, &format!("d{d1}/s{d2}/b.txt"), &[d1, d2, 2]);
+        }
+    }
+    snap(&mut f);
+    let mut state = WcState::load(&f.repo).unwrap();
+    state.written_ms = state.written_ms.saturating_add(5_000);
+    state.save(&f.repo).unwrap();
+
+    // Clean scan performs zero object-store puts.
+    let clean_counter = CountingStore {
+        inner: f.repo.store(),
+        puts: std::cell::RefCell::new(Vec::new()),
+    };
+    let clean = scan_revision_with_store(&f.repo, &f.idx, &[], &clean_counter).unwrap();
+    assert!(clean.changed.is_none());
+    assert_eq!(
+        clean_counter.puts.borrow().len(),
+        0,
+        "clean scan must perform zero puts"
+    );
+
+    // Single-file incremental edit writes only O(depth) Tree objects (root + d1 + d1/s2 = 3).
+    write(&f, "d1/s2/a.txt", b"modified-content");
+    let dirty_counter = CountingStore {
+        inner: f.repo.store(),
+        puts: std::cell::RefCell::new(Vec::new()),
+    };
+    let dirty = scan_revision_with_store(&f.repo, &f.idx, &[], &dirty_counter).unwrap();
+    assert!(dirty.changed.is_some());
+    let tree_puts = dirty_counter
+        .puts
+        .borrow()
+        .iter()
+        .filter(|bytes| Tree::decode(bytes).is_ok())
+        .count();
+    assert_eq!(
+        tree_puts, 3,
+        "single-file depth-2 edit should encode only 3 ancestor trees, got {tree_puts}"
+    );
 }
 
 #[cfg(unix)]

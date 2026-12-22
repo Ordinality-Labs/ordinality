@@ -164,6 +164,7 @@ fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
         sparse_checkout: false,
         worktree: None,
         bare: false,
+        filters: std::collections::BTreeMap::new(),
     }
 }
 
@@ -881,6 +882,82 @@ fn symbolic_branch_writes_never_reach_the_target() {
         );
         assert_eq!(rev_parse(&scratch, "refs/tags/published"), first_hex);
     }
+}
+
+#[test]
+fn moved_error_classifies_directory_file_lock_conflicts() {
+    let exists_err = CliError::Git {
+        command: "update-ref".to_owned(),
+        status: Some(128),
+        stderr: "fatal: cannot lock ref 'refs/sor/parked/foo/1/1': 'refs/sor/parked/foo/1' exists; cannot create 'refs/sor/parked/foo/1/1'\n".to_owned(),
+    };
+    let blocking_err = CliError::Git {
+        command: "update-ref".to_owned(),
+        status: Some(128),
+        stderr: "fatal: cannot lock ref 'refs/sor/parked/foo/1': blocking reference 'refs/sor/parked/foo/1/1'\n".to_owned(),
+    };
+    let unrelated_err = CliError::Git {
+        command: "update-ref".to_owned(),
+        status: Some(128),
+        stderr: "fatal: 'refs/sor/parked/foo/1' exists; cannot create 'refs/sor/parked/foo/1/1'\n"
+            .to_owned(),
+    };
+    assert!(moved_error(&exists_err));
+    assert!(moved_error(&blocking_err));
+    assert!(!moved_error(&unrelated_err));
+
+    let scratch = init_scratch("df-moved-error");
+    let first = commit_file(&scratch, "x", "first");
+    let first_hex = hex::encode(first.bytes());
+    git_ok(
+        &scratch,
+        &["update-ref", "refs/sor/parked/foo/1", &first_hex],
+    );
+    let args = ["update-ref", "--stdin", "-z", "-m", "ord: df conflict"];
+    let child_create = [RefUpdate {
+        name: b"refs/sor/parked/foo/1/1".to_vec(),
+        new: Some(first.clone()),
+        old: None,
+    }];
+    let out = run_git_stdin(&scratch, &args, &transaction_input(&child_create));
+    assert!(
+        !out.status.success(),
+        "child D/F create unexpectedly applied"
+    );
+    let error = CliError::Git {
+        command: "update-ref".to_owned(),
+        status: out.status.code(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    };
+    assert!(
+        moved_error(&error),
+        "child D/F error is not Moved: {error:?}"
+    );
+
+    git_ok(&scratch, &["update-ref", "-d", "refs/sor/parked/foo/1"]);
+    git_ok(
+        &scratch,
+        &["update-ref", "refs/sor/parked/foo/1/1", &first_hex],
+    );
+    let parent_create = [RefUpdate {
+        name: b"refs/sor/parked/foo/1".to_vec(),
+        new: Some(first),
+        old: None,
+    }];
+    let out = run_git_stdin(&scratch, &args, &transaction_input(&parent_create));
+    assert!(
+        !out.status.success(),
+        "parent D/F create unexpectedly applied"
+    );
+    let error = CliError::Git {
+        command: "update-ref".to_owned(),
+        status: out.status.code(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    };
+    assert!(
+        moved_error(&error),
+        "parent D/F error is not Moved: {error:?}"
+    );
 }
 
 #[test]
@@ -1983,6 +2060,77 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
         "expected FIFO refs/tags rejection, got {res:?}"
     );
     fs::remove_file(&tags_dir).unwrap();
+}
+
+fn assert_unmanaged_symbolic_head_resolution(name: &str, init_args: &[&str], storage: RefStorage) {
+    let scratch = init_repo(name, init_args);
+    let first = commit_file(&scratch, "a.txt", "first");
+    let second = commit_file(&scratch, "b.txt", "second");
+    git_ok(
+        &scratch,
+        &[
+            "update-ref",
+            "refs/custom/feature",
+            &hex::encode(second.bytes()),
+        ],
+    );
+    git_ok(
+        &scratch,
+        &["update-ref", "refs/heads/main", &hex::encode(first.bytes())],
+    );
+    git_ok(&scratch, &["symbolic-ref", "HEAD", "refs/custom/feature"]);
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let cfg = test_config(ObjectFormat::Sha1, storage);
+    let state = read_state(&scratch.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(
+        state.head,
+        HeadState::Attached(b"refs/custom/feature".to_vec())
+    );
+    assert_eq!(state.head_commit(), Some(&second));
+    assert!(!state.refs.contains_key(b"refs/custom/feature".as_slice()));
+    let (head_only, head_commit_only) =
+        read_head_and_commit(&scratch.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(
+        head_only,
+        HeadState::Attached(b"refs/custom/feature".to_vec())
+    );
+    assert_eq!(head_commit_only, Some(second));
+
+    // Dangling unmanaged symbolic ref must report Unborn, never Attached without a commit.
+    git_ok(&scratch, &["symbolic-ref", "HEAD", "refs/custom/missing"]);
+    let dangling = read_state(&scratch.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(
+        dangling.head,
+        HeadState::Unborn(b"refs/custom/missing".to_vec())
+    );
+    assert_eq!(dangling.head_commit(), None);
+    let (dangling_head, dangling_commit) =
+        read_head_and_commit(&scratch.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(
+        dangling_head,
+        HeadState::Unborn(b"refs/custom/missing".to_vec())
+    );
+    assert_eq!(dangling_commit, None);
+}
+
+#[test]
+fn unmanaged_symbolic_head_resolves_commit_in_files_repo() {
+    assert_unmanaged_symbolic_head_resolution("unmanaged-head-files", &[], RefStorage::Files);
+}
+
+#[test]
+fn unmanaged_symbolic_head_resolves_commit_in_reftable_repo() {
+    if !git_version_at_least(2, 45) {
+        eprintln!("skipping reftable unmanaged HEAD test: installed git is older than 2.45");
+        return;
+    }
+    assert_unmanaged_symbolic_head_resolution(
+        "unmanaged-head-reftable",
+        &["--ref-format=reftable"],
+        RefStorage::Reftable,
+    );
 }
 
 #[test]

@@ -116,9 +116,9 @@ fn save_with_terminal(
                     "save needs the init operation first",
                 ))?;
             let view = load_view(repo.store(), &view_id)?;
-            let current = load_change(&repo, &view.working_copy)?;
+            let current = load_change(repo.store(), &view.working_copy)?;
             let parent_tree = match current.parents.first() {
-                Some(parent) => Some(load_change(&repo, parent)?.tree),
+                Some(parent) => Some(load_change(repo.store(), parent)?.tree),
                 None => None,
             };
             let unchanged = match &parent_tree {
@@ -181,9 +181,9 @@ fn save_with_terminal(
             "save needs the init operation first",
         ))?;
     let view = load_view(repo.store(), &view_id)?;
-    let current = load_change(&repo, &view.working_copy)?;
+    let current = load_change(repo.store(), &view.working_copy)?;
     let parent_tree = match current.parents.first() {
-        Some(parent) => Some(load_change(&repo, parent)?.tree),
+        Some(parent) => Some(load_change(repo.store(), parent)?.tree),
         None => None,
     };
     let unchanged = match &parent_tree {
@@ -559,8 +559,7 @@ pub(crate) fn attached_sync_point_branch(
     let sync = GitSyncRecord::decode(&repo.store().get(sync_id)?).map_err(KernelError::from)?;
     match sync.head {
         HeadState::Detached(_) => Ok(SyncPointBranch::Detached),
-        HeadState::Unborn(_) => Ok(fallback_state),
-        HeadState::Attached(head) => {
+        HeadState::Attached(head) | HeadState::Unborn(head) => {
             let Some(branch) = head.strip_prefix(b"refs/heads/") else {
                 return Ok(fallback_state);
             };
@@ -592,7 +591,7 @@ pub(crate) fn branch_to_move(
         } => {
             if name == b"main" {
                 follows(b"main").then(|| b"main".to_vec())
-            } else if view.branch(name).is_some_and(|tip| Some(tip) == parent) {
+            } else if view.branch(name) == parent {
                 Some(name.clone())
             } else if *fallback_to_main && follows(b"main") {
                 Some(b"main".to_vec())

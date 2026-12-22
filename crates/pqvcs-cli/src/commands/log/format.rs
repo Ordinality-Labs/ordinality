@@ -28,17 +28,6 @@ pub enum GraphStyleArg {
     Ascii,
 }
 
-/// ANSI color mode for `ord log`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum ColorArg {
-    /// Emit ANSI colors only on an interactive terminal when `NO_COLOR` is unset.
-    Auto,
-    /// Always emit ANSI colors for graph lanes and semantic glyphs.
-    Always,
-    /// Never emit ANSI escape sequences.
-    Never,
-}
-
 /// Output format for `ord log`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum LogFormat {
@@ -52,7 +41,7 @@ pub enum LogFormat {
 
 pub(super) fn resolve_render_options(
     graph_style: GraphStyleArg,
-    color: ColorArg,
+    use_color: bool,
     is_terminal: bool,
     no_color_unset: bool,
 ) -> RenderOptions {
@@ -67,11 +56,6 @@ pub(super) fn resolve_render_options(
         }
         GraphStyleArg::Unicode => GraphStyle::Unicode,
         GraphStyleArg::Ascii => GraphStyle::Ascii,
-    };
-    let use_color = match color {
-        ColorArg::Auto => auto_rich,
-        ColorArg::Always => true,
-        ColorArg::Never => false,
     };
     RenderOptions { style, use_color }
 }

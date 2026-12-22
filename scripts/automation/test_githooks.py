@@ -360,7 +360,7 @@ class GitHooksTest(unittest.TestCase):
             return {
                 key: value
                 for key, value in parsed.items()
-                if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab", "sign_action"}
+                if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab", "cache_pruning", "sign_action"}
             }
 
         self.assertEqual(
@@ -374,6 +374,7 @@ class GitHooksTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "false",
                 "sign_action": "false",
             },
         )
@@ -404,6 +405,7 @@ class GitHooksTest(unittest.TestCase):
                 "action_pins": "false",
                 "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "false",
                 "sign_action": "false",
             },
         )
@@ -422,6 +424,7 @@ class GitHooksTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "false",
                     "m8_lab": "true",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
             )
@@ -443,6 +446,7 @@ class GitHooksTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
             )
@@ -469,6 +473,7 @@ class GitHooksTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "true",
                 "m8_lab": "true",
+                "cache_pruning": "true",
                 "sign_action": "true",
             },
         )

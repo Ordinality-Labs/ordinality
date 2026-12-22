@@ -28,21 +28,21 @@ fn batch_path(path: &Path) -> String {
 /// invocation fails loudly, proving whether a later cache read ran Git.
 fn cached_probe_git(dir: &Path, real: &Path, marker: &Path) -> PathBuf {
     #[cfg(not(windows))]
-        let unix = format!(
-            "#!/bin/sh\nif [ -e {} ]; then\n    echo 'wrapper disabled' >&2\n    exit 42\nfi\nexec {} \"$@\"\n",
-            shell_quote(marker),
-            shell_quote(real)
-        );
+    let unix = format!(
+        "#!/bin/sh\nif [ -e {} ]; then\n    echo 'wrapper disabled' >&2\n    exit 42\nfi\nexec {} \"$@\"\n",
+        shell_quote(marker),
+        shell_quote(real)
+    );
     #[cfg(not(windows))]
     let windows = String::new();
     #[cfg(windows)]
     let unix = String::new();
     #[cfg(windows)]
-        let windows = format!(
-            "@echo off\r\nif exist \"{}\" (\r\n  echo wrapper disabled 1>&2\r\n  exit /b 42\r\n)\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
-            batch_path(marker),
-            batch_path(real)
-        );
+    let windows = format!(
+        "@echo off\r\nif exist \"{}\" (\r\n  echo wrapper disabled 1>&2\r\n  exit /b 42\r\n)\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
+        batch_path(marker),
+        batch_path(real)
+    );
     fake_git(dir, "git-probe", &unix, &windows)
 }
 
@@ -50,19 +50,19 @@ fn cached_probe_git(dir: &Path, real: &Path, marker: &Path) -> PathBuf {
 /// writes `probe` if `config` is ever invoked.
 fn ownership_refusing_git(dir: &Path, probe: &Path) -> PathBuf {
     #[cfg(not(windows))]
-        let unix = format!(
-            "#!/bin/sh\nfor arg in \"$@\"; do\n    if [ \"$arg\" = version ]; then\n        echo 'git version 2.40.0'\n        exit 0\n    fi\n    if [ \"$arg\" = rev-parse ]; then\n        echo 'fatal: unsafe repository' >&2\n        exit 128\n    fi\n    if [ \"$arg\" = config ]; then\n        echo reached > {}\n        exit 0\n    fi\ndone\nexit 0\n",
-            shell_quote(probe)
-        );
+    let unix = format!(
+        "#!/bin/sh\nfor arg in \"$@\"; do\n    if [ \"$arg\" = version ]; then\n        echo 'git version 2.40.0'\n        exit 0\n    fi\n    if [ \"$arg\" = rev-parse ]; then\n        echo 'fatal: unsafe repository' >&2\n        exit 128\n    fi\n    if [ \"$arg\" = config ]; then\n        echo reached > {}\n        exit 0\n    fi\ndone\nexit 0\n",
+        shell_quote(probe)
+    );
     #[cfg(not(windows))]
     let windows = String::new();
     #[cfg(windows)]
     let unix = String::new();
     #[cfg(windows)]
-        let windows = format!(
-            "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"rev-parse\" (\r\n  echo fatal: unsafe repository 1>&2\r\n  exit /b 128\r\n)\r\nif \"%~1\"==\"config\" (\r\n  echo reached>\"{}\"\r\n  exit /b 0\r\n)\r\nshift\r\ngoto scan\r\n",
-            batch_path(probe)
-        );
+    let windows = format!(
+        "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"rev-parse\" (\r\n  echo fatal: unsafe repository 1>&2\r\n  exit /b 128\r\n)\r\nif \"%~1\"==\"config\" (\r\n  echo reached>\"{}\"\r\n  exit /b 0\r\n)\r\nshift\r\ngoto scan\r\n",
+        batch_path(probe)
+    );
     fake_git(dir, "git", &unix, &windows)
 }
 
@@ -110,6 +110,7 @@ fn sample_cache() -> Cache {
             sparse_checkout: false,
             worktree: None,
             bare: false,
+            filters: BTreeMap::new(),
         },
     }
 }
@@ -478,6 +479,93 @@ fn check_repo_config_regular_rejects_oversized_and_non_regular_files() {
 }
 
 #[test]
+fn find_and_read_reuses_cache_without_git_and_refreshes_on_change() {
+    let dir = TestDir::new("find-and-read-cache");
+    let root = dir.path().join("repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("ORD_GIT");
+
+    let repo = init_repos(&root);
+    let real = Git::find(&root).unwrap().exe().to_path_buf();
+    let bin_dir = dir.path().join("bin");
+    fs::create_dir(&bin_dir).unwrap();
+    let marker = dir.path().join("git-disabled");
+    let wrapped = cached_probe_git(&bin_dir, &real, &marker);
+    env.set("ORD_GIT", &wrapped);
+
+    let FoundGitConfig::Ready(first_git, first_cfg) = find_and_read(&repo).unwrap() else {
+        panic!("expected Git to be ready");
+    };
+    assert!(repo.dir().join("git").join("config-cache").exists());
+
+    // Disable the wrapped binary; find_and_read must succeed from config-cache
+    // without invoking Git at all.
+    fs::write(&marker, b"disabled").unwrap();
+    let FoundGitConfig::Ready(second_git, second_cfg) = find_and_read(&repo).unwrap() else {
+        panic!("expected cached Git to be ready");
+    };
+    assert_eq!(second_git.version(), first_git.version());
+    assert_eq!(format!("{first_cfg:?}"), format!("{second_cfg:?}"));
+
+    // Mutating .git/config invalidates the cache and forces a fresh Git call.
+    let config_path = root.join(".git").join("config");
+    let mut changed = fs::read(&config_path).unwrap();
+    changed.extend_from_slice(b"\n; changed\n");
+    fs::write(&config_path, changed).unwrap();
+    assert!(matches!(find_and_read(&repo), Err(CliError::Git { .. })));
+
+    // Unavailable Git is reported via FoundGitConfig::Unavailable.
+    env.set("ORD_GIT", dir.path().join("missing-git"));
+    assert!(matches!(
+        find_and_read(&repo).unwrap(),
+        FoundGitConfig::Unavailable(Unavailable("git not found"))
+    ));
+}
+
+#[test]
+fn filter_commands_are_parsed_with_case_preserved_and_cached() {
+    let cfg = effective_from(&[
+        (b"filter.MyFilter.clean", b"sh tools/clean.sh --mode=1"),
+        (b"filter.MyFilter.smudge", b"sh tools/smudge.sh"),
+        (b"filter.MyFilter.process", b"git-lfs filter-process"),
+        (b"filter.disabled.clean", b"tr a-z A-Z"),
+        (b"filter.disabled.clean", b""),
+        (b"filter.MyFilter.required", b"true"),
+        (b"filter.has space.clean", b"cat"),
+    ])
+    .unwrap();
+    assert_eq!(
+        cfg.filters.get(b"filter.MyFilter.clean".as_slice()),
+        Some(&b"sh tools/clean.sh --mode=1".to_vec())
+    );
+    assert_eq!(
+        cfg.filters.get(b"filter.MyFilter.smudge".as_slice()),
+        Some(&b"sh tools/smudge.sh".to_vec())
+    );
+    assert_eq!(
+        cfg.filters.get(b"filter.MyFilter.process".as_slice()),
+        Some(&b"git-lfs filter-process".to_vec())
+    );
+    assert_eq!(
+        cfg.filters.get(b"filter.has space.clean".as_slice()),
+        Some(&b"cat".to_vec())
+    );
+    assert!(!cfg
+        .filters
+        .contains_key(b"filter.disabled.clean".as_slice()));
+    assert!(!cfg
+        .filters
+        .contains_key(b"filter.MyFilter.required".as_slice()));
+
+    let mut cache = sample_cache();
+    cache.config.filters = cfg.filters.clone();
+    let rendered = render_cache(&cache);
+    let parsed = parse_cache(rendered.as_bytes()).expect("cache with filters should parse");
+    assert_eq!(parsed.config.filters, cfg.filters);
+}
+
+#[test]
 fn config_read_and_cache_reject_bare_and_worktree_layouts() {
     let dir = TestDir::new("config-unsupported-layouts");
     let root = dir.path().join("repo");
@@ -504,6 +592,10 @@ fn config_read_and_cache_reject_bare_and_worktree_layouts() {
         read(&git, &repo),
         Err(CliError::NotColocatable(_))
     ));
+    assert!(matches!(
+        find_and_read(&repo),
+        Err(CliError::NotColocatable(_))
+    ));
 
     // Tampering the cached config to set worktree fails on both read_cache_valid and read.
     let wt_cache = valid_cache.replacen("worktree = none\n", "worktree = some /tmp/wt\n", 1);
@@ -515,6 +607,10 @@ fn config_read_and_cache_reject_bare_and_worktree_layouts() {
     ));
     assert!(matches!(
         read(&git, &repo),
+        Err(CliError::NotColocatable(_))
+    ));
+    assert!(matches!(
+        find_and_read(&repo),
         Err(CliError::NotColocatable(_))
     ));
 

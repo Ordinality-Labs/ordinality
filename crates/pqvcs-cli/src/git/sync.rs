@@ -24,7 +24,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::binary::Git;
-use super::config::{self, GitConfig};
+use super::config::{self, FoundGitConfig, GitConfig};
 use super::drift::{branch_for_ref, tag_for_ref};
 use super::export::ExportReport;
 use super::index::{self, CaptureOutcome, MarkOutcome, PendingReset, ResetOutcome, ResetTarget};
@@ -819,7 +819,15 @@ fn perform_index_update(
     const MAX_CHANGED_RETRIES: usize = 5;
 
     let planned_refs = sync_ref_map(planned);
-    let new_commit = head_commit(&planned.head, &planned_refs);
+    let new_commit = head_commit(&planned.head, &planned_refs).or_else(|| {
+        if matches!(&planned.head, HeadState::Attached(_)) && old_commit.is_some() {
+            // Export never writes to an unmanaged symbolic HEAD target; when it
+            // stays attached, its commit remains the observed pre-export commit.
+            old_commit.cloned()
+        } else {
+            None
+        }
+    });
     let stage = marker.index.as_ref().map(|pending| pending.stage);
     let reset_was_pending = matches!(stage, Some(PendingStage::Capture | PendingStage::Reset));
     let head_changed = old_commit != new_commit.as_ref();
@@ -1280,46 +1288,11 @@ fn detect_interference(
     interference
 }
 
-fn copy_state(state: &GitState) -> GitState {
-    GitState {
-        head: state.head.clone(),
-        refs: state.refs.clone(),
-        raw_tag_oids: state.raw_tag_oids.clone(),
-    }
-}
-
-fn same_git_state(left: &GitState, right: &GitState) -> bool {
-    left.head == right.head && left.refs == right.refs
-}
-
-fn state_from_sync(sync: &GitSyncRecord) -> GitState {
-    GitState {
-        head: sync.head.clone(),
-        refs: sync.refs().iter().cloned().collect(),
-        raw_tag_oids: BTreeMap::new(),
-    }
-}
-
-fn sync_for_state(
-    format: pqvcs_kernel::git::ObjectFormat,
-    state: &GitState,
-) -> Result<GitSyncRecord, CliError> {
-    Ok(GitSyncRecord::new(
-        format,
-        state.head.clone(),
-        state
-            .refs
-            .iter()
-            .map(|(name, id)| (name.clone(), id.clone()))
-            .collect::<Vec<_>>(),
-        Vec::new(),
-        Vec::new(),
-    )?)
-}
-
-fn first_sync_has_unreconciled_commit(state: &GitState) -> bool {
-    !state.refs.is_empty() || head_commit(&state.head, &state.refs).is_some()
-}
+mod state;
+use state::{
+    copy_state, first_sync_has_unreconciled_commit, logical_sync_state, marker_observed_state,
+    same_git_state, state_from_sync, sync_for_state,
+};
 
 fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
     updates
@@ -1366,56 +1339,6 @@ fn apply_carried_deletions(
     }
     updates.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(())
-}
-
-fn set_logical_ref(logical: &mut GitState, name: &[u8], value: Option<&GitId>) {
-    if let Some(value) = value {
-        logical.refs.insert(name.to_vec(), value.clone());
-    } else {
-        logical.refs.remove(name);
-    }
-}
-
-/// The state Import compares against after a successful export with
-/// interference. It starts from the state Git actually has, then rolls back
-/// only the values Git interfered with. Rolling back an attached `HEAD` also
-/// rolls back the ref it resolves through: otherwise the ref map beside it
-/// makes the Repository's own export look like the old `HEAD` commit, while
-/// resolving through the post-export ref loses the attached/detached
-/// distinction when both commits are the same.
-fn logical_sync_state(
-    source: Option<&GitState>,
-    actual: &GitState,
-    interference: &Interference,
-) -> GitState {
-    let mut logical = copy_state(actual);
-    for name in &interference.refs {
-        let value = source.and_then(|state| state.refs.get(name));
-        set_logical_ref(&mut logical, name, value);
-    }
-    if interference.head {
-        if let Some(source) = source {
-            logical.head = source.head.clone();
-            if let HeadState::Attached(name) = &source.head {
-                set_logical_ref(&mut logical, name, source.refs.get(name));
-            }
-        }
-    }
-    logical
-}
-
-fn marker_observed_state(marker: &Marker) -> Option<GitState> {
-    let head = marker.before_head.clone()?;
-    let before_refs = marker.before_refs.as_ref()?;
-    let refs = before_refs
-        .iter()
-        .filter_map(|(name, id)| id.clone().map(|id| (name.clone(), id)))
-        .collect();
-    Some(GitState {
-        head,
-        refs,
-        raw_tag_oids: BTreeMap::new(),
-    })
 }
 
 fn planned_interference(planned: &GitSyncRecord, actual: &GitState) -> Interference {
@@ -1499,69 +1422,10 @@ fn record_export_operation(
     Ok(sync_id)
 }
 
-/// Kind of Git ref change applied during export.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefChangeKind {
-    /// A new Git ref was created.
-    Created,
-    /// An existing Git ref was moved to a new commit.
-    Updated,
-    /// An existing Git ref was deleted.
-    Deleted,
-}
+mod summary;
 
-/// One Git ref update applied during export.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExportRefChange {
-    /// The full Git ref name (for example, `refs/heads/main`).
-    pub name: Vec<u8>,
-    /// Whether the ref was created, updated, or deleted.
-    pub kind: RefChangeKind,
-}
-
-/// Summary of commits, refs, `HEAD` changes, and warnings from a Git export.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct ExportSummary {
-    /// Number of commits exported to Git.
-    pub commits: usize,
-    /// Git refs created, updated, or deleted during export.
-    pub updates: Vec<ExportRefChange>,
-    /// Applied `HEAD` update, if `HEAD` changed.
-    pub head: Option<HeadState>,
-    /// Warnings reported during export planning.
-    pub warnings: Vec<String>,
-    /// Commits and parked refs imported during export-retry loops.
-    pub reimported: super::import::ImportSummary,
-}
-
-impl ExportSummary {
-    /// Returns `true` when no commits, refs, `HEAD` changes, warnings, or
-    /// retry imports were produced.
-    pub fn is_empty(&self) -> bool {
-        self.commits == 0
-            && self.updates.is_empty()
-            && self.head.is_none()
-            && self.warnings.is_empty()
-            && self.reimported.is_empty()
-    }
-}
-
-fn summarize_ref_updates(updates: &[RefUpdate]) -> Vec<ExportRefChange> {
-    updates
-        .iter()
-        .map(|update| {
-            let kind = match (&update.old, &update.new) {
-                (None, Some(_)) => RefChangeKind::Created,
-                (Some(_), Some(_)) => RefChangeKind::Updated,
-                (_, None) => RefChangeKind::Deleted,
-            };
-            ExportRefChange {
-                name: update.name.clone(),
-                kind,
-            }
-        })
-        .collect()
-}
+use summary::summarize_ref_updates;
+pub use summary::{ExportRefChange, ExportSummary, RefChangeKind};
 
 enum AttemptOutcome {
     Unavailable,
@@ -1584,15 +1448,12 @@ fn export_once(
     carried_deletions: &BTreeSet<Vec<u8>>,
 ) -> Result<AttemptOutcome, AttemptError> {
     super::colocate::validate_dot_git(repo.root())?;
-    let git = match Git::find(repo.root()) {
-        Ok(git) => git,
-        Err(unavailable) => {
+    let (git, cfg) = match config::find_and_read(repo) {
+        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
+        Ok(FoundGitConfig::Unavailable(unavailable)) => {
             print_git_unavailable(unavailable.0);
             return Ok(AttemptOutcome::Unavailable);
         }
-    };
-    let cfg = match config::read(&git, repo) {
-        Ok(cfg) => cfg,
         Err(CliError::GitOwnershipRefused(message)) => {
             print_git_ownership_refused(&message);
             return Ok(AttemptOutcome::Unavailable);
@@ -1706,7 +1567,7 @@ fn export_once(
             None
         }
     } else {
-        head_commit(&report.observed.head, &report.observed.refs)
+        report.observed.head_commit().cloned()
     };
     let from = idx.git_syncs().last().cloned();
     let mut marker = Marker {
@@ -2211,15 +2072,12 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
         return Ok(());
     }
     super::colocate::validate_dot_git(repo.root())?;
-    let git = match Git::find(repo.root()) {
-        Ok(git) => git,
-        Err(unavailable) => {
+    let (git, cfg) = match config::find_and_read(repo) {
+        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
+        Ok(FoundGitConfig::Unavailable(unavailable)) => {
             print_git_unavailable(unavailable.0);
             return Ok(());
         }
-    };
-    let cfg = match config::read(&git, repo) {
-        Ok(cfg) => cfg,
         Err(CliError::GitOwnershipRefused(message)) => {
             print_git_ownership_refused(&message);
             return Ok(());

@@ -40,29 +40,29 @@ fn type_names_cover_every_type() {
 #[test]
 fn render_options_respect_terminal_and_no_color() {
     assert_eq!(
-        resolve_render_options(GraphStyleArg::Auto, ColorArg::Auto, true, true),
+        resolve_render_options(GraphStyleArg::Auto, true, true, true),
         RenderOptions {
             style: GraphStyle::Unicode,
             use_color: true,
         }
     );
     assert_eq!(
-        resolve_render_options(GraphStyleArg::Auto, ColorArg::Auto, false, true),
+        resolve_render_options(GraphStyleArg::Auto, false, false, true),
         RenderOptions::ascii_plain()
     );
     assert_eq!(
-        resolve_render_options(GraphStyleArg::Auto, ColorArg::Auto, true, false),
+        resolve_render_options(GraphStyleArg::Auto, false, true, false),
         RenderOptions::ascii_plain()
     );
     assert_eq!(
-        resolve_render_options(GraphStyleArg::Unicode, ColorArg::Never, false, false),
+        resolve_render_options(GraphStyleArg::Unicode, false, false, false),
         RenderOptions {
             style: GraphStyle::Unicode,
             use_color: false,
         }
     );
     assert_eq!(
-        resolve_render_options(GraphStyleArg::Ascii, ColorArg::Always, false, false),
+        resolve_render_options(GraphStyleArg::Ascii, true, false, false),
         RenderOptions {
             style: GraphStyle::Ascii,
             use_color: true,
