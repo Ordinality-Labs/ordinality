@@ -3,13 +3,13 @@
 ## Supported versions
 
 Ordinality has no supported numbered release yet. Until releases begin, security
-fixes are made on `master`; no other branch, tag, or prerelease build is supported.
+fixes are made on `main`; no other branch, tag, or prerelease build is supported.
 Once numbered releases begin, only the latest release is supported unless this file
 says otherwise.
 
 | Version | Supported |
 | --- | --- |
-| `master` | Yes |
+| `main` | Yes |
 | Numbered releases before the first supported release | No |
 
 ## Reporting a vulnerability

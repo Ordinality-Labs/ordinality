@@ -371,7 +371,7 @@ fn compute_rebase(
                 (name.clone(), updated)
             })
             .collect();
-        let next_view = View::new(next_wc.clone(), next_branches)?;
+        let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
         let new_wc_change = load_change_from(&batch, &next_wc)?;
 
         conflicted_paths.sort();

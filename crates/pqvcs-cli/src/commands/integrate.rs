@@ -55,7 +55,7 @@ pub(crate) fn load_current_view(repo: &Repo, idx: &OpIndex) -> Result<View, CliE
 
 /// Loads one [`Change`] object from `store`.
 pub(crate) fn load_change_from(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, CliError> {
-    Ok(Change::decode(&store.get(id)?).map_err(KernelError::from)?)
+    crate::helpers::load_change_from_store(store, id)
 }
 
 /// Loads one [`Change`] object from the repository store.
