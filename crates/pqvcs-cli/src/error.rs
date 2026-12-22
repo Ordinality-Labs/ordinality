@@ -83,6 +83,9 @@ pub enum CliError {
     /// `ord undo` found no Operation that can be undone.
     #[error("nothing to undo")]
     NothingToUndo,
+    /// `ord redo` found no undone Operation that can be redone.
+    #[error("nothing to redo")]
+    NothingToRedo,
     /// A path given to `ord restore` does not exist in the working copy or
     /// source revision.
     #[error("path not found: {}", crate::display::escape(.0))]
@@ -116,6 +119,14 @@ pub enum CliError {
     /// No Agent_Run has this Run_ID prefix.
     #[error("unknown agent run {0}")]
     UnknownRun(String),
+    /// A path requested for `ord agent diff` or `ord undo --run` was not changed by that run.
+    #[error("path {} was not changed by agent run {run}", crate::display::escape(.path))]
+    PathNotChangedByRun {
+        /// The repository-relative path that was requested.
+        path: Vec<u8>,
+        /// The run prefix or ID being inspected or undone.
+        run: String,
+    },
     /// `ord undo --run` met an existing conflict entry it cannot nest.
     #[error("undo --run refused at {path}; resolve the conflict, then run 'ord save'")]
     UndoRunExistingConflict {
@@ -268,6 +279,7 @@ impl CliError {
             Self::HookFailed { .. } => "hook_failed",
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
+            Self::NothingToRedo => "nothing_to_redo",
             Self::PathNotFound(_) => "path_not_found",
             Self::PathConflicted(_) => "path_conflicted",
             Self::BinaryFile(_) => "binary_file",
@@ -276,6 +288,7 @@ impl CliError {
             Self::InvalidRevset(_) => "invalid_revset",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",
+            Self::PathNotChangedByRun { .. } => "path_not_changed_by_run",
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
             Self::NotConflicted { .. } => "not_conflicted",
             Self::Resolve(_) => "resolve_error",

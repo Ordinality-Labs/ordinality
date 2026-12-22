@@ -143,12 +143,12 @@ not block M9a.
   that proves it; tests for any unproven row.
 - **Tests:** `crates/pqvcs-cli/tests/integration/cli_hooks.rs`.
 
-- [ ] Gap list compares jj's documented "Hooks: No" with each hook feature
+- [x] Gap list compares jj's documented "Hooks: No" with each hook feature
       on main.
 - [ ] Every row names a passing test or gets a new one.
 - [ ] Windows `.cmd`, `.bat`, `.exe` and shebang-via-`sh` hooks proven on
       native Windows.
-- [ ] Extras (`post-save`, `commit-msg`, timeout) listed as follow-up, not
+- [x] Extras (`post-save`, `commit-msg`, timeout) listed as follow-up, not
       built, unless D3 says so.
 - [ ] `HOOKS` and `FROZEN` pass.
 - [ ] **Done** on native Linux and native Windows.
@@ -297,14 +297,14 @@ not block M9a.
   `crates/pqvcs-cli/src/wc/checkout/git_tests.rs` additions, LFS fixtures
   with and without git-lfs installed.
 
-- [ ] Gitlink pointers round-trip through import, export and checkout,
+- [x] Gitlink pointers round-trip through import, export and checkout,
       with `.gitmodules` unchanged.
 - [ ] Nested and moved submodules round-trip; object-format mismatch is
       refused.
-- [ ] Submodule working trees are never written by ord.
-- [ ] An LFS pointer with a missing object is reported, never shown as
+- [x] Submodule working trees are never written by ord.
+- [x] An LFS pointer with a missing object is reported, never shown as
       content, never dropped.
-- [ ] `FROZEN` shows no Tree or tag change.
+- [x] `FROZEN` shows no Tree or tag change.
 - [ ] `RUST-WORKER` passes.
 - [ ] **Done** on native Linux and native Windows.
 

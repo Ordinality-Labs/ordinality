@@ -60,7 +60,7 @@ struct MoveCheckout<'a> {
     budget_cache: &'a mut TreeBudgetCache,
     empty_tree: &'a ObjectId,
     new_commit: &'a GitId,
-    scratch: AttributeScratch,
+    scratch: &'a mut AttributeScratch,
     old_budget: TreeBudget,
     new_budget: TreeBudget,
     wc_budget: TreeBudget,
@@ -365,7 +365,7 @@ impl MoveCheckout<'_> {
                                     self.cfg,
                                     self.attrs,
                                     self.reader,
-                                    &mut self.scratch,
+                                    self.scratch,
                                     &path,
                                     &new_e,
                                 )?;
@@ -432,7 +432,7 @@ impl MoveCheckout<'_> {
                                         self.cfg,
                                         self.attrs,
                                         self.reader,
-                                        &mut self.scratch,
+                                        self.scratch,
                                         &path,
                                         &new_e,
                                     )?;
@@ -496,7 +496,7 @@ impl MoveCheckout<'_> {
                                     self.cfg,
                                     self.attrs,
                                     self.reader,
-                                    &mut self.scratch,
+                                    self.scratch,
                                     &path,
                                     &new_e,
                                 )?;
@@ -658,6 +658,7 @@ pub(super) fn checkout_tree_for_move(
     checkout: CheckoutMove<'_>,
     probe_cache: &mut ProbeCache,
     budget_cache: &mut TreeBudgetCache,
+    scratch: &mut AttributeScratch,
 ) -> Result<ObjectId, CliError> {
     #[cfg(test)]
     let _scope = CheckoutMoveScope::enter();
@@ -703,7 +704,7 @@ pub(super) fn checkout_tree_for_move(
         budget_cache,
         empty_tree,
         new_commit: checkout.new_commit,
-        scratch: AttributeScratch::new(repo, cfg),
+        scratch,
         old_budget: TreeBudget::default(),
         new_budget: TreeBudget::default(),
         wc_budget: TreeBudget::default(),
