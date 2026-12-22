@@ -51,8 +51,8 @@ class StandaloneFormatPositiveTests(unittest.TestCase):
         self.assertEqual(manifest["prerequisites"]["tasks"], ["1.48", "4.11", "4.32"])
         prerequisite_paths = {row["path"] for row in manifest["prerequisites"]["sources"]}
         self.assertIn("crates/pqvcs-server-qualification/src/conformance_index.rs", prerequisite_paths)
-        self.assertIn("crates/pqvcs-server-core/src/offline_bundle.rs", prerequisite_paths)
-        self.assertIn("crates/pqvcs-server-core/src/artifact_warm.rs", prerequisite_paths)
+        self.assertIn("crates/pqvcs-server-proofs/src/offline_bundle.rs", prerequisite_paths)
+        self.assertIn("crates/pqvcs-server-hosted/src/artifact_warm.rs", prerequisite_paths)
         self.assertTrue(all(len(row["sha256"]) == 64 for row in manifest["prerequisites"]["sources"]))
         self.assertEqual(manifest["proofSectionCount"], 12)
         self.assertEqual(manifest["independentFixtureCaseCount"], 144)
