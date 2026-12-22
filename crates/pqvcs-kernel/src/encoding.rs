@@ -69,6 +69,8 @@ impl DomainTag {
     pub const VIEW: Self = Self("pqvcs/view/v1");
     /// `pqvcs/conflict/v1`: an M2 Conflict object.
     pub const CONFLICT: Self = Self("pqvcs/conflict/v1");
+    /// `pqvcs/conflict/v2`: a multi-sided Conflict object.
+    pub const CONFLICT_V2: Self = Self("pqvcs/conflict/v2");
     /// `pqvcs/storedrecord/v1`: a signed record as stored in M2's
     /// Operation_Log and run directories (neither hashed nor signed).
     pub const STORED_RECORD: Self = Self("pqvcs/storedrecord/v1");
@@ -90,7 +92,7 @@ impl DomainTag {
     pub const HOSTED_POLICY_DECISION: Self = Self("pqvcs/hosted-policy-decision/v1");
 
     /// Every tag the kernel defines.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::BLOB,
         Self::CHUNK,
         Self::FILE_MANIFEST,
@@ -111,6 +113,7 @@ impl DomainTag {
         Self::CHANGE,
         Self::VIEW,
         Self::CONFLICT,
+        Self::CONFLICT_V2,
         Self::STORED_RECORD,
         Self::PUBLIC_KEY,
         Self::WC_STATE,
@@ -444,6 +447,7 @@ mod tests {
             (DomainTag::CHANGE, "pqvcs/change/v1"),
             (DomainTag::VIEW, "pqvcs/view/v1"),
             (DomainTag::CONFLICT, "pqvcs/conflict/v1"),
+            (DomainTag::CONFLICT_V2, "pqvcs/conflict/v2"),
             (DomainTag::STORED_RECORD, "pqvcs/storedrecord/v1"),
             (DomainTag::PUBLIC_KEY, "pqvcs/publickey/v1"),
             (DomainTag::WC_STATE, "pqvcs/wcstate/v1"),

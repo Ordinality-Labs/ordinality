@@ -12,7 +12,8 @@ use pqvcs_keystore::KeyStore;
 
 use super::integrate::{
     after_snapshot, dedup_preserving_order, empty_tree_id, ensure_no_existing_conflicts,
-    load_change, load_current_view, merge_base_tree, resolve_revisions, rev_prefix,
+    format_conflict_summary, load_change, load_current_view, merge_base_tree, resolve_revisions,
+    rev_prefix,
 };
 use super::save::{
     attached_sync_point_branch, branch_to_move, id_prefix, print_snapshot_warnings, write_stdout,
@@ -54,7 +55,7 @@ enum MergeOutcomePlan {
         next_view: View,
         created: Vec<ObjectId>,
         summary: String,
-        conflicted_paths: Vec<Vec<u8>>,
+        conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
     },
 }
 
@@ -80,7 +81,7 @@ pub fn merge(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         next_view,
         created,
         summary,
-        conflicted_paths,
+        conflicted_revs,
     } = plan
     else {
         return write_stdout("already up to date\n")
@@ -114,14 +115,11 @@ pub fn merge(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let mut out = summary;
-    if !conflicted_paths.is_empty() {
-        out.push_str("conflicts:\n");
-        for path in &conflicted_paths {
-            out.push_str(&format!("  {}\n", escape(path)));
-        }
-        out.push_str(
-            "hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve\n",
-        );
+    if !conflicted_revs.is_empty() {
+        out.push_str(&format_conflict_summary(
+            &conflicted_revs,
+            &next_view.working_copy,
+        ));
     }
 
     write_stdout(&out)
@@ -194,7 +192,13 @@ fn compute_merge(
                 let theirs_ancestors = revset::ancestors_of(repo, [theirs.clone()])?;
                 if theirs_ancestors.contains(ours) {
                     let theirs_change = load_change(repo, theirs)?;
-                    ensure_no_existing_conflicts(repo, theirs, &theirs_change, "merge")?;
+                    ensure_no_existing_conflicts(
+                        repo,
+                        theirs,
+                        &theirs_change,
+                        &view.working_copy,
+                        "merge",
+                    )?;
                     let next_wc_change = Change {
                         id: ChangeId::random()?,
                         parents: vec![theirs.clone()],
@@ -216,7 +220,7 @@ fn compute_merge(
                         next_view,
                         created: vec![next_wc_id],
                         summary: format!("fast-forwarded to {}\n", rev_prefix(theirs)),
-                        conflicted_paths: Vec::new(),
+                        conflicted_revs: Vec::new(),
                     });
                 }
             }
@@ -232,7 +236,7 @@ fn compute_merge(
 
     for parent_id in &parents {
         let change = load_change(repo, parent_id)?;
-        ensure_no_existing_conflicts(repo, parent_id, &change, "merge")?;
+        ensure_no_existing_conflicts(repo, parent_id, &change, &view.working_copy, "merge")?;
     }
 
     // Sequentially 3-way merge all parents.
@@ -302,12 +306,18 @@ fn compute_merge(
     }
     summary.push('\n');
 
+    let conflicted_revs = if conflicted_paths.is_empty() {
+        Vec::new()
+    } else {
+        vec![(merge_id.clone(), conflicted_paths)]
+    };
+
     Ok(MergeOutcomePlan::Apply {
         old_wc_tree: wc_change.tree,
         new_wc_tree: acc_tree,
         next_view,
         created: vec![merge_id, next_wc_id],
         summary,
-        conflicted_paths,
+        conflicted_revs,
     })
 }

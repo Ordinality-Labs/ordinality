@@ -16,7 +16,9 @@
 
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree};
+use pqvcs_kernel::history::{
+    Conflict, ConflictOrigin, ConflictSide, EntryKind, MultiConflict, Tree,
+};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -107,14 +109,20 @@ pub fn contains_markers(bytes: &[u8]) -> bool {
     const ALL_SETS: [MarkerSet; 3] = [UNDO_RUN_MARKERS, MERGE_MARKERS, REBASE_MARKERS];
     text.lines().any(|line| {
         let line_bytes = line.as_bytes();
-        ALL_SETS.iter().any(|set| {
-            [set.current, set.base, set.other, set.end]
-                .iter()
-                .any(|marker| {
-                    let trimmed = marker.strip_suffix(b"\n").unwrap_or(marker);
-                    line_bytes == trimmed
-                })
-        })
+        let is_stacked_multi = (line_bytes.starts_with(b"<<<<<<< conflict (")
+            && line_bytes.ends_with(b" sides)"))
+            || line_bytes == b">>>>>>> conflict ends"
+            || line_bytes.starts_with(b"+++++++ side ")
+            || line_bytes.starts_with(b"------- base ");
+        is_stacked_multi
+            || ALL_SETS.iter().any(|set| {
+                [set.current, set.base, set.other, set.end]
+                    .iter()
+                    .any(|marker| {
+                        let trimmed = marker.strip_suffix(b"\n").unwrap_or(marker);
+                        line_bytes == trimmed
+                    })
+            })
     })
 }
 
@@ -220,15 +228,76 @@ fn render_whole_file(
 /// The content of the conflict file for `conflict`, reading its sides from
 /// `store` (Requirement 9.10). `None` when no file is written.
 pub fn render(store: &dyn ObjectStore, conflict: &Conflict) -> Result<Option<Vec<u8>>, CliError> {
-    let current = Side::load(store, &conflict.current)?;
-    let base = Side::load(store, &conflict.base)?;
-    let other = Side::load(store, &conflict.other)?;
-    Ok(render_sides_for_origin(
-        conflict.origin,
-        &current,
-        &base,
-        &other,
-    ))
+    render_multi(store, &MultiConflict::from_v1(conflict))
+}
+
+/// Renders a 3-term or multi-sided [`MultiConflict`].
+///
+/// - For 3-term conflicts (`adds.len() == 2 && bases.len() == 1`), delegates to
+///   [`render_sides_for_origin`] for standard hunk-level diff3 rendering.
+/// - For multi-sided conflicts (`adds.len() > 2`), emits stacked diff3 markers
+///   when every present side is valid UTF-8 text without NUL bytes, and falls
+///   back to the first added side's raw bytes (or `None` when absent/opaque)
+///   for binary or directory conflicts.
+pub fn render_multi(
+    store: &dyn ObjectStore,
+    conflict: &MultiConflict,
+) -> Result<Option<Vec<u8>>, CliError> {
+    let loaded_bases = conflict
+        .bases
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let loaded_adds = conflict
+        .adds
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    if let ([base], [current, other]) = (loaded_bases.as_slice(), loaded_adds.as_slice()) {
+        return Ok(render_sides_for_origin(
+            conflict.origin,
+            current,
+            base,
+            other,
+        ));
+    }
+
+    let all_text = loaded_bases.iter().all(Side::is_text) && loaded_adds.iter().all(Side::is_text);
+    if !all_text {
+        return Ok(match loaded_adds.first() {
+            Some(Side::Bytes(b)) => Some(b.clone()),
+            _ => None,
+        });
+    }
+
+    Ok(Some(render_stacked_multi(&loaded_bases, &loaded_adds)))
+}
+
+fn render_stacked_multi(bases: &[Side], adds: &[Side]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(format!("<<<<<<< conflict ({} sides)\n", adds.len()).as_bytes());
+    for (idx, add) in adds.iter().enumerate() {
+        let side_num = idx.saturating_add(1);
+        out.extend_from_slice(format!("+++++++ side {side_num}\n").as_bytes());
+        if let Side::Bytes(b) = add {
+            out.extend_from_slice(b);
+            if !b.is_empty() && !b.ends_with(b"\n") {
+                out.push(b'\n');
+            }
+        }
+        if let Some(base) = bases.get(idx) {
+            out.extend_from_slice(format!("------- base {side_num}\n").as_bytes());
+            if let Side::Bytes(b) = base {
+                out.extend_from_slice(b);
+                if !b.is_empty() && !b.ends_with(b"\n") {
+                    out.push(b'\n');
+                }
+            }
+        }
+    }
+    out.extend_from_slice(b">>>>>>> conflict ends\n");
+    out
 }
 
 /// High-level classification of a [`Conflict`] for inspection and user guidance.
@@ -283,19 +352,31 @@ impl SideSummary {
     }
 }
 
-/// Summary of a [`Conflict`], its kind, and all three sides.
+/// Summary of a [`Conflict`] or [`MultiConflict`], its kind, and its sides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictSummary {
     /// Why this conflict was recorded.
     pub origin: ConflictOrigin,
     /// High-level conflict type.
     pub kind: ConflictKind,
-    /// The `current` / `ours` side.
+    /// The `current` / `ours` side (`adds[0]`).
     pub current: SideSummary,
-    /// The `after` / `base` side (`conflict.base`).
+    /// The `after` / `base` side (`bases[0]`).
     pub after: SideSummary,
-    /// The `before` / `theirs` side (`conflict.other`).
+    /// The `before` / `theirs` side (`adds[1]`).
     pub before: SideSummary,
+    /// All base (removed) terms in order.
+    pub bases: Vec<SideSummary>,
+    /// All added (positive) terms in order.
+    pub adds: Vec<SideSummary>,
+}
+
+impl ConflictSummary {
+    /// Returns `true` when this summary describes a multi-sided conflict with
+    /// more than two added sides.
+    pub fn is_multi_sided(&self) -> bool {
+        self.adds.len() > 2
+    }
 }
 
 fn entry_kind_name(kind: Option<EntryKind>) -> &'static str {
@@ -310,28 +391,30 @@ fn entry_kind_name(kind: Option<EntryKind>) -> &'static str {
     }
 }
 
-fn classify_loaded(conflict: &Conflict, current: &Side, base: &Side, other: &Side) -> ConflictKind {
-    if [
-        conflict.current.kind,
-        conflict.base.kind,
-        conflict.other.kind,
-    ]
-    .into_iter()
-    .any(|kind| kind == Some(EntryKind::Directory))
+fn classify_loaded_multi(
+    conflict: &MultiConflict,
+    loaded_bases: &[Side],
+    loaded_adds: &[Side],
+) -> ConflictKind {
+    if conflict
+        .bases
+        .iter()
+        .chain(conflict.adds.iter())
+        .any(|s| s.kind == Some(EntryKind::Directory))
     {
         return ConflictKind::Directory;
     }
-    let all_absent = matches!(
-        (current, base, other),
-        (Side::Absent, Side::Absent, Side::Absent)
-    );
+    let all_absent = loaded_bases
+        .iter()
+        .chain(loaded_adds.iter())
+        .all(|s| matches!(s, Side::Absent));
     if all_absent {
         return ConflictKind::Absent;
     }
-    if current.is_text() && base.is_text() && other.is_text() {
+    if loaded_bases.iter().all(Side::is_text) && loaded_adds.iter().all(Side::is_text) {
         return ConflictKind::Text;
     }
-    if matches!(current, Side::Absent) {
+    if !matches!(loaded_adds.first(), Some(Side::Bytes(_))) {
         return ConflictKind::Absent;
     }
     ConflictKind::Binary
@@ -363,10 +446,25 @@ fn summarize_side(
 
 /// Classifies `conflict` into text, binary, directory, or absent.
 pub fn classify(store: &dyn ObjectStore, conflict: &Conflict) -> Result<ConflictKind, CliError> {
-    let current = Side::load(store, &conflict.current)?;
-    let base = Side::load(store, &conflict.base)?;
-    let other = Side::load(store, &conflict.other)?;
-    Ok(classify_loaded(conflict, &current, &base, &other))
+    classify_multi(store, &MultiConflict::from_v1(conflict))
+}
+
+/// Classifies a 3-term or multi-sided [`MultiConflict`].
+pub fn classify_multi(
+    store: &dyn ObjectStore,
+    conflict: &MultiConflict,
+) -> Result<ConflictKind, CliError> {
+    let loaded_bases = conflict
+        .bases
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let loaded_adds = conflict
+        .adds
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(classify_loaded_multi(conflict, &loaded_bases, &loaded_adds))
 }
 
 /// Summarizes `conflict` for `ord resolve --list` and `ord status`.
@@ -374,16 +472,59 @@ pub fn summarize(
     store: &dyn ObjectStore,
     conflict: &Conflict,
 ) -> Result<ConflictSummary, CliError> {
-    let current_loaded = Side::load(store, &conflict.current)?;
-    let base_loaded = Side::load(store, &conflict.base)?;
-    let other_loaded = Side::load(store, &conflict.other)?;
-    let kind = classify_loaded(conflict, &current_loaded, &base_loaded, &other_loaded);
+    summarize_multi(store, &MultiConflict::from_v1(conflict))
+}
+
+/// Summarizes a 3-term or multi-sided [`MultiConflict`] for `ord resolve --list`
+/// and `ord status`.
+pub fn summarize_multi(
+    store: &dyn ObjectStore,
+    conflict: &MultiConflict,
+) -> Result<ConflictSummary, CliError> {
+    let loaded_bases = conflict
+        .bases
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let loaded_adds = conflict
+        .adds
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let kind = classify_loaded_multi(conflict, &loaded_bases, &loaded_adds);
+    let bases = conflict
+        .bases
+        .iter()
+        .zip(loaded_bases.iter())
+        .map(|(side, loaded)| summarize_side(store, side, loaded))
+        .collect::<Result<Vec<_>, _>>()?;
+    let adds = conflict
+        .adds
+        .iter()
+        .zip(loaded_adds.iter())
+        .map(|(side, loaded)| summarize_side(store, side, loaded))
+        .collect::<Result<Vec<_>, _>>()?;
+    let absent_summary = SideSummary {
+        kind_name: "absent",
+        detail: None,
+    };
+    let current = adds
+        .first()
+        .cloned()
+        .unwrap_or_else(|| absent_summary.clone());
+    let after = bases
+        .first()
+        .cloned()
+        .unwrap_or_else(|| absent_summary.clone());
+    let before = adds.get(1).cloned().unwrap_or(absent_summary);
     Ok(ConflictSummary {
         origin: conflict.origin,
         kind,
-        current: summarize_side(store, &conflict.current, &current_loaded)?,
-        after: summarize_side(store, &conflict.base, &base_loaded)?,
-        before: summarize_side(store, &conflict.other, &other_loaded)?,
+        current,
+        after,
+        before,
+        bases,
+        adds,
     })
 }
 
@@ -561,5 +702,67 @@ footer\n";
         // Binary files (NUL byte or invalid UTF-8) are never inspected as text.
         assert!(!contains_markers(b"\x00<<<<<<< current\n=======\n"));
         assert!(!contains_markers(b"\xff\n<<<<<<< current\n"));
+    }
+
+    #[test]
+    fn renders_and_classifies_multi_sided_conflicts() {
+        let store = MemoryStore::new(HashAlgorithm::Sha384);
+        let put = |data: &[u8]| {
+            store_file(
+                &store,
+                HashAlgorithm::Sha384,
+                data,
+                &ChunkerParams::default(),
+            )
+            .unwrap()
+        };
+
+        let text_mc = MultiConflict {
+            origin: ConflictOrigin::Merge,
+            bases: vec![
+                ConflictSide::entry(EntryKind::File, put(b"base\n")),
+                ConflictSide::entry(EntryKind::File, put(b"base\n")),
+            ],
+            adds: vec![
+                ConflictSide::entry(EntryKind::File, put(b"side-a\n")),
+                ConflictSide::entry(EntryKind::File, put(b"side-b\n")),
+                ConflictSide::entry(EntryKind::File, put(b"side-c")),
+            ],
+        };
+        assert_eq!(
+            classify_multi(&store, &text_mc).unwrap(),
+            ConflictKind::Text
+        );
+        let rendered = render_multi(&store, &text_mc).unwrap().unwrap();
+        let text = std::str::from_utf8(&rendered).unwrap();
+        assert!(text.contains("<<<<<<< conflict (3 sides)\n"));
+        assert!(text.contains("+++++++ side 1\nside-a\n"));
+        assert!(text.contains("------- base 1\nbase\n"));
+        assert!(text.contains("+++++++ side 2\nside-b\n"));
+        assert!(text.contains("------- base 2\nbase\n"));
+        assert!(text.contains("+++++++ side 3\nside-c\n"));
+        assert!(text.contains(">>>>>>> conflict ends\n"));
+        assert!(contains_markers(&rendered));
+
+        let binary_mc = MultiConflict {
+            origin: ConflictOrigin::Merge,
+            bases: vec![
+                ConflictSide::entry(EntryKind::File, put(b"\x00\x01")),
+                ConflictSide::entry(EntryKind::File, put(b"\x00\x01")),
+            ],
+            adds: vec![
+                ConflictSide::entry(EntryKind::File, put(b"\x00\x02")),
+                ConflictSide::entry(EntryKind::File, put(b"\x00\x03")),
+                ConflictSide::entry(EntryKind::File, put(b"\x00\x04")),
+            ],
+        };
+        assert_eq!(
+            classify_multi(&store, &binary_mc).unwrap(),
+            ConflictKind::Binary
+        );
+        assert_eq!(
+            render_multi(&store, &binary_mc).unwrap(),
+            Some(b"\x00\x02".to_vec())
+        );
     }
 }

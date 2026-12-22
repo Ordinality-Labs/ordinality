@@ -19,7 +19,7 @@ use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};
 use crate::error::{DecodeError, KernelError};
 use crate::git::{GitCommitRecord, GitLink, GitSyncRecord};
 use crate::hash::ObjectId;
-use crate::history::{Change, Conflict, Tree, View};
+use crate::history::{Change, Conflict, MultiConflict, Tree, View};
 use crate::record::{AgentChangeWarrant, Payload, Signable};
 
 /// A whole small file (under the 1 MiB chunking threshold).
@@ -186,6 +186,8 @@ pub fn check_object(encoded: &[u8]) -> Result<ObjectKind, DecodeError> {
         View::decode(encoded).map(|_| ObjectKind::View)
     } else if has_tag(Conflict::TAG) {
         Conflict::decode(encoded).map(|_| ObjectKind::Conflict)
+    } else if has_tag(MultiConflict::TAG) {
+        MultiConflict::decode(encoded).map(|_| ObjectKind::Conflict)
     } else if has_tag(GitCommitRecord::TAG) {
         GitCommitRecord::decode(encoded).map(|_| ObjectKind::GitCommit)
     } else if has_tag(GitSyncRecord::TAG) {

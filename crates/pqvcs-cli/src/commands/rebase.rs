@@ -14,13 +14,12 @@ use pqvcs_keystore::KeyStore;
 
 use super::integrate::{
     after_snapshot, dedup_preserving_order, descendants_of, ensure_no_existing_conflicts,
-    load_change, load_current_view, parents_tree, reachable_children, resolve_revisions,
-    resolve_single, rev_prefix, topo_sort,
+    format_conflict_summary, load_change, load_current_view, parents_tree, reachable_children,
+    resolve_revisions, resolve_single, rev_prefix, topo_sort,
 };
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
-use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
@@ -66,7 +65,7 @@ struct RebasePlan {
     next_view: View,
     created: Vec<ObjectId>,
     rebased_count: usize,
-    conflicted_paths: Vec<Vec<u8>>,
+    conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
 }
 
 /// Rebases revisions onto one or more destination revisions, preserving any
@@ -129,14 +128,11 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
             "revisions"
         }
     );
-    if !plan.conflicted_paths.is_empty() {
-        out.push_str("conflicts:\n");
-        for path in &plan.conflicted_paths {
-            out.push_str(&format!("  {}\n", escape(path)));
-        }
-        out.push_str(
-            "hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve\n",
-        );
+    if !plan.conflicted_revs.is_empty() {
+        out.push_str(&format_conflict_summary(
+            &plan.conflicted_revs,
+            &plan.next_view.working_copy,
+        ));
     }
 
     write_stdout(&out)
@@ -162,14 +158,20 @@ fn compute_rebase(
     }
     for dest_id in &destinations {
         let dest_change = load_change(repo, dest_id)?;
-        ensure_no_existing_conflicts(repo, dest_id, &dest_change, "rebase onto")?;
+        ensure_no_existing_conflicts(
+            repo,
+            dest_id,
+            &dest_change,
+            &view.working_copy,
+            "rebase onto",
+        )?;
     }
 
     let children = reachable_children(repo, idx)?;
     let now = SystemClock.now();
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
-    let mut conflicted_paths: Vec<Vec<u8>> = Vec::new();
+    let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
 
     if let Some(rev_expr) = args.revision.as_deref() {
         let target = resolve_single(repo, idx, rev_expr)?;
@@ -180,13 +182,19 @@ fn compute_rebase(
             )));
         }
         let target_change = load_change(repo, &target)?;
-        ensure_no_existing_conflicts(repo, &target, &target_change, "rebase")?;
+        ensure_no_existing_conflicts(repo, &target, &target_change, &view.working_copy, "rebase")?;
 
         let descendants = descendants_of([target.clone()], &children);
         let desc_order = topo_sort(repo, &descendants)?;
         for desc_id in &desc_order {
             let desc_change = load_change(repo, desc_id)?;
-            ensure_no_existing_conflicts(repo, desc_id, &desc_change, "rebase")?;
+            ensure_no_existing_conflicts(
+                repo,
+                desc_id,
+                &desc_change,
+                &view.working_copy,
+                "rebase",
+            )?;
         }
 
         // Phase 1: rebase descendants of `target` onto `target`'s original parents.
@@ -204,8 +212,10 @@ fn compute_rebase(
             let (new_id, conflicts) =
                 replay_revision(repo, &desc_id, &desc_change, new_parents, now)?;
             rewritten.insert(desc_id, new_id.clone());
-            created.push(new_id);
-            conflicted_paths.extend(conflicts);
+            created.push(new_id.clone());
+            if !conflicts.is_empty() {
+                conflicted_revs.push((new_id, conflicts));
+            }
         }
 
         // Phase 2: rebase `target` itself onto the (possibly rewritten) destinations.
@@ -218,8 +228,10 @@ fn compute_rebase(
         let (new_target_id, conflicts) =
             replay_revision(repo, &target, &target_change, mapped_dests, now)?;
         rewritten.insert(target, new_target_id.clone());
-        created.push(new_target_id);
-        conflicted_paths.extend(conflicts);
+        created.push(new_target_id.clone());
+        if !conflicts.is_empty() {
+            conflicted_revs.push((new_target_id, conflicts));
+        }
     } else if let Some(src_expr) = args.source.as_deref() {
         let source = resolve_single(repo, idx, src_expr)?;
         let mut to_rebase = descendants_of([source.clone()], &children);
@@ -238,7 +250,7 @@ fn compute_rebase(
         let order = topo_sort(repo, &to_rebase)?;
         for rev_id in &order {
             let change = load_change(repo, rev_id)?;
-            ensure_no_existing_conflicts(repo, rev_id, &change, "rebase")?;
+            ensure_no_existing_conflicts(repo, rev_id, &change, &view.working_copy, "rebase")?;
         }
 
         let mut roots = HashSet::new();
@@ -251,7 +263,7 @@ fn compute_rebase(
             now,
             &mut rewritten,
             &mut created,
-            &mut conflicted_paths,
+            &mut conflicted_revs,
         )?;
     } else {
         let branch_expr = args.branch.as_deref().unwrap_or("@");
@@ -289,7 +301,7 @@ fn compute_rebase(
         let order = topo_sort(repo, &to_rebase)?;
         for rev_id in &order {
             let change = load_change(repo, rev_id)?;
-            ensure_no_existing_conflicts(repo, rev_id, &change, "rebase")?;
+            ensure_no_existing_conflicts(repo, rev_id, &change, &view.working_copy, "rebase")?;
         }
 
         replay_set(
@@ -300,7 +312,7 @@ fn compute_rebase(
             now,
             &mut rewritten,
             &mut created,
-            &mut conflicted_paths,
+            &mut conflicted_revs,
         )?;
     }
 
@@ -323,8 +335,6 @@ fn compute_rebase(
     let next_view = View::new(next_wc.clone(), next_branches)?;
     let new_wc_change = load_change(repo, &next_wc)?;
 
-    conflicted_paths.sort();
-    conflicted_paths.dedup();
     let rebased_count = created.len();
     Ok(Some(RebasePlan {
         old_wc_tree: old_wc_change.tree,
@@ -332,7 +342,7 @@ fn compute_rebase(
         next_view,
         created,
         rebased_count,
-        conflicted_paths,
+        conflicted_revs,
     }))
 }
 
@@ -345,7 +355,7 @@ fn replay_set(
     now: u64,
     rewritten: &mut HashMap<ObjectId, ObjectId>,
     created: &mut Vec<ObjectId>,
-    conflicted_paths: &mut Vec<Vec<u8>>,
+    conflicted_revs: &mut Vec<(ObjectId, Vec<Vec<u8>>)>,
 ) -> Result<(), CliError> {
     for rev_id in order {
         let change = load_change(repo, rev_id)?;
@@ -362,13 +372,15 @@ fn replay_set(
         };
         let (new_id, conflicts) = replay_revision(repo, rev_id, &change, new_parents, now)?;
         rewritten.insert(rev_id.clone(), new_id.clone());
-        created.push(new_id);
-        conflicted_paths.extend(conflicts);
+        created.push(new_id.clone());
+        if !conflicts.is_empty() {
+            conflicted_revs.push((new_id, conflicts));
+        }
     }
     Ok(())
 }
 
-fn replay_revision(
+pub(crate) fn replay_revision(
     repo: &Repo,
     old_id: &ObjectId,
     old_change: &Change,

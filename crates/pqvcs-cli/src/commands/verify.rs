@@ -38,7 +38,7 @@ use pqvcs_kernel::git::{
     git_object_id, parse_commit_body, GitCommitRecord, GitId, GitObjectType, GitSyncRecord,
 };
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Conflict, Tree, View};
+use pqvcs_kernel::history::{Change, MultiConflict, Tree, View};
 use pqvcs_kernel::identity::verify_delegation;
 use pqvcs_kernel::log::{OpLogFile, ReadReport};
 use pqvcs_kernel::object::{check_object, Chunk, FileManifest, ObjectKind};
@@ -1217,9 +1217,10 @@ fn children(kind: Option<ObjectKind>, bytes: &[u8]) -> Result<Vec<(ObjectId, Exp
             .map(|e| (e.target.clone(), Expect::Any))
             .collect(),
         Some(ObjectKind::Conflict) => {
-            let c = Conflict::decode(bytes).map_err(decode_failed)?;
-            [c.base, c.current, c.other]
+            let c = MultiConflict::decode_any(bytes).map_err(decode_failed)?;
+            c.bases
                 .into_iter()
+                .chain(c.adds)
                 .filter_map(|side| side.target)
                 .map(|id| (id, Expect::Any))
                 .collect()
