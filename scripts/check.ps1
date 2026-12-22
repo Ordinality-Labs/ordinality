@@ -448,10 +448,12 @@ try {
         ClippyFaultHostedClient = "static"
         ClippyNoDefault = "static"
         StandaloneFormat = "static"
+        CliDocsCoverage = "static"
         M5Corpus = "static"
         M8Lab = "static"
         ArtifactSchemas = "static"
         CheckFmtTests = "static"
+        DocHonesty = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
         CargoDeny = "static"
@@ -847,6 +849,10 @@ try {
         $pythonCommand = Resolve-PythonCommand "the standalone format publication conformance tests"
         Step "standalone format publication conformance" { & $pythonCommand -m unittest discover -s docs/m4 -p test_standalone_format.py }
     }
+    if (Test-StepEnabled "CliDocsCoverage") {
+        $pythonCommand = Resolve-PythonCommand "the CLI user-guide documentation coverage check"
+        Step "CLI user-guide documentation coverage" { & $pythonCommand scripts/check-cli-docs-coverage.py }
+    }
     if (Test-StepEnabled "M5Corpus") {
         $pythonCommand = Resolve-PythonCommand "the M5/M6 mutation, refusal, demo, and baseline corpus tests"
         Step "M5/M6 mutation, refusal, demo, and baseline corpus" { & $pythonCommand -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py }
@@ -862,6 +868,10 @@ try {
     if (Test-StepEnabled "CheckFmtTests") {
         $pythonCommand = Resolve-PythonCommand "the parallel rustfmt helper unit tests"
         Step "parallel rustfmt helper unit tests" { & $pythonCommand -m unittest scripts/test_check_fmt.py }
+    }
+    if (Test-StepEnabled "DocHonesty") {
+        $pythonCommand = Resolve-PythonCommand "the documentation honesty checks"
+        Step "documentation honesty check" { & $pythonCommand -m unittest discover -s scripts -p 'test_doc_honesty.py' }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
