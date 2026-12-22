@@ -428,6 +428,8 @@ mod tests {
         let (created, _) = store
             .load_or_create(KEY_FILE_NAME, Profile::Strict)
             .unwrap();
+        // Simulate an unconfirmed / uncertain-publication key with no marker.
+        fs::remove_file(store.durability_marker_path(KEY_FILE_NAME)).unwrap();
         let env = |name: &str| (name == KEY_DIR_VAR).then(|| dir.clone().into_os_string());
         fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
 
@@ -436,9 +438,11 @@ mod tests {
             matches!(err, ToolError::PublicationUncertain { ref path, .. } if path == &store.path(KEY_FILE_NAME)),
             "{err:?}"
         );
+        assert!(!store.durability_marker_path(KEY_FILE_NAME).exists());
 
         let selected = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap();
         assert_eq!(selected.pair.key_id(), created.key_id());
+        assert!(store.durability_marker_path(KEY_FILE_NAME).is_file());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

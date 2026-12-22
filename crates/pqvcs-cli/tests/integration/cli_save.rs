@@ -152,7 +152,7 @@ fn config_path_exists(sor: &Sor, path: &str) -> bool {
 
 #[test]
 fn save_records_two_revisions_description_main_and_escaped_output() {
-    let sor = Sor::new("save-two-revisions");
+    let sor = Sor::shared("save-two-revisions");
     init_repo(&sor);
     write(&sor, "a.txt", b"one");
     let out = ok(sor.run(["save", "-m", "first\nmessage"]));
@@ -183,7 +183,7 @@ fn save_records_two_revisions_description_main_and_escaped_output() {
 
 #[test]
 fn save_moves_main_when_it_points_at_the_parent() {
-    let sor = Sor::new("save-main-follows");
+    let sor = Sor::shared("save-main-follows");
     init_repo(&sor);
     write(&sor, "a", b"one");
     ok(sor.run(["save", "-m", "one"]));
@@ -199,7 +199,7 @@ fn save_moves_main_when_it_points_at_the_parent() {
 
 #[test]
 fn save_leaves_main_when_it_points_elsewhere() {
-    let sor = Sor::new("save-main-stays");
+    let sor = Sor::shared("save-main-stays");
     init_repo(&sor);
     write(&sor, "a", b"one");
     ok(sor.run(["save", "-m", "one"]));
@@ -216,7 +216,7 @@ fn save_leaves_main_when_it_points_elsewhere() {
 
 #[test]
 fn nothing_to_save_and_allow_empty() {
-    let sor = Sor::new("save-empty");
+    let sor = Sor::shared("save-empty");
     init_repo(&sor);
     let out = sor.run(["save", "-m", "nothing"]);
     assert_eq!(out.status.code(), Some(1));
@@ -238,7 +238,7 @@ fn nothing_to_save_and_allow_empty() {
 
 #[test]
 fn include_adds_a_large_file_and_tracked_growth_needs_no_include() {
-    let sor = Sor::new("save-include-large");
+    let sor = Sor::shared("save-include-large");
     init_repo(&sor);
     let big = vec![7u8; 2 * 1024 * 1024];
     write(&sor, "big.bin", &big);
@@ -257,7 +257,7 @@ fn include_adds_a_large_file_and_tracked_growth_needs_no_include() {
 
 #[test]
 fn zero_size_limit_adds_a_large_file_without_include() {
-    let sor = Sor::new("save-limit-zero");
+    let sor = Sor::shared("save-limit-zero");
     init_repo(&sor);
     set_size_limit_zero(&sor);
     write(&sor, "big.bin", &vec![9u8; 2 * 1024 * 1024]);
@@ -267,7 +267,7 @@ fn zero_size_limit_adds_a_large_file_without_include() {
 
 #[test]
 fn include_is_relative_to_the_command_directory() {
-    let sor = Sor::new("save-include-subdir");
+    let sor = Sor::shared("save-include-subdir");
     init_repo(&sor);
     write(&sor, "dir/big.bin", &vec![5u8; 2 * 1024 * 1024]);
     let cwd = sor.work().join("dir");
@@ -280,7 +280,7 @@ fn include_is_relative_to_the_command_directory() {
 
 #[test]
 fn include_case_alias_follows_repo_case_sensitivity() {
-    let sor = Sor::new("save-include-case-alias");
+    let sor = Sor::shared("save-include-case-alias");
     init_repo(&sor);
     let big = vec![6u8; 2 * 1024 * 1024];
     write(&sor, "Big.bin", &big);
@@ -317,7 +317,7 @@ fn include_case_alias_follows_repo_case_sensitivity() {
 #[cfg(windows)]
 #[test]
 fn include_case_alias_works_on_ntfs_by_default() {
-    let sor = Sor::new("save-include-ntfs-case-alias");
+    let sor = Sor::shared("save-include-ntfs-case-alias");
     init_repo(&sor);
     let big = vec![4u8; 2 * 1024 * 1024];
     write(&sor, "Big.bin", &big);

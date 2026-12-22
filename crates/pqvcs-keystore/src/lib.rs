@@ -26,4 +26,4 @@ pub mod error;
 pub mod file;
 
 pub use error::KeyStoreError;
-pub use file::{device_entry_name, Created, KeyStore};
+pub use file::{device_entry_name, durability_marker_name, Created, KeyStore};

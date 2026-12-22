@@ -190,7 +190,7 @@ fn copied_verify_matches(
 
 #[test]
 fn human_proof_create_and_verify_work_in_a_standalone_repository() {
-    let sor = crate::common::Sor::new("proof-human-standalone");
+    let sor = crate::common::Sor::shared("proof-human-standalone");
     let init = sor.run(["init", "--no-git"]);
     assert!(
         init.status.success(),
@@ -220,7 +220,7 @@ fn human_proof_create_and_verify_work_in_a_standalone_repository() {
 
 #[test]
 fn human_proof_create_and_verify_work_in_a_colocated_repository() {
-    let sor = crate::common::Sor::new("proof-human-colocated");
+    let sor = crate::common::Sor::shared("proof-human-colocated");
     crate::git_common::init_git(&sor, "true");
     let mut init_command = sor.command(["init", "--git"]);
     crate::git_common::isolate_git(&mut init_command, &sor);
@@ -246,7 +246,7 @@ fn human_proof_create_and_verify_work_in_a_colocated_repository() {
 
 #[test]
 fn m7_git_publication_first_and_next_proofs_bind_actual_git_rereads() {
-    let sor = crate::common::Sor::new("m7-git-publication-rereads");
+    let sor = crate::common::Sor::shared("m7-git-publication-rereads");
     crate::git_common::init_git(&sor, "true");
     let mut init_command = sor.command(["init", "--git"]);
     crate::git_common::isolate_git(&mut init_command, &sor);
@@ -340,7 +340,7 @@ fn m7_git_publication_first_and_next_proofs_bind_actual_git_rereads() {
 
 #[test]
 fn human_proof_create_rejects_an_agent_warrant_before_mutation() {
-    let sor = crate::common::Sor::new("proof-human-warrant-rejected");
+    let sor = crate::common::Sor::shared("proof-human-warrant-rejected");
     let init = sor.run(["init", "--no-git"]);
     assert!(init.status.success());
     fs::write(sor.work().join("human.txt"), b"human proof\n").unwrap();
@@ -362,7 +362,7 @@ fn human_proof_create_rejects_an_agent_warrant_before_mutation() {
 
 #[test]
 fn proof_create_existing_output_fails_before_mutation() {
-    let sor = crate::common::Sor::new("proof-existing-output");
+    let sor = crate::common::Sor::shared("proof-existing-output");
     assert!(sor.run(["init", "--no-git"]).status.success());
     fs::write(sor.work().join("file.txt"), b"changed\n").unwrap();
     let existing = sor.dir().join("already-exists.ocp");
@@ -386,7 +386,7 @@ fn proof_create_existing_output_fails_before_mutation() {
 
 #[test]
 fn proof_create_json_reports_custom_output_path() {
-    let sor = crate::common::Sor::new("proof-custom-output");
+    let sor = crate::common::Sor::shared("proof-custom-output");
     assert!(sor.run(["init", "--no-git"]).status.success());
     fs::write(sor.work().join("file.txt"), b"custom path\n").unwrap();
     let custom = sor.dir().join("custom-dir").join("my-proof.ocp");
@@ -420,7 +420,7 @@ fn proof_create_json_reports_custom_output_path() {
 
 #[test]
 fn proof_create_clean_tree_exits_with_nothing_to_save() {
-    let sor = crate::common::Sor::new("proof-clean-tree");
+    let sor = crate::common::Sor::shared("proof-clean-tree");
     assert!(sor.run(["init", "--no-git"]).status.success());
 
     let create = sor.run(["proof", "create"]);
@@ -444,7 +444,7 @@ fn proof_create_message_advances_colocated_non_main_branch() {
     use pqvcs_kernel::store::ObjectStore;
     use pqvcs_keystore::KeyStore;
 
-    let sor = crate::common::Sor::new("proof-colocated-branch-msg");
+    let sor = crate::common::Sor::shared("proof-colocated-branch-msg");
     crate::cli_git_colocate::ok(crate::cli_git_colocate::sor_command(&sor, &["init"]));
     fs::write(sor.work().join("note.txt"), b"one\n").unwrap();
     crate::cli_git_colocate::ok(crate::cli_git_colocate::sor_command(
@@ -519,7 +519,7 @@ fn proof_create_message_advances_colocated_non_main_branch() {
 
 #[test]
 fn proof_create_post_record_write_failure_returns_recorded_then_failed() {
-    let sor = crate::common::Sor::new("proof-post-record-recovery");
+    let sor = crate::common::Sor::shared("proof-post-record-recovery");
     assert!(sor.run(["init", "--no-git"]).status.success());
     fs::write(sor.work().join("file.txt"), b"work\n").unwrap();
     // Block .sor/proofs with a regular file so write_atomic fails after op_type::SAVE.
@@ -616,7 +616,7 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
 
 #[test]
 fn proof_verify_repo_resolves_objects_read_only_and_checks_repository_id() {
-    let sor = crate::common::Sor::new("proof-verify-repo");
+    let sor = crate::common::Sor::shared("proof-verify-repo");
     assert!(sor.run(["init", "--no-git"]).status.success());
     fs::write(sor.work().join("hello.txt"), b"hello repo verify\n").unwrap();
     let create = sor.run(["proof", "create", "--json"]);
@@ -653,7 +653,7 @@ fn proof_verify_repo_resolves_objects_read_only_and_checks_repository_id() {
     assert_eq!(snapshot(&sor.work()), before);
 
     // Passing a different repository refuses with ERR_PCC_REPOSITORY_MISMATCH.
-    let other = crate::common::Sor::new("proof-verify-other-repo");
+    let other = crate::common::Sor::shared("proof-verify-other-repo");
     assert!(other.run(["init", "--no-git"]).status.success());
     let other_before = snapshot(&other.work());
     let mismatch = sor
@@ -775,7 +775,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
 }
 
 fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
-    let sor = crate::common::Sor::new(label);
+    let sor = crate::common::Sor::shared(label);
     let init = sor.run(["init", "--no-git"]);
     assert!(
         init.status.success(),

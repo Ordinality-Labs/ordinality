@@ -68,7 +68,7 @@ mod tests {
 
     #[test]
     fn verify_passes_offline_after_git_is_removed() {
-        let sor = Sor::new("git-verify-offline-pass");
+        let sor = Sor::shared("git-verify-offline-pass");
         mixed_git_history(&sor);
         let online = ok(sor_command(&sor, &["verify"]));
         assert!(stdout(&online).starts_with("verified "), "{online:?}");
@@ -81,7 +81,7 @@ mod tests {
 
     #[test]
     fn verify_without_git_fails_at_the_first_operation_naming_a_missing_bridge_object() {
-        let sor = Sor::new("git-verify-missing-object");
+        let sor = Sor::shared("git-verify-missing-object");
         mixed_git_history(&sor);
         let (position, commit_id) = observed_commit(&sor);
         {
