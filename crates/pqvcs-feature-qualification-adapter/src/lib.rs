@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_nextest_adapter_common::{
     decode_utf8, os_args, parse_test_events, parse_test_list as parse_nextest_list,
-    run_cargo as run_cargo_process, TestEventKind,
+    run_cargo_with_env as run_cargo_process, TestEventKind,
 };
 use pqvcs_server_qualification::feature_qualification::{
     compile_qualification, feature_qualification_plan, m4_feature_qualification, FeatureSelection,
@@ -233,14 +233,19 @@ fn ci_profile_enabled() -> bool {
     std::env::var_os("CI").is_some_and(|value| !value.is_empty())
 }
 
-fn run_cargo(args: Vec<OsString>, libtest_json: bool) -> Result<Output, AdapterError> {
-    run_cargo_process(args, libtest_json).map_err(|source| AdapterError::Spawn {
+fn run_cargo(
+    args: Vec<OsString>,
+    libtest_json: bool,
+    extra_env: &[(&str, &str)],
+) -> Result<Output, AdapterError> {
+    run_cargo_process(args, libtest_json, extra_env).map_err(|source| AdapterError::Spawn {
         program: "cargo",
         source,
     })
 }
 
-type CargoRunner<'a> = dyn FnMut(Vec<OsString>, bool) -> Result<Output, AdapterError> + 'a;
+type CargoRunner<'a> =
+    dyn FnMut(Vec<OsString>, bool, &[(&str, &str)]) -> Result<Output, AdapterError> + 'a;
 
 const RUSTC_WRAPPER_OVERRIDE: &str = "build.rustc-wrapper=''";
 const DIAGNOSTIC_STREAM_LIMIT: usize = 2_000;
@@ -897,6 +902,21 @@ fn run_command(
     )
 }
 
+fn nextest_ci_profile(kind: RunKind) -> &'static str {
+    match kind {
+        RunKind::FaultInjection => "ci-fault",
+        _ => "ci",
+    }
+}
+
+fn lane_run_env(kind: RunKind, ci_profile: bool) -> &'static [(&'static str, &'static str)] {
+    if ci_profile && kind == RunKind::FaultInjection {
+        &[("ORD_TEST_WORKERS", "1")]
+    } else {
+        &[]
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_command_with_options(
     kind: RunKind,
@@ -911,13 +931,13 @@ fn run_command_with_options(
     let mut args = os_args(&["nextest", "run"]);
     if let Some(source) = archive {
         if ci_profile {
-            args.extend(os_args(&["--profile", "ci"]));
+            args.extend(os_args(&["--profile", nextest_ci_profile(kind)]));
         }
         push_archive_source_args(&mut args, source);
     } else {
         args.push(OsString::from("--locked"));
         if ci_profile {
-            args.extend(os_args(&["--profile", "ci"]));
+            args.extend(os_args(&["--profile", nextest_ci_profile(kind)]));
         }
         args.extend(package_args(scope).into_iter().map(OsString::from));
         args.extend(feature_args(features).into_iter().map(OsString::from));
@@ -1007,6 +1027,7 @@ fn execute_lane_raw(
             archive,
         ),
         false,
+        &[],
     )?;
     require_success(&list_output, "test list", &context)?;
     write_debug_evidence(debug_evidence_dir, kind, "list.json", &list_output.stdout)?;
@@ -1026,6 +1047,7 @@ fn execute_lane_raw(
             partition,
         ),
         true,
+        lane_run_env(kind, ci_profile),
     )?;
     let status: ExitStatus = run_output.status;
     let diagnostic = output_diagnostic(&run_output);
@@ -2065,6 +2087,39 @@ mod tests {
         assert!(run_ci
             .windows(2)
             .any(|window| window[0] == "--profile" && window[1] == "ci"));
+        assert!(lane_run_env(RunKind::DefaultWorkspace, true).is_empty());
+        assert!(lane_run_env(RunKind::NoDefaultBackend, true).is_empty());
+        assert!(lane_run_env(RunKind::ProductionRefusals, true).is_empty());
+
+        let fault_run_local = run_command(
+            RunKind::FaultInjection,
+            PackageScope::Packages(&["pqvcs-cli"]),
+            FeatureSelection::Enabled("fault-injection"),
+            selector,
+            &cargo_args,
+            false,
+        );
+        assert!(!fault_run_local.iter().any(|arg| arg == "--profile"));
+        assert!(lane_run_env(RunKind::FaultInjection, false).is_empty());
+
+        let fault_run_ci = run_command(
+            RunKind::FaultInjection,
+            PackageScope::Packages(&["pqvcs-cli"]),
+            FeatureSelection::Enabled("fault-injection"),
+            selector,
+            &cargo_args,
+            true,
+        );
+        assert!(fault_run_ci
+            .windows(2)
+            .any(|window| window[0] == "--profile" && window[1] == "ci-fault"));
+        assert!(!fault_run_ci
+            .windows(2)
+            .any(|window| window[0] == "--profile" && window[1] == "ci"));
+        assert_eq!(
+            lane_run_env(RunKind::FaultInjection, true),
+            &[("ORD_TEST_WORKERS", "1")]
+        );
     }
 
     fn selector_tests(selector: &str) -> Vec<&'static str> {
@@ -2135,22 +2190,34 @@ mod tests {
         output
     }
 
+    struct MockCall {
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+    }
+
     fn run_mock_verification(
         cargo_args: &[String],
         ci_profile: bool,
-    ) -> (QualificationVerification, Vec<Vec<String>>) {
+    ) -> (QualificationVerification, Vec<MockCall>) {
         let status = Command::new("cargo")
             .arg("--version")
             .output()
             .unwrap()
             .status;
         let mut calls = Vec::new();
-        let mut runner = |args: Vec<OsString>, libtest_json: bool| {
+        let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
             let strings: Vec<String> = args
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
-            calls.push(strings.clone());
+            let env: Vec<(String, String)> = extra_env
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            calls.push(MockCall {
+                args: strings.clone(),
+                env,
+            });
             let stdout = match strings.get(1).map(String::as_str) {
                 Some("list") | Some("run") => {
                     assert_eq!(libtest_json, strings[1] == "run");
@@ -2193,13 +2260,19 @@ mod tests {
         assert_eq!(verification.feature_refusals, 9);
         assert_eq!(verification.startup_refusals, 2);
 
-        let commands: Vec<&str> = calls.iter().map(|call| call[1].as_str()).collect();
+        let commands: Vec<&str> = calls.iter().map(|call| call.args[1].as_str()).collect();
         assert_eq!(
             commands,
             ["list", "run", "list", "run", "list", "run", "list", "run"]
         );
 
         for call in &calls {
+            assert!(
+                call.env.is_empty(),
+                "unexpected env overrides in local run: {:?}",
+                call.env
+            );
+            let call = &call.args;
             assert_ne!(call[1], "archive");
             assert!(call.iter().any(|arg| arg == "--locked"));
             assert!(!call.iter().any(|arg| arg == "--archive-file"));
@@ -2213,6 +2286,7 @@ mod tests {
 
         // Phase 1: DefaultWorkspace and ProductionRefusals share default workspace features.
         for call in &calls[0..4] {
+            let call = &call.args;
             assert!(call.iter().any(|arg| arg == "--workspace"));
             assert!(!call.iter().any(|arg| arg == "--no-default-features"));
             assert!(!call.iter().any(|arg| arg == "--features"));
@@ -2221,6 +2295,7 @@ mod tests {
         }
         // Phase 2: NoDefaultBackend.
         for call in &calls[4..6] {
+            let call = &call.args;
             assert!(!call.iter().any(|arg| arg == "--workspace"));
             assert!(call.iter().any(|arg| arg == "--no-default-features"));
             assert!(call
@@ -2236,6 +2311,7 @@ mod tests {
         }
         // Phase 3: FaultInjection.
         for call in &calls[6..8] {
+            let call = &call.args;
             assert!(!call.iter().any(|arg| arg == "--workspace"));
             assert!(call
                 .windows(2)
@@ -2257,16 +2333,57 @@ mod tests {
     fn ci_profile_is_propagated_only_to_nextest_run_invocations() {
         let (_verification, calls) = run_mock_verification(&[], true);
         assert_eq!(calls.len(), 8);
+        let mut fault_runs = 0;
+        let mut standard_runs = 0;
         for call in &calls {
-            let has_ci_profile = call
+            let profile = call
+                .args
                 .windows(2)
-                .any(|window| window[0] == "--profile" && window[1] == "ci");
-            if call[1] == "run" {
-                assert!(has_ci_profile, "expected --profile ci in {call:?}");
+                .find(|window| window[0] == "--profile")
+                .map(|window| window[1].as_str());
+            let is_fault_lane = call
+                .args
+                .windows(2)
+                .any(|window| window[0] == "--test" && window[1] == "fault_integration");
+            if call.args[1] == "run" {
+                if is_fault_lane {
+                    fault_runs += 1;
+                    assert_eq!(
+                        profile,
+                        Some("ci-fault"),
+                        "expected --profile ci-fault in {:?}",
+                        call.args
+                    );
+                    assert_eq!(
+                        call.env,
+                        vec![("ORD_TEST_WORKERS".to_owned(), "1".to_owned())],
+                        "expected ORD_TEST_WORKERS=1 for fault run"
+                    );
+                } else {
+                    standard_runs += 1;
+                    assert_eq!(
+                        profile,
+                        Some("ci"),
+                        "expected --profile ci in {:?}",
+                        call.args
+                    );
+                    assert!(
+                        call.env.is_empty(),
+                        "unexpected env overrides in non-fault run {:?}",
+                        call.env
+                    );
+                }
             } else {
-                assert!(!has_ci_profile, "unexpected --profile ci in {call:?}");
+                assert_eq!(profile, None, "unexpected --profile in {:?}", call.args);
+                assert!(
+                    call.env.is_empty(),
+                    "unexpected env overrides in list call {:?}",
+                    call.env
+                );
             }
         }
+        assert_eq!(fault_runs, 1);
+        assert_eq!(standard_runs, 3);
     }
 
     fn strings(items: &[&str]) -> Vec<String> {
@@ -2607,7 +2724,8 @@ mod tests {
             .status;
         let entries = [("pqvcs-server-core::pqvcs_server_core$sharded::t1", false)];
         let mut seen_cmds: Vec<Vec<String>> = Vec::new();
-        let mut runner = |args: Vec<OsString>, libtest_json: bool| {
+        let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
+            assert!(extra_env.is_empty());
             let cmd: Vec<String> = args
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -2725,7 +2843,10 @@ mod tests {
         ];
 
         for shard_index in 1..=4u32 {
-            let mut runner = |args: Vec<OsString>, libtest_json: bool| {
+            let mut runner = |args: Vec<OsString>,
+                              libtest_json: bool,
+                              extra_env: &[(&str, &str)]| {
+                assert!(extra_env.is_empty());
                 let cmd: Vec<String> = args
                     .iter()
                     .map(|a| a.to_string_lossy().into_owned())
@@ -2778,28 +2899,34 @@ mod tests {
             RunKind::NoDefaultBackend,
             RunKind::FaultInjection,
         ] {
-            let mut runner = |args: Vec<OsString>, _libtest_json: bool| {
-                let cmd: Vec<String> = args
-                    .iter()
-                    .map(|a| a.to_string_lossy().into_owned())
-                    .collect();
-                let selector = cmd
-                    .windows(2)
-                    .find(|w| w[0] == "-E")
-                    .map(|w| w[1].as_str())
-                    .unwrap();
-                let tests = selector_tests(selector);
-                let stdout = if cmd[1] == "list" {
-                    list_json(&tests)
-                } else {
-                    execution_json(&tests)
+            let mut runner =
+                |args: Vec<OsString>, _libtest_json: bool, extra_env: &[(&str, &str)]| {
+                    let cmd: Vec<String> = args
+                        .iter()
+                        .map(|a| a.to_string_lossy().into_owned())
+                        .collect();
+                    if cmd[1] == "run" && lane == RunKind::FaultInjection {
+                        assert_eq!(extra_env, &[("ORD_TEST_WORKERS", "1")]);
+                    } else {
+                        assert!(extra_env.is_empty());
+                    }
+                    let selector = cmd
+                        .windows(2)
+                        .find(|w| w[0] == "-E")
+                        .map(|w| w[1].as_str())
+                        .unwrap();
+                    let tests = selector_tests(selector);
+                    let stdout = if cmd[1] == "list" {
+                        list_json(&tests)
+                    } else {
+                        execution_json(&tests)
+                    };
+                    Ok(Output {
+                        status,
+                        stdout: stdout.into_bytes(),
+                        stderr: Vec::new(),
+                    })
                 };
-                Ok(Output {
-                    status,
-                    stdout: stdout.into_bytes(),
-                    stderr: Vec::new(),
-                })
-            };
             let archive = if lane == RunKind::ProductionRefusals {
                 Some(ArchiveSource::Extracted {
                     extracted_dir: Path::new("/tmp/extracted"),
