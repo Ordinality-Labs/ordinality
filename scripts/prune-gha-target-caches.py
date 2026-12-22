@@ -7,16 +7,19 @@ the target git ref (default: `refs/heads/main`) across three cache families:
   - `v0-rust-<prefix>-<os>[-<arch>]-*` (`cargo-registry`, `shard`, `codeql`, `bench`)
   - `codeql-rust-target-<os>-<arch>-*`
 
-Keeps the newest `--keep` entry/entries per lane or prefix (default: 1) and
-deletes all older superseded entries. Also prunes managed-family caches on
-`refs/pull/*/merge` when their pull request is closed or exceeds the
-configurable inactivity threshold (`--pr-max-age-days`, default: 3).
+Keeps the newest `--keep` entry/entries per lane or prefix (default: 1),
+deletes all older superseded entries, and expires retained managed entries on
+the target ref whose `last_accessed_at` (falling back to `created_at`) exceeds
+`--main-max-age-days` (default: 5; 0 to disable). Also prunes all cache keys
+(including tool/toolchain caches) on `refs/pull/*/merge` when their pull
+request is closed or exceeds the configurable inactivity threshold
+(`--pr-max-age-days`, default: 3).
 
 Pinned tool and toolchain caches (`rust-toolchain-*`, `mold-*`, `cargo-deny-*`,
-`gitleaks-cache-*`, `cargo-nextest-*`) are never modified.
+`gitleaks-cache-*`, `cargo-nextest-*`) on `refs/heads/main` are never modified.
 
 Usage:
-    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--keep 1] [--pr-max-age-days 3] [--dry-run]
+    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--keep 1] [--main-max-age-days 5] [--pr-max-age-days 3] [--max-workers 4] [--dry-run]
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import re
 import subprocess
 import sys
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -127,15 +131,17 @@ def plan_cache_pruning(
     *,
     target_ref: str = "refs/heads/main",
     keep: int = 1,
+    main_max_age_days: int = 5,
     pr_states: dict[int, str | None] | None = None,
     pr_max_age_days: int = 3,
     prune_stale_prs: bool = True,
     now: datetime | None = None,
 ) -> PrunePlan:
-    """Partition managed caches on `target_ref` and stale PR refs into a plan."""
+    """Partition managed caches on `target_ref` and all caches on stale PR refs into a plan."""
     current_time = now if now is not None else datetime.now(timezone.utc)
     if current_time.tzinfo is None:
         current_time = current_time.replace(tzinfo=timezone.utc)
+    main_max_age = timedelta(days=main_max_age_days) if main_max_age_days > 0 else None
     max_age = timedelta(days=pr_max_age_days)
     states = pr_states or {}
 
@@ -147,18 +153,17 @@ def plan_cache_pruning(
         ref = entry.get("ref")
         if not isinstance(key, str):
             continue
+        if target_ref and ref != target_ref:
+            if prune_stale_prs:
+                pr_number = extract_pr_number(ref)
+                if pr_number is not None:
+                    pr_entries.append((pr_number, entry))
+            continue
         classified = classify_cache_key(key)
         if classified is None:
             continue
         family, group_key = classified
-        if target_ref and ref == target_ref:
-            by_group[(family, group_key)].append(entry)
-        elif not target_ref:
-            by_group[(family, group_key)].append(entry)
-        elif prune_stale_prs:
-            pr_number = extract_pr_number(ref)
-            if pr_number is not None:
-                pr_entries.append((pr_number, entry))
+        by_group[(family, group_key)].append(entry)
 
     kept: list[dict[str, Any]] = []
     to_delete: list[PruneAction] = []
@@ -170,9 +175,26 @@ def plan_cache_pruning(
         entries = sorted(by_group[(family, group_key)], key=_entry_sort_key, reverse=True)
         group_kept = entries[:keep]
         group_delete = entries[keep:]
-        kept.extend(group_kept)
-        stats_accum[family][0] += len(group_kept)
-        stats_accum[family][1] += sum(int(c.get("size_in_bytes") or 0) for c in group_kept)
+        for entry in group_kept:
+            size_bytes = int(entry.get("size_in_bytes") or 0)
+            expired_reason: str | None = None
+            if main_max_age is not None:
+                last_activity = parse_iso_timestamp(entry.get("last_accessed_at")) or parse_iso_timestamp(
+                    entry.get("created_at")
+                )
+                if last_activity is not None and (current_time - last_activity) > main_max_age:
+                    age_days = (current_time - last_activity).total_seconds() / 86400.0
+                    expired_reason = (
+                        f"stale main cache in {group_key} ({age_days:.1f}d > {main_max_age_days}d)"
+                    )
+            if expired_reason is not None:
+                to_delete.append(PruneAction(entry=entry, family=family, reason=expired_reason))
+                stats_accum[family][2] += 1
+                stats_accum[family][3] += size_bytes
+            else:
+                kept.append(entry)
+                stats_accum[family][0] += 1
+                stats_accum[family][1] += size_bytes
         for entry in group_delete:
             to_delete.append(PruneAction(entry=entry, family=family, reason=f"superseded in {group_key}"))
             stats_accum[family][2] += 1
@@ -221,6 +243,7 @@ def select_superseded_caches(
     *,
     target_ref: str = "refs/heads/main",
     keep: int = 1,
+    main_max_age_days: int = 5,
     pr_states: dict[int, str | None] | None = None,
     pr_max_age_days: int = 3,
     prune_stale_prs: bool = True,
@@ -231,6 +254,7 @@ def select_superseded_caches(
         caches,
         target_ref=target_ref,
         keep=keep,
+        main_max_age_days=main_max_age_days,
         pr_states=pr_states,
         pr_max_age_days=pr_max_age_days,
         prune_stale_prs=prune_stale_prs,
@@ -291,6 +315,23 @@ def get_pr_state(repo: str, pr_number: int) -> str | None:
     return None
 
 
+def fetch_pr_states(
+    repo: str,
+    pr_numbers: list[int],
+    *,
+    max_workers: int = 4,
+) -> dict[int, str | None]:
+    """Fetch pull request states concurrently using a bounded thread pool."""
+    if not pr_numbers:
+        return {}
+    worker_count = min(max(1, max_workers), len(pr_numbers))
+    if worker_count == 1:
+        return {pr_num: get_pr_state(repo, pr_num) for pr_num in pr_numbers}
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        futures = {pr_num: executor.submit(get_pr_state, repo, pr_num) for pr_num in pr_numbers}
+        return {pr_num: futures[pr_num].result() for pr_num in pr_numbers}
+
+
 def delete_cache(repo: str, cache_id: int) -> tuple[bool, str]:
     proc = subprocess.run(
         [
@@ -312,11 +353,20 @@ def delete_cache(repo: str, cache_id: int) -> tuple[bool, str]:
     raise RuntimeError(f"failed to delete cache {cache_id} in {repo}: {err}")
 
 
+def _delete_cache_result(repo: str, cache_id: int) -> tuple[bool, str, str | None]:
+    """Delete a cache entry and return `(deleted, skip_reason, error_message)`."""
+    try:
+        ok, reason = delete_cache(repo, cache_id)
+        return ok, reason, None
+    except RuntimeError as exc:
+        return False, "", str(exc)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Delete superseded rust-target-*, v0-rust-*, and codeql-rust-target-* "
-            "GitHub Actions caches on main, plus stale PR caches."
+            "Delete superseded or stale rust-target-*, v0-rust-*, and codeql-rust-target-* "
+            "GitHub Actions caches on main, plus all caches on stale PR refs."
         )
     )
     parser.add_argument(
@@ -336,10 +386,22 @@ def main(argv: list[str]) -> int:
         help="Number of newest cache entries to retain per lane/prefix (default: 1).",
     )
     parser.add_argument(
+        "--main-max-age-days",
+        type=int,
+        default=5,
+        help="Delete managed target-ref caches inactive longer than this many days (0 to disable; default: 5).",
+    )
+    parser.add_argument(
         "--pr-max-age-days",
         type=int,
         default=3,
         help="Delete open PR caches inactive longer than this many days (default: 3).",
+    )
+    parser.add_argument(
+        "--max-workers",
+        type=int,
+        default=4,
+        help="Maximum concurrent gh api worker threads for PR lookups and deletions (default: 4).",
     )
     parser.add_argument(
         "--no-prune-stale-prs",
@@ -367,8 +429,14 @@ def main(argv: list[str]) -> int:
     if args.keep < 1:
         print("prune-gha-target-caches: error: --keep must be >= 1.", file=sys.stderr)
         return 2
+    if args.main_max_age_days < 0:
+        print("prune-gha-target-caches: error: --main-max-age-days must be >= 0.", file=sys.stderr)
+        return 2
     if args.pr_max_age_days < 0:
         print("prune-gha-target-caches: error: --pr-max-age-days must be >= 0.", file=sys.stderr)
+        return 2
+    if args.max_workers < 1:
+        print("prune-gha-target-caches: error: --max-workers must be >= 1.", file=sys.stderr)
         return 2
 
     now_dt: datetime | None = None
@@ -392,18 +460,17 @@ def main(argv: list[str]) -> int:
                 pr_num
                 for entry in caches
                 if isinstance(entry.get("key"), str)
-                and classify_cache_key(entry["key"]) is not None
                 and entry.get("ref") != args.ref
                 and (pr_num := extract_pr_number(entry.get("ref"))) is not None
             }
         )
-        for pr_num in pr_numbers:
-            pr_states[pr_num] = get_pr_state(args.repo, pr_num)
+        pr_states = fetch_pr_states(args.repo, pr_numbers, max_workers=args.max_workers)
 
     plan = plan_cache_pruning(
         caches,
         target_ref=args.ref,
         keep=args.keep,
+        main_max_age_days=args.main_max_age_days,
         pr_states=pr_states,
         pr_max_age_days=args.pr_max_age_days,
         prune_stale_prs=prune_stale_prs,
@@ -428,44 +495,67 @@ def main(argv: list[str]) -> int:
             f"pruning {stats.delete_count} ({stats.delete_bytes / (1024 * 1024):.1f} MiB)"
         )
 
-    deleted = 0
-    skipped = 0
-    for action in plan.to_delete:
-        entry = action.entry
-        cache_id = int(entry["id"])
-        key = entry.get("key", "<unknown>")
-        ref = entry.get("ref", "<unknown>")
-        size_mib = int(entry.get("size_in_bytes") or 0) / (1024 * 1024)
-        if args.dry_run:
+    if args.dry_run:
+        for action in plan.to_delete:
+            entry = action.entry
+            cache_id = int(entry["id"])
+            key = entry.get("key", "<unknown>")
+            ref = entry.get("ref", "<unknown>")
+            size_mib = int(entry.get("size_in_bytes") or 0) / (1024 * 1024)
             print(
                 f"  [dry-run] would delete id={cache_id} ({size_mib:.1f} MiB) "
                 f"family={action.family} ref={ref} reason={action.reason!r} key={key}"
             )
-            continue
-        try:
-            ok, reason = delete_cache(args.repo, cache_id)
-        except RuntimeError as exc:
-            print(f"prune-gha-target-caches: error: {exc}", file=sys.stderr)
-            return 1
-        if ok:
-            deleted += 1
-            print(
-                f"  deleted id={cache_id} ({size_mib:.1f} MiB) "
-                f"family={action.family} ref={ref} reason={action.reason!r} key={key}"
-            )
-        else:
-            skipped += 1
-            print(
-                f"  skipped id={cache_id} ({reason}) "
-                f"family={action.family} ref={ref} key={key}"
-            )
+        return 0
 
-    if not args.dry_run:
-        print(
-            f"prune-gha-target-caches: deleted {deleted} superseded cache(s)"
-            + (f" ({skipped} already removed)" if skipped else "")
-            + "."
-        )
+    deleted = 0
+    skipped = 0
+    errors: list[str] = []
+    if plan.to_delete:
+        worker_count = min(args.max_workers, len(plan.to_delete))
+        if worker_count == 1:
+            results = [
+                (action, _delete_cache_result(args.repo, int(action.entry["id"])))
+                for action in plan.to_delete
+            ]
+        else:
+            with ThreadPoolExecutor(max_workers=worker_count) as executor:
+                submitted = [
+                    (action, executor.submit(_delete_cache_result, args.repo, int(action.entry["id"])))
+                    for action in plan.to_delete
+                ]
+                results = [(action, future.result()) for action, future in submitted]
+
+        for action, (ok, reason, error_msg) in results:
+            entry = action.entry
+            cache_id = int(entry["id"])
+            key = entry.get("key", "<unknown>")
+            ref = entry.get("ref", "<unknown>")
+            size_mib = int(entry.get("size_in_bytes") or 0) / (1024 * 1024)
+            if error_msg is not None:
+                errors.append(error_msg)
+                print(f"prune-gha-target-caches: error: {error_msg}", file=sys.stderr)
+            elif ok:
+                deleted += 1
+                print(
+                    f"  deleted id={cache_id} ({size_mib:.1f} MiB) "
+                    f"family={action.family} ref={ref} reason={action.reason!r} key={key}"
+                )
+            else:
+                skipped += 1
+                print(
+                    f"  skipped id={cache_id} ({reason}) "
+                    f"family={action.family} ref={ref} key={key}"
+                )
+
+    if errors:
+        return 1
+
+    print(
+        f"prune-gha-target-caches: deleted {deleted} cache(s)"
+        + (f" ({skipped} already removed)" if skipped else "")
+        + "."
+    )
     return 0
 
 

@@ -26,6 +26,7 @@ class PruneGhaTargetCachesTest(unittest.TestCase):
         self,
         caches: list[dict],
         not_found_ids: set[int] | None = None,
+        fail_ids: set[int] | None = None,
         pr_states: dict[int, str] | None = None,
     ) -> tuple[dict[str, str], Path]:
         bin_dir = self.tmp_root / "bin"
@@ -43,6 +44,7 @@ class PruneGhaTargetCachesTest(unittest.TestCase):
             encoding="utf-8",
         )
         not_found_csv = ",".join(str(i) for i in sorted(not_found_ids or set()))
+        fail_csv = ",".join(str(i) for i in sorted(fail_ids or set()))
 
         stub_code = f"""#!{sys.executable}
 import json, os, sys
@@ -52,10 +54,14 @@ if "--method" in args and "DELETE" in args:
     endpoint = args[-1]
     cache_id = endpoint.rsplit("/", 1)[-1]
     not_found = set(filter(None, "{not_found_csv}".split(",")))
+    fail_ids = set(filter(None, "{fail_csv}".split(",")))
     with open("{deleted_log}", "a", encoding="utf-8") as fh:
         fh.write(cache_id + "\\n")
     if cache_id in not_found:
         sys.stderr.write("gh: Not Found (HTTP 404)\\n")
+        sys.exit(1)
+    if cache_id in fail_ids:
+        sys.stderr.write("gh: Internal Server Error (HTTP 500)\\n")
         sys.exit(1)
     sys.exit(0)
 elif any("/pulls/" in a for a in args):
@@ -196,13 +202,13 @@ else:
 
         env, deleted_log = self.make_gh_stub(caches, not_found_ids={10})
 
-        dry = self.run_script(env, "--dry-run")
+        dry = self.run_script(env, "--dry-run", "--now", "2026-12-18T12:00:00Z")
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
         self.assertIn("[dry-run] would delete id=10", dry.stdout)
         self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "")
 
         # Live run tolerates 404 from concurrent deletion.
-        live = self.run_script(env)
+        live = self.run_script(env, "--now", "2026-12-18T12:00:00Z")
         self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
         self.assertIn("already deleted (404)", live.stdout)
         self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "10")
@@ -252,7 +258,7 @@ else:
         ]
 
         env, deleted_log = self.make_gh_stub(caches)
-        proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "2")
+        proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "2", "--now", "2026-12-18T12:00:00Z")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
         deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -330,7 +336,7 @@ else:
         ]
 
         env, deleted_log = self.make_gh_stub(caches)
-        proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "2")
+        proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "2", "--now", "2026-12-19T12:00:00Z")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
         deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -539,7 +545,7 @@ else:
                 "last_accessed_at": "2026-12-19T06:00:00Z",
                 "size_in_bytes": 120_000_000,
             },
-            # Closed PR #469 with pinned tool cache -> never delete tool caches
+            # Closed PR #469 with tool cache -> delete all keys on closed PR refs
             {
                 "id": 2004,
                 "ref": "refs/pull/469/merge",
@@ -547,6 +553,15 @@ else:
                 "created_at": "2026-12-10T00:00:00Z",
                 "last_accessed_at": "2026-12-10T00:00:00Z",
                 "size_in_bytes": 20_000_000,
+            },
+            # Open active PR #468 with tool cache -> keep while PR is open and active
+            {
+                "id": 2006,
+                "ref": "refs/pull/468/merge",
+                "key": "cargo-nextest-Linux-X64-0.9.152",
+                "created_at": "2026-12-19T00:00:00Z",
+                "last_accessed_at": "2026-12-19T12:00:00Z",
+                "size_in_bytes": 10_000_000,
             },
             # Non-PR feature branch -> untouched
             {
@@ -562,15 +577,16 @@ else:
         pr_states = {457: "closed", 467: "open", 468: "open", 469: "closed"}
         env, deleted_log = self.make_gh_stub(caches, pr_states=pr_states)
 
-        # Dry-run flags 2001 and 2002 without deleting
+        # Dry-run flags 2001, 2002, and 2004 without deleting
         dry = self.run_script(env, "--dry-run", "--pr-max-age-days", "3", "--now", "2026-12-20T06:00:00Z")
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
         self.assertIn("family=stale-pr:", dry.stdout)
         self.assertIn("[dry-run] would delete id=2001", dry.stdout)
         self.assertIn("[dry-run] would delete id=2002", dry.stdout)
+        self.assertIn("[dry-run] would delete id=2004", dry.stdout)
         self.assertNotIn("id=2003", dry.stdout)
-        self.assertNotIn("id=2004", dry.stdout)
         self.assertNotIn("id=2005", dry.stdout)
+        self.assertNotIn("id=2006", dry.stdout)
         self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "")
 
         # --no-prune-stale-prs skips PR caches entirely
@@ -578,11 +594,233 @@ else:
         self.assertEqual(no_pr.returncode, 0, no_pr.stdout + no_pr.stderr)
         self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "")
 
-        # Live run deletes 2001 and 2002
+        # Live run deletes 2001, 2002, and 2004
         live = self.run_script(env, "--pr-max-age-days", "3", "--now", "2026-12-20T06:00:00Z")
         self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
         deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
-        self.assertEqual(set(deleted_ids), {"2001", "2002"})
+        self.assertEqual(set(deleted_ids), {"2001", "2002", "2004"})
+
+    def test_inventory_fixture_prunes_stale_pr_tool_caches_and_orphaned_main_families(self) -> None:
+        # Matches the 2026-12-21 inventory shape: 9 stale PR cargo-nextest-* entries,
+        # 2 orphaned v0-rust-shard-* entries on main, active main caches, and old pinned tool caches on main.
+        stale_pr_entries = [
+            (3001, 472, "cargo-nextest-Linux-X64-0.9.152"),
+            (3002, 472, "cargo-nextest-Windows-X64-0.9.152"),
+            (3003, 488, "cargo-nextest-Linux-X64-0.9.152"),
+            (3004, 511, "cargo-nextest-Linux-X64-0.9.152"),
+            (3005, 511, "cargo-nextest-Windows-X64-0.9.152"),
+            (3006, 512, "cargo-nextest-Linux-X64-0.9.152"),
+            (3007, 526, "cargo-nextest-Linux-X64-0.9.152"),
+            (3008, 526, "cargo-nextest-Windows-X64-0.9.152"),
+            (3009, 530, "cargo-nextest-Linux-X64-0.9.152"),
+        ]
+        caches = [
+            {
+                "id": cid,
+                "ref": f"refs/pull/{pr_num}/merge",
+                "key": key,
+                "created_at": "2026-12-18T00:00:00Z",
+                "last_accessed_at": "2026-12-18T00:00:00Z",
+                "size_in_bytes": 10_485_760,
+            }
+            for cid, pr_num, key in stale_pr_entries
+        ]
+        caches.extend(
+            [
+                # Two orphaned v0-rust-shard-* entries on main (> 5 days inactive -> expire)
+                {
+                    "id": 12462751431,
+                    "ref": "refs/heads/main",
+                    "key": "v0-rust-shard-Linux-X64-oldlock1",
+                    "created_at": "2026-12-14T00:00:00Z",
+                    "last_accessed_at": "2026-12-15T00:00:00Z",
+                    "size_in_bytes": 68_262_297,
+                },
+                {
+                    "id": 12462766988,
+                    "ref": "refs/heads/main",
+                    "key": "v0-rust-shard-Windows-X64-oldlock1",
+                    "created_at": "2026-12-14T00:00:00Z",
+                    "last_accessed_at": "2026-12-15T06:00:00Z",
+                    "size_in_bytes": 68_262_297,
+                },
+                # Active managed cache on main (1 day old -> keep)
+                {
+                    "id": 4001,
+                    "ref": "refs/heads/main",
+                    "key": "v0-rust-cargo-registry-Linux-X64-tc1-lock2",
+                    "created_at": "2026-12-20T00:00:00Z",
+                    "last_accessed_at": "2026-12-20T12:00:00Z",
+                    "size_in_bytes": 140_000_000,
+                },
+                # Old pinned tool caches on main (30 days old -> NEVER delete)
+                {
+                    "id": 4002,
+                    "ref": "refs/heads/main",
+                    "key": "cargo-nextest-Linux-X64-0.9.152",
+                    "created_at": "2026-11-20T00:00:00Z",
+                    "last_accessed_at": "2026-11-20T00:00:00Z",
+                    "size_in_bytes": 10_485_760,
+                },
+                {
+                    "id": 4003,
+                    "ref": "refs/heads/main",
+                    "key": "rust-toolchain-Linux-X64-1.100.1",
+                    "created_at": "2026-11-20T00:00:00Z",
+                    "last_accessed_at": "2026-11-20T00:00:00Z",
+                    "size_in_bytes": 200_000_000,
+                },
+                {
+                    "id": 4004,
+                    "ref": "refs/heads/main",
+                    "key": "mold-Linux-X64-3.0.0",
+                    "created_at": "2026-11-20T00:00:00Z",
+                    "last_accessed_at": "2026-11-20T00:00:00Z",
+                    "size_in_bytes": 20_000_000,
+                },
+                {
+                    "id": 4005,
+                    "ref": "refs/heads/main",
+                    "key": "cargo-deny-Linux-X64-0.22.3",
+                    "created_at": "2026-11-20T00:00:00Z",
+                    "last_accessed_at": "2026-11-20T00:00:00Z",
+                    "size_in_bytes": 15_000_000,
+                },
+                {
+                    "id": 4006,
+                    "ref": "refs/heads/main",
+                    "key": "gitleaks-cache-Linux-X64-8.24.3",
+                    "created_at": "2026-11-20T00:00:00Z",
+                    "last_accessed_at": "2026-11-20T00:00:00Z",
+                    "size_in_bytes": 10_000_000,
+                },
+            ]
+        )
+
+        pr_states = {472: "closed", 488: "closed", 511: "closed", 512: "closed", 526: "closed", 530: "open"}
+        env, deleted_log = self.make_gh_stub(caches, pr_states=pr_states)
+        now_iso = "2026-12-21T12:00:00Z"
+
+        # Dry-run lists all 9 stale PR tool caches and both expired main shard caches
+        dry = self.run_script(env, "--dry-run", "--now", now_iso)
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "")
+        self.assertIn("family=v0-rust:", dry.stdout)
+        self.assertIn("family=stale-pr:", dry.stdout)
+        self.assertIn("stale main cache", dry.stdout)
+        for expected_id in [cid for cid, _, _ in stale_pr_entries] + [12462751431, 12462766988]:
+            self.assertIn(f"[dry-run] would delete id={expected_id}", dry.stdout)
+        for protected_id in (4001, 4002, 4003, 4004, 4005, 4006):
+            self.assertNotIn(f"id={protected_id}", dry.stdout)
+
+        # Live run deletes all 11 leaked entries and leaves active + pinned main caches untouched
+        live = self.run_script(env, "--now", now_iso)
+        self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
+        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        expected_deleted = {str(cid) for cid, _, _ in stale_pr_entries} | {"12462751431", "12462766988"}
+        self.assertEqual(set(deleted_ids), expected_deleted)
+
+    def test_main_max_age_days_opt_out_created_at_fallback_and_arg_validation(self) -> None:
+        caches = [
+            # Orphaned cache with missing last_accessed_at -> falls back to created_at (6 days old)
+            {
+                "id": 5001,
+                "ref": "refs/heads/main",
+                "key": "v0-rust-shard-Linux-X64-legacy",
+                "created_at": "2026-12-15T00:00:00Z",
+                "last_accessed_at": None,
+                "size_in_bytes": 50_000_000,
+            },
+            # Active cache at exactly 5.0 days -> kept (strictly greater than threshold)
+            {
+                "id": 5002,
+                "ref": "refs/heads/main",
+                "key": "codeql-rust-target-Linux-X64-tc1",
+                "created_at": "2026-12-16T00:00:00Z",
+                "last_accessed_at": "2026-12-16T00:00:00Z",
+                "size_in_bytes": 50_000_000,
+            },
+        ]
+        env, deleted_log = self.make_gh_stub(caches)
+        now_iso = "2026-12-21T00:00:00Z"
+
+        # --main-max-age-days 0 disables main expiration
+        opt_out = self.run_script(env, "--main-max-age-days", "0", "--now", now_iso)
+        self.assertEqual(opt_out.returncode, 0, opt_out.stdout + opt_out.stderr)
+        self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "")
+
+        # Default 5-day TTL deletes 5001 via created_at fallback and keeps 5002 at exact boundary
+        default_ttl = self.run_script(env, "--now", now_iso)
+        self.assertEqual(default_ttl.returncode, 0, default_ttl.stdout + default_ttl.stderr)
+        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(deleted_ids, ["5001"])
+        self.assertIn("stale main cache in v0-rust-shard-Linux-X64", default_ttl.stdout)
+
+        # Invalid CLI arguments exit with code 2
+        bad_ttl = self.run_script(env, "--main-max-age-days", "-1")
+        self.assertEqual(bad_ttl.returncode, 2)
+        bad_workers = self.run_script(env, "--max-workers", "0")
+        self.assertEqual(bad_workers.returncode, 2)
+
+    def test_concurrent_api_calls_preserve_deterministic_order_404_tolerance_and_error_exit(self) -> None:
+        caches = [
+            {
+                "id": 6001,
+                "ref": "refs/pull/101/merge",
+                "key": "cargo-nextest-Linux-X64-0.9.152",
+                "created_at": "2026-12-18T00:00:00Z",
+                "last_accessed_at": "2026-12-18T00:00:00Z",
+                "size_in_bytes": 10_000_000,
+            },
+            {
+                "id": 6002,
+                "ref": "refs/pull/102/merge",
+                "key": "mold-Linux-X64-3.0.0",
+                "created_at": "2026-12-18T00:00:00Z",
+                "last_accessed_at": "2026-12-18T00:00:00Z",
+                "size_in_bytes": 20_000_000,
+            },
+            {
+                "id": 6003,
+                "ref": "refs/pull/103/merge",
+                "key": "cargo-deny-Linux-X64-0.22.3",
+                "created_at": "2026-12-18T00:00:00Z",
+                "last_accessed_at": "2026-12-18T00:00:00Z",
+                "size_in_bytes": 15_000_000,
+            },
+            {
+                "id": 6004,
+                "ref": "refs/pull/104/merge",
+                "key": "rust-toolchain-Linux-X64-1.100.1",
+                "created_at": "2026-12-18T00:00:00Z",
+                "last_accessed_at": "2026-12-18T00:00:00Z",
+                "size_in_bytes": 200_000_000,
+            },
+        ]
+        pr_states = {101: "closed", 102: "closed", 103: "closed", 104: "closed"}
+
+        # Concurrent run with 404 on id=6002 succeeds and logs in deterministic PR/id order
+        env_404, deleted_log = self.make_gh_stub(caches, not_found_ids={6002}, pr_states=pr_states)
+        ok_proc = self.run_script(env_404, "--max-workers", "4", "--now", "2026-12-21T00:00:00Z")
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
+        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(set(deleted_ids), {"6001", "6002", "6003", "6004"})
+        action_lines = [
+            line.strip()
+            for line in ok_proc.stdout.splitlines()
+            if line.strip().startswith(("deleted id=", "skipped id="))
+        ]
+        self.assertEqual(len(action_lines), 4)
+        self.assertTrue(action_lines[0].startswith("deleted id=6001 "))
+        self.assertTrue(action_lines[1].startswith("skipped id=6002 (already deleted (404))"))
+        self.assertTrue(action_lines[2].startswith("deleted id=6003 "))
+        self.assertTrue(action_lines[3].startswith("deleted id=6004 "))
+
+        # Non-404 error on id=6003 surfaces error on stderr and exits with code 1
+        env_err, _ = self.make_gh_stub(caches, not_found_ids={6002}, fail_ids={6003}, pr_states=pr_states)
+        err_proc = self.run_script(env_err, "--max-workers", "4", "--now", "2026-12-21T00:00:00Z")
+        self.assertEqual(err_proc.returncode, 1, err_proc.stdout + err_proc.stderr)
+        self.assertIn("failed to delete cache 6003", err_proc.stderr)
 
 
 if __name__ == "__main__":
