@@ -254,13 +254,22 @@ pub fn ancestors_of(
     repo: &Repo,
     roots: impl IntoIterator<Item = ObjectId>,
 ) -> Result<HashSet<ObjectId>, CliError> {
+    ancestors_of_store(repo.store(), roots)
+}
+
+/// All Revisions reachable from `roots` (inclusive), reading `Change` objects
+/// from `store` (which may be an active [`FsStoreBatch`](pqvcs_kernel::store::FsStoreBatch)).
+pub fn ancestors_of_store(
+    store: &dyn ObjectStore,
+    roots: impl IntoIterator<Item = ObjectId>,
+) -> Result<HashSet<ObjectId>, CliError> {
     let mut seen = HashSet::new();
     let mut stack: Vec<ObjectId> = roots.into_iter().collect();
     while let Some(id) = stack.pop() {
         if !seen.insert(id.clone()) {
             continue;
         }
-        let change = load_change(repo, &id)?;
+        let change = Change::decode(&store.get(&id)?).map_err(KernelError::from)?;
         for parent in change.parents {
             if !seen.contains(&parent) {
                 stack.push(parent);

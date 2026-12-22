@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ConflictOrigin, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -32,15 +32,21 @@ pub(crate) fn load_current_view(repo: &Repo, idx: &OpIndex) -> Result<View, CliE
     Ok(View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?)
 }
 
-/// Loads one [`Change`] object from the store.
+/// Loads one [`Change`] object from the repository store.
 pub(crate) fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    Ok(Change::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+    load_change_from(repo.store(), id)
+}
+
+/// Loads one [`Change`] object from `store` (which may be an active
+/// [`FsStoreBatch`](pqvcs_kernel::store::FsStoreBatch)).
+pub(crate) fn load_change_from(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, CliError> {
+    Ok(Change::decode(&store.get(id)?).map_err(KernelError::from)?)
 }
 
 /// Returns the canonical empty [`Tree`] ID, storing it if needed.
-pub(crate) fn empty_tree_id(repo: &Repo) -> Result<ObjectId, CliError> {
+pub(crate) fn empty_tree_id(store: &dyn ObjectStore) -> Result<ObjectId, CliError> {
     let encoded = Tree::empty().encode()?;
-    Ok(repo.store().put(&encoded)?)
+    Ok(store.put(&encoded)?)
 }
 
 /// Wraps a failure after an automatic snapshot so the user knows the snapshot
@@ -239,12 +245,12 @@ pub(crate) fn dedup_preserving_order(ids: Vec<ObjectId>) -> Vec<ObjectId> {
 /// Computes the lowest common ancestors (maximal common ancestors) of `a` and
 /// `b`, sorted deterministically.
 pub(crate) fn find_lcas(
-    repo: &Repo,
+    store: &dyn ObjectStore,
     a: &ObjectId,
     b: &ObjectId,
 ) -> Result<Vec<ObjectId>, CliError> {
-    let anc_a = revset::ancestors_of(repo, [a.clone()])?;
-    let anc_b = revset::ancestors_of(repo, [b.clone()])?;
+    let anc_a = revset::ancestors_of_store(store, [a.clone()])?;
+    let anc_b = revset::ancestors_of_store(store, [b.clone()])?;
     let common: HashSet<ObjectId> = anc_a.intersection(&anc_b).cloned().collect();
     if common.is_empty() {
         return Ok(Vec::new());
@@ -254,7 +260,7 @@ pub(crate) fn find_lcas(
     // strict ancestor of another common ancestor, so it is not minimal/lowest.
     let mut non_lca = HashSet::new();
     for rev in &common {
-        let change = load_change(repo, rev)?;
+        let change = load_change_from(store, rev)?;
         for parent in change.parents {
             if common.contains(&parent) {
                 non_lca.insert(parent);
@@ -275,35 +281,38 @@ pub(crate) fn find_lcas(
 ///   merge base across the LCAs so edits are never silently dropped; falls back
 ///   to deterministic selection if recursion exceeds `MAX_VIRTUAL_BASE_DEPTH`.
 pub(crate) fn merge_base_tree(
-    repo: &Repo,
+    store: &dyn ObjectStore,
+    hash: HashAlgorithm,
     a: &ObjectId,
     b: &ObjectId,
 ) -> Result<ObjectId, CliError> {
-    merge_base_tree_depth(repo, a, b, 0)
+    merge_base_tree_depth(store, hash, a, b, 0)
 }
 
 fn merge_base_tree_depth(
-    repo: &Repo,
+    store: &dyn ObjectStore,
+    hash: HashAlgorithm,
     a: &ObjectId,
     b: &ObjectId,
     depth: usize,
 ) -> Result<ObjectId, CliError> {
-    let lcas = find_lcas(repo, a, b)?;
+    let lcas = find_lcas(store, a, b)?;
     let Some(first) = lcas.first() else {
-        return empty_tree_id(repo);
+        return empty_tree_id(store);
     };
     if lcas.len() == 1 || depth >= MAX_VIRTUAL_BASE_DEPTH {
-        return Ok(load_change(repo, first)?.tree);
+        return Ok(load_change_from(store, first)?.tree);
     }
 
-    let mut acc_tree = load_change(repo, first)?.tree;
+    let mut acc_tree = load_change_from(store, first)?.tree;
     let mut acc_rev = first.clone();
     for next_lca in lcas.iter().skip(1) {
-        let sub_base = merge_base_tree_depth(repo, &acc_rev, next_lca, depth.saturating_add(1))?;
-        let next_tree = load_change(repo, next_lca)?.tree;
+        let sub_base =
+            merge_base_tree_depth(store, hash, &acc_rev, next_lca, depth.saturating_add(1))?;
+        let next_tree = load_change_from(store, next_lca)?.tree;
         let merged = tree_merge::merge_trees(
-            repo.store(),
-            repo.config().hash,
+            store,
+            hash,
             &sub_base,
             &acc_tree,
             &next_tree,
@@ -320,34 +329,29 @@ fn merge_base_tree_depth(
 /// - 1 parent: that parent's tree
 /// - 2+ parents: sequentially merges parent trees using their merge bases
 pub(crate) fn parents_tree(
-    repo: &Repo,
+    store: &dyn ObjectStore,
+    hash: HashAlgorithm,
     parents: &[ObjectId],
     origin: ConflictOrigin,
 ) -> Result<TreeMergeResult, CliError> {
     match parents {
         [] => Ok(TreeMergeResult {
-            tree: empty_tree_id(repo)?,
+            tree: empty_tree_id(store)?,
             conflicts: Vec::new(),
         }),
         [only] => Ok(TreeMergeResult {
-            tree: load_change(repo, only)?.tree,
+            tree: load_change_from(store, only)?.tree,
             conflicts: Vec::new(),
         }),
         [first, rest @ ..] => {
-            let mut acc_tree = load_change(repo, first)?.tree;
+            let mut acc_tree = load_change_from(store, first)?.tree;
             let mut acc_conflicts = Vec::new();
             let mut prev_rev = first.clone();
             for next in rest {
-                let base = merge_base_tree(repo, &prev_rev, next)?;
-                let next_tree = load_change(repo, next)?.tree;
-                let merged = tree_merge::merge_trees(
-                    repo.store(),
-                    repo.config().hash,
-                    &base,
-                    &acc_tree,
-                    &next_tree,
-                    origin,
-                )?;
+                let base = merge_base_tree(store, hash, &prev_rev, next)?;
+                let next_tree = load_change_from(store, next)?.tree;
+                let merged =
+                    tree_merge::merge_trees(store, hash, &base, &acc_tree, &next_tree, origin)?;
                 acc_tree = merged.tree;
                 acc_conflicts.extend(merged.conflicts);
                 prev_rev = next.clone();

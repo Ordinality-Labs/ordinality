@@ -165,85 +165,90 @@ fn compute_duplicate(
     }
 
     let now = SystemClock.now();
-    let mut duplicated: HashMap<ObjectId, ObjectId> = HashMap::new();
-    let mut created: Vec<ObjectId> = Vec::new();
-    let mut summary_lines: Vec<String> = Vec::new();
-    let mut conflicted_paths: Vec<Vec<u8>> = Vec::new();
-    let mut last_tree = old_wc_change.tree.clone();
+    let hash = repo.config().hash;
+    repo.with_store_batch(|batch| {
+        let mut duplicated: HashMap<ObjectId, ObjectId> = HashMap::new();
+        let mut created: Vec<ObjectId> = Vec::new();
+        let mut summary_lines: Vec<String> = Vec::new();
+        let mut conflicted_paths: Vec<Vec<u8>> = Vec::new();
+        let mut last_tree = old_wc_change.tree.clone();
 
-    for rev_id in &order {
-        let old_change = load_change(repo, rev_id)?;
-        let is_root = !old_change.parents.iter().any(|p| target_set.contains(p));
-        let new_parents = if is_root {
-            match &destinations {
-                Some(dests) => dests.clone(),
-                None => old_change.parents.clone(),
-            }
-        } else {
-            dedup_preserving_order(
-                old_change
-                    .parents
-                    .iter()
-                    .map(|p| duplicated.get(p).cloned().unwrap_or_else(|| p.clone()))
-                    .collect(),
-            )
+        for rev_id in &order {
+            let old_change = load_change(repo, rev_id)?;
+            let is_root = !old_change.parents.iter().any(|p| target_set.contains(p));
+            let new_parents = if is_root {
+                match &destinations {
+                    Some(dests) => dests.clone(),
+                    None => old_change.parents.clone(),
+                }
+            } else {
+                dedup_preserving_order(
+                    old_change
+                        .parents
+                        .iter()
+                        .map(|p| duplicated.get(p).cloned().unwrap_or_else(|| p.clone()))
+                        .collect(),
+                )
+            };
+
+            let old_parent_tree =
+                parents_tree(batch, hash, &old_change.parents, ConflictOrigin::Rebase)?.tree;
+            let new_parent_res = parents_tree(batch, hash, &new_parents, ConflictOrigin::Rebase)?;
+            let (new_tree, conflicts) = if old_parent_tree == new_parent_res.tree {
+                (old_change.tree.clone(), new_parent_res.conflicts)
+            } else {
+                let merged = tree_merge::merge_trees(
+                    batch,
+                    hash,
+                    &old_parent_tree,
+                    &new_parent_res.tree,
+                    &old_change.tree,
+                    ConflictOrigin::Rebase,
+                )?;
+                (merged.tree, merged.conflicts)
+            };
+
+            let new_change_id = ChangeId::random()?;
+            let new_change = Change {
+                id: new_change_id,
+                parents: new_parents,
+                predecessors: Vec::new(),
+                tree: new_tree.clone(),
+                description: old_change.description.clone(),
+                time: now,
+            };
+            let new_id = batch.put(&new_change.encode()?)?;
+            summary_lines.push(format!(
+                "duplicated {} as {} ({})",
+                rev_prefix(rev_id),
+                new_change_id.render(),
+                rev_prefix(&new_id)
+            ));
+            duplicated.insert(rev_id.clone(), new_id.clone());
+            created.push(new_id);
+            conflicted_paths.extend(conflicts);
+            last_tree = new_tree;
+        }
+
+        let Some(last_created) = created.last().cloned() else {
+            return Err(CliError::Integrate("nothing duplicated".to_owned()));
         };
 
-        let old_parent_tree = parents_tree(repo, &old_change.parents, ConflictOrigin::Rebase)?.tree;
-        let new_parent_res = parents_tree(repo, &new_parents, ConflictOrigin::Rebase)?;
-        let (new_tree, conflicts) = if old_parent_tree == new_parent_res.tree {
-            (old_change.tree.clone(), new_parent_res.conflicts)
-        } else {
-            let merged = tree_merge::merge_trees(
-                repo.store(),
-                repo.config().hash,
-                &old_parent_tree,
-                &new_parent_res.tree,
-                &old_change.tree,
-                ConflictOrigin::Rebase,
-            )?;
-            (merged.tree, merged.conflicts)
-        };
+        // Leave all existing branches untouched; point working_copy at the last
+        // duplicated revision so conflicts appear in `ord resolve --list` and
+        // `ord undo` restores the prior working copy and View in one step.
+        let next_view = View::new(last_created, view.branches().to_vec())?;
+        batch.put(&next_view.encode()?)?;
+        conflicted_paths.sort();
+        conflicted_paths.dedup();
 
-        let new_change_id = ChangeId::random()?;
-        let new_change = Change {
-            id: new_change_id,
-            parents: new_parents,
-            predecessors: Vec::new(),
-            tree: new_tree.clone(),
-            description: old_change.description.clone(),
-            time: now,
-        };
-        let new_id = repo.store().put(&new_change.encode()?)?;
-        summary_lines.push(format!(
-            "duplicated {} as {} ({})",
-            rev_prefix(rev_id),
-            new_change_id.render(),
-            rev_prefix(&new_id)
-        ));
-        duplicated.insert(rev_id.clone(), new_id.clone());
-        created.push(new_id);
-        conflicted_paths.extend(conflicts);
-        last_tree = new_tree;
-    }
-
-    let Some(last_created) = created.last().cloned() else {
-        return Err(CliError::Integrate("nothing duplicated".to_owned()));
-    };
-
-    // Leave all existing branches untouched; point working_copy at the last
-    // duplicated revision so conflicts appear in `ord resolve --list` and
-    // `ord undo` restores the prior working copy and View in one step.
-    let next_view = View::new(last_created, view.branches().to_vec())?;
-    conflicted_paths.sort();
-    conflicted_paths.dedup();
-
-    Ok(DuplicatePlan {
-        old_wc_tree: old_wc_change.tree,
-        new_wc_tree: last_tree,
-        next_view,
-        created,
-        summary_lines,
-        conflicted_paths,
+        Ok(DuplicatePlan {
+            old_wc_tree: old_wc_change.tree,
+            new_wc_tree: last_tree,
+            next_view,
+            created,
+            summary_lines,
+            conflicted_paths,
+        })
     })
 }

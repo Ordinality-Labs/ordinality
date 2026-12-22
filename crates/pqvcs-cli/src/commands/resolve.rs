@@ -426,7 +426,7 @@ fn apply_resolution(
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
-    let result = (|| -> Result<PreparedResolution, CliError> {
+    let result = repo.with_store_batch(|batch| {
         let wc = load_working_copy(&repo, &idx)?;
         let conflicts = conflict_entries(&wc.flat);
 
@@ -439,15 +439,15 @@ fn apply_resolution(
                 ResolutionMode::Take(side_arg) => {
                     let conflict = load_conflict(&repo, &entry.target)?;
                     let side = select_side(&conflict, side_arg);
-                    apply_conflict_side(repo.store(), &mut target_flat, path, side)?;
+                    apply_conflict_side(batch, &mut target_flat, path, side)?;
                 }
                 ResolutionMode::MarkResolved { allow_markers } => {
-                    apply_disk_state(&repo, &mut target_flat, path, allow_markers)?;
+                    apply_disk_state(&repo, batch, &mut target_flat, path, allow_markers)?;
                 }
             }
         }
 
-        let target_tree = build_tree(repo.store(), &target_flat)?;
+        let target_tree = build_tree(batch, &target_flat)?;
         let resolved_change = Change {
             id: wc.change.id,
             parents: wc.change.parents.clone(),
@@ -456,8 +456,9 @@ fn apply_resolution(
             description: wc.change.description.clone(),
             time: SystemClock.now(),
         };
-        let resolved_id = repo.store().put(&resolved_change.encode()?)?;
+        let resolved_id = batch.put(&resolved_change.encode()?)?;
         let next_view = View::new(resolved_id.clone(), wc.view.branches().to_vec())?;
+        batch.put(&next_view.encode()?)?;
         Ok(PreparedResolution {
             resolved_paths,
             current: wc.change,
@@ -465,7 +466,7 @@ fn apply_resolution(
             resolved_id,
             target_tree,
         })
-    })();
+    });
 
     let PreparedResolution {
         resolved_paths,
@@ -740,32 +741,36 @@ fn commit_tool_resolution(
         }
     }
 
-    let target = store_file(
-        repo.store(),
-        repo.config().hash,
-        merged_bytes,
-        &ChunkerParams::default(),
-    )?;
-    let mut target_flat = wc.flat;
-    target_flat.insert(
-        path.to_vec(),
-        Entry {
-            kind: resolved_kind,
-            target,
-        },
-    );
+    let (target_tree, resolved_id, next_view) = repo.with_store_batch(|batch| {
+        let target = store_file(
+            batch,
+            repo.config().hash,
+            merged_bytes,
+            &ChunkerParams::default(),
+        )?;
+        let mut target_flat = wc.flat;
+        target_flat.insert(
+            path.to_vec(),
+            Entry {
+                kind: resolved_kind,
+                target,
+            },
+        );
 
-    let target_tree = build_tree(repo.store(), &target_flat)?;
-    let resolved_change = Change {
-        id: wc.change.id,
-        parents: wc.change.parents.clone(),
-        predecessors: vec![wc.view.working_copy.clone()],
-        tree: target_tree.clone(),
-        description: wc.change.description.clone(),
-        time: SystemClock.now(),
-    };
-    let resolved_id = repo.store().put(&resolved_change.encode()?)?;
-    let next_view = View::new(resolved_id.clone(), wc.view.branches().to_vec())?;
+        let target_tree = build_tree(batch, &target_flat)?;
+        let resolved_change = Change {
+            id: wc.change.id,
+            parents: wc.change.parents.clone(),
+            predecessors: vec![wc.view.working_copy.clone()],
+            tree: target_tree.clone(),
+            description: wc.change.description.clone(),
+            time: SystemClock.now(),
+        };
+        let resolved_id = batch.put(&resolved_change.encode()?)?;
+        let next_view = View::new(resolved_id.clone(), wc.view.branches().to_vec())?;
+        batch.put(&next_view.encode()?)?;
+        Ok((target_tree, resolved_id, next_view))
+    })?;
 
     checkout::begin(&repo, &wc.change.tree, &target_tree)?;
     let op = record(
@@ -989,6 +994,7 @@ fn check_disk_markers(repo: &Repo, path: &[u8]) -> Result<(), CliError> {
 
 fn apply_disk_state(
     repo: &Repo,
+    store: &dyn ObjectStore,
     target_flat: &mut BTreeMap<Vec<u8>, Entry>,
     path: &[u8],
     allow_markers: bool,
@@ -1016,12 +1022,7 @@ fn apply_disk_state(
         let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
             KernelError::InvalidParams("symlink target is not valid Unicode on this platform"),
         ))?;
-        let target = store_file(
-            repo.store(),
-            repo.config().hash,
-            &bytes,
-            &ChunkerParams::default(),
-        )?;
+        let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
         target_flat.insert(
             path.to_vec(),
             Entry {
@@ -1044,17 +1045,12 @@ fn apply_disk_state(
         } else {
             EntryKind::File
         };
-        let target = store_file(
-            repo.store(),
-            repo.config().hash,
-            &bytes,
-            &ChunkerParams::default(),
-        )?;
+        let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
         target_flat.insert(path.to_vec(), Entry { kind, target });
         return Ok(());
     }
     if ft.is_dir() {
-        scan_dir_into_flat(repo, &abs, path, target_flat)?;
+        scan_dir_into_flat(repo, store, &abs, path, target_flat)?;
         return Ok(());
     }
     Err(CliError::Resolve(format!(
@@ -1065,6 +1061,7 @@ fn apply_disk_state(
 
 fn scan_dir_into_flat(
     repo: &Repo,
+    store: &dyn ObjectStore,
     dir: &Path,
     prefix: &[u8],
     out: &mut BTreeMap<Vec<u8>, Entry>,
@@ -1110,12 +1107,7 @@ fn scan_dir_into_flat(
             let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
                 KernelError::InvalidParams("symlink target is not valid Unicode on this platform"),
             ))?;
-            let target = store_file(
-                repo.store(),
-                repo.config().hash,
-                &bytes,
-                &ChunkerParams::default(),
-            )?;
+            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
             out.insert(
                 child_rel,
                 Entry {
@@ -1133,15 +1125,10 @@ fn scan_dir_into_flat(
             } else {
                 EntryKind::File
             };
-            let target = store_file(
-                repo.store(),
-                repo.config().hash,
-                &bytes,
-                &ChunkerParams::default(),
-            )?;
+            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
             out.insert(child_rel, Entry { kind, target });
         } else if ft.is_dir() {
-            scan_dir_into_flat(repo, &child_abs, &child_rel, out)?;
+            scan_dir_into_flat(repo, store, &child_abs, &child_rel, out)?;
         }
     }
     Ok(())

@@ -19,7 +19,7 @@ use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::git::{
     parse_commit_body, GitCommitRecord, GitId, GitLink, GitObjectType, GitSyncRecord, HeadState,
 };
-use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
@@ -414,7 +414,11 @@ fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
 }
 
 fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError> {
-    Ok(repo.store().put(&object.encode()?)?)
+    store_to(repo.store(), object)
+}
+
+fn store_to<T: Canonical>(store: &dyn ObjectStore, object: &T) -> Result<ObjectId, CliError> {
+    Ok(store.put(&object.encode()?)?)
 }
 
 fn render_head(head: &HeadState) -> String {
@@ -960,7 +964,8 @@ fn git_path(path: &[u8]) -> Result<&OsStr, CliError> {
 }
 
 struct RescueTreeImporter<'a> {
-    repo: &'a Repo,
+    store: &'a dyn ObjectStore,
+    hash: HashAlgorithm,
     git: &'a Git,
     cfg: &'a GitConfig,
     attrs: &'a Attributes,
@@ -1001,7 +1006,7 @@ impl RescueTreeImporter<'_> {
                 let link = GitLink {
                     id: entry.id.clone(),
                 };
-                let target = store(self.repo, &link)?;
+                let target = store_to(self.store, &link)?;
                 TreeEntry {
                     name: entry.name.clone(),
                     kind: EntryKind::Submodule,
@@ -1010,7 +1015,7 @@ impl RescueTreeImporter<'_> {
             } else if matches!(kind, 0o100000 | 0o120000) {
                 let blob = self.object(&entry.id, GitObjectType::Blob)?;
                 let (kind, target) = if kind == 0o120000 {
-                    (EntryKind::Symlink, store_blob(self.repo.store(), &blob)?)
+                    (EntryKind::Symlink, store_blob(self.store, &blob)?)
                 } else {
                     let attrs = self.attrs.for_path(&path)?;
                     let bytes = match convert::smudge(&attrs, self.cfg, &blob)? {
@@ -1026,12 +1031,7 @@ impl RescueTreeImporter<'_> {
                     };
                     (
                         kind,
-                        store_file(
-                            self.repo.store(),
-                            self.repo.config().hash,
-                            &bytes,
-                            &ChunkerParams::default(),
-                        )?,
+                        store_file(self.store, self.hash, &bytes, &ChunkerParams::default())?,
                     )
                 };
                 TreeEntry {
@@ -1045,7 +1045,7 @@ impl RescueTreeImporter<'_> {
             converted.push(converted_entry);
         }
         let tree = Tree::new(converted)?;
-        store(self.repo, &tree)
+        store_to(self.store, &tree)
     }
 }
 
@@ -1107,24 +1107,27 @@ fn ensure_rescue(
     let view = current_view(repo, idx)?;
     let working: Change = load(repo, &view.working_copy)?;
     let attrs = Attributes::from_tree(repo, &working.tree, cfg)?;
-    let mut importer = RescueTreeImporter {
-        repo,
-        git,
-        cfg,
-        attrs: &attrs,
-        reader: CatFile::start_without_replacements(git)?,
-    };
-    let tree = importer.tree(staged_tree, b"")?;
     let parent = rescue_parent(repo.store(), idx)?;
-    let change = Change {
-        id: ChangeId::random()?,
-        parents: vec![parent],
-        predecessors: vec![],
-        tree,
-        description: RESCUE_DESCRIPTION.to_vec(),
-        time: SystemClock.now(),
-    };
-    let revision = store(repo, &change)?;
+    let revision = repo.with_store_batch(|batch| {
+        let mut importer = RescueTreeImporter {
+            store: batch,
+            hash: repo.config().hash,
+            git,
+            cfg,
+            attrs: &attrs,
+            reader: CatFile::start_without_replacements(git)?,
+        };
+        let tree = importer.tree(staged_tree, b"")?;
+        let change = Change {
+            id: ChangeId::random()?,
+            parents: vec![parent],
+            predecessors: vec![],
+            tree,
+            description: RESCUE_DESCRIPTION.to_vec(),
+            time: SystemClock.now(),
+        };
+        store_to(batch, &change)
+    })?;
     marker.rescue = Some(MarkerRescue {
         revision: revision.clone(),
         staged_tree: Some(staged_tree.clone()),
