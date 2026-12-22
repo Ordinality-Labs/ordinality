@@ -8,16 +8,22 @@
 //! `ENOSYS` or `EPERM`, checkout falls back cleanly to per-file
 //! `File::sync_all()` and per-directory `flush_dir_raw()` via [`SyncPool`].
 
-use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(target_os = "linux")]
+use std::collections::HashSet;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
 use crate::error::CliError;
 use crate::wc::state::Entry;
 
-use super::{io_err, is_real_dir, Action, BatchGuard, Ctx, PreparedWrite, Staged};
+#[cfg(target_os = "linux")]
+use super::Staged;
+use super::{io_err, is_real_dir, Action, BatchGuard, Ctx, PreparedWrite};
 
 /// Maximum number of same-depth write entries staged before running parallel
 /// `File::sync_all()` calls on the fallback / non-Linux path, capping open file
