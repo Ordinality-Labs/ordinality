@@ -2,9 +2,10 @@
 # Path-scoping classifier shared by GitHub Actions and local Git hooks.
 # Decides whether changed files can affect Rust checks (rust), dependency /
 # build-firewall / policy checks (deps), GitHub Actions workflows/actions
-# (actions), action SHA pin validation (action_pins), or automation / hook
-# scripts (automation). Fails open when the diff cannot be read or classified
-# so a checkout or history problem never becomes a silent skipped check.
+# (actions), action SHA pin validation (action_pins), automation / hook
+# scripts (automation), or the M8 local lab harness (m8_lab). Fails open when
+# the diff cannot be read or classified so a checkout or history problem never
+# becomes a silent skipped check.
 #
 # Modes:
 #   scripts/ci-scope.sh [--mode check|codeql]
@@ -13,7 +14,8 @@
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
 #                                       Reads newline-delimited paths from stdin and prints
 #                                       rust=<bool>, deps=<bool>, actions=<bool>,
-#                                       action_pins=<bool>, and automation=<bool> to stdout.
+#                                       action_pins=<bool>, automation=<bool>, and
+#                                       m8_lab=<bool> to stdout.
 set -euo pipefail
 
 mode="${SCOPE_MODE:-check}"
@@ -70,6 +72,7 @@ classify_paths() {
     actions=true
     action_pins=true
     automation=true
+    m8_lab=true
 
     if [[ -z "$changed" ]]; then
         return 0
@@ -81,6 +84,7 @@ classify_paths() {
     actions=false
     action_pins=false
     automation=false
+    m8_lab=false
     while IFS= read -r path; do
         path="${path%$'\r'}"
         [[ -z "${path//[[:space:]]/}" ]] && continue
@@ -96,8 +100,13 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            scripts/automation/*|scripts/m8-lab/*|.githooks/*|scripts/ci-scope.sh|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml)
+            scripts/automation/*|.githooks/*|scripts/ci-scope.sh|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml)
                 automation=true
+                ;;
+        esac
+        case "$path" in
+            scripts/m8-lab/*)
+                m8_lab=true
                 ;;
         esac
         if [[ "$mode" == "codeql" ]]; then
@@ -140,6 +149,7 @@ classify_paths() {
         actions=true
         action_pins=true
         automation=true
+        m8_lab=true
     fi
 }
 
@@ -152,8 +162,9 @@ if [[ "$classify_stdin" == true ]]; then
         actions=true
         action_pins=true
         automation=true
+        m8_lab=true
     fi
-    printf 'rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\n' "$rust" "$deps" "$actions" "$action_pins" "$automation"
+    printf 'rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\n' "$rust" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab"
     exit 0
 fi
 

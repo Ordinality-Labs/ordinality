@@ -108,6 +108,7 @@ class CiScopeTest(unittest.TestCase):
             "actions": "true",
             "action_pins": "true",
             "automation": "true",
+            "m8_lab": "true",
         }
         self.assertEqual(self.run_classify_stdin("", mode="codeql"), expected)
         self.assertEqual(self.run_classify_stdin("\n  \n", mode="codeql"), expected)
@@ -121,6 +122,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "true",
+                "m8_lab": "false",
             },
         )
 
@@ -133,6 +135,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "false",
                 "action_pins": "false",
                 "automation": "true",
+                "m8_lab": "false",
             },
         )
 
@@ -151,6 +154,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": expected_automation,
+                        "m8_lab": "false",
                     },
                 )
                 self.assertEqual(
@@ -161,6 +165,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": expected_automation,
+                        "m8_lab": "false",
                     },
                 )
 
@@ -177,6 +182,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": "false",
+                        "m8_lab": "false",
                     },
                 )
 
@@ -189,6 +195,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "true",
+                "m8_lab": "false",
             },
         )
         self.assertEqual(
@@ -199,6 +206,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "true",
+                "m8_lab": "false",
             },
         )
         self.assertEqual(
@@ -209,6 +217,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "false",
+                "m8_lab": "false",
             },
         )
         self.assertEqual(
@@ -219,6 +228,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "false",
                 "action_pins": "false",
                 "automation": "false",
+                "m8_lab": "false",
             },
         )
 
@@ -233,6 +243,7 @@ class CiScopeTest(unittest.TestCase):
                 out = self.run_classify_stdin(f"{path}\n", mode="check")
                 self.assertEqual(out["action_pins"], "true")
                 self.assertEqual(out["automation"], expected_automation)
+                self.assertEqual(out["m8_lab"], "false")
 
         for path in (
             "scripts/automation/test_githooks.py",
@@ -244,6 +255,7 @@ class CiScopeTest(unittest.TestCase):
                 out = self.run_classify_stdin(f"{path}\n", mode="check")
                 self.assertEqual(out["action_pins"], "false")
                 self.assertEqual(out["automation"], "true")
+                self.assertEqual(out["m8_lab"], "false")
 
         for path in (
             "scripts/prune-gha-target-caches.py",
@@ -259,6 +271,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": "true",
+                        "m8_lab": "false",
                     },
                 )
                 self.assertEqual(
@@ -269,6 +282,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": "true",
+                        "m8_lab": "false",
                     },
                 )
 
@@ -282,6 +296,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "false",
                 "action_pins": "false",
                 "automation": "true",
+                "m8_lab": "false",
             },
         )
 
@@ -290,12 +305,14 @@ class CiScopeTest(unittest.TestCase):
         )
         self.assertEqual(workflow_only["rust"], "false")
         self.assertEqual(workflow_only["deps"], "false")
+        self.assertEqual(workflow_only["m8_lab"], "false")
 
         automation_only = self.run_classify_stdin(
             "scripts/automation/test_githooks.py\n", mode="check"
         )
         self.assertEqual(automation_only["rust"], "false")
         self.assertEqual(automation_only["deps"], "false")
+        self.assertEqual(automation_only["m8_lab"], "false")
 
         for path in (
             "scripts/m8-lab/m8_lab.py",
@@ -310,7 +327,8 @@ class CiScopeTest(unittest.TestCase):
                             "deps": "false",
                             "actions": "false",
                             "action_pins": "false",
-                            "automation": "true",
+                            "automation": "false",
+                            "m8_lab": "true",
                         },
                     )
 
@@ -324,6 +342,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
                 {
                     "rust": "false",
@@ -331,6 +350,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
             ),
             (
@@ -341,6 +361,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
                 {
                     "rust": "false",
@@ -348,6 +369,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
             ),
             (
@@ -358,6 +380,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
                 {
                     "rust": "false",
@@ -365,6 +388,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
             ),
             (
@@ -375,6 +399,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
                 {
                     "rust": "false",
@@ -382,6 +407,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
             ),
             (
@@ -392,6 +418,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
                 {
                     "rust": "false",
@@ -399,6 +426,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
             ),
             (
@@ -409,6 +437,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
                 {
                     "rust": "true",
@@ -416,6 +445,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
             ),
             (
@@ -426,6 +456,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
                 {
                     "rust": "false",
@@ -433,6 +464,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
             ),
             (
@@ -443,6 +475,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "true",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
                 {
                     "rust": "false",
@@ -450,6 +483,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "true",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
             ),
             (
@@ -460,6 +494,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
                 {
                     "rust": "false",
@@ -467,6 +502,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
             ),
             (
@@ -477,6 +513,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
                 {
                     "rust": "true",
@@ -484,6 +521,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "m8_lab": "false",
                 },
             ),
         )
@@ -509,6 +547,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "false",
+                "m8_lab": "false",
             },
         )
 
@@ -601,6 +640,143 @@ class CiScopeTest(unittest.TestCase):
                     "true",
                     f"{rel_path} is referenced by scripts/automation tests but classified automation=false",
                 )
+
+    def test_automation_runner_maps_every_test_module_referenced_repo_path(self) -> None:
+        automation_dir = ROOT / "scripts" / "automation"
+        if str(automation_dir) not in sys.path:
+            sys.path.insert(0, str(automation_dir))
+        import run_tests  # noqa: E402
+
+        discovered = run_tests.discover_test_modules(automation_dir)
+        checked_pairs = 0
+        for test_file in sorted(automation_dir.glob("test_*.py")):
+            module_name = test_file.stem
+            for rel_path in sorted(self._extract_referenced_repo_paths(test_file)):
+                if rel_path.startswith("crates/") or rel_path.endswith(".rs"):
+                    continue
+                if not (ROOT / rel_path).is_file():
+                    continue
+                checked_pairs += 1
+                with self.subTest(module=module_name, referenced_path=rel_path):
+                    selected = run_tests.select_modules_for_paths([rel_path], discovered)
+                    self.assertIn(
+                        module_name,
+                        selected,
+                        f"{rel_path} is referenced by {test_file.name} but not mapped to {module_name} in run_tests.py",
+                    )
+
+        self.assertGreater(checked_pairs, 0, "expected AST scan to verify at least one referenced path")
+
+    def test_automation_runner_path_selection_and_fail_open(self) -> None:
+        automation_dir = ROOT / "scripts" / "automation"
+        if str(automation_dir) not in sys.path:
+            sys.path.insert(0, str(automation_dir))
+        import run_tests  # noqa: E402
+
+        discovered = run_tests.discover_test_modules(automation_dir)
+        self.assertEqual(len(discovered), 11)
+
+        targeted_cases = (
+            ([".github/workflows/privacy-guard.yml"], ["test_required_checks"]),
+            ([".mergify.yml"], ["test_required_checks"]),
+            (["scripts/automation/ruleset_sync.py"], ["test_required_checks"]),
+            ([".github/workflows/codeql.yml"], ["test_ci_scope"]),
+            ([".github/codeql/codeql-config.yml"], ["test_ci_scope"]),
+            ([".github/workflows/check.yml"], ["test_ci_scope", "test_required_checks"]),
+            (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks"]),
+            ([".githooks/pre-commit"], ["test_githooks"]),
+            (["scripts/cargo-env.sh"], ["test_githooks"]),
+            (["scripts/check-action-pins.py"], ["test_githooks"]),
+            (["scripts/privacy-guard.py"], ["test_githooks", "test_privacy_guard"]),
+            (["scripts/prune-target-cache.py"], ["test_prune_target_cache"]),
+            (["scripts/prune-gha-target-caches.py"], ["test_prune_gha_target_caches"]),
+            (["scripts/restore-git-mtime.py"], ["test_restore_git_mtime"]),
+            (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary"]),
+            (["scripts/automation/pr_brief.py"], ["test_preflight"]),
+            (["scripts/automation/review_check.py"], ["test_preflight"]),
+            (["scripts/automation/repair_worker.py"], ["test_repair_worker"]),
+            (["scripts/automation/installed_tool.py"], ["test_repair_worker"]),
+            (["scripts/automation/resolve_registry.py"], ["test_resolve_registry"]),
+            (["scripts/automation/test_diff_pe_summary.py"], ["test_diff_pe_summary"]),
+            (["README.md", ".github/workflows/privacy-guard.yml"], ["test_required_checks"]),
+        )
+        for paths, expected in targeted_cases:
+            with self.subTest(paths=paths):
+                self.assertEqual(
+                    run_tests.select_modules_for_paths(paths, discovered),
+                    expected,
+                )
+
+        fail_open_cases = (
+            [],
+            [""],
+            ["scripts/automation/run_tests.py"],
+            ["scripts/automation/unmapped_helper.py"],
+            ["scripts/automation/test_deleted_module.py"],
+            ["README.md"],
+        )
+        for paths in fail_open_cases:
+            with self.subTest(fail_open_paths=paths):
+                self.assertEqual(
+                    run_tests.select_modules_for_paths(paths, discovered),
+                    discovered,
+                )
+
+    def test_automation_runner_parallel_execution_and_failure_exit(self) -> None:
+        temp_suite = self.tmp_root / "runner_suite"
+        temp_suite.mkdir()
+        shutil.copy2(ROOT / "scripts" / "automation" / "run_tests.py", temp_suite / "run_tests.py")
+        (temp_suite / "test_alpha.py").write_text(
+            "import unittest\n\n\nclass AlphaTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
+            encoding="utf-8",
+        )
+        (temp_suite / "test_beta.py").write_text(
+            "import unittest\n\n\nclass BetaTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+            encoding="utf-8",
+        )
+
+        ok_proc = subprocess.run(
+            [sys.executable, str(temp_suite / "run_tests.py"), "-j", "2"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
+        self.assertIn("PASS test_alpha (1 tests", ok_proc.stdout)
+        self.assertIn("PASS test_beta (1 tests", ok_proc.stdout)
+        self.assertLess(
+            ok_proc.stdout.index("PASS test_alpha"),
+            ok_proc.stdout.index("PASS test_beta"),
+        )
+        self.assertIn("Ran 2 tests across 2 modules", ok_proc.stdout)
+
+        # Failing test module exits non-zero.
+        (temp_suite / "test_beta.py").write_text(
+            "import unittest\n\n\nclass BetaTest(unittest.TestCase):\n    def test_boom(self):\n        self.assertEqual(1, 2)\n",
+            encoding="utf-8",
+        )
+        fail_proc = subprocess.run(
+            [sys.executable, str(temp_suite / "run_tests.py"), "-j", "2"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(fail_proc.returncode, 0)
+        self.assertIn("PASS test_alpha", fail_proc.stdout)
+        self.assertIn("FAIL test_beta", fail_proc.stdout)
+        self.assertIn("AssertionError", fail_proc.stderr)
+
+        # Import error module exits non-zero.
+        (temp_suite / "test_beta.py").write_text(
+            "import nonexistent_module_for_runner_test\n",
+            encoding="utf-8",
+        )
+        import_err_proc = subprocess.run(
+            [sys.executable, str(temp_suite / "run_tests.py"), "-j", "2"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(import_err_proc.returncode, 0)
+        self.assertIn("FAIL test_beta", import_err_proc.stdout)
+        self.assertIn("nonexistent_module_for_runner_test", import_err_proc.stderr)
 
     def test_classify_stdin_rust_and_sidecar_paths(self) -> None:
         for path in (
