@@ -1363,8 +1363,8 @@ elif "files" in payload:
         named = [line.strip() for line in invocations if "-ActiveUnitsFile" in line]
         self.assertEqual(
             len(named),
-            4,
-            f"expected four Windows compile jobs to pass -ActiveUnitsFile, got: {invocations}",
+            3,
+            f"expected three Windows compile jobs to pass -ActiveUnitsFile, got: {invocations}",
         )
         for line in named:
             self.assertIn(
@@ -1375,7 +1375,6 @@ elif "files" in payload:
 
         compile_jobs = (
             "windows_build",
-            "windows_fault_build",
             "windows_static",
             "windows_secondary",
         )

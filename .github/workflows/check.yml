@@ -779,141 +779,6 @@ jobs:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
 
-  windows_fault_build:
-    name: check (windows fault build)
-    needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 60
-    env:
-      CARGO_INCREMENTAL: 0
-      RUSTC_WRAPPER: ""
-    steps:
-      - name: Disable Defender real-time scanning
-        shell: pwsh
-        run: |
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            Write-Host "Windows Defender real-time monitoring disabled for this ephemeral runner."
-          } catch {
-            Write-Warning "Could not disable Windows Defender real-time monitoring; adding path exclusions instead. $($_.Exception.Message)"
-            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-            $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-            $sccacheLocal = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Mozilla\sccache" } else { $null }
-            $paths = @(
-              $env:TEMP,
-              $env:TMP,
-              $env:RUNNER_TEMP,
-              $env:GITHUB_WORKSPACE,
-              $cargoHome,
-              $rustupHome,
-              $env:SCCACHE_DIR,
-              $sccacheLocal
-            ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
-            foreach ($path in $paths) {
-              try {
-                Add-MpPreference -ExclusionPath $path -ErrorAction Stop
-                Write-Host "Defender exclusion added: $path"
-              } catch {
-                Write-Warning "Could not add Windows Defender path exclusion '$path'. $($_.Exception.Message)"
-              }
-            }
-          }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by windows_static on main.
-          cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          save-if: false
-      - name: Configure lld-link
-        shell: pwsh
-        run: |
-          $linker = @(Get-Command lld-link.exe -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $linkerPath = $null
-          if ($linker) {
-            $linkerPath = $linker.Source
-          } else {
-            $rustLld = Join-Path (rustc --print sysroot) "lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe"
-            if (Test-Path -LiteralPath $rustLld -PathType Leaf) {
-              $linkerPath = $rustLld
-            }
-          }
-          if ($linkerPath) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linkerPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Host "using linker: $linkerPath"
-          } else {
-            Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
-          }
-      - name: Restore target cache
-        id: target_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: target
-          key: rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}
-          restore-keys: |
-            rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-
-            rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Restore source mtimes from target cache
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: python scripts/prune-target-cache.py --restore-mtimes --target target
-      - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
-          Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
-          python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
-          "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Cache cargo-nextest
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
-        with:
-          tool: nextest@0.9.152
-      - name: Build Windows fault nextest archive
-        shell: pwsh
-        run: ./scripts/check.ps1 -CiBuild -CiLane FaultTests -ArchiveFile "$env:RUNNER_TEMP\windows-fault-nextest-archive.tar.zst" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
-      - name: Upload Windows fault nextest archive
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-fault-nextest-archive
-          path: ${{ runner.temp }}/windows-fault-nextest-archive.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
-      - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
-
   windows_static:
     name: check (windows static)
     needs: [windows_scope]
@@ -1050,7 +915,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [NoDefaultTests, E5]
+        lane: [NoDefaultTests, FaultTests, E5]
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
@@ -1165,130 +1030,6 @@ jobs:
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
-
-  windows_fault:
-    name: check (windows fault shard ${{ matrix.shard }})
-    needs: [windows_scope, windows_fault_build]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-    env:
-      CARGO_INCREMENTAL: 0
-      RUSTC_WRAPPER: ""
-    steps:
-      - name: Disable Defender real-time scanning
-        shell: pwsh
-        run: |
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            Write-Host "Windows Defender real-time monitoring disabled for this ephemeral runner."
-          } catch {
-            Write-Warning "Could not disable Windows Defender real-time monitoring; adding path exclusions instead. $($_.Exception.Message)"
-            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-            $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-            $sccacheLocal = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Mozilla\sccache" } else { $null }
-            $paths = @(
-              $env:TEMP,
-              $env:TMP,
-              $env:RUNNER_TEMP,
-              $env:GITHUB_WORKSPACE,
-              $cargoHome,
-              $rustupHome,
-              $env:SCCACHE_DIR,
-              $sccacheLocal
-            ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
-            foreach ($path in $paths) {
-              try {
-                Add-MpPreference -ExclusionPath $path -ErrorAction Stop
-                Write-Host "Defender exclusion added: $path"
-              } catch {
-                Write-Warning "Could not add Windows Defender path exclusion '$path'. $($_.Exception.Message)"
-              }
-            }
-          }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-      - name: Select preinstalled Rust toolchain
-        shell: pwsh
-        run: |
-          $toolchain = $null
-          try {
-            $defaultOutput = & {
-              $PSNativeCommandUseErrorActionPreference = $false
-              rustup default 2>$null
-            }
-            if ($LASTEXITCODE -eq 0 -and $defaultOutput) {
-              $candidateLine = ($defaultOutput | Select-Object -First 1)
-              if (-not [string]::IsNullOrWhiteSpace($candidateLine)) {
-                $candidate = ($candidateLine.Trim() -split '\s+')[0]
-                $rustcVersion = & {
-                  $PSNativeCommandUseErrorActionPreference = $false
-                  rustc "+$candidate" --version 2>$null
-                }
-                $rustcVersionLine = ($rustcVersion | Select-Object -First 1)
-                if ($LASTEXITCODE -eq 0 -and $rustcVersionLine -match '^rustc\s+(\d+)\.(\d+)\.') {
-                  $major = [int]$Matches[1]
-                  $minor = [int]$Matches[2]
-                  if ($major -gt 1 -or ($major -eq 1 -and $minor -ge 78)) {
-                    $null = & {
-                      $PSNativeCommandUseErrorActionPreference = $false
-                      cargo "+$candidate" --version 2>$null
-                    }
-                    if ($LASTEXITCODE -eq 0) {
-                      $toolchain = $candidate
-                    }
-                  }
-                }
-              }
-            }
-          } catch {
-            $toolchain = $null
-          }
-          if (-not $toolchain) {
-            $channelMatch = [regex]::Match((Get-Content -LiteralPath "rust-toolchain.toml" -Raw), '(?m)^\s*channel\s*=\s*["'']([^"'']+)["'']')
-            if (-not $channelMatch.Success) {
-              throw "Could not determine toolchain channel from rust-toolchain.toml"
-            }
-            $toolchain = $channelMatch.Groups[1].Value
-            Write-Host "No compatible preinstalled Rust toolchain found; installing minimal $toolchain."
-            rustup toolchain install $toolchain --profile minimal --no-self-update
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          "RUSTUP_TOOLCHAIN=$toolchain" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Using Rust toolchain: $toolchain"
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_build on main (read-only).
-          cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          save-if: false
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
-        with:
-          tool: nextest@0.9.152
-      - name: Download Windows fault nextest archive
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-fault-nextest-archive
-          path: ${{ runner.temp }}
-      - name: Run scripts/check.ps1 (-CiLane FaultTests -CiShard ${{ matrix.shard }} -CiShardCount 4)
-        shell: pwsh
-        run: ./scripts/check.ps1 -CiLane FaultTests -CiShard ${{ matrix.shard }} -CiShardCount 4 -ArchiveFile "$env:RUNNER_TEMP\windows-fault-nextest-archive.tar.zst"
 
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})
@@ -1416,7 +1157,7 @@ jobs:
 
   windows:
     name: check (windows)
-    needs: [windows_scope, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard]
+    needs: [windows_scope, windows_build, windows_static, windows_secondary, windows_shard]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1428,18 +1169,14 @@ jobs:
           WINDOWS_SCOPE_SKIP: ${{ needs.windows_scope.outputs.skip }}
           WINDOWS_SCOPE_RUST: ${{ needs.windows_scope.outputs.rust }}
           WINDOWS_BUILD_RESULT: ${{ needs.windows_build.result }}
-          WINDOWS_FAULT_BUILD_RESULT: ${{ needs.windows_fault_build.result }}
           WINDOWS_STATIC_RESULT: ${{ needs.windows_static.result }}
           WINDOWS_SECONDARY_RESULT: ${{ needs.windows_secondary.result }}
-          WINDOWS_FAULT_RESULT: ${{ needs.windows_fault.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
         run: |
           echo "windows_scope result: $WINDOWS_SCOPE_RESULT (skip=$WINDOWS_SCOPE_SKIP, rust=$WINDOWS_SCOPE_RUST)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
-          echo "windows_fault_build result: $WINDOWS_FAULT_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
           echo "windows_secondary result: $WINDOWS_SECONDARY_RESULT"
-          echo "windows_fault result: $WINDOWS_FAULT_RESULT"
           echo "windows_shard result: $WINDOWS_SHARD_RESULT"
           if [[ "$WINDOWS_SCOPE_RESULT" != "success" ]]; then
             echo "Windows scope classification failed, was cancelled, or did not complete."
@@ -1447,10 +1184,8 @@ jobs:
           fi
           if [[ "$WINDOWS_SCOPE_SKIP" == "true" || "$WINDOWS_SCOPE_RUST" != "true" ]]; then
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_FAULT_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
                   ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
-                  ( "$WINDOWS_FAULT_RESULT" == "skipped" || "$WINDOWS_FAULT_RESULT" == "success" ) &&
                   ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
               echo "Windows checks were skipped because this run did not require Rust checks."
               exit 0
@@ -1459,10 +1194,8 @@ jobs:
           failed=0
           for pair in \
             "windows_build:$WINDOWS_BUILD_RESULT" \
-            "windows_fault_build:$WINDOWS_FAULT_BUILD_RESULT" \
             "windows_static:$WINDOWS_STATIC_RESULT" \
             "windows_secondary:$WINDOWS_SECONDARY_RESULT" \
-            "windows_fault:$WINDOWS_FAULT_RESULT" \
             "windows_shard:$WINDOWS_SHARD_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
@@ -1475,7 +1208,7 @@ jobs:
 
   prune_target_caches:
     name: prune target caches
-    needs: [linux_build, linux_static, linux_secondary, windows_build, windows_fault_build, windows_static, windows_secondary]
+    needs: [linux_build, linux_static, linux_secondary, windows_build, windows_static, windows_secondary]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
