@@ -610,7 +610,7 @@ fn write_and_verify_staged(
 
 fn place_staged(p: &Plan<'_>, force: bool, tmp: &Path) -> Result<(), ToolError> {
     if force {
-        if let Err(source) = fs::rename(tmp, &p.out) {
+        if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(tmp, &p.out) {
             let _ = fs::remove_file(tmp);
             return Err(io_error(&p.out, source));
         }

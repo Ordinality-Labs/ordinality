@@ -17,7 +17,7 @@ use clap::{Args, Subcommand};
 use pqvcs_kernel::crypto::keys::{KeyId, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, StoredRecord};
-use pqvcs_kernel::regular_file;
+use pqvcs_kernel::{atomic_rename, regular_file};
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     LocalEnrollmentPin, RetentionTerms, TransferChoices, TransferKind,
@@ -868,7 +868,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
             .map_err(|(err_path, source)| io_error(&err_path, source))?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    let renamed = written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, path));
+    let renamed = written.and_then(|()| atomic_rename::rename_with_retry(&temp, path));
     if let Err(source) = renamed {
         let _ = fs::remove_file(&temp);
         return Err(io_error(path, source));
