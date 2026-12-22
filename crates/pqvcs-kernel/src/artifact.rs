@@ -25,17 +25,18 @@
 //! Signature_File or its signature bytes are never an identifier (E1,
 //! Requirement 7.5): anyone can make another valid `.pqsig` for one statement.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io::Read;
+use std::sync::{Arc, PoisonError, RwLock};
 
+use crate::crypto::sign::verify_with_bytes;
 pub use crate::crypto::sign::{ParsedVerifyKey, VerifyScratch};
 use crate::crypto::{default_backend, KeyId, KeyPair, Profile, PublicKey, SigAlgorithm, Signature};
 use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};
 use crate::error::{ArtifactError, DecodeError, KernelError, SigError};
 use crate::hash::{digests_reader, HashAlgorithm, ObjectId};
-use crate::record::{
-    verify_payload, verify_payload_with_parsed_key, Payload, Signable, SignedHeader, SignedRecord,
-};
+use crate::record::{Payload, Signable, SignedHeader, SignedRecord};
 
 /// Longest artifact name or other claim, in bytes (Requirement 6.6).
 pub const MAX_CLAIM_LEN: usize = 4096;
@@ -334,6 +335,38 @@ impl SignatureFile {
     }
 }
 
+struct DecodedSignatureFile<'a> {
+    payload: &'a [u8],
+    alg: SigAlgorithm,
+    signature: &'a [u8],
+    statement: Payload<ArtifactStatement>,
+}
+
+/// Decodes a `.pqsig` container and its `Payload<ArtifactStatement>` in a
+/// single pass, checking that the container's algorithm ID equals the header's
+/// (Requirement 7.2).
+fn decode_signature_file_parts(bytes: &[u8]) -> Result<DecodedSignatureFile<'_>, DecodeError> {
+    let mut d = Decoder::new(bytes, SignatureFile::TAG)?;
+    let payload = d.bytes()?;
+    let alg_id = d.bytes()?;
+    let signature = d.bytes()?;
+    d.finish()?;
+    let bad_alg = DecodeError::InvalidValue {
+        field: "signature algorithm id",
+    };
+    let alg = SigAlgorithm::from_id(alg_id).ok_or(bad_alg.clone())?;
+    let statement = Payload::<ArtifactStatement>::decode(payload)?;
+    if statement.header.alg != alg {
+        return Err(bad_alg);
+    }
+    Ok(DecodedSignatureFile {
+        payload,
+        alg,
+        signature,
+        statement,
+    })
+}
+
 impl Canonical for SignatureFile {
     const TAG: DomainTag = DomainTag::ARTIFACT_SIG_FILE;
 
@@ -349,23 +382,11 @@ impl Canonical for SignatureFile {
     /// checks), and requires the container's algorithm ID to equal the
     /// header's (Requirement 7.2).
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut d = Decoder::new(bytes, Self::TAG)?;
-        let payload = d.bytes()?;
-        let alg_id = d.bytes()?;
-        let signature = d.bytes()?;
-        d.finish()?;
-        let bad_alg = DecodeError::InvalidValue {
-            field: "signature algorithm id",
-        };
-        let alg = SigAlgorithm::from_id(alg_id).ok_or(bad_alg.clone())?;
-        let statement = Payload::<ArtifactStatement>::decode(payload)?;
-        if statement.header.alg != alg {
-            return Err(bad_alg);
-        }
+        let decoded = decode_signature_file_parts(bytes)?;
         Ok(Self {
             signed: SignedRecord::from_parts(
-                payload.to_vec(),
-                Signature::new(alg, signature.to_vec()),
+                decoded.payload.to_vec(),
+                Signature::new(decoded.alg, decoded.signature.to_vec()),
             ),
         })
     }
@@ -426,6 +447,126 @@ pub fn read_signature_file(r: &mut dyn Read) -> Result<Vec<u8>, ArtifactError> {
     Ok(bytes)
 }
 
+/// Per-worker reusable verification scratch state for [`ArtifactVerifier`].
+///
+/// Under `mldsa-context`, this holds one `EVP_MD_CTX` reused across all
+/// ML-DSA-87 verifications performed on a single worker thread.
+#[derive(Debug)]
+pub struct ArtifactVerifyScratch {
+    inner: VerifyScratch,
+}
+
+impl ArtifactVerifyScratch {
+    /// Allocates reusable verification scratch state for one worker thread.
+    pub fn new() -> Result<Self, SigError> {
+        Ok(Self {
+            inner: VerifyScratch::new()?,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct CachedVerifyKey {
+    public_key: PublicKey,
+    parsed: Arc<ParsedVerifyKey>,
+}
+
+/// Reusable, thread-safe (`Send + Sync`) artifact verifier that caches parsed
+/// cryptographic verification handles for verified pinned signer keys.
+///
+/// Share one [`ArtifactVerifier`] across worker threads and allocate one
+/// [`ArtifactVerifyScratch`] per worker thread to avoid repeated key parsing
+/// and `EVP_MD_CTX` allocation during multi-file verification.
+#[derive(Debug, Default)]
+pub struct ArtifactVerifier {
+    keys: RwLock<HashMap<KeyId, CachedVerifyKey>>,
+}
+
+impl ArtifactVerifier {
+    /// Creates an empty verifier with no cached signer keys.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of verified pinned signer keys currently cached.
+    pub fn cached_key_count(&self) -> usize {
+        self.keys
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// Verifies a Signature_File against `artifact`, allocating a temporary
+    /// [`ArtifactVerifyScratch`] for this call while reusing cached parsed keys.
+    ///
+    /// Preserves the exact nine ordered checks of [`verify_artifact`].
+    pub fn verify(
+        &self,
+        sig_file: &[u8],
+        artifact: &mut dyn Read,
+        opts: &VerifyOptions<'_>,
+    ) -> Result<VerifiedArtifact, ArtifactError> {
+        let mut scratch = ArtifactVerifyScratch::new().map_err(ArtifactError::BadSignature)?;
+        self.verify_with_scratch(&mut scratch, sig_file, artifact, opts)
+    }
+
+    /// Verifies a Signature_File against `artifact` using the caller's
+    /// per-worker `scratch` and this verifier's parsed-key cache.
+    ///
+    /// Preserves the exact nine ordered checks of [`verify_artifact`].
+    pub fn verify_with_scratch(
+        &self,
+        scratch: &mut ArtifactVerifyScratch,
+        sig_file: &[u8],
+        artifact: &mut dyn Read,
+        opts: &VerifyOptions<'_>,
+    ) -> Result<VerifiedArtifact, ArtifactError> {
+        verify_artifact_core(
+            sig_file,
+            artifact,
+            opts,
+            VerifyStrategy::Cached(self, scratch),
+        )
+    }
+
+    /// Verifies signature bytes for a pinned signer key, reusing a cached
+    /// [`ParsedVerifyKey`] only when the full [`PublicKey`] matches identically.
+    ///
+    /// Newly parsed keys are cached only after signature verification succeeds.
+    fn verify_pinned_signature(
+        &self,
+        scratch: &mut ArtifactVerifyScratch,
+        signer: &PublicKey,
+        key_id: KeyId,
+        payload: &[u8],
+        alg: SigAlgorithm,
+        sig_bytes: &[u8],
+    ) -> Result<(), ArtifactError> {
+        let cached = {
+            let guard = self.keys.read().unwrap_or_else(PoisonError::into_inner);
+            guard
+                .get(&key_id)
+                .filter(|entry| entry.public_key == *signer)
+                .map(|entry| Arc::clone(&entry.parsed))
+        };
+        if let Some(parsed) = cached {
+            return parsed
+                .verify_signature_bytes(&mut scratch.inner, payload, alg, sig_bytes)
+                .map_err(ArtifactError::BadSignature);
+        }
+        let parsed = Arc::new(ParsedVerifyKey::from_public_key(signer));
+        parsed
+            .verify_signature_bytes(&mut scratch.inner, payload, alg, sig_bytes)
+            .map_err(ArtifactError::BadSignature)?;
+        let mut guard = self.keys.write().unwrap_or_else(PoisonError::into_inner);
+        guard.entry(key_id).or_insert_with(|| CachedVerifyKey {
+            public_key: signer.clone(),
+            parsed,
+        });
+        Ok(())
+    }
+}
+
 /// Verifies a Signature_File against the artifact read from `artifact`.
 ///
 /// Checks, in this order, stopping at the first failure:
@@ -439,8 +580,8 @@ pub fn read_signature_file(r: &mut dyn Read) -> Result<Vec<u8>, ArtifactError> {
 ///    ([`ArtifactError::ProfileMismatch`]);
 /// 5. an RFC 10073 signature needs this build's context-string capability
 ///    ([`ArtifactError::UnsupportedInThisBuild`], Requirement 11.4);
-/// 6. M1's [`verify_payload`] passes, with its strict DER rules for the ECDSA
-///    half ([`ArtifactError::BadSignature`]);
+/// 6. the signature verifies under the signer's key, with strict DER rules for
+///    the ECDSA half ([`ArtifactError::BadSignature`]);
 /// 7. one read of the artifact gives the statement's length
 ///    ([`ArtifactError::LengthMismatch`]) and digest
 ///    ([`ArtifactError::DigestMismatch`]);
@@ -459,7 +600,7 @@ pub fn verify_artifact(
     artifact: &mut dyn Read,
     opts: &VerifyOptions<'_>,
 ) -> Result<VerifiedArtifact, ArtifactError> {
-    verify_artifact_inner(sig_file, artifact, opts, None)
+    verify_artifact_core(sig_file, artifact, opts, VerifyStrategy::Direct)
 }
 
 /// Like [`verify_artifact`], executing all nine checks in the same order
@@ -473,14 +614,25 @@ pub fn verify_artifact_with_parsed_key(
     parsed_key: &ParsedVerifyKey,
     scratch: &mut VerifyScratch,
 ) -> Result<VerifiedArtifact, ArtifactError> {
-    verify_artifact_inner(sig_file, artifact, opts, Some((parsed_key, scratch)))
+    verify_artifact_core(
+        sig_file,
+        artifact,
+        opts,
+        VerifyStrategy::Parsed(parsed_key, scratch),
+    )
 }
 
-fn verify_artifact_inner(
+enum VerifyStrategy<'a> {
+    Direct,
+    Cached(&'a ArtifactVerifier, &'a mut ArtifactVerifyScratch),
+    Parsed(&'a ParsedVerifyKey, &'a mut VerifyScratch),
+}
+
+fn verify_artifact_core(
     sig_file: &[u8],
     artifact: &mut dyn Read,
     opts: &VerifyOptions<'_>,
-    parsed: Option<(&ParsedVerifyKey, &mut VerifyScratch)>,
+    strategy: VerifyStrategy<'_>,
 ) -> Result<VerifiedArtifact, ArtifactError> {
     // 1.
     if opts.pins.is_empty() {
@@ -490,8 +642,12 @@ fn verify_artifact_inner(
     if sig_file.len() > MAX_SIGNATURE_FILE_LEN {
         return Err(ArtifactError::TooLarge);
     }
-    let file = SignatureFile::decode(sig_file).map_err(ArtifactError::Malformed)?;
-    let Payload { header, record } = file.statement().map_err(ArtifactError::Malformed)?;
+    let DecodedSignatureFile {
+        payload,
+        alg,
+        signature: signature_bytes,
+        statement: Payload { header, record },
+    } = decode_signature_file_parts(sig_file).map_err(ArtifactError::Malformed)?;
     // 3.
     let key_id = record.signer.key_id();
     if !opts.pins.contains(&key_id) {
@@ -506,35 +662,39 @@ fn verify_artifact_inner(
         });
     }
     // 5.
-    let alg = file.signed.signature.alg();
     if alg == SigAlgorithm::CompositeMlDsa87EcdsaP384 && !default_backend().supports_context() {
         return Err(ArtifactError::UnsupportedInThisBuild { alg });
     }
-    // 6.
-    let sig_result = match parsed {
-        Some((parsed_key, scratch)) if key_id == parsed_key.key_id() => {
-            verify_payload_with_parsed_key(
-                ArtifactStatement::TAG,
-                profile,
-                parsed_key,
+    // 6. Step 2 already checked the domain tag, header algorithm/profile
+    // consistency, container algorithm match, and signer-key header binding;
+    // step 4 checked the configured profile.
+    match strategy {
+        VerifyStrategy::Cached(verifier, scratch) => {
+            verifier.verify_pinned_signature(
                 scratch,
-                &file.signed.payload,
-                &file.signed.signature,
-            )
+                &record.signer,
+                key_id,
+                payload,
+                alg,
+                signature_bytes,
+            )?;
         }
-        _ => verify_payload(
-            ArtifactStatement::TAG,
-            profile,
-            &record.signer,
-            &file.signed.payload,
-            &file.signed.signature,
-        ),
-    };
-    sig_result.map_err(|e| match e {
-        KernelError::Signature(e) => ArtifactError::BadSignature(e),
-        KernelError::Decode(e) => ArtifactError::Malformed(e),
-        _ => ArtifactError::BadSignature(SigError::Malformed),
-    })?;
+        VerifyStrategy::Parsed(parsed_key, scratch) if key_id == parsed_key.key_id() => {
+            parsed_key
+                .verify_signature_bytes(scratch, payload, alg, signature_bytes)
+                .map_err(ArtifactError::BadSignature)?;
+        }
+        VerifyStrategy::Direct | VerifyStrategy::Parsed(_, _) => {
+            verify_with_bytes(
+                default_backend(),
+                &record.signer,
+                payload,
+                alg,
+                signature_bytes,
+            )
+            .map_err(ArtifactError::BadSignature)?;
+        }
+    }
     // 7.
     let statement_alg = record.digest.alg();
     let pin_alg = opts
@@ -587,7 +747,7 @@ fn verify_artifact_inner(
             return Err(ArtifactError::DigestNotPinned);
         }
     }
-    let statement_id = ObjectId::of_encoded(statement_alg, &file.signed.payload);
+    let statement_id = ObjectId::of_encoded(statement_alg, payload);
     Ok(VerifiedArtifact {
         key_id,
         profile,
@@ -600,407 +760,4 @@ fn verify_artifact_inner(
 }
 
 #[cfg(test)]
-mod backend_tests {
-    use super::*;
-
-    fn digest_of(alg: HashAlgorithm, data: &[u8]) -> ArtifactDigest {
-        ArtifactDigest::new(alg, &alg.digest(data)).unwrap()
-    }
-
-    fn signed(key: &KeyPair, claims: Claims) -> Result<SignatureFile, KernelError> {
-        SignatureFile::sign(key, digest_of(HashAlgorithm::Sha384, b"x"), 1, claims)
-    }
-
-    #[test]
-    fn digests_render_parse_and_read() {
-        for alg in HashAlgorithm::ALL {
-            let d = digest_of(alg, b"abc");
-            assert_eq!(
-                d.render(),
-                format!("{}:{}", alg.name(), hex::encode(alg.digest(b"abc")))
-            );
-            assert_eq!(ArtifactDigest::parse(&d.render()).unwrap(), d);
-            let (r, n) = ArtifactDigest::of_reader(alg, &mut &b"abc"[..]).unwrap();
-            assert_eq!((r, n), (d, 3));
-        }
-        assert!(ArtifactDigest::parse("sha256:00").is_err());
-        assert!(ArtifactDigest::new(HashAlgorithm::Sha512, &[0; 48]).is_err());
-    }
-
-    #[test]
-    fn claim_constructors_drop_empty_values() {
-        let c = Claims::new(5)
-            .with_name("")
-            .with_source_repository(Vec::new())
-            .with_source_revision("r")
-            .with_release_tag("")
-            .with_ci_run("u");
-        assert_eq!(c.name, None);
-        assert_eq!(c.source_repository, None);
-        assert_eq!(c.source_revision.as_deref(), Some(&b"r"[..]));
-        assert_eq!(c.release_tag, None);
-        assert_eq!(c.ci_run.as_deref(), Some(&b"u"[..]));
-        assert_eq!(c.signing_time, 5);
-    }
-
-    #[test]
-    fn claims_of_4096_bytes_are_accepted_and_4097_rejected() {
-        let key = KeyPair::generate(Profile::Strict).unwrap();
-        let at_limit = Claims::new(0)
-            .with_name(vec![b'n'; MAX_CLAIM_LEN])
-            .with_ci_run(vec![b'c'; MAX_CLAIM_LEN]);
-        let file = signed(&key, at_limit.clone()).unwrap();
-        let bytes = file.encode().unwrap();
-        let back = SignatureFile::decode(&bytes).unwrap();
-        assert_eq!(back, file);
-        assert_eq!(back.statement().unwrap().record.claims, at_limit);
-
-        for (field, name) in CLAIM_FIELDS.iter().enumerate() {
-            let mut c = Claims::new(0);
-            let long = Some(vec![b'x'; MAX_CLAIM_LEN + 1]);
-            match field {
-                0 => c.name = long,
-                1 => c.source_repository = long,
-                2 => c.source_revision = long,
-                3 => c.release_tag = long,
-                _ => c.ci_run = long,
-            }
-            assert!(matches!(
-                signed(&key, c.clone()),
-                Err(KernelError::InvalidParams(_))
-            ));
-            // A hand-made encoding with the long claim is rejected by the decoder.
-            let statement = ArtifactStatement {
-                signer: key.public().clone(),
-                digest: digest_of(HashAlgorithm::Sha384, b"x"),
-                length: 1,
-                claims: Claims::new(0),
-            };
-            let mut e = Encoder::new(DomainTag::ARTIFACT_SIG);
-            SignedHeader::for_key(key.public()).encode_into(&mut e);
-            statement.signer.encode_typed_into(&mut e);
-            statement.digest.encode_into(&mut e);
-            e.u64(1);
-            for i in 0..5 {
-                if i == field {
-                    e.bytes(&[b'x'; MAX_CLAIM_LEN + 1]);
-                } else {
-                    e.absent();
-                }
-            }
-            e.u64(0);
-            let bytes = e.finish().unwrap();
-            assert_eq!(
-                Payload::<ArtifactStatement>::decode(&bytes),
-                Err(DecodeError::InvalidValue { field: name })
-            );
-        }
-    }
-
-    #[test]
-    fn a_present_empty_claim_is_refused() {
-        let key = KeyPair::generate(Profile::Strict).unwrap();
-        let mut c = Claims::new(0).with_name("app");
-        c.release_tag = Some(Vec::new());
-        assert!(matches!(
-            signed(&key, c),
-            Err(KernelError::InvalidParams("a present claim is empty"))
-        ));
-    }
-
-    #[test]
-    fn composite_signature_file_with_short_claims_is_under_64_kib() {
-        let key = KeyPair::generate(Profile::Default).unwrap();
-        let claims = Claims::new(1_796_616_000_000)
-            .with_name("app-1.0.tar.gz")
-            .with_source_repository("https://github.com/owner/name")
-            .with_source_revision("0123456789abcdef0123456789abcdef01234567")
-            .with_release_tag("v1.0")
-            .with_ci_run("https://github.com/owner/name/actions/runs/1/attempts/1");
-        let file = signed(&key, claims).unwrap();
-        let bytes = file.encode().unwrap();
-        assert!(bytes.len() < MAX_SIGNATURE_FILE_LEN, "{}", bytes.len());
-        assert!(bytes.len() < 8 * 1024, "{}", bytes.len());
-        assert_eq!(SignatureFile::decode(&bytes).unwrap(), file);
-    }
-
-    #[test]
-    fn statement_id_is_the_entry_id_of_the_statement_bytes() {
-        let key = KeyPair::generate(Profile::Default).unwrap();
-        for alg in HashAlgorithm::ALL {
-            let file =
-                SignatureFile::sign(&key, digest_of(alg, b"data"), 4, Claims::new(1)).unwrap();
-            let id = file.statement_id().unwrap();
-            assert_eq!(id.alg(), alg);
-            assert_eq!(id.digest(), file.signed.entry_id(alg));
-            assert_eq!(id.digest(), alg.digest(&file.signed.payload));
-            // A second signing has other signature bytes and the same ID.
-            let again =
-                SignatureFile::sign(&key, digest_of(alg, b"data"), 4, Claims::new(1)).unwrap();
-            assert_ne!(again.signed.signature, file.signed.signature);
-            assert_eq!(again.statement_id().unwrap(), id);
-        }
-    }
-
-    #[test]
-    fn decode_checks_signer_and_algorithm_against_the_header() {
-        let key = KeyPair::generate(Profile::Default).unwrap();
-        let other = KeyPair::generate(Profile::Default).unwrap();
-        let file = signed(&key, Claims::new(0)).unwrap();
-        let payload = file.statement().unwrap();
-
-        // Signer key other than the header's.
-        let swapped = Payload {
-            header: payload.header.clone(),
-            record: ArtifactStatement {
-                signer: other.public().clone(),
-                ..payload.record.clone()
-            },
-        };
-        assert_eq!(
-            Payload::<ArtifactStatement>::decode(&swapped.encode().unwrap()),
-            Err(DecodeError::InvalidValue {
-                field: "signer public key"
-            })
-        );
-
-        // Container algorithm ID other than the header's.
-        let other_alg = match key.alg() {
-            SigAlgorithm::CompositeMlDsa87EcdsaP384 => SigAlgorithm::InterimMlDsa87EcdsaP384,
-            _ => SigAlgorithm::CompositeMlDsa87EcdsaP384,
-        };
-        let relabeled = SignatureFile {
-            signed: SignedRecord::from_parts(
-                file.signed.payload.clone(),
-                Signature::new(other_alg, file.signed.signature.bytes().to_vec()),
-            ),
-        };
-        assert_eq!(
-            SignatureFile::decode(&relabeled.encode().unwrap()),
-            Err(DecodeError::InvalidValue {
-                field: "signature algorithm id"
-            })
-        );
-    }
-
-    #[test]
-    fn verify_artifact_enforces_repo_revision_and_run_claims() {
-        let key = KeyPair::generate(Profile::Strict).unwrap();
-        let data = b"release payload";
-        let (digest, length) =
-            ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
-        let claims = Claims::new(1_700_000_000_000)
-            .with_name("app.tar.gz")
-            .with_source_repository("https://github.com/org/repo")
-            .with_source_revision("0123456789abcdef0123456789abcdef01234567")
-            .with_release_tag("v1.0.0")
-            .with_ci_run("https://github.com/org/repo/actions/runs/42/attempts/1");
-        let sig = SignatureFile::sign(&key, digest.clone(), length, claims)
-            .unwrap()
-            .encode()
-            .unwrap();
-        let pins = [key.key_id()];
-        let base_opts = VerifyOptions {
-            pins: &pins,
-            profile: None,
-            digest_pin: None,
-            expected_name: b"app.tar.gz",
-            expected_repo: Some(b"https://github.com/org/repo"),
-            expected_revision: Some(b"0123456789abcdef0123456789abcdef01234567"),
-            expected_tag: Some(b"v1.0.0"),
-            expected_run: Some(b"https://github.com/org/repo/actions/runs/42/attempts/1"),
-        };
-        assert!(verify_artifact(&sig, &mut &data[..], &base_opts).is_ok());
-
-        // Differing values return typed mismatch errors.
-        assert!(matches!(
-            verify_artifact(
-                &sig,
-                &mut &data[..],
-                &VerifyOptions {
-                    expected_repo: Some(b"https://github.com/other/repo"),
-                    ..base_opts
-                }
-            ),
-            Err(ArtifactError::RepoMismatch)
-        ));
-        assert!(matches!(
-            verify_artifact(
-                &sig,
-                &mut &data[..],
-                &VerifyOptions {
-                    expected_revision: Some(b"deadbeef"),
-                    ..base_opts
-                }
-            ),
-            Err(ArtifactError::RevisionMismatch)
-        ));
-        assert!(matches!(
-            verify_artifact(
-                &sig,
-                &mut &data[..],
-                &VerifyOptions {
-                    expected_run: Some(b"https://github.com/org/repo/actions/runs/99"),
-                    ..base_opts
-                }
-            ),
-            Err(ArtifactError::RunMismatch)
-        ));
-
-        // Absent claims are treated as mismatches when expected.
-        let minimal_claims = Claims::new(1_700_000_000_000).with_name("app.tar.gz");
-        let minimal_sig = SignatureFile::sign(&key, digest, length, minimal_claims)
-            .unwrap()
-            .encode()
-            .unwrap();
-        let no_optional = VerifyOptions {
-            pins: &pins,
-            profile: None,
-            digest_pin: None,
-            expected_name: b"app.tar.gz",
-            expected_repo: None,
-            expected_revision: None,
-            expected_tag: None,
-            expected_run: None,
-        };
-        assert!(verify_artifact(&minimal_sig, &mut &data[..], &no_optional).is_ok());
-        assert!(matches!(
-            verify_artifact(
-                &minimal_sig,
-                &mut &data[..],
-                &VerifyOptions {
-                    expected_repo: Some(b"https://github.com/org/repo"),
-                    ..no_optional
-                }
-            ),
-            Err(ArtifactError::RepoMismatch)
-        ));
-        assert!(matches!(
-            verify_artifact(
-                &minimal_sig,
-                &mut &data[..],
-                &VerifyOptions {
-                    expected_revision: Some(b"0123456789abcdef0123456789abcdef01234567"),
-                    ..no_optional
-                }
-            ),
-            Err(ArtifactError::RevisionMismatch)
-        ));
-        assert!(matches!(
-            verify_artifact(
-                &minimal_sig,
-                &mut &data[..],
-                &VerifyOptions {
-                    expected_run: Some(b"https://github.com/org/repo/actions/runs/42/attempts/1"),
-                    ..no_optional
-                }
-            ),
-            Err(ArtifactError::RunMismatch)
-        ));
-    }
-
-    #[test]
-    fn verify_artifact_with_parsed_key_matches_verify_artifact() {
-        for profile in [Profile::Default, Profile::Strict] {
-            let (key, _) = KeyPair::generate_exportable(profile).unwrap();
-            let parsed_key = ParsedVerifyKey::from_public_key(key.public());
-            assert_eq!(parsed_key.key_id(), key.key_id());
-            let mut scratch = VerifyScratch::new().unwrap();
-
-            let data = b"parallel signing payload";
-            let (digest, length) =
-                ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
-            let claims = Claims::new(1_700_000_000_000)
-                .with_name("release.tar.gz")
-                .with_release_tag("v2.0.0");
-            let sig = SignatureFile::sign(&key, digest, length, claims)
-                .unwrap()
-                .encode()
-                .unwrap();
-            let pins = [key.key_id()];
-            let opts = VerifyOptions {
-                pins: &pins,
-                profile: None,
-                digest_pin: None,
-                expected_name: b"release.tar.gz",
-                expected_repo: None,
-                expected_revision: None,
-                expected_tag: Some(b"v2.0.0"),
-                expected_run: None,
-            };
-
-            let unparsed = verify_artifact(&sig, &mut &data[..], &opts).unwrap();
-            let parsed = verify_artifact_with_parsed_key(
-                &sig,
-                &mut &data[..],
-                &opts,
-                &parsed_key,
-                &mut scratch,
-            )
-            .unwrap();
-            assert_eq!(parsed, unparsed);
-
-            // Fresh artifact read catches modified bytes (Requirement 8.6).
-            let tampered_data = b"parallel signing payloaD";
-            assert!(matches!(
-                verify_artifact_with_parsed_key(
-                    &sig,
-                    &mut &tampered_data[..],
-                    &opts,
-                    &parsed_key,
-                    &mut scratch
-                ),
-                Err(ArtifactError::DigestMismatch)
-            ));
-
-            // Tampered signature fails verification.
-            let mut bad_sig = sig.clone();
-            let last = bad_sig.last_mut().unwrap();
-            *last ^= 0x01;
-            assert!(matches!(
-                verify_artifact_with_parsed_key(
-                    &bad_sig,
-                    &mut &data[..],
-                    &opts,
-                    &parsed_key,
-                    &mut scratch
-                ),
-                Err(ArtifactError::BadSignature(_) | ArtifactError::Malformed(_))
-            ));
-
-            // Unpinned key fails at step 3.
-            let (other_key, _) = KeyPair::generate_exportable(profile).unwrap();
-            let other_pins = [other_key.key_id()];
-            let other_opts = VerifyOptions {
-                pins: &other_pins,
-                ..opts
-            };
-            assert!(matches!(
-                verify_artifact_with_parsed_key(
-                    &sig,
-                    &mut &data[..],
-                    &other_opts,
-                    &parsed_key,
-                    &mut scratch
-                ),
-                Err(ArtifactError::KeyNotPinned { signer }) if signer == key.key_id()
-            ));
-
-            // Name mismatch fails at step 8.
-            let wrong_name_opts = VerifyOptions {
-                expected_name: b"other.tar.gz",
-                ..opts
-            };
-            assert!(matches!(
-                verify_artifact_with_parsed_key(
-                    &sig,
-                    &mut &data[..],
-                    &wrong_name_opts,
-                    &parsed_key,
-                    &mut scratch
-                ),
-                Err(ArtifactError::NameMismatch)
-            ));
-        }
-    }
-}
+mod backend_tests;

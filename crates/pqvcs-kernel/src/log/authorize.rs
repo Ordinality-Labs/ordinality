@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use super::KeyResolver;
 use crate::crypto::sign::{ParsedVerifyKey, VerifyScratch};
-use crate::crypto::{KeyId, Profile, PublicKey, Signature};
+use crate::crypto::{verify_signature, KeyId, Profile, PublicKey, Signature};
 use crate::encoding::{Canonical, Decoder, DomainTag};
 use crate::error::{DecodeError, DelegationError, KernelError, SigError};
 use crate::identity::{
@@ -587,8 +587,39 @@ fn require_valid(
     }
 }
 
+/// Verifies an already-decoded signed header's algorithm and component Key_ID
+/// binding against `pk` and `sig`, then verifies `sig` over `payload`.
+///
+/// Matches steps 3-5 of [`verify_payload`] without re-decoding the payload;
+/// callers must already have checked the domain tag and profile (for example
+/// via [`decode_repo_entry`]).
+fn verify_decoded_payload(
+    header: &SignedHeader,
+    profile: Profile,
+    pk: &PublicKey,
+    payload: &[u8],
+    sig: &Signature,
+) -> Result<(), KernelError> {
+    if header.alg != sig.alg() || sig.alg().profile() != profile {
+        return Err(SigError::AlgorithmMismatch.into());
+    }
+    let expected_ids = pk.component_key_ids();
+    if header.component_key_ids.len() != expected_ids.len()
+        || header
+            .component_key_ids
+            .iter()
+            .zip(&expected_ids)
+            .any(|(declared, (_, id))| declared != id)
+    {
+        return Err(SigError::KeyIdMismatch.into());
+    }
+    verify_signature(pk, payload, sig)?;
+    Ok(())
+}
+
 /// Authorizes a decoded direct (non-delegated) action record.
 pub(crate) fn authorize_decoded_direct_action(
+    header: &SignedHeader,
     action: &ActionRecord,
     profile: Profile,
     payload: &[u8],
@@ -597,7 +628,7 @@ pub(crate) fn authorize_decoded_direct_action(
     identity_position: u64,
 ) -> Result<(), KernelError> {
     let pk = resolve(keys, &action.actor, identity_position)?;
-    verify_payload(DomainTag::ACTION, profile, &pk, payload, sig)?;
+    verify_decoded_payload(header, profile, &pk, payload, sig)?;
     require_valid(keys, &action.actor, identity_position)?;
     Ok(())
 }
@@ -605,6 +636,7 @@ pub(crate) fn authorize_decoded_direct_action(
 /// Authorizes a decoded delegation record and returns a [`VerifiedDelegation`]
 /// ready to be cached once durably persisted.
 pub(crate) fn authorize_decoded_delegation(
+    header: &SignedHeader,
     delegation: DelegationRecord,
     profile: Profile,
     payload: &[u8],
@@ -613,7 +645,7 @@ pub(crate) fn authorize_decoded_delegation(
     identity_position: u64,
 ) -> Result<VerifiedDelegation, KernelError> {
     let pk = resolve(keys, &delegation.delegator, identity_position)?;
-    verify_payload(DomainTag::DELEGATION, profile, &pk, payload, sig)?;
+    verify_decoded_payload(header, profile, &pk, payload, sig)?;
     require_valid(keys, &delegation.delegator, identity_position)?;
     if delegation.expiry.saturating_sub(delegation.not_before) > MAX_DELEGATION_MS {
         return Err(DelegationError::TooLong.into());
