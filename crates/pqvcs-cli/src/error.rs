@@ -151,6 +151,9 @@ pub enum CliError {
         /// Hex-encoded `Key_ID` values of the untrusted device signers or delegators.
         key_ids: Vec<String>,
     },
+    /// `ord rehearse` was given an argument it cannot use.
+    #[error("{0}")]
+    Rehearse(String),
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
@@ -290,6 +293,7 @@ impl CliError {
             Self::Tag(_) => "tag_error",
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",
+            Self::Rehearse(_) => "rehearse_error",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",

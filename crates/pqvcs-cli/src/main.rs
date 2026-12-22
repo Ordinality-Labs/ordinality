@@ -34,6 +34,7 @@ use pqvcs_cli::commands::log::{self, LogArgs};
 use pqvcs_cli::commands::merge::{self, MergeArgs};
 use pqvcs_cli::commands::proof_show::{self, ProofCommand};
 use pqvcs_cli::commands::rebase::{self, RebaseArgs};
+use pqvcs_cli::commands::rehearse::{self, RehearseCommand};
 use pqvcs_cli::commands::resolve::{self, ResolveArgs};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
@@ -134,6 +135,9 @@ enum Command {
     /// Export, list, label, and manage local trust for signer keys.
     #[command(subcommand)]
     Key(KeyCommand),
+    /// Rehearse integrating several candidates without changing anything.
+    #[command(subcommand)]
+    Rehearse(RehearseCommand),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,6 +251,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Blame(a) => file::annotate(a, &ctx),
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
+        Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
     }
 }
 
@@ -282,6 +287,9 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Blame(args) if args.json => Some("file annotate"),
         Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
         Command::Key(KeyCommand::List(args)) if args.json => Some("key list"),
+        Command::Rehearse(RehearseCommand::Inventory(args)) if args.json => {
+            Some("rehearse inventory")
+        }
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),

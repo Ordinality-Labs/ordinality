@@ -42,7 +42,15 @@ use pqvcs_server_foundation::storage::{PublishMode, PublishReceipt, StorageFs, S
 use pqvcs_wire::hosted_enrollment::HostedScope;
 use pqvcs_wire::roster_transition::{verify_witness_roster_pin, VerifiedRosterEpoch};
 
-pub use pqvcs_wire::hosted_witness::*;
+pub use pqvcs_wire::hosted_witness::{
+    HostedWitnessError, HostedWitnessOutcome, HostedWitnessReceipt, HostedWitnessReconciliation,
+    HostedWitnessRequest, WitnessChainLink, WitnessPolicyPin, WitnessPublicationPin,
+    WitnessRosterPin, WitnessWorkBudget, MAX_OUTSTANDING_WITNESS_REQUESTS, MAX_RECEIPT_BYTES,
+    MAX_REQUEST_BYTES, MAX_TRACKED_WITNESS_HEADS, MAX_WITNESS_BACKOFF_MS, MAX_WITNESS_CHAIN_LINKS,
+    MAX_WITNESS_CHAIN_LINK_BYTES, MAX_WITNESS_EVIDENCE_BYTES, MAX_WITNESS_POLL_ATTEMPTS,
+    MAX_WITNESS_REQUEST_ID_BYTES, MAX_WITNESS_STRICT_HEADS, MAX_WITNESS_SUBMISSION_ATTEMPTS,
+    MAX_WITNESS_TREE_LAG, RECEIPT_TAG, REQUEST_TAG,
+};
 
 const STATE_TAG: &[u8] = b"pqvcs/hosted-witness/state/v2\0";
 const MAX_STATE_BYTES: usize = 600_000;
