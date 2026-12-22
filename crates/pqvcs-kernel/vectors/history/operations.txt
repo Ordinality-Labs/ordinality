@@ -19,7 +19,7 @@
 # Expected bytes come from the reference encoder in tests/reference/history.rs, not from production code.
 
 tcId = init
-# sor init: no inputs; the first View and Revision.
+# ord init: no inputs; the first View and Revision.
 profile_id = 70717663732d70726f66696c652d7374726963742d7631
 alg_id = 4d4c2d4453412d3837
 header_key_id = 4e5859bce2977f8937d496d48484c197d85ba17dd7b9aa1a3ec2c8ee78786101464b43d30069b63847b96ae8ac363394
@@ -61,7 +61,7 @@ sha384 = 4564cd9ba7d2875e7e05465d5ad9de48493929eb171e3cc76c731ba7d7b3cbc5b8e29e3
 sha512 = 9dac9aec722a5f3845b0ae81698549eeb36970ba719fab7f7b412556408d5b3023ed680fb90c6bf8b2fc35953eaa5a1d17816a1728723cc836c4e894e7f285e6
 
 tcId = save
-# sor save: the described Revision and the new working-copy Change's first Revision.
+# ord save: the described Revision and the new working-copy Change's first Revision.
 profile_id = 70717663732d70726f66696c652d7374726963742d7631
 alg_id = 4d4c2d4453412d3837
 header_key_id = 4e5859bce2977f8937d496d48484c197d85ba17dd7b9aa1a3ec2c8ee78786101464b43d30069b63847b96ae8ac363394
@@ -85,7 +85,7 @@ sha384 = 3b5e184c7e5870d5fd454749b102b40df42208268b5c178d13cc0287ef27cfad94149aa
 sha512 = 305fad86ac0b1942d052c839db226ec83933bbb5f30ed692a12227ed56d4647de0e1d6c24f5c7668e7f99b5ee54e1bcc18cd6f8c5f8459985d2f7128200d96dc
 
 tcId = undo
-# sor undo of the save: its View is the save's input View; the second input is the save's Op_ID.
+# ord undo of the save: its View is the save's input View; the second input is the save's Op_ID.
 profile_id = 70717663732d70726f66696c652d7374726963742d7631
 alg_id = 4d4c2d4453412d3837
 header_key_id = 4e5859bce2977f8937d496d48484c197d85ba17dd7b9aa1a3ec2c8ee78786101464b43d30069b63847b96ae8ac363394
@@ -107,7 +107,7 @@ sha384 = c288765c40227ca6c0db95dd36b2c2c2cdd6571fb422458f4708b36842a8453e120e87a
 sha512 = ecf1f6e65be0d982bc8b05e9bde830e66a3bf7fa2a6408298f56b02c500f8e80d8b6fe6e715df08ed350c861a857700b27bb7eba08624a52e4f7f833ad61ead0
 
 tcId = restore
-# sor restore.
+# ord restore.
 profile_id = 70717663732d70726f66696c652d7374726963742d7631
 alg_id = 4d4c2d4453412d3837
 header_key_id = 4e5859bce2977f8937d496d48484c197d85ba17dd7b9aa1a3ec2c8ee78786101464b43d30069b63847b96ae8ac363394
@@ -169,7 +169,7 @@ sha384 = d04604350d2a4959eb45d66bad137a59c6ee2b1a12d98ae2824d0e5522316954267cade
 sha512 = b4d5906e210e4f229caf7a05f435e9151ca5c7ebb1353cb4408c2dd04ad44af0bb0d081797574f75414ae0057acb1519ff061e2ab2da2ed677a99329cfd1810e
 
 tcId = undo-run
-# sor undo --run: the second input is the run start's Op_ID.
+# ord undo --run: the second input is the run start's Op_ID.
 profile_id = 70717663732d70726f66696c652d7374726963742d7631
 alg_id = 4d4c2d4453412d3837
 header_key_id = 4e5859bce2977f8937d496d48484c197d85ba17dd7b9aa1a3ec2c8ee78786101464b43d30069b63847b96ae8ac363394

@@ -23,18 +23,19 @@
 //!   for the others.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, Metadata};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use pqvcs_kernel::encoding::{Canonical, Decoder, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{check_entry_name, ChangeId, EntryKind};
+use pqvcs_kernel::history::{check_entry_name, EntryKind};
 use pqvcs_kernel::{DecodeError, KernelError};
 
 use crate::error::CliError;
 use crate::repo::{flush_dir, Repo};
+use crate::temp_name;
 
 /// The cache's file name in `.sor`.
 pub const FILE_NAME: &str = "wc-state";
@@ -205,16 +206,27 @@ impl WcState {
         Self::load_from(&path(repo))
     }
 
+    /// Reads `.sor/wc-state`, returning `None` when the file does not yet exist
+    /// on disk.
+    pub(crate) fn load_optional(repo: &Repo) -> Result<Option<Self>, CliError> {
+        Self::load_from_optional(&path(repo))
+    }
+
     /// [`load`](Self::load) from an explicit file.
     pub fn load_from(file: &Path) -> Result<Self, CliError> {
+        Ok(Self::load_from_optional(file)?.unwrap_or_default())
+    }
+
+    /// [`load_optional`](Self::load_optional) from an explicit file.
+    pub(crate) fn load_from_optional(file: &Path) -> Result<Option<Self>, CliError> {
         #[cfg(test)]
         note_load();
         let bytes = match fs::read(file) {
             Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io_err(file, e)),
         };
-        Self::decode(&bytes).map_err(|e| {
+        Self::decode(&bytes).map(Some).map_err(|e| {
             io_err(
                 file,
                 io::Error::new(io::ErrorKind::InvalidData, format!("corrupt wc-state: {e}")),
@@ -232,16 +244,14 @@ impl WcState {
     /// [`save`](Self::save) into the directory `dir`.
     pub fn save_to(&self, dir: &Path) -> Result<(), CliError> {
         let bytes = self.encode()?;
-        let random = hex::encode(ChangeId::random()?.0);
-        let temp = dir.join(format!("{FILE_NAME}.tmp-{}-{random}", std::process::id()));
         let target = dir.join(FILE_NAME);
-        let written = File::create_new(&temp)
-            .and_then(|mut f| {
-                f.write_all(&bytes)?;
-                f.sync_all()
-            })
-            .and_then(|()| fs::rename(&temp, &target));
-        if let Err(e) = written {
+        let (temp, mut file) =
+            temp_name::create_temp_file(dir, |suffix| format!("{FILE_NAME}.tmp-{suffix}"))
+                .map_err(|(path, source)| io_err(&path, source))?;
+        let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+        drop(file);
+        let renamed = written.and_then(|()| fs::rename(&temp, &target));
+        if let Err(e) = renamed {
             // Best effort: the temporary file is ours and useless now.
             let _ = fs::remove_file(&temp);
             return Err(io_err(&target, e));
