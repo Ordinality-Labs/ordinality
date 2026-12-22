@@ -110,6 +110,7 @@ fn resolve_hook_executable(
     for candidate in candidates {
         match inspect_hook_file(&candidate, label, allow_not_a_dir)? {
             HookPresence::Missing => continue,
+            #[cfg(unix)]
             HookPresence::NotExecutable => return Ok(None),
             HookPresence::Ready => return Ok(Some(candidate)),
         }
@@ -120,6 +121,7 @@ fn resolve_hook_executable(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HookPresence {
     Missing,
+    #[cfg(unix)]
     NotExecutable,
     Ready,
 }

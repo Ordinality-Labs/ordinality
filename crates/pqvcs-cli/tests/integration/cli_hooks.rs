@@ -5,8 +5,6 @@ use std::fs;
 use std::path::Path;
 use std::process::Output;
 
-use pqvcs_cli::ops::OpIndex;
-use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::record::op_type;
 
 use crate::common::git::{git, init_git, isolate_git};
@@ -346,6 +344,8 @@ fn colocated_git_pre_commit_bridge_is_opt_in_and_respects_core_hooks_path() {
 #[cfg(unix)]
 #[test]
 fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
+    use pqvcs_cli::ops::OpIndex;
+    use pqvcs_cli::repo::{LockMode, Repo};
     use rustix::fs::{mkfifoat, Mode, CWD};
     use std::os::unix::fs::symlink;
 
