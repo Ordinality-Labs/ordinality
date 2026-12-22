@@ -225,7 +225,7 @@ def rehearsal_cases(lane: str, runner: str, archive_root: Path, ord_path: Path |
                     cargo_step(
                         "hosted-disabled-unenrolled-cli",
                         "pqvcs-cli",
-                        "cli_integration",
+                        "cli_core_integration",
                         "hosted_disable_sync_preserves_local_cli_and_offline_proof_verification",
                     ),
                     cargo_step(
@@ -307,7 +307,7 @@ def rehearsal_cases(lane: str, runner: str, archive_root: Path, ord_path: Path |
                     cargo_step(
                         "hosted-disabled-unenrolled-cli",
                         "pqvcs-cli",
-                        "cli_integration",
+                        "cli_core_integration",
                         "hosted_disable_sync_preserves_local_cli_and_offline_proof_verification",
                         300,
                     ),
