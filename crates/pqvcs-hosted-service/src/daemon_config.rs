@@ -265,18 +265,75 @@ fn read_limited(path: &Path, maximum: u64, private: bool) -> Result<Vec<u8>, Dae
     fs::read(path).map_err(|error| io_error(path, &error))
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), DaemonError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| io_error(parent, &error))?;
+/// Creates a private directory (and any missing parent directories) with mode
+/// `0700` on Unix, refuses symlinks at the target path, and tightens an
+/// existing directory's permissions to `0700` if group or other bits are set.
+pub fn create_private_dir_all(path: &Path) -> Result<(), DaemonError> {
+    if path.as_os_str().is_empty() {
+        return Ok(());
     }
-    fs::write(path, bytes).map_err(|error| io_error(path, &error))?;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(path)
+        .map_err(|error| io_error(path, &error))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|error| io_error(path, &error))?;
+        let metadata = fs::symlink_metadata(path).map_err(|error| io_error(path, &error))?;
+        if !metadata.is_dir() {
+            return Err(DaemonError::new(
+                "ERR_M8_DAEMON_IO",
+                format!("{}: expected a directory", path.display()),
+            ));
+        }
+        if metadata.permissions().mode() & 0o077 != 0 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                .map_err(|error| io_error(path, &error))?;
+        }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn apply_private_open_options(options: &mut fs::OpenOptions) {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.mode(0o600);
+    options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+}
+
+#[cfg(not(unix))]
+fn apply_private_open_options(_options: &mut fs::OpenOptions) {}
+
+fn open_private_new(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    apply_private_open_options(&mut options);
+    options.open(path)
+}
+
+fn write_and_sync_file(path: &Path, mut file: fs::File, bytes: &[u8]) -> Result<(), DaemonError> {
+    use std::io::Write;
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = result {
+        let _ = fs::remove_file(path);
+        return Err(io_error(path, &error));
+    }
+    Ok(())
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), DaemonError> {
+    if let Some(parent) = path.parent() {
+        create_private_dir_all(parent)?;
+    }
+    let file = open_private_new(path).map_err(|error| io_error(path, &error))?;
+    write_and_sync_file(path, file, bytes)
 }
 
 /// Non-secret independence identity declared by one daemon instance.
@@ -644,28 +701,35 @@ impl DaemonConfig {
 /// are an inert retry or different bytes are a conflict.
 pub fn write_immutable(path: &Path, bytes: &[u8], private: bool) -> Result<bool, DaemonError> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| io_error(parent, &error))?;
+        create_private_dir_all(parent)?;
     }
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
-    let mut file = match options.open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(error) => return Err(io_error(path, &error)),
-    };
-    use std::io::Write;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|error| io_error(path, &error))?;
-    drop(file);
     if private {
+        apply_private_open_options(&mut options);
+    } else {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-                .map_err(|error| io_error(path, &error))?;
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
         }
     }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if let Ok(metadata) = fs::symlink_metadata(path) {
+                if metadata.file_type().is_symlink() {
+                    return Err(DaemonError::new(
+                        "ERR_M8_DAEMON_IO",
+                        format!("{}: refuses symlink", path.display()),
+                    ));
+                }
+            }
+            return Ok(false);
+        }
+        Err(error) => return Err(io_error(path, &error)),
+    };
+    write_and_sync_file(path, file, bytes)?;
     Ok(true)
 }
 
@@ -688,17 +752,37 @@ pub fn resolve_config_path(root: &Path, text: &str) -> Result<PathBuf, DaemonErr
 /// temporary file and rename. This is for mutable daemon state, never immutable
 /// evidence objects.
 pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), DaemonError> {
+    const MAX_TEMP_ATTEMPTS: usize = 16;
+
     let parent = path.parent().ok_or_else(|| config_error("state path"))?;
-    fs::create_dir_all(parent).map_err(|error| io_error(parent, &error))?;
-    let temporary = parent.join(format!(
-        ".{}.tmp-{}",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("state"),
-        std::process::id()
-    ));
-    write_private(&temporary, bytes)?;
-    fs::rename(&temporary, path).map_err(|error| io_error(path, &error))?;
+    create_private_dir_all(parent)?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("state");
+
+    let mut attempts = 0usize;
+    let temporary = loop {
+        let mut random_bytes = [0u8; 16];
+        aws_lc_rs::rand::fill(&mut random_bytes)
+            .map_err(|_| DaemonError::new("ERR_M8_DAEMON_IO", "random temp suffix unavailable"))?;
+        let candidate = parent.join(format!(".{name}.tmp-{}", hex_encode(&random_bytes)));
+        attempts = attempts.saturating_add(1);
+        match write_private(&candidate, bytes) {
+            Ok(()) => break candidate,
+            Err(error)
+                if error
+                    .detail
+                    .ends_with(&format!(": {}", std::io::ErrorKind::AlreadyExists))
+                    && attempts < MAX_TEMP_ATTEMPTS => {}
+            Err(error) => return Err(error),
+        }
+    };
+
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(io_error(path, &error));
+    }
     Ok(())
 }
 
@@ -751,5 +835,159 @@ mod tests {
         assert!(parse_peer_scope(&format!("{team}:{repo}:{authority}:{log}:")).is_err());
         assert!(parse_peer_scope(&format!("{team}:{repo}:{authority}")).is_err());
         assert!(parse_peer_scope("00:00:00:00:target").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_dir_and_file_helpers_enforce_owner_only_modes_and_refuse_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let mut suffix = [0u8; 8];
+        aws_lc_rs::rand::fill(&mut suffix).expect("random test suffix");
+        let root = std::env::temp_dir().join(format!(
+            "pqvcs-daemon-perms-{}-{}",
+            std::process::id(),
+            hex_encode(&suffix)
+        ));
+        let _ = fs::remove_dir_all(&root);
+
+        // 1. Nested private directory creation uses mode 0700.
+        let nested_dir = root.join("storage").join("nested");
+        create_private_dir_all(&nested_dir).expect("create private dir");
+        assert_eq!(
+            fs::symlink_metadata(&nested_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::symlink_metadata(root.join("storage"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+
+        // 2. Existing overly permissive directory is tightened to 0700.
+        let loose_dir = root.join("loose");
+        fs::create_dir_all(&loose_dir).unwrap();
+        fs::set_permissions(&loose_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        create_private_dir_all(&loose_dir).expect("tighten loose dir");
+        assert_eq!(
+            fs::symlink_metadata(&loose_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+
+        // 3. Symlinked directory path is refused.
+        let dir_link = root.join("dir-link");
+        symlink(&loose_dir, &dir_link).unwrap();
+        assert!(create_private_dir_all(&dir_link).is_err());
+
+        // 4. write_immutable(private = true) creates parent at 0700 and file at 0600,
+        //    preserves Ok(false) idempotency for existing regular files, and refuses symlinks.
+        let imm_path = root.join("keys").join("scope").join("0001.key");
+        assert!(write_immutable(&imm_path, b"secret-key-bytes", true).unwrap());
+        assert_eq!(
+            fs::symlink_metadata(imm_path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::symlink_metadata(&imm_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(!write_immutable(&imm_path, b"different-bytes", true).unwrap());
+        assert_eq!(fs::read(&imm_path).unwrap(), b"secret-key-bytes");
+
+        let imm_link = root.join("keys").join("scope").join("symlink.key");
+        symlink(&imm_path, &imm_link).unwrap();
+        assert!(write_immutable(&imm_link, b"overwrite", true).is_err());
+
+        // 5. write_private creates file at 0600, refuses existing files and symlinks.
+        let priv_path = root.join("private").join("secret.bin");
+        write_private(&priv_path, b"private-data").unwrap();
+        assert_eq!(
+            fs::symlink_metadata(priv_path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::symlink_metadata(&priv_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(write_private(&priv_path, b"second").is_err());
+
+        let priv_link = root.join("private").join("dangling.bin");
+        symlink(root.join("nonexistent-target"), &priv_link).unwrap();
+        assert!(write_private(&priv_link, b"via-symlink").is_err());
+        assert!(!root.join("nonexistent-target").exists());
+
+        // 6. write_private_atomic creates 0700 parent and 0600 target, updates atomically,
+        //    and leaves no orphaned temp files on success or rename error.
+        let atomic_dir = root.join("atomic");
+        let atomic_path = atomic_dir.join("operator-state.bin");
+        write_private_atomic(&atomic_path, b"state-v1").unwrap();
+        assert_eq!(
+            fs::symlink_metadata(&atomic_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::symlink_metadata(&atomic_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read(&atomic_path).unwrap(), b"state-v1");
+        write_private_atomic(&atomic_path, b"state-v2").unwrap();
+        assert_eq!(fs::read(&atomic_path).unwrap(), b"state-v2");
+        assert_eq!(
+            fs::symlink_metadata(&atomic_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        // Trigger rename failure by targeting an existing directory; temp file must be cleaned up.
+        let dir_target = atomic_dir.join("is-a-dir");
+        create_private_dir_all(&dir_target).unwrap();
+        assert!(write_private_atomic(&dir_target, b"cannot-replace-dir").is_err());
+
+        let leftovers: Vec<_> = fs::read_dir(&atomic_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "orphaned temp files: {leftovers:?}");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
