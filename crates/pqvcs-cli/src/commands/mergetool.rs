@@ -222,17 +222,34 @@ fn temp_file_name(stem: Option<&str>, role: &str, ext: Option<&str>) -> String {
     }
 }
 
-/// Validates `--tool <tool>` and `$ORD_MERGETOOL` up front without creating
-/// temporary files or mutating repository state.
-pub(crate) fn validate_tool(tool: &str) -> Result<(), CliError> {
-    let env_template = crate::env::var(MERGETOOL_ENV).ok();
+/// Validates `--tool <tool>` and `$ORD_MERGETOOL` (or optional configured
+/// `merge.tool_cmd`) up front without creating temporary files or mutating
+/// repository state.
+pub(crate) fn validate_tool(tool: &str, configured_cmd: Option<&str>) -> Result<(), CliError> {
+    let env_template = crate::env::var(MERGETOOL_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let effective_template = env_template.as_deref().or(configured_cmd);
     let dummy = MergePaths {
         base: PathBuf::from("base"),
         current: PathBuf::from("current"),
         other: PathBuf::from("other"),
         output: PathBuf::from("output"),
     };
-    let _ = build_launch_spec(tool, env_template.as_deref(), &dummy)?;
+    let _ = build_launch_spec(tool, effective_template, &dummy)?;
+    Ok(())
+}
+
+/// Validates a custom merge tool command template (`merge.tool_cmd`) without
+/// requiring `$ORD_MERGETOOL` to be set.
+pub(crate) fn validate_tool_cmd(cmd: &str) -> Result<(), CliError> {
+    let dummy = MergePaths {
+        base: PathBuf::from("base"),
+        current: PathBuf::from("current"),
+        other: PathBuf::from("other"),
+        output: PathBuf::from("output"),
+    };
+    let _ = build_launch_spec("custom", Some(cmd), &dummy)?;
     Ok(())
 }
 
@@ -511,13 +528,17 @@ fn substitute_placeholders(token: &str, paths: &MergePaths) -> (OsString, bool) 
 /// The temporary directory is always removed before this function returns.
 pub(crate) fn run_merge_tool(
     tool: &str,
+    configured_cmd: Option<&str>,
     repo_path: &[u8],
     base_bytes: &[u8],
     current_bytes: &[u8],
     other_bytes: &[u8],
     initial_output: &[u8],
 ) -> Result<Vec<u8>, CliError> {
-    let env_template = crate::env::var(MERGETOOL_ENV).ok();
+    let env_template = crate::env::var(MERGETOOL_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let effective_template = env_template.as_deref().or(configured_cmd);
     let tmp = TempMergeDir::create()?;
     let ext = safe_extension(repo_path);
     let stem = safe_stem(repo_path);
@@ -530,7 +551,7 @@ pub(crate) fn run_merge_tool(
     };
 
     // Validate the tool specification before writing temp files or spawning.
-    let spec = build_launch_spec(tool, env_template.as_deref(), &paths)?;
+    let spec = build_launch_spec(tool, effective_template, &paths)?;
 
     write_private_file(&paths.base, base_bytes)?;
     write_private_file(&paths.current, current_bytes)?;
