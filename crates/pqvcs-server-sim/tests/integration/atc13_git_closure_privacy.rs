@@ -1,26 +1,8 @@
 //! AT-C13 metadata privacy composition coverage for Git closure admission (M4 task 4.20).
 
-use crate::common::git_closure_privacy::{
-    input, metadata, object, prepared, prestate, PromotionState,
-};
+use crate::common::git_closure_privacy::{finish, input, metadata, object, prepared, prestate};
 use pqvcs_server_core::metadata_admission::{Origin, PathChange, Reason, Use};
-use pqvcs_server_core::{
-    admit_git_closure_privacy, GitBodyMode, GitClosureObjectKind, GitClosurePrivacyErrorKind,
-};
-
-fn finish(
-    request: &pqvcs_server_core::GitClosurePrivacyInput<'_>,
-) -> (
-    Result<pqvcs_server_core::GitClosureAdmission, pqvcs_server_core::GitClosurePrivacyError>,
-    PromotionState,
-) {
-    let result = admit_git_closure_privacy(request);
-    let mut promotion = PromotionState::default();
-    if let Ok(admission) = result.as_ref() {
-        promotion.promote(admission);
-    }
-    (result, promotion)
-}
+use pqvcs_server_core::{GitBodyMode, GitClosureObjectKind, GitClosurePrivacyErrorKind};
 
 // Feature: m4-server-core, AT-C13: metadata-only Git closure positive admits and can promote
 #[test]

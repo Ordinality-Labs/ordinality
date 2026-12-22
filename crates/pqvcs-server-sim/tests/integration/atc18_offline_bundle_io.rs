@@ -118,13 +118,7 @@ impl OfflineBundleChunkSink for SimFsSpool {
 }
 
 impl OfflineBundleExportSpool for SimFsSpool {
-    fn sync_data(&mut self) -> Result<(), StorageFailure> {
-        if !self.created_temporary {
-            self.fs.create_exclusive(&self.temporary, &self.staged)?;
-            self.created_temporary = true;
-        }
-        self.fs.sync_dir(&self.temporary.parent())
-    }
+    crate::common::storage::delegate_sync_data!();
 
     fn staged_len(&mut self) -> Result<u64, StorageFailure> {
         u64::try_from(self.staged.len()).map_err(|_| StorageFailure::BoundsExceeded)
