@@ -25,14 +25,17 @@
 //! Signature_File or its signature bytes are never an identifier (E1,
 //! Requirement 7.5): anyone can make another valid `.pqsig` for one statement.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io::Read;
+use std::sync::{Arc, PoisonError, RwLock};
 
+use crate::crypto::sign::{verify_with_bytes, ParsedVerifyKey, VerifyScratch};
 use crate::crypto::{default_backend, KeyId, KeyPair, Profile, PublicKey, SigAlgorithm, Signature};
 use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};
 use crate::error::{ArtifactError, DecodeError, KernelError, SigError};
 use crate::hash::{digests_reader, HashAlgorithm, ObjectId};
-use crate::record::{verify_payload, Payload, Signable, SignedHeader, SignedRecord};
+use crate::record::{Payload, Signable, SignedHeader, SignedRecord};
 
 /// Longest artifact name or other claim, in bytes (Requirement 6.6).
 pub const MAX_CLAIM_LEN: usize = 4096;
@@ -331,6 +334,38 @@ impl SignatureFile {
     }
 }
 
+struct DecodedSignatureFile<'a> {
+    payload: &'a [u8],
+    alg: SigAlgorithm,
+    signature: &'a [u8],
+    statement: Payload<ArtifactStatement>,
+}
+
+/// Decodes a `.pqsig` container and its `Payload<ArtifactStatement>` in a
+/// single pass, checking that the container's algorithm ID equals the header's
+/// (Requirement 7.2).
+fn decode_signature_file_parts(bytes: &[u8]) -> Result<DecodedSignatureFile<'_>, DecodeError> {
+    let mut d = Decoder::new(bytes, SignatureFile::TAG)?;
+    let payload = d.bytes()?;
+    let alg_id = d.bytes()?;
+    let signature = d.bytes()?;
+    d.finish()?;
+    let bad_alg = DecodeError::InvalidValue {
+        field: "signature algorithm id",
+    };
+    let alg = SigAlgorithm::from_id(alg_id).ok_or(bad_alg.clone())?;
+    let statement = Payload::<ArtifactStatement>::decode(payload)?;
+    if statement.header.alg != alg {
+        return Err(bad_alg);
+    }
+    Ok(DecodedSignatureFile {
+        payload,
+        alg,
+        signature,
+        statement,
+    })
+}
+
 impl Canonical for SignatureFile {
     const TAG: DomainTag = DomainTag::ARTIFACT_SIG_FILE;
 
@@ -346,23 +381,11 @@ impl Canonical for SignatureFile {
     /// checks), and requires the container's algorithm ID to equal the
     /// header's (Requirement 7.2).
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut d = Decoder::new(bytes, Self::TAG)?;
-        let payload = d.bytes()?;
-        let alg_id = d.bytes()?;
-        let signature = d.bytes()?;
-        d.finish()?;
-        let bad_alg = DecodeError::InvalidValue {
-            field: "signature algorithm id",
-        };
-        let alg = SigAlgorithm::from_id(alg_id).ok_or(bad_alg.clone())?;
-        let statement = Payload::<ArtifactStatement>::decode(payload)?;
-        if statement.header.alg != alg {
-            return Err(bad_alg);
-        }
+        let decoded = decode_signature_file_parts(bytes)?;
         Ok(Self {
             signed: SignedRecord::from_parts(
-                payload.to_vec(),
-                Signature::new(alg, signature.to_vec()),
+                decoded.payload.to_vec(),
+                Signature::new(decoded.alg, decoded.signature.to_vec()),
             ),
         })
     }
@@ -423,6 +446,121 @@ pub fn read_signature_file(r: &mut dyn Read) -> Result<Vec<u8>, ArtifactError> {
     Ok(bytes)
 }
 
+/// Per-worker reusable verification scratch state for [`ArtifactVerifier`].
+///
+/// Under `mldsa-context`, this holds one `EVP_MD_CTX` reused across all
+/// ML-DSA-87 verifications performed on a single worker thread.
+#[derive(Debug)]
+pub struct ArtifactVerifyScratch {
+    inner: VerifyScratch,
+}
+
+impl ArtifactVerifyScratch {
+    /// Allocates reusable verification scratch state for one worker thread.
+    pub fn new() -> Result<Self, SigError> {
+        Ok(Self {
+            inner: VerifyScratch::new()?,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct CachedVerifyKey {
+    public_key: PublicKey,
+    parsed: Arc<ParsedVerifyKey>,
+}
+
+/// Reusable, thread-safe (`Send + Sync`) artifact verifier that caches parsed
+/// cryptographic verification handles for verified pinned signer keys.
+///
+/// Share one [`ArtifactVerifier`] across worker threads and allocate one
+/// [`ArtifactVerifyScratch`] per worker thread to avoid repeated key parsing
+/// and `EVP_MD_CTX` allocation during multi-file verification.
+#[derive(Debug, Default)]
+pub struct ArtifactVerifier {
+    keys: RwLock<HashMap<KeyId, CachedVerifyKey>>,
+}
+
+impl ArtifactVerifier {
+    /// Creates an empty verifier with no cached signer keys.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of verified pinned signer keys currently cached.
+    pub fn cached_key_count(&self) -> usize {
+        self.keys
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// Verifies a Signature_File against `artifact`, allocating a temporary
+    /// [`ArtifactVerifyScratch`] for this call while reusing cached parsed keys.
+    ///
+    /// Preserves the exact nine ordered checks of [`verify_artifact`].
+    pub fn verify(
+        &self,
+        sig_file: &[u8],
+        artifact: &mut dyn Read,
+        opts: &VerifyOptions<'_>,
+    ) -> Result<VerifiedArtifact, ArtifactError> {
+        let mut scratch = ArtifactVerifyScratch::new().map_err(ArtifactError::BadSignature)?;
+        self.verify_with_scratch(&mut scratch, sig_file, artifact, opts)
+    }
+
+    /// Verifies a Signature_File against `artifact` using the caller's
+    /// per-worker `scratch` and this verifier's parsed-key cache.
+    ///
+    /// Preserves the exact nine ordered checks of [`verify_artifact`].
+    pub fn verify_with_scratch(
+        &self,
+        scratch: &mut ArtifactVerifyScratch,
+        sig_file: &[u8],
+        artifact: &mut dyn Read,
+        opts: &VerifyOptions<'_>,
+    ) -> Result<VerifiedArtifact, ArtifactError> {
+        verify_artifact_core(sig_file, artifact, opts, Some((self, scratch)))
+    }
+
+    /// Verifies signature bytes for a pinned signer key, reusing a cached
+    /// [`ParsedVerifyKey`] only when the full [`PublicKey`] matches identically.
+    ///
+    /// Newly parsed keys are cached only after signature verification succeeds.
+    fn verify_pinned_signature(
+        &self,
+        scratch: &mut ArtifactVerifyScratch,
+        signer: &PublicKey,
+        key_id: KeyId,
+        payload: &[u8],
+        alg: SigAlgorithm,
+        sig_bytes: &[u8],
+    ) -> Result<(), ArtifactError> {
+        let cached = {
+            let guard = self.keys.read().unwrap_or_else(PoisonError::into_inner);
+            guard
+                .get(&key_id)
+                .filter(|entry| entry.public_key == *signer)
+                .map(|entry| Arc::clone(&entry.parsed))
+        };
+        if let Some(parsed) = cached {
+            return parsed
+                .verify_signature_bytes(&mut scratch.inner, payload, alg, sig_bytes)
+                .map_err(ArtifactError::BadSignature);
+        }
+        let parsed = Arc::new(ParsedVerifyKey::from_public_key(signer));
+        parsed
+            .verify_signature_bytes(&mut scratch.inner, payload, alg, sig_bytes)
+            .map_err(ArtifactError::BadSignature)?;
+        let mut guard = self.keys.write().unwrap_or_else(PoisonError::into_inner);
+        guard.entry(key_id).or_insert_with(|| CachedVerifyKey {
+            public_key: signer.clone(),
+            parsed,
+        });
+        Ok(())
+    }
+}
+
 /// Verifies a Signature_File against the artifact read from `artifact`.
 ///
 /// Checks, in this order, stopping at the first failure:
@@ -436,8 +574,8 @@ pub fn read_signature_file(r: &mut dyn Read) -> Result<Vec<u8>, ArtifactError> {
 ///    ([`ArtifactError::ProfileMismatch`]);
 /// 5. an RFC 10073 signature needs this build's context-string capability
 ///    ([`ArtifactError::UnsupportedInThisBuild`], Requirement 11.4);
-/// 6. M1's [`verify_payload`] passes, with its strict DER rules for the ECDSA
-///    half ([`ArtifactError::BadSignature`]);
+/// 6. the signature verifies under the signer's key, with strict DER rules for
+///    the ECDSA half ([`ArtifactError::BadSignature`]);
 /// 7. one read of the artifact gives the statement's length
 ///    ([`ArtifactError::LengthMismatch`]) and digest
 ///    ([`ArtifactError::DigestMismatch`]);
@@ -456,6 +594,15 @@ pub fn verify_artifact(
     artifact: &mut dyn Read,
     opts: &VerifyOptions<'_>,
 ) -> Result<VerifiedArtifact, ArtifactError> {
+    verify_artifact_core(sig_file, artifact, opts, None)
+}
+
+fn verify_artifact_core(
+    sig_file: &[u8],
+    artifact: &mut dyn Read,
+    opts: &VerifyOptions<'_>,
+    cached: Option<(&ArtifactVerifier, &mut ArtifactVerifyScratch)>,
+) -> Result<VerifiedArtifact, ArtifactError> {
     // 1.
     if opts.pins.is_empty() {
         return Err(ArtifactError::NoPins);
@@ -464,8 +611,12 @@ pub fn verify_artifact(
     if sig_file.len() > MAX_SIGNATURE_FILE_LEN {
         return Err(ArtifactError::TooLarge);
     }
-    let file = SignatureFile::decode(sig_file).map_err(ArtifactError::Malformed)?;
-    let Payload { header, record } = file.statement().map_err(ArtifactError::Malformed)?;
+    let DecodedSignatureFile {
+        payload,
+        alg,
+        signature: signature_bytes,
+        statement: Payload { header, record },
+    } = decode_signature_file_parts(sig_file).map_err(ArtifactError::Malformed)?;
     // 3.
     let key_id = record.signer.key_id();
     if !opts.pins.contains(&key_id) {
@@ -480,23 +631,34 @@ pub fn verify_artifact(
         });
     }
     // 5.
-    let alg = file.signed.signature.alg();
     if alg == SigAlgorithm::CompositeMlDsa87EcdsaP384 && !default_backend().supports_context() {
         return Err(ArtifactError::UnsupportedInThisBuild { alg });
     }
-    // 6.
-    verify_payload(
-        ArtifactStatement::TAG,
-        profile,
-        &record.signer,
-        &file.signed.payload,
-        &file.signed.signature,
-    )
-    .map_err(|e| match e {
-        KernelError::Signature(e) => ArtifactError::BadSignature(e),
-        KernelError::Decode(e) => ArtifactError::Malformed(e),
-        _ => ArtifactError::BadSignature(SigError::Malformed),
-    })?;
+    // 6. Step 2 already checked the domain tag, header algorithm/profile
+    // consistency, container algorithm match, and signer-key header binding;
+    // step 4 checked the configured profile.
+    match cached {
+        Some((verifier, scratch)) => {
+            verifier.verify_pinned_signature(
+                scratch,
+                &record.signer,
+                key_id,
+                payload,
+                alg,
+                signature_bytes,
+            )?;
+        }
+        None => {
+            verify_with_bytes(
+                default_backend(),
+                &record.signer,
+                payload,
+                alg,
+                signature_bytes,
+            )
+            .map_err(ArtifactError::BadSignature)?;
+        }
+    }
     // 7.
     let statement_alg = record.digest.alg();
     let pin_alg = opts
@@ -549,7 +711,7 @@ pub fn verify_artifact(
             return Err(ArtifactError::DigestNotPinned);
         }
     }
-    let statement_id = ObjectId::of_encoded(statement_alg, &file.signed.payload);
+    let statement_id = ObjectId::of_encoded(statement_alg, payload);
     Ok(VerifiedArtifact {
         key_id,
         profile,
@@ -859,5 +1021,211 @@ mod backend_tests {
             ),
             Err(ArtifactError::RunMismatch)
         ));
+    }
+
+    #[test]
+    fn artifact_verifier_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<ArtifactVerifier>();
+    }
+
+    #[test]
+    fn artifact_verifier_reuses_parsed_keys_and_rejects_tampering() {
+        for profile in [Profile::Default, Profile::Strict] {
+            let key = KeyPair::generate(profile).unwrap();
+            let other = KeyPair::generate(profile).unwrap();
+            let data1 = b"artifact one payload";
+            let data2 = b"artifact two payload";
+            let (d1, l1) =
+                ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data1[..]).unwrap();
+            let (d2, l2) =
+                ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data2[..]).unwrap();
+            let sig1 =
+                SignatureFile::sign(&key, d1.clone(), l1, Claims::new(10).with_name("one.bin"))
+                    .unwrap()
+                    .encode()
+                    .unwrap();
+            let sig2 = SignatureFile::sign(&key, d2, l2, Claims::new(20).with_name("two.bin"))
+                .unwrap()
+                .encode()
+                .unwrap();
+            let other_sig =
+                SignatureFile::sign(&other, d1, l1, Claims::new(30).with_name("one.bin"))
+                    .unwrap()
+                    .encode()
+                    .unwrap();
+
+            let pins = [key.key_id()];
+            let opts1 = VerifyOptions {
+                pins: &pins,
+                profile: None,
+                digest_pin: None,
+                expected_name: b"one.bin",
+                expected_repo: None,
+                expected_revision: None,
+                expected_tag: None,
+                expected_run: None,
+            };
+            let opts2 = VerifyOptions {
+                expected_name: b"two.bin",
+                ..opts1
+            };
+
+            // A tampered signature on a fresh verifier is rejected and not cached.
+            let mut tampered = sig1.clone();
+            *tampered.last_mut().unwrap() ^= 0x01;
+            let fresh = ArtifactVerifier::new();
+            assert!(matches!(
+                fresh.verify(&tampered, &mut &data1[..], &opts1),
+                Err(ArtifactError::BadSignature(_))
+            ));
+            assert_eq!(fresh.cached_key_count(), 0);
+
+            // An unpinned signer key is rejected and not cached.
+            assert!(matches!(
+                fresh.verify(&other_sig, &mut &data1[..], &opts1),
+                Err(ArtifactError::KeyNotPinned { signer }) if signer == other.key_id()
+            ));
+            assert_eq!(fresh.cached_key_count(), 0);
+
+            // Repeated valid verifications with the same pinned signer reuse the cached key.
+            let mut scratch = ArtifactVerifyScratch::new().unwrap();
+            let v1 = fresh
+                .verify_with_scratch(&mut scratch, &sig1, &mut &data1[..], &opts1)
+                .unwrap();
+            assert_eq!(fresh.cached_key_count(), 1);
+            let v1_direct = verify_artifact(&sig1, &mut &data1[..], &opts1).unwrap();
+            assert_eq!(v1, v1_direct);
+
+            let v2 = fresh
+                .verify_with_scratch(&mut scratch, &sig2, &mut &data2[..], &opts2)
+                .unwrap();
+            assert_eq!(fresh.cached_key_count(), 1);
+            let v2_direct = verify_artifact(&sig2, &mut &data2[..], &opts2).unwrap();
+            assert_eq!(v2, v2_direct);
+
+            // Tampered signature is still rejected even when the signer's key is cached.
+            assert!(matches!(
+                fresh.verify_with_scratch(&mut scratch, &tampered, &mut &data1[..], &opts1),
+                Err(ArtifactError::BadSignature(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn artifact_verifier_checks_full_public_key_equality_before_cache_reuse() {
+        let key_a = KeyPair::generate(Profile::Default).unwrap();
+        let key_b = KeyPair::generate(Profile::Default).unwrap();
+        let data = b"collision guard payload";
+        let (digest, length) =
+            ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
+        let sig_a = SignatureFile::sign(&key_a, digest, length, Claims::new(1).with_name("a.bin"))
+            .unwrap()
+            .encode()
+            .unwrap();
+
+        // Seed the cache with key_b's PublicKey stored under key_a's KeyId.
+        let verifier = ArtifactVerifier::new();
+        {
+            let mut guard = verifier.keys.write().unwrap();
+            guard.insert(
+                key_a.key_id(),
+                CachedVerifyKey {
+                    public_key: key_b.public().clone(),
+                    parsed: Arc::new(ParsedVerifyKey::from_public_key(key_b.public())),
+                },
+            );
+        }
+
+        let pins = [key_a.key_id()];
+        let opts = VerifyOptions {
+            pins: &pins,
+            profile: None,
+            digest_pin: None,
+            expected_name: b"a.bin",
+            expected_repo: None,
+            expected_revision: None,
+            expected_tag: None,
+            expected_run: None,
+        };
+
+        // Full PublicKey equality fails on the mismatched cache entry, so verification
+        // parses key_a fresh and verifies legitimately.
+        let verified = verifier.verify(&sig_a, &mut &data[..], &opts).unwrap();
+        assert_eq!(verified.key_id, key_a.key_id());
+
+        // Tampered signature still fails.
+        let mut tampered = sig_a;
+        *tampered.last_mut().unwrap() ^= 0x01;
+        assert!(matches!(
+            verifier.verify(&tampered, &mut &data[..], &opts),
+            Err(ArtifactError::BadSignature(_))
+        ));
+    }
+
+    #[test]
+    fn artifact_verifier_supports_concurrent_scoped_threads() {
+        let composite_key = KeyPair::generate(Profile::Default).unwrap();
+        let strict_key = KeyPair::generate(Profile::Strict).unwrap();
+        let pins = [composite_key.key_id(), strict_key.key_id()];
+
+        let items: Vec<(String, Vec<u8>, Vec<u8>)> = (0..16)
+            .map(|i| {
+                let name = format!("file-{i:02}.bin");
+                let data = vec![u8::try_from(i).unwrap(); 1024 + i * 17];
+                let (digest, length) =
+                    ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
+                let key = if i % 2 == 0 {
+                    &composite_key
+                } else {
+                    &strict_key
+                };
+                let sig = SignatureFile::sign(
+                    key,
+                    digest,
+                    length,
+                    Claims::new(1000 + u64::try_from(i).unwrap()).with_name(name.as_bytes()),
+                )
+                .unwrap()
+                .encode()
+                .unwrap();
+                (name, data, sig)
+            })
+            .collect();
+
+        let verifier = ArtifactVerifier::new();
+        let mut results: Vec<Option<VerifiedArtifact>> = vec![None; items.len()];
+        std::thread::scope(|scope| {
+            for (in_chunk, out_chunk) in items.chunks(4).zip(results.chunks_mut(4)) {
+                let verifier = &verifier;
+                let pins = &pins;
+                scope.spawn(move || {
+                    let mut scratch = ArtifactVerifyScratch::new().unwrap();
+                    for ((name, data, sig), slot) in in_chunk.iter().zip(out_chunk.iter_mut()) {
+                        let opts = VerifyOptions {
+                            pins,
+                            profile: None,
+                            digest_pin: None,
+                            expected_name: name.as_bytes(),
+                            expected_repo: None,
+                            expected_revision: None,
+                            expected_tag: None,
+                            expected_run: None,
+                        };
+                        *slot = Some(
+                            verifier
+                                .verify_with_scratch(&mut scratch, sig, &mut &data[..], &opts)
+                                .unwrap(),
+                        );
+                    }
+                });
+            }
+        });
+
+        assert_eq!(verifier.cached_key_count(), 2);
+        for ((name, _, _), verified) in items.iter().zip(results) {
+            let v = verified.unwrap();
+            assert_eq!(v.claims.name.as_deref(), Some(name.as_bytes()));
+        }
     }
 }
