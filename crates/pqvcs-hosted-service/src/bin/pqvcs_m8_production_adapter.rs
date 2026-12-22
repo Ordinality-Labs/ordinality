@@ -22,7 +22,7 @@ use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_net::{HostedScope as WireScope, PeerRole};
-use pqvcs_server_core::hosted_enrollment::{HostedRepositoryIdentity, HostedScope as CoreScope};
+use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope as CoreScope};
 use serde_json::{json, Map, Value};
 
 use m8_adapter::common::{
