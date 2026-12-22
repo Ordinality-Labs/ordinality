@@ -400,6 +400,17 @@ if [[ -n "$ci_shard" ]]; then
         echo "--ci-shard requires --evidence-dir <dir> or PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR." >&2
         exit 2
     fi
+    extract_dir=""
+    archive_extracted=""
+    if [[ -n "$archive_file" ]]; then
+        if [[ ! -f "$archive_file" ]]; then
+            echo "Nextest archive not found: $archive_file" >&2
+            exit 1
+        fi
+        extract_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+        extract_dir="$(mktemp -d "${extract_base%/}/nextest-extract-XXXXXX")"
+        trap 'rm -rf "$extract_dir"' EXIT
+    fi
     # Swatinem/rust-cache removes config.json from sparse registry indices.
     # Restore it before probing offline metadata so warm shard caches skip fetching.
     cargo_home="${CARGO_HOME:-$HOME/.cargo}"
@@ -415,18 +426,41 @@ if [[ -n "$ci_shard" ]]; then
     # Probe offline metadata first so warm shard caches skip fetching.
     if cargo metadata --format-version 1 --locked --all-features --offline >/dev/null 2>&1; then
         printf '\033[36m==> offline cargo metadata cache warm; skipping cargo fetch\033[0m\n'
+    elif [[ -n "$archive_file" && "$ci_shard" != "1" ]]; then
+        if list_json="$(cargo nextest list --archive-file "$archive_file" --extract-to "$extract_dir" --workspace-remap "$PWD" --message-format json --partition "count:${ci_shard}/4")"; then
+            archive_extracted=1
+            if printf '%s' "$list_json" | "$python" -c '
+import json, sys
+data = json.load(sys.stdin)
+for suite_name, suite in (data.get("rust-suites") or {}).items():
+    if suite.get("status") != "listed":
+        continue
+    pkg = suite.get("package-name") or ""
+    binary_id = suite.get("binary-id") or suite_name
+    if pkg != "pqvcs-build-firewall" and binary_id != "pqvcs-build-firewall" and not binary_id.startswith("pqvcs-build-firewall::"):
+        continue
+    for tc in (suite.get("testcases") or {}).values():
+        fm = tc.get("filter-match") or {}
+        if fm.get("status") == "matches":
+            sys.exit(0)
+sys.exit(1)
+'; then
+                step "fetch locked dependencies for offline tests" cargo fetch --locked
+            else
+                printf '\033[36m==> shard %s/4 has no pqvcs-build-firewall tests; skipping cargo fetch\033[0m\n' "$ci_shard"
+            fi
+        else
+            step "fetch locked dependencies for offline tests" cargo fetch --locked
+        fi
     else
         step "fetch locked dependencies for offline tests" cargo fetch --locked
     fi
     if [[ -n "$archive_file" ]]; then
-        if [[ ! -f "$archive_file" ]]; then
-            echo "Nextest archive not found: $archive_file" >&2
-            exit 1
+        if [[ -n "$archive_extracted" ]]; then
+            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --extracted-archive-dir "$extract_dir" --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+        else
+            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         fi
-        extract_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
-        extract_dir="$(mktemp -d "${extract_base%/}/nextest-extract-XXXXXX")"
-        trap 'rm -rf "$extract_dir"' EXIT
-        step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         if [[ "$ci_shard" == "1" ]]; then
             step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals --extracted-archive-dir "$extract_dir" --write-evidence "$target_evidence_dir"
         fi
