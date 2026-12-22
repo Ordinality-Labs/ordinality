@@ -19,6 +19,11 @@ commands, and preview limitations.
 - [Git colocation user guide](m3/README.md) — running `ord` alongside `.git`,
   export and import behavior, drift and parked commits, line endings,
   submodules, sparse checkouts, and documented Git differences.
+- [Revision integration and conflict resolution guide](guides/integration-and-conflicts.md) —
+  `ord rebase`, `ord merge`, `ord duplicate`, and `ord resolve` workflows.
+- [Proof bundles and local hosted-policy guide](guides/proofs-and-hosted.md) —
+  `ord proof` creation, warrants, offline verification, and strictly local
+  `ord hosted` configuration.
 - [Signing CLI user guide](onramp/README.md) — signing and verifying release
   files and CI artifacts with `pqvcs-sign`.
 - [GitHub Action source and usage](../actions/sign/README.md) — source-available
@@ -73,6 +78,9 @@ automation and compatibility manifests.
 - `docs/m8/` — wire compatibility matrices, qualification case registries, and
   compatibility manifests ([overview](m8/README.md),
   [wire compatibility](m8/wire-compatibility.md)).
+- `docs/m9/` — draft integration rehearsal, workspace and switching-surface
+  specification ([requirements](m9/requirements.md), [design](m9/design.md),
+  [tasks](m9/tasks.md)).
 - `docs/agent-context/` — workspace architecture and contributor conventions
   ([architecture](agent-context/architecture.md),
   [conventions](agent-context/conventions.md)).

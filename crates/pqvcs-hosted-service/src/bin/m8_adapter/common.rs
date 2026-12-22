@@ -3,6 +3,7 @@ use std::env;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest::{digest, SHA384};
@@ -27,8 +28,8 @@ use pqvcs_hosted_store::transaction::{
     FencedCommitReceipt, FencedTransactionStore, TransactionCoverage,
 };
 use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_enrollment::HostedScope as CoreScope;
+use pqvcs_server_error::StorageFailure;
+use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 use serde_json::{json, Map, Value};
 
 use super::unsupported;
@@ -375,6 +376,55 @@ pub(crate) fn tls_trust(
     })
 }
 
+const MAX_CACHED_TLS_CLIENTS: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct TlsClientCacheKey {
+    endpoint: SocketAddr,
+    binding_id: String,
+    logical_id: String,
+    role: u8,
+    identity: String,
+    service_identity: String,
+    secret_file: PathBuf,
+    certificate_chain_der: Vec<PathBuf>,
+    private_key_pkcs8_der: PathBuf,
+    root_certificates_der: Vec<PathBuf>,
+    service_leaf_digests: BTreeSet<[u8; 48]>,
+    revoked_leaf_digests: BTreeSet<[u8; 48]>,
+}
+
+impl TlsClientCacheKey {
+    fn from_bindings(
+        binding: &TlsClientBinding,
+        endpoint: SocketAddr,
+        server_binding: &TlsClientBinding,
+    ) -> Self {
+        Self {
+            endpoint,
+            binding_id: binding.binding_id.clone(),
+            logical_id: binding.logical_id.clone(),
+            role: match binding.role {
+                PeerRole::Client => 0,
+                PeerRole::Operator => 1,
+            },
+            identity: binding.identity.clone(),
+            service_identity: server_binding.service_identity.clone(),
+            secret_file: binding.secret_file.clone(),
+            certificate_chain_der: binding.certificate_chain_der.clone(),
+            private_key_pkcs8_der: binding.private_key_pkcs8_der.clone(),
+            root_certificates_der: binding.root_certificates_der.clone(),
+            service_leaf_digests: server_binding.service_leaf_digests.clone(),
+            revoked_leaf_digests: binding.revoked_leaf_digests.clone(),
+        }
+    }
+}
+
+fn tls_client_cache() -> &'static Mutex<BTreeMap<TlsClientCacheKey, TlsClient>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<TlsClientCacheKey, TlsClient>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
 pub(crate) fn tls_client(
     binding: &TlsClientBinding,
     endpoint: SocketAddr,
@@ -389,6 +439,16 @@ pub(crate) fn tls_client_for_server(
     server_binding: &TlsClientBinding,
     wrong_service_pin: bool,
 ) -> Result<TlsClient, String> {
+    let cacheable = !wrong_service_pin && !binding.negative_control;
+    let cache_key =
+        cacheable.then(|| TlsClientCacheKey::from_bindings(binding, endpoint, server_binding));
+    if let Some(key) = &cache_key {
+        if let Ok(cache) = tls_client_cache().lock() {
+            if let Some(cached) = cache.get(key) {
+                return Ok(cached.with_fresh_observations());
+            }
+        }
+    }
     let secret = read_runtime_file(&binding.secret_file, true, "secretFile")?;
     if secret.len() < 32 || secret.len() > 256 {
         return error(
@@ -402,14 +462,23 @@ pub(crate) fn tls_client_for_server(
     };
     let material = load_tls_material(binding)?;
     let trust = tls_trust(binding, server_binding, wrong_service_pin)?;
-    TlsClient::new(
+    let client = TlsClient::new(
         endpoint,
         credential,
         &material,
         trust,
         &server_binding.service_identity,
     )
-    .map_err(|error| format!("ERR_M8_ADAPTER_PREREQUISITE: TLS client pin invalid: {error}"))
+    .map_err(|error| format!("ERR_M8_ADAPTER_PREREQUISITE: TLS client pin invalid: {error}"))?;
+    if let Some(key) = cache_key {
+        if let Ok(mut cache) = tls_client_cache().lock() {
+            if cache.len() >= MAX_CACHED_TLS_CLIENTS {
+                cache.clear();
+            }
+            cache.insert(key, client.clone());
+        }
+    }
+    Ok(client.with_fresh_observations())
 }
 
 pub(crate) fn endpoint_record_fact(logical_id: &str, record: &EndpointRecord) -> String {

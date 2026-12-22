@@ -176,15 +176,15 @@ pub const PRODUCTION_REFUSAL_TESTS: &[PinnedRefusalTest] = &[
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {
-        test_id: "pqvcs-server-core::pqvcs_server_core$differential_harness::tests::production_compile_refuses_simulation_case_provenance",
+        test_id: "pqvcs-server-governance::pqvcs_server_governance$differential_harness::tests::production_compile_refuses_simulation_case_provenance",
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {
-        test_id: "pqvcs-server-core::pqvcs_server_core$differential_harness::tests::production_profile_refuses_simulation_comparator_before_scan",
+        test_id: "pqvcs-server-governance::pqvcs_server_governance$differential_harness::tests::production_profile_refuses_simulation_comparator_before_scan",
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {
-        test_id: "pqvcs-server-core::pqvcs_server_core$differential_harness::tests::production_profile_refuses_simulation_selected_provider_before_scan",
+        test_id: "pqvcs-server-governance::pqvcs_server_governance$differential_harness::tests::production_profile_refuses_simulation_selected_provider_before_scan",
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {

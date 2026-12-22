@@ -36,11 +36,11 @@
 
 use std::collections::BTreeSet;
 
-use pqvcs_server_core::change_proof::{sha384, PCC_MAX_BYTES, STRICT_PROFILE};
-use pqvcs_server_core::offline_bundle::{
+use pqvcs_server_proofs::change_proof::{sha384, PCC_MAX_BYTES, STRICT_PROFILE};
+use pqvcs_server_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
-use pqvcs_server_core::witness_intake_reconciliation::MAX_ORIGIN_BYTES;
+use pqvcs_server_proofs::witness_intake_reconciliation::MAX_ORIGIN_BYTES;
 use serde_json::Value;
 
 use crate::json_util::{count_u64, shape};
