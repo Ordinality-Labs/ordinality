@@ -51,7 +51,14 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
     let text = match &args.path {
-        None => key_report(&repo)?,
+        None => {
+            if crate::git::colocate::is_colocated(&repo) {
+                if let Ok(idx) = open_index(&repo) {
+                    crate::git::import::warn_if_git_stale(&repo, &idx);
+                }
+            }
+            key_report(&repo)?
+        }
         Some(path) => path_report(&repo, ctx.work_dir(), path, args.revision.as_deref(), limit)?,
     };
     print(&text)
@@ -119,6 +126,7 @@ fn path_report(
 ) -> Result<String, CliError> {
     let names = tree_path::repo_names(repo.root(), cwd, path)?;
     let idx = open_index(repo)?;
+    crate::git::import::warn_if_git_stale(repo, &idx);
     let mut listing = Listing::open(repo, &idx, warn_unreadable_key)?;
     let mut out = String::new();
     let mut id = match revision {
