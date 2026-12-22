@@ -2,19 +2,22 @@
 # Path-scoping classifier shared by GitHub Actions and local Git hooks.
 # Decides whether changed files can affect Rust checks (rust), dependency /
 # build-firewall / policy checks (deps), GitHub Actions workflows/actions
-# (actions), action SHA pin validation (action_pins), or automation / hook
-# scripts (automation). Fails open when the diff cannot be read or classified
-# so a checkout or history problem never becomes a silent skipped check.
+# (actions), action SHA pin validation (action_pins), automation / hook
+# scripts (automation), or the actions/sign composite smoke test (sign_action).
+# Fails open when the diff cannot be read or classified so a checkout or
+# history problem never becomes a silent skipped check.
 #
 # Modes:
 #   scripts/ci-scope.sh [--mode check|codeql]
-#                                       GitHub Actions mode (writes rust=<bool> and
-#                                       actions=<bool> to GITHUB_OUTPUT; in check mode,
-#                                       deps=true promotes rust=true so policy checks run)
+#                                       GitHub Actions mode (writes rust=<bool>,
+#                                       actions=<bool>, and sign_action=<bool> to
+#                                       GITHUB_OUTPUT; in check mode, deps=true
+#                                       promotes rust=true so policy checks run)
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
 #                                       Reads newline-delimited paths from stdin and prints
 #                                       rust=<bool>, deps=<bool>, actions=<bool>,
-#                                       action_pins=<bool>, and automation=<bool> to stdout.
+#                                       action_pins=<bool>, automation=<bool>, and
+#                                       sign_action=<bool> to stdout.
 set -euo pipefail
 
 mode="${SCOPE_MODE:-check}"
@@ -71,6 +74,7 @@ classify_paths() {
     actions=true
     action_pins=true
     automation=true
+    sign_action=true
 
     if [[ -z "$changed" ]]; then
         return 0
@@ -82,6 +86,7 @@ classify_paths() {
     actions=false
     action_pins=false
     automation=false
+    sign_action=false
     while IFS= read -r path; do
         path="${path%$'\r'}"
         [[ -z "${path//[[:space:]]/}" ]] && continue
@@ -138,6 +143,11 @@ classify_paths() {
                 deps=true
                 ;;
         esac
+        case "$path" in
+            actions/sign/*|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml)
+                sign_action=true
+                ;;
+        esac
     done <<< "$changed"
 
     if [[ "$saw_path" != true ]]; then
@@ -146,6 +156,7 @@ classify_paths() {
         actions=true
         action_pins=true
         automation=true
+        sign_action=true
     fi
 }
 
@@ -158,8 +169,9 @@ if [[ "$classify_stdin" == true ]]; then
         actions=true
         action_pins=true
         automation=true
+        sign_action=true
     fi
-    printf 'rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\n' "$rust" "$deps" "$actions" "$action_pins" "$automation"
+    printf 'rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nsign_action=%s\n' "$rust" "$deps" "$actions" "$action_pins" "$automation" "$sign_action"
     exit 0
 fi
 
@@ -206,6 +218,7 @@ resolve_main_push_base() {
 rust=true
 deps=true
 actions=true
+sign_action=true
 if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; then
     changed=""
     can_diff=true
@@ -269,6 +282,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         rust=true
         deps=true
         actions=true
+        sign_action=true
     else
         classify_paths "$changed"
     fi
@@ -279,6 +293,7 @@ if [[ "$mode" == "check" && "$deps" == "true" ]]; then
     gha_rust=true
 fi
 
-echo "Changed scope (mode=$mode): rust=$gha_rust actions=$actions"
+echo "Changed scope (mode=$mode): rust=$gha_rust actions=$actions sign_action=$sign_action"
 echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
 echo "actions=$actions" >> "$GITHUB_OUTPUT"
+echo "sign_action=$sign_action" >> "$GITHUB_OUTPUT"

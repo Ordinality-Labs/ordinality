@@ -312,6 +312,7 @@ class GitHooksTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "true",
+                "sign_action": "false",
             },
         )
         self.assertEqual(
@@ -330,6 +331,7 @@ class GitHooksTest(unittest.TestCase):
                 "actions": "false",
                 "action_pins": "false",
                 "automation": "true",
+                "sign_action": "false",
             },
         )
         for m8_lab_path in (
@@ -344,6 +346,7 @@ class GitHooksTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "sign_action": "false",
                 },
             )
         for ci_runner_path in (
@@ -361,6 +364,7 @@ class GitHooksTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "sign_action": "false",
                 },
             )
         self.assertEqual(
@@ -383,6 +387,7 @@ class GitHooksTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "true",
+                "sign_action": "true",
             },
         )
 

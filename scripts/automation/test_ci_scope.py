@@ -108,6 +108,7 @@ class CiScopeTest(unittest.TestCase):
             "actions": "true",
             "action_pins": "true",
             "automation": "true",
+            "sign_action": "true",
         }
         self.assertEqual(self.run_classify_stdin("", mode="codeql"), expected)
         self.assertEqual(self.run_classify_stdin("\n  \n", mode="codeql"), expected)
@@ -121,6 +122,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "true",
+                "sign_action": "false",
             },
         )
 
@@ -133,6 +135,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "false",
                 "action_pins": "false",
                 "automation": "true",
+                "sign_action": "false",
             },
         )
 
@@ -151,6 +154,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": expected_automation,
+                        "sign_action": "false",
                     },
                 )
                 self.assertEqual(
@@ -161,6 +165,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": expected_automation,
+                        "sign_action": "false",
                     },
                 )
 
@@ -177,6 +182,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": "false",
+                        "sign_action": "false",
                     },
                 )
 
@@ -189,6 +195,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "true",
+                "sign_action": "true",
             },
         )
         self.assertEqual(
@@ -199,6 +206,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "true",
+                "sign_action": "true",
             },
         )
         self.assertEqual(
@@ -209,6 +217,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "false",
+                "sign_action": "true",
             },
         )
         self.assertEqual(
@@ -219,6 +228,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "false",
                 "action_pins": "false",
                 "automation": "false",
+                "sign_action": "false",
             },
         )
 
@@ -259,6 +269,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": "true",
+                        "sign_action": "false",
                     },
                 )
                 self.assertEqual(
@@ -269,6 +280,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": "true",
+                        "sign_action": "false",
                     },
                 )
 
@@ -282,6 +294,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "false",
                 "action_pins": "false",
                 "automation": "true",
+                "sign_action": "false",
             },
         )
 
@@ -311,6 +324,7 @@ class CiScopeTest(unittest.TestCase):
                             "actions": "false",
                             "action_pins": "false",
                             "automation": "true",
+                            "sign_action": "false",
                         },
                     )
 
@@ -331,6 +345,7 @@ class CiScopeTest(unittest.TestCase):
                             "actions": "false",
                             "action_pins": "false",
                             "automation": "true",
+                            "sign_action": "false",
                         },
                     )
 
@@ -344,6 +359,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -351,6 +367,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -361,6 +378,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -368,6 +386,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -378,6 +397,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "sign_action": "true",
                 },
                 {
                     "rust": "false",
@@ -385,6 +405,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "sign_action": "true",
                 },
             ),
             (
@@ -395,6 +416,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -402,6 +424,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -412,6 +435,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -419,6 +443,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -429,6 +454,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "true",
@@ -436,6 +462,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -446,6 +473,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -453,6 +481,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -463,6 +492,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "true",
                     "automation": "true",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -470,6 +500,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "true",
                     "automation": "true",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -480,6 +511,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -487,6 +519,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -497,6 +530,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "true",
@@ -504,6 +538,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "sign_action": "false",
                 },
             ),
         )
@@ -529,6 +564,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "false",
+                "sign_action": "false",
             },
         )
 
@@ -592,6 +628,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": "false",
+                        "sign_action": "false",
                     },
                 )
 
@@ -756,6 +793,33 @@ class CiScopeTest(unittest.TestCase):
                 self.assertEqual(out["rust"], "true")
                 self.assertEqual(out["actions"], "false")
 
+    def test_classify_stdin_sign_action_paths(self) -> None:
+        for path in (
+            "actions/sign/action.yml",
+            "actions/sign/run.sh",
+            "actions/sign/README.md",
+            "crates/pqvcs-sign/src/main.rs",
+            "crates/pqvcs-sign/Cargo.toml",
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".github/workflows/check.yml",
+        ):
+            with self.subTest(sign_action_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["sign_action"], "true")
+
+        for path in (
+            "README.md",
+            "docs/onramp/README.md",
+            "crates/pqvcs-kernel/src/lib.rs",
+            ".github/workflows/gitleaks.yml",
+            "scripts/ci-scope.sh",
+        ):
+            with self.subTest(non_sign_action_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["sign_action"], "false")
+
     def test_schedule_and_workflow_dispatch_fail_open(self) -> None:
         repo, head = self.init_repo()
         for event in ("schedule", "workflow_dispatch"):
@@ -768,7 +832,9 @@ class CiScopeTest(unittest.TestCase):
                         "HEAD_SHA": head,
                     },
                 )
-                self.assertEqual(out, {"rust": "true", "actions": "true"})
+                self.assertEqual(
+                    out, {"rust": "true", "actions": "true", "sign_action": "true"}
+                )
 
     def test_push_zero_before_sha_and_force_push_fail_open(self) -> None:
         repo, base = self.init_repo()
@@ -787,7 +853,9 @@ class CiScopeTest(unittest.TestCase):
                 "HEAD_SHA": head,
             },
         )
-        self.assertEqual(normal, {"rust": "false", "actions": "false"})
+        self.assertEqual(
+            normal, {"rust": "false", "actions": "false", "sign_action": "false"}
+        )
 
         # All-zero before SHA fails open.
         zero_before = self.run_gha_mode(
@@ -799,7 +867,9 @@ class CiScopeTest(unittest.TestCase):
                 "HEAD_SHA": head,
             },
         )
-        self.assertEqual(zero_before, {"rust": "true", "actions": "true"})
+        self.assertEqual(
+            zero_before, {"rust": "true", "actions": "true", "sign_action": "true"}
+        )
 
         # Force push fails open even when diff looks docs-only.
         forced = self.run_gha_mode(
@@ -811,7 +881,9 @@ class CiScopeTest(unittest.TestCase):
                 "HEAD_SHA": head,
             },
         )
-        self.assertEqual(forced, {"rust": "true", "actions": "true"})
+        self.assertEqual(
+            forced, {"rust": "true", "actions": "true", "sign_action": "true"}
+        )
 
         # Empty diff (base == head) fails open.
         empty = self.run_gha_mode(
@@ -823,7 +895,9 @@ class CiScopeTest(unittest.TestCase):
                 "HEAD_SHA": head,
             },
         )
-        self.assertEqual(empty, {"rust": "true", "actions": "true"})
+        self.assertEqual(
+            empty, {"rust": "true", "actions": "true", "sign_action": "true"}
+        )
 
     def test_push_workflow_edit_runs_actions_only(self) -> None:
         repo, base = self.init_repo()
@@ -843,7 +917,9 @@ class CiScopeTest(unittest.TestCase):
                 "HEAD_SHA": head,
             },
         )
-        self.assertEqual(out, {"rust": "false", "actions": "true"})
+        self.assertEqual(
+            out, {"rust": "false", "actions": "true", "sign_action": "true"}
+        )
 
     def test_gh_api_fallback_and_300_file_ceiling(self) -> None:
         repo, head = self.init_repo()
@@ -867,12 +943,16 @@ class CiScopeTest(unittest.TestCase):
         # Under 300 files: classifies API response.
         stub_output.write_text(".github/workflows/check.yml\t\n", encoding="utf-8")
         under = self.run_gha_mode(repo, base_env)
-        self.assertEqual(under, {"rust": "false", "actions": "true"})
+        self.assertEqual(
+            under, {"rust": "false", "actions": "true", "sign_action": "true"}
+        )
 
         # Rename from Rust file to docs via previous_filename still triggers rust=true.
         stub_output.write_text("docs/moved.md\tcrates/pqvcs-kernel/src/lib.rs\n", encoding="utf-8")
         renamed = self.run_gha_mode(repo, base_env)
-        self.assertEqual(renamed, {"rust": "true", "actions": "false"})
+        self.assertEqual(
+            renamed, {"rust": "true", "actions": "false", "sign_action": "false"}
+        )
 
         # Exactly 300 files hits compare ceiling and fails open.
         stub_output.write_text(
@@ -880,7 +960,9 @@ class CiScopeTest(unittest.TestCase):
             encoding="utf-8",
         )
         ceiling = self.run_gha_mode(repo, base_env)
-        self.assertEqual(ceiling, {"rust": "true", "actions": "true"})
+        self.assertEqual(
+            ceiling, {"rust": "true", "actions": "true", "sign_action": "true"}
+        )
 
     def test_check_mode_push_docs_only_and_fail_open(self) -> None:
         repo, base = self.init_repo()
@@ -902,7 +984,9 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(docs_only, {"rust": "false", "actions": "false"})
+        self.assertEqual(
+            docs_only, {"rust": "false", "actions": "false", "sign_action": "false"}
+        )
 
         # Force push fails open in check mode even for docs-only diffs.
         forced = self.run_gha_mode(
@@ -915,7 +999,9 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(forced, {"rust": "true", "actions": "true"})
+        self.assertEqual(
+            forced, {"rust": "true", "actions": "true", "sign_action": "true"}
+        )
 
         # All-zero BASE_SHA fails open in check mode.
         zero_base = self.run_gha_mode(
@@ -928,7 +1014,9 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(zero_base, {"rust": "true", "actions": "true"})
+        self.assertEqual(
+            zero_base, {"rust": "true", "actions": "true", "sign_action": "true"}
+        )
 
     def test_check_mode_push_rust_and_check_workflow_edits(self) -> None:
         repo, base = self.init_repo()
@@ -949,7 +1037,9 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(rust_out, {"rust": "true", "actions": "false"})
+        self.assertEqual(
+            rust_out, {"rust": "true", "actions": "false", "sign_action": "false"}
+        )
 
         wf_dir = repo / ".github" / "workflows"
         wf_dir.mkdir(parents=True)
@@ -968,7 +1058,9 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(wf_out, {"rust": "true", "actions": "true"})
+        self.assertEqual(
+            wf_out, {"rust": "true", "actions": "true", "sign_action": "true"}
+        )
 
     def test_check_mode_gha_policy_only_changes_trigger_rust_for_linux_static(self) -> None:
         repo, base = self.init_repo()
@@ -1000,7 +1092,9 @@ class CiScopeTest(unittest.TestCase):
                         },
                         mode="check",
                     )
-                    self.assertEqual(out, {"rust": "true", "actions": "false"})
+                    self.assertEqual(
+                        out, {"rust": "true", "actions": "false", "sign_action": "false"}
+                    )
 
     def install_gh_json_stub(self) -> tuple[Path, Path, Path]:
         bin_dir = self.tmp_root / f"gh_bin_{len(list(self.tmp_root.iterdir()))}"
@@ -1174,7 +1268,9 @@ elif "files" in payload:
                     },
                     mode=mode,
                 )
-                self.assertEqual(out, {"rust": "true", "actions": "false"})
+                self.assertEqual(
+                    out, {"rust": "true", "actions": "false", "sign_action": "false"}
+                )
                 logged = log_path.read_text(encoding="utf-8").strip().splitlines()
                 self.assertEqual(len(logged), 1)
                 self.assertIn(
@@ -1245,7 +1341,9 @@ elif "files" in payload:
             },
             mode="codeql",
         )
-        self.assertEqual(out, {"rust": "true", "actions": "true"})
+        self.assertEqual(
+            out, {"rust": "true", "actions": "true", "sign_action": "true"}
+        )
 
     def test_main_push_cumulative_diff_skips_failed_run_and_allows_clean_docs_skip(
         self,
@@ -1310,7 +1408,9 @@ elif "files" in payload:
             },
             mode="check",
         )
-        self.assertEqual(after_failure, {"rust": "true", "actions": "false"})
+        self.assertEqual(
+            after_failure, {"rust": "true", "actions": "false", "sign_action": "false"}
+        )
 
         # Successful run on rust_sha allows docs-only push to skip heavy jobs.
         for mode, workflow_file in (("check", "check.yml"), ("codeql", "codeql.yml")):
@@ -1350,7 +1450,10 @@ elif "files" in payload:
                     },
                     mode=mode,
                 )
-                self.assertEqual(clean_docs, {"rust": "false", "actions": "false"})
+                self.assertEqual(
+                    clean_docs,
+                    {"rust": "false", "actions": "false", "sign_action": "false"},
+                )
 
     def test_main_push_cumulative_diff_fail_open_conditions(self) -> None:
         repo, base_sha = self.init_repo()
@@ -1425,7 +1528,9 @@ elif "files" in payload:
             with self.subTest(case=label):
                 config_path.write_text(json.dumps(cfg), encoding="utf-8")
                 out = self.run_gha_mode(repo, base_env, mode="check")
-                self.assertEqual(out, {"rust": "true", "actions": "true"})
+                self.assertEqual(
+                    out, {"rust": "true", "actions": "true", "sign_action": "true"}
+                )
 
         # Shallow checkout where compare API reports status == "ahead" with docs-only files skips.
         config_path.write_text(
@@ -1454,7 +1559,9 @@ elif "files" in payload:
             encoding="utf-8",
         )
         ahead_docs = self.run_gha_mode(repo, base_env, mode="check")
-        self.assertEqual(ahead_docs, {"rust": "false", "actions": "false"})
+        self.assertEqual(
+            ahead_docs, {"rust": "false", "actions": "false", "sign_action": "false"}
+        )
 
     def test_pull_request_event_ignores_workflow_runs_api(self) -> None:
         repo, base_sha = self.init_repo()
@@ -1484,7 +1591,9 @@ elif "files" in payload:
             },
             mode="check",
         )
-        self.assertEqual(out, {"rust": "false", "actions": "false"})
+        self.assertEqual(
+            out, {"rust": "false", "actions": "false", "sign_action": "false"}
+        )
         self.assertEqual(log_path.read_text(encoding="utf-8").strip(), "")
 
     def test_windows_check_ps1_passes_active_units_file_as_named_parameter(self) -> None:
@@ -1706,11 +1815,14 @@ elif "files" in payload:
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "true",
                     "LINUX_SCOPE_RUST": "",
+                    "LINUX_SCOPE_ACTIONS": "",
+                    "LINUX_SCOPE_SIGN_ACTION": "",
                     "LINUX_AUTOMATION_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=false",
@@ -1721,14 +1833,71 @@ elif "files" in payload:
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
                     "LINUX_SCOPE_RUST": "false",
+                    "LINUX_SCOPE_ACTIONS": "false",
+                    "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=false",
+            ),
+            (
+                "non_rust_sign_action_pr_passes_when_sign_action_succeeds",
+                {
+                    "LINUX_SCOPE_RESULT": "success",
+                    "LINUX_SCOPE_SKIP": "false",
+                    "LINUX_SCOPE_RUST": "false",
+                    "LINUX_SCOPE_ACTIONS": "true",
+                    "LINUX_SCOPE_SIGN_ACTION": "true",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "success",
+                },
+                0,
+                "verify=false",
+            ),
+            (
+                "non_rust_sign_action_pr_fails_when_sign_action_skipped",
+                {
+                    "LINUX_SCOPE_RESULT": "success",
+                    "LINUX_SCOPE_SKIP": "false",
+                    "LINUX_SCOPE_RUST": "false",
+                    "LINUX_SCOPE_ACTIONS": "true",
+                    "LINUX_SCOPE_SIGN_ACTION": "true",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
+            (
+                "non_rust_sign_action_pr_fails_when_sign_action_fails",
+                {
+                    "LINUX_SCOPE_RESULT": "success",
+                    "LINUX_SCOPE_SKIP": "false",
+                    "LINUX_SCOPE_RUST": "false",
+                    "LINUX_SCOPE_ACTIONS": "false",
+                    "LINUX_SCOPE_SIGN_ACTION": "true",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "failure",
+                },
+                1,
+                None,
             ),
             (
                 "non_rust_ready_pr_fails_when_automation_fails",
@@ -1736,11 +1905,14 @@ elif "files" in payload:
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
                     "LINUX_SCOPE_RUST": "false",
+                    "LINUX_SCOPE_ACTIONS": "false",
+                    "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "failure",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -1751,11 +1923,14 @@ elif "files" in payload:
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
                     "LINUX_SCOPE_RUST": "false",
+                    "LINUX_SCOPE_ACTIONS": "false",
+                    "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "cancelled",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -1766,29 +1941,71 @@ elif "files" in payload:
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
                     "LINUX_SCOPE_RUST": "false",
+                    "LINUX_SCOPE_ACTIONS": "false",
+                    "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
             ),
             (
-                "rust_ready_pr_passes_when_all_succeed",
+                "rust_ready_pr_passes_when_all_succeed_and_sign_action_skipped",
                 {
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
                     "LINUX_SCOPE_RUST": "true",
+                    "LINUX_SCOPE_ACTIONS": "false",
+                    "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=true",
+            ),
+            (
+                "rust_and_sign_action_pr_passes_when_all_succeed",
+                {
+                    "LINUX_SCOPE_RESULT": "success",
+                    "LINUX_SCOPE_SKIP": "false",
+                    "LINUX_SCOPE_RUST": "true",
+                    "LINUX_SCOPE_ACTIONS": "false",
+                    "LINUX_SCOPE_SIGN_ACTION": "true",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "success",
+                    "LINUX_STATIC_RESULT": "success",
+                    "LINUX_SECONDARY_RESULT": "success",
+                    "LINUX_SHARD_RESULT": "success",
+                    "LINUX_SIGN_ACTION_RESULT": "success",
+                },
+                0,
+                "verify=true",
+            ),
+            (
+                "rust_and_sign_action_pr_fails_when_sign_action_fails",
+                {
+                    "LINUX_SCOPE_RESULT": "success",
+                    "LINUX_SCOPE_SKIP": "false",
+                    "LINUX_SCOPE_RUST": "true",
+                    "LINUX_SCOPE_ACTIONS": "false",
+                    "LINUX_SCOPE_SIGN_ACTION": "true",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "success",
+                    "LINUX_STATIC_RESULT": "success",
+                    "LINUX_SECONDARY_RESULT": "success",
+                    "LINUX_SHARD_RESULT": "success",
+                    "LINUX_SIGN_ACTION_RESULT": "failure",
+                },
+                1,
+                None,
             ),
             (
                 "rust_ready_pr_fails_when_automation_fails",
@@ -1796,11 +2013,14 @@ elif "files" in payload:
                     "LINUX_SCOPE_RESULT": "success",
                     "LINUX_SCOPE_SKIP": "false",
                     "LINUX_SCOPE_RUST": "true",
+                    "LINUX_SCOPE_ACTIONS": "false",
+                    "LINUX_SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "failure",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -1832,6 +2052,47 @@ elif "files" in payload:
                         self.assertEqual(output_text, "")
                     else:
                         self.assertEqual(output_text, expected_verify)
+
+    def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        def job_body(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            return match.group(1)
+
+        scope_body = job_body("linux_scope")
+        self.assertIn("actions: ${{ steps.scope.outputs.actions }}", scope_body)
+        self.assertIn("sign_action: ${{ steps.scope.outputs.sign_action }}", scope_body)
+
+        sign_body = job_body("linux_sign_action")
+        sign_lines = {line.strip() for line in sign_body.splitlines()}
+        self.assertIn("runs-on: ubuntu-latest", sign_lines)
+        self.assertIn(
+            "if: needs.linux_scope.outputs.skip != 'true' && (needs.linux_scope.outputs.actions == 'true' || needs.linux_scope.outputs.sign_action == 'true')",
+            sign_lines,
+        )
+        self.assertNotIn("contents: write", sign_body)
+        self.assertIn("uses: ./actions/setup-rust-toolchain", sign_lines)
+        self.assertIn("uses: ./actions/sign", sign_lines)
+        self.assertIn("upload: none", sign_lines)
+        self.assertIn('echo "::add-mask::$key"', sign_body)
+        self.assertIn(
+            'cargo run --locked -q -p pqvcs-sign -- keygen --profile default --out "$key_file"',
+            sign_body,
+        )
+
+        linux_body = job_body("linux")
+        needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
+        self.assertIsNotNone(needs_match, "missing needs list in linux job")
+        assert needs_match is not None
+        needs_jobs = [item.strip() for item in needs_match.group(1).split(",")]
+        self.assertIn("linux_sign_action", needs_jobs)
 
     def test_codeql_workflow_scope_job_passes_push_env_inputs(self) -> None:
         workflow_text = CODEQL_WORKFLOW.read_text(encoding="utf-8")
