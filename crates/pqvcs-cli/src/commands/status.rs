@@ -816,6 +816,7 @@ mod tests {
             state: GitState {
                 head: HeadState::Attached(branch),
                 refs,
+                raw_tag_oids: BTreeMap::new(),
             },
             operation: Some("rebase"),
             sparse: vec![b"sparse\x1bpath".to_vec()],

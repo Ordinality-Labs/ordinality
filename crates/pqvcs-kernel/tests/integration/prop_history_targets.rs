@@ -17,13 +17,14 @@ use test_dir::TestDir;
 
 /// The tags of the object kinds a store accepts (M1 Requirement 4.4, M2
 /// Requirement 2.11, M3 Requirement 2.9 and M5 R17/R18), from the spec.
-const OBJECT_TAGS: [&str; 11] = [
+const OBJECT_TAGS: [&str; 12] = [
     "pqvcs/blob/v1",
     "pqvcs/chunk/v1",
     "pqvcs/manifest/v1",
     "pqvcs/tree/v1",
     "pqvcs/change/v1",
     "pqvcs/view/v1",
+    "pqvcs/view/v2",
     "pqvcs/conflict/v1",
     "pqvcs/gitcommit/v1",
     "pqvcs/gitsync/v1",
