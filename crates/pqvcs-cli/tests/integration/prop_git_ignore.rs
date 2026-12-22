@@ -557,7 +557,13 @@ const IGNORE_SHARD_SEEDS: [u64; 8] = [
 
 fn ignore_rules_match_git_shard(shard: usize) {
     let count = u32::try_from(
-        common::shard_indices(common::cases(CASES), shard, IGNORE_SHARD_SEEDS.len()).len(),
+        common::shard_indices_with_offset(
+            common::cases(CASES),
+            shard,
+            IGNORE_SHARD_SEEDS.len(),
+            common::shard_offset("prop_git_ignore"),
+        )
+        .len(),
     )
     .expect("shard case count fits in u32");
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {

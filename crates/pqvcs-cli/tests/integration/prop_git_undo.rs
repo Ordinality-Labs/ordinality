@@ -689,7 +689,12 @@ fn run_case(seed: u64, template: &Sor) -> bool {
 }
 
 fn undo_reaches_across_the_bridge_shard(shard: usize) {
-    let cases = crate::common::shard_indices(cases(), shard, 8);
+    let cases = crate::common::shard_indices_with_offset(
+        cases(),
+        shard,
+        8,
+        crate::common::shard_offset("prop_git_undo"),
+    );
     if cases.is_empty() {
         return;
     }

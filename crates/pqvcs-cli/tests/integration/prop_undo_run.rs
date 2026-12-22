@@ -677,7 +677,12 @@ fn run_case(case: u64) {
 }
 
 fn undo_by_agent_run_reverts_exactly_the_run_shard(shard: usize) {
-    let cases = common::shard_indices(common::cases(100), shard, 8);
+    let cases = common::shard_indices_with_offset(
+        common::cases(100),
+        shard,
+        8,
+        common::shard_offset("prop_undo_run"),
+    );
     common::run_parallel(
         &cases,
         |case| format!("undo-by-run property case seed {case} failed"),

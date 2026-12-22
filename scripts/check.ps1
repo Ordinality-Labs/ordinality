@@ -378,10 +378,12 @@ try {
         # tails. When CiShardCount is 8:
         # 1. 8-way sharded property tests (_shard_0.._shard_7) are assigned
         #    deterministically by suffix (_shard_<k-1> for runner k).
-        # 2. All other workspace tests are hash-partitioned via `cargo nextest
-        #    list --partition hash:k/8` and unioned into a temporary config's
-        #    `default-filter` so the union across all 8 shards covers 100% of
-        #    workspace tests with zero overlap or omissions.
+        # 2. All other workspace tests are listed once via `cargo nextest list`
+        #    and partitioned deterministically via Longest Processing Time first
+        #    (LPT) bin-packing using `.config/windows-shard-weights.json`
+        #    (`scripts/windows-shard-partition.py`), which verifies 100%
+        #    disjoint completeness across all 8 shards before emitting the
+        #    temporary config's `default-filter`.
         # When CiShardCount is not 8, run a single hash-partitioned pass.
         if ($CiShardCount -eq 8) {
             $shardIndex = $CiShard - 1
@@ -601,41 +603,28 @@ try {
         }
     }
 
-    function Format-NextestExactMatcher([string]$value) {
-        return $value.Replace('\', '\\').Replace(')', '\)')
-    }
-
-    function New-CombinedShardNextestConfig([string]$listJson, [string]$shardedPropertyFilter, [string]$workspaceRoot, [string]$outputPath) {
-        $listed = $listJson | ConvertFrom-Json
-        $clauses = [System.Collections.Generic.List[string]]::new()
-        $clauses.Add("($shardedPropertyFilter)")
-        if ($null -ne $listed.'rust-suites') {
-            foreach ($suiteProp in $listed.'rust-suites'.PSObject.Properties) {
-                $suite = $suiteProp.Value
-                if ($suite.status -ne "listed" -or $null -eq $suite.testcases) {
-                    continue
-                }
-                $binaryId = if ($suite.'binary-id') { [string]$suite.'binary-id' } else { [string]$suiteProp.Name }
-                $matchedTests = [System.Collections.Generic.List[string]]::new()
-                foreach ($tcProp in $suite.testcases.PSObject.Properties) {
-                    $tc = $tcProp.Value
-                    if ($null -ne $tc.'filter-match' -and $tc.'filter-match'.status -eq "matches") {
-                        $matchedTests.Add("test(=" + (Format-NextestExactMatcher ([string]$tcProp.Name)) + ")")
-                    }
-                }
-                if ($matchedTests.Count -gt 0) {
-                    $escapedBinaryId = Format-NextestExactMatcher $binaryId
-                    $testsExpr = [string]::Join(" | ", $matchedTests)
-                    $clauses.Add("(binary_id(=$escapedBinaryId) & ($testsExpr))")
-                }
-            }
-        }
-        $combinedFilter = [string]::Join(" | ", $clauses)
-        $escapedTomlFilter = $combinedFilter.Replace('\', '\\').Replace('"', '\"')
+    function New-CombinedShardNextestConfig([string]$listJson, [int]$shard, [int]$shardCount, [string]$shardedPropertyFilter, [string]$workspaceRoot, [string]$outputPath) {
+        $python = Resolve-PythonCommand "Windows CI LPT shard partitioner"
+        $partitionScript = Join-Path (Join-Path $workspaceRoot "scripts") "windows-shard-partition.py"
+        $weightsPath = Join-Path (Join-Path $workspaceRoot ".config") "windows-shard-weights.json"
         $baseConfigPath = Join-Path (Join-Path $workspaceRoot ".config") "nextest.toml"
-        $baseConfig = [IO.File]::ReadAllText($baseConfigPath)
-        $profileBlock = "`n[profile.ci-windows-shard-combined]`ninherits = `"ci-windows-shard`"`ndefault-filter = `"$escapedTomlFilter`"`n"
-        [IO.File]::WriteAllText($outputPath, $baseConfig + $profileBlock, [Text.UTF8Encoding]::new($false))
+        $listJsonPath = Join-Path ([IO.Path]::GetDirectoryName($outputPath)) "nextest-non-sharded-list.json"
+        [IO.File]::WriteAllText($listJsonPath, $listJson, [Text.UTF8Encoding]::new($false))
+        try {
+            & $python $partitionScript `
+                --list-json $listJsonPath `
+                --weights $weightsPath `
+                --shard $shard `
+                --shard-count $shardCount `
+                --sharded-property-filter $shardedPropertyFilter `
+                --base-config $baseConfigPath `
+                --output $outputPath
+            if ($LASTEXITCODE -ne 0) {
+                throw "Windows CI LPT shard partitioner failed with exit code $LASTEXITCODE."
+            }
+        } finally {
+            Remove-Item -LiteralPath $listJsonPath -ErrorAction SilentlyContinue
+        }
     }
 
     if (Test-StepEnabled "Format") {
@@ -818,13 +807,13 @@ try {
                 $binariesMetadataPath = Join-Path $extractedNextestDir "binaries-metadata.json"
                 if ($CiShardCount -eq 8) {
                     $nonShardedFilter = "not ($nextestShardedPropertyFilter)"
-                    $listJson = (cargo nextest list --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard --message-format json --partition "hash:${CiShard}/${CiShardCount}" -E $nonShardedFilter | Out-String)
+                    $listJson = (cargo nextest list --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard --message-format json -E $nonShardedFilter | Out-String)
                     if ($LASTEXITCODE -ne 0) {
                         Write-Host "FAILED: cargo nextest list (archive)$nextestShardSuffix" -ForegroundColor Red
                         exit $LASTEXITCODE
                     }
                     $shardConfigPath = Join-Path $extractDir "nextest-shard.toml"
-                    New-CombinedShardNextestConfig -listJson $listJson -shardedPropertyFilter $nextestShardedPropertyRunFilter -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
+                    New-CombinedShardNextestConfig -listJson $listJson -shard $CiShard -shardCount $CiShardCount -shardedPropertyFilter $nextestShardedPropertyRunFilter -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
                     try {
                         $env:ORD_TEST_WORKERS = "1"
                         Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
@@ -857,13 +846,13 @@ try {
                     $shardConfigDir = Join-Path $extractBase ("nextest-shard-config-" + [Guid]::NewGuid().ToString("N"))
                     New-Item -ItemType Directory -Force -Path $shardConfigDir | Out-Null
                     $nonShardedFilter = "not ($nextestShardedPropertyFilter)"
-                    $listJson = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs --message-format json --partition "hash:${CiShard}/${CiShardCount}" -E $nonShardedFilter | Out-String)
+                    $listJson = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs --message-format json -E $nonShardedFilter | Out-String)
                     if ($LASTEXITCODE -ne 0) {
                         Write-Host "FAILED: cargo nextest list$nextestShardSuffix" -ForegroundColor Red
                         exit $LASTEXITCODE
                     }
                     $shardConfigPath = Join-Path $shardConfigDir "nextest-shard.toml"
-                    New-CombinedShardNextestConfig -listJson $listJson -shardedPropertyFilter $nextestShardedPropertyRunFilter -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
+                    New-CombinedShardNextestConfig -listJson $listJson -shard $CiShard -shardCount $CiShardCount -shardedPropertyFilter $nextestShardedPropertyRunFilter -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
                     $env:ORD_TEST_WORKERS = "1"
                     Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --config-file $shardConfigPath --profile ci-windows-shard-combined @cargoWrapperArgs --workspace --exclude pqvcs-server-core @featureArgs }
                 } else {

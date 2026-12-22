@@ -845,7 +845,13 @@ const SMUDGE_SHARD_SEEDS: [u64; 8] = [
 /// replayed with `ORD_TEST_SEEDS=<seed>` via [`common::run_property_shard`].
 fn import_writes_what_git_checkout_writes_shard(shard: usize) {
     let count = u32::try_from(
-        common::shard_indices(common::cases(CASES), shard, SMUDGE_SHARD_SEEDS.len()).len(),
+        common::shard_indices_with_offset(
+            common::cases(CASES),
+            shard,
+            SMUDGE_SHARD_SEEDS.len(),
+            common::shard_offset("prop_git_smudge"),
+        )
+        .len(),
     )
     .expect("shard case count fits in u32");
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {

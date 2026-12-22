@@ -490,7 +490,12 @@ fn run_case(seed: u64, sor: Sor) {
 const CRASH_SHARDS: usize = 8;
 
 fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
-    let cases = common::shard_indices(common::cases(100), shard, CRASH_SHARDS);
+    let cases = common::shard_indices_with_offset(
+        common::cases(100),
+        shard,
+        CRASH_SHARDS,
+        common::shard_offset("backend_prop_git_crash"),
+    );
     if cases.is_empty() {
         return;
     }

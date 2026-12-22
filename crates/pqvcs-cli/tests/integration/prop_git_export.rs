@@ -916,7 +916,13 @@ const EXPORT_SHARD_SEEDS: [u64; 8] = [
 
 fn exported_history_is_what_git_expects_shard(shard: usize) {
     let count = u32::try_from(
-        common::shard_indices(common::cases(100), shard, EXPORT_SHARD_SEEDS.len()).len(),
+        common::shard_indices_with_offset(
+            common::cases(100),
+            shard,
+            EXPORT_SHARD_SEEDS.len(),
+            common::shard_offset("prop_git_export"),
+        )
+        .len(),
     )
     .expect("shard case count fits in u32");
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {

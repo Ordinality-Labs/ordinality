@@ -625,8 +625,13 @@ fn run_clean_cases(crlf_parent: bool, cases: u32, seed: u64) {
 
 fn clean_conversion_matches_git_add_shard(shard: usize) {
     let cases = u32::try_from(
-        crate::common::shard_indices(crate::common::cases(CASES), shard, CLEAN_SHARD_SEEDS.len())
-            .len(),
+        crate::common::shard_indices_with_offset(
+            crate::common::cases(CASES),
+            shard,
+            CLEAN_SHARD_SEEDS.len(),
+            crate::common::shard_offset("prop_git_clean"),
+        )
+        .len(),
     )
     .expect("shard case count fits in u32");
     if cases == 0 {

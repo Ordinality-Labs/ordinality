@@ -716,7 +716,12 @@ fn run_no_panic_shard(shard: usize) {
     // Contiguous balanced ranges keep every `seed % 8` mutation mode present
     // in every shard while partitioning all 100 deterministic cases with zero
     // overlap, respecting `ORD_TEST_WORKERS` and `NEXTEST` concurrency.
-    let range = crate::common::shard_range(cases(), shard, NO_PANIC_SHARDS);
+    let range = crate::common::shard_range_with_offset(
+        cases(),
+        shard,
+        NO_PANIC_SHARDS,
+        crate::common::shard_offset("backend_prop_no_panic"),
+    );
     if range.is_empty() {
         return;
     }

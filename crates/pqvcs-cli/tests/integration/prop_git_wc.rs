@@ -709,8 +709,13 @@ fn wc_config(shard: usize, cases: u32) -> ProptestConfig {
 
 fn git_working_copy_states_are_never_recorded_as_changes_shard(shard: usize) {
     let cases = u32::try_from(
-        crate::common::shard_indices(crate::common::cases(CASES), shard, WC_SHARD_SEEDS.len())
-            .len(),
+        crate::common::shard_indices_with_offset(
+            crate::common::cases(CASES),
+            shard,
+            WC_SHARD_SEEDS.len(),
+            crate::common::shard_offset("prop_git_wc"),
+        )
+        .len(),
     )
     .expect("shard case count fits in u32");
     if cases == 0 {

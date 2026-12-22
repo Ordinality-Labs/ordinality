@@ -11,7 +11,8 @@ mod test_dir_tests {
     #[cfg(target_os = "linux")]
     use crate::common::disk_tmp_requested;
     use crate::common::{
-        disk_tmp_disabled, shard_indices, shard_indices_with_offset, shard_range, Sor, TestDir,
+        disk_tmp_disabled, shard_indices, shard_indices_with_offset, shard_offset, shard_range,
+        shard_range_with_offset, Sor, TestDir, SHARDED_PROPERTY_SCHEDULE,
     };
 
     #[test]
@@ -184,6 +185,111 @@ mod test_dir_tests {
         assert!(shard_range(1, 1, 4).is_empty());
         assert!(shard_range(1, 2, 4).is_empty());
         assert!(shard_range(1, 3, 4).is_empty());
+    }
+
+    #[test]
+    fn shard_range_with_offset_rotates_remainder_without_drops_or_duplicates() {
+        for shards in [4usize, 8] {
+            for offset in [0usize, 1, 2, 4, 5, 7, 11] {
+                for total in [0u32, 1, 3, 4, 8, 10, 100, 256] {
+                    let mut combined = Vec::new();
+                    for shard in 0..shards {
+                        let range = shard_range_with_offset(total, shard, shards, offset);
+                        combined.extend(range);
+                    }
+                    combined.sort_unstable();
+                    let expected: Vec<u64> = (0..u64::from(total)).collect();
+                    assert_eq!(
+                        combined, expected,
+                        "shards={shards}, offset={offset}, total={total}"
+                    );
+                }
+            }
+        }
+        // Rotating by offset 2 puts the 13-case remainder on shards 2..5 and
+        // preserves every seed % 8 and seed % 2 mode inside every shard.
+        for shard in 0..8 {
+            let range = shard_range_with_offset(100, shard, 8, 2);
+            let expected_len = if (2..6).contains(&shard) { 13 } else { 12 };
+            assert_eq!(range.clone().count(), expected_len, "shard={shard}");
+            let mut seen_mod8 = [false; 8];
+            let mut seen_mod2 = [false; 2];
+            for seed in range {
+                seen_mod8[(seed % 8) as usize] = true;
+                seen_mod2[(seed % 2) as usize] = true;
+            }
+            assert!(seen_mod8.into_iter().all(|seen| seen));
+            assert!(seen_mod2.into_iter().all(|seen| seen));
+        }
+    }
+
+    #[test]
+    fn all_22_sharded_property_modules_distribute_remainders_evenly_without_drops_or_duplicates() {
+        assert_eq!(SHARDED_PROPERTY_SCHEDULE.len(), 22);
+        let mut seen_modules = std::collections::BTreeSet::new();
+        let mut total_cases_per_shard = [0usize; 8];
+        let mut windows_shard_cases_per_shard = [0usize; 8];
+        let mut priority_100_cases_per_shard = [0usize; 8];
+
+        for &(module, default_cases, offset, is_range) in SHARDED_PROPERTY_SCHEDULE {
+            assert!(
+                seen_modules.insert(module),
+                "duplicate module in SHARDED_PROPERTY_SCHEDULE: {module}"
+            );
+            assert_eq!(shard_offset(module), offset, "module={module}");
+
+            let mut combined = Vec::new();
+            for shard in 0..8 {
+                let count = if is_range {
+                    let range = shard_range_with_offset(default_cases, shard, 8, offset);
+                    let len = range.clone().count();
+                    combined.extend(range);
+                    len
+                } else {
+                    let indices = shard_indices_with_offset(default_cases, shard, 8, offset);
+                    let len = indices.len();
+                    combined.extend(indices);
+                    len
+                };
+                total_cases_per_shard[shard] += count;
+                if !matches!(module, "backend_prop_git_crash" | "prop_checkout_safety") {
+                    windows_shard_cases_per_shard[shard] += count;
+                }
+                if matches!(
+                    module,
+                    "prop_git_export" | "prop_git_import" | "prop_git_no_panic" | "prop_git_smudge"
+                ) {
+                    priority_100_cases_per_shard[shard] += count;
+                }
+            }
+            combined.sort_unstable();
+            let expected: Vec<u64> = (0..u64::from(default_cases)).collect();
+            assert_eq!(
+                combined, expected,
+                "module {module} dropped or duplicated cases"
+            );
+        }
+
+        let total_min = *total_cases_per_shard.iter().min().unwrap();
+        let total_max = *total_cases_per_shard.iter().max().unwrap();
+        assert!(
+            total_max - total_min <= 1,
+            "all-22 shard case totals unbalanced: {total_cases_per_shard:?}"
+        );
+
+        let win_min = *windows_shard_cases_per_shard.iter().min().unwrap();
+        let win_max = *windows_shard_cases_per_shard.iter().max().unwrap();
+        assert!(
+            win_max - win_min <= 1,
+            "windows_shard case totals unbalanced: {windows_shard_cases_per_shard:?}"
+        );
+
+        let p100_min = *priority_100_cases_per_shard.iter().min().unwrap();
+        let p100_max = *priority_100_cases_per_shard.iter().max().unwrap();
+        assert_eq!(
+            p100_min, p100_max,
+            "priority-100 Git modules should give every shard identical case counts: {priority_100_cases_per_shard:?}"
+        );
     }
 }
 

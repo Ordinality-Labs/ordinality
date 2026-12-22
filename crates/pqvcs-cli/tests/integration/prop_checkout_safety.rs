@@ -751,7 +751,12 @@ fn run_case(case: u64, device: &Signer) {
 const CHECKOUT_SAFETY_SHARDS: usize = 8;
 
 fn checkout_never_loses_bytes_that_arent_stored_shard(shard: usize) {
-    let cases = common::shard_indices(common::cases(100), shard, CHECKOUT_SAFETY_SHARDS);
+    let cases = common::shard_indices_with_offset(
+        common::cases(100),
+        shard,
+        CHECKOUT_SAFETY_SHARDS,
+        common::shard_offset("prop_checkout_safety"),
+    );
     if cases.is_empty() {
         return;
     }

@@ -117,15 +117,16 @@ filter = 'package(=pqvcs-cli) & binary(=fault_integration)'
 threads-required = 1
 
 [test-groups]
-windows-subprocess-heavy = { max-threads = 2 }
+windows-subprocess-heavy = { max-threads = 3 }
 windows-ord-property = { max-threads = 2 }
 
 # Dedicated CI profile for Windows heavy property shards. Bounds Git subprocess
-# property suites to two concurrent slots (`windows-subprocess-heavy`) and
+# property suites to three concurrent slots (`windows-subprocess-heavy`) and
 # non-Git `ord` subprocess property suites to two concurrent slots
 # (`windows-ord-property`) with one internal worker each (ORD_TEST_WORKERS=1)
-# so NTFS temp-directory contention stays bounded on 4-vCPU runners while
-# lighter property and in-memory modules utilize remaining CPU slots.
+# so three of four vCPUs drain long Git property tails concurrently while
+# NTFS temp-directory contention stays bounded on 4-vCPU runners and lighter
+# property and in-memory modules utilize remaining CPU slots.
 [profile.ci-windows-shard]
 inherits = "ci"
 

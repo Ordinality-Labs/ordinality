@@ -895,7 +895,13 @@ fn run_case(case: &HostileCase, secret: &SecretKey) -> Result<(), TestCaseError>
 
 fn checkout_never_writes_outside_the_working_copy_shard(shard: usize) {
     let count = u32::try_from(
-        common::shard_indices(common::cases(CASES), shard, NO_ESCAPE_SHARD_SEEDS.len()).len(),
+        common::shard_indices_with_offset(
+            common::cases(CASES),
+            shard,
+            NO_ESCAPE_SHARD_SEEDS.len(),
+            common::shard_offset("prop_no_escape"),
+        )
+        .len(),
     )
     .expect("shard case count fits in u32");
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
