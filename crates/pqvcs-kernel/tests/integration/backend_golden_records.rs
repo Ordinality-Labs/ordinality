@@ -12,9 +12,10 @@ use pqvcs_kernel::crypto::{PublicKey, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::record::{
-    previous_operation_hash, ActionRecord, ActionScope, ActionType, ApprovalRecord, ApproverRole,
-    Base, DelegationRecord, DelegationScope, IdentityChange, IdentityRecord, LocalOperationRecord,
-    Payload, Signable, SignedHeader, SignedRecord,
+    compute_use_key, previous_operation_hash, ActionRecord, ActionScope, ActionType,
+    AgentChangeWarrant, ApprovalRecord, ApproverRole, Base, DelegationRecord, DelegationScope,
+    IdentityChange, IdentityRecord, LocalOperationRecord, Payload, Signable, SignedHeader,
+    SignedRecord,
 };
 use vector_file::{be_u64, parse, Case};
 
@@ -32,6 +33,11 @@ fn header(case: &Case) -> SignedHeader {
 
 fn opt(b: &[u8]) -> Option<Vec<u8>> {
     (!b.is_empty()).then(|| b.to_vec())
+}
+
+fn object_id(case: &Case, prefix: &str) -> ObjectId {
+    let alg = HashAlgorithm::from_name(case.one(&format!("{prefix}_alg"))).unwrap();
+    ObjectId::from_digest(alg, case.one(&format!("{prefix}_digest"))).unwrap()
 }
 
 fn object_ids(case: &Case, prefix: &str) -> Vec<ObjectId> {
@@ -269,4 +275,54 @@ fn local_operation_vectors() {
         );
     }
     assert_eq!(cases[1].one("previous"), cases[0].one("sha384"));
+}
+
+#[test]
+fn agent_change_warrant_vectors() {
+    let cases = parse(include_str!(
+        "../../vectors/records/agent-change-warrant.txt"
+    ));
+    assert_eq!(cases.len(), 2);
+    for case in &cases {
+        let record = AgentChangeWarrant {
+            warrant_id: case.one("warrant_id").to_vec(),
+            nonce: case.one("nonce").to_vec(),
+            repository: case.one("repository").to_vec(),
+            branch_or_target: case.one("branch_or_target").to_vec(),
+            run: case.one("run").to_vec(),
+            delegation: case.one("delegation").to_vec(),
+            agent_key: key_id(case, "agent_key"),
+            delegator_key: key_id(case, "delegator_key"),
+            action: ActionType::from_code(case.u64("action")).unwrap(),
+            paths: case.all("path").into_iter().map(<[u8]>::to_vec).collect(),
+            previous_revision: object_id(case, "previous_revision"),
+            previous_tree: object_id(case, "previous_tree"),
+            proposal: object_id(case, "proposal"),
+            policy_digest: object_id(case, "policy_digest"),
+            policy_epoch: case.u64("policy_epoch"),
+            not_before: case.u64("not_before"),
+            expiry: case.u64("expiry"),
+            maximum_one_use_window: case.u64("maximum_one_use_window"),
+            use_key: object_id(case, "use_key"),
+        };
+        assert_eq!(
+            compute_use_key(
+                record.use_key.alg(),
+                &record.repository,
+                &record.warrant_id,
+                &record.proposal,
+            )
+            .unwrap(),
+            record.use_key,
+            "{}: use_key",
+            case.id
+        );
+        check(
+            case,
+            Payload {
+                header: header(case),
+                record,
+            },
+        );
+    }
 }
