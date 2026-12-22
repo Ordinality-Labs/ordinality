@@ -202,7 +202,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
     }
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,

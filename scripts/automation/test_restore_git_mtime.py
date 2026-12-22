@@ -1,3 +1,5 @@
+import importlib.util
+import io
 import os
 import shutil
 import stat
@@ -5,10 +7,25 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "restore-git-mtime.py"
+_RGM_MODULE = None
+
+
+def _load_rgm_module():
+    global _RGM_MODULE
+    if _RGM_MODULE is not None:
+        return _RGM_MODULE
+    spec = importlib.util.spec_from_file_location("restore_git_mtime_mod", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    _RGM_MODULE = module
+    return module
 
 
 def git(
@@ -33,6 +50,24 @@ def git(
 
 @unittest.skipUnless(shutil.which("git"), "restore-git-mtime tests require git")
 class RestoreGitMtimeTest(unittest.TestCase):
+    _template_tmp: tempfile.TemporaryDirectory[str]
+    _template_repo: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._template_tmp = tempfile.TemporaryDirectory()
+        cls._template_repo = Path(cls._template_tmp.name) / "repo"
+        cls._template_repo.mkdir()
+        git(cls._template_repo, "init")
+        git(cls._template_repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(cls._template_repo, "config", "user.name", "Mtime Test")
+        git(cls._template_repo, "config", "user.email", "mtime-test@example.invalid")
+        git(cls._template_repo, "config", "commit.gpgsign", "false")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._template_tmp.cleanup()
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -40,20 +75,40 @@ class RestoreGitMtimeTest(unittest.TestCase):
 
     def init_repo(self, name: str = "repo") -> Path:
         repo = self.tmp_root / name
-        repo.mkdir()
-        git(repo, "init")
-        git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(repo, "config", "user.name", "Mtime Test")
-        git(repo, "config", "user.email", "mtime-test@example.invalid")
-        git(repo, "config", "commit.gpgsign", "false")
+        shutil.copytree(self._template_repo, repo)
         return repo
 
     def run_script(self, repo: Path) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
+        mod = _load_rgm_module()
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        argv = ["--repo", str(repo)]
+        with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+            try:
+                rc = int(mod.main(argv))
+            except SystemExit as exc:
+                rc = exc.code if isinstance(exc.code, int) else (1 if exc.code else 0)
+        return subprocess.CompletedProcess(
+            args=[str(SCRIPT), *argv],
+            returncode=rc,
+            stdout=stdout_buf.getvalue(),
+            stderr=stderr_buf.getvalue(),
+        )
+
+    def test_cli_subprocess_smoke(self) -> None:
+        repo = self.init_repo("smoke")
+        (repo / "alpha.txt").write_text("alpha\n", encoding="utf-8")
+        git(repo, "add", "alpha.txt")
+        git(repo, "commit", "-m", "add alpha", commit_ts=1700001000)
+        os.utime(repo / "alpha.txt", (1700009000, 1700009000))
+
+        proc = subprocess.run(
             [sys.executable, str(SCRIPT), "--repo", str(repo)],
             capture_output=True,
             text=True,
         )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(int((repo / "alpha.txt").stat().st_mtime), 1700001000)
 
     def test_restores_distinct_commit_timestamps(self) -> None:
         repo = self.init_repo()
