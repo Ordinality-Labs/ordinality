@@ -4,14 +4,14 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use pqvcs_server_core::history_checker::HistoryCheckOutcome;
 use pqvcs_server_core::operations_automation::ReadOnlyStorage;
 use pqvcs_server_core::real_os_fault_runner::{
-    evaluate_real_os_fault_run, RealOsArtifactObservation, RealOsFaultRunInput,
-    RealOsFenceEvidence, RealOsReadOnlyEvidence, RealOsRecoveredObject, RealOsRecoveryView,
-    RealOsWriteStage,
+    evaluate_real_os_fault_run, RealOsArtifactObservation, RealOsCanonicalVersion,
+    RealOsFaultRunInput, RealOsFenceEvidence, RealOsReadOnlyEvidence, RealOsRecoveredObject,
+    RealOsRecoveryView, RealOsWriteStage,
 };
 use pqvcs_server_core::real_process_recorder::{
     RealProcessCompletion, RealProcessRecorder, RealProcessRecorderErrorKind,
@@ -134,15 +134,15 @@ fn read_only_recovery(root: &Path) -> (RealOsReadOnlyEvidence, usize) {
 }
 
 fn evaluate_case(
+    versions: &[RealOsCanonicalVersion],
     root: &Path,
     target_version: usize,
     stage: RealOsWriteStage,
     fence: Option<RealOsFenceEvidence>,
 ) -> pqvcs_server_core::real_os_fault_runner::RealOsCrashOracleReport {
-    let versions = canonical_versions().expect("canonical versions");
     let (read_only, recovered_events) = read_only_recovery(root);
     let input = RealOsFaultRunInput {
-        versions,
+        versions: versions.to_vec(),
         target_version,
         stage,
         view: RealOsRecoveryView::ProcessVolatile,
@@ -160,6 +160,7 @@ fn evaluate_case(
 // Feature: m4-server-core, Property AT-C12/AT-09: a fault-free real-OS process run produces the exact sealed canonical history and passes the independent checker
 #[test]
 fn positive_real_os_fault_free_run_seals_and_checks_legal() {
+    let versions = canonical_versions().expect("canonical versions");
     let temp = TestDir::new("complete");
     let output = run_helper(&temp.path, None);
     assert!(
@@ -170,6 +171,7 @@ fn positive_real_os_fault_free_run_seals_and_checks_legal() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "complete");
 
     let report = evaluate_case(
+        &versions,
         &temp.path,
         REAL_OS_SCENARIO_EVENTS + 1,
         RealOsWriteStage::DirectorySynced,
@@ -193,6 +195,7 @@ fn positive_real_os_fault_free_run_seals_and_checks_legal() {
 // Feature: m4-server-core, Property AT-C12/AT-09: process kills at every instrumented write boundary expose only exact oracle versions, never torn or foreign recorder bytes
 #[test]
 fn positive_real_os_process_kill_matrix_matches_crash_oracle() {
+    let versions = canonical_versions().expect("canonical versions");
     let targets = [
         0usize,
         1,
@@ -209,46 +212,58 @@ fn positive_real_os_process_kill_matrix_matches_crash_oracle() {
         RealOsWriteStage::OperationReturned,
         RealOsWriteStage::DirectorySynced,
     ];
-    for target in targets {
-        for stage in stages {
-            let temp = TestDir::new("crash");
-            let output = run_helper(
-                &temp.path,
-                Some((u64::try_from(target).expect("small target"), stage)),
-            );
-            assert!(
-                output.status.success(),
-                "fault helper failed at {target}/{:?}: {}",
-                stage,
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let report = evaluate_case(&temp.path, target, stage, None);
-            let expected = if matches!(
-                stage,
-                RealOsWriteStage::BeforeLock
-                    | RealOsWriteStage::LockAcquired
-                    | RealOsWriteStage::TempWritten
-                    | RealOsWriteStage::TempSynced
-            ) {
-                if target == 0 {
-                    usize::MAX
+    let cases: Vec<(usize, RealOsWriteStage)> = targets
+        .into_iter()
+        .flat_map(|target| stages.into_iter().map(move |stage| (target, stage)))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let worker_count = crate::common::workers().min(cases.len()).max(1);
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&(target, stage)) = cases.get(index) else {
+                    break;
+                };
+                let temp = TestDir::new("crash");
+                let output = run_helper(
+                    &temp.path,
+                    Some((u64::try_from(target).expect("small target"), stage)),
+                );
+                assert!(
+                    output.status.success(),
+                    "fault helper failed at {target}/{:?}: {}",
+                    stage,
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let report = evaluate_case(&versions, &temp.path, target, stage, None);
+                let expected = if matches!(
+                    stage,
+                    RealOsWriteStage::BeforeLock
+                        | RealOsWriteStage::LockAcquired
+                        | RealOsWriteStage::TempWritten
+                        | RealOsWriteStage::TempSynced
+                ) {
+                    if target == 0 {
+                        usize::MAX
+                    } else {
+                        target - 1
+                    }
                 } else {
-                    target - 1
-                }
-            } else {
-                target
-            };
-            assert_eq!(
-                report.recovered_version, expected,
-                "wrong exact volatile version at target {target} stage {:?}",
-                stage
-            );
-            assert!(!matches!(
-                report.history_outcome,
-                HistoryCheckOutcome::Contradiction(_)
-            ));
+                    target
+                };
+                assert_eq!(
+                    report.recovered_version, expected,
+                    "wrong exact volatile version at target {target} stage {:?}",
+                    stage
+                );
+                assert!(!matches!(
+                    report.history_outcome,
+                    HistoryCheckOutcome::Contradiction(_)
+                ));
+            });
         }
-    }
+    });
 }
 
 // Feature: m4-server-core, Property AT-C12/AT-09: generation/fence compare failures on the real filesystem are non-mutating and exactly classified
@@ -303,7 +318,9 @@ fn positive_real_os_stale_writer_and_wrong_fence_are_non_mutating() {
         wrong_fence_state_unchanged: after_wrong_fence == winner_bytes,
     };
 
+    let versions = canonical_versions().expect("canonical versions");
     let report = evaluate_case(
+        &versions,
         &temp.path,
         1,
         RealOsWriteStage::DirectorySynced,
@@ -316,6 +333,7 @@ fn positive_real_os_stale_writer_and_wrong_fence_are_non_mutating() {
 // Feature: m4-server-core, Property AT-C12/AT-09: interrupted write artifacts remain classified and read-only recovery never deletes, repairs, or publishes through them
 #[test]
 fn positive_interrupted_artifacts_are_visible_and_recovery_is_mutation_free() {
+    let versions = canonical_versions().expect("canonical versions");
     let temp = TestDir::new("artifacts");
     let output = run_helper(&temp.path, Some((2, RealOsWriteStage::TempSynced)));
     assert!(output.status.success());
@@ -331,7 +349,7 @@ fn positive_interrupted_artifacts_are_visible_and_recovery_is_mutation_free() {
     assert_eq!(scan.corrupt_objects, 0);
     assert_eq!(scan.unexpected_entries, 0);
 
-    let report = evaluate_case(&temp.path, 2, RealOsWriteStage::TempSynced, None);
+    let report = evaluate_case(&versions, &temp.path, 2, RealOsWriteStage::TempSynced, None);
     assert_eq!(report.recovered_version, 1);
     let scan_after = RealFs::scan_readonly(&temp.path).expect("post-recovery scan");
     assert_eq!(scan, scan_after, "read-only recovery changed artifacts");
