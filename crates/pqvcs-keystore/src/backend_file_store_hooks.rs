@@ -510,3 +510,36 @@ fn stale_marker_for_different_key_id_reconfirms_and_updates() {
     store.confirm_durability(entry).unwrap();
     let _ = crate::file::sync_dir(&dir);
 }
+
+#[test]
+fn load_or_create_key_pair_lost_race_returns_rival_key_pair() {
+    let t = TestDir::new("rival-key-pair");
+    let dir = t.path().join("keys");
+    let other = t.path().join("other");
+    let entry = device_entry_name(default_composite_algorithm());
+    let (rival_pair, _) = KeyStore::file(&other)
+        .load_or_create_key_pair(entry, Profile::Default)
+        .unwrap();
+    let rival = std::fs::read(other.join(entry)).unwrap();
+
+    let r = KeyStore::file(&dir)
+        .without_hard_links()
+        .with_rival_before_publish(&rival)
+        .load_or_create_key_pair(entry, Profile::Default);
+    let mut expected = vec![OsString::from(entry)];
+    if FALLBACK_PUBLISHES {
+        let (pair, created) = r.unwrap();
+        assert_eq!(created, Created::Existing);
+        assert_eq!(pair.key_id(), rival_pair.key_id());
+        assert_eq!(pair.public(), rival_pair.public());
+        expected.push(OsString::from(durability_marker_name(entry)));
+        expected.sort();
+    } else {
+        assert!(
+            matches!(r, Err(KeyStoreError::NoAtomicCreate { .. })),
+            "{r:?}"
+        );
+    }
+    assert_eq!(std::fs::read(dir.join(entry)).unwrap(), rival);
+    assert_eq!(sorted_names(&dir), expected);
+}

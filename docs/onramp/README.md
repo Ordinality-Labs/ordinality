@@ -40,10 +40,12 @@ Release binaries for Linux and Windows are not published yet.
      release:
        types: [published]
    permissions:
-     contents: write          # needed to attach the .pqsig files
+     contents: read
    jobs:
      sign:
        runs-on: ubuntu-latest
+       permissions:
+         contents: write          # needed to attach the .pqsig files
        steps:
          - uses: actions/checkout@<full commit SHA>
          - run: make dist

@@ -221,16 +221,23 @@ fn git_wc_rules(
     if !colocate::is_colocated(repo) {
         return Ok(rules);
     }
-    let cached = ctx
+    let dot_git = colocate::validate_dot_git(repo.root())?;
+    let cached = match ctx
         .as_deref()
         .and_then(crate::commands::BridgeContext::config)
         .cloned()
-        .or_else(|| config::read_cache_valid(repo));
+    {
+        Some(cfg) => {
+            colocate::validate_supported_layout(&cfg)?;
+            Some(cfg)
+        }
+        None => config::read_cache_valid(repo)?,
+    };
     let (git, cfg) = if let Some(cfg) = cached {
         rules.symlinks_as_files |= !cfg.symlinks;
-        let sparse_file = repo
-            .root()
-            .join(".git/info/sparse-checkout")
+        let sparse_file = dot_git
+            .join("info")
+            .join("sparse-checkout")
             .try_exists()
             .unwrap_or(false);
         if !cfg.sparse_checkout && !sparse_file {

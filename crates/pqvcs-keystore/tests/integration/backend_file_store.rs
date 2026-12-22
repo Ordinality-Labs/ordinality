@@ -682,3 +682,97 @@ fn create_temp_stops_after_a_thousand_taken_names() {
     file.unwrap();
     assert!(path.exists());
 }
+
+#[test]
+fn load_key_pair_and_load_or_create_key_pair_round_trip() {
+    let t = TestDir::new("load-key-pair");
+    let dir = t.path().join("keys");
+    let store = KeyStore::file(&dir);
+
+    assert!(store.load_key_pair("device-key-strict").unwrap().is_none());
+    assert!(!dir.exists());
+
+    let (first, created) = store
+        .load_or_create_key_pair("device-key-strict", Profile::Strict)
+        .unwrap();
+    assert_eq!(created, Created::New);
+    assert_eq!(first.alg(), SigAlgorithm::MlDsa87);
+
+    let loaded = store.load_key_pair("device-key-strict").unwrap().unwrap();
+    assert_eq!(loaded.key_id(), first.key_id());
+    assert_eq!(loaded.public(), first.public());
+
+    let (second, created) = store
+        .load_or_create_key_pair("device-key-strict", Profile::Default)
+        .unwrap();
+    assert_eq!(created, Created::Existing);
+    assert_eq!(second.key_id(), first.key_id());
+    assert_eq!(second.public(), first.public());
+
+    let (secret, _) = store
+        .load_or_create("device-key-strict", Profile::Strict)
+        .unwrap();
+    assert_eq!(secret.key_id(), first.key_id());
+}
+
+#[test]
+fn load_key_pair_rejects_damaged_entry_and_leaves_it_unchanged() {
+    let t = TestDir::new("load-key-pair-damaged");
+    let dir = t.path().join("keys");
+    std::fs::create_dir(&dir).unwrap();
+    #[cfg(unix)]
+    set_mode(&dir, 0o700);
+    let store = KeyStore::file(&dir);
+    let file = store.path("device-key-strict");
+    let bad = b"pqvcs-secret-key-v1:zz\n".to_vec();
+    std::fs::write(&file, &bad).unwrap();
+    #[cfg(unix)]
+    set_mode(&file, 0o600);
+
+    for result in [
+        store.load_key_pair("device-key-strict").map(|_| ()),
+        store
+            .load_or_create_key_pair("device-key-strict", Profile::Strict)
+            .map(|_| ()),
+    ] {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(&err, KeyStoreError::Damaged { entry } if entry == "device-key-strict"),
+            "{err:?}"
+        );
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), bad);
+}
+
+#[cfg(not(feature = "mldsa-context"))]
+#[test]
+fn load_key_pair_reports_context_unavailable_not_damaged_in_an_interim_build() {
+    let t = TestDir::new("rfc-bound-key-pair-interim");
+    let dir = t.path().join("keys");
+    std::fs::create_dir(&dir).unwrap();
+    #[cfg(unix)]
+    set_mode(&dir, 0o700);
+    let store = KeyStore::file(&dir);
+    let file = store.path("device-key-default");
+    let bytes = format!("{}\n", rfc10073_composite_secret_text()).into_bytes();
+    std::fs::write(&file, &bytes).unwrap();
+    #[cfg(unix)]
+    set_mode(&file, 0o600);
+
+    for result in [
+        store.load_key_pair("device-key-default").map(|_| ()),
+        store
+            .load_or_create_key_pair("device-key-default", Profile::Default)
+            .map(|_| ()),
+    ] {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KeyStoreError::Kernel(pqvcs_kernel::KernelError::ContextUnavailable)
+            ),
+            "{err:?}"
+        );
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+}
