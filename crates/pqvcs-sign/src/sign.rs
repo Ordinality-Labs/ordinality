@@ -1168,7 +1168,7 @@ mod backend_tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, debug_assertions))]
     #[test]
     fn batch_directory_sync_failure_marks_all_dir_files_uncertain() {
         use pqvcs_keystore::file::{fail_next_dir_sync_for_test, DirSyncFault};
