@@ -15,7 +15,7 @@ use pqvcs_server_core::artifact_ingest::{
 use pqvcs_server_core::authority_event::{AuthorityEvent, Body, EventType, ProjectionBody};
 use pqvcs_server_core::capsule::{Id, SubjectKind};
 use pqvcs_server_core::certificate_lifecycle::typed_key_ids;
-use pqvcs_server_core::endorsement::{Package, Role};
+use pqvcs_server_core::endorsement::Role;
 use pqvcs_server_core::envelope_v2::EnvelopeV2;
 use pqvcs_server_core::error::StorageFailure;
 use pqvcs_server_core::external_pin::PinFile;
@@ -37,7 +37,7 @@ use pqvcs_server_core::verify::{
     OrderStatus, RedactionStatus, StrictWitnessStatus, TimeTier, VerifierStatus,
     WitnessQuorumStatus,
 };
-use pqvcs_server_core::{Digest48, Profile, ProfileSet};
+use pqvcs_server_core::{Profile, ProfileSet};
 
 const DOMAIN: [u8; 16] = [1; 16];
 const JOURNAL: [u8; 16] = [2; 16];
@@ -162,14 +162,7 @@ fn statement(key: &Key, artifact: &TypedId) -> Vec<u8> {
     out
 }
 
-fn package(role: Role, signer: [u8; 48], signature: Vec<u8>) -> Package {
-    Package {
-        role,
-        signer: Digest48::from_array(signer),
-        sig_alg: ALG.to_vec(),
-        sig: signature,
-    }
-}
+use crate::common::release_closure::package;
 
 fn genesis_event() -> Vec<u8> {
     let admin = |a: u8| [d16([a; 16]), b32(&[a; 8])].concat();

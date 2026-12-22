@@ -932,8 +932,8 @@
       "path": "docs/m4/python_trust.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 42112,
-      "sha384": "sha384:7d138c9c4f5e52730ecadc711d80ce1b8d3ab63bb74f11d21b448af97958ce7eb251e85a982ed300d1b4ebff42287190",
+      "bytes": 42905,
+      "sha384": "sha384:780b1bf540eaee509e73c055e27103570feecf4f3b064659c810956996d9e0674c31cbf2ddd0fcd346fe23420fe1f7b6",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1013,8 +1013,8 @@
       "path": "docs/m4/test_python_trust.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 24125,
-      "sha384": "sha384:e80e859260dd35bbe55a10a182531e91d362efebd58ebaa95252f45807fcf686d9351d2e0e798c29d39f29eecc718ea9",
+      "bytes": 26950,
+      "sha384": "sha384:8f0a3e64db5a7cb1b96a24b6e4b17d48c06fad28ac027c4aeda1dbcc8e53d2d95bd0c570a508c8f6c490011c2a2d4195",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1040,8 +1040,8 @@
       "path": "docs/m5/demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 51637,
-      "sha384": "sha384:65a5d02e120c616f5702873f2a6b6159b6a36ea6334fbbae01f77b144486238b8359a6696e7e1ad8dc56fc799a3e85d6",
+      "bytes": 52460,
+      "sha384": "sha384:26d40362cd5fbcd5ce2f472e90ebe842de6be1dd104692550128bba517b9cb914a7ec491f5ce6f9228cbf60b1b4c7e07",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1049,8 +1049,8 @@
       "path": "docs/m5/test_demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 20701,
-      "sha384": "sha384:f4f9dfb338696f1184768a32482bf143206c7601dfb33ede2c29ba9d964226734f354745f5bd1a14725678b18ceef594",
+      "bytes": 22578,
+      "sha384": "sha384:86c54bd0d4ba04ca74cace82951b22a03deab6da7d9e5b9be6c968217f8c905927d00e4cf792426203fa2f4a301ffb95",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
