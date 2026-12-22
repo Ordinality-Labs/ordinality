@@ -49,7 +49,7 @@ fn small_history(root: &Path) -> Hist {
 
 #[test]
 fn a_fresh_repository_verifies_and_sor_verify_lists_the_device_key() {
-    let sor = Sor::new("verify-fresh");
+    let sor = Sor::shared("verify-fresh");
     let mut h = Hist::new(&sor.work(), HashAlgorithm::Sha384, Profile::Default);
     h.init();
     h.snapshot(&[file("hello.txt", b"hi")]);
@@ -141,7 +141,7 @@ fn every_kind_of_tree_entry_is_walked_and_unknown_kinds_are_counted() {
 
 #[test]
 fn a_removed_object_fails_at_the_first_operation_that_reaches_it() {
-    let sor = Sor::new("verify-removed");
+    let sor = Sor::shared("verify-removed");
     let mut h = small_history(&sor.work());
     // b.txt's blob first appears in operation 3.
     let blob = pqvcs_kernel::object::Blob {
@@ -233,7 +233,7 @@ fn manifest_chunks_are_checked_as_chunks_of_their_declared_lengths() {
 
 #[test]
 fn a_changed_signer_file_fails_at_the_signers_first_operation() {
-    let sor = Sor::new("verify-signer");
+    let sor = Sor::shared("verify-signer");
     let mut h = small_history(&sor.work());
     let path = signer_path(h.repo(), &h.device.key().key_id());
     let good = fs::read(&path).unwrap();
@@ -301,7 +301,7 @@ fn an_unused_valid_signer_file_is_fine() {
 
 #[test]
 fn swapped_operations_fail_at_the_earlier_position() {
-    let sor = Sor::new("verify-swap");
+    let sor = Sor::shared("verify-swap");
     let mut h = small_history(&sor.work());
     h.close();
     let oplog = h.sor().join("oplog");
@@ -741,7 +741,7 @@ fn readonly_files(dir: &Path) -> WritableAgain {
 
 #[test]
 fn sor_verify_takes_only_the_read_lock_and_writes_nothing() {
-    let sor = Sor::new("verify-readonly");
+    let sor = Sor::shared("verify-readonly");
     let mut h = small_history(&sor.work());
     h.close();
     let before = listing(&h.sor());

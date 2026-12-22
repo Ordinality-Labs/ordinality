@@ -15,8 +15,21 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use crate::cli_git_colocate::{git_ok, ok, sor_command};
+use crate::common::fixture::Hist;
 use crate::common::{write_work, Sor};
 use crate::git_common::init_git;
+
+fn init_repo(sor: &Sor) {
+    let mut hist = Hist::for_sor(sor);
+    hist.init_wc();
+    hist.close();
+}
+
+fn save_repo(sor: &Sor, message: &str) {
+    let mut hist = Hist::open_sor(sor);
+    hist.save_worktree(message);
+    hist.close();
+}
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
@@ -142,17 +155,17 @@ fn verify_ok(sor: &Sor) {
 
 #[test]
 fn rebase_source_and_descendants_updates_branches_predecessors_and_undo() {
-    let sor = Sor::new("rebase-source");
-    assert!(sor.run(["init"]).status.success());
+    let sor = Sor::shared("rebase-source");
+    init_repo(&sor);
 
     write_work(&sor, "shared.txt", b"line1\nline2\nline3\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
+    save_repo(&sor, "base");
     let base_id = load_view(&sor).branch(b"main").unwrap().clone();
 
     // Advance main with a non-overlapping edit + new file.
     write_work(&sor, "shared.txt", b"line1-main\nline2\nline3\n");
     write_work(&sor, "main.txt", b"from main\n");
-    assert!(sor.run(["save", "-m", "main work"]).status.success());
+    save_repo(&sor, "main work");
     let main_id = load_view(&sor).branch(b"main").unwrap().clone();
 
     // Create a 2-commit feature stack off base_id and switch working copy onto feat2.
@@ -232,19 +245,19 @@ fn rebase_source_and_descendants_updates_branches_predecessors_and_undo() {
 
 #[test]
 fn rebase_single_revision_extracts_from_stack_and_rebases_children() {
-    let sor = Sor::new("rebase-rev");
-    assert!(sor.run(["init"]).status.success());
+    let sor = Sor::shared("rebase-rev");
+    init_repo(&sor);
 
     write_work(&sor, "base.txt", b"base\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
+    save_repo(&sor, "base");
     let base_id = load_view(&sor).branch(b"main").unwrap().clone();
 
     write_work(&sor, "c1.txt", b"c1\n");
-    assert!(sor.run(["save", "-m", "c1"]).status.success());
+    save_repo(&sor, "c1");
     let c1_id = load_view(&sor).branch(b"main").unwrap().clone();
 
     write_work(&sor, "c2.txt", b"c2\n");
-    assert!(sor.run(["save", "-m", "c2"]).status.success());
+    save_repo(&sor, "c2");
     let c2_id = load_view(&sor).branch(b"main").unwrap().clone();
 
     // Sibling branch off base.
@@ -281,15 +294,15 @@ fn rebase_single_revision_extracts_from_stack_and_rebases_children() {
 
 #[test]
 fn rebase_branch_mode_and_multi_destination() {
-    let sor = Sor::new("rebase-branch-multi");
-    assert!(sor.run(["init"]).status.success());
+    let sor = Sor::shared("rebase-branch-multi");
+    init_repo(&sor);
 
     write_work(&sor, "base.txt", b"base\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
+    save_repo(&sor, "base");
     let base_id = load_view(&sor).branch(b"main").unwrap().clone();
 
     write_work(&sor, "m.txt", b"m\n");
-    assert!(sor.run(["save", "-m", "m"]).status.success());
+    save_repo(&sor, "m");
     let main_id = load_view(&sor).branch(b"main").unwrap().clone();
 
     let extra_id = create_commit(
@@ -333,15 +346,15 @@ fn rebase_branch_mode_and_multi_destination() {
 
 #[test]
 fn rebase_refuses_cycle_and_existing_conflicts() {
-    let sor = Sor::new("rebase-refusals");
-    assert!(sor.run(["init"]).status.success());
+    let sor = Sor::shared("rebase-refusals");
+    init_repo(&sor);
 
     write_work(&sor, "a.txt", b"1\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
+    save_repo(&sor, "base");
     let base_id = load_view(&sor).branch(b"main").unwrap().clone();
 
     write_work(&sor, "a.txt", b"2\n");
-    assert!(sor.run(["save", "-m", "tip"]).status.success());
+    save_repo(&sor, "tip");
 
     let base_hex = hex::encode(base_id.digest());
     let cycle = sor.run(["rebase", "-s", &base_hex[..12], "-d", "main"]);
@@ -366,15 +379,15 @@ fn rebase_refuses_cycle_and_existing_conflicts() {
 
 #[test]
 fn merge_two_and_three_parents_fast_forward_and_undo() {
-    let sor = Sor::new("merge-multi");
-    assert!(sor.run(["init"]).status.success());
+    let sor = Sor::shared("merge-multi");
+    init_repo(&sor);
 
     write_work(&sor, "shared.txt", b"top\nmid\nbot\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
+    save_repo(&sor, "base");
     let base_id = load_view(&sor).branch(b"main").unwrap().clone();
 
     write_work(&sor, "shared.txt", b"top-main\nmid\nbot\n");
-    assert!(sor.run(["save", "-m", "main edit"]).status.success());
+    save_repo(&sor, "main edit");
     let main_id = load_view(&sor).branch(b"main").unwrap().clone();
 
     let feat_id = create_commit(
@@ -453,11 +466,11 @@ fn merge_two_and_three_parents_fast_forward_and_undo() {
 
 #[test]
 fn merge_crisscross_records_conflict_instead_of_dropping_edits() {
-    let sor = Sor::new("merge-crisscross");
-    assert!(sor.run(["init"]).status.success());
+    let sor = Sor::shared("merge-crisscross");
+    init_repo(&sor);
 
     write_work(&sor, "x.txt", b"0\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
+    save_repo(&sor, "base");
     let base_id = load_view(&sor).branch(b"main").unwrap().clone();
 
     let a_id = create_commit(
@@ -504,15 +517,15 @@ fn merge_crisscross_records_conflict_instead_of_dropping_edits() {
 
 #[test]
 fn duplicate_preserves_source_generates_fresh_change_id_and_undoes() {
-    let sor = Sor::new("duplicate-undo");
-    assert!(sor.run(["init"]).status.success());
+    let sor = Sor::shared("duplicate-undo");
+    init_repo(&sor);
 
     write_work(&sor, "base.txt", b"base\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
+    save_repo(&sor, "base");
     let base_id = load_view(&sor).branch(b"main").unwrap().clone();
 
     write_work(&sor, "main.txt", b"main\n");
-    assert!(sor.run(["save", "-m", "main"]).status.success());
+    save_repo(&sor, "main");
     let main_id = load_view(&sor).branch(b"main").unwrap().clone();
 
     let fix_id = create_commit(
@@ -563,17 +576,17 @@ fn duplicate_preserves_source_generates_fresh_change_id_and_undoes() {
 
 #[test]
 fn conflicts_from_merge_rebase_and_duplicate_resolve_with_origin_labels_and_aliases() {
-    let sor = Sor::new("integrate-conflicts");
-    assert!(sor.run(["init"]).status.success());
+    let sor = Sor::shared("integrate-conflicts");
+    init_repo(&sor);
 
     write_work(&sor, "conflict.txt", b"a\nbase\nc\n");
     write_work(&sor, "bin.dat", b"\x00\x01");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
+    save_repo(&sor, "base");
     let base_id = load_view(&sor).branch(b"main").unwrap().clone();
 
     write_work(&sor, "conflict.txt", b"a\nours\nc\n");
     write_work(&sor, "bin.dat", b"\x00\x02");
-    assert!(sor.run(["save", "-m", "ours"]).status.success());
+    save_repo(&sor, "ours");
 
     let theirs_id = create_commit(
         &sor,
@@ -700,7 +713,7 @@ fn conflicts_from_merge_rebase_and_duplicate_resolve_with_origin_labels_and_alia
 
 #[test]
 fn colocated_git_exports_merge_commit_and_rebased_commits() {
-    let sor = Sor::new("colocated-integrate");
+    let sor = Sor::shared("colocated-integrate");
     init_git(&sor, "false");
     ok(sor_command(&sor, &["init"]));
     ok(sor_command(&sor, &["git", "colocate"]));

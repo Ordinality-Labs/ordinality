@@ -29,7 +29,7 @@ mod tests {
 
     #[test]
     fn status_labels_a_crlf_only_change_git_sees_as_unchanged() {
-        let sor = Sor::new("git-status-crlf-only");
+        let sor = Sor::shared("git-status-crlf-only");
         init_git(&sor, "true");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "a.txt", b"one\ntwo\n", "LF bytes");
@@ -50,7 +50,7 @@ mod tests {
 
     #[test]
     fn status_shows_branch_detached_head_and_a_bridge_off_reason() {
-        let sor = Sor::new("git-status-head-state");
+        let sor = Sor::shared("git-status-head-state");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "base.txt", b"base\n", "base");
         let prefix = git_prefix(&sor, "HEAD");
@@ -83,7 +83,7 @@ mod tests {
 
     #[test]
     fn status_escapes_git_ref_names() {
-        let sor = Sor::new("git-status-escaped-ref");
+        let sor = Sor::shared("git-status-escaped-ref");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "base.txt", b"base\n", "base");
         let checkout = git(&sor, ["checkout", "-q", "-b", "feature-é"]);
@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn status_shows_a_pending_index_update() {
-        let sor = Sor::new("git-status-pending-index");
+        let sor = Sor::shared("git-status-pending-index");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "note.txt", b"first\n", "first");
         let lock = sor.work().join(".git/index.lock");
@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn status_lists_git_sparse_checkout_paths_without_deleting_them() {
-        let sor = Sor::new("git-status-sparse-paths");
+        let sor = Sor::shared("git-status-sparse-paths");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "keep.txt", b"keep\n", "keep");
         save(&sor, "outside.txt", b"outside\n", "outside");
@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn status_and_log_ops_show_parked_branches_and_sync_ref_changes() {
-        let sor = Sor::new("git-status-parked-log-ops");
+        let sor = Sor::shared("git-status-parked-log-ops");
         make_drift(&sor);
         let prefix = git_prefix(&sor, "refs/sor/parked/main/1");
 
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn log_and_who_show_git_ids_and_unverified_git_identities_escaped() {
-        let sor = Sor::new("git-log-unverified");
+        let sor = Sor::shared("git-log-unverified");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "base.txt", b"base\n", "base");
         fs::write(sor.work().join("seen.txt"), b"seen in git\n").unwrap();

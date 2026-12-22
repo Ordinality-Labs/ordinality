@@ -13,6 +13,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
+use crate::common::fixture::Hist;
 use crate::common::{
     init_repo_with_snapshot as init_repo, inspect, ok_output as ok, set_case_insensitive,
     write_work as write, Sor,
@@ -27,7 +28,9 @@ fn stdout(out: &Output) -> String {
 }
 
 fn save(sor: &Sor, message: &str) {
-    ok(sor.run(["save", "-m", message]));
+    let mut hist = Hist::open_sor(sor);
+    hist.save_worktree(message);
+    hist.close();
 }
 
 fn get<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
@@ -91,7 +94,7 @@ fn two_save_history(sor: &Sor) -> Vec<(ObjectId, Change)> {
 
 #[test]
 fn restore_defaults_to_parent_restores_everything_and_records_one_revision() {
-    let sor = Sor::new("restore-default-all");
+    let sor = Sor::shared("restore-default-all");
     two_save_history(&sor);
     write(&sor, "a", b"bad");
     write(&sor, "extra", b"extra");
@@ -128,7 +131,7 @@ fn restore_defaults_to_parent_restores_everything_and_records_one_revision() {
 
 #[test]
 fn restore_named_path_leaves_other_paths_alone() {
-    let sor = Sor::new("restore-one-path");
+    let sor = Sor::shared("restore-one-path");
     two_save_history(&sor);
     write(&sor, "a", b"bad a");
     write(&sor, "b", b"bad b");
@@ -140,7 +143,7 @@ fn restore_named_path_leaves_other_paths_alone() {
 
 #[test]
 fn restore_directory_from_a_change_prefix_replaces_that_subtree() {
-    let sor = Sor::new("restore-directory-change");
+    let sor = Sor::shared("restore-directory-change");
     init_repo(&sor);
     write(&sor, "dir/a", b"one");
     write(&sor, "dir/sub/b", b"one");
@@ -162,7 +165,7 @@ fn restore_directory_from_a_change_prefix_replaces_that_subtree() {
 
 #[test]
 fn restore_accepts_at_at_minus_main_and_revision_digest_prefixes() {
-    let sor = Sor::new("restore-revision-syntax");
+    let sor = Sor::shared("restore-revision-syntax");
     let saved = two_save_history(&sor);
     for expr in ["@", "@-", "main"] {
         ok(sor.run(["restore", "--from", expr, "a"]));
@@ -180,7 +183,7 @@ fn restore_accepts_at_at_minus_main_and_revision_digest_prefixes() {
 
 #[test]
 fn restore_output_escapes_printed_path_names() {
-    let sor = Sor::new("restore-escaped-path");
+    let sor = Sor::shared("restore-escaped-path");
     init_repo(&sor);
     write(&sor, "caf\u{e9}.txt", b"one");
     save(&sor, "one");
@@ -199,7 +202,7 @@ fn restore_output_escapes_printed_path_names() {
 
 #[test]
 fn restore_path_is_relative_to_the_command_directory() {
-    let sor = Sor::new("restore-relative-subdir");
+    let sor = Sor::shared("restore-relative-subdir");
     init_repo(&sor);
     write(&sor, "dir/a", b"one");
     save(&sor, "one");
@@ -211,7 +214,7 @@ fn restore_path_is_relative_to_the_command_directory() {
 
 #[test]
 fn restore_unknown_from_revision_is_refused_without_recording_or_checking_out() {
-    let sor = Sor::new("restore-unknown-from");
+    let sor = Sor::shared("restore-unknown-from");
     two_save_history(&sor);
     let before = inspect(&sor, |_, idx| idx.ops().len());
 
@@ -226,7 +229,7 @@ fn restore_unknown_from_revision_is_refused_without_recording_or_checking_out() 
 
 #[test]
 fn a_restore_checkout_failure_after_recording_reports_the_operation() {
-    let sor = Sor::new("restore-recorded-then-failed");
+    let sor = Sor::shared("restore-recorded-then-failed");
     let saved = two_save_history(&sor);
     let missing = inspect(&sor, |repo, _| {
         root_target(repo, &saved[0].1.tree, b"a").unwrap()
@@ -255,7 +258,7 @@ fn a_restore_checkout_failure_after_recording_reports_the_operation() {
 #[cfg(unix)]
 #[test]
 fn restore_case_ambiguity_is_refused_without_recording() {
-    let sor = Sor::new("restore-case-ambiguity");
+    let sor = Sor::shared("restore-case-ambiguity");
     init_repo(&sor);
     write(&sor, "Notes.txt", b"upper");
     write(&sor, "notes.txt", b"lower");
@@ -281,7 +284,7 @@ fn restore_case_ambiguity_is_refused_without_recording() {
 /// beside it alone: the disk keeps the two spellings apart.
 #[test]
 fn restore_keeps_an_ignored_normalization_equivalent_sibling() {
-    let sor = Sor::new("restore-nfd-sibling");
+    let sor = Sor::shared("restore-nfd-sibling");
     init_repo(&sor);
     let (nfc, nfd) = ("caf\u{e9}.txt", "cafe\u{301}.txt");
     write(&sor, ".gitignore", format!("{nfd}\n").as_bytes());
@@ -306,7 +309,7 @@ fn restore_keeps_an_ignored_normalization_equivalent_sibling() {
 
 #[test]
 fn restore_case_alias_follows_repo_case_sensitivity() {
-    let sor = Sor::new("restore-case-alias");
+    let sor = Sor::shared("restore-case-alias");
     init_repo(&sor);
     write(&sor, "Notes.txt", b"original");
     write(&sor, "Dir/Item.txt", b"dir-original");
@@ -358,7 +361,7 @@ fn restore_case_alias_follows_repo_case_sensitivity() {
 #[cfg(windows)]
 #[test]
 fn restore_case_alias_works_on_ntfs_by_default() {
-    let sor = Sor::new("restore-ntfs-case-alias");
+    let sor = Sor::shared("restore-ntfs-case-alias");
     init_repo(&sor);
     write(&sor, "Notes.txt", b"saved");
     save(&sor, "initial");
@@ -371,7 +374,7 @@ fn restore_case_alias_works_on_ntfs_by_default() {
 
 #[test]
 fn restore_resolves_non_main_branches_and_ancestor_offsets() {
-    let sor = Sor::new("restore-non-main-branch");
+    let sor = Sor::shared("restore-non-main-branch");
     init_repo(&sor);
     write(&sor, "a", b"v1");
     save(&sor, "v1");
@@ -421,7 +424,7 @@ fn restore_resolves_non_main_branches_and_ancestor_offsets() {
 
 #[test]
 fn restore_missing_path_fails_without_recording_and_preserves_undo_target() {
-    let sor = Sor::new("restore-missing-preserves-undo");
+    let sor = Sor::shared("restore-missing-preserves-undo");
     two_save_history(&sor);
     write(&sor, "a", b"edited");
     ok(sor.run(["restore", "a"]));
@@ -450,7 +453,7 @@ fn restore_missing_path_fails_without_recording_and_preserves_undo_target() {
 
 #[test]
 fn restore_missing_path_fails_on_case_insensitive_repo_without_recording() {
-    let sor = Sor::new("restore-missing-case-insensitive");
+    let sor = Sor::shared("restore-missing-case-insensitive");
     two_save_history(&sor);
     set_case_insensitive(&sor, true);
     let ops_before = inspect(&sor, |_, idx| idx.ops().len());
@@ -467,7 +470,7 @@ fn restore_missing_path_fails_on_case_insensitive_repo_without_recording() {
 
 #[test]
 fn restore_multi_path_with_missing_is_atomic() {
-    let sor = Sor::new("restore-multi-path-missing");
+    let sor = Sor::shared("restore-multi-path-missing");
     two_save_history(&sor);
     write(&sor, "a", b"dirty");
     let restore_count_before = inspect(&sor, |_, idx| {
@@ -498,7 +501,7 @@ fn restore_multi_path_with_missing_is_atomic() {
 
 #[test]
 fn restore_dot_restores_all_paths() {
-    let sor = Sor::new("restore-dot");
+    let sor = Sor::shared("restore-dot");
     two_save_history(&sor);
     write(&sor, "a", b"dirty");
     let out = ok(sor.run(["restore", "."]));

@@ -41,7 +41,7 @@ mod tests {
 
     #[test]
     fn autocrlf_true_round_trips_with_a_clean_git_status() {
-        let sor = Sor::new("windows-autocrlf-roundtrip");
+        let sor = Sor::shared("windows-autocrlf-roundtrip");
         init_git(&sor, "true");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "a.txt", b"one\r\ntwo\r\n", "crlf one");
@@ -59,7 +59,7 @@ mod tests {
 
     #[test]
     fn filemode_false_keeps_executable_entries() {
-        let sor = Sor::new("windows-filemode-executable");
+        let sor = Sor::shared("windows-filemode-executable");
         init_git(&sor, "false");
         let config = git(&sor, ["config", "--local", "core.filemode", "false"]);
         assert!(config.status.success(), "{config:?}");
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn symlinks_git_writes_as_files_stay_symlinks() {
-        let sor = Sor::new("windows-symlink-file");
+        let sor = Sor::shared("windows-symlink-file");
         init_git(&sor, "false");
         let config = git(&sor, ["config", "--local", "core.symlinks", "false"]);
         assert!(config.status.success(), "{config:?}");
@@ -112,7 +112,7 @@ mod tests {
 
     #[test]
     fn case_only_git_mv_imports_and_verifies() {
-        let sor = Sor::new("windows-case-only-git-mv");
+        let sor = Sor::shared("windows-case-only-git-mv");
         init_git(&sor, "false");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "Name.txt", b"case rename\n", "before rename");
@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn index_lock_held_by_a_second_process_retries_then_completes() {
-        let sor = Sor::new("windows-index-lock-process");
+        let sor = Sor::shared("windows-index-lock-process");
         init_git(&sor, "false");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "note.txt", b"first\r\n", "first");
@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn marker_repo_survives_git_clean_fdx_and_fd_x() {
-        let sor = Sor::new("windows-marker-clean");
+        let sor = Sor::shared("windows-marker-clean");
         init_git(&sor, "false");
         ok(sor_command(&sor, &["init"]));
         let oplog = sor.work().join(".sor/oplog");
@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn git_for_windows_reads_a_loose_object_written_by_sor() {
-        let sor = Sor::new("windows-loose-object");
+        let sor = Sor::shared("windows-loose-object");
         init_git(&sor, "false");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "loose.txt", b"loose object bytes\r\n", "loose object");
