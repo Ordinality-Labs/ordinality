@@ -96,7 +96,17 @@ type Values<'a> = HashMap<&'a [u8], &'a Value>;
 impl Attributes {
     /// Loads rules from the tree and Git's attribute files.
     pub fn from_tree(repo: &Repo, tree: &ObjectId, cfg: &GitConfig) -> Result<Self, CliError> {
-        validate_ord_tree_budget(repo.store(), tree, b"")?;
+        Self::from_tree_in(repo, repo.store(), tree, cfg)
+    }
+
+    /// Loads rules from the tree in `store` and Git's attribute files.
+    pub fn from_tree_in(
+        repo: &Repo,
+        store: &dyn ObjectStore,
+        tree: &ObjectId,
+        cfg: &GitConfig,
+    ) -> Result<Self, CliError> {
+        validate_ord_tree_budget(store, tree, b"")?;
         let mut attrs = Self::new(cfg.ignorecase);
         if let Some(file) = &cfg.attributes_file {
             attrs.add_file(b"", &read_optional(&repo.root().join(file), true)?);
@@ -104,7 +114,7 @@ impl Attributes {
         let mut pending = vec![(Vec::new(), tree.clone())];
         let mut budget = TreeBudget::default();
         while let Some((dir, id)) = pending.pop() {
-            let tree = Tree::decode(&repo.store().get(&id)?).map_err(KernelError::from)?;
+            let tree = Tree::decode(&store.get(&id)?).map_err(KernelError::from)?;
             budget.enter(&tree, &dir)?;
             for entry in tree.entries() {
                 match entry.kind {
@@ -112,7 +122,7 @@ impl Attributes {
                         pending.push((join(&dir, &entry.name), entry.target.clone()));
                     }
                     EntryKind::File | EntryKind::Executable if entry.name == b".gitattributes" => {
-                        let contents = read_file(repo.store(), &entry.target)?;
+                        let contents = read_file(store, &entry.target)?;
                         attrs.add_file(&dir, &contents);
                         attrs.tree_files.push((dir.clone(), contents));
                     }
@@ -646,5 +656,52 @@ pub(super) mod tests {
             ));
             assert_eq!(read_optional(&path, true).unwrap(), b"*.txt text\n");
         }
+    }
+
+    #[test]
+    fn from_tree_in_reads_staged_uncommitted_batch_objects() {
+        let dir = TestDir::new();
+        let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let cfg = config(AutoCrlf::False, Eol::Native);
+        let batch = repo.store().batch();
+
+        let nested_attr = store_file(
+            &batch,
+            repo.config().hash,
+            b"*.txt text eol=crlf\n",
+            &ChunkerParams::default(),
+        )
+        .unwrap();
+        let nested_tree = Tree::new(vec![TreeEntry {
+            name: b".gitattributes".to_vec(),
+            kind: EntryKind::File,
+            target: nested_attr,
+        }])
+        .unwrap();
+        let nested_id = batch.put(&nested_tree.encode().unwrap()).unwrap();
+        let root_tree = Tree::new(vec![TreeEntry {
+            name: b"sub".to_vec(),
+            kind: EntryKind::Directory,
+            target: nested_id,
+        }])
+        .unwrap();
+        let root_id = batch.put(&root_tree.encode().unwrap()).unwrap();
+
+        // Uncommitted batch objects are invisible to the committed store.
+        assert!(matches!(
+            Attributes::from_tree(&repo, &root_id, &cfg),
+            Err(CliError::Kernel(KernelError::NotFound(_)))
+        ));
+
+        // Reading through the batch sees the staged tree and .gitattributes blob.
+        let staged = Attributes::from_tree_in(&repo, &batch, &root_id, &cfg).unwrap();
+        let attrs = staged.for_path(b"sub/note.txt").unwrap();
+        assert_eq!(attrs.text, Text::Set);
+        assert_eq!(attrs.eol, Some(Eol::Crlf));
+
+        // After finish, the committed store produces the same result.
+        batch.finish().unwrap();
+        let committed = Attributes::from_tree(&repo, &root_id, &cfg).unwrap();
+        assert_eq!(committed.for_path(b"sub/note.txt").unwrap(), attrs);
     }
 }

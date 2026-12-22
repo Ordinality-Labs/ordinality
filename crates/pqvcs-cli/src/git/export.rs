@@ -101,11 +101,13 @@ pub(crate) fn export_with_config(
     let Some(view_id) = idx.current_view() else {
         return Ok(report);
     };
-    let view: View = load(repo, view_id)?;
-    let wc: Change = load(repo, &view.working_copy)?;
+    let batch = repo.store().batch();
+    let view: View = load_from(&batch, view_id)?;
+    let wc: Change = load_from(&batch, &view.working_copy)?;
     let mut exporter = Exporter {
         objects: Objects {
             repo,
+            store: &batch,
             git,
             cfg,
             writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
@@ -144,16 +146,27 @@ pub(crate) fn export_with_config(
         }
     }
     exporter.objects.writer.flush()?;
-    report.commits = exporter.commits;
+    report.commits = std::mem::take(&mut exporter.commits);
+    drop(exporter);
+    batch.finish()?;
     Ok(report)
 }
 
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
-    Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+fn load_from<T: Canonical>(store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
+    Ok(T::decode(&store.get(id)?).map_err(KernelError::from)?)
 }
 
+fn store_in(store: &dyn ObjectStore, object: &impl Canonical) -> Result<ObjectId, CliError> {
+    Ok(store.put(&object.encode()?)?)
+}
+
+fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
+    load_from(repo.store(), id)
+}
+
+#[cfg(test)]
 fn store(repo: &Repo, object: &impl Canonical) -> Result<ObjectId, CliError> {
-    Ok(repo.store().put(&object.encode()?)?)
+    store_in(repo.store(), object)
 }
 
 #[derive(Debug)]
@@ -215,7 +228,8 @@ impl Exporter<'_> {
                             continue;
                         }
                     }
-                    let change = load::<Change>(self.objects.repo, &id).map_err(BuildError::from);
+                    let change =
+                        load_from::<Change>(self.objects.store, &id).map_err(BuildError::from);
                     let Some(change) = self.remember_missing(&id, change)? else {
                         continue;
                     };
@@ -271,7 +285,7 @@ impl Exporter<'_> {
             .map(|written| &written.record)
             .or_else(|| self.mapping.commit_record(git))
             .ok_or(CliError::GitData("mapped commit has no Git_Commit_Record"))?;
-        load(self.objects.repo, record)
+        load_from(self.objects.store, record)
     }
 
     fn write_revision(&mut self, revision: &ObjectId, change: Change) -> BuildResult<GitId> {
@@ -299,7 +313,7 @@ impl Exporter<'_> {
             .first()
             .zip(first.as_ref())
             .map(|(id, record)| {
-                let change: Change = load(self.objects.repo, id)?;
+                let change: Change = load_from(self.objects.store, id)?;
                 let parsed = parse_commit_body(record.id.format(), &record.body)
                     .map_err(KernelError::from)?;
                 Ok::<_, CliError>(ParentDir {
@@ -313,11 +327,23 @@ impl Exporter<'_> {
         let foreign = old
             .as_ref()
             .map_or(inherited, GitCommitRecord::foreign_entries);
-        let attrs = Attributes::from_tree(self.objects.repo, &change.tree, self.objects.cfg)?;
+        let attrs = Attributes::from_tree_in(
+            self.objects.repo,
+            self.objects.store,
+            &change.tree,
+            self.objects.cfg,
+        )?;
         let parent_attrs = parent
             .as_ref()
             .and_then(|parent| parent.sor.as_ref())
-            .map(|tree| Attributes::from_tree(self.objects.repo, tree, self.objects.cfg))
+            .map(|tree| {
+                Attributes::from_tree_in(
+                    self.objects.repo,
+                    self.objects.store,
+                    tree,
+                    self.objects.cfg,
+                )
+            })
             .transpose()?;
         let mut scratch = AttributeScratch::new(self.objects.repo, self.objects.cfg);
         let mut trees = TreeBuilder {
@@ -360,7 +386,7 @@ impl Exporter<'_> {
         let record =
             GitCommitRecord::new(git.clone(), body, revision.clone(), Origin::Exported, kept)
                 .map_err(CliError::from)?;
-        let record = store(self.objects.repo, &record)?;
+        let record = store_in(self.objects.store, &record)?;
         self.written.insert(git.clone(), self.commits.len());
         self.commits.push(ExportedCommit {
             git: git.clone(),
@@ -446,6 +472,7 @@ fn identity(cfg: &GitConfig, key: KeyId) -> (Vec<u8>, Vec<u8>) {
 
 struct Objects<'a> {
     repo: &'a Repo,
+    store: &'a dyn ObjectStore,
     git: &'a Git,
     cfg: &'a GitConfig,
     writer: LooseWriter,
@@ -616,11 +643,11 @@ impl TreeBuilder<'_, '_> {
             .collect();
         let parent_sor = parent
             .and_then(|parent| parent.sor)
-            .map(|id| load::<Tree>(self.objects.repo, &id))
+            .map(|id| load_from::<Tree>(self.objects.store, &id))
             .transpose()?
             .unwrap_or_default();
         let tree = sor
-            .map(|id| load::<Tree>(self.objects.repo, id))
+            .map(|id| load_from::<Tree>(self.objects.store, id))
             .transpose()?
             .unwrap_or_default();
         budget.enter(&tree, &path)?;
@@ -665,7 +692,7 @@ impl TreeBuilder<'_, '_> {
             EnterDir::Frame(frame) => frame,
         };
         if let Some(sor_id) = sor {
-            validate_ord_tree_budget(self.objects.repo.store(), sor_id, path)?;
+            validate_ord_tree_budget(self.objects.store, sor_id, path)?;
         }
         let mut stack = vec![root];
         loop {
@@ -836,7 +863,7 @@ impl TreeBuilder<'_, '_> {
         parent_sor: Option<&TreeEntry>,
         parent: Option<&GitTreeEntry>,
     ) -> BuildResult<Option<GitId>> {
-        let store = self.objects.repo.store();
+        let store = self.objects.store;
         let body = match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let attrs = self.attrs.for_path(path)?;
@@ -890,14 +917,14 @@ impl TreeBuilder<'_, '_> {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_sor, parent)? {
                     return Ok(Some(id));
                 }
-                let conflict = load::<Conflict>(self.objects.repo, &entry.target)?;
+                let conflict = load_from::<Conflict>(store, &entry.target)?;
                 let Some(bytes) = conflict::render(store, &conflict)? else {
                     return Ok(None);
                 };
                 bytes
             }
             EntryKind::Submodule => {
-                let link = load::<GitLink>(self.objects.repo, &entry.target)?;
+                let link = load_from::<GitLink>(store, &entry.target)?;
                 if link.id.format() != self.objects.cfg.object_format {
                     return Err(
                         CliError::GitData("submodule object format does not match Git").into(),
@@ -1122,6 +1149,7 @@ pub(crate) fn rehydrate_commits(
     }
     let mut objects = Objects {
         repo,
+        store: repo.store(),
         git,
         cfg,
         writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
@@ -1911,6 +1939,7 @@ mod tests {
             let mut scratch_attr = AttributeScratch::new(repo, &cfg);
             let mut objects = Objects {
                 repo,
+                store: repo.store(),
                 git: &scratch.git,
                 cfg: &cfg,
                 writer: scratch.writer(),
@@ -1975,6 +2004,7 @@ mod tests {
             let mut scratch_attr = AttributeScratch::new(repo, &cfg);
             let mut objects = Objects {
                 repo,
+                store: repo.store(),
                 git: &scratch.git,
                 cfg: &cfg,
                 writer: scratch.writer(),
@@ -2338,6 +2368,159 @@ mod tests {
                 &scratch.git,
                 &get(&entries2, b"d.bin").id
             ));
+        }
+
+        fn collect_object_files(objects_dir: &std::path::Path) -> BTreeSet<std::path::PathBuf> {
+            let mut out = BTreeSet::new();
+            let mut stack = vec![objects_dir.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                let Ok(entries) = fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else {
+                        out.insert(path);
+                    }
+                }
+            }
+            out
+        }
+
+        #[test]
+        fn export_batch_reads_staged_parent_records_and_flushes_atomically() {
+            let mut scratch = Scratch::new();
+            let repo = &scratch.fixture.repo;
+            let tree1 = tree(
+                repo,
+                vec![entry(b"a.txt", EntryKind::File, blob(repo, b"v1\n"))],
+            );
+            let tree2 = tree(
+                repo,
+                vec![
+                    entry(b"a.txt", EntryKind::File, blob(repo, b"v1\n")),
+                    entry(b"b.txt", EntryKind::File, blob(repo, b"v2\n")),
+                ],
+            );
+            let tree3 = tree(
+                repo,
+                vec![
+                    entry(b"a.txt", EntryKind::File, blob(repo, b"v1\n")),
+                    entry(b"b.txt", EntryKind::File, blob(repo, b"v2\n")),
+                    entry(b"c.txt", EntryKind::File, blob(repo, b"v3\n")),
+                ],
+            );
+            let rev1 = scratch.revision(1, &tree1, &[]);
+            let rev2 = scratch.revision(2, &tree2, std::slice::from_ref(&rev1));
+            let rev3 = scratch.revision(3, &tree3, std::slice::from_ref(&rev2));
+            scratch.save(&rev3, &[(b"main", &rev3)]);
+
+            // First exercise Exporter directly on an uncommitted FsStoreBatch so
+            // rev2 and rev3 must read rev1/rev2's staged GitCommitRecord via record_for.
+            let cfg = config::read(&scratch.git, &scratch.fixture.repo).unwrap();
+            let mapping = mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
+            let wc = load::<View>(
+                &scratch.fixture.repo,
+                scratch.fixture.idx.current_view().unwrap(),
+            )
+            .unwrap()
+            .working_copy;
+            let batch = scratch.fixture.repo.store().batch();
+            let staged_records: Vec<ObjectId> = {
+                let mut exporter = Exporter {
+                    objects: Objects {
+                        repo: &scratch.fixture.repo,
+                        store: &batch,
+                        git: &scratch.git,
+                        cfg: &cfg,
+                        writer: scratch.writer(),
+                        reader: None,
+                        checker: None,
+                    },
+                    idx: &scratch.fixture.idx,
+                    signer: &scratch.fixture.device,
+                    mapping: &mapping,
+                    resolved: HashMap::new(),
+                    written: HashMap::new(),
+                    commits: Vec::new(),
+                };
+                exporter.resolve(&rev3, &wc).unwrap();
+                assert_eq!(exporter.commits.len(), 3);
+                exporter.commits.iter().map(|c| c.record.clone()).collect()
+            };
+            for record_id in &staged_records {
+                assert!(batch.contains(record_id).unwrap());
+                assert!(
+                    !scratch.fixture.repo.store().contains(record_id).unwrap(),
+                    "staged GitCommitRecord must not be visible before finish()"
+                );
+            }
+            drop(batch);
+
+            // Now run export_with_config end-to-end and verify all 3 records are durable.
+            let report = export_with_config(
+                &scratch.fixture.repo,
+                &mut scratch.fixture.idx,
+                &scratch.fixture.device,
+                &mapping,
+                &scratch.git,
+                &cfg,
+            )
+            .unwrap();
+            assert_eq!(report.commits.len(), 3);
+            for commit in &report.commits {
+                assert!(scratch
+                    .fixture
+                    .repo
+                    .store()
+                    .contains(&commit.record)
+                    .unwrap());
+            }
+        }
+
+        #[test]
+        fn aborted_export_leaves_zero_stray_temp_files_or_uncommitted_records() {
+            let mut scratch = Scratch::new();
+            let repo = &scratch.fixture.repo;
+            let ok_tree = tree(
+                repo,
+                vec![entry(b"ok.txt", EntryKind::File, blob(repo, b"ok\n"))],
+            );
+            let ok_rev = scratch.revision(1, &ok_tree, &[]);
+
+            // Build a second revision whose tree exceeds the depth budget so
+            // ok_rev stages its GitCommitRecord into &batch, then bad_rev fails.
+            let file = blob(repo, b"deep\n");
+            let mut deep_tree = tree(repo, vec![entry(b"f.txt", EntryKind::File, file)]);
+            for _ in 0..300 {
+                deep_tree = tree(repo, vec![entry(b"d", EntryKind::Directory, deep_tree)]);
+            }
+            let bad_rev = scratch.revision(2, &deep_tree, std::slice::from_ref(&ok_rev));
+            scratch.save(&ok_rev, &[(b"main", &ok_rev), (b"broken", &bad_rev)]);
+
+            let cfg = config::read(&scratch.git, &scratch.fixture.repo).unwrap();
+            let mapping = mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
+            let objects_dir = scratch.fixture.repo.dir().join("objects");
+            let before_objects = collect_object_files(&objects_dir);
+
+            let err = export_with_config(
+                &scratch.fixture.repo,
+                &mut scratch.fixture.idx,
+                &scratch.fixture.device,
+                &mapping,
+                &scratch.git,
+                &cfg,
+            )
+            .unwrap_err();
+            assert!(matches!(err, CliError::Kernel(KernelError::Decode(_))));
+
+            let after_objects = collect_object_files(&objects_dir);
+            assert_eq!(
+                after_objects, before_objects,
+                "aborted batched export must not leave uncommitted records or temp files"
+            );
         }
     }
 }
