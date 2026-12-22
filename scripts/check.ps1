@@ -450,7 +450,9 @@ try {
         WireTables = "static"
         ConformanceStatic = "static"
         ConformanceBinary = "lane:E5"
+        CliDocsCoverage = "static"
         M8Lab = "static"
+        ArtifactSchemas = "static"
         CheckFmtTests = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
@@ -466,7 +468,7 @@ try {
             return ($name -in @("Format", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
         }
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab" -or $name -eq "CheckFmtTests")) {
+            if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
                 return $false
             }
             return $true
@@ -865,7 +867,6 @@ try {
             }
         }
     }
-
     if (Test-StepEnabled "WireTables") {
         $pythonCommand = Resolve-PythonCommand "the M4 and M7 wire table checks"
         Step "M4 wire table check" { & $pythonCommand docs/m4/gen_wire_table.py --check }
@@ -887,9 +888,17 @@ try {
         }
         Step "conformance suites (docs/m8 static)" { & $pythonCommand -m unittest @m8StaticSuites }
     }
+    if (Test-StepEnabled "CliDocsCoverage") {
+        $pythonCommand = Resolve-PythonCommand "the CLI user-guide documentation coverage check"
+        Step "CLI user-guide documentation coverage" { & $pythonCommand scripts/check-cli-docs-coverage.py }
+    }
     if (Test-StepEnabled "M8Lab") {
         $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
         Step "M8 lab harness unit tests" { & $pythonCommand -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
+    }
+    if (Test-StepEnabled "ArtifactSchemas") {
+        $pythonCommand = Resolve-PythonCommand "the artifact JSON Schema validation tests"
+        Step "artifact JSON Schema validation" { & $pythonCommand -m unittest scripts/test_artifact_schemas.py }
     }
     if (Test-StepEnabled "CheckFmtTests") {
         $pythonCommand = Resolve-PythonCommand "the parallel rustfmt helper unit tests"

@@ -769,3 +769,163 @@ fn colocated_git_exports_merge_commit_and_rebased_commits() {
     );
     verify_ok(&sor);
 }
+
+#[test]
+fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
+    use pqvcs_cli::keys::{delegation_path, Signer};
+    use pqvcs_kernel::crypto::KeyPair;
+    use pqvcs_kernel::record::{
+        ActionType, DelegationRecord, DelegationScope, SignedRecord, StoredRecord,
+    };
+
+    let sor = Sor::new("integrate-signer-revsets");
+    assert!(sor.run(["init"]).status.success());
+
+    write_work(&sor, "shared.txt", b"base\n");
+    assert!(sor.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+
+    write_work(&sor, "main.txt", b"main work\n");
+    assert!(sor.run(["save", "-m", "main work"]).status.success());
+    let main_id = load_view(&sor).branch(b"main").unwrap().clone();
+
+    // Create an agent-signed revision off `base_id` with workload `run1`.
+    let agent_rev = create_commit(
+        &sor,
+        vec![base_id.clone()],
+        &[
+            (b"shared.txt", EntryKind::File, b"base\n"),
+            (b"agent.txt", EntryKind::File, b"from agent\n"),
+        ],
+        "agent change",
+    );
+    let other_rev = create_commit(
+        &sor,
+        vec![base_id],
+        &[
+            (b"shared.txt", EntryKind::File, b"base\n"),
+            (b"other.txt", EntryKind::File, b"from other\n"),
+        ],
+        "other device change",
+    );
+
+    {
+        let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+        let (mut idx, _) = OpIndex::open(&repo).unwrap();
+        let keys = KeyStore::file(sor.key_dir());
+        let dev_signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+        let profile = repo.config().profile;
+        let run_id = [0x42; 16];
+        let agent_key = KeyPair::generate(profile).unwrap();
+        let now = SystemClock.now();
+        let delegation = SignedRecord::sign(
+            &DelegationRecord {
+                delegator: dev_signer.key().key_id(),
+                agent_public_key: agent_key.public().clone(),
+                workload: b"run1".to_vec(),
+                agent_run: run_id.to_vec(),
+                scopes: vec![DelegationScope {
+                    repository: repo.config().repository.to_vec(),
+                    patterns: vec![b"**".to_vec()],
+                    actions: vec![ActionType::Land],
+                }],
+                not_before: now.saturating_sub(60_000),
+                expiry: now.saturating_add(3_600_000),
+            },
+            dev_signer.key(),
+            profile,
+        )
+        .unwrap();
+        let dpath = delegation_path(&repo, &run_id);
+        fs::create_dir_all(dpath.parent().unwrap()).unwrap();
+        fs::write(
+            &dpath,
+            StoredRecord::from_signed(&delegation).encode().unwrap(),
+        )
+        .unwrap();
+        let delegation_id = delegation.entry_id(repo.config().hash);
+        let agent_signer = Signer::Agent {
+            key: agent_key,
+            delegation,
+            delegation_id,
+            run: run_id,
+        };
+        let other_signer = Signer::Device(KeyPair::generate(profile).unwrap());
+
+        let cur_view =
+            View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
+        let mut branches = cur_view.branches().to_vec();
+        branches.push((b"agent-branch".to_vec(), agent_rev.clone()));
+        let v1 = View::new(cur_view.working_copy.clone(), branches.clone()).unwrap();
+        record(
+            &repo,
+            &mut idx,
+            &agent_signer,
+            op_type::SNAPSHOT,
+            &v1,
+            std::slice::from_ref(&agent_rev),
+            None,
+        )
+        .unwrap();
+
+        branches.push((b"other-branch".to_vec(), other_rev.clone()));
+        let v2 = View::new(cur_view.working_copy, branches).unwrap();
+        record(
+            &repo,
+            &mut idx,
+            &other_signer,
+            op_type::SNAPSHOT,
+            &v2,
+            std::slice::from_ref(&other_rev),
+            None,
+        )
+        .unwrap();
+    }
+
+    // 1. `ord rebase -s "main.. & agent(run1)" -d main` succeeds instead of UnknownRevision.
+    let rebase_out = sor.run(["rebase", "-s", "main.. & agent(run1)", "-d", "main"]);
+    assert!(
+        rebase_out.status.success(),
+        "rebase with agent(run1) failed: {}",
+        text(&rebase_out.stderr)
+    );
+    let rebased_agent = load_view(&sor).branch(b"agent-branch").unwrap().clone();
+    assert_eq!(
+        load_change(&sor, &rebased_agent).parents,
+        vec![main_id.clone()]
+    );
+
+    // 2. `ord duplicate "author(\"other device\")" -d main` succeeds using shared signer context.
+    let dup_out = sor.run(["duplicate", "author(\"other device\")", "-d", "main"]);
+    assert!(
+        dup_out.status.success(),
+        "duplicate with author(...) failed: {}",
+        text(&dup_out.stderr)
+    );
+    assert!(
+        text(&dup_out.stdout).contains("duplicated "),
+        "{}",
+        text(&dup_out.stdout)
+    );
+
+    // 3. `ord merge "heads() & mine() & description(\"main work\")" "author(\"other device\")"`
+    //    resolves both `mine()` and `author(...)` cleanly.
+    let merge_out = sor.run([
+        "merge",
+        "heads(ancestors(main)) & mine()",
+        "author(\"other device\")",
+        "-m",
+        "merge mine and other",
+    ]);
+    assert!(
+        merge_out.status.success(),
+        "merge with mine()/author() failed: {}",
+        text(&merge_out.stderr)
+    );
+    let wc_after = load_view(&sor).working_copy;
+    let merge_rev = load_change(&sor, &wc_after).parents[0].clone();
+    assert_eq!(load_change(&sor, &merge_rev).parents.len(), 2);
+    assert_eq!(read_work(&sor, "other.txt"), b"from other\n");
+    assert_eq!(read_work(&sor, "main.txt"), b"main work\n");
+    verify_ok(&sor);
+}

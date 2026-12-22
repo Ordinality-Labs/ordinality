@@ -449,6 +449,14 @@ def decode_gitcommit_body(reader: pr.Reader, fields: dict[str, pr.Value]) -> Non
         paths.append(path)
         rows.append(pr.SequenceValue((pr.BytesValue(path), pr.UIntValue(mode, 8, reader.content), pr.BytesValue(entry_id))))
     fields["foreignEntries"] = pr.ListValue(tuple(rows))
+    boundary_count = reader.count(4, "boundaryParents")
+    boundary_parents: list[pr.BytesValue] = []
+    for _ in range(boundary_count):
+        parent_id = reader.b("boundaryParent.gitID")
+        if len(parent_id) != width:
+            raise reader.bad("InvalidValue", "boundaryParent.gitID")
+        boundary_parents.append(pr.BytesValue(parent_id))
+    fields["boundaryParents"] = pr.ListValue(tuple(boundary_parents))
 
 
 def valid_sync_ref(name: bytes) -> bool:
@@ -693,6 +701,17 @@ def decode_legacy_v1(record_type: str, data: bytes | memoryview, profile: str = 
                 paths[index] >= paths[index + 1] for index in range(len(paths) - 1)
             ):
                 raise pr.DecodeError("InvalidValue", "foreign.path", reader.content)
+        boundary = fields["boundaryParents"]
+        if isinstance(boundary, pr.ListValue):
+            parent_ids = [
+                item.data
+                for item in boundary.items
+                if isinstance(item, pr.BytesValue)
+            ]
+            if len(parent_ids) == len(boundary.items) and any(
+                parent_ids[index] >= parent_ids[index + 1] for index in range(len(parent_ids) - 1)
+            ):
+                raise pr.DecodeError("InvalidValue", "boundaryParent.gitID", reader.content)
     elif record_type == "gitsync/v1":
         refs = fields["refs"]
         if isinstance(refs, pr.ListValue):
