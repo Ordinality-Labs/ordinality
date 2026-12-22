@@ -34,8 +34,9 @@ use pqvcs_server_core::hosted_policy::{
 use pqvcs_server_core::rec_codec::Reader;
 use pqvcs_server_core::storage::FenceToken;
 
-#[path = "support/real_proof.rs"]
-mod real_proof;
+mod support;
+
+use support::real_proof;
 
 fn unavailable() -> StorageFailure {
     StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable))

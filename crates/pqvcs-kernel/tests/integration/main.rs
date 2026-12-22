@@ -1,11 +1,9 @@
 //! Consolidated integration tests for `pqvcs-kernel`.
 
-#[path = "../support/der.rs"]
-mod der;
-#[path = "../reference/mod.rs"]
 mod reference;
-#[path = "../support/spec_records.rs"]
-mod spec_records;
+mod support;
+
+use support::{der, spec_records};
 
 mod cases;
 mod strategies;
@@ -36,8 +34,12 @@ mod backend_prop_signing;
 mod backend_prop_verify;
 mod backend_rfc10073_kat;
 mod golden_chunking;
+mod golden_git;
 mod golden_objects;
 mod prop_chunking;
+mod prop_git_malformed;
+mod prop_git_reference;
+mod prop_git_roundtrip;
 mod prop_history_targets;
 mod prop_merkle;
 mod prop_onramp_digest;

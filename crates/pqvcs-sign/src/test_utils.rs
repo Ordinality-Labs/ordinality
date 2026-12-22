@@ -1,13 +1,17 @@
-//! Helpers shared by the CLI test files. Each test file includes this with
-//! `mod common;`.
+//! Shared test helpers and smoke assertions for `pqvcs-sign` integration tests.
 //!
-//! - [`TestDir`]: a temporary directory made by hand, as in
-//!   `crates/pqvcs-kernel/tests/test_dir.rs` (no `tempfile` crate is pinned).
-//! - [`Tool`]: runs the `pqvcs-sign` binary with an isolated environment.
-//! - [`StandInGh`] (Unix only): the Stand_In_Gh from the design, a shell
-//!   script named `gh` that records every call instead of reaching GitHub.
+//! Enabled only in debug test builds through the `test-utils` feature.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic
+)]
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -42,14 +46,6 @@ impl Drop for TestDir {
     }
 }
 
-/// The `pqvcs-sign` binary Cargo built for this test run.
-pub fn binary() -> PathBuf {
-    std::env::var_os("NEXTEST_BIN_EXE_pqvcs-sign")
-        .or_else(|| std::env::var_os("CARGO_BIN_EXE_pqvcs-sign"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pqvcs-sign")))
-}
-
 /// Runs `pqvcs-sign` in an isolated environment inside one [`TestDir`]:
 ///
 /// - `PQVCS_SIGNING_KEY`, `PQVCS_SIGN_KEY_DIR` and `CI` removed, so the
@@ -59,16 +55,17 @@ pub fn binary() -> PathBuf {
 /// - the working directory set to it.
 pub struct Tool {
     dir: TestDir,
+    binary: PathBuf,
 }
 
 impl Tool {
-    /// A fresh isolated environment.
-    pub fn new(name: &str) -> Self {
+    /// A fresh isolated environment targeting `binary`.
+    pub fn with_binary(name: &str, binary: PathBuf) -> Self {
         let dir = TestDir::new(name);
         for sub in ["home", "xdg-data", "localappdata"] {
             std::fs::create_dir_all(dir.path().join(sub)).unwrap();
         }
-        Self { dir }
+        Self { dir, binary }
     }
 
     /// The directory everything happens in.
@@ -98,7 +95,7 @@ impl Tool {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let mut cmd = Command::new(binary());
+        let mut cmd = Command::new(&self.binary);
         cmd.args(args)
             .current_dir(self.dir())
             .env_remove("PQVCS_SIGNING_KEY")
@@ -268,5 +265,216 @@ impl StandInGh {
         }
         assert!(lines.is_empty(), "unterminated record entry: {lines:?}");
         calls
+    }
+}
+
+/// Shared end-to-end smoke assertions used by both `tests/smoke.rs` and the
+/// interim-build `backend_smoke` module in `tests/integration/main.rs`.
+pub mod smoke {
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
+    use std::process::Output;
+
+    use super::Tool;
+
+    fn fixtures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+    }
+
+    fn default_key_file(env: &Tool) -> PathBuf {
+        let base = if cfg!(windows) {
+            "localappdata"
+        } else {
+            "xdg-data"
+        };
+        env.dir().join(base).join("pqvcs-sign").join("signing-key")
+    }
+
+    fn text(bytes: &[u8]) -> String {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    fn ok(out: &Output) -> String {
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        text(&out.stdout)
+    }
+
+    fn fails(out: &Output, reason: &str) {
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+        let err = text(&out.stderr);
+        assert!(err.contains(reason), "expected {reason:?} in: {err}");
+    }
+
+    fn key_id_in(output: &str) -> String {
+        output
+            .lines()
+            .find_map(|l| {
+                let words: Vec<&str> = l.split_whitespace().collect();
+                match words.as_slice() {
+                    ["Created", "CI", "signing", "key", id, ..] | ["key", id] => {
+                        Some((*id).to_owned())
+                    }
+                    _ => None,
+                }
+            })
+            .unwrap_or_else(|| panic!("no Key_ID in:\n{output}"))
+    }
+
+    fn fixture_key_id(name: &str) -> String {
+        std::fs::read_to_string(fixtures().join(name))
+            .unwrap()
+            .trim()
+            .to_owned()
+    }
+
+    fn binary_is_default_build(binary: &Path) -> bool {
+        let env = Tool::with_binary("smoke-build-kind", binary.to_path_buf());
+        ok(&env.run(["--version"])).contains("(default build;")
+    }
+
+    pub fn version_reports_a_default_build(binary: PathBuf) {
+        if !cfg!(feature = "mldsa-context") {
+            eprintln!("skipped: this test run is an Interim_Build (--no-default-features)");
+            return;
+        }
+        let env = Tool::with_binary("smoke-version", binary);
+        let line = ok(&env.run(["--version"]));
+        assert!(line.starts_with("pqvcs-sign "), "{line}");
+        assert!(
+            line.contains("(default build; signs with id-MLDSA87-ECDSA-P384-SHA512)"),
+            "{line}"
+        );
+    }
+
+    pub fn keygen_sign_and_verify_end_to_end(binary: PathBuf) {
+        let env = Tool::with_binary("smoke-end-to-end", binary);
+        let key = env.dir().join("ci-key");
+        let id = key_id_in(&ok(&env.run([
+            OsStr::new("keygen"),
+            OsStr::new("--out"),
+            key.as_os_str(),
+        ])));
+
+        std::fs::write(env.dir().join("release.tar.gz"), b"release bytes\n").unwrap();
+        let signed = ok(&env.run([
+            OsStr::new("sign"),
+            OsStr::new("--key-file"),
+            key.as_os_str(),
+            OsStr::new("--tag"),
+            OsStr::new("v1.0"),
+            OsStr::new("release.tar.gz"),
+        ]));
+        assert!(signed.contains(&format!("  key {id}")), "{signed}");
+        assert!(env.dir().join("release.tar.gz.pqsig").is_file());
+
+        let verified = ok(&env.run(["verify", "release.tar.gz", "--key", &id, "--tag", "v1.0"]));
+        assert!(
+            verified.starts_with("verified release.tar.gz\n"),
+            "{verified}"
+        );
+
+        // An unpinned Key_ID.
+        let other = env.dir().join("other-key");
+        let other_id = key_id_in(&ok(&env.run([
+            OsStr::new("keygen"),
+            OsStr::new("--profile"),
+            OsStr::new("strict"),
+            OsStr::new("--out"),
+            other.as_os_str(),
+        ])));
+        fails(
+            &env.run(["verify", "release.tar.gz", "--key", &other_id]),
+            "key not pinned",
+        );
+
+        // A changed file.
+        std::fs::write(env.dir().join("release.tar.gz"), b"release bytez\n").unwrap();
+        fails(
+            &env.run(["verify", "release.tar.gz", "--key", &id]),
+            "digest mismatch",
+        );
+
+        // A missing signature file.
+        std::fs::remove_file(env.dir().join("release.tar.gz.pqsig")).unwrap();
+        fails(
+            &env.run(["verify", "release.tar.gz", "--key", &id]),
+            "NOT VERIFIED",
+        );
+    }
+
+    pub fn the_laptop_key_is_created_in_the_default_location_and_found_again(binary: PathBuf) {
+        let env = Tool::with_binary("smoke-laptop-key", binary);
+        let first = env.run(["key"]);
+        let id = key_id_in(&ok(&first));
+        assert!(text(&first.stderr).contains("Created a laptop signing key"));
+        assert!(default_key_file(&env).is_file());
+
+        std::fs::write(env.dir().join("notes.txt"), b"notes").unwrap();
+        let signed = ok(&env.run(["sign", "notes.txt"]));
+        assert!(signed.contains(&format!("  key {id}")), "{signed}");
+        let second = env.run(["key"]);
+        assert_eq!(key_id_in(&ok(&second)), id);
+        assert!(!text(&second.stderr).contains("Created"));
+        ok(&env.run(["verify", "notes.txt", "--key", &id]));
+    }
+
+    pub fn the_interim_fixture_verifies_in_every_build(binary: PathBuf) {
+        let env = Tool::with_binary("smoke-fixture-interim", binary);
+        let artifact = fixtures().join("cross-platform.txt");
+        let sig = fixtures().join("cross-platform.txt.interim.pqsig");
+        let id = fixture_key_id("cross-platform.txt.interim.key-id");
+        let out = ok(&env.run([
+            OsStr::new("verify"),
+            artifact.as_os_str(),
+            OsStr::new("--sig"),
+            sig.as_os_str(),
+            OsStr::new("--key"),
+            OsStr::new(&id),
+        ]));
+        assert!(
+            out.contains("pqvcs-interim-MLDSA87-ECDSA-P384-SHA512"),
+            "{out}"
+        );
+    }
+
+    pub fn the_rfc_fixture_verifies_only_in_a_default_build(binary: PathBuf) {
+        let env = Tool::with_binary("smoke-fixture-rfc", binary);
+        let artifact = fixtures().join("cross-platform.txt");
+        let id = fixture_key_id("cross-platform.txt.key-id");
+        let out = env.run([
+            OsStr::new("verify"),
+            artifact.as_os_str(),
+            OsStr::new("--key"),
+            OsStr::new(&id),
+        ]);
+        if binary_is_default_build(&env.binary) {
+            assert!(ok(&out).contains("id-MLDSA87-ECDSA-P384-SHA512"));
+        } else {
+            fails(&out, "unsupported in this build");
+            assert!(!text(&out.stderr).contains("bad signature"));
+        }
+    }
+
+    pub fn a_changed_fixture_is_rejected(binary: PathBuf) {
+        let env = Tool::with_binary("smoke-fixture-changed", binary);
+        let copy = env.dir().join("cross-platform.txt");
+        let mut bytes = std::fs::read(fixtures().join("cross-platform.txt")).unwrap();
+        bytes[0] ^= 0x20;
+        std::fs::write(&copy, &bytes).unwrap();
+        let sig = fixtures().join("cross-platform.txt.interim.pqsig");
+        let id = fixture_key_id("cross-platform.txt.interim.key-id");
+        fails(
+            &env.run([
+                OsStr::new("verify"),
+                copy.as_os_str(),
+                OsStr::new("--sig"),
+                sig.as_os_str(),
+                OsStr::new("--key"),
+                OsStr::new(&id),
+            ]),
+            "digest mismatch",
+        );
     }
 }

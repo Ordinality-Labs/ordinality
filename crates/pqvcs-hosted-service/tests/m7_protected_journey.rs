@@ -52,10 +52,9 @@ use pqvcs_server_core::protected_proof::{
 use pqvcs_server_core::rec_codec::{put_b, Reader};
 use pqvcs_server_core::storage::FenceToken;
 
-#[path = "support/ord_harness.rs"]
-mod ord_harness;
+mod support;
 
-use ord_harness::{binary, git as git_test, Sor};
+use support::ord_harness::{binary, git as git_test, Sor};
 
 fn sha384(bytes: &[u8]) -> [u8; 48] {
     let digest = digest::digest(&digest::SHA384, bytes);

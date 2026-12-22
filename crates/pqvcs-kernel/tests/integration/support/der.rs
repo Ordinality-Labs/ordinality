@@ -1,7 +1,7 @@
 //! Minimal DER and ECDSA-half helpers for the malleability examples, written
 //! from X.690 so the tests don't trust the kernel. Shared by
-//! `integration/backend_malleability.rs` and the on-ramp Statement_ID property; test crates
-//! include it with `#[path = "support/der.rs"] mod der;`.
+//! `integration/backend_malleability.rs` and the on-ramp Statement_ID property
+//! through `integration/support/mod.rs`.
 
 #![allow(dead_code)]
 

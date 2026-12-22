@@ -1,10 +1,5 @@
 //! Property test for M3 Git bridge format round trips (design.md Property 1).
 
-#[path = "reference/mod.rs"]
-mod reference;
-#[path = "integration/strategies.rs"]
-mod strategies;
-
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     ForeignEntry, GitCommitRecord, GitLink, GitSyncRecord, HeadState, ObjectFormat, Origin,
@@ -12,10 +7,11 @@ use pqvcs_kernel::git::{
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use proptest::prelude::*;
-use reference::encoding::{object_id as spec_object_id, Field};
-use reference::git as spec;
-use strategies::{
-    git_commit_record, git_id_for, git_link, object_format, object_ids, tree, GitRecord,
+
+use crate::reference::encoding::{object_id as spec_object_id, Field};
+use crate::reference::git as spec;
+use crate::strategies::{
+    self, git_commit_record, git_id_for, git_link, object_format, object_ids, tree, GitRecord,
 };
 
 fn spec_format(format: ObjectFormat) -> spec::ObjectFormat {

@@ -26,7 +26,7 @@ use pqvcs_server_core::hosted_archive::{ArchiveObjectInput, ArchiveObjectKind};
 use pqvcs_server_core::hosted_enrollment::{EvidenceClass, HostedRepositoryIdentity, HostedScope};
 
 pub const POSITIVE_PROOF: &[u8] =
-    include_bytes!("../../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
+    include_bytes!("../../../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
 
 pub struct SignedM6Proof {
     pub proof_bytes: Vec<u8>,

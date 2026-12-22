@@ -3,8 +3,7 @@
 //!
 //! This reads struct fields and matches enum variants only. Every code, ID
 //! string and field order is written out here from the spec; nothing calls a
-//! kernel encoding, ID or code function. Test crates include it with
-//! `#[path = "support/spec_records.rs"] mod spec_records;` next to `mod reference;`.
+//! kernel encoding, ID or code function. Mounted from `integration/support/mod.rs`.
 
 #![allow(dead_code)]
 

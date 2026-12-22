@@ -1065,6 +1065,7 @@ dependencies = [
  "hex",
  "pqvcs-kernel",
  "pqvcs-keystore",
+ "pqvcs-sign",
  "proptest",
  "thiserror",
  "zeroize",

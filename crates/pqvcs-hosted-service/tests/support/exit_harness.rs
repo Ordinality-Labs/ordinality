@@ -13,7 +13,7 @@ use pqvcs_server_core::hosted_terms::{
 };
 use pqvcs_server_core::time::TimeIntervalMs;
 
-use crate::test_store::{
+use super::test_store::{
     expected, produced, proof_scope, request, Fixture, TestStore, ADMIN, CLIENT,
 };
 

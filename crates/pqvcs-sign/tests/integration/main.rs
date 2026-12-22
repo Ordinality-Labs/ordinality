@@ -1,10 +1,68 @@
 //! Consolidated integration tests for `pqvcs-sign`.
 //!
-//! `smoke.rs` remains its own test binary so release builds can invoke
-//! `cargo test --release -p pqvcs-sign --test smoke`.
+//! `smoke.rs` remains its own test binary so targeted smoke runs can invoke
+//! `cargo test -p pqvcs-sign --test smoke`.
 
-#[path = "../common/mod.rs"]
-mod common;
+mod common {
+    #![allow(dead_code)]
+
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+
+    #[cfg(unix)]
+    pub use pqvcs_sign::test_utils::StandInGh;
+    pub use pqvcs_sign::test_utils::TestDir;
+
+    /// The `pqvcs-sign` binary Cargo built for this test run.
+    pub fn binary() -> PathBuf {
+        std::env::var_os("NEXTEST_BIN_EXE_pqvcs-sign")
+            .or_else(|| std::env::var_os("CARGO_BIN_EXE_pqvcs-sign"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pqvcs-sign")))
+    }
+
+    /// Runs `pqvcs-sign` in an isolated environment inside one [`TestDir`].
+    pub struct Tool(pqvcs_sign::test_utils::Tool);
+
+    impl Tool {
+        pub fn new(name: &str) -> Self {
+            Self(pqvcs_sign::test_utils::Tool::with_binary(name, binary()))
+        }
+
+        pub fn dir(&self) -> &Path {
+            self.0.dir()
+        }
+
+        pub fn home(&self) -> PathBuf {
+            self.0.home()
+        }
+
+        pub fn xdg_data_home(&self) -> PathBuf {
+            self.0.xdg_data_home()
+        }
+
+        pub fn local_app_data(&self) -> PathBuf {
+            self.0.local_app_data()
+        }
+
+        pub fn command<I, S>(&self, args: I) -> Command
+        where
+            I: IntoIterator<Item = S>,
+            S: AsRef<OsStr>,
+        {
+            self.0.command(args)
+        }
+
+        pub fn run<I, S>(&self, args: I) -> Output
+        where
+            I: IntoIterator<Item = S>,
+            S: AsRef<OsStr>,
+        {
+            self.0.run(args)
+        }
+    }
+}
 
 mod backend_cli_json_quiet;
 mod backend_cli_keys;
@@ -18,11 +76,5 @@ mod format_doc;
 mod prop_display;
 mod scaffold;
 
-// The Smoke_Test again, in an Interim_Build only (issue #20). `smoke.rs` stays
-// its own binary for `--test smoke`, and the interim run selects only tests
-// under a `backend_` module, so the default build still runs it once.
-// `smoke.rs` declares its own `mod common;`, a second copy of the one above.
 #[cfg(not(feature = "mldsa-context"))]
-#[allow(clippy::duplicate_mod)]
-#[path = "../smoke.rs"]
 mod backend_smoke;

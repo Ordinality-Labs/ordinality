@@ -31,8 +31,9 @@ use pqvcs_server_core::hosted_scope::{HostedCaller, HostedOperation};
 use pqvcs_server_core::rec_codec::Reader;
 use pqvcs_server_core::storage::FenceToken;
 
-#[path = "support/real_proof.rs"]
-mod real_proof;
+mod support;
+
+use support::real_proof;
 
 const PROOF: &[u8] = include_bytes!("../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
 

@@ -6,13 +6,6 @@
 //! reference API cannot represent (an undefined object format, origin or HEAD
 //! kind).
 
-#[path = "reference/mod.rs"]
-mod reference;
-#[path = "support/spec_records.rs"]
-mod spec_records;
-#[path = "integration/strategies.rs"]
-mod strategies;
-
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     ForeignEntry, GitCommitRecord, GitId, GitLink, GitSyncRecord, HeadState, ObjectFormat,
@@ -20,10 +13,12 @@ use pqvcs_kernel::git::{
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::DecodeError;
 use proptest::prelude::*;
-use reference::encoding::{encode_record, Field};
-use reference::git as spec;
-use spec_records::alg_name;
-use strategies::{
+
+use crate::reference;
+use crate::reference::encoding::{encode_record, Field};
+use crate::reference::git as spec;
+use crate::spec_records::alg_name;
+use crate::strategies::{
     byte_string, git_commit_record_for, git_id_for, git_link_for, git_record, git_sync_record_for,
     managed_ref_name, object_format,
 };

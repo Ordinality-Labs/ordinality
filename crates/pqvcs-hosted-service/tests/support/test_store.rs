@@ -13,9 +13,9 @@ use pqvcs_server_core::hosted_scope::{HostedCaller, HostedRequestId, HostedScope
 use pqvcs_server_core::storage::FenceToken;
 use pqvcs_server_sim::SimArchiveStore;
 
-pub(crate) fn produced() -> &'static crate::real_proof::ProducedProof {
-    static PROOF: LazyLock<crate::real_proof::ProducedProof> =
-        LazyLock::new(crate::real_proof::produce_real_proof);
+pub(crate) fn produced() -> &'static super::real_proof::ProducedProof {
+    static PROOF: LazyLock<super::real_proof::ProducedProof> =
+        LazyLock::new(super::real_proof::produce_real_proof);
     &PROOF
 }
 

@@ -5,13 +5,6 @@
 //! every code, tag string and field order comes from the spec through
 //! `tests/reference/git.rs` and `tests/reference/history.rs`.
 
-#[path = "reference/mod.rs"]
-mod reference;
-#[path = "support/spec_records.rs"]
-mod spec_records;
-#[path = "integration/strategies.rs"]
-mod strategies;
-
 use pqvcs_kernel::git::{
     ForeignEntry, GitCommitRecord, GitLink, GitSyncRecord, HeadState, ObjectFormat, Origin,
 };
@@ -19,11 +12,12 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::record::op_type;
 use proptest::prelude::*;
-use reference::encoding::{object_id, Field};
-use reference::git as spec;
-use reference::history as spec_history;
-use spec_records::alg_name;
-use strategies::{git_record, GitRecord};
+
+use crate::reference::encoding::{object_id, Field};
+use crate::reference::git as spec;
+use crate::reference::history as spec_history;
+use crate::spec_records::alg_name;
+use crate::strategies::{git_record, GitRecord};
 
 fn object_id_fields(id: &ObjectId) -> Vec<Field> {
     object_id(alg_name(id.alg()), id.digest())
