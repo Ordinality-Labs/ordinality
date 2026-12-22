@@ -20,8 +20,8 @@ pub(crate) struct GraphNode {
     pub is_working_copy: bool,
     /// Formatted revision metadata line (without leading graph prefix).
     pub row: String,
-    /// Optional multi-line stat or patch lines rendered beneath `row`.
-    pub body: Vec<String>,
+    /// Optional multi-line detail, stat, or patch lines rendered beneath `row`.
+    pub details: Vec<String>,
 }
 
 /// Renders `nodes` (in topological order, children before parents) with an
@@ -56,13 +56,13 @@ pub(crate) fn render(nodes: &[GraphNode]) -> String {
         let _ = writeln!(out, "{prefix}{}", node.row);
 
         if is_last {
-            if !node.body.is_empty() {
+            if !node.details.is_empty() {
                 let pad = "  ".repeat(lanes.len());
-                for body_line in &node.body {
-                    if body_line.is_empty() {
+                for detail_line in &node.details {
+                    if detail_line.is_empty() {
                         let _ = writeln!(out);
                     } else {
-                        let _ = writeln!(out, "{pad}{body_line}");
+                        let _ = writeln!(out, "{pad}{detail_line}");
                     }
                 }
             }
@@ -134,18 +134,18 @@ pub(crate) fn render(nodes: &[GraphNode]) -> String {
             }
         }
 
-        if !node.body.is_empty() {
+        if !node.details.is_empty() {
             let cont_prefix = if lanes.is_empty() {
                 "  ".to_owned()
             } else {
                 "| ".repeat(lanes.len())
             };
             let trimmed_cont = cont_prefix.trim_end();
-            for body_line in &node.body {
-                if body_line.is_empty() {
+            for detail_line in &node.details {
+                if detail_line.is_empty() {
                     let _ = writeln!(out, "{trimmed_cont}");
                 } else {
-                    let _ = writeln!(out, "{cont_prefix}{body_line}");
+                    let _ = writeln!(out, "{cont_prefix}{detail_line}");
                 }
             }
         }
@@ -257,23 +257,23 @@ mod tests {
             parents: parents.iter().map(|p| id(p)).collect(),
             is_working_copy: wc,
             row: label.to_owned(),
-            body: Vec::new(),
+            details: Vec::new(),
         }
     }
 
-    fn node_with_body(
+    fn node_with_details(
         name: &[u8],
         parents: &[&[u8]],
         wc: bool,
         label: &str,
-        body: &[&str],
+        details: &[&str],
     ) -> GraphNode {
         GraphNode {
             id: id(name),
             parents: parents.iter().map(|p| id(p)).collect(),
             is_working_copy: wc,
             row: label.to_owned(),
-            body: body.iter().map(|line| (*line).to_owned()).collect(),
+            details: details.iter().map(|line| (*line).to_owned()).collect(),
         }
     }
 
@@ -340,12 +340,12 @@ o root
     }
 
     #[test]
-    fn body_lines_align_with_active_lanes_in_linear_and_merge_graphs() {
+    fn details_align_with_active_lanes_in_linear_and_merge_graphs() {
         let out = render(&[
-            node_with_body(b"m", &[b"a", b"b"], true, "merge", &["a.txt | 1 +"]),
-            node_with_body(b"b", &[b"r0"], false, "branch", &["b.txt | 1 +"]),
+            node_with_details(b"m", &[b"a", b"b"], true, "merge", &["a.txt | 1 +"]),
+            node_with_details(b"b", &[b"r0"], false, "branch", &["b.txt | 1 +"]),
             node(b"a", &[b"r0"], false, "main"),
-            node_with_body(b"r0", &[], false, "root", &["init.txt | 1 +"]),
+            node_with_details(b"r0", &[], false, "root", &["init.txt | 1 +"]),
         ]);
         let expected = "\
 @ merge
@@ -357,6 +357,23 @@ o | main
 |/
 o root
   init.txt | 1 +
+";
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn renders_detail_lines_with_continuation_lanes() {
+        let mut n2 = node(b"c2", &[b"c1"], true, "c2");
+        n2.details = vec!["M a.txt".to_owned(), "A b.txt".to_owned()];
+        let mut n1 = node(b"c1", &[], false, "c1");
+        n1.details = vec!["A a.txt".to_owned()];
+        let out = render(&[n2, n1]);
+        let expected = "\
+@ c2
+| M a.txt
+| A b.txt
+o c1
+  A a.txt
 ";
         assert_eq!(out, expected);
     }

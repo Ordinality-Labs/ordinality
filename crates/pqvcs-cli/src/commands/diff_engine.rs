@@ -871,6 +871,24 @@ pub(crate) fn render_name_only(report: &DiffReport) -> String {
     out
 }
 
+/// Renders one `<code: A/M/D/C> <escaped path>` line per changed path (`--name-status`).
+pub(crate) fn render_name_status(report: &DiffReport) -> String {
+    let mut out = String::new();
+    for file in &report.files {
+        let code = if file.new_kind == Some(EntryKind::Conflict) {
+            'C'
+        } else {
+            match file.status {
+                FileStatus::Added => 'A',
+                FileStatus::Deleted => 'D',
+                FileStatus::Modified | FileStatus::KindChanged { .. } => 'M',
+            }
+        };
+        let _ = writeln!(out, "{code} {}", escape(&file.path));
+    }
+    out
+}
+
 /// Serializes `report` into `(files_json, summary_json)` for `ordinality.cli.v1`.
 pub(crate) fn to_json(report: &DiffReport, include_hunks: bool) -> (Json, Json) {
     let files_json: Vec<Json> = report

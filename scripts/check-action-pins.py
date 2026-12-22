@@ -5,9 +5,9 @@ are pinned to full 40-character commit SHAs.
 Usage:
     python3 scripts/check-action-pins.py [path ...]
 
-Defaults to scanning `.github/workflows` and `actions` relative to the
-repository root. Allows local `./` action paths and `docker://` references
-pinned by `@sha256:<64-hex>` digest.
+Defaults to scanning `.github/workflows`, `.github/actions`, and `actions`
+relative to the repository root. Allows local `./` action paths and `docker://`
+references pinned by `@sha256:<64-hex>` digest.
 """
 
 from __future__ import annotations
@@ -17,7 +17,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_DIRS = (ROOT / ".github" / "workflows", ROOT / "actions")
+DEFAULT_DIRS = (
+    ROOT / ".github" / "workflows",
+    ROOT / ".github" / "actions",
+    ROOT / "actions",
+)
 
 PINNED_ACTION_RE = re.compile(
     r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$"

@@ -45,8 +45,12 @@ use pqvcs_cli::commands::who::{self, WhoArgs};
 use pqvcs_cli::commands::{status, undo_run, verify, RunContext};
 use pqvcs_cli::CliError;
 
-/// Signed, undoable version control for one computer. Every change is
-/// recorded as a signed operation, and `ord undo` takes it back.
+/// Local-first signed, undoable version control with Git colocation,
+/// coding-agent attribution, and offline proof verification.
+///
+/// Early developer preview: runs entirely locally with no remote server
+/// or daemon. Every change is recorded as a signed operation, and
+/// `ord undo` takes it back.
 #[derive(Debug, Parser)]
 #[command(name = "ord", arg_required_else_help = true)]
 struct Cli {
@@ -113,7 +117,9 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
-    /// Preview or pin hosted enrollment, import signed policy, and control local sync.
+    /// Manage local-only enrollment pins, signed policies, and sync gates (no remote server).
+    ///
+    /// These subcommands manage local pins and policy state and never contact a remote host.
     #[command(subcommand)]
     Hosted(Box<HostedCommand>),
     /// Set up or sync a colocated Git repository.
@@ -201,7 +207,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
     }
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,

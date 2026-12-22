@@ -360,7 +360,7 @@ if [[ -n "$ci_build" ]]; then
 fi
 
 if [[ -n "$ci_static" ]]; then
-    step "cargo fmt --check" cargo fmt --all -- --check
+    step "cargo fmt --check" "$python" scripts/check_fmt.py
     step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
     step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
     # The default pass above already lints every workspace target. Secondary
@@ -375,8 +375,11 @@ if [[ -n "$ci_static" ]]; then
     step "cargo clippy (fault-injection, hosted-client)" cargo clippy --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection,hosted-client -- -D warnings
     step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
     step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
+    step "CLI user-guide documentation coverage" "$python" scripts/check-cli-docs-coverage.py
     step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
     step "M8 lab harness unit tests" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+    step "artifact JSON Schema validation" "$python" -m unittest scripts/test_artifact_schemas.py
+    step "parallel rustfmt helper unit tests" "$python" -m unittest scripts/test_check_fmt.py
     step_tests "cargo test (hosted-client)" cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
     step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
     run_onramp_action_tests
@@ -500,7 +503,7 @@ sys.exit(1)
 fi
 
 if [[ -z "$compile_only" ]]; then
-    step "cargo fmt --check" cargo fmt --all -- --check
+    step "cargo fmt --check" "$python" scripts/check_fmt.py
 fi
 step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
 step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
@@ -582,8 +585,11 @@ if [[ -n "$compile_only" ]]; then
     exit 0
 fi
 step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
+step "CLI user-guide documentation coverage" "$python" scripts/check-cli-docs-coverage.py
 step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
 step "M8 lab harness unit tests" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+step "artifact JSON Schema validation" "$python" -m unittest scripts/test_artifact_schemas.py
+step "parallel rustfmt helper unit tests" "$python" -m unittest scripts/test_check_fmt.py
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
 run_onramp_action_tests
 step "cargo deny check" run_cargo_deny
