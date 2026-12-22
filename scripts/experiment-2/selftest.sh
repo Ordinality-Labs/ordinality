@@ -115,7 +115,7 @@ fi
 
 missing_fault_binary_fails() {
     local code=0
-    E2E_SOR_FAULT_BIN='' sor_fault index-done "$tmp/fault" save 2>/dev/null || code=$?
+    E2E_ORD_FAULT_BIN='' ord_fault index-done "$tmp/fault" save 2>/dev/null || code=$?
     [ "$code" = 90 ]
 }
 check 'fault rows fail without a fault-injection ord binary' missing_fault_binary_fails

@@ -12,15 +12,15 @@ use pqvcs_hosted_store::transaction::{
     TransactionDisposition, TransactionFailure,
 };
 use pqvcs_hosted_store::HostedStateStore;
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_enrollment::HostedScope as CoreScope;
-use pqvcs_server_core::hosted_incident::{IncidentRole, OnCallSchedule, OnCallSlot};
-use pqvcs_server_core::hosted_operations::{
+use pqvcs_server_error::StorageFailure;
+use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
+use pqvcs_server_ops::hosted_incident::{IncidentRole, OnCallSchedule, OnCallSlot};
+use pqvcs_server_ops::hosted_operations::{
     AuditAction, AuditAtomicCommitter, AuditCommitReceipt, AuditEvent, AuditEventFact,
     AuditOutcome, HostedOperationsError, OperationsObservation, OperationsSink,
     OperationsSinkError, ScopedMutationFact,
 };
-use pqvcs_server_core::storage::{FenceToken, StoragePath};
+use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 use serde_json::{json, Value};
 
 use super::common::{
