@@ -74,7 +74,12 @@ pub fn status(ctx: &RunContext) -> Result<(), CliError> {
         }
         let state = WcState::load(&repo)?;
         let text = render_status(&repo, &idx, &report, &state)?;
-        write_stdout(&text)?;
+        let output = if crate::user_config::should_use_color(false) {
+            colorize_status(&text)
+        } else {
+            text
+        };
+        write_stdout(&output)?;
         super::finish(&repo, &mut idx, &signer)
     })();
     if let Err(source) = result {
@@ -87,6 +92,49 @@ pub fn status(ctx: &RunContext) -> Result<(), CliError> {
         });
     }
     Ok(())
+}
+
+fn colorize_status(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for raw_line in text.split_inclusive('\n') {
+        let (line, nl) = match raw_line.strip_suffix('\n') {
+            Some(stripped) => (stripped, "\n"),
+            None => (raw_line, ""),
+        };
+        if line.starts_with("  A ") {
+            out.push_str("\x1b[32m");
+            out.push_str(line);
+            out.push_str("\x1b[0m");
+            out.push_str(nl);
+        } else if line.starts_with("  M ") {
+            out.push_str("\x1b[33m");
+            out.push_str(line);
+            out.push_str("\x1b[0m");
+            out.push_str(nl);
+        } else if line.starts_with("  D ") {
+            out.push_str("\x1b[31m");
+            out.push_str(line);
+            out.push_str("\x1b[0m");
+            out.push_str(nl);
+        } else if line.starts_with("working copy:")
+            || line.starts_with("parent:")
+            || line.starts_with("changes:")
+            || line.starts_with("conflicts:")
+        {
+            if let Some((label, rest)) = line.split_once(':') {
+                out.push_str("\x1b[1;36m");
+                out.push_str(label);
+                out.push_str(":\x1b[0m");
+                out.push_str(rest);
+                out.push_str(nl);
+            } else {
+                out.push_str(raw_line);
+            }
+        } else {
+            out.push_str(raw_line);
+        }
+    }
+    out
 }
 
 fn render_status(

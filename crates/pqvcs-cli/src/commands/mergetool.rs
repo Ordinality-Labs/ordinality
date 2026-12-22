@@ -222,22 +222,22 @@ fn temp_file_name(stem: Option<&str>, role: &str, ext: Option<&str>) -> String {
     }
 }
 
-/// Validates `--tool <tool>` and `$ORD_MERGETOOL` up front without creating
-/// temporary files or mutating repository state.
+/// Validates `--tool <tool>` and `$ORD_MERGETOOL` (or user config `mergetool`)
+/// up front without creating temporary files or mutating repository state.
 pub(crate) fn validate_tool(tool: &str) -> Result<(), CliError> {
-    let env_template = crate::env::var(MERGETOOL_ENV).ok();
+    let configured = crate::user_config::resolve_mergetool();
     let dummy = MergePaths {
         base: PathBuf::from("base"),
         current: PathBuf::from("current"),
         other: PathBuf::from("other"),
         output: PathBuf::from("output"),
     };
-    let _ = build_launch_spec(tool, env_template.as_deref(), &dummy)?;
+    let _ = build_launch_spec(tool, configured.as_deref(), &dummy)?;
     Ok(())
 }
 
-/// Resolves `--tool <tool>` and optional `$ORD_MERGETOOL` into a concrete
-/// command and argument vector for `paths`.
+/// Resolves `--tool <tool>` and optional `$ORD_MERGETOOL` / user config
+/// `mergetool` into a concrete command and argument vector for `paths`.
 pub(crate) fn build_launch_spec(
     tool: &str,
     env_template: Option<&str>,
@@ -246,7 +246,7 @@ pub(crate) fn build_launch_spec(
     let trimmed = tool.trim();
     if trimmed.is_empty() {
         return Err(CliError::Resolve(format!(
-            "merge tool name cannot be empty; supported presets: {}, or use 'custom'/'env' with ${MERGETOOL_ENV}",
+            "merge tool name cannot be empty; supported presets: {}, or use 'custom'/'env'/'default' with ${MERGETOOL_ENV} or user config 'mergetool'",
             PRESET_NAMES.join(", ")
         )));
     }
@@ -255,17 +255,20 @@ pub(crate) fn build_launch_spec(
         return Ok(spec);
     }
 
-    if matches!(trimmed, "custom" | "env") {
+    if matches!(trimmed, "custom" | "env" | "default") {
         if let Some(template) = env_template.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(spec) = build_preset_spec(template, paths) {
+                return Ok(spec);
+            }
             return parse_template_spec(template, paths);
         }
         return Err(CliError::Resolve(format!(
-            "--tool {trimmed} requires ${MERGETOOL_ENV} to be set (for example: ORD_MERGETOOL='mytool $BASE $LOCAL $REMOTE $MERGED')"
+            "--tool {trimmed} requires ${MERGETOOL_ENV} or user config 'mergetool' to be set (for example: ORD_MERGETOOL='mytool $BASE $LOCAL $REMOTE $MERGED' or 'ord config --user set mergetool vimdiff')"
         )));
     }
 
     Err(CliError::Resolve(format!(
-        "unknown merge tool '{}'; supported presets: {}, or use 'custom'/'env' with ${MERGETOOL_ENV}",
+        "unknown merge tool '{}'; supported presets: {}, or use 'custom'/'env'/'default' with ${MERGETOOL_ENV} or user config 'mergetool'",
         escape(trimmed.as_bytes()),
         PRESET_NAMES.join(", ")
     )))
@@ -517,7 +520,7 @@ pub(crate) fn run_merge_tool(
     other_bytes: &[u8],
     initial_output: &[u8],
 ) -> Result<Vec<u8>, CliError> {
-    let env_template = crate::env::var(MERGETOOL_ENV).ok();
+    let configured = crate::user_config::resolve_mergetool();
     let tmp = TempMergeDir::create()?;
     let ext = safe_extension(repo_path);
     let stem = safe_stem(repo_path);
@@ -530,7 +533,7 @@ pub(crate) fn run_merge_tool(
     };
 
     // Validate the tool specification before writing temp files or spawning.
-    let spec = build_launch_spec(tool, env_template.as_deref(), &paths)?;
+    let spec = build_launch_spec(tool, configured.as_deref(), &paths)?;
 
     write_private_file(&paths.base, base_bytes)?;
     write_private_file(&paths.current, current_bytes)?;

@@ -120,7 +120,34 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         };
         listing.revisions(&query)?
     };
-    print(&text)
+    let output = if crate::user_config::should_use_color(false) {
+        colorize_log(&text)
+    } else {
+        text
+    };
+    crate::user_config::write_paged_stdout(&output, false)
+}
+
+fn colorize_log(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for raw_line in text.split_inclusive('\n') {
+        let (line, nl) = match raw_line.strip_suffix('\n') {
+            Some(stripped) => (stripped, "\n"),
+            None => (raw_line, ""),
+        };
+        if let Some(first_space) = line.find(' ') {
+            if let (Some(head), Some(rest)) = (line.get(..first_space), line.get(first_space..)) {
+                out.push_str("\x1b[33m");
+                out.push_str(head);
+                out.push_str("\x1b[0m");
+                out.push_str(rest);
+                out.push_str(nl);
+                continue;
+            }
+        }
+        out.push_str(raw_line);
+    }
+    out
 }
 
 struct RevisionQuery<'a> {

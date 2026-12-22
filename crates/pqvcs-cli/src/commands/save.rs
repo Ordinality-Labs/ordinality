@@ -2,7 +2,7 @@
 //! 11.3).
 
 use std::ffi::OsStr;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Component, Path, PathBuf};
 
 use clap::Args;
@@ -103,7 +103,14 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
         return Err(CliError::NothingToSave);
     }
 
-    let description = args.message.as_deref().unwrap_or("").as_bytes().to_vec();
+    let description = match &args.message {
+        Some(message) => message.as_bytes().to_vec(),
+        None if io::stdin().is_terminal() => match crate::user_config::resolve_editor() {
+            Some(editor) => edit_description(&editor)?.into_bytes(),
+            None => Vec::new(),
+        },
+        None => Vec::new(),
+    };
     let recorded = record_save_commit(
         &repo,
         &mut idx,
@@ -131,6 +138,52 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
             op: id_prefix(&op),
             source: Box::new(source),
         })
+}
+
+fn edit_description(editor: &str) -> Result<String, CliError> {
+    let tokens = crate::user_config::tokenize_command_line(editor)
+        .map_err(|msg| CliError::Resolve(format!("invalid editor command: {msg}")))?;
+    let (program, args) = tokens
+        .split_first()
+        .ok_or_else(|| CliError::Resolve("editor command cannot be empty".to_owned()))?;
+    let nonce = ChangeId::random()?.render();
+    let temp_path =
+        std::env::temp_dir().join(format!("ord-save-msg-{}-{nonce}.txt", std::process::id()));
+    std::fs::write(
+        &temp_path,
+        b"\n# Enter a description for this change. Lines starting with '#' are ignored.\n",
+    )
+    .map_err(|source| CliError::Io {
+        path: temp_path.clone(),
+        source,
+    })?;
+
+    let mut cmd = std::process::Command::new(program);
+    crate::env::apply_to_command(&mut cmd);
+    cmd.args(args).arg(&temp_path);
+    let status = cmd.status();
+    let content = std::fs::read_to_string(&temp_path);
+    let _ = std::fs::remove_file(&temp_path);
+
+    let status = status.map_err(|source| CliError::Io {
+        path: PathBuf::from(program),
+        source,
+    })?;
+    if !status.success() {
+        return Err(CliError::Resolve(format!(
+            "editor '{}' exited with status {}",
+            escape(program.as_bytes()),
+            status
+                .code()
+                .map_or_else(|| "unavailable".to_owned(), |c| c.to_string())
+        )));
+    }
+    let raw = content.map_err(|source| CliError::Io {
+        path: temp_path,
+        source,
+    })?;
+    let cleaned: Vec<&str> = raw.lines().filter(|line| !line.starts_with('#')).collect();
+    Ok(cleaned.join("\n").trim().to_owned())
 }
 
 /// Creates the exact device warrant and delegated action attachment for one

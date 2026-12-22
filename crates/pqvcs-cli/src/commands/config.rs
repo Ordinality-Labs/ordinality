@@ -12,6 +12,18 @@ use crate::commands::RunContext;
 use crate::error::CliError;
 use crate::json::{self, Json};
 use crate::repo::{bad, parse_size, Config, LockMode, Repo, DEFAULT_MAX_NEW_FILE_SIZE};
+use crate::user_config::{user_config_path, ColorChoice, UserConfig, UserConfigKey};
+
+/// Arguments of `ord config`.
+#[derive(Debug, Args)]
+pub struct ConfigArgs {
+    /// Operate on the user-scoped config file instead of the repository config.
+    #[arg(long, global = true)]
+    pub user: bool,
+    /// Config action to run.
+    #[command(subcommand)]
+    pub command: ConfigCommand,
+}
 
 /// Subcommands of `ord config`.
 #[derive(Debug, Subcommand)]
@@ -171,13 +183,131 @@ fn profile_name(profile: Profile) -> &'static str {
 }
 
 /// Dispatches `ord config`.
-pub fn config(command: &ConfigCommand, ctx: &RunContext) -> Result<(), CliError> {
-    match command {
+pub fn config(args: &ConfigArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.user {
+        return user_config(&args.command);
+    }
+    match &args.command {
         ConfigCommand::List(args) => list(args, ctx),
         ConfigCommand::Get(args) => get(args, ctx),
         ConfigCommand::Set(args) => set(args, ctx),
         ConfigCommand::Unset(args) => unset(args, ctx),
         ConfigCommand::Path(args) => path(args, ctx),
+    }
+}
+
+fn user_config(command: &ConfigCommand) -> Result<(), CliError> {
+    match command {
+        ConfigCommand::List(args) => user_list(args),
+        ConfigCommand::Get(args) => user_get(args),
+        ConfigCommand::Set(args) => user_set(args),
+        ConfigCommand::Unset(args) => user_unset(args),
+        ConfigCommand::Path(args) => user_path(args),
+    }
+}
+
+fn user_list(args: &ConfigListArgs) -> Result<(), CliError> {
+    let cfg = UserConfig::load()?;
+    if args.json {
+        let aliases = cfg
+            .aliases
+            .iter()
+            .map(|(name, value)| {
+                Json::Object(vec![
+                    ("name", Json::text(name.as_str())),
+                    ("value", Json::text(value.as_str())),
+                ])
+            })
+            .collect();
+        let data = Json::Object(vec![
+            ("scope", Json::text("user")),
+            ("color", Json::opt_text(cfg.color.map(ColorChoice::as_str))),
+            ("pager", Json::opt_text(cfg.pager.as_deref())),
+            ("editor", Json::opt_text(cfg.editor.as_deref())),
+            ("mergetool", Json::opt_text(cfg.mergetool.as_deref())),
+            ("aliases", Json::Array(aliases)),
+        ]);
+        super::log::print(&json::success("config list", data))
+    } else {
+        super::log::print(&cfg.render())
+    }
+}
+
+fn user_get(args: &ConfigGetArgs) -> Result<(), CliError> {
+    let key = UserConfigKey::parse(&args.key)?;
+    let cfg = UserConfig::load()?;
+    let value = cfg
+        .get(&key)
+        .ok_or_else(|| CliError::ConfigUnsetKey(key.to_key_string()))?;
+    if args.json {
+        let data = Json::Object(vec![
+            ("scope", Json::text("user")),
+            ("key", Json::text(key.to_key_string())),
+            ("value", Json::text(value)),
+            ("mutable", Json::Bool(true)),
+        ]);
+        super::log::print(&json::success("config get", data))
+    } else {
+        let line = format!("{value}\n");
+        super::log::print(&line)
+    }
+}
+
+fn user_set(args: &ConfigSetArgs) -> Result<(), CliError> {
+    let key = UserConfigKey::parse(&args.key)?;
+    let path = user_config_path()?;
+    let mut cfg = UserConfig::load_from(&path)?;
+    let stored = cfg.set(&key, &args.value)?;
+    cfg.save_to(&path)?;
+    let key_name = key.to_key_string();
+    if args.json {
+        let data = Json::Object(vec![
+            ("scope", Json::text("user")),
+            ("key", Json::text(key_name)),
+            ("value", Json::text(stored)),
+        ]);
+        super::log::print(&json::success("config set", data))
+    } else {
+        let line = format!("{key_name} = {stored}\n");
+        super::log::print(&line)
+    }
+}
+
+fn user_unset(args: &ConfigUnsetArgs) -> Result<(), CliError> {
+    let key = UserConfigKey::parse(&args.key)?;
+    let path = user_config_path()?;
+    let mut cfg = UserConfig::load_from(&path)?;
+    let removed = cfg.unset(&key);
+    if removed || path.exists() {
+        cfg.save_to(&path)?;
+    }
+    let key_name = key.to_key_string();
+    if args.json {
+        let data = Json::Object(vec![
+            ("scope", Json::text("user")),
+            ("key", Json::text(key_name)),
+            ("value", Json::Null),
+            ("unset", Json::Bool(removed)),
+        ]);
+        super::log::print(&json::success("config unset", data))
+    } else {
+        let line = format!("unset {key_name}\n");
+        super::log::print(&line)
+    }
+}
+
+fn user_path(args: &ConfigPathArgs) -> Result<(), CliError> {
+    let config_path = user_config_path()?;
+    let display = config_path.display().to_string();
+    if args.json {
+        let data = Json::Object(vec![
+            ("scope", Json::text("user")),
+            ("path", Json::text(display)),
+        ]);
+        super::log::print(&json::success("config path", data))
+    } else {
+        let line = format!("{display}\n");
+        super::log::print(&line)
     }
 }
 

@@ -64,6 +64,7 @@ pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-wire.workspace = true
 pqvcs-hosted-net = { workspace = true, optional = true }
 clap.workspace = true
+clap_complete.workspace = true
 fs-mac-unicode = "=0.2.1"
 hex.workspace = true
 thiserror.workspace = true

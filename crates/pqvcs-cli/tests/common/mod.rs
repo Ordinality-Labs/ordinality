@@ -201,6 +201,7 @@ impl Sor {
             .current_dir(cwd)
             .env("PQVCS_KEY_DIR", self.key_dir())
             .env("PQVCS_SIGN_KEY_DIR", self.sign_key_dir())
+            .env("ORD_CONFIG", self.dir().join("user-config"))
             .env_remove("ORD_AGENT_RUN")
             .env_remove("ORD_AGENT_KEY");
         cmd

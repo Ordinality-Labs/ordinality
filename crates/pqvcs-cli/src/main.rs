@@ -20,9 +20,10 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{ArgAction, Parser, Subcommand};
+use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 use pqvcs_cli::commands::agent::{self, AgentArgs, AgentCommand};
-use pqvcs_cli::commands::config::{self, ConfigCommand};
+use pqvcs_cli::commands::completions::{self, CompletionsArgs};
+use pqvcs_cli::commands::config::{self, ConfigArgs, ConfigCommand};
 use pqvcs_cli::commands::duplicate::{self, DuplicateArgs};
 use pqvcs_cli::commands::file::{self, FileAnnotateArgs, FileCommand};
 use pqvcs_cli::commands::git::{self, GitCommand};
@@ -75,14 +76,18 @@ enum Command {
     /// Create a repository in the current or target directory.
     Init(InitArgs),
     /// Show what changed in the working copy.
+    #[command(visible_alias = "st")]
     Status,
     /// Describe the current change and start a new one.
+    #[command(visible_alias = "sv")]
     Save(SaveArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
+    #[command(visible_alias = "rb")]
     Rebase(RebaseArgs),
     /// Merge two or more revisions into a multi-parent change.
     Merge(MergeArgs),
     /// Copy revisions with new Change_IDs, optionally onto a new destination.
+    #[command(visible_alias = "dup")]
     Duplicate(DuplicateArgs),
     /// Inspect and resolve working-copy conflicts.
     Resolve(ResolveArgs),
@@ -91,14 +96,16 @@ enum Command {
     /// Take back the last step, files included.
     Undo(UndoArgs),
     /// List revisions or operations.
+    #[command(visible_alias = "lg")]
     Log(LogArgs),
     /// Show this computer's key, or who changed a path.
     Who(WhoArgs),
     /// Check the whole repository offline.
     Verify(VerifyArgs),
-    /// Inspect or update repository configuration in `.sor/config`.
-    #[command(subcommand)]
-    Config(ConfigCommand),
+    /// Inspect or update repository configuration in `.sor/config`, or user preferences with `--user`.
+    Config(ConfigArgs),
+    /// Generate shell completion scripts for bash, zsh, fish, or PowerShell.
+    Completions(CompletionsArgs),
     /// Inspect or verify a proof bundle.
     #[command(subcommand)]
     Proof(ProofCommand),
@@ -135,7 +142,11 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Log(a) => log::log(a, &ctx),
         Command::Who(a) => who::who(a, &ctx),
         Command::Verify(a) => verify::verify(a, &ctx),
-        Command::Config(command) => config::config(command, &ctx),
+        Command::Config(args) => config::config(args, &ctx),
+        Command::Completions(args) => {
+            let mut cmd = Cli::command();
+            completions::completions(&mut cmd, args)
+        }
         Command::Proof(command) => proof_show::proof(command, &ctx),
         Command::Version(a) => version::version(a),
         Command::Agent(a) => agent::agent(a, &ctx),
@@ -150,12 +161,12 @@ fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
-        Command::Config(command) => match command {
-            ConfigCommand::List(args) if args.json => Some("config list"),
-            ConfigCommand::Get(args) if args.json => Some("config get"),
-            ConfigCommand::Set(args) if args.json => Some("config set"),
-            ConfigCommand::Unset(args) if args.json => Some("config unset"),
-            ConfigCommand::Path(args) if args.json => Some("config path"),
+        Command::Config(args) => match &args.command {
+            ConfigCommand::List(list_args) if list_args.json => Some("config list"),
+            ConfigCommand::Get(get_args) if get_args.json => Some("config get"),
+            ConfigCommand::Set(set_args) if set_args.json => Some("config set"),
+            ConfigCommand::Unset(unset_args) if unset_args.json => Some("config unset"),
+            ConfigCommand::Path(path_args) if path_args.json => Some("config path"),
             _ => None,
         },
         Command::Proof(ProofCommand::Create(args)) if args.json => Some("proof create"),
@@ -186,7 +197,15 @@ fn json_command(command: &Command) -> Option<&'static str> {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let expanded_args = match pqvcs_cli::user_config::expand_aliases(raw_args) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("ord: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let cli = Cli::parse_from(expanded_args);
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

@@ -224,6 +224,14 @@ license = "MIT OR Apache-2.0"
 features = ["color", "error-context", "help", "std", "suggestions", "usage"]
 
 [[package]]
+name = "clap_complete"
+version = "4.6.10"
+kind = "registry"
+checksum = "78ab9a1a7094014a0d0813f8e7c5a0058ad8fe6cf7475b9151364259f5a35d0f"
+license = "MIT OR Apache-2.0"
+features = ["default"]
+
+[[package]]
 name = "clap_derive"
 version = "4.6.9"
 kind = "registry"

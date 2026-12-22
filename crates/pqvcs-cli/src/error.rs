@@ -32,6 +32,12 @@ pub enum CliError {
     /// `ord config` was given a key that `.sor/config` does not define.
     #[error("unknown config key '{}'", crate::display::escape(.0.as_bytes()))]
     ConfigUnknownKey(String),
+    /// `ord config --user get` targeted a valid user config key that is not set.
+    #[error("config key '{}' is not set", crate::display::escape(.0.as_bytes()))]
+    ConfigUnsetKey(String),
+    /// User alias definition or expansion failed.
+    #[error("alias error: {0}")]
+    Alias(String),
     /// `ord config set` or `unset` targeted a key fixed at repository initialization.
     #[error("config key '{key}' cannot be changed after repository initialization: {reason}")]
     ConfigImmutable {
@@ -225,6 +231,8 @@ impl CliError {
             Self::RepositoryExists(_) => "repository_exists",
             Self::Config { .. } => "invalid_config",
             Self::ConfigUnknownKey(_) => "unknown_config_key",
+            Self::ConfigUnsetKey(_) => "unset_config_key",
+            Self::Alias(_) => "invalid_alias",
             Self::ConfigImmutable { .. } => "immutable_config_key",
             Self::Locked => "locked",
             Self::Kernel(_) => "kernel_error",
