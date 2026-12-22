@@ -234,7 +234,7 @@ For P-384, every length fits in one byte, so the largest encoding is
 
 M1 gets this behavior from AWS-LC's `ECDSA_P384_SHA384_ASN1` verifier, which
 rejects every non-DER form the kernel's tests try
-(`crates/pqvcs-kernel/tests/malleability.rs`).
+(`crates/pqvcs-kernel/tests/integration/backend_malleability.rs`).
 
 ### Worked example: the RFC vector's ECDSA half
 
