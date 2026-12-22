@@ -312,37 +312,6 @@ pub fn verify_payload(
     Ok(())
 }
 
-/// Like [`verify_payload`], but reuses a pre-parsed [`ParsedVerifyKey`] and
-/// per-worker [`VerifyScratch`] instead of re-parsing the public key and
-/// recomputing component Key_IDs.
-pub(crate) fn verify_payload_with_parsed_key(
-    tag: DomainTag,
-    profile: Profile,
-    parsed_key: &crate::crypto::sign::ParsedVerifyKey,
-    scratch: &mut crate::crypto::sign::VerifyScratch,
-    payload: &[u8],
-    sig: &Signature,
-) -> Result<(), KernelError> {
-    let mut d = Decoder::new(payload, tag)?;
-    let declared_profile = d.bytes()?;
-    if declared_profile != profile.id() {
-        return Err(KernelError::ProfileMismatch {
-            expected: profile,
-            found: declared_profile.to_vec(),
-        });
-    }
-    let declared_alg = d.bytes()?;
-    if declared_alg != sig.alg().id() || sig.alg().profile() != profile {
-        return Err(SigError::AlgorithmMismatch.into());
-    }
-    let declared_ids = d.list(Decoder::MIN_BYTES_LEN, |d| d.bytes())?;
-    if !parsed_key.matches_declared_key_ids(&declared_ids) {
-        return Err(SigError::KeyIdMismatch.into());
-    }
-    parsed_key.verify_signature(scratch, payload, sig)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod backend_tests {
     use super::*;
