@@ -311,7 +311,7 @@ pub fn check_manifest_hash(capsule: &Capsule<'_>, computed: &[u8; 48]) -> Result
 mod tests {
     // Feature: m4-server-core, Property AT-13/AT-C11: capsule/v1 kind 2 framing
     use super::*;
-    use crate::wire::testenc as e;
+    use pqvcs_wire_test_support::wire as e;
 
     fn id(alg: &[u8], fill: u8) -> Vec<u8> {
         let mut out = e::b(alg);

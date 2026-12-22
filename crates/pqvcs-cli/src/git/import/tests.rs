@@ -1756,3 +1756,56 @@ fn fast_files_state_and_shallow_commits_reject_oversized_and_non_regular_files()
         fs::remove_file(&shallow_path).unwrap();
     }
 }
+
+#[test]
+fn fallback_on_loose_annotated_tag_scans_loose_refs_only_once() {
+    let mut f = fixture();
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &root(&f));
+    init_git(&f);
+    let repo_root = root(&f);
+    fs::write(repo_root.join("hello.txt"), "hello\n").unwrap();
+    git(&repo_root, &["add", "hello.txt"]);
+    git(&repo_root, &["commit", "-qm", "initial"]);
+
+    init(&mut f);
+    super::super::colocate::colocate(&f.repo).unwrap();
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+
+    // Create a loose annotated tag so the fast ref reader returns FastRead::Fallback.
+    git(
+        &repo_root,
+        &["tag", "-a", "v1.0", "-m", "annotated release"],
+    );
+
+    refs::reset_files_state_scan_count();
+    let pending = has_pending_import(&f.repo, &f.idx).unwrap();
+    assert!(
+        pending,
+        "annotated tag should be detected as pending import"
+    );
+    assert_eq!(
+        refs::files_state_scan_count(),
+        1,
+        "has_pending_import must not scan loose refs twice on fallback"
+    );
+
+    refs::reset_files_state_scan_count();
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+    assert_eq!(
+        refs::files_state_scan_count(),
+        1,
+        "import_impl must not scan loose refs twice on fallback"
+    );
+
+    // Once synced, has_pending_import still falls back on the loose annotated tag
+    // and must still scan loose refs only once.
+    refs::reset_files_state_scan_count();
+    let pending_after = has_pending_import(&f.repo, &f.idx).unwrap();
+    assert!(!pending_after);
+    assert_eq!(
+        refs::files_state_scan_count(),
+        1,
+        "synced has_pending_import must not scan loose refs twice on fallback"
+    );
+}

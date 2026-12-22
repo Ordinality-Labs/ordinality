@@ -89,7 +89,7 @@ pub(crate) fn export_with_config(
     git: &Git,
     cfg: &GitConfig,
 ) -> Result<ExportReport, CliError> {
-    let observed = refs::read_state(git.git_dir(), cfg, git)?;
+    let observed = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
     let mut report = ExportReport {
         observed,
         updates: Vec::new(),

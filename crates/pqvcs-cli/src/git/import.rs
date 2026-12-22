@@ -21,7 +21,7 @@ use pqvcs_kernel::KernelError;
 
 use super::attributes::Attributes;
 use super::binary::Git;
-use super::config::{self, GitConfig};
+use super::config::{self, GitConfig, RefStorage};
 use super::convert::{self, AttributeScratch, Smudged};
 use super::drift::{
     base_for_parked_branch, base_for_ref, branch_for_ref, parked_message, ref_for_branch,
@@ -46,15 +46,28 @@ fn print_warning(message: &str) {
     eprintln!("ord: warning: {message}");
 }
 
-fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
+enum FastFilesRead {
+    State(GitState),
+    Fallback {
+        git_dir: std::path::PathBuf,
+        format: ObjectFormat,
+    },
+    Skipped,
+}
+
+fn fast_files_state_with_mapping(
+    repo: &Repo,
+    format: pqvcs_kernel::git::ObjectFormat,
+    mapping: Option<&Mapping>,
+) -> FastFilesRead {
     let git_dir = repo.root().join(".git");
     if !git_dir.is_dir() {
-        return None;
+        return FastFilesRead::Skipped;
     }
-    let BoundedFile::Bytes(config) =
-        read_bounded(&git_dir.join("config"), MAX_GIT_CONFIG_BYTES).ok()?
+    let Ok(BoundedFile::Bytes(config)) =
+        read_bounded(&git_dir.join("config"), MAX_GIT_CONFIG_BYTES)
     else {
-        return None;
+        return FastFilesRead::Skipped;
     };
     let lower = config.to_ascii_lowercase();
     if lower
@@ -62,9 +75,29 @@ fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Opt
         .any(|w| w == b"refstorage")
         && lower.windows(b"reftable".len()).any(|w| w == b"reftable")
     {
-        return None;
+        return FastFilesRead::Skipped;
     }
-    refs::read_files_state_fast(&git_dir, format).ok().flatten()
+    match refs::read_files_state_fast(&git_dir, format, mapping) {
+        Ok(Some(state)) => FastFilesRead::State(state),
+        Ok(None) => FastFilesRead::Fallback { git_dir, format },
+        Err(_) => FastFilesRead::Skipped,
+    }
+}
+
+#[cfg(test)]
+fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
+    match fast_files_state_with_mapping(repo, format, None) {
+        FastFilesRead::State(state) => Some(state),
+        FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
+    }
+}
+
+fn same_git_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b
+        || std::fs::canonicalize(a)
+            .ok()
+            .zip(std::fs::canonicalize(b).ok())
+            .is_some_and(|(ca, cb)| ca == cb)
 }
 
 fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
@@ -1991,12 +2024,19 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
     }
     let mapping = super::mapping::load(repo, idx)?;
     let effective_sync = mapping.sync_point();
+    let mut fast_fallback = None;
     if let Some(sync) = effective_sync {
         if let Some(bridge) = super::colocate::read_config(repo)? {
-            if let Some(state) = fast_files_state(repo, bridge.object_format) {
-                if same_state(&state, sync) {
-                    return Ok(false);
+            match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
+                FastFilesRead::State(state) => {
+                    if same_state(&state, sync) {
+                        return Ok(false);
+                    }
                 }
+                FastFilesRead::Fallback { git_dir, format } => {
+                    fast_fallback = Some((git_dir, format));
+                }
+                FastFilesRead::Skipped => {}
             }
         }
     }
@@ -2009,7 +2049,14 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
         Err(CliError::GitOwnershipRefused(_)) => return Ok(false),
         Err(error) => return Err(error),
     };
-    let state = refs::read_state(git.git_dir(), &cfg, &git)?;
+    let state = if matches!(cfg.ref_storage, RefStorage::Files)
+        && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
+            cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
+        }) {
+        refs::read_state_fallback(git.git_dir(), &cfg, &git)?
+    } else {
+        refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping))?
+    };
     if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
         return Ok(false);
     }
@@ -2034,13 +2081,20 @@ fn import_impl(
     }
     let mapping = super::mapping::load(repo, idx)?;
     let effective_sync = baseline.or_else(|| mapping.sync_point());
+    let mut fast_fallback = None;
     if baseline.is_none() {
         if let Some(sync) = effective_sync {
             if let Some(bridge) = super::colocate::read_config(repo)? {
-                if let Some(state) = fast_files_state(repo, bridge.object_format) {
-                    if same_state(&state, sync) {
-                        return Ok(Some((state, ImportSummary::default())));
+                match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
+                    FastFilesRead::State(state) => {
+                        if same_state(&state, sync) {
+                            return Ok(Some((state, ImportSummary::default())));
+                        }
                     }
+                    FastFilesRead::Fallback { git_dir, format } => {
+                        fast_fallback = Some((git_dir, format));
+                    }
+                    FastFilesRead::Skipped => {}
                 }
             }
         }
@@ -2066,7 +2120,14 @@ fn import_impl(
         }
         Err(error) => return Err(error),
     };
-    let state = refs::read_state(git.git_dir(), &cfg, &git)?;
+    let state = if matches!(cfg.ref_storage, RefStorage::Files)
+        && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
+            cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
+        }) {
+        refs::read_state_fallback(git.git_dir(), &cfg, &git)?
+    } else {
+        refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping))?
+    };
     if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
         return Ok(Some((state, ImportSummary::default())));
     }

@@ -1555,6 +1555,7 @@ fn oversized_packed_refs_falls_back_cleanly() {
         &scratch.git_dir(),
         ObjectFormat::Sha1,
         packed_len - 1,
+        None,
         &mut budget,
     )
     .unwrap();
@@ -1599,6 +1600,7 @@ fn loose_ref_entry_budget_exhaustion_falls_back() {
         &scratch.git_dir(),
         ObjectFormat::Sha1,
         MAX_PACKED_REFS_BYTES,
+        None,
         &mut tight_budget,
     )
     .unwrap();
@@ -1606,4 +1608,376 @@ fn loose_ref_entry_budget_exhaustion_falls_back() {
         matches!(res, FastRead::Fallback),
         "exhausted loose ref entry budget must fall back, got {res:?}"
     );
+}
+
+#[test]
+fn loose_lightweight_tags_flat_and_nested_use_fast_path() {
+    let scratch = init_scratch("loose-tags-fast");
+    let long_msg = format!(
+        "first commit with enough repeated and varied text to trigger dynamic huffman compression\n\n{}",
+        "the quick brown fox jumps over the lazy dog; ".repeat(16)
+    );
+    let first = commit_file(&scratch, "a", &long_msg);
+    let second = commit_file(&scratch, "b", "short");
+    let third = commit_file(&scratch, "c", "tip");
+    let first_hex = hex::encode(first.bytes());
+    let second_hex = hex::encode(second.bytes());
+    let third_hex = hex::encode(third.bytes());
+
+    // Also write a stored-zlib commit via LooseWriter (as `ord` does on export).
+    let stored_body = format!(
+        "tree {}\nauthor Test <test@example.invalid> 1700000000 +0000\ncommitter Test <test@example.invalid> 1700000000 +0000\n\nstored commit\n",
+        output_text(&git_ok(&scratch, &["rev-parse", "HEAD^{tree}"]))
+    );
+    let writer = super::super::objects::LooseWriter::new(
+        scratch.git_dir().join("objects"),
+        ObjectFormat::Sha1,
+    );
+    let stored = writer
+        .write(
+            pqvcs_kernel::git::GitObjectType::Commit,
+            stored_body.as_bytes(),
+        )
+        .unwrap();
+    let stored_hex = hex::encode(stored.bytes());
+
+    git_ok(&scratch, &["tag", "v1.0", &first_hex]);
+    git_ok(&scratch, &["tag", "release/v2.0", &second_hex]);
+    git_ok(&scratch, &["tag", "team/sub/tip", &third_hex]);
+    git_ok(&scratch, &["tag", "exported/v3.0", &stored_hex]);
+
+    let fast = files_state(&scratch);
+    assert_eq!(ref_get(&fast.refs, b"refs/tags/v1.0"), Some(&first));
+    assert_eq!(
+        ref_get(&fast.refs, b"refs/tags/release/v2.0"),
+        Some(&second)
+    );
+    assert_eq!(ref_get(&fast.refs, b"refs/tags/team/sub/tip"), Some(&third));
+    assert_eq!(
+        ref_get(&fast.refs, b"refs/tags/exported/v3.0"),
+        Some(&stored)
+    );
+    assert!(fast.raw_tag_oids.is_empty());
+
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+    let fallback = read_state_fallback(&scratch.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(fast.head, fallback.head);
+    assert_eq!(fast.refs, fallback.refs);
+    assert_eq!(fast.raw_tag_oids, fallback.raw_tag_oids);
+}
+
+#[test]
+fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
+    let scratch = init_scratch("loose-tag-packed-commit");
+    let first = commit_file(&scratch, "a", "first");
+    let _second = commit_file(&scratch, "b", "second");
+    let first_hex = hex::encode(first.bytes());
+
+    // Pack all objects so `first` is no longer a loose object and not a branch tip.
+    git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
+    let loose_obj = scratch
+        .git_dir()
+        .join("objects")
+        .join(&first_hex[..2])
+        .join(&first_hex[2..]);
+    assert!(
+        !loose_obj.exists(),
+        "expected packed commit without loose copy"
+    );
+
+    git_ok(&scratch, &["tag", "v1.0", &first_hex]);
+
+    // Without Mapping, an unmapped packed commit falls back cleanly.
+    let without_mapping =
+        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, None).unwrap();
+    assert!(
+        matches!(without_mapping, FastRead::Fallback),
+        "unmapped packed commit must fall back, got {without_mapping:?}"
+    );
+
+    // With Mapping knowing `first`, the fast path succeeds without object I/O.
+    let mut mapping = Mapping::empty();
+    let rev =
+        pqvcs_kernel::hash::ObjectId::of_encoded(pqvcs_kernel::hash::HashAlgorithm::Sha384, b"rev");
+    let record_id =
+        pqvcs_kernel::hash::ObjectId::of_encoded(pqvcs_kernel::hash::HashAlgorithm::Sha384, b"rec");
+    let commit_rec = pqvcs_kernel::git::GitCommitRecord::new(
+        first.clone(),
+        b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a@b> 0 +0000\ncommitter A <a@b> 0 +0000\n\nfirst\n".to_vec(),
+        rev,
+        pqvcs_kernel::git::Origin::Observed,
+        vec![],
+    )
+    .unwrap();
+    mapping.add_commit(&record_id, &commit_rec);
+
+    let with_mapping =
+        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, Some(&mapping))
+            .unwrap();
+    let FastRead::State(state) = with_mapping else {
+        panic!("expected FastRead::State when packed commit is in Mapping");
+    };
+    assert_eq!(ref_get(&state.refs, b"refs/tags/v1.0"), Some(&first));
+    assert!(state.raw_tag_oids.is_empty());
+}
+
+#[test]
+fn loose_lightweight_tag_overrides_packed_annotated_tag_and_clears_raw_tag_oids() {
+    let scratch = init_scratch("loose-overrides-packed-annotated");
+    let first = commit_file(&scratch, "a", "first");
+    let second = commit_file(&scratch, "b", "second");
+    let first_hex = hex::encode(first.bytes());
+    let second_hex = hex::encode(second.bytes());
+
+    git_ok(
+        &scratch,
+        &["tag", "-a", "v1.0", "-m", "annotated release", &first_hex],
+    );
+    git_ok(&scratch, &["pack-refs", "--all"]);
+    assert!(
+        !scratch.git_dir().join("refs/tags/v1.0").exists(),
+        "expected v1.0 to be packed"
+    );
+    let packed_state = files_state(&scratch);
+    assert_eq!(ref_get(&packed_state.refs, b"refs/tags/v1.0"), Some(&first));
+    assert!(packed_state
+        .raw_tag_oids
+        .contains_key(b"refs/tags/v1.0".as_slice()));
+
+    // Overwrite with a loose lightweight tag pointing to `second`.
+    git_ok(&scratch, &["tag", "-f", "v1.0", &second_hex]);
+    assert!(scratch.git_dir().join("refs/tags/v1.0").is_file());
+
+    let fast = files_state(&scratch);
+    assert_eq!(ref_get(&fast.refs, b"refs/tags/v1.0"), Some(&second));
+    assert_eq!(
+        ref_get(&fast.raw_tag_oids, b"refs/tags/v1.0"),
+        None,
+        "stale packed annotated tag OID must be cleared"
+    );
+    assert_eq!(fast.raw_ref_oid(b"refs/tags/v1.0"), Some(&second));
+
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+    let fallback = read_state_fallback(&scratch.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(fast.head, fallback.head);
+    assert_eq!(fast.refs, fallback.refs);
+    assert_eq!(fast.raw_tag_oids, fallback.raw_tag_oids);
+}
+
+#[test]
+fn loose_annotated_non_commit_and_symbolic_tags_fall_back() {
+    // 1. Loose annotated tag
+    {
+        let scratch = init_scratch("loose-annotated-tag");
+        commit_file(&scratch, "a", "first");
+        git_ok(&scratch, &["tag", "-a", "v1.0", "-m", "annotated"]);
+        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1).unwrap();
+        assert!(
+            matches!(res, FastRead::Fallback),
+            "loose annotated tag must fall back, got {res:?}"
+        );
+    }
+
+    // 2. Loose tag pointing to a blob
+    {
+        let scratch = init_scratch("loose-blob-tag");
+        commit_file(&scratch, "a", "first");
+        let blob_hex = output_text(&git_ok(&scratch, &["rev-parse", "HEAD:a"]));
+        git_ok(&scratch, &["tag", "blob-tag", &blob_hex]);
+        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1).unwrap();
+        assert!(
+            matches!(res, FastRead::Fallback),
+            "loose blob tag must fall back, got {res:?}"
+        );
+    }
+
+    // 3. Loose tag pointing to a tree
+    {
+        let scratch = init_scratch("loose-tree-tag");
+        commit_file(&scratch, "a", "first");
+        let tree_hex = output_text(&git_ok(&scratch, &["rev-parse", "HEAD^{tree}"]));
+        git_ok(&scratch, &["tag", "tree-tag", &tree_hex]);
+        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1).unwrap();
+        assert!(
+            matches!(res, FastRead::Fallback),
+            "loose tree tag must fall back, got {res:?}"
+        );
+    }
+
+    // 4. Symbolic loose tag
+    {
+        let scratch = init_scratch("loose-symbolic-tag");
+        commit_file(&scratch, "a", "first");
+        git_ok(
+            &scratch,
+            &["symbolic-ref", "refs/tags/sym-tag", "refs/heads/main"],
+        );
+        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1).unwrap();
+        assert!(
+            matches!(res, FastRead::Fallback),
+            "symbolic loose tag must fall back, got {res:?}"
+        );
+    }
+}
+
+#[test]
+fn loose_tag_depth_and_budget_exhaustion_fall_back() {
+    // Depth exhaustion under .git/refs/tags
+    {
+        let scratch = init_scratch("deep-loose-tags");
+        let id = commit_file(&scratch, "a", "first");
+        let mut dir = scratch.git_dir().join("refs/tags");
+        for _ in 0..=MAX_LOOSE_REF_DEPTH {
+            dir.push("a");
+        }
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("leaf"), format!("{}\n", hex::encode(id.bytes()))).unwrap();
+        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1).unwrap();
+        assert!(
+            matches!(res, FastRead::Fallback),
+            "deeply nested loose tag dirs must fall back, got {res:?}"
+        );
+    }
+
+    // Entry budget exhaustion under .git/refs/tags
+    {
+        let scratch = init_scratch("budget-loose-tags");
+        let id = commit_file(&scratch, "a", "first");
+        let hex = format!("{}\n", hex::encode(id.bytes()));
+        for i in 0..5 {
+            fs::write(scratch.git_dir().join(format!("refs/tags/t{i}")), &hex).unwrap();
+        }
+        let mut tight_budget = LooseRefBudget {
+            max_depth: MAX_LOOSE_REF_DEPTH,
+            remaining_entries: 3,
+        };
+        let res = read_files_state_with_limits(
+            &scratch.git_dir(),
+            ObjectFormat::Sha1,
+            MAX_PACKED_REFS_BYTES,
+            None,
+            &mut tight_budget,
+        )
+        .unwrap();
+        assert!(
+            matches!(res, FastRead::Fallback),
+            "exhausted loose tag entry budget must fall back, got {res:?}"
+        );
+    }
+}
+
+#[test]
+fn oversized_loose_tag_fails_closed_without_spawning_git() {
+    let scratch = init_scratch("oversized-loose-tag");
+    commit_file(&scratch, "a", "first");
+    let oversized = vec![b'a'; (MAX_REF_FILE_BYTES as usize) + 1];
+    let nested_dir = scratch.git_dir().join("refs/tags/release");
+    fs::create_dir_all(&nested_dir).unwrap();
+    let tag_path = nested_dir.join("huge");
+    fs::write(&tag_path, &oversized).unwrap();
+
+    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    assert!(
+        matches!(
+            fast,
+            Err(CliError::GitData("Git loose ref exceeds size limit"))
+        ),
+        "expected oversized loose tag error, got {fast:?}"
+    );
+
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+    let state = read_state(&scratch.git_dir(), &cfg, &git);
+    assert!(
+        matches!(
+            state,
+            Err(CliError::GitData("Git loose ref exceeds size limit"))
+        ),
+        "read_state must fail closed on oversized loose tag, got {state:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = init_scratch("symlink-fifo-loose-tags");
+    let id = commit_file(&scratch, "a", "first");
+    let target = scratch.root.join("outside-tag-target");
+    fs::write(&target, format!("{}\n", hex::encode(id.bytes()))).unwrap();
+
+    let nested_dir = scratch.git_dir().join("refs/tags/release");
+    fs::create_dir_all(&nested_dir).unwrap();
+
+    // 1. Symlinked nested loose tag file
+    let sym_tag = nested_dir.join("sym-tag");
+    symlink(&target, &sym_tag).unwrap();
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    assert!(
+        matches!(
+            res,
+            Err(CliError::GitData("Git loose ref is not a regular file"))
+        ),
+        "expected symlinked loose tag rejection, got {res:?}"
+    );
+    fs::remove_file(&sym_tag).unwrap();
+
+    // 2. FIFO nested loose tag file
+    let fifo_tag = nested_dir.join("fifo-tag");
+    make_fifo(&fifo_tag);
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    assert!(
+        matches!(
+            res,
+            Err(CliError::GitData("Git loose ref is not a regular file"))
+        ),
+        "expected FIFO loose tag rejection, got {res:?}"
+    );
+    if let Some(git) = find_git(&scratch) {
+        let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+        let state = read_state(&scratch.git_dir(), &cfg, &git);
+        assert!(
+            matches!(
+                state,
+                Err(CliError::GitData("Git loose ref is not a regular file"))
+            ),
+            "read_state must not fall back to git on FIFO loose tag, got {state:?}"
+        );
+    }
+    fs::remove_file(&fifo_tag).unwrap();
+
+    // 3. Symlink replacing .git/refs/tags itself
+    let tags_dir = scratch.git_dir().join("refs/tags");
+    fs::remove_dir_all(&tags_dir).unwrap();
+    symlink(&target, &tags_dir).unwrap();
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    assert!(
+        matches!(
+            res,
+            Err(CliError::GitData("Git loose ref is not a regular file"))
+        ),
+        "expected symlinked refs/tags rejection, got {res:?}"
+    );
+    fs::remove_file(&tags_dir).unwrap();
+
+    // 4. FIFO replacing .git/refs/tags itself
+    make_fifo(&tags_dir);
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    assert!(
+        matches!(
+            res,
+            Err(CliError::GitData("Git loose ref is not a regular file"))
+        ),
+        "expected FIFO refs/tags rejection, got {res:?}"
+    );
+    fs::remove_file(&tags_dir).unwrap();
 }
