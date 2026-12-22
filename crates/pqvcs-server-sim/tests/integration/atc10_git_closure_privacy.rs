@@ -1,26 +1,9 @@
 //! AT-C10 Git closure privacy admission coverage (M4 task 4.20).
 
 use crate::common::git_closure_privacy::{
-    input, input_with_closure, metadata, object, prepared, prepared_with, prestate, source,
-    PromotionState,
+    finish, input, input_with_closure, metadata, object, prepared, prepared_with, prestate, source,
 };
-use pqvcs_server_core::{
-    admit_git_closure_privacy, GitBodyMode, GitClosureObjectKind, GitClosurePrivacyErrorKind,
-};
-
-fn finish(
-    request: &pqvcs_server_core::GitClosurePrivacyInput<'_>,
-) -> (
-    Result<pqvcs_server_core::GitClosureAdmission, pqvcs_server_core::GitClosurePrivacyError>,
-    PromotionState,
-) {
-    let result = admit_git_closure_privacy(request);
-    let mut promotion = PromotionState::default();
-    if let Ok(admission) = result.as_ref() {
-        promotion.promote(admission);
-    }
-    (result, promotion)
-}
+use pqvcs_server_core::{GitBodyMode, GitClosureObjectKind, GitClosurePrivacyErrorKind};
 
 // Feature: m4-server-core, AT-C10: authorized regional mode admits a body-bearing closure exactly once
 #[test]
