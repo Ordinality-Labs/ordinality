@@ -119,19 +119,12 @@ mod backend_tests {
     use crate::crypto::{Profile, SigAlgorithm};
     use crate::encoding::Canonical;
     use crate::record::{Payload, SignedHeader};
-
-    fn header() -> SignedHeader {
-        SignedHeader {
-            profile: Profile::Strict,
-            alg: SigAlgorithm::MlDsa87,
-            component_key_ids: vec![KeyId([2; 48])],
-        }
-    }
+    use crate::test_helpers::strict_header;
 
     #[test]
     fn round_trips_with_several_scopes() {
         let p = Payload {
-            header: header(),
+            header: strict_header(),
             record: DelegationRecord {
                 delegator: KeyId([1; 48]),
                 agent_public_key: PublicKey::strict(&[9; 2592]).unwrap(),
@@ -162,7 +155,7 @@ mod backend_tests {
     #[test]
     fn unknown_action_type_in_a_scope_is_rejected() {
         let mut e = Encoder::new(DomainTag::DELEGATION);
-        header().encode_into(&mut e);
+        strict_header().encode_into(&mut e);
         e.bytes(&[1; 48]);
         PublicKey::strict(&[9; 2592])
             .unwrap()
@@ -201,7 +194,7 @@ mod backend_tests {
         };
         // A composite agent key in a strict delegation is rejected.
         let p = Payload {
-            header: header(),
+            header: strict_header(),
             record: record(composite.clone()),
         };
         assert_eq!(
@@ -231,7 +224,7 @@ mod backend_tests {
             (SigAlgorithm::MlDsa87.id(), vec![9u8; 2591], "public key"),
         ] {
             let mut e = Encoder::new(DomainTag::DELEGATION);
-            header().encode_into(&mut e);
+            strict_header().encode_into(&mut e);
             e.bytes(&[1; 48]);
             e.bytes(alg);
             e.bytes(&key);

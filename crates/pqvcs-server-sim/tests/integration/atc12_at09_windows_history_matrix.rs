@@ -14,7 +14,6 @@ use pqvcs_server_core::real_os_fault_runner::RealOsWriteStage;
 use pqvcs_server_core::real_process_recorder::{
     RealProcessCompletion, RealProcessRecorder, RealProcessWitness, WitnessBoundDimension,
 };
-use pqvcs_server_core::storage::{StorageFs, StoragePath};
 use pqvcs_server_core::windows_history_matrix::{
     verify_windows_history_matrix, windows_matrix_fixture_digest, MatrixHostPlatform,
     WindowsHistoryCaseEvidence, WindowsHistoryMatrixCase, WindowsHistoryMatrixErrorKind,
@@ -92,24 +91,7 @@ fn run_helper(
     command.output().expect("spawn history matrix helper")
 }
 
-fn read_all<S: StorageFs + ?Sized>(
-    storage: &mut S,
-    path: &StoragePath,
-) -> Result<Vec<u8>, StorageFailure> {
-    let mut out = Vec::new();
-    let mut offset = 0u64;
-    loop {
-        let mut chunk = [0u8; 8192];
-        let count = storage.read_at(path, offset, &mut chunk)?;
-        if count == 0 {
-            return Ok(out);
-        }
-        out.extend_from_slice(&chunk[..count]);
-        offset = offset
-            .checked_add(u64::try_from(count).map_err(|_| StorageFailure::OutOfRange)?)
-            .ok_or(StorageFailure::OutOfRange)?;
-    }
-}
+use crate::common::storage::read_all;
 
 fn host_platform() -> MatrixHostPlatform {
     match std::env::consts::OS {

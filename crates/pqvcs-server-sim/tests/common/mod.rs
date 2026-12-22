@@ -81,16 +81,24 @@ pub fn receipt(byte: u8) -> LandReceipt {
     )
 }
 
+pub mod acl;
 pub mod client_freshness;
 pub mod closure_backup;
+pub mod delivery;
+pub mod encoding;
 pub mod git_closure_privacy;
 pub mod helpers;
+pub mod hosted;
 pub mod m6_signed_proof;
 pub mod monitor_f3;
-
+pub mod operations;
 pub mod prepare;
+pub mod publication;
+pub mod release_closure;
 pub mod stop_observation;
+pub mod storage;
 pub mod tombstones;
+pub mod unpublished_work;
 
 pub use closure_backup::{b, fill_id, list};
 pub use helpers::{
