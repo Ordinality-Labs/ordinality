@@ -46,6 +46,7 @@ use pqvcs_cli::commands::who::{self, WhoArgs};
 use pqvcs_cli::commands::{status, undo_run, verify, RunContext};
 use pqvcs_cli::prefs::{self, LayeredPreferences};
 use pqvcs_cli::repo::Repo;
+use pqvcs_cli::term::{ColorChoice, Presentation, TimeChoice};
 use pqvcs_cli::CliError;
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -76,6 +77,21 @@ struct Cli {
         conflicts_with = "change_dir"
     )]
     repository: Option<PathBuf>,
+    /// When to emit ANSI color in human-readable output.
+    #[arg(
+        long = "color",
+        value_enum,
+        default_value_t = ColorChoice::Auto,
+        value_name = "WHEN",
+        global = true
+    )]
+    color: ColorChoice,
+    /// Write output directly to standard output without spawning a pager.
+    #[arg(long = "no-pager", global = true)]
+    no_pager: bool,
+    /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
+    #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
+    time: Option<TimeChoice>,
     #[command(subcommand)]
     command: Command,
 }
@@ -187,7 +203,10 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
             json.then_some("version"),
         ),
         FastPath::Status => (
-            RunContext::current().and_then(|ctx| status::status(&ctx)),
+            RunContext::current().and_then(|ctx| {
+                let presentation = Presentation::resolve(ColorChoice::Auto, false, None, false);
+                status::status(&ctx.with_presentation(presentation))
+            }),
             None,
         ),
         FastPath::ConfigList { json } => (
@@ -225,7 +244,14 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             return version::version(a);
         }
     }
-    let ctx = RunContext::resolve(&cli.change_dir, cli.repository.as_deref())?;
+    let presentation = Presentation::resolve(
+        cli.color,
+        cli.no_pager,
+        cli.time,
+        json_command(&cli.command).is_some(),
+    );
+    let ctx = RunContext::resolve(&cli.change_dir, cli.repository.as_deref())?
+        .with_presentation(presentation);
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status => status::status(&ctx),
