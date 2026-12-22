@@ -864,7 +864,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
             file.write_all(bytes)?;
             file.sync_all()
         })
-        .and_then(|()| fs::rename(&temp, path));
+        .and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, path));
     if let Err(source) = written {
         let _ = fs::remove_file(&temp);
         return Err(io_error(path, source));

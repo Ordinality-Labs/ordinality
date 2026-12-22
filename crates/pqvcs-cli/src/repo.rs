@@ -371,7 +371,7 @@ impl Repo {
         drop(file);
 
         let target = self.dir.join("config");
-        if let Err(source) = fs::rename(&temp, &target) {
+        if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target) {
             let _ = fs::remove_file(&temp);
             return Err(io_err(&target, source));
         }

@@ -64,7 +64,7 @@ pub const RESCUE_DESCRIPTION: &[u8] = b"rescued by ord before checkout";
 
 /// The waits between tries of a rename or removal that fails with access
 /// denied or a sharing violation (Requirement 9.5).
-pub const BACKOFF_MS: [u64; 5] = [50, 100, 200, 400, 800];
+pub const BACKOFF_MS: [u64; 5] = pqvcs_kernel::atomic_rename::BUSY_BACKOFF_MS;
 
 /// Waits between checkout retry attempts in production; unit tests and
 /// fault-injection builds skip the wall-clock delay while keeping the retry
@@ -290,7 +290,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
             f.write_all(text.as_bytes())?;
             f.sync_all()
         })
-        .and_then(|()| fs::rename(&temp, &target));
+        .and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
     if let Err(e) = written {
         // Best effort: the temporary file is ours and useless now.
         let _ = fs::remove_file(&temp);
@@ -1125,8 +1125,7 @@ fn is_short_alias(_parent: &Path, _name: &[u8]) -> io::Result<bool> {
 
 /// Access denied or a sharing violation (Requirement 9.5).
 fn is_busy(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::PermissionDenied
-        || (cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32)))
+    pqvcs_kernel::atomic_rename::is_busy_error(e)
 }
 
 /// Creating a symlink failed for lack of privilege (Windows
