@@ -36,6 +36,8 @@ pub const TAG_TREE: &str = "pqvcs/tree/v1";
 pub const TAG_CHANGE: &str = "pqvcs/change/v1";
 /// `pqvcs/view/v1`
 pub const TAG_VIEW: &str = "pqvcs/view/v1";
+/// `pqvcs/view/v3`
+pub const TAG_VIEW_V3: &str = "pqvcs/view/v3";
 /// `pqvcs/conflict/v1`
 pub const TAG_CONFLICT: &str = "pqvcs/conflict/v1";
 /// `pqvcs/storedrecord/v1`
@@ -165,6 +167,29 @@ pub fn view(working_copy: &[Field], branches: &[(Vec<u8>, Vec<Field>)]) -> Vec<u
     let mut sorted = branches.to_vec();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     view_in_order(working_copy, &sorted)
+}
+
+/// A multi-workspace View's encoding (`pqvcs/view/v3`): workspaces, branches, and tags sorted by
+/// name bytes, as the format requires.
+pub fn view_v3(
+    workspaces: &[(Vec<u8>, Vec<Field>)],
+    branches: &[(Vec<u8>, Vec<Field>)],
+    tags: &[(Vec<u8>, Vec<Field>)],
+) -> Vec<u8> {
+    let mut sorted_ws = workspaces.to_vec();
+    sorted_ws.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut sorted_branches = branches.to_vec();
+    sorted_branches.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut sorted_tags = tags.to_vec();
+    sorted_tags.sort_by(|a, b| a.0.cmp(&b.0));
+    encode_record(
+        TAG_VIEW_V3,
+        &[
+            Field::List(sorted_ws.iter().map(branch_item).collect()),
+            Field::List(sorted_branches.iter().map(branch_item).collect()),
+            Field::List(sorted_tags.iter().map(branch_item).collect()),
+        ],
+    )
 }
 
 /// One Conflict side: a kind number and the target's fields ([`absent_id`]

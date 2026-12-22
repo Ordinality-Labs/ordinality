@@ -89,7 +89,7 @@ pub(crate) fn export_with_config(
     git: &Git,
     cfg: &GitConfig,
 ) -> Result<ExportReport, CliError> {
-    let observed = refs::read_state(git.git_dir(), cfg, git)?;
+    let observed = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
     let mut report = ExportReport {
         observed,
         updates: Vec::new(),
@@ -332,7 +332,7 @@ impl Exporter<'_> {
         };
         let tree = trees.directory(b"", Some(&change.tree), parent, foreign)?;
         let kept = trees.kept;
-        let body = if let Some(old) = old {
+        let (body, boundary_parents) = if let Some(old) = old {
             self.rebuild_body(old, &tree, &change.parents, &parents)?
         } else {
             let key = self
@@ -340,7 +340,7 @@ impl Exporter<'_> {
                 .creator(revision)
                 .map_or_else(|| self.signer.key().key_id(), |op| op.signer);
             let (name, email) = identity(self.objects.cfg, key);
-            commit_body(&NewCommit {
+            let body = commit_body(&NewCommit {
                 tree,
                 parents,
                 name,
@@ -348,7 +348,8 @@ impl Exporter<'_> {
                 time_ms: change.time,
                 change_id: change.id,
                 message: change.description,
-            })?
+            })?;
+            (body, Vec::new())
         };
         let git = git_object_id(self.objects.cfg.object_format, GitObjectType::Commit, &body);
         let existing = self
@@ -359,9 +360,15 @@ impl Exporter<'_> {
             return Err(CliError::GitData("exported commit would map to two Revisions").into());
         }
         self.objects.writer.write(GitObjectType::Commit, &body)?;
-        let record =
-            GitCommitRecord::new(git.clone(), body, revision.clone(), Origin::Exported, kept)
-                .map_err(CliError::from)?;
+        let record = GitCommitRecord::with_boundary_parents(
+            git.clone(),
+            body,
+            revision.clone(),
+            Origin::Exported,
+            kept,
+            boundary_parents,
+        )
+        .map_err(CliError::from)?;
         let record = store(self.objects.repo, &record)?;
         self.written.insert(git.clone(), self.commits.len());
         self.commits.push(ExportedCommit {
@@ -378,16 +385,18 @@ impl Exporter<'_> {
         tree: &GitId,
         revisions: &[ObjectId],
         parents: &[GitId],
-    ) -> BuildResult<Vec<u8>> {
+    ) -> BuildResult<(Vec<u8>, Vec<GitId>)> {
         let parsed = parse_commit_body(old.id.format(), &old.body)
             .map_err(KernelError::from)
             .map_err(CliError::from)?;
         let mut keep_exact = &parsed.tree == tree;
         for parent in &parsed.parents {
-            let mapped = self
-                .mapping
-                .revision_for_git(parent)
-                .is_some_and(|id| revisions.contains(id));
+            let is_boundary = old.boundary_parents().contains(parent);
+            let mapped = !is_boundary
+                && self
+                    .mapping
+                    .revision_for_git(parent)
+                    .is_some_and(|id| revisions.contains(id));
             if (keep_exact || !mapped)
                 && self.objects.read(parent, GitObjectType::Commit)?.is_none()
             {
@@ -401,9 +410,13 @@ impl Exporter<'_> {
             }
         }
         if keep_exact {
-            return Ok(old.body);
+            let boundary_parents = old.boundary_parents().to_vec();
+            return Ok((old.body, boundary_parents));
         }
-        Ok(replace_tree_and_parents(&old.body, tree, parents))
+        Ok((
+            replace_tree_and_parents(&old.body, tree, parents),
+            Vec::new(),
+        ))
     }
 }
 
@@ -1705,13 +1718,14 @@ mod tests {
             parents: Vec<GitId>,
             foreign: Vec<ForeignEntry>,
         ) -> GitId {
+            let change: Change = load(&scratch.fixture.repo, revision).unwrap();
             let body = commit_body(&NewCommit {
                 tree,
                 parents,
                 name: b"Original".to_vec(),
                 email: b"original@ord.invalid".to_vec(),
                 time_ms: 1000,
-                change_id: ChangeId([1; 16]),
+                change_id: change.id,
                 message: b"observed\n".to_vec(),
             })
             .unwrap();

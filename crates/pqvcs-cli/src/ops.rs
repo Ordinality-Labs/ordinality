@@ -70,6 +70,8 @@ struct IndexData {
     revisions: Vec<ObjectId>,
     /// Git_Sync_Record outputs, in log order (including undone imports).
     git_syncs: Vec<ObjectId>,
+    /// `(operation_type, Git_Sync_Record Object_ID)` pairs, in log order.
+    git_sync_entries: Vec<(u64, ObjectId)>,
     /// Position of each Op_ID.
     positions: HashMap<ObjectId, usize>,
     /// For each Operation, the undo Operations whose marks make it undone.
@@ -103,6 +105,8 @@ impl IndexData {
             return;
         };
         let created = if let Some((sync_id, sync)) = git_sync {
+            self.git_sync_entries
+                .push((op.operation_type, sync_id.clone()));
             self.git_syncs.push(sync_id);
             sync.revisions
         } else {
@@ -297,6 +301,12 @@ impl OpIndex {
     /// Git_Sync_Record IDs named by git import and git export Operations.
     pub(crate) fn git_syncs(&self) -> &[ObjectId] {
         &self.index.git_syncs
+    }
+
+    /// `(operation_type, Git_Sync_Record ID)` pairs named by git import and
+    /// git export Operations, in log order.
+    pub(crate) fn git_sync_entries(&self) -> &[(u64, ObjectId)] {
+        &self.index.git_sync_entries
     }
 
     /// Whether `start` is an agent run start Operation whose run has no end

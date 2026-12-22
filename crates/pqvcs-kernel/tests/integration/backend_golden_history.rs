@@ -38,6 +38,8 @@ use vector_file::{parse, Case};
 const TREE: &str = include_str!("../../vectors/history/tree.txt");
 const CHANGE: &str = include_str!("../../vectors/history/change.txt");
 const VIEW: &str = include_str!("../../vectors/history/view.txt");
+const VIEW_V2: &str = include_str!("../../vectors/history/view-v2.txt");
+const VIEW_V3: &str = include_str!("../../vectors/history/view-v3.txt");
 const CONFLICT: &str = include_str!("../../vectors/history/conflict.txt");
 const STORED_RECORD: &str = include_str!("../../vectors/history/stored-record.txt");
 const PUBLIC_KEY: &str = include_str!("../../vectors/history/public-key.txt");
@@ -191,6 +193,80 @@ fn view_vectors() {
                 .iter()
                 .map(|n| n.to_vec())
                 .zip(present_ids(case, "branch"))
+                .collect(),
+        )
+        .unwrap();
+        check_object(case, &view);
+    }
+}
+
+#[test]
+fn view_v2_vectors() {
+    let cases = parse(VIEW_V2);
+    assert_eq!(cases.len(), 2);
+    for case in &cases {
+        let branch_names = case.all("branch_name");
+        let tag_names = case.all("tag_name");
+        let view = View::new_with_tags(
+            one_id(case, "working_copy").unwrap(),
+            branch_names
+                .iter()
+                .map(|n| n.to_vec())
+                .zip(present_ids(case, "branch"))
+                .collect(),
+            tag_names
+                .iter()
+                .map(|n| n.to_vec())
+                .zip(present_ids(case, "tag"))
+                .collect(),
+        )
+        .unwrap();
+        check_object(case, &view);
+    }
+}
+
+#[test]
+fn view_v3_vectors() {
+    let cases = parse(VIEW_V3);
+    assert_eq!(cases.len(), 2);
+    for case in &cases {
+        let ws_names = case.all("workspace_name");
+        let branch_names = case.all("branch_name");
+        let tag_names = case.all("tag_name");
+        let spec_workspaces: Vec<_> = ws_names
+            .iter()
+            .map(|n| n.to_vec())
+            .zip(spec_ids(case, "workspace"))
+            .collect();
+        let spec_branches: Vec<_> = branch_names
+            .iter()
+            .map(|n| n.to_vec())
+            .zip(spec_ids(case, "branch"))
+            .collect();
+        let spec_tags: Vec<_> = tag_names
+            .iter()
+            .map(|n| n.to_vec())
+            .zip(spec_ids(case, "tag"))
+            .collect();
+        check_reference(
+            case,
+            &spec::view_v3(&spec_workspaces, &spec_branches, &spec_tags),
+        );
+        let view = View::with_workspaces_and_tags(
+            ws_names
+                .iter()
+                .map(|n| n.to_vec())
+                .zip(present_ids(case, "workspace"))
+                .collect(),
+            branch_names
+                .iter()
+                .map(|n| n.to_vec())
+                .zip(present_ids(case, "branch"))
+                .collect(),
+            tag_names
+                .iter()
+                .map(|n| n.to_vec())
+                .zip(present_ids(case, "tag"))
                 .collect(),
         )
         .unwrap();
@@ -671,6 +747,58 @@ branch_alg and branch_digest. The Revisions are change.txt's cases.
         &[(b"main".to_vec(), fields(&id_of("sha384", &root)))],
     ));
     out.write("vectors/history", "view.txt");
+
+    // ---- view-v3.txt
+    let mut out = Out::new(&format!(
+        "Golden vectors for multi-workspace View v3 objects (pqvcs/view/v3). Part of the open
+file-format spec. Fields after the domain tag: workspaces (non-empty list of name bytes and
+Revision Object_ID, strictly ascending by name), branches (list of name bytes and Revision
+Object_ID, strictly ascending by name), tags (list of name bytes and Revision Object_ID, strictly
+ascending by name). Each workspace is workspace_name, workspace_alg, workspace_digest; each branch
+is branch_name, branch_alg, branch_digest; each tag is tag_name, tag_alg, tag_digest.
+{FORMAT_NOTE}"
+    ));
+    let root_ref = id_of("sha384", &root);
+    let with_parent_ref = id_of("sha384", &with_parent);
+    out.case(
+        "two-workspaces-no-tags",
+        "Two workspaces (agent-1 and default), main branch, no tags.",
+    );
+    out.kv("workspace_name", b"agent-1");
+    out.id("workspace", &Some(with_parent_ref.clone()));
+    out.kv("workspace_name", b"default");
+    out.id("workspace", &Some(root_ref.clone()));
+    out.kv("branch_name", b"main");
+    out.id("branch", &Some(root_ref.clone()));
+    out.ids_of(&spec::view_v3(
+        &[
+            (b"agent-1".to_vec(), fields(&with_parent_ref)),
+            (b"default".to_vec(), fields(&root_ref)),
+        ],
+        &[(b"main".to_vec(), fields(&root_ref))],
+        &[],
+    ));
+    out.case(
+        "two-workspaces-with-tags",
+        "Two workspaces (default and feature), main branch, and one lightweight tag.",
+    );
+    out.kv("workspace_name", b"default");
+    out.id("workspace", &Some(root_ref.clone()));
+    out.kv("workspace_name", b"feature");
+    out.id("workspace", &Some(with_parent_ref.clone()));
+    out.kv("branch_name", b"main");
+    out.id("branch", &Some(root_ref.clone()));
+    out.kv("tag_name", b"v0.1.0");
+    out.id("tag", &Some(root_ref.clone()));
+    out.ids_of(&spec::view_v3(
+        &[
+            (b"default".to_vec(), fields(&root_ref)),
+            (b"feature".to_vec(), fields(&with_parent_ref)),
+        ],
+        &[(b"main".to_vec(), fields(&root_ref))],
+        &[(b"v0.1.0".to_vec(), fields(&root_ref))],
+    ));
+    out.write("vectors/history", "view-v3.txt");
 
     // ---- public-key.txt
     let keys = parse(KEY_IDS);
