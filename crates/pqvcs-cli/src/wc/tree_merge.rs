@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
+use pqvcs_kernel::chunk::{read_file, read_file_prefix, store_file, ChunkerParams};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree};
@@ -222,6 +222,12 @@ fn try_merge_text_entries(
         || !matches!(o.kind, EntryKind::File | EntryKind::Executable)
     {
         return Ok(None);
+    }
+    for id in [&b.target, &o.target, &t.target] {
+        let prefix = read_file_prefix(store, id, merge::MERGE_BINARY_SNIFF_LEN)?;
+        if !merge::is_utf8_text_prefix(&prefix, prefix.len() == merge::MERGE_BINARY_SNIFF_LEN) {
+            return Ok(None);
+        }
     }
     let b_bytes = read_file(store, &b.target)?;
     let o_bytes = read_file(store, &o.target)?;
@@ -459,5 +465,71 @@ mod tests {
         let flat = flatten_tree(&store, &res.tree).unwrap();
         assert_eq!(flat.len(), 1);
         assert_eq!(flat[b"foo".as_slice()].kind, EntryKind::Conflict);
+    }
+
+    #[test]
+    fn large_binary_merge_rejects_via_prefix_without_loading_all_chunks() {
+        use std::cell::Cell;
+
+        struct CountingStore {
+            inner: MemoryStore,
+            gets: Cell<usize>,
+        }
+
+        impl ObjectStore for CountingStore {
+            fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+                self.inner.put(encoded)
+            }
+            fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+                self.gets.set(self.gets.get() + 1);
+                self.inner.get(id)
+            }
+            fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+                self.inner.contains(id)
+            }
+        }
+
+        let store = CountingStore {
+            inner: MemoryStore::new(HashAlgorithm::Sha384),
+            gets: Cell::new(0),
+        };
+        let mut base_bytes = vec![0x00u8; 3 << 20];
+        let mut ours_bytes = vec![0x00u8; 3 << 20];
+        let mut theirs_bytes = vec![0x00u8; 3 << 20];
+        base_bytes[0] = 1;
+        ours_bytes[0] = 2;
+        theirs_bytes[0] = 3;
+
+        let base = store_tree(
+            &store.inner,
+            &[(b"asset.bin", EntryKind::File, &base_bytes)],
+        );
+        let ours = store_tree(
+            &store.inner,
+            &[(b"asset.bin", EntryKind::File, &ours_bytes)],
+        );
+        let theirs = store_tree(
+            &store.inner,
+            &[(b"asset.bin", EntryKind::File, &theirs_bytes)],
+        );
+
+        store.gets.set(0);
+        let res = merge_trees(
+            &store,
+            HashAlgorithm::Sha384,
+            &base,
+            &ours,
+            &theirs,
+            ConflictOrigin::Merge,
+        )
+        .unwrap();
+        assert_eq!(res.conflicts, vec![b"asset.bin".to_vec()]);
+        // 3 tree gets + 1 manifest get + 1 first-chunk get = 5 gets total
+        // (short-circuits on base prefix without loading remaining chunks or ours/theirs).
+        assert!(
+            store.gets.get() <= 6,
+            "expected prefix short-circuit, got {} store.get calls",
+            store.gets.get()
+        );
     }
 }

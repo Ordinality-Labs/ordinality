@@ -42,9 +42,28 @@ impl MergeOutcome {
     }
 }
 
+/// Number of leading bytes sniffed before loading full file contents for a
+/// 3-way text merge.
+pub const MERGE_BINARY_SNIFF_LEN: usize = 8_192;
+
 /// Returns `true` when `bytes` is valid UTF-8 and contains no NUL (`0x00`) byte.
 pub fn is_utf8_text(bytes: &[u8]) -> bool {
     !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+}
+
+/// Returns `true` when a leading `prefix` of a file can still be valid UTF-8
+/// text without NUL bytes. When `truncated` is `true` (the file may have more
+/// bytes beyond `prefix`), an incomplete trailing multi-byte UTF-8 sequence is
+/// allowed so valid UTF-8 files straddling the prefix boundary are not falsely
+/// classified as binary.
+pub fn is_utf8_text_prefix(prefix: &[u8], truncated: bool) -> bool {
+    if prefix.contains(&0) {
+        return false;
+    }
+    match std::str::from_utf8(prefix) {
+        Ok(_) => true,
+        Err(err) => truncated && err.error_len().is_none(),
+    }
 }
 
 /// Returns `true` when `bytes` appears to contain unresolved diff3 / conflict
@@ -751,5 +770,18 @@ b\n";
         assert!(is_utf8_text(b""));
         assert!(!is_utf8_text(b"a\0b"));
         assert!(!is_utf8_text(b"\xff\xfe"));
+    }
+
+    #[test]
+    fn is_utf8_text_prefix_handles_boundary_multibyte_and_binary() {
+        assert!(is_utf8_text_prefix(b"hello\n", false));
+        assert!(!is_utf8_text_prefix(b"a\0b", true));
+        assert!(!is_utf8_text_prefix(b"\xff\xfe", true));
+
+        // Incomplete trailing 4-byte UTF-8 char (first 2 bytes of U+1F600):
+        // allowed when truncated, rejected at EOF.
+        let truncated_char = b"hello\xf0\x9f";
+        assert!(is_utf8_text_prefix(truncated_char, true));
+        assert!(!is_utf8_text_prefix(truncated_char, false));
     }
 }

@@ -6,7 +6,9 @@
 
 use crate::vector_file;
 
-use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
+use pqvcs_kernel::chunk::{
+    read_file, read_file_to_writer, store_file, store_file_reader, ChunkerParams,
+};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::object::FileManifest;
@@ -70,5 +72,27 @@ fn fastcdc_boundaries_are_pinned() {
         }
         assert_eq!(at, case.u64("length"));
         assert_eq!(read_file(&store, &id).unwrap(), data);
+
+        // Streaming writes and reads must produce bit-identical results on every golden vector.
+        let stream_store = MemoryStore::new(HashAlgorithm::Sha384);
+        let (stream_id, stream_len) = store_file_reader(
+            &stream_store,
+            HashAlgorithm::Sha384,
+            std::io::Cursor::new(&data),
+            &params,
+        )
+        .unwrap();
+        assert_eq!(stream_id, id, "{}: streaming manifest ID", case.id);
+        assert_eq!(stream_len, case.u64("length"), "{}: streaming len", case.id);
+        let stream_manifest = FileManifest::decode(&stream_store.get(&stream_id).unwrap()).unwrap();
+        assert_eq!(
+            stream_manifest, manifest,
+            "{}: streaming manifest differs",
+            case.id
+        );
+        let mut streamed_out = Vec::new();
+        let written = read_file_to_writer(&stream_store, &stream_id, &mut streamed_out).unwrap();
+        assert_eq!(written, case.u64("length"));
+        assert_eq!(streamed_out, data);
     }
 }

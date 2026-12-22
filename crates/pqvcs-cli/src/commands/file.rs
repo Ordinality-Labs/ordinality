@@ -19,7 +19,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
-use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::chunk::{open_file, read_file};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree};
@@ -27,7 +27,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::file_diff::match_lines;
-use super::file_search::{is_binary_content, PatternMatcher};
+use super::file_search::{is_binary_content, PatternMatcher, BINARY_SNIFF_LEN};
 use super::log::{
     format_time, hex_prefix, io_err, open_index, prefix, print, warn_unreadable_key, Listing,
     CHANGE_PREFIX, HEX_PREFIX,
@@ -272,8 +272,16 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         return Err(KernelError::InvalidParams("path is not a file").into());
     }
 
-    let bytes = read_file(repo.store(), &target_id)?;
-    write_raw_stdout(&bytes)
+    let mut reader = open_file(repo.store(), &target_id)?;
+    let mut out = io::stdout().lock();
+    while let Some(chunk) = reader.next_chunk()? {
+        match out.write_all(chunk) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+            Err(e) => return Err(io_err(PathBuf::from("stdout"), e)),
+        }
+    }
+    Ok(())
 }
 
 /// Lists tracked files in a revision tree in deterministic sorted order.
@@ -328,15 +336,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
             continue;
         }
-        let bytes = read_file(repo.store(), &entry.target)?;
-        if is_binary_content(&bytes) {
-            continue;
-        }
-        for (idx_0, line) in split_lines(&bytes).into_iter().enumerate() {
-            if matcher.is_match(line) {
-                matches.push((path.clone(), idx_0.saturating_add(1), line.to_vec()));
-            }
-        }
+        search_file_streaming(repo.store(), &entry.target, path, &matcher, &mut matches)?;
     }
 
     if args.json {
@@ -636,19 +636,97 @@ fn parse_line_range(spec: &str) -> Result<(usize, usize), CliError> {
     Ok((start, end))
 }
 
+/// Streams a tracked file chunk-by-chunk, skipping binary files after
+/// inspecting at most [`BINARY_SNIFF_LEN`] leading bytes, and matching text
+/// lines across chunk boundaries with identical line-splitting semantics to
+/// [`split_lines`].
+fn search_file_streaming(
+    store: &dyn ObjectStore,
+    target: &ObjectId,
+    path: &[u8],
+    matcher: &PatternMatcher,
+    matches: &mut Vec<(Vec<u8>, usize, Vec<u8>)>,
+) -> Result<(), CliError> {
+    let mut reader = open_file(store, target)?;
+    let Some(first) = reader.next_chunk()? else {
+        return Ok(());
+    };
+
+    let mut line_buf: Vec<u8> = Vec::new();
+    let mut line_no: usize = 0;
+
+    if first.len() >= BINARY_SNIFF_LEN {
+        if is_binary_content(first) {
+            return Ok(());
+        }
+        feed_search_chunk(first, path, matcher, &mut line_buf, &mut line_no, matches);
+    } else {
+        let mut prefix = first.to_vec();
+        while prefix.len() < BINARY_SNIFF_LEN {
+            let Some(chunk) = reader.next_chunk()? else {
+                break;
+            };
+            prefix.extend_from_slice(chunk);
+        }
+        if is_binary_content(&prefix) {
+            return Ok(());
+        }
+        feed_search_chunk(&prefix, path, matcher, &mut line_buf, &mut line_no, matches);
+    }
+
+    while let Some(chunk) = reader.next_chunk()? {
+        feed_search_chunk(chunk, path, matcher, &mut line_buf, &mut line_no, matches);
+    }
+
+    if !line_buf.is_empty() {
+        let line = line_buf.strip_suffix(b"\r").unwrap_or(&line_buf);
+        line_no = line_no.saturating_add(1);
+        if matcher.is_match(line) {
+            matches.push((path.to_vec(), line_no, line.to_vec()));
+        }
+    }
+    Ok(())
+}
+
+fn feed_search_chunk(
+    chunk: &[u8],
+    path: &[u8],
+    matcher: &PatternMatcher,
+    line_buf: &mut Vec<u8>,
+    line_no: &mut usize,
+    matches: &mut Vec<(Vec<u8>, usize, Vec<u8>)>,
+) {
+    let mut rest = chunk;
+    while let Some(pos) = rest.iter().position(|&b| b == b'\n') {
+        let (head, after_nl) = match rest.split_at_checked(pos) {
+            Some((h, tail)) => (h, tail.get(1..).unwrap_or_default()),
+            None => break,
+        };
+        *line_no = line_no.saturating_add(1);
+        if line_buf.is_empty() {
+            let line = head.strip_suffix(b"\r").unwrap_or(head);
+            if matcher.is_match(line) {
+                matches.push((path.to_vec(), *line_no, line.to_vec()));
+            }
+        } else {
+            line_buf.extend_from_slice(head);
+            let line = line_buf.strip_suffix(b"\r").unwrap_or(line_buf);
+            if matcher.is_match(line) {
+                matches.push((path.to_vec(), *line_no, line.to_vec()));
+            }
+            line_buf.clear();
+        }
+        rest = after_nl;
+    }
+    if !rest.is_empty() {
+        line_buf.extend_from_slice(rest);
+    }
+}
+
 fn bytes_to_json_string(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_owned(),
         Err(_) => escape(bytes),
-    }
-}
-
-fn write_raw_stdout(bytes: &[u8]) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    match out.write_all(bytes) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        Err(e) => Err(io_err(PathBuf::from("stdout"), e)),
     }
 }
 
@@ -683,5 +761,67 @@ mod tests {
         assert!(!matches_any_filter(b"src2/lib.rs", &filters));
         assert!(matches_any_filter(b"anything", &[]));
         assert!(matches_any_filter(b"anything", &[Vec::new()]));
+    }
+
+    #[test]
+    fn search_file_streaming_skips_chunked_binary_and_matches_across_chunks() {
+        use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+        use pqvcs_kernel::hash::HashAlgorithm;
+        use pqvcs_kernel::store::MemoryStore;
+        use std::cell::Cell;
+
+        struct CountingStore {
+            inner: MemoryStore,
+            gets: Cell<usize>,
+        }
+
+        impl ObjectStore for CountingStore {
+            fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+                self.inner.put(encoded)
+            }
+            fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+                self.gets.set(self.gets.get() + 1);
+                self.inner.get(id)
+            }
+            fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+                self.inner.contains(id)
+            }
+        }
+
+        let store = CountingStore {
+            inner: MemoryStore::new(HashAlgorithm::Sha384),
+            gets: Cell::new(0),
+        };
+        let params = ChunkerParams::default();
+
+        // 2 MiB binary file with a NUL byte in the leading 8,192 bytes.
+        let mut bin = vec![b'a'; 2 << 20];
+        bin[100] = 0;
+        let bin_id = store_file(&store, HashAlgorithm::Sha384, &bin, &params).unwrap();
+        let matcher = PatternMatcher::compile("a", true, false).unwrap();
+        let mut matches = Vec::new();
+        search_file_streaming(&store, &bin_id, b"bin.dat", &matcher, &mut matches).unwrap();
+        assert!(matches.is_empty());
+        assert_eq!(
+            store.gets.get(),
+            2,
+            "binary search should fetch only manifest + first chunk"
+        );
+
+        // >1 MiB text file with CRLF lines spanning chunk boundaries.
+        let mut text = Vec::new();
+        for i in 0..100_000usize {
+            let line = format!("line-{i:06}-payload\r\n");
+            text.extend_from_slice(line.as_bytes());
+        }
+        assert!(text.len() > (1 << 20));
+        let text_id = store_file(&store, HashAlgorithm::Sha384, &text, &params).unwrap();
+        let needle = PatternMatcher::compile("line-050000", true, false).unwrap();
+        let mut text_matches = Vec::new();
+        search_file_streaming(&store, &text_id, b"big.txt", &needle, &mut text_matches).unwrap();
+        assert_eq!(text_matches.len(), 1);
+        assert_eq!(text_matches[0].0, b"big.txt");
+        assert_eq!(text_matches[0].1, 50_001);
+        assert_eq!(text_matches[0].2, b"line-050000-payload");
     }
 }

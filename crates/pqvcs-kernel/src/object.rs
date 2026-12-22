@@ -55,11 +55,15 @@ fn encode_content(tag: DomainTag, content: &[u8]) -> Result<Vec<u8>, KernelError
     e.finish()
 }
 
-fn decode_content(bytes: &[u8], tag: DomainTag) -> Result<Vec<u8>, DecodeError> {
+pub(crate) fn decode_content_borrowed(bytes: &[u8], tag: DomainTag) -> Result<&[u8], DecodeError> {
     let mut d = Decoder::new(bytes, tag)?;
-    let content = d.bytes()?.to_vec();
+    let content = d.bytes()?;
     d.finish()?;
     Ok(content)
+}
+
+fn decode_content(bytes: &[u8], tag: DomainTag) -> Result<Vec<u8>, DecodeError> {
+    decode_content_borrowed(bytes, tag).map(<[u8]>::to_vec)
 }
 
 impl Canonical for Blob {
@@ -175,7 +179,7 @@ pub fn check_object(encoded: &[u8]) -> Result<ObjectKind, DecodeError> {
             .is_some_and(|rest| rest.first() == Some(&0))
     };
     if has_tag(Chunk::TAG) {
-        Chunk::decode(encoded).map(|_| ObjectKind::Chunk)
+        decode_content_borrowed(encoded, Chunk::TAG).map(|_| ObjectKind::Chunk)
     } else if has_tag(FileManifest::TAG) {
         FileManifest::decode(encoded).map(|_| ObjectKind::FileManifest)
     } else if has_tag(Tree::TAG) {
@@ -195,7 +199,7 @@ pub fn check_object(encoded: &[u8]) -> Result<ObjectKind, DecodeError> {
     } else if has_tag(AgentChangeWarrant::TAG) {
         Payload::<AgentChangeWarrant>::decode(encoded).map(|_| ObjectKind::AgentChangeWarrant)
     } else {
-        Blob::decode(encoded).map(|_| ObjectKind::Blob)
+        decode_content_borrowed(encoded, Blob::TAG).map(|_| ObjectKind::Blob)
     }
 }
 
@@ -233,6 +237,55 @@ mod tests {
         let mut extra = blob.clone();
         extra.push(0);
         assert_eq!(check_object(&extra), Err(DecodeError::TrailingBytes));
+    }
+
+    #[test]
+    fn check_object_validates_blob_and_chunk_framing_without_copying() {
+        let payload = vec![0xAB; 256 * 1024];
+        let blob = Blob {
+            content: payload.clone(),
+        }
+        .encode()
+        .unwrap();
+        let chunk = Chunk {
+            content: payload.clone(),
+        }
+        .encode()
+        .unwrap();
+
+        assert_eq!(check_object(&blob), Ok(ObjectKind::Blob));
+        assert_eq!(check_object(&chunk), Ok(ObjectKind::Chunk));
+
+        // Borrowed decoder returns a slice inside the input buffer (zero copy).
+        let borrowed_blob = decode_content_borrowed(&blob, Blob::TAG).unwrap();
+        assert_eq!(borrowed_blob, payload.as_slice());
+        assert!(blob.as_ptr_range().contains(&borrowed_blob.as_ptr()));
+
+        let borrowed_chunk = decode_content_borrowed(&chunk, Chunk::TAG).unwrap();
+        assert_eq!(borrowed_chunk, payload.as_slice());
+        assert!(chunk.as_ptr_range().contains(&borrowed_chunk.as_ptr()));
+
+        // Truncated tag, truncated length prefix, truncated payload, and trailing bytes.
+        assert_eq!(check_object(b"pqvcs/blob"), Err(DecodeError::Truncated));
+        assert_eq!(
+            check_object(b"pqvcs/blob/v1\0\0\0"),
+            Err(DecodeError::Truncated)
+        );
+        assert_eq!(
+            check_object(b"pqvcs/chunk/v1\0\0\0"),
+            Err(DecodeError::Truncated)
+        );
+        assert_eq!(
+            check_object(&blob[..blob.len() - 1]),
+            Err(DecodeError::LengthExceedsInput)
+        );
+        assert_eq!(
+            check_object(&chunk[..chunk.len() - 1]),
+            Err(DecodeError::LengthExceedsInput)
+        );
+        let mut chunk_extra = chunk.clone();
+        chunk_extra.push(0);
+        assert_eq!(check_object(&chunk_extra), Err(DecodeError::TrailingBytes));
     }
 
     #[test]

@@ -37,7 +37,7 @@ use std::sync::Mutex;
 #[cfg(any(test, not(feature = "fault-injection")))]
 use std::time::Duration;
 
-use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
+use pqvcs_kernel::chunk::{read_file, read_file_to_writer, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -2293,6 +2293,67 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Streams a stored object's verified bytes directly into a staged
+    /// temporary file next to `abs` via [`read_file_to_writer`], without
+    /// buffering the whole file in memory. Removes the temporary file if
+    /// reading, verification, writing, or permission update fails mid-stream.
+    fn stage_object_file(
+        &mut self,
+        abs: &Path,
+        target: &ObjectId,
+        exec: bool,
+    ) -> Result<Result<(PathBuf, File), io::Error>, CliError> {
+        struct TrackedWriter<'a> {
+            file: &'a mut File,
+            write_err: Option<io::Error>,
+        }
+
+        impl Write for TrackedWriter<'_> {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                match self.file.write(buf) {
+                    Ok(n) => Ok(n),
+                    Err(e) => {
+                        let kind = e.kind();
+                        let msg = e.to_string();
+                        self.write_err = Some(e);
+                        Err(io::Error::new(kind, msg))
+                    }
+                }
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                self.file.flush()
+            }
+        }
+
+        let temp = self.temp_path(abs);
+        let mut file = match File::create_new(&temp) {
+            Ok(f) => f,
+            Err(e) => return Ok(Err(e)),
+        };
+
+        let mut writer = TrackedWriter {
+            file: &mut file,
+            write_err: None,
+        };
+        let stream_res = read_file_to_writer(self.store(), target, &mut writer);
+        let write_err = writer.write_err;
+        if let Err(err) = stream_res {
+            drop(file);
+            let _ = fs::remove_file(&temp);
+            if let Some(io_e) = write_err {
+                return Ok(Err(io_e));
+            }
+            return Err(err.into());
+        }
+        if let Err(e) = set_exec(&file, exec) {
+            drop(file);
+            let _ = fs::remove_file(&temp);
+            return Ok(Err(e));
+        }
+        Ok(Ok((temp, file)))
+    }
+
     #[cfg(not(unix))]
     fn stage_file_synced(&mut self, abs: &Path, bytes: &[u8], exec: bool) -> io::Result<PathBuf> {
         let (temp, file) = self.stage_file(abs, bytes, exec)?;
@@ -2498,15 +2559,17 @@ impl<'a> Ctx<'a> {
 
         match e.kind {
             EntryKind::File | EntryKind::Executable => {
-                let bytes = read_file(self.store(), &e.target)?;
-                let (temp, file) =
-                    match self.stage_file(&abs, &bytes, e.kind == EntryKind::Executable) {
-                        Ok(staged) => staged,
-                        Err(err) if is_busy(&err) => {
-                            return Ok(PreparedWrite::Pending(state::reason::IN_USE));
-                        }
-                        Err(err) => return Err(io_err(&abs, err)),
-                    };
+                let (temp, file) = match self.stage_object_file(
+                    &abs,
+                    &e.target,
+                    e.kind == EntryKind::Executable,
+                )? {
+                    Ok(staged) => staged,
+                    Err(err) if is_busy(&err) => {
+                        return Ok(PreparedWrite::Pending(state::reason::IN_USE));
+                    }
+                    Err(err) => return Err(io_err(&abs, err)),
+                };
                 Ok(PreparedWrite::Staged {
                     abs,
                     staged: Staged::Temp {
