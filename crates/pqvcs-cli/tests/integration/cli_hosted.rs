@@ -79,7 +79,7 @@ fn enrollment_args_for(verb: &str, publisher: [u8; 48]) -> Vec<String> {
 }
 
 fn init() -> Sor {
-    let sor = Sor::new("hosted-enrollment");
+    let sor = Sor::shared("hosted-enrollment");
     let init = sor.run(["init", "--no-git"]);
     assert!(
         init.status.success(),
