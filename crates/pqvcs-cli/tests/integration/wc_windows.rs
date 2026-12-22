@@ -426,8 +426,8 @@ fn repository_alias_trees_are_refused_before_anything_is_written() {
     }
 
     let probe = TestDir::new("sor-fold-probe");
-    let sor = probe.path().join(".sor");
-    fs::write(&sor, b"probe").unwrap();
+    let ord = probe.path().join(".sor");
+    fs::write(&ord, b"probe").unwrap();
     let folded = match fs::symlink_metadata(probe.path().join(".ſor")) {
         Ok(_) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
