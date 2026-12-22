@@ -22,6 +22,7 @@ use pqvcs_kernel::history::{
 };
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
+#[cfg(unix)]
 use pqvcs_kernel::KernelError;
 
 use crate::common::lib_fixture::{

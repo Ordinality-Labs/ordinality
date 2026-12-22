@@ -422,10 +422,10 @@ pub fn portability_warnings(root: &Path, tree_paths: &[Vec<u8>]) -> Vec<(Vec<u8>
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
-    #[cfg(not(windows))]
+
     #[test]
     fn non_utf8_length_bytes_are_not_collapsed() {
         assert_eq!(exact_utf16_units(b"a\xffb"), 3);

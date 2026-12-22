@@ -72,7 +72,7 @@ fn long_paths_enabled() -> Option<bool> {
 }
 
 #[cfg(windows)]
-fn path_units(path: &Path) -> usize {
+fn path_units(path: &std::path::Path) -> usize {
     use std::os::windows::ffi::OsStrExt;
 
     path.as_os_str().encode_wide().count()
