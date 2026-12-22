@@ -315,6 +315,14 @@ class GitHooksTest(unittest.TestCase):
             },
         )
         self.assertEqual(
+            classify(".github/actions/demo/action.yml\n")["action_pins"],
+            "true",
+        )
+        self.assertEqual(
+            classify(".github/actions/demo/action.yml\n")["actions"],
+            "true",
+        )
+        self.assertEqual(
             classify("actions/sign/action.yaml\n")["action_pins"],
             "true",
         )

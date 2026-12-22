@@ -92,7 +92,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            .github/workflows/*|actions/*/action.yml|actions/*/action.yaml|scripts/check-action-pins.py)
+            .github/workflows/*|.github/actions/*|actions/*/action.yml|actions/*/action.yaml|scripts/check-action-pins.py)
                 action_pins=true
                 ;;
         esac
