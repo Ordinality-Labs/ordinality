@@ -24,10 +24,10 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitSyncRecord, Origin};
@@ -38,7 +38,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
-use super::log_graph::{self, GraphNode};
+use super::log_export::{self, ExportNode};
+use super::log_graph::{self, GraphNode, GraphStyle, NodeKind, RenderOptions};
 use super::tree_path::{self, TreeEntry};
 use super::RunContext;
 use crate::display::escape;
@@ -48,6 +49,7 @@ use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset::{self, RevsetContext};
+use crate::wc::tree::TreeCache;
 
 /// Hex digits of a Revision, Op_ID or Key_ID prefix. Longer than the shortest
 /// prefix `ord` accepts (Requirements 11.6, 12.3), so a shown prefix resolves.
@@ -58,6 +60,39 @@ pub(crate) const CHANGE_PREFIX: usize = 8;
 pub(crate) const RUN_PREFIX: usize = 8;
 /// Largest Delegation file read. A composite Delegation is about 6 KB.
 const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
+
+/// Graph connector and glyph style for `ord log`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum GraphStyleArg {
+    /// Use Unicode box-drawing connectors on an interactive terminal when `NO_COLOR` is unset, otherwise ASCII.
+    Auto,
+    /// Always use Unicode box-drawing connectors and glyphs.
+    Unicode,
+    /// Always use plain ASCII connectors and glyphs.
+    Ascii,
+}
+
+/// ANSI color mode for `ord log`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ColorArg {
+    /// Emit ANSI colors only on an interactive terminal when `NO_COLOR` is unset.
+    Auto,
+    /// Always emit ANSI colors for graph lanes and semantic glyphs.
+    Always,
+    /// Never emit ANSI escape sequences.
+    Never,
+}
+
+/// Output format for `ord log`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LogFormat {
+    /// Human-readable terminal listing with optional DAG graph.
+    Text,
+    /// Graphviz DOT digraph export.
+    Dot,
+    /// Mermaid top-down flowchart export.
+    Mermaid,
+}
 
 /// Arguments of `ord log`.
 #[derive(Debug, Args)]
@@ -82,6 +117,25 @@ pub struct LogArgs {
     /// Print flat revision lines without the ASCII DAG graph.
     #[arg(long = "no-graph", conflicts_with = "ops")]
     pub no_graph: bool,
+    /// Graph connector and glyph style (`auto`, `unicode`, or `ascii`).
+    #[arg(
+        long = "graph-style",
+        value_enum,
+        default_value_t = GraphStyleArg::Auto,
+        conflicts_with = "ops"
+    )]
+    pub graph_style: GraphStyleArg,
+    /// ANSI color output mode (`auto`, `always`, or `never`).
+    #[arg(long = "color", value_enum, default_value_t = ColorArg::Auto)]
+    pub color: ColorArg,
+    /// Output format (`text`, `dot`, or `mermaid`).
+    #[arg(
+        long = "format",
+        value_enum,
+        default_value_t = LogFormat::Text,
+        conflicts_with = "ops"
+    )]
+    pub format: LogFormat,
     /// Show only revisions whose description contains TEXT.
     #[arg(long, value_name = "TEXT", conflicts_with = "ops")]
     pub grep: Option<String>,
@@ -91,6 +145,40 @@ pub struct LogArgs {
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
+}
+
+fn resolve_render_options(
+    graph_style: GraphStyleArg,
+    color: ColorArg,
+    is_terminal: bool,
+    no_color_unset: bool,
+) -> RenderOptions {
+    let auto_rich = is_terminal && no_color_unset;
+    let style = match graph_style {
+        GraphStyleArg::Auto => {
+            if auto_rich {
+                GraphStyle::Unicode
+            } else {
+                GraphStyle::Ascii
+            }
+        }
+        GraphStyleArg::Unicode => GraphStyle::Unicode,
+        GraphStyleArg::Ascii => GraphStyle::Ascii,
+    };
+    let use_color = match color {
+        ColorArg::Auto => auto_rich,
+        ColorArg::Always => true,
+        ColorArg::Never => false,
+    };
+    RenderOptions { style, use_color }
+}
+
+fn empty_format_output(format: LogFormat) -> String {
+    match format {
+        LogFormat::Text => String::new(),
+        LogFormat::Dot => log_export::render_dot(&[]),
+        LogFormat::Mermaid => log_export::render_mermaid(&[]),
+    }
 }
 
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
@@ -109,11 +197,17 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let text = if args.ops {
         listing.operations(limit)
     } else {
+        let is_terminal = io::stdout().is_terminal();
+        let no_color_unset = crate::env::var_os("NO_COLOR").is_none();
+        let render_options =
+            resolve_render_options(args.graph_style, args.color, is_terminal, no_color_unset);
         let query = RevisionQuery {
             limit,
             revision: args.revision.as_deref(),
             all: args.all,
             no_graph: args.no_graph,
+            format: args.format,
+            render_options,
             grep: args.grep.as_deref(),
             author: args.author.as_deref(),
             paths: &paths,
@@ -128,6 +222,8 @@ struct RevisionQuery<'a> {
     revision: Option<&'a str>,
     all: bool,
     no_graph: bool,
+    format: LogFormat,
+    render_options: RenderOptions,
     grep: Option<&'a str>,
     author: Option<&'a str>,
     paths: &'a [Vec<Vec<u8>>],
@@ -374,12 +470,12 @@ impl<'a> Listing<'a> {
         } else {
             match &view {
                 Some(view) => revset::ancestors_of(self.repo, [view.working_copy.clone()])?,
-                None => return Ok(String::new()),
+                None => return Ok(empty_format_output(query.format)),
             }
         };
 
         if query.limit == 0 || selected.is_empty() {
-            return Ok(String::new());
+            return Ok(empty_format_output(query.format));
         }
 
         let mut changes: HashMap<ObjectId, Change> = HashMap::with_capacity(selected.len());
@@ -457,7 +553,7 @@ impl<'a> Listing<'a> {
         }
 
         if selected.is_empty() {
-            return Ok(String::new());
+            return Ok(empty_format_output(query.format));
         }
 
         // Compute effective parent edges within `selected` (nearest selected
@@ -479,21 +575,21 @@ impl<'a> Listing<'a> {
         );
         ordered.truncate(query.limit);
 
-        if query.no_graph {
-            let mut out = String::new();
-            for id in &ordered {
-                let Some(change) = changes.get(id) else {
-                    continue;
-                };
-                let marker = if working_copy.as_ref() == Some(id) {
-                    '@'
-                } else {
-                    ' '
-                };
-                let row = self.revision_row(id, change);
-                let _ = writeln!(out, "{marker} {row}");
-            }
-            return Ok(out);
+        let mut tree_cache = TreeCache::new(self.repo.store());
+        let mut conflict_by_tree: HashMap<ObjectId, bool> = HashMap::with_capacity(ordered.len());
+        let mut conflict_by_rev: HashMap<ObjectId, bool> = HashMap::with_capacity(ordered.len());
+        for id in &ordered {
+            let Some(change) = changes.get(id) else {
+                continue;
+            };
+            let has_conflict = if let Some(&cached) = conflict_by_tree.get(&change.tree) {
+                cached
+            } else {
+                let found = tree_cache.has_conflict(&change.tree).unwrap_or(false);
+                conflict_by_tree.insert(change.tree.clone(), found);
+                found
+            };
+            conflict_by_rev.insert(id.clone(), has_conflict);
         }
 
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
@@ -507,13 +603,71 @@ impl<'a> Listing<'a> {
         }
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
+
+        if matches!(query.format, LogFormat::Dot | LogFormat::Mermaid) {
+            let mut export_nodes = Vec::with_capacity(ordered.len());
+            for id in &ordered {
+                let Some(change) = changes.get(id) else {
+                    continue;
+                };
+                let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
+                let is_wc = working_copy.as_ref() == Some(id);
+                let is_agent = self.idx.creator(id).is_some_and(|op| op.run.is_some());
+                let kind = classify_node(is_wc, has_conflict, is_agent);
+                let branches = branch_map.get(id).cloned().unwrap_or_default();
+                let parents = effective_parents.get(id).map_or_else(Vec::new, |ps| {
+                    ps.iter()
+                        .filter(|p| displayed_set.contains(*p))
+                        .cloned()
+                        .collect()
+                });
+                export_nodes.push(ExportNode {
+                    id: id.clone(),
+                    parents,
+                    change_prefix: prefix(&change.id.render(), CHANGE_PREFIX).to_owned(),
+                    rev_prefix: hex_prefix(id.digest(), HEX_PREFIX),
+                    description: escape(&change.description),
+                    branches,
+                    kind,
+                    has_conflict,
+                });
+            }
+            return Ok(match query.format {
+                LogFormat::Dot => log_export::render_dot(&export_nodes),
+                LogFormat::Mermaid => log_export::render_mermaid(&export_nodes),
+                LogFormat::Text => String::new(),
+            });
+        }
+
+        if query.no_graph {
+            let mut out = String::new();
+            for id in &ordered {
+                let Some(change) = changes.get(id) else {
+                    continue;
+                };
+                let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
+                let marker = if working_copy.as_ref() == Some(id) {
+                    '@'
+                } else {
+                    ' '
+                };
+                let row = self.revision_row_with_branches(id, change, &[], has_conflict);
+                let _ = writeln!(out, "{marker} {row}");
+            }
+            return Ok(out);
+        }
+
         let mut nodes = Vec::with_capacity(ordered.len());
         for id in &ordered {
             let Some(change) = changes.get(id) else {
                 continue;
             };
+            let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
+            let is_wc = working_copy.as_ref() == Some(id);
+            let is_agent = self.idx.creator(id).is_some_and(|op| op.run.is_some());
+            let kind = classify_node(is_wc, has_conflict, is_agent);
             let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
-            let row = self.revision_row_with_branches(id, change, branches);
+            let row = self.revision_row_with_branches(id, change, branches, has_conflict);
             let parents = effective_parents.get(id).map_or_else(Vec::new, |ps| {
                 ps.iter()
                     .filter(|p| displayed_set.contains(*p))
@@ -523,25 +677,35 @@ impl<'a> Listing<'a> {
             nodes.push(GraphNode {
                 id: id.clone(),
                 parents,
-                is_working_copy: working_copy.as_ref() == Some(id),
+                kind,
+                has_conflict,
                 row,
             });
         }
-        Ok(log_graph::render(&nodes))
+        Ok(log_graph::render_with_options(&nodes, query.render_options))
     }
 
     /// Every Operation, newest first, at most `limit`.
     fn operations(&mut self, limit: usize) -> String {
         let mut out = String::new();
+        let mut tree_cache = TreeCache::new(self.repo.store());
         for op in self.idx.ops().iter().rev().take(limit) {
             let time = self.time(op);
             let signer = self.signer(op);
-            let git = self
-                .git_operations
-                .get(&op.position)
-                .map_or_else(String::new, |info| {
-                    format!("  {}", render_git_operation(op.op_type, info))
-                });
+            let detail = if let Some(info) = self.git_operations.get(&op.position) {
+                format!("  {}", render_git_operation(op.op_type, info))
+            } else {
+                let created: &[ObjectId] = if !op.created.is_empty() {
+                    op.created.as_slice()
+                } else {
+                    self.details
+                        .get(op.position)
+                        .and_then(|d| d.outputs.get(1..))
+                        .unwrap_or(&[])
+                };
+                render_local_operation(self.repo, &mut tree_cache, created)
+                    .map_or_else(String::new, |summary| format!("  {summary}"))
+            };
             let undone = if op.undone { "  (undone)" } else { "" };
             let _ = writeln!(
                 out,
@@ -550,7 +714,7 @@ impl<'a> Listing<'a> {
                 format_time(time),
                 type_name(op.op_type),
                 signer,
-                git,
+                detail,
                 undone
             );
         }
@@ -560,16 +724,17 @@ impl<'a> Listing<'a> {
     /// `<Change_ID prefix> <Revision prefix> <time> <signer>[ [tag]]  <description>`
     /// for a Revision.
     pub(crate) fn revision_row(&mut self, id: &ObjectId, change: &Change) -> String {
-        self.revision_row_with_branches(id, change, &[])
+        self.revision_row_with_branches(id, change, &[], false)
     }
 
     /// Formats a revision row with optional escaped branch decorations from
-    /// `View::branches`.
+    /// `View::branches` and optional conflict badge.
     fn revision_row_with_branches(
         &mut self,
         id: &ObjectId,
         change: &Change,
         branches: &[String],
+        has_conflict: bool,
     ) -> String {
         let (time, signer, tag) = self.revision_origin(id, change);
         let git = self
@@ -578,19 +743,21 @@ impl<'a> Listing<'a> {
             .map_or_else(String::new, |git| {
                 format!(" git:{}", hex_prefix(git.bytes(), HEX_PREFIX))
             });
+        let conflict_badge = if has_conflict { " [conflict]" } else { "" };
         let branch_badge = if branches.is_empty() {
             String::new()
         } else {
             format!(" [{}]", branches.join(", "))
         };
         let mut row = format!(
-            "{} {}{} {} {}{}{}",
+            "{} {}{} {} {}{}{}{}",
             prefix(&change.id.render(), CHANGE_PREFIX),
             hex_prefix(id.digest(), HEX_PREFIX),
             git,
             format_time(time),
             signer,
             tag,
+            conflict_badge,
             branch_badge,
         );
         if let Some(identity) = self.observed.get(id) {
@@ -878,6 +1045,55 @@ fn changed_git_refs(previous: Option<&GitSyncRecord>, current: &GitSyncRecord) -
     }
 }
 
+fn classify_node(is_working_copy: bool, has_conflict: bool, is_agent: bool) -> NodeKind {
+    if is_working_copy {
+        NodeKind::WorkingCopy
+    } else if has_conflict {
+        NodeKind::Conflicted
+    } else if is_agent {
+        NodeKind::Agent
+    } else {
+        NodeKind::Regular
+    }
+}
+
+/// Formats affected revision details for a non-Git operation:
+/// `<Change_ID prefix> <Revision prefix> (<N> file(s))[ <escaped description>]`.
+fn render_local_operation(
+    repo: &Repo,
+    tree_cache: &mut TreeCache<'_>,
+    created: &[ObjectId],
+) -> Option<String> {
+    let primary_id = created.first()?;
+    let bytes = repo.store().get(primary_id).ok()?;
+    let change = Change::decode(&bytes).ok()?;
+    let rendered_id = change.id.render();
+    let change_prefix = prefix(&rendered_id, CHANGE_PREFIX);
+    let rev_prefix = hex_prefix(primary_id.digest(), HEX_PREFIX);
+
+    let file_count = if let Some(parent_id) = change.parents.first() {
+        repo.store()
+            .get(parent_id)
+            .ok()
+            .and_then(|parent_bytes| Change::decode(&parent_bytes).ok())
+            .and_then(|parent| tree_cache.diff_trees(&parent.tree, &change.tree).ok())
+            .map(|diff| diff.len())
+    } else {
+        tree_cache.leaf_count(&change.tree).ok()
+    };
+
+    let mut summary = format!("{change_prefix} {rev_prefix}");
+    if let Some(count) = file_count {
+        let word = if count == 1 { "file" } else { "files" };
+        let _ = write!(summary, " ({count} {word})");
+    }
+    if !change.description.is_empty() {
+        summary.push(' ');
+        summary.push_str(&escape(&change.description));
+    }
+    Some(summary)
+}
+
 fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) -> String {
     let verb = if op_type_value == op_type::GIT_IMPORT {
         "imported"
@@ -1021,6 +1237,48 @@ mod tests {
         }
         assert_eq!(type_name(99), "type 99");
         assert_eq!(type_name(0), "type 0");
+    }
+
+    #[test]
+    fn render_options_respect_terminal_and_no_color() {
+        assert_eq!(
+            resolve_render_options(GraphStyleArg::Auto, ColorArg::Auto, true, true),
+            RenderOptions {
+                style: GraphStyle::Unicode,
+                use_color: true,
+            }
+        );
+        assert_eq!(
+            resolve_render_options(GraphStyleArg::Auto, ColorArg::Auto, false, true),
+            RenderOptions::ascii_plain()
+        );
+        assert_eq!(
+            resolve_render_options(GraphStyleArg::Auto, ColorArg::Auto, true, false),
+            RenderOptions::ascii_plain()
+        );
+        assert_eq!(
+            resolve_render_options(GraphStyleArg::Unicode, ColorArg::Never, false, false),
+            RenderOptions {
+                style: GraphStyle::Unicode,
+                use_color: false,
+            }
+        );
+        assert_eq!(
+            resolve_render_options(GraphStyleArg::Ascii, ColorArg::Always, false, false),
+            RenderOptions {
+                style: GraphStyle::Ascii,
+                use_color: true,
+            }
+        );
+    }
+
+    #[test]
+    fn env_guard_controls_no_color_detection() {
+        let mut guard = crate::env::EnvGuard::new();
+        guard.remove("NO_COLOR");
+        assert!(crate::env::var_os("NO_COLOR").is_none());
+        guard.set("NO_COLOR", "1");
+        assert!(crate::env::var_os("NO_COLOR").is_some());
     }
 }
 
@@ -1184,6 +1442,8 @@ mod git_tests {
                 revision: Some("author(\"bad@example.invalid\")"),
                 all: false,
                 no_graph: true,
+                format: LogFormat::Text,
+                render_options: RenderOptions::ascii_plain(),
                 grep: None,
                 author: None,
                 paths: &[],
@@ -1198,6 +1458,8 @@ mod git_tests {
                 revision: None,
                 all: true,
                 no_graph: true,
+                format: LogFormat::Text,
+                render_options: RenderOptions::ascii_plain(),
                 grep: None,
                 author: Some("bad@example.invalid"),
                 paths: &[],
@@ -1212,6 +1474,8 @@ mod git_tests {
                 revision: Some("author(\"other device\")"),
                 all: false,
                 no_graph: true,
+                format: LogFormat::Text,
+                render_options: RenderOptions::ascii_plain(),
                 grep: None,
                 author: None,
                 paths: &[],

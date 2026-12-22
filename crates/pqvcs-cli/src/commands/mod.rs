@@ -12,6 +12,7 @@ pub mod hosted;
 pub mod init;
 pub(crate) mod integrate;
 pub mod log;
+pub(crate) mod log_export;
 pub(crate) mod log_graph;
 pub mod merge;
 pub(crate) mod mergetool;
