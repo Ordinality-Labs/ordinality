@@ -26,14 +26,7 @@ const LINEAGE: [u8; 16] = [0x05; 16];
 const PARENT: [u8; 48] = [0x06; 48];
 const PRIOR_POLICY: [u8; 48] = [0x07; 48];
 
-fn typed(key: &KeyPair) -> Vec<u8> {
-    let mut out = Vec::new();
-    for bytes in [key.alg().id(), key.public().encode().as_slice()] {
-        out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-        out.extend_from_slice(bytes);
-    }
-    out
-}
+use crate::common::encoding::typed_keypair as typed;
 
 fn id(key: &KeyPair) -> [u8; 48] {
     *key.key_id().as_bytes()

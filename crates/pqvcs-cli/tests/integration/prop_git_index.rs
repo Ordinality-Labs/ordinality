@@ -449,7 +449,7 @@ fn rescue_order_child() {
             "-t",
             "-z",
         ];
-        let output = std::process::Command::new("git")
+        let output = std::process::Command::new(crate::git_common::git_executable())
             .args(args)
             .output()
             .unwrap();

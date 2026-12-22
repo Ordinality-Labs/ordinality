@@ -1,7 +1,6 @@
 //! AT-C02 closure-and-backup verification coverage (M4 task 3.5).
 
 use crate::common::closure_backup::*;
-use pqvcs_server_core::land_receipt::LandReceiptV1;
 use pqvcs_server_core::object_role_closure::{
     MarkerSignatureVerifier, ObjectClosureErrorKind, VerifiedObjectRole,
 };
@@ -29,34 +28,8 @@ impl MarkerSignatureVerifier for RejectMarkers {
     }
 }
 
-#[derive(Debug)]
-struct FixtureReceipts {
-    payload: Vec<u8>,
-    accept: bool,
-}
-
-impl ReceiptSignatureVerifier for FixtureReceipts {
-    fn verify_receipt_signature(
-        &self,
-        _receipt: &LandReceiptV1,
-        payload: &[u8],
-        algorithm: &[u8],
-        signature: &[u8],
-    ) -> Option<bool> {
-        Some(
-            self.accept
-                && algorithm == MARKER_SIG_ALG
-                && signature == RECEIPT_SIG
-                && payload == self.payload,
-        )
-    }
-}
-
 fn receipt_verifier(fixture: &ClosureFixture, accept: bool) -> FixtureReceipts {
-    FixtureReceipts {
-        payload: fixture.receipt_item.payload.clone(),
-        accept,
-    }
+    FixtureReceipts::new(accept, fixture.receipt_item.payload.clone())
 }
 
 fn verify_with(
