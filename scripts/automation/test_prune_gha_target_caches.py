@@ -33,6 +33,12 @@ def write_executable(path: Path, content: str) -> None:
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(content)
     path.chmod(0o755)
+    if os.name == "nt" and content.startswith("#!") and path.suffix == "":
+        sh_exe = shutil.which("sh")
+        if sh_exe:
+            cmd_path = path.with_suffix(".cmd")
+            with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as handle:
+                handle.write(f'@echo off\n"{sh_exe}" "%~dp0{path.name}" %*\n')
 
 
 class PruneGhaTargetCachesTest(unittest.TestCase):
@@ -144,10 +150,10 @@ for arg in "$@"; do
     last="$arg"
 done
 if [ "$is_delete" = "1" ]; then
-    printf '%s\\n' "${{last##*/}}" >> "{deleted_log}"
+    printf '%s\\n' "${{last##*/}}" >> "{deleted_log.as_posix()}"
     exit 0
 fi
-cat "{caches_file}"
+cat "{caches_file.as_posix()}"
 """,
         )
         env = os.environ.copy()

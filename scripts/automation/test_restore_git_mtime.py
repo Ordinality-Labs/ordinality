@@ -2,6 +2,7 @@ import importlib.util
 import io
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -183,7 +184,11 @@ class RestoreGitMtimeTest(unittest.TestCase):
         )
 
         # Remove origin completely so any lazy blob fetch would fail.
-        shutil.rmtree(origin)
+        def _clear_readonly(func, path, _exc_info) -> None:
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+            func(path)
+
+        shutil.rmtree(origin, onerror=_clear_readonly)
 
         proc = self.run_script(partial)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
