@@ -399,7 +399,7 @@ fn sign_batch<'a>(
     let mut dir_synced: Vec<bool> = Vec::with_capacity(dir_groups.len());
     let mut first_sync_err: Option<(&'a Path, ToolError)> = None;
     for group in &dir_groups {
-        match sync_dir(group.dir) {
+        match sync_dir_for_publish(group.dir) {
             Ok(()) => dir_synced.push(true),
             Err(source) => {
                 dir_synced.push(false);
@@ -1218,8 +1218,6 @@ mod backend_tests {
     #[cfg(unix)]
     #[test]
     fn batch_directory_sync_failure_marks_all_dir_files_uncertain() {
-        use pqvcs_keystore::file::{fail_next_dir_sync_for_test, DirSyncFault};
-
         let (_key, secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
         let secret_text = secret.to_text().unwrap().as_str().to_owned();
 
