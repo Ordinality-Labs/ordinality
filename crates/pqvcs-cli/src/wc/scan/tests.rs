@@ -5,7 +5,9 @@ use pqvcs_kernel::history::Tree;
 
 use super::*;
 use crate::ops::test_support::{fixture, init, Fixture};
-use crate::wc::tree::{build_tree, flatten};
+#[cfg(unix)]
+use crate::wc::tree::build_tree;
+use crate::wc::tree::flatten;
 
 fn setup() -> Fixture {
     let mut f = fixture();
