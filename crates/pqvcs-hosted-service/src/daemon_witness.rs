@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::{HostedRequest, HostedResponse, PeerRole, ServiceHandler, TransportError};
 use pqvcs_kernel::crypto::{KeyPair, SecretKey, SigAlgorithm};
-use pqvcs_server_core::rec_codec::{put_b, put_n, put_u64, Reader};
+use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
 
 use crate::daemon_config::{
     create_private_dir_all, hex_array, hex_encode, load_text_config, read_bounded, write_immutable,
@@ -798,7 +798,7 @@ mod tests {
 
     use super::*;
     use pqvcs_kernel::crypto::{KeyPair, Profile};
-    use pqvcs_server_core::time::TimeIntervalMs;
+    use pqvcs_server_foundation::time::TimeIntervalMs;
 
     fn write_key(path: &Path, profile: Profile) -> (Vec<u8>, [u8; 48]) {
         let (pair, secret) = KeyPair::generate_exportable(profile).unwrap();
@@ -841,7 +841,7 @@ mod tests {
         let (pair, _secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
         let bytes = encode_strict_statement(&input, &challenge, [7; 16], &pair).unwrap();
         assert!(bytes.starts_with(b"pqvcs/strict-witness/v1\0"));
-        let pin = pqvcs_server_core::strict_witness::WitnessPin {
+        let pin = pqvcs_server_ops::strict_witness::WitnessPin {
             domain: input.domain,
             log: input.log,
             kind: input.kind,
@@ -849,9 +849,9 @@ mod tests {
             roster_epoch: 0,
             operators: &[([7; 16], *pair.key_id().as_bytes())],
         };
-        let decoded = pqvcs_server_core::strict_witness::decode(
+        let decoded = pqvcs_server_ops::strict_witness::decode(
             &bytes,
-            &pqvcs_server_core::config::ProfileSet::all(),
+            &pqvcs_server_foundation::config::ProfileSet::all(),
             &pin,
         )
         .unwrap();

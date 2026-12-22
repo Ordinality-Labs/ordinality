@@ -486,6 +486,57 @@ pub(crate) fn read_prefix<T>(
     })
 }
 
+/// The size of a frame buffer in memory, guarding against `usize` overflow on
+/// 32-bit targets.
+fn frame_buffer_len(index: u64, len: u32) -> Result<usize, KernelError> {
+    usize::try_from(frame_size(len)).map_err(|_| KernelError::Corrupt { index })
+}
+
+/// Maps a frame read I/O error to [`KernelError`], treating a short read at EOF
+/// as corruption for `index`.
+fn read_error(index: u64, err: io::Error) -> KernelError {
+    if err.kind() == io::ErrorKind::UnexpectedEof {
+        KernelError::Corrupt { index }
+    } else {
+        KernelError::Io(err)
+    }
+}
+
+/// Validates a complete frame (`u32 BE length || body || u32 BE CRC32C`) against
+/// `len` and returns the body slice on success.
+fn validate_frame_bytes(frame: &[u8], index: u64, len: u32) -> Result<&[u8], KernelError> {
+    let (prefix, rest) = frame
+        .split_first_chunk::<4>()
+        .ok_or(KernelError::Corrupt { index })?;
+    let (body, crc) = rest
+        .split_last_chunk::<4>()
+        .ok_or(KernelError::Corrupt { index })?;
+    let expected_len = usize::try_from(len).map_err(|_| KernelError::Corrupt { index })?;
+    if u32::from_be_bytes(*prefix) != len || body.len() != expected_len {
+        return Err(KernelError::Corrupt { index });
+    }
+    if crc32c::crc32c(body) != u32::from_be_bytes(*crc) {
+        return Err(KernelError::Corrupt { index });
+    }
+    Ok(body)
+}
+
+/// Validates `frame` and compacts its body to the start of the existing buffer
+/// so callers avoid a second heap allocation.
+fn extract_validated_body(
+    mut frame: Vec<u8>,
+    index: u64,
+    len: u32,
+) -> Result<Vec<u8>, KernelError> {
+    let body_len = validate_frame_bytes(&frame, index, len)?.len();
+    let body_end = body_len
+        .checked_add(4)
+        .ok_or(KernelError::Corrupt { index })?;
+    frame.copy_within(4..body_end, 0);
+    frame.truncate(body_len);
+    Ok(frame)
+}
+
 /// Reads the frame whose body is `len` bytes long from the reader's position
 /// and returns the body. A different length prefix, a short read or a bad
 /// CRC is [`KernelError::Corrupt`] for `index`.
@@ -494,27 +545,32 @@ pub(crate) fn read_frame<R: Read>(
     index: u64,
     len: u32,
 ) -> Result<Vec<u8>, KernelError> {
-    let corrupt = KernelError::Corrupt { index };
-    let to_error = |e: io::Error| {
-        if e.kind() == io::ErrorKind::UnexpectedEof {
-            KernelError::Corrupt { index }
-        } else {
-            KernelError::Io(e)
-        }
-    };
-    let mut prefix = [0u8; 4];
-    reader.read_exact(&mut prefix).map_err(to_error)?;
-    if u32::from_be_bytes(prefix) != len {
-        return Err(corrupt);
-    }
-    let mut body = vec![0u8; usize::try_from(len).map_err(|_| KernelError::Corrupt { index })?];
-    reader.read_exact(&mut body).map_err(to_error)?;
-    let mut crc = [0u8; 4];
-    reader.read_exact(&mut crc).map_err(to_error)?;
-    if crc32c::crc32c(&body) != u32::from_be_bytes(crc) {
-        return Err(corrupt);
-    }
-    Ok(body)
+    let total_len = frame_buffer_len(index, len)?;
+    let mut buf = vec![0u8; total_len];
+    reader
+        .read_exact(&mut buf)
+        .map_err(|e| read_error(index, e))?;
+    extract_validated_body(buf, index, len)
+}
+
+/// Reads the frame whose body is `len` bytes long from `file` at `offset`
+/// without moving the file's seek cursor, and returns the validated body.
+/// A different length prefix, a short read, a length overflow, or a bad CRC
+/// is [`KernelError::Corrupt`] for `index`.
+#[cfg(unix)]
+pub(crate) fn read_frame_at(
+    file: &File,
+    offset: u64,
+    index: u64,
+    len: u32,
+) -> Result<Vec<u8>, KernelError> {
+    use std::os::unix::fs::FileExt;
+
+    let total_len = frame_buffer_len(index, len)?;
+    let mut buf = vec![0u8; total_len];
+    file.read_exact_at(&mut buf, offset)
+        .map_err(|e| read_error(index, e))?;
+    extract_validated_body(buf, index, len)
 }
 
 /// The frame for `body`, and the body's length.
@@ -1035,5 +1091,97 @@ mod tests {
         let err =
             append_batch(&mut file, &mut frames, &mut end, &mut state, &[b"fourth"]).unwrap_err();
         assert!(matches!(err, KernelError::AppendStateUncertain), "{err:?}");
+    }
+
+    #[test]
+    fn read_frame_validates_prefix_crc_and_short_reads() {
+        let valid = frame(b"hello world");
+        let body = read_frame(&mut valid.as_slice(), 3, 11).unwrap();
+        assert_eq!(body, b"hello world");
+
+        // Empty body frame is valid.
+        let empty = frame(b"");
+        assert_eq!(read_frame(&mut empty.as_slice(), 0, 0).unwrap(), b"");
+
+        // Short read at EOF.
+        let mut short = &valid[..valid.len() - 1];
+        assert!(matches!(
+            read_frame(&mut short, 4, 11),
+            Err(KernelError::Corrupt { index: 4 })
+        ));
+
+        // Length prefix mismatch.
+        let mut bad_prefix = valid.clone();
+        bad_prefix[3] ^= 1;
+        assert!(matches!(
+            read_frame(&mut bad_prefix.as_slice(), 5, 11),
+            Err(KernelError::Corrupt { index: 5 })
+        ));
+
+        // CRC32C trailer mismatch.
+        let mut bad_crc = valid;
+        *bad_crc.last_mut().unwrap() ^= 1;
+        assert!(matches!(
+            read_frame(&mut bad_crc.as_slice(), 6, 11),
+            Err(KernelError::Corrupt { index: 6 })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_frame_at_reads_without_moving_cursor_and_detects_corruption() {
+        let dir = TestDir::new("frames-read-at");
+        let path = dir.path().join("log");
+        let mut opened = open(&path, TailRule::M1, |body| Some(body.to_vec())).unwrap();
+        let mut state = AppendState::default();
+        let payloads: &[&[u8]] = &[b"alpha", b"beta-payload", b"", b"gamma-delta"];
+        for payload in payloads {
+            append(
+                &mut opened.file,
+                &mut opened.frames,
+                &mut opened.end,
+                &mut state,
+                payload,
+            )
+            .unwrap();
+        }
+
+        // Set cursor to a known position and verify read_frame_at leaves it untouched.
+        let cursor_before = opened.file.seek(SeekFrom::Start(3)).unwrap();
+        for &idx in &[3usize, 0, 2, 1, 3, 0] {
+            let f = opened.frames[idx];
+            let body = read_frame_at(&opened.file, f.offset, idx as u64, f.len).unwrap();
+            assert_eq!(body.as_slice(), payloads[idx]);
+            assert_eq!(opened.file.stream_position().unwrap(), cursor_before);
+        }
+
+        // Short read past EOF returns Corrupt.
+        let last = opened.frames[3];
+        assert!(matches!(
+            read_frame_at(&opened.file, last.offset + 1, 3, last.len),
+            Err(KernelError::Corrupt { index: 3 })
+        ));
+
+        // Corrupt length prefix of frame 1.
+        let mut bytes = fs::read(&path).unwrap();
+        let f1 = opened.frames[1];
+        bytes[usize::try_from(f1.offset).unwrap() + 3] ^= 1;
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            read_frame_at(&opened.file, f1.offset, 1, f1.len),
+            Err(KernelError::Corrupt { index: 1 })
+        ));
+
+        // Restore frame 1 and corrupt CRC32C trailer of frame 0.
+        bytes[usize::try_from(f1.offset).unwrap() + 3] ^= 1;
+        let f0 = opened.frames[0];
+        let crc_byte = usize::try_from(f0.offset + frame_size(f0.len) - 1).unwrap();
+        bytes[crc_byte] ^= 0x80;
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            read_frame_at(&opened.file, f0.offset, 0, f0.len),
+            Err(KernelError::Corrupt { index: 0 })
+        ));
+        assert_eq!(opened.file.stream_position().unwrap(), cursor_before);
     }
 }
