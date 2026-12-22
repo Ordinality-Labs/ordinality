@@ -31,7 +31,7 @@ use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitSyncRecord, Origin};
+use pqvcs_kernel::git::{parse_commit_body, GitSyncRecord, Origin};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::{op_type, DelegationRecord, LocalOperationRecord, StoredRecord};
@@ -51,6 +51,7 @@ use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
 use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
+use crate::prefs::{LayeredPreferences, LogPlaceholder, LogTemplate, PrefKey, TemplateSegment};
 use crate::repo::{LockMode, Repo};
 use crate::revset::{self, DateBound, RevsetContext};
 use crate::wc::tree::TreeCache;
@@ -94,6 +95,14 @@ pub struct LogArgs {
     /// Show only revisions or operations whose signer (or Git author) contains TEXT.
     #[arg(long, value_name = "TEXT")]
     pub author: Option<String>,
+    /// Format each revision using TEMPLATE (overrides `log.template`).
+    #[arg(
+        short = 'T',
+        long = "template",
+        value_name = "TEMPLATE",
+        conflicts_with = "ops"
+    )]
+    pub template: Option<String>,
     /// With `--ops`, show only operations of this type (e.g. `rebase`, `save`, `run start`).
     #[arg(long = "op-type", value_name = "TYPE", requires = "ops")]
     pub op_type: Option<String>,
@@ -123,6 +132,7 @@ pub struct LogArgs {
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let prefs = LayeredPreferences::load(Some(repo.dir()))?;
     let paths: Vec<Vec<Vec<u8>>> = args
         .paths
         .iter()
@@ -159,13 +169,29 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         };
         listing.operations(&query)
     } else {
+        let configured_revset = prefs
+            .configured_get(&PrefKey::LogDefaultRevset)
+            .map(|(v, _)| v.to_owned());
+        let effective_revision = match args.revision.as_deref() {
+            Some(rev) => Some(rev),
+            None if !args.all => configured_revset.as_deref(),
+            None => None,
+        };
+        let configured_template = prefs
+            .configured_get(&PrefKey::LogTemplate)
+            .map(|(v, _)| v.to_owned());
+        let template = match args.template.as_deref().or(configured_template.as_deref()) {
+            Some(raw) => Some(LogTemplate::parse(raw)?),
+            None => None,
+        };
         let query = RevisionQuery {
             limit,
-            revision: args.revision.as_deref(),
+            revision: effective_revision,
             all: args.all,
             no_graph: args.no_graph,
             grep: args.grep.as_deref(),
             author: args.author.as_deref(),
+            template: template.as_ref(),
             since_ms,
             until_ms,
             patch: args.patch,
@@ -186,6 +212,7 @@ struct RevisionQuery<'a> {
     no_graph: bool,
     grep: Option<&'a str>,
     author: Option<&'a str>,
+    template: Option<&'a LogTemplate>,
     since_ms: Option<u64>,
     until_ms: Option<u64>,
     patch: bool,
@@ -308,7 +335,6 @@ pub(crate) fn io_err(path: PathBuf, source: io::Error) -> CliError {
 struct OperationDetails {
     time: u64,
     delegation: Option<Vec<u8>>,
-    outputs: Vec<ObjectId>,
 }
 
 struct ObservedIdentity {
@@ -364,40 +390,45 @@ impl<'a> Listing<'a> {
             let LocalOperationRecord {
                 client_time,
                 delegation,
-                outputs,
                 ..
             } = record;
             details.push(OperationDetails {
                 time: client_time,
                 delegation,
-                outputs,
             });
         }
-        let mapping = mapping::load(repo, idx)?;
-        let mut syncs = Vec::new();
-        for op in idx.ops() {
-            if !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
-                continue;
-            }
-            let sync_id = details
-                .get(op.position)
-                .and_then(|details| details.outputs.get(1))
-                .ok_or(CliError::GitData(
-                    "git sync operation has no Git_Sync_Record output",
-                ))?;
-            let sync =
-                GitSyncRecord::decode(&repo.store().get(sync_id)?).map_err(KernelError::from)?;
-            syncs.push((op.position, sync));
+        let git_op_positions: Vec<usize> = idx
+            .ops()
+            .iter()
+            .filter(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+            .map(|op| op.position)
+            .collect();
+        if git_op_positions.len() != idx.git_syncs().len() {
+            return Err(CliError::GitData(
+                "git sync operation has no Git_Sync_Record output",
+            ));
         }
         let mut observed = HashMap::new();
         let mut git_operations = HashMap::new();
-        let mut previous: Option<&GitSyncRecord> = None;
-        for (position, sync) in &syncs {
-            for commit_id in &sync.commits {
-                let commit = GitCommitRecord::decode(&repo.store().get(commit_id)?)
-                    .map_err(KernelError::from)?;
+        let mapping = mapping::load_single_pass(
+            repo,
+            idx,
+            |sync_index, previous, sync| {
+                let position = *git_op_positions.get(sync_index).ok_or(CliError::GitData(
+                    "git sync operation has no Git_Sync_Record output",
+                ))?;
+                git_operations.insert(
+                    position,
+                    GitOperationInfo {
+                        commits: sync.commits.len(),
+                        refs_since_previous_sync: changed_git_refs(previous, sync),
+                    },
+                );
+                Ok(())
+            },
+            |sync, _commit_id, commit| {
                 if commit.origin != Origin::Observed {
-                    continue;
+                    return Ok(());
                 }
                 let parsed =
                     parse_commit_body(sync.format, &commit.body).map_err(KernelError::from)?;
@@ -407,16 +438,9 @@ impl<'a> Listing<'a> {
                         author: parsed.author.to_vec(),
                         committer: parsed.committer.to_vec(),
                     });
-            }
-            git_operations.insert(
-                *position,
-                GitOperationInfo {
-                    commits: sync.commits.len(),
-                    refs_since_previous_sync: changed_git_refs(previous, sync),
-                },
-            );
-            previous = Some(sync);
-        }
+                Ok(())
+            },
+        )?;
         Ok(Self {
             repo,
             idx,
@@ -566,19 +590,37 @@ impl<'a> Listing<'a> {
         let mut tree_cache = (query.patch || query.stat || query.name_status)
             .then(|| TreeCache::new(self.repo.store()));
 
+        let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        if let Some(view) = &view {
+            for (name, rev) in view.branches() {
+                branch_map
+                    .entry(rev.clone())
+                    .or_default()
+                    .push(escape(name));
+            }
+            for (name, rev) in view.tags() {
+                tag_map.entry(rev.clone()).or_default().push(escape(name));
+            }
+        }
+
         if query.no_graph {
             let mut out = String::new();
             for id in &ordered {
                 let Some(change) = changes.get(id).cloned() else {
                     continue;
                 };
-                let marker = if working_copy.as_ref() == Some(id) {
-                    '@'
+                let is_wc = working_copy.as_ref() == Some(id);
+                if let Some(template) = query.template {
+                    let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
+                    let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
+                    let row = self.render_template(template, id, &change, branches, tags, is_wc);
+                    let _ = writeln!(out, "{row}");
                 } else {
-                    ' '
-                };
-                let row = self.revision_row(id, &change);
-                let _ = writeln!(out, "{marker} {row}");
+                    let marker = if is_wc { '@' } else { ' ' };
+                    let row = self.revision_row(id, &change);
+                    let _ = writeln!(out, "{marker} {row}");
+                }
                 if let Some(cache) = tree_cache.as_mut() {
                     let details = self.revision_diff_body(
                         &change,
@@ -599,20 +641,6 @@ impl<'a> Listing<'a> {
                 }
             }
             return Ok(out);
-        }
-
-        let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
-        let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
-        if let Some(view) = &view {
-            for (name, rev) in view.branches() {
-                branch_map
-                    .entry(rev.clone())
-                    .or_default()
-                    .push(escape(name));
-            }
-            for (name, rev) in view.tags() {
-                tag_map.entry(rev.clone()).or_default().push(escape(name));
-            }
         }
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
@@ -639,7 +667,13 @@ impl<'a> Listing<'a> {
             };
             let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
             let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
-            let row = self.revision_row_with_branches(id, &change, branches, tags);
+            let is_wc = working_copy.as_ref() == Some(id);
+            let row = match query.template {
+                Some(template) => {
+                    self.render_template(template, id, &change, branches, tags, is_wc)
+                }
+                None => self.revision_row_with_branches(id, &change, branches, tags),
+            };
             let parents = if query.reverse {
                 effective_children.get(id).cloned().unwrap_or_default()
             } else {
@@ -666,7 +700,7 @@ impl<'a> Listing<'a> {
             nodes.push(GraphNode {
                 id: id.clone(),
                 parents,
-                is_working_copy: working_copy.as_ref() == Some(id),
+                is_working_copy: is_wc,
                 row,
                 details,
             });
@@ -796,6 +830,68 @@ impl<'a> Listing<'a> {
             row.push_str(&escape(&change.description));
         }
         row
+    }
+
+    /// Renders a revision using a parsed [`LogTemplate`], escaping all
+    /// untrusted revision fields with [`crate::display::escape`].
+    fn render_template(
+        &mut self,
+        template: &LogTemplate,
+        id: &ObjectId,
+        change: &Change,
+        branches: &[String],
+        tags: &[String],
+        is_working_copy: bool,
+    ) -> String {
+        let (time, signer, raw_tag) = self.revision_origin(id, change);
+        let change_full = change.id.render();
+        let rev_full = hex::encode(id.digest());
+        let mut out = String::new();
+        for segment in template.segments() {
+            match segment {
+                TemplateSegment::Literal(lit) => out.push_str(lit),
+                TemplateSegment::Placeholder(placeholder) => match placeholder {
+                    LogPlaceholder::ChangeId => out.push_str(&change_full),
+                    LogPlaceholder::ChangeIdShort => {
+                        out.push_str(prefix(&change_full, CHANGE_PREFIX));
+                    }
+                    LogPlaceholder::Revision => out.push_str(&rev_full),
+                    LogPlaceholder::RevisionShort => {
+                        out.push_str(prefix(&rev_full, HEX_PREFIX));
+                    }
+                    LogPlaceholder::Time => out.push_str(&format_time(time)),
+                    LogPlaceholder::Signer => out.push_str(&escape(signer.as_bytes())),
+                    LogPlaceholder::Description => out.push_str(&escape(&change.description)),
+                    LogPlaceholder::Branches => out.push_str(&branches.join(", ")),
+                    LogPlaceholder::Tags => out.push_str(&tags.join(", ")),
+                    LogPlaceholder::Git => {
+                        if let Some(git) = self.mapping.git_for_revision(id) {
+                            out.push_str(&hex_prefix(git.bytes(), HEX_PREFIX));
+                        }
+                    }
+                    LogPlaceholder::GitAuthor => {
+                        if let Some(identity) = self.observed.get(id) {
+                            out.push_str(&escape(&identity.author));
+                        }
+                    }
+                    LogPlaceholder::GitCommitter => {
+                        if let Some(identity) = self.observed.get(id) {
+                            out.push_str(&escape(&identity.committer));
+                        }
+                    }
+                    LogPlaceholder::OpTag => {
+                        let trimmed = raw_tag.trim().trim_matches(['[', ']']);
+                        out.push_str(trimmed);
+                    }
+                    LogPlaceholder::WorkingCopy => {
+                        if is_working_copy {
+                            out.push('@');
+                        }
+                    }
+                },
+            }
+        }
+        out
     }
 
     /// The time, signer and tag of a Revision: its own time, and the signer
@@ -1312,7 +1408,9 @@ mod tests {
 
 #[cfg(test)]
 mod git_tests {
-    use pqvcs_kernel::git::{git_object_id, GitObjectType, HeadState, ObjectFormat, Origin};
+    use pqvcs_kernel::git::{
+        git_object_id, GitCommitRecord, GitObjectType, HeadState, ObjectFormat, Origin,
+    };
     use pqvcs_kernel::history::ChangeId;
     use pqvcs_kernel::record::op_type;
 
@@ -1479,6 +1577,7 @@ mod git_tests {
                 no_graph: true,
                 grep: None,
                 author: None,
+                template: None,
                 since_ms: None,
                 until_ms: None,
                 patch: false,
@@ -1499,6 +1598,7 @@ mod git_tests {
                 no_graph: true,
                 grep: None,
                 author: Some("bad@example.invalid"),
+                template: None,
                 since_ms: None,
                 until_ms: None,
                 patch: false,
@@ -1519,6 +1619,7 @@ mod git_tests {
                 no_graph: true,
                 grep: None,
                 author: None,
+                template: None,
                 since_ms: None,
                 until_ms: None,
                 patch: false,

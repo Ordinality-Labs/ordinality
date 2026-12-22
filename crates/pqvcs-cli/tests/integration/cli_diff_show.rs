@@ -20,7 +20,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use crate::common::Sor;
+use crate::common::OrdHarness;
 
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
 
@@ -37,14 +37,14 @@ fn ok(out: Output) -> Output {
     out
 }
 
-fn op_count(sor: &Sor) -> usize {
-    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+fn op_count(ord: &OrdHarness) -> usize {
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     idx.ops().len()
 }
 
 struct RepoFixture {
-    sor: Sor,
+    ord: OrdHarness,
     repo: Repo,
     idx: OpIndex,
     you: Signer,
@@ -53,10 +53,10 @@ struct RepoFixture {
 
 impl RepoFixture {
     fn new(name: &str) -> Self {
-        let sor = Sor::new(name);
-        let repo = Repo::init(&sor.work(), ALG, Profile::Default).unwrap();
+        let ord = OrdHarness::new(name);
+        let repo = Repo::init(&ord.work(), ALG, Profile::Default).unwrap();
         let (idx, _) = OpIndex::open(&repo).unwrap();
-        let key_dir = sor.key_dir();
+        let key_dir = ord.key_dir();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -68,7 +68,7 @@ impl RepoFixture {
             .unwrap();
         let you = Signer::Device(secret.key_pair().unwrap());
         Self {
-            sor,
+            ord,
             repo,
             idx,
             you,
@@ -182,10 +182,10 @@ impl RepoFixture {
         .unwrap();
     }
 
-    fn finish(self) -> Sor {
+    fn finish(self) -> OrdHarness {
         drop(self.idx);
         drop(self.repo);
-        self.sor
+        self.ord
     }
 }
 
