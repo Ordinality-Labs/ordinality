@@ -11,9 +11,12 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::integrate::after_snapshot;
+use super::save::id_prefix;
 use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
 use crate::commands::{prepare, RunContext};
 use crate::error::CliError;
+use crate::helpers::load_view;
 use crate::keys::current_signer;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -280,13 +283,6 @@ fn resolve_op(idx: &OpIndex, prefix: &str) -> Result<IndexedOp, CliError> {
     }
 }
 
-pub(crate) fn load_view(store: &dyn ObjectStore, id: &ObjectId) -> Result<View, CliError> {
-    let bytes = store.get(id)?;
-    View::decode(&bytes)
-        .map_err(KernelError::from)
-        .map_err(CliError::from)
-}
-
 pub(crate) fn working_copy_tree(
     store: &dyn ObjectStore,
     view: &View,
@@ -294,25 +290,6 @@ pub(crate) fn working_copy_tree(
     let bytes = store.get(&view.working_copy)?;
     let change = Change::decode(&bytes).map_err(KernelError::from)?;
     Ok(change.tree)
-}
-
-/// The short form errors print for an Operation ID.
-pub(crate) fn id_prefix(id: &ObjectId) -> String {
-    let hex = hex::encode(id.digest());
-    let prefix: String = hex.chars().take(12).collect();
-    format!("{}:{prefix}", id.alg().name())
-}
-
-/// An error from before the undo was appended, naming the Snapshot `prepare`
-/// recorded, if any (Requirement 18.4).
-fn after_snapshot(snapshot: Option<&ObjectId>, error: CliError) -> CliError {
-    match snapshot {
-        Some(op) => CliError::RecordedThenFailed {
-            op: id_prefix(op),
-            source: Box::new(error),
-        },
-        None => error,
-    }
 }
 
 #[cfg(test)]

@@ -294,7 +294,8 @@ fn compute_duplicate(
     // Leave all existing branches untouched; point working_copy at the last
     // duplicated revision so conflicts appear in `ord resolve --list` and
     // `ord undo` restores the prior working copy and View in one step.
-    let next_view = View::new(last_created, view.branches().to_vec())?;
+    let next_view =
+        View::new_with_tags(last_created, view.branches().to_vec(), view.tags().to_vec())?;
     conflicted_paths.sort();
     conflicted_paths.dedup();
 

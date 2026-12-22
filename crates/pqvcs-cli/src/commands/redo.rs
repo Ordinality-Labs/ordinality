@@ -3,11 +3,11 @@
 use clap::Args;
 
 use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
-use crate::commands::undo::{
-    apply_undo_operation, id_prefix, load_view, working_copy_tree, UndoTargetKind,
-};
+use crate::commands::save::id_prefix;
+use crate::commands::undo::{apply_undo_operation, working_copy_tree, UndoTargetKind};
 use crate::commands::RunContext;
 use crate::error::CliError;
+use crate::helpers::load_view;
 
 /// Arguments of `ord redo`.
 #[derive(Debug, Args)]

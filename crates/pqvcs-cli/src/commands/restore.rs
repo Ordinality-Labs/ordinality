@@ -16,6 +16,7 @@ use pqvcs_keystore::KeyStore;
 use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::helpers::load_view;
 use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -25,7 +26,8 @@ use crate::wc::portable::fold_key;
 use crate::wc::state::Entry;
 use crate::wc::tree::{build_tree, flatten, EmptyDirs};
 
-use super::save::{paths_for_repo, print_snapshot_warnings, write_stdout};
+use super::integrate::load_change;
+use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
 use super::RunContext;
 
 /// Arguments of `ord restore`.
@@ -91,7 +93,11 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         time: SystemClock.now(),
     };
     let restored = repo.store().put(&restored_change.encode()?)?;
-    let next_view = View::new(restored.clone(), view.branches().to_vec())?;
+    let next_view = View::new_with_tags(
+        restored.clone(),
+        view.branches().to_vec(),
+        view.tags().to_vec(),
+    )?;
 
     checkout::begin(&repo, &plan.current.tree, &plan.target_tree)?;
     let op = record(
@@ -209,14 +215,6 @@ fn plan_restore(
         target_tree,
         resolved_paths,
     })
-}
-
-fn load_view(store: &dyn ObjectStore, id: &ObjectId) -> Result<View, CliError> {
-    Ok(View::decode(&store.get(id)?).map_err(KernelError::from)?)
-}
-
-fn load_change(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, CliError> {
-    Ok(Change::decode(&store.get(id)?).map_err(KernelError::from)?)
 }
 
 fn load_flat(
@@ -520,12 +518,6 @@ fn render_restore(paths: &[Vec<u8>], report: &CheckoutReport) -> String {
         out.push('\n');
     }
     out
-}
-
-fn id_prefix(id: &ObjectId) -> String {
-    let hex = hex::encode(id.digest());
-    let prefix: String = hex.chars().take(12).collect();
-    format!("{}:{prefix}", id.alg().name())
 }
 
 #[cfg(test)]

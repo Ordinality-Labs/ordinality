@@ -22,12 +22,13 @@ use clap::{Args, Subcommand};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, EntryKind, Tree};
+use pqvcs_kernel::history::{EntryKind, Tree};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::file_diff::match_lines;
 use super::file_search::{is_binary_content, PatternMatcher};
+use super::integrate::load_change;
 use super::log::{
     format_time, hex_prefix, io_err, open_index, prefix, print, warn_unreadable_key, Listing,
     CHANGE_PREFIX, HEX_PREFIX,
@@ -260,7 +261,7 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let names = tree_path::repo_names(repo.root(), ctx.work_dir(), &args.path)?;
     let idx = open_index(&repo)?;
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
-    let change = load_change(&repo, &rev_id)?;
+    let change = load_change(repo.store(), &rev_id)?;
 
     let Some((kind, target_id)) = tree_path::lookup(&repo, &change.tree, &names)? else {
         return Err(CliError::PathNotFound(join_names(&names)));
@@ -282,7 +283,7 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths)?;
     let idx = open_index(&repo)?;
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
-    let change = load_change(&repo, &rev_id)?;
+    let change = load_change(repo.store(), &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
 
     let matched_paths: Vec<&[u8]> = entries
@@ -317,7 +318,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths)?;
     let idx = open_index(&repo)?;
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
-    let change = load_change(&repo, &rev_id)?;
+    let change = load_change(repo.store(), &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
 
     let mut matches: Vec<(Vec<u8>, usize, Vec<u8>)> = Vec::new();
@@ -552,11 +553,6 @@ fn resolve_revision(
     revision: Option<&str>,
 ) -> Result<ObjectId, CliError> {
     revset::resolve(repo, idx, revision.unwrap_or("@"))
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    let bytes = repo.store().get(id)?;
-    Ok(Change::decode(&bytes).map_err(KernelError::from)?)
 }
 
 fn flatten_revision_tree(

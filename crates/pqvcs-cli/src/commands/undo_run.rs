@@ -22,6 +22,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::integrate::after_snapshot;
+use super::save::id_prefix;
 use crate::commands::agent::{changed_by_run_with_cache, resolve_run, run_end};
 use crate::commands::dry_run::run_dry_run;
 use crate::commands::save::print_snapshot_warnings;
@@ -29,6 +31,7 @@ use crate::commands::undo::UndoArgs;
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::helpers::{corrupt, load_change_from_store, load_view};
 use crate::keys::current_signer;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -244,7 +247,7 @@ fn prepare(
             load_view(store, current_view_id)?
         }
     };
-    let current_change = load_change(store, &current_view.working_copy)?;
+    let current_change = load_change_from_store(store, &current_view.working_copy)?;
 
     let mut plans = Vec::new();
     for path in &changed {
@@ -346,7 +349,7 @@ fn prepare(
 /// The root Tree Object_ID of a View.
 fn view_root_tree(store: &dyn ObjectStore, view_id: &ObjectId) -> Result<ObjectId, CliError> {
     let view = load_view(store, view_id)?;
-    let change = load_change(store, &view.working_copy)?;
+    let change = load_change_from_store(store, &view.working_copy)?;
     Ok(change.tree)
 }
 
@@ -559,14 +562,6 @@ fn next_collision(
     Ok(best)
 }
 
-fn load_view(store: &dyn ObjectStore, id: &ObjectId) -> Result<View, CliError> {
-    Ok(View::decode(&store.get(id)?).map_err(KernelError::from)?)
-}
-
-fn load_change(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, CliError> {
-    Ok(Change::decode(&store.get(id)?).map_err(KernelError::from)?)
-}
-
 fn load_flat(store: &dyn ObjectStore, tree: &ObjectId) -> Result<FlatTree, CliError> {
     let root = Tree::decode(&store.get(tree)?).map_err(KernelError::from)?;
     let mut flat = BTreeMap::new();
@@ -743,7 +738,11 @@ fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
         time: SystemClock.now(),
     };
     let revision = repo.store().put(&revision_change.encode()?)?;
-    let view = View::new(revision.clone(), prepared.current_view.branches().to_vec())?;
+    let view = View::new_with_tags(
+        revision.clone(),
+        prepared.current_view.branches().to_vec(),
+        prepared.current_view.tags().to_vec(),
+    )?;
     Ok(Target {
         tree,
         revision,
@@ -813,32 +812,6 @@ fn write_stdout(text: &str) -> Result<(), CliError> {
             path: PathBuf::from("<standard output>"),
             source,
         })
-}
-
-fn corrupt(position: usize) -> CliError {
-    KernelError::Corrupt {
-        index: u64::try_from(position).unwrap_or(u64::MAX),
-    }
-    .into()
-}
-
-/// The short form errors print for an Operation ID.
-fn id_prefix(id: &ObjectId) -> String {
-    let hex = hex::encode(id.digest());
-    let prefix: String = hex.chars().take(12).collect();
-    format!("{}:{prefix}", id.alg().name())
-}
-
-/// An error from before the undo was appended, naming the Snapshot the
-/// command's preparation recorded, if any (Requirement 18.4).
-fn after_snapshot(snapshot: Option<&ObjectId>, error: CliError) -> CliError {
-    match snapshot {
-        Some(op) => CliError::RecordedThenFailed {
-            op: id_prefix(op),
-            source: Box::new(error),
-        },
-        None => error,
-    }
 }
 
 #[cfg(test)]
@@ -966,7 +939,7 @@ mod tests {
         crate::wc::scan::snapshot(&f.repo, &mut f.idx, &f.device).unwrap();
 
         let root_view = load_view(f.repo.store(), f.idx.current_view().unwrap()).unwrap();
-        let root_change = load_change(f.repo.store(), &root_view.working_copy).unwrap();
+        let root_change = load_change_from_store(f.repo.store(), &root_view.working_copy).unwrap();
         let root_tree = Tree::decode(&f.repo.store().get(&root_change.tree).unwrap()).unwrap();
         let untouched_a_id = root_tree.get(b"untouched_a").unwrap().target.clone();
         let untouched_b_id = root_tree.get(b"untouched_b").unwrap().target.clone();

@@ -364,7 +364,8 @@ fn is_undoable_op(op: &IndexedOp) -> bool {
         | op_type::UNDO_RUN
         | op_type::REBASE
         | op_type::MERGE
-        | op_type::DUPLICATE => true,
+        | op_type::DUPLICATE
+        | op_type::TAG => true,
         op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
         _ => false,
     }
@@ -443,6 +444,7 @@ fn shape(t: u64) -> Option<Shape> {
         op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => {
             s(OutputCount::AtLeast(1), false, false, None)
         }
+        op_type::TAG => s(OutputCount::Exact(&[0]), false, false, None),
         _ => return None,
     })
 }
@@ -515,6 +517,7 @@ pub fn record(
     let view_id = store.put(&encoded_view)?;
     let named = std::iter::once(&view.working_copy)
         .chain(view.branches().iter().map(|(_, id)| id))
+        .chain(view.tags().iter().map(|(_, id)| id))
         .chain(created);
     for id in named {
         if !store.contains(id)? {

@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ørdinality — Action Log Inspector</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="workbench-shell" data-purpose="workbench-shell">
+    <!-- Topbar -->
+    <header class="topbar" data-purpose="workbench-topbar">
+      <div class="topbar-left">
+        <span class="wordmark">Ørdinality</span>
+        <span class="crumb-sep" aria-hidden="true">/</span>
+        <nav aria-label="Repository breadcrumb" class="breadcrumb">
+          <span class="repo-name">my-team/app-repo</span>
+          <span class="crumb-sep-muted" aria-hidden="true">/</span>
+          <span class="branch-badge">main</span>
+        </nav>
+      </div>
+      <div class="topbar-right">
+        <button
+          id="topbar-verify-btn"
+          class="status-badge-btn"
+          type="button"
+          data-purpose="offline-status-badge"
+          title="Jump to Offline Proof verification checklist"
+        >
+          <svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z"></path>
+          </svg>
+          <span id="topbar-verify-label">Offline Verified · #4092</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Three-Column 1280px Workbench -->
+    <main class="workbench-grid">
+      <!-- Left Rail (240px) -->
+      <aside class="left-rail" data-purpose="left-rail">
+        <section aria-label="Action filters" class="rail-section">
+          <h2 class="section-label">Filter Stream</h2>
+          <div class="filter-pills" id="filter-pills" role="group" aria-label="Actor filter">
+            <button class="filter-pill is-active" data-filter="all" aria-pressed="true" type="button">All</button>
+            <button class="filter-pill" data-filter="human" aria-pressed="false" type="button">Human</button>
+            <button class="filter-pill" data-filter="agent" aria-pressed="false" type="button">Agent</button>
+          </div>
+        </section>
+
+        <section aria-label="Delegation tree" class="rail-section rail-section-bordered">
+          <h2 class="section-label">Delegation Tree</h2>
+          <ul class="delegation-tree" id="delegation-tree">
+            <li>
+              <button class="tree-node" data-node="root" aria-pressed="false" type="button">
+                <span class="tree-node-root">Repo Root</span>
+              </button>
+            </li>
+            <li class="tree-indent-1">
+              <button class="tree-node" data-node="human:dan" aria-pressed="false" type="button">
+                <span>├─ Human: dan</span>
+              </button>
+            </li>
+            <li class="tree-indent-2">
+              <button class="tree-node tree-node-agent" data-node="agent:refactor-bot" aria-pressed="false" type="button">
+                <div class="tree-agent-header">
+                  <span class="tree-agent-name">agent:refactor-bot</span>
+                </div>
+                <div class="tree-agent-meta">Warrant #w-92 · TTL 42m</div>
+                <div class="tree-agent-scope" id="warrant-scope-chip">scope: src/auth/*</div>
+              </button>
+            </li>
+          </ul>
+        </section>
+      </aside>
+
+      <!-- Center Action Stream (460px) -->
+      <section class="center-stream" data-purpose="action-log-stream" aria-label="Action Log">
+        <div class="stream-header">
+          <h1 class="section-label">Action Log</h1>
+          <span class="stream-count" id="stream-count">3 events</span>
+        </div>
+
+        <div class="action-cards" id="action-cards">
+          <!-- Card #4092: Human Checkpoint -->
+          <article
+            class="action-card"
+            data-id="4092"
+            data-actor="human"
+            data-node="human:dan"
+            tabindex="0"
+            role="button"
+            aria-label="Inspect #4092 Human Checkpoint"
+            aria-current="false"
+          >
+            <div class="card-top">
+              <div class="card-badges">
+                <span class="card-id">#4092</span>
+                <span class="card-kind-badge">Human Checkpoint</span>
+              </div>
+              <span class="card-time tabular-nums">2m ago</span>
+            </div>
+            <p class="card-summary">
+              <span class="actor-human">dan</span> saved <span class="summary-strong">"Fix session cookie expiry check"</span>
+            </p>
+          </article>
+
+          <!-- Card #4091: Agent Run #8f2a (Selected by default) -->
+          <article
+            class="action-card is-selected"
+            data-id="4091"
+            data-actor="agent"
+            data-node="agent:refactor-bot"
+            tabindex="0"
+            role="button"
+            aria-label="Inspect #4091 Agent Run #8f2a"
+            aria-current="true"
+          >
+            <div class="card-top">
+              <div class="card-badges">
+                <span class="card-id">#4091</span>
+                <span class="card-kind-badge card-kind-agent" id="card-4091-badge">Agent Run #8f2a</span>
+              </div>
+              <span class="card-time tabular-nums">5m ago</span>
+            </div>
+            <p class="card-summary">
+              <span class="actor-agent">agent:refactor-bot</span> modified <span class="summary-mono">4 files in src/auth/</span>
+            </p>
+
+            <!-- Direct-Manipulation Undo Controls & Inline Dry-Run Panel -->
+            <div class="card-actions">
+              <div class="card-actions-row">
+                <button
+                  class="btn-primary"
+                  id="preview-undo-btn"
+                  type="button"
+                  aria-expanded="false"
+                  aria-controls="dry-run-panel"
+                >
+                  Preview Undo Run #8f2a
+                </button>
+                <span class="warrant-tag">Warrant #w-92</span>
+              </div>
+
+              <div class="dry-run-panel is-hidden" id="dry-run-panel" role="region" aria-label="Undo dry-run preview">
+                <div class="dry-run-header">
+                  <span class="dry-run-status" id="dry-run-status">Dry-run ready</span>
+                  <span class="dry-run-impact">2 files restored, #4092 preserved</span>
+                </div>
+                <ul class="dry-run-files" aria-label="Planned file operations">
+                  <li><span class="dry-run-op">revert</span><span>src/auth/token.rs</span></li>
+                  <li><span class="dry-run-op">revert</span><span>src/auth/session.rs</span></li>
+                  <li><span class="dry-run-op dry-run-op-keep">preserve</span><span>#4092 Human Checkpoint (untouched)</span></li>
+                </ul>
+                <div class="dry-run-controls">
+                  <button class="btn-confirm" id="confirm-undo-btn" type="button">
+                    Confirm ord undo --run 8f2a
+                  </button>
+                  <button class="btn-ghost" id="cancel-undo-btn" type="button">
+                    Dismiss
+                  </button>
+                </div>
+                <div class="undo-feedback is-hidden" id="undo-feedback" role="status" aria-live="polite">
+                  ✓ Executed: ord undo --run 8f2a (2 files restored, #4092 preserved)
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card #4090: .git Bridge Synced -->
+          <article
+            class="action-card"
+            data-id="4090"
+            data-actor="human"
+            data-node="root"
+            tabindex="0"
+            role="button"
+            aria-label="Inspect #4090 .git Bridge Synced"
+            aria-current="false"
+          >
+            <div class="card-top">
+              <div class="card-badges">
+                <span class="card-id">#4090</span>
+                <span class="card-kind-badge">.git Bridge Synced</span>
+              </div>
+              <span class="card-time tabular-nums">14m ago</span>
+            </div>
+            <p class="card-summary card-summary-muted">
+              Imported existing Git history alongside <span class="summary-mono-ink">.git</span>
+            </p>
+          </article>
+        </div>
+
+        <div class="empty-stream is-hidden" id="empty-stream">
+          <p>No action log events match the current filter.</p>
+          <button class="btn-ghost" id="reset-filters-btn" type="button">Reset filters</button>
+        </div>
+      </section>
+
+      <!-- Right Detail Inspector (520px+) -->
+      <section class="right-inspector" data-purpose="right-inspector-pane" aria-label="Action detail inspector">
+        <div class="inspector-header">
+          <div class="inspector-title-row">
+            <span class="inspector-id" id="inspector-action-id">#4091</span>
+            <h2 class="inspector-title" id="inspector-action-title">Agent Run #8f2a</h2>
+          </div>
+          <p class="inspector-subtitle" id="inspector-action-subtitle">
+            actor: agent:refactor-bot · warrant: #w-92 · 4 files in src/auth/
+          </p>
+        </div>
+
+        <div class="inspector-tabs" role="tablist" aria-label="Inspector views">
+          <button
+            class="inspector-tab is-active"
+            id="tab-btn-diffs"
+            data-tab="diffs"
+            role="tab"
+            aria-selected="true"
+            aria-controls="tab-diffs"
+            type="button"
+          >
+            File Diffs (2)
+          </button>
+          <button
+            class="inspector-tab"
+            id="tab-btn-proof"
+            data-tab="proof"
+            role="tab"
+            aria-selected="false"
+            aria-controls="tab-proof"
+            type="button"
+          >
+            Offline Proof
+          </button>
+          <button
+            class="inspector-tab"
+            id="tab-btn-warrant"
+            data-tab="warrant"
+            role="tab"
+            aria-selected="false"
+            aria-controls="tab-warrant"
+            type="button"
+          >
+            Warrant Scope
+          </button>
+        </div>
+
+        <!-- Tab 1: File Diffs -->
+        <div class="tab-panel" id="tab-diffs" role="tabpanel" aria-labelledby="tab-btn-diffs">
+          <div class="diff-file-switcher" id="diff-file-switcher" role="group" aria-label="Changed files"></div>
+
+          <div class="diff-card">
+            <div class="diff-card-header">
+              <span class="diff-filename" id="diff-filename">src/auth/token.rs</span>
+              <span class="diff-stats tabular-nums" id="diff-stats">+3 -2</span>
+            </div>
+            <div class="diff-scroll" id="diff-lines"></div>
+          </div>
+
+          <!-- Compact Offline Verification Checklist Summary -->
+          <div class="checklist-card">
+            <h3 class="section-label">Offline Verification Checklist</h3>
+            <dl class="checklist-dl">
+              <div class="checklist-row">
+                <dt>PCC Receipt Hash</dt>
+                <dd id="summary-pcc-hash">sha384:9f82c1e4...7b0a</dd>
+              </div>
+              <div class="checklist-row">
+                <dt>Ed25519 Signature Status</dt>
+                <dd class="text-cobalt" id="summary-sig-status">Valid (Local Keyring)</dd>
+              </div>
+              <div class="checklist-row checklist-row-last">
+                <dt>Local-Only Verification</dt>
+                <dd class="tabular-nums" id="summary-verified-at">2025-05-12T14:22:09Z</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+
+        <!-- Tab 2: Offline Proof -->
+        <div class="tab-panel is-hidden" id="tab-proof" role="tabpanel" aria-labelledby="tab-btn-proof">
+          <div class="checklist-card">
+            <div class="proof-card-top">
+              <div>
+                <h3 class="proof-title" id="proof-title">Cryptographic Receipt (#4091)</h3>
+                <p class="proof-desc">
+                  Verified locally with zero network calls using <code>ord proof verify</code>.
+                </p>
+              </div>
+              <button class="btn-outline" id="reverify-proof-btn" type="button">
+                Run ord proof verify
+              </button>
+            </div>
+
+            <dl class="checklist-dl proof-dl">
+              <div class="checklist-row">
+                <dt>PCC Receipt Hash</dt>
+                <dd id="proof-pcc-hash">sha384:9f82c1e4...7b0a</dd>
+              </div>
+              <div class="checklist-row">
+                <dt>Ed25519 Signature Status</dt>
+                <dd class="text-cobalt" id="proof-sig-status">Valid (Local Keyring)</dd>
+              </div>
+              <div class="checklist-row">
+                <dt>Local-Only Verification Timestamp</dt>
+                <dd class="tabular-nums" id="proof-verified-at">2025-05-12T14:22:09Z</dd>
+              </div>
+              <div class="checklist-row">
+                <dt>Verification Command</dt>
+                <dd id="proof-cli-cmd">ord proof verify .ord/proofs/4091.ocp --json</dd>
+              </div>
+              <div class="checklist-row">
+                <dt>Root Hash</dt>
+                <dd id="proof-root-hash">0x8f2a99c01b4e7d22a10f</dd>
+              </div>
+              <div class="checklist-row checklist-row-last">
+                <dt>Parent Checkpoint</dt>
+                <dd id="proof-parent">#4090 (.git Bridge)</dd>
+              </div>
+            </dl>
+
+            <div class="proof-run-status is-hidden" id="proof-run-status" role="status" aria-live="polite"></div>
+          </div>
+        </div>
+
+        <!-- Tab 3: Warrant Scope -->
+        <div class="tab-panel is-hidden" id="tab-warrant" role="tabpanel" aria-labelledby="tab-btn-warrant">
+          <div class="checklist-card">
+            <div class="proof-card-top">
+              <div>
+                <h3 class="proof-title" id="warrant-title">Warrant #w-92</h3>
+                <p class="proof-desc" id="warrant-desc">
+                  Explicit scoped authorization binding agent mutations to declared paths.
+                </p>
+              </div>
+              <button class="btn-outline" id="filter-by-warrant-btn" type="button">
+                Filter by actor
+              </button>
+            </div>
+
+            <dl class="checklist-dl proof-dl">
+              <div class="checklist-row">
+                <dt>Delegated By</dt>
+                <dd id="warrant-delegated-by">Human: dan</dd>
+              </div>
+              <div class="checklist-row">
+                <dt>Assignee</dt>
+                <dd class="text-cobalt" id="warrant-assignee">agent:refactor-bot</dd>
+              </div>
+              <div class="checklist-row">
+                <dt>Allowed Paths</dt>
+                <dd id="warrant-paths">src/auth/*</dd>
+              </div>
+              <div class="checklist-row checklist-row-last">
+                <dt>TTL Remaining</dt>
+                <dd class="tabular-nums" id="warrant-ttl">42m</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="workbench.js"></script>
+</body>
+</html>

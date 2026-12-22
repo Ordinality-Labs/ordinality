@@ -55,7 +55,7 @@ enum MergeOutcomePlan {
     Apply {
         old_wc_tree: ObjectId,
         new_wc_tree: ObjectId,
-        next_view: View,
+        next_view: Box<View>,
         created: Vec<ObjectId>,
         summary: String,
         conflicted_paths: Vec<Vec<u8>>,
@@ -253,7 +253,8 @@ fn compute_merge(
                         branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
                         branches.push((branch, theirs.clone()));
                     }
-                    let next_view = View::new(next_wc_id.clone(), branches)?;
+                    let next_view =
+                        View::new_with_tags(next_wc_id.clone(), branches, view.tags().to_vec())?;
                     let summary = if dry_run {
                         format!("would fast-forward to {}\n", rev_prefix(theirs))
                     } else {
@@ -262,7 +263,7 @@ fn compute_merge(
                     return Ok(MergeOutcomePlan::Apply {
                         old_wc_tree: wc_change.tree,
                         new_wc_tree: theirs_change.tree,
-                        next_view,
+                        next_view: Box::new(next_view),
                         created: vec![next_wc_id],
                         summary,
                         conflicted_paths: Vec::new(),
@@ -337,7 +338,7 @@ fn compute_merge(
         branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
         branches.push((branch, merge_id.clone()));
     }
-    let next_view = View::new(next_wc_id.clone(), branches)?;
+    let next_view = View::new_with_tags(next_wc_id.clone(), branches, view.tags().to_vec())?;
 
     let verb = if dry_run { "would merge" } else { "merged" };
     let mut summary = format!(
@@ -355,7 +356,7 @@ fn compute_merge(
     Ok(MergeOutcomePlan::Apply {
         old_wc_tree: wc_change.tree,
         new_wc_tree: acc_tree,
-        next_view,
+        next_view: Box::new(next_view),
         created: vec![merge_id, next_wc_id],
         summary,
         conflicted_paths,
