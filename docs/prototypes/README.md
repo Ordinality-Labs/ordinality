@@ -1,8 +1,19 @@
-# Ordinality 1280px Core Workflow Prototype Suite
+# Ordinality 1280px Web & Core Workflow Prototypes
 
-Self-contained, zero-dependency desktop interactive prototypes for core `ord` CLI workflows, built on the flat Ordinality Engineering Workbench token system (`#F8FAFC` canvas, `#FFFFFF` panels, `1px #E2E8F0` hairlines, `#0F172A` ink, `#2151DA` active accents).
+Zero-clutter 1280px HTML prototypes for Ordinality, standardized on the flat Ordinality Engineering Workbench token system:
 
-## Covered Core Views (5/5)
+- Flat `#F8FAFC` canvas with opaque `#FFFFFF` panels
+- Crisp `1px #E2E8F0` hairline borders (zero gradients, drop shadows, blur overlays, or pulsing animations)
+- High-contrast `#0F172A` ink and `#2151DA` primary accent
+- Post-migration `ord` CLI naming matching `crates/pqvcs-cli/src/main.rs` (`ord init`, `ord status`, `ord save`, `ord undo --run`, `ord log`, `ord proof verify`, `ord git sync`)
+
+## Marketing & Onboarding Screens
+
+- `Home.html`, `HowItWorks.html`, `TryIt.html`: Static 1280px zero-clutter screens for landing, architecture walkthrough, and quickstart commands.
+
+## Core Workflow Prototype Suite (`index.html`) — Covered Core Views (5/5)
+
+Self-contained, zero-dependency desktop interactive prototype suite (`index.html`, `styles.css`, `fixtures.js`, `app.js`) covering core `ord` CLI workflows:
 
 1. **Action Log (`#action-log`)**: Chronological `ord log` history with actor filtering (`Human`, `Agent Runs`, `Git Bridge`), touched-path inspection, proof jump links, and `ord undo --dry-run` preview.
 2. **Conflict Resolver (`#conflict-resolver`)**: 3-way `ord resolve --3way` workbench with conflict queue (`220px`), split `Base | Ours | Theirs` comparison, per-hunk `Keep Ours` / `Keep Theirs` / `Combine Both` actions, editable `Resolved Output Preview`, and inline `ord proof verify --offline` receipt pane (`340px`).
@@ -18,11 +29,17 @@ Open `docs/prototypes/index.html` directly in a browser or serve locally:
 python3 -m http.server 8765 --directory docs/prototypes
 ```
 
-Run the static prototype hygiene and coverage audit:
+## Validation
+
+Run the automated zero-clutter, CLI naming, and core workflow coverage audit gate:
 
 ```sh
 python3 docs/prototypes/prototype_audit.py
+python3 docs/prototypes/prototype_audit.py --json
+python3 -m unittest docs/prototypes/test_prototype_audit.py
 ```
+
+The gate asserts `TOTAL: clutter=0, legacy_sor=0` and `5/5` (`100.0%`) core view coverage, failing with a non-zero exit code if decorative clutter, legacy CLI naming, or unshipped/unverified claims are reintroduced.
 
 ## Local-First Preview Scope
 

@@ -314,6 +314,26 @@ class CiScopeTest(unittest.TestCase):
                         },
                     )
 
+        for path in (
+            "scripts/ci-runner/Containerfile",
+            "scripts/ci-runner/entrypoint.sh",
+            "scripts/ci-runner/run.sh",
+            "scripts/ci-runner/runner_staleness.py",
+            "scripts/ci-runner/warm-cache.sh",
+        ):
+            for mode in ("check", "codeql"):
+                with self.subTest(ci_runner_path=path, mode=mode):
+                    self.assertEqual(
+                        self.run_classify_stdin(f"{path}\n", mode=mode),
+                        {
+                            "rust": "false",
+                            "deps": "false",
+                            "actions": "false",
+                            "action_pins": "false",
+                            "automation": "true",
+                        },
+                    )
+
     def test_classify_stdin_newly_classified_automation_paths(self) -> None:
         cases = (
             (
@@ -1466,6 +1486,233 @@ elif "files" in payload:
                         step_lines,
                         f"{job_name} Classify changed paths step missing: {expected}",
                     )
+
+    def test_check_workflow_runs_linux_automation_in_parallel_with_linux_scope(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        def job_body(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            return match.group(1)
+
+        scope_body = job_body("linux_scope")
+        for omitted_step in (
+            "Test worker helpers",
+            "Test M8 lab harness",
+            "Check M4 review risks",
+        ):
+            self.assertNotIn(
+                omitted_step,
+                scope_body,
+                f"linux_scope must not run {omitted_step!r}",
+            )
+        self.assertIn("fetch-depth: 1", scope_body)
+        self.assertNotIn(
+            "fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}",
+            scope_body,
+        )
+
+        auto_body = job_body("linux_automation")
+        auto_lines = {line.strip() for line in auto_body.splitlines()}
+        self.assertIn("name: check (linux automation)", auto_lines)
+        self.assertIn("runs-on: ubuntu-latest", auto_lines)
+        self.assertIn("timeout-minutes: 5", auto_lines)
+        self.assertIn(
+            "if: github.event_name != 'pull_request' || github.event.pull_request.draft != true",
+            auto_lines,
+        )
+        self.assertIsNone(
+            re.search(r"^    needs:", auto_body, flags=re.MULTILINE),
+            "linux_automation must not declare needs so it runs in parallel with linux_scope",
+        )
+        self.assertIn(
+            "fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}",
+            auto_lines,
+        )
+        self.assertIn("- name: Test worker helpers", auto_lines)
+        self.assertIn("run: python3 -m unittest discover -s scripts/automation", auto_lines)
+        self.assertIn("- name: Test M8 lab harness", auto_lines)
+        self.assertIn(
+            "run: python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'",
+            auto_lines,
+        )
+
+        review_step = re.search(
+            r"^      - name: Check M4 review risks\n(.*?)(?=^      - |\Z)",
+            auto_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(review_step, "missing Check M4 review risks step in linux_automation")
+        assert review_step is not None
+        review_lines = {line.strip() for line in review_step.group(1).splitlines()}
+        self.assertIn("if: github.event_name == 'pull_request'", review_lines)
+        self.assertIn(
+            'python3 scripts/automation/review_check.py --base HEAD^1 --head HEAD >> "$GITHUB_STEP_SUMMARY"',
+            review_lines,
+        )
+
+        linux_body = job_body("linux")
+        needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
+        self.assertIsNotNone(needs_match, "missing needs list in linux job")
+        assert needs_match is not None
+        needs_jobs = [item.strip() for item in needs_match.group(1).split(",")]
+        self.assertIn("linux_automation", needs_jobs)
+        self.assertIn(
+            "LINUX_AUTOMATION_RESULT: ${{ needs.linux_automation.result }}",
+            {line.strip() for line in linux_body.splitlines()},
+        )
+
+        gate_run_match = re.search(
+            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
+            linux_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(gate_run_match, "missing Require Linux checks to pass run script")
+        assert gate_run_match is not None
+        gate_script = "\n".join(
+            line[10:] if line.startswith(" " * 10) else line
+            for line in gate_run_match.group(1).splitlines()
+        )
+
+        cases = [
+            # (label, env_overrides, expected_rc, expected_verify)
+            (
+                "draft_pr_skips_automation_and_rust",
+                {
+                    "LINUX_SCOPE_RESULT": "success",
+                    "LINUX_SCOPE_SKIP": "true",
+                    "LINUX_SCOPE_RUST": "",
+                    "LINUX_AUTOMATION_RESULT": "skipped",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                },
+                0,
+                "verify=false",
+            ),
+            (
+                "non_rust_ready_pr_passes_when_automation_succeeds",
+                {
+                    "LINUX_SCOPE_RESULT": "success",
+                    "LINUX_SCOPE_SKIP": "false",
+                    "LINUX_SCOPE_RUST": "false",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                },
+                0,
+                "verify=false",
+            ),
+            (
+                "non_rust_ready_pr_fails_when_automation_fails",
+                {
+                    "LINUX_SCOPE_RESULT": "success",
+                    "LINUX_SCOPE_SKIP": "false",
+                    "LINUX_SCOPE_RUST": "false",
+                    "LINUX_AUTOMATION_RESULT": "failure",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
+            (
+                "non_rust_ready_pr_fails_when_automation_cancelled",
+                {
+                    "LINUX_SCOPE_RESULT": "success",
+                    "LINUX_SCOPE_SKIP": "false",
+                    "LINUX_SCOPE_RUST": "false",
+                    "LINUX_AUTOMATION_RESULT": "cancelled",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
+            (
+                "non_rust_ready_pr_fails_when_automation_skipped",
+                {
+                    "LINUX_SCOPE_RESULT": "success",
+                    "LINUX_SCOPE_SKIP": "false",
+                    "LINUX_SCOPE_RUST": "false",
+                    "LINUX_AUTOMATION_RESULT": "skipped",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
+            (
+                "rust_ready_pr_passes_when_all_succeed",
+                {
+                    "LINUX_SCOPE_RESULT": "success",
+                    "LINUX_SCOPE_SKIP": "false",
+                    "LINUX_SCOPE_RUST": "true",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "success",
+                    "LINUX_STATIC_RESULT": "success",
+                    "LINUX_SECONDARY_RESULT": "success",
+                    "LINUX_SHARD_RESULT": "success",
+                },
+                0,
+                "verify=true",
+            ),
+            (
+                "rust_ready_pr_fails_when_automation_fails",
+                {
+                    "LINUX_SCOPE_RESULT": "success",
+                    "LINUX_SCOPE_SKIP": "false",
+                    "LINUX_SCOPE_RUST": "true",
+                    "LINUX_AUTOMATION_RESULT": "failure",
+                    "LINUX_BUILD_RESULT": "success",
+                    "LINUX_STATIC_RESULT": "success",
+                    "LINUX_SECONDARY_RESULT": "success",
+                    "LINUX_SHARD_RESULT": "success",
+                },
+                1,
+                None,
+            ),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, env_overrides, expected_rc, expected_verify in cases:
+                with self.subTest(case=label):
+                    gh_output = Path(tmp) / f"{label}.out"
+                    gh_output.write_text("", encoding="utf-8")
+                    env = os.environ.copy()
+                    env.update(env_overrides)
+                    env["GITHUB_OUTPUT"] = str(gh_output)
+                    proc = subprocess.run(
+                        ["bash", "-e", "-c", gate_script],
+                        env=env,
+                        text=True,
+                        capture_output=True,
+                        check=False,
+                    )
+                    self.assertEqual(
+                        proc.returncode,
+                        expected_rc,
+                        f"{label}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
+                    )
+                    output_text = gh_output.read_text(encoding="utf-8").strip()
+                    if expected_verify is None:
+                        self.assertEqual(output_text, "")
+                    else:
+                        self.assertEqual(output_text, expected_verify)
 
     def test_codeql_workflow_scope_job_passes_push_env_inputs(self) -> None:
         workflow_text = CODEQL_WORKFLOW.read_text(encoding="utf-8")
