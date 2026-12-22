@@ -405,7 +405,8 @@ fn write_and_place(
     verify_artifact(&written, &mut BufReader::new(input), &opts)?;
 
     if args.force {
-        fs::rename(tmp, &p.out).map_err(|source| io_error(&p.out, source))?;
+        pqvcs_kernel::atomic_rename::rename_with_retry(tmp, &p.out)
+            .map_err(|source| io_error(&p.out, source))?;
     } else {
         match fs::hard_link(tmp, &p.out) {
             Ok(()) => {}
