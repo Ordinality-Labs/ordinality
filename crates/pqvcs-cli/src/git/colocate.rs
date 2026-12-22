@@ -239,7 +239,9 @@ fn ensure_dot_git_for_colocate(git: &Git, root: &Path, dot_git: &Path) -> Result
             ".git is a file (a linked worktree or a submodule)",
         )),
         Ok(_) => Err(CliError::NotColocatable(".git is not a directory")),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => git.init(&[], root),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            git.init(&[OsStr::new("-b"), OsStr::new("main")], root)
+        }
         Err(source) => Err(io_err(dot_git, source)),
     }
 }
