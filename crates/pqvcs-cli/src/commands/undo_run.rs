@@ -445,7 +445,7 @@ fn try_merge_text_entries(
     }
     match merge::merge_text(&cur_bytes, &aft_bytes, &bef_bytes) {
         MergeOutcome::Clean(merged) => Ok(Some(merged)),
-        MergeOutcome::Conflict(_) => Ok(None),
+        MergeOutcome::Conflict { .. } => Ok(None),
     }
 }
 

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Component, Path, PathBuf};
 
 use clap::{ArgGroup, Args, ValueEnum};
@@ -11,7 +11,9 @@ use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{check_entry_name, Change, Conflict, EntryKind, Tree, View};
+use pqvcs_kernel::history::{
+    check_entry_name, Change, Conflict, ConflictOrigin, EntryKind, Tree, View,
+};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -48,33 +50,42 @@ pub enum ConflictSideArg {
 }
 
 impl ConflictSideArg {
-    fn as_str(self) -> &'static str {
+    fn label_for_origin(self, origin: ConflictOrigin) -> &'static str {
+        let (cur, base, oth) = conflict::side_labels(origin);
         match self {
-            Self::Current => "current",
-            Self::After => "after",
-            Self::Before => "before",
+            Self::Current => cur,
+            Self::After => base,
+            Self::Before => oth,
         }
     }
 }
+
+/// Default number of surrounding context lines shown around each diff3 conflict
+/// hunk in `ord resolve --show` and the interactive wizard preview.
+const PREVIEW_CONTEXT_LINES: usize = 3;
 
 /// Arguments of `ord resolve`.
 #[derive(Debug, Args)]
 #[command(group(
     ArgGroup::new("mode")
-        .required(true)
-        .args(["list", "extract", "take", "mark_resolved", "tool"])
+        .required(false)
+        .args(["list", "show", "extract", "take", "mark_resolved", "tool"])
 ))]
 pub struct ResolveArgs {
-    /// List all conflicted paths with their conflict kind and sides.
-    #[arg(long, conflicts_with_all = ["extract", "side", "take", "mark_resolved", "tool", "all", "paths"])]
+    /// List all conflicted paths with their conflict kind, hunk counts, and sides.
+    #[arg(long, conflicts_with_all = ["show", "extract", "side", "take", "mark_resolved", "tool", "all", "paths"])]
     pub list: bool,
+
+    /// Show bounded inline diff3 conflict hunks (or non-text summaries) for conflicted paths.
+    #[arg(long, conflicts_with_all = ["list", "extract", "side", "take", "mark_resolved", "tool"])]
+    pub show: bool,
 
     /// Write one side of a conflicted path to this destination without changing repository state.
     #[arg(
         long,
         value_name = "DEST",
         requires = "side",
-        conflicts_with_all = ["take", "mark_resolved", "tool", "all"]
+        conflicts_with_all = ["list", "show", "take", "mark_resolved", "tool", "all"]
     )]
     pub extract: Option<PathBuf>,
 
@@ -83,22 +94,24 @@ pub struct ResolveArgs {
     pub side: Option<ConflictSideArg>,
 
     /// Resolve the given conflicted paths by taking this side.
-    #[arg(long, value_enum, conflicts_with_all = ["extract", "side", "mark_resolved", "tool"])]
+    #[arg(long, value_enum, conflicts_with_all = ["list", "show", "extract", "side", "mark_resolved", "tool"])]
     pub take: Option<ConflictSideArg>,
 
     /// Resolve the given conflicted paths using their current on-disk state.
-    #[arg(long, conflicts_with_all = ["extract", "side", "take", "tool"])]
+    #[arg(long, conflicts_with_all = ["list", "show", "extract", "side", "take", "tool"])]
     pub mark_resolved: bool,
 
     /// Allow --mark-resolved when a text file still contains Ordinality conflict markers.
     #[arg(long, requires = "mark_resolved")]
     pub allow_markers: bool,
 
-    /// Launch an external 3-way merge tool (presets: vimdiff, meld, kdiff3, code, smerge, opendiff; or custom/env via $ORD_MERGETOOL).
+    /// Launch an external 3-way merge tool (defaults to configured mergetool, $ORD_MERGETOOL, or installed preset in PATH).
     #[arg(
         long,
         value_name = "TOOL",
-        conflicts_with_all = ["extract", "side", "take", "mark_resolved"]
+        num_args = 0..=1,
+        default_missing_value = "",
+        conflicts_with_all = ["list", "show", "extract", "side", "take", "mark_resolved"]
     )]
     pub tool: Option<String>,
 
@@ -118,6 +131,9 @@ pub struct ResolveArgs {
 pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.list {
         return list_conflicts(ctx);
+    }
+    if args.show {
+        return show_conflicts(ctx, args.all, &args.paths);
     }
     if let (Some(dest), Some(side)) = (&args.extract, args.side) {
         return extract_side(ctx, dest, side, &args.paths);
@@ -142,12 +158,34 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             },
         );
     }
-    if let Some(tool) = args.tool.as_deref() {
-        return apply_tool_workflow(ctx, args.force, args.all, &args.paths, tool);
+    if let Some(raw_tool) = args.tool.as_deref() {
+        let (explicit_tool, effective_paths) =
+            disambiguate_tool_arg(raw_tool, args.all, &args.paths);
+        return apply_tool_workflow(ctx, args.force, args.all, &effective_paths, explicit_tool);
     }
-    Err(CliError::Resolve(
-        "choose one of --list, --extract, --take, --mark-resolved, or --tool".to_owned(),
-    ))
+    resolve_interactive(ctx, args.force, &args.paths)
+}
+
+/// Disambiguates `ord resolve --tool <path>` from `ord resolve --tool <TOOL> <path>`.
+///
+/// With `num_args = 0..=1`, clap consumes the first token after `--tool` as its
+/// value. When `--all` is not set, `paths` is empty, and the captured token is
+/// not a known merge tool selector (`PRESET_NAMES`, `custom`, or `env`), that
+/// token is treated as the conflicted path and the merge tool is resolved from
+/// config, `$ORD_MERGETOOL`, or `PATH`.
+fn disambiguate_tool_arg<'a>(
+    raw_tool: &'a str,
+    all: bool,
+    paths: &[PathBuf],
+) -> (Option<&'a str>, Vec<PathBuf>) {
+    let trimmed = raw_tool.trim();
+    if trimmed.is_empty() {
+        return (None, paths.to_vec());
+    }
+    if !all && paths.is_empty() && !mergetool::is_valid_tool_selector(trimmed) {
+        return (None, vec![PathBuf::from(raw_tool)]);
+    }
+    (Some(trimmed), paths.to_vec())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,43 +210,562 @@ struct WorkingCopy {
 }
 
 struct PreparedResolution {
-    resolved_paths: Vec<Vec<u8>>,
+    resolved_entries: Vec<(Vec<u8>, String)>,
     current: Change,
     next_view: View,
     resolved_id: ObjectId,
     target_tree: ObjectId,
 }
 
-fn list_conflicts(ctx: &RunContext) -> Result<(), CliError> {
+fn format_conflict_entry(
+    path: &[u8],
+    summary: &conflict::ConflictSummary,
+    modified: bool,
+) -> String {
+    let status = if modified { " (modified on disk)" } else { "" };
+    let (cur_label, base_label, oth_label) = conflict::side_labels(summary.origin);
+    let cur_prefix = format!("{cur_label}:");
+    let base_prefix = format!("{base_label}:");
+    let oth_prefix = format!("{oth_label}:");
+    let kind_desc = match conflict::origin_label(summary.origin) {
+        Some(origin) => format!("{}, {origin}", summary.kind.as_str()),
+        None => summary.kind.as_str().to_owned(),
+    };
+    let mut out = format!("{} [{kind_desc}]{status}\n", escape(path));
+    if let Some(hunks) = summary.hunk_count {
+        let word = if hunks == 1 { "hunk" } else { "hunks" };
+        out.push_str(&format!("  hunks:   {hunks} conflicting {word}\n"));
+    }
+    out.push_str(&format!(
+        "  {cur_prefix:<8} {}\n  {base_prefix:<8} {}\n  {oth_prefix:<8} {}\n",
+        summary.current.render_detailed(),
+        summary.after.render_detailed(),
+        summary.before.render_detailed(),
+    ));
+    out
+}
+
+fn render_conflict_list(ctx: &RunContext, raw_paths: &[PathBuf]) -> Result<String, CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let (idx, _) = OpIndex::open(&repo)?;
     let wc = load_working_copy(&repo, &idx)?;
     let conflicts = conflict_entries(&wc.flat);
     if conflicts.is_empty() {
-        return write_stdout("no conflicts\n");
+        return Ok("no conflicts\n".to_owned());
     }
+    let target_paths = if raw_paths.is_empty() {
+        conflicts.keys().cloned().collect::<Vec<_>>()
+    } else {
+        let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
+        let case_insensitive = repo.config().case_insensitive;
+        let mut out = Vec::with_capacity(paths.len());
+        let mut seen = BTreeSet::new();
+        for req in &paths {
+            let resolved = resolve_conflict_path(&conflicts, req, case_insensitive)?;
+            if seen.insert(resolved.clone()) {
+                out.push(resolved);
+            }
+        }
+        out
+    };
     let wc_state = WcState::load(&repo)?;
     let mut out = String::new();
-    for (path, entry) in conflicts {
+    for path in target_paths {
+        let Some(entry) = conflicts.get(&path) else {
+            continue;
+        };
         let conflict = load_conflict(&repo, &entry.target)?;
         let summary = conflict::summarize(repo.store(), &conflict)?;
         let modified = is_conflict_modified_on_disk(&repo, &wc_state, &path, &conflict)?;
-        let status = if modified { " (modified on disk)" } else { "" };
-        let (cur_label, base_label, oth_label) = conflict::side_labels(summary.origin);
-        let cur_prefix = format!("{cur_label}:");
-        let base_prefix = format!("{base_label}:");
-        let oth_prefix = format!("{oth_label}:");
+        out.push_str(&format_conflict_entry(&path, &summary, modified));
+    }
+    Ok(out)
+}
+
+fn list_conflicts(ctx: &RunContext) -> Result<(), CliError> {
+    let out = render_conflict_list(ctx, &[])?;
+    write_stdout(&out)
+}
+
+fn resolve_interactive(
+    ctx: &RunContext,
+    force: bool,
+    raw_paths: &[PathBuf],
+) -> Result<(), CliError> {
+    let is_tty = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
+    resolve_interactive_in(ctx, force, raw_paths, &mut input, &mut output, is_tty)
+}
+
+fn write_out(output: &mut dyn Write, text: &str) -> Result<(), CliError> {
+    output
+        .write_all(text.as_bytes())
+        .and_then(|()| output.flush())
+        .map_err(|source| CliError::Io {
+            path: PathBuf::from("<standard output>"),
+            source,
+        })
+}
+
+fn wizard_prompt(origin: ConflictOrigin) -> String {
+    let (cur, base, oth) = conflict::side_labels(origin);
+    match origin {
+        ConflictOrigin::UndoRun => format!(
+            "Action [p=preview, c={cur}, a={base}, t={oth}, m=mergetool, r=mark-resolved, s=skip, q=quit]: "
+        ),
+        ConflictOrigin::Merge | ConflictOrigin::Rebase => format!(
+            "Action [p=preview, o={cur}, b={base}, t={oth}, m=mergetool, r=mark-resolved, s=skip, q=quit]: "
+        ),
+    }
+}
+
+struct WizardFileSnapshot {
+    conflict_id: ObjectId,
+    summary: conflict::ConflictSummary,
+    modified: bool,
+}
+
+fn load_wizard_file_snapshot(
+    ctx: &RunContext,
+    path: &[u8],
+) -> Result<Option<WizardFileSnapshot>, CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let (idx, _) = OpIndex::open(&repo)?;
+    let wc = load_working_copy(&repo, &idx)?;
+    let Some(entry) = wc.flat.get(path).filter(|e| e.kind == EntryKind::Conflict) else {
+        return Ok(None);
+    };
+    let conflict_id = entry.target.clone();
+    let conflict = load_conflict(&repo, &conflict_id)?;
+    let summary = conflict::summarize(repo.store(), &conflict)?;
+    let wc_state = WcState::load(&repo)?;
+    let modified = is_conflict_modified_on_disk(&repo, &wc_state, path, &conflict)?;
+    Ok(Some(WizardFileSnapshot {
+        conflict_id,
+        summary,
+        modified,
+    }))
+}
+
+fn load_wizard_preview(ctx: &RunContext, path: &[u8]) -> Result<String, CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let (idx, _) = OpIndex::open(&repo)?;
+    let wc = load_working_copy(&repo, &idx)?;
+    let Some(entry) = wc.flat.get(path).filter(|e| e.kind == EntryKind::Conflict) else {
+        return Ok(format!("{} is no longer conflicted\n", escape(path)));
+    };
+    let conflict = load_conflict(&repo, &entry.target)?;
+    conflict::render_preview(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)
+}
+
+fn resolve_interactive_in(
+    ctx: &RunContext,
+    force: bool,
+    raw_paths: &[PathBuf],
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+    is_tty: bool,
+) -> Result<(), CliError> {
+    if !is_tty {
+        let list = render_conflict_list(ctx, raw_paths)?;
+        return write_out(output, &list);
+    }
+
+    // Load the deterministic list of conflicted paths under LockMode::Read and
+    // drop the repository handle before interacting with the user.
+    let target_paths = {
+        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let (idx, _) = OpIndex::open(&repo)?;
+        let wc = load_working_copy(&repo, &idx)?;
+        let conflicts = conflict_entries(&wc.flat);
+        if conflicts.is_empty() {
+            return write_out(output, "no conflicts\n");
+        }
+        if raw_paths.is_empty() {
+            conflicts.keys().cloned().collect::<Vec<_>>()
+        } else {
+            let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
+            let case_insensitive = repo.config().case_insensitive;
+            let mut out = Vec::with_capacity(paths.len());
+            let mut seen = BTreeSet::new();
+            for req in &paths {
+                let resolved = resolve_conflict_path(&conflicts, req, case_insensitive)?;
+                if seen.insert(resolved.clone()) {
+                    out.push(resolved);
+                }
+            }
+            out
+        }
+    };
+
+    let total = target_paths.len();
+    let mut resolved_count = 0usize;
+    let mut skipped_count = 0usize;
+
+    for (index, path) in target_paths.iter().enumerate() {
+        let Some(snapshot) = load_wizard_file_snapshot(ctx, path)? else {
+            write_out(
+                output,
+                &format!("{} is already resolved; skipping\n", escape(path)),
+            )?;
+            continue;
+        };
+
+        let header = format!(
+            "[{}/{}] {}",
+            index.saturating_add(1),
+            total,
+            format_conflict_entry(path, &snapshot.summary, snapshot.modified),
+        );
+        write_out(output, &header)?;
+
+        let prompt = wizard_prompt(snapshot.summary.origin);
+        loop {
+            write_out(output, &prompt)?;
+            let mut line = String::new();
+            let read_bytes = input.read_line(&mut line).map_err(|source| CliError::Io {
+                path: PathBuf::from("<standard input>"),
+                source,
+            })?;
+            if read_bytes == 0 {
+                write_out(
+                    output,
+                    &format!("\nquit: {resolved_count} resolved, {skipped_count} skipped\n"),
+                )?;
+                return Ok(());
+            }
+
+            let choice = line.trim().to_ascii_lowercase();
+            match choice.as_str() {
+                "p" | "preview" => {
+                    let preview = load_wizard_preview(ctx, path)?;
+                    write_out(output, &preview)?;
+                }
+                "o" | "ours" | "c" | "current" => {
+                    let (how, report) = commit_wizard_resolution(
+                        ctx,
+                        force,
+                        path,
+                        &snapshot.conflict_id,
+                        ResolutionMode::Take(ConflictSideArg::Current),
+                    )?;
+                    let rendered = render_resolved(&[(path.clone(), how)], Some(&report));
+                    write_out(output, &rendered)?;
+                    resolved_count = resolved_count.saturating_add(1);
+                    break;
+                }
+                "b" | "base" | "a" | "after" => {
+                    let (how, report) = commit_wizard_resolution(
+                        ctx,
+                        force,
+                        path,
+                        &snapshot.conflict_id,
+                        ResolutionMode::Take(ConflictSideArg::After),
+                    )?;
+                    let rendered = render_resolved(&[(path.clone(), how)], Some(&report));
+                    write_out(output, &rendered)?;
+                    resolved_count = resolved_count.saturating_add(1);
+                    break;
+                }
+                "t" | "theirs" | "before" | "other" => {
+                    let (how, report) = commit_wizard_resolution(
+                        ctx,
+                        force,
+                        path,
+                        &snapshot.conflict_id,
+                        ResolutionMode::Take(ConflictSideArg::Before),
+                    )?;
+                    let rendered = render_resolved(&[(path.clone(), how)], Some(&report));
+                    write_out(output, &rendered)?;
+                    resolved_count = resolved_count.saturating_add(1);
+                    break;
+                }
+                "r" | "resolve" | "mark-resolved" => {
+                    match commit_wizard_resolution(
+                        ctx,
+                        force,
+                        path,
+                        &snapshot.conflict_id,
+                        ResolutionMode::MarkResolved {
+                            allow_markers: false,
+                        },
+                    ) {
+                        Ok((how, report)) => {
+                            let rendered = render_resolved(&[(path.clone(), how)], Some(&report));
+                            write_out(output, &rendered)?;
+                            resolved_count = resolved_count.saturating_add(1);
+                            break;
+                        }
+                        Err(err) => {
+                            if is_conflict_changed_error(&err) {
+                                return Err(err);
+                            }
+                            write_out(output, &format!("error: {err}\n"))?;
+                        }
+                    }
+                }
+                "m" | "mergetool" | "merge" => {
+                    match run_wizard_mergetool(ctx, force, path, &snapshot.conflict_id) {
+                        Ok((how, report)) => {
+                            let rendered = render_resolved(&[(path.clone(), how)], Some(&report));
+                            write_out(output, &rendered)?;
+                            resolved_count = resolved_count.saturating_add(1);
+                            break;
+                        }
+                        Err(err) => {
+                            if is_conflict_changed_error(&err) {
+                                return Err(err);
+                            }
+                            write_out(output, &format!("error: {err}\n"))?;
+                        }
+                    }
+                }
+                "s" | "skip" => {
+                    write_out(output, &format!("skipped {}\n", escape(path)))?;
+                    skipped_count = skipped_count.saturating_add(1);
+                    break;
+                }
+                "q" | "quit" => {
+                    write_out(
+                        output,
+                        &format!("quit: {resolved_count} resolved, {skipped_count} skipped\n"),
+                    )?;
+                    return Ok(());
+                }
+                _ => {
+                    write_out(
+                        output,
+                        "unrecognized action; enter p, o/c, b/a, t, m, r, s, or q\n",
+                    )?;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn is_conflict_changed_error(err: &CliError) -> bool {
+    matches!(
+        err,
+        CliError::Resolve(msg)
+            if msg.contains("conflict changed") || msg.contains("already resolved or modified")
+    )
+}
+
+fn run_wizard_mergetool(
+    ctx: &RunContext,
+    force: bool,
+    path: &[u8],
+    expected_conflict_id: &ObjectId,
+) -> Result<(String, CheckoutReport), CliError> {
+    let tool = resolve_configured_tool(ctx, None)?;
+    mergetool::validate_tool(&tool)?;
+    let prepared = prepare_tool_file(ctx, path)?;
+    if &prepared.conflict_id != expected_conflict_id {
+        return Err(CliError::Resolve(format!(
+            "cannot launch merge tool for {}: conflict changed while waiting for input; run 'ord resolve --list' and retry",
+            escape(path)
+        )));
+    }
+    let key_store = KeyStore::device_default()?;
+    let merged_bytes = mergetool::run_merge_tool(
+        &tool,
+        path,
+        &prepared.base_bytes,
+        &prepared.current_bytes,
+        &prepared.other_bytes,
+        &prepared.initial_output,
+    )?;
+    let checkout_report = commit_tool_resolution(
+        ctx,
+        force,
+        &key_store,
+        path,
+        expected_conflict_id,
+        prepared.resolved_kind,
+        &merged_bytes,
+    )?;
+    Ok((
+        format!("merged with {}", escape(tool.as_bytes())),
+        checkout_report,
+    ))
+}
+
+fn commit_wizard_resolution(
+    ctx: &RunContext,
+    force: bool,
+    path: &[u8],
+    expected_conflict_id: &ObjectId,
+    mode: ResolutionMode,
+) -> Result<(String, CheckoutReport), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    super::undo::refuse_git_in_progress(&repo, force)?;
+    let (mut idx, _) = OpIndex::open(&repo)?;
+    let key_store = KeyStore::device_default()?;
+    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+
+    let pre_wc = load_working_copy(&repo, &idx)?;
+    verify_expected_conflict(&pre_wc.flat, path, expected_conflict_id)?;
+
+    if let ResolutionMode::MarkResolved {
+        allow_markers: false,
+    } = mode
+    {
+        check_disk_markers(&repo, path)?;
+    }
+
+    let all_conflict_paths: Vec<Vec<u8>> = conflict_entries(&pre_wc.flat).into_keys().collect();
+    let report =
+        scan::snapshot_preserving_conflicts(&repo, &mut idx, &signer, &all_conflict_paths)?;
+    print_snapshot_warnings(&report);
+    let snapshot_op = report.op.clone();
+
+    let prepared = (|| -> Result<(String, Change, View, ObjectId, ObjectId), CliError> {
+        let wc = load_working_copy(&repo, &idx)?;
+        let entry = verify_expected_conflict(&wc.flat, path, expected_conflict_id)?;
+        let conflict_target = entry.target.clone();
+        let mut target_flat = wc.flat;
+        let how = match mode {
+            ResolutionMode::Take(side_arg) => {
+                let conflict = load_conflict(&repo, &conflict_target)?;
+                let side = select_side(&conflict, side_arg);
+                apply_conflict_side(repo.store(), &mut target_flat, path, side)?;
+                format!("took {}", side_arg.label_for_origin(conflict.origin))
+            }
+            ResolutionMode::MarkResolved { allow_markers } => {
+                apply_disk_state(&repo, &mut target_flat, path, allow_markers)?;
+                "marked resolved".to_owned()
+            }
+        };
+        let target_tree = build_tree(repo.store(), &target_flat)?;
+        let resolved_change = Change {
+            id: wc.change.id,
+            parents: wc.change.parents.clone(),
+            predecessors: vec![wc.view.working_copy.clone()],
+            tree: target_tree.clone(),
+            description: wc.change.description.clone(),
+            time: SystemClock.now(),
+        };
+        let resolved_id = repo.store().put(&resolved_change.encode()?)?;
+        let next_view = View::new(resolved_id.clone(), wc.view.branches().to_vec())?;
+        Ok((how, wc.change, next_view, resolved_id, target_tree))
+    })();
+
+    let (how, current, next_view, resolved_id, target_tree) = match prepared {
+        Ok(v) => v,
+        Err(err) => return Err(after_snapshot(snapshot_op.as_ref(), err)),
+    };
+
+    checkout::begin(&repo, &current.tree, &target_tree)
+        .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
+    let op = record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::RESTORE,
+        &next_view,
+        std::slice::from_ref(&resolved_id),
+        None,
+    )
+    .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
+    let checkout_report = checkout::checkout(&repo, &mut idx, &signer, &current.tree, &target_tree)
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        })?;
+    super::finish(&repo, &mut idx, &signer).map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(&op),
+        source: Box::new(source),
+    })?;
+    Ok((how, checkout_report))
+}
+
+fn verify_expected_conflict<'a>(
+    flat: &'a BTreeMap<Vec<u8>, Entry>,
+    path: &[u8],
+    expected_conflict_id: &ObjectId,
+) -> Result<&'a Entry, CliError> {
+    match flat.get(path) {
+        Some(entry) if entry.kind == EntryKind::Conflict => {
+            if &entry.target != expected_conflict_id {
+                return Err(CliError::Resolve(format!(
+                    "cannot commit resolution for {}: conflict changed while waiting for input; run 'ord resolve --list' and retry",
+                    escape(path)
+                )));
+            }
+            Ok(entry)
+        }
+        _ => Err(CliError::Resolve(format!(
+            "cannot commit resolution for {}: conflict was already resolved or modified by another command; run 'ord status' to inspect the working copy",
+            escape(path)
+        ))),
+    }
+}
+
+fn show_conflicts(ctx: &RunContext, all: bool, raw_paths: &[PathBuf]) -> Result<(), CliError> {
+    if all && !raw_paths.is_empty() {
+        return Err(CliError::Resolve(
+            "--all cannot be combined with explicit path arguments".to_owned(),
+        ));
+    }
+    if !all && raw_paths.is_empty() {
+        return Err(CliError::Resolve(
+            "--show requires at least one conflicted path (or pass --all)".to_owned(),
+        ));
+    }
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let (idx, _) = OpIndex::open(&repo)?;
+    let wc = load_working_copy(&repo, &idx)?;
+    let conflicts = conflict_entries(&wc.flat);
+    let case_insensitive = repo.config().case_insensitive;
+    let target_paths = if all {
+        if conflicts.is_empty() {
+            return write_stdout("no conflicts\n");
+        }
+        conflicts.keys().cloned().collect::<Vec<_>>()
+    } else {
+        let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
+        let mut out = Vec::with_capacity(paths.len());
+        let mut seen = BTreeSet::new();
+        for req in &paths {
+            let resolved = resolve_conflict_path(&conflicts, req, case_insensitive)?;
+            if seen.insert(resolved.clone()) {
+                out.push(resolved);
+            }
+        }
+        out
+    };
+
+    let mut out = String::new();
+    for (idx, path) in target_paths.iter().enumerate() {
+        let entry = conflicts
+            .get(path)
+            .ok_or_else(|| not_conflicted_error(path, &conflicts))?;
+        let conflict = load_conflict(&repo, &entry.target)?;
+        let summary = conflict::summarize(repo.store(), &conflict)?;
         let kind_desc = match conflict::origin_label(summary.origin) {
             Some(origin) => format!("{}, {origin}", summary.kind.as_str()),
             None => summary.kind.as_str().to_owned(),
         };
+        let hunk_desc = match summary.hunk_count {
+            Some(1) => ", 1 hunk".to_owned(),
+            Some(n) => format!(", {n} hunks"),
+            None => String::new(),
+        };
+        if idx > 0 {
+            out.push('\n');
+        }
         out.push_str(&format!(
-            "{} [{kind_desc}]{status}\n  {cur_prefix:<8} {}\n  {base_prefix:<8} {}\n  {oth_prefix:<8} {}\n",
-            escape(&path),
-            summary.current.render_detailed(),
-            summary.after.render_detailed(),
-            summary.before.render_detailed(),
+            "=== {} [{kind_desc}{hunk_desc}] ===\n",
+            escape(path)
         ));
+        let preview = conflict::render_preview(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)?;
+        out.push_str(&preview);
     }
     write_stdout(&out)
 }
@@ -301,13 +858,13 @@ fn extract_side(
     let conflict = load_conflict(&repo, &entry.target)?;
     let side = select_side(&conflict, side_arg);
 
+    let side_label = side_arg.label_for_origin(conflict.origin);
     let dest_abs = normalize_extract_path(ctx.external_dir(), dest);
     let trusted_anchor = extract_trusted_anchor(ctx.external_dir(), dest, &dest_abs);
     match (side.kind, &side.target) {
         (None, None) => {
             return Err(CliError::Resolve(format!(
-                "cannot extract {} side of {}: side is absent",
-                side_arg.as_str(),
+                "cannot extract {side_label} side of {}: side is absent",
                 escape(&resolved)
             )));
         }
@@ -332,8 +889,7 @@ fn extract_side(
         }
         (Some(EntryKind::Submodule), Some(_)) => {
             return Err(CliError::Resolve(format!(
-                "cannot extract {} side of {}: submodule entries cannot be extracted",
-                side_arg.as_str(),
+                "cannot extract {side_label} side of {}: submodule entries cannot be extracted",
                 escape(&resolved)
             )));
         }
@@ -343,8 +899,7 @@ fn extract_side(
     }
 
     let text = format!(
-        "extracted {} side of {} to {}\n",
-        side_arg.as_str(),
+        "extracted {side_label} side of {} to {}\n",
         escape(&resolved),
         escape(dest.as_os_str().as_encoded_bytes())
     );
@@ -431,20 +986,24 @@ fn apply_resolution(
         let conflicts = conflict_entries(&wc.flat);
 
         let mut target_flat = wc.flat;
+        let mut resolved_entries = Vec::with_capacity(resolved_paths.len());
         for path in &resolved_paths {
             let entry = conflicts
                 .get(path)
                 .ok_or_else(|| not_conflicted_error(path, &conflicts))?;
-            match mode {
+            let how = match mode {
                 ResolutionMode::Take(side_arg) => {
                     let conflict = load_conflict(&repo, &entry.target)?;
                     let side = select_side(&conflict, side_arg);
                     apply_conflict_side(repo.store(), &mut target_flat, path, side)?;
+                    format!("took {}", side_arg.label_for_origin(conflict.origin))
                 }
                 ResolutionMode::MarkResolved { allow_markers } => {
                     apply_disk_state(&repo, &mut target_flat, path, allow_markers)?;
+                    "marked resolved".to_owned()
                 }
-            }
+            };
+            resolved_entries.push((path.clone(), how));
         }
 
         let target_tree = build_tree(repo.store(), &target_flat)?;
@@ -459,7 +1018,7 @@ fn apply_resolution(
         let resolved_id = repo.store().put(&resolved_change.encode()?)?;
         let next_view = View::new(resolved_id.clone(), wc.view.branches().to_vec())?;
         Ok(PreparedResolution {
-            resolved_paths,
+            resolved_entries,
             current: wc.change,
             next_view,
             resolved_id,
@@ -468,7 +1027,7 @@ fn apply_resolution(
     })();
 
     let PreparedResolution {
-        resolved_paths,
+        resolved_entries,
         current,
         next_view,
         resolved_id,
@@ -496,11 +1055,7 @@ fn apply_resolution(
             source: Box::new(source),
         })?;
 
-    let how = match mode {
-        ResolutionMode::Take(side) => format!("took {}", side.as_str()),
-        ResolutionMode::MarkResolved { .. } => "marked resolved".to_owned(),
-    };
-    let text = render_resolved(&resolved_paths, &how, Some(&checkout_report));
+    let text = render_resolved(&resolved_entries, Some(&checkout_report));
     write_stdout(&text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -509,12 +1064,30 @@ fn apply_resolution(
         })
 }
 
+fn resolve_configured_tool(
+    ctx: &RunContext,
+    explicit_tool: Option<&str>,
+) -> Result<String, CliError> {
+    let config_mergetool = if explicit_tool.is_none() {
+        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        repo.config().mergetool.clone()
+    } else {
+        None
+    };
+    let env_template = crate::env::var(mergetool::MERGETOOL_ENV).ok();
+    mergetool::resolve_tool_name(
+        explicit_tool,
+        config_mergetool.as_deref(),
+        env_template.as_deref(),
+    )
+}
+
 fn apply_tool_workflow(
     ctx: &RunContext,
     force: bool,
     all: bool,
     raw_paths: &[PathBuf],
-    tool: &str,
+    explicit_tool: Option<&str>,
 ) -> Result<(), CliError> {
     if all && !raw_paths.is_empty() {
         return Err(CliError::Resolve(
@@ -527,9 +1100,11 @@ fn apply_tool_workflow(
         ));
     }
 
-    // Validate tool selection and $ORD_MERGETOOL before opening or snapshotting
-    // the repository so mistyped tool names fail fast with zero history mutations.
-    mergetool::validate_tool(tool)?;
+    // Resolve and validate tool selection and $ORD_MERGETOOL before opening for
+    // writing or snapshotting the repository so mistyped or missing tools fail
+    // fast with zero history mutations.
+    let tool = resolve_configured_tool(ctx, explicit_tool)?;
+    mergetool::validate_tool(&tool)?;
 
     let key_store = KeyStore::device_default()?;
     let (resolved_paths, snapshot_op) = {
@@ -602,7 +1177,7 @@ fn apply_tool_workflow(
             write_stdout(&progress)?;
 
             let merged_bytes = mergetool::run_merge_tool(
-                tool,
+                &tool,
                 path,
                 &prepared.base_bytes,
                 &prepared.current_bytes,
@@ -620,7 +1195,7 @@ fn apply_tool_workflow(
                 &merged_bytes,
             )?;
 
-            let text = render_resolved(std::slice::from_ref(path), &how, Some(&checkout_report));
+            let text = render_resolved(&[(path.clone(), how.clone())], Some(&checkout_report));
             write_stdout(&text)?;
             Ok(())
         })();
@@ -1561,9 +2136,9 @@ fn bytes_to_os(bytes: &[u8]) -> Option<&OsStr> {
     std::str::from_utf8(bytes).ok().map(OsStr::new)
 }
 
-fn render_resolved(paths: &[Vec<u8>], how: &str, report: Option<&CheckoutReport>) -> String {
+fn render_resolved(resolved: &[(Vec<u8>, String)], report: Option<&CheckoutReport>) -> String {
     let mut out = String::new();
-    for path in paths {
+    for (path, how) in resolved {
         out.push_str(&format!("resolved {} ({how})\n", escape(path)));
     }
     if let Some(report) = report {
@@ -1601,5 +2176,515 @@ fn after_snapshot(snapshot: Option<&ObjectId>, error: CliError) -> CliError {
             source: Box::new(error),
         },
         None => error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use pqvcs_kernel::crypto::Profile;
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::history::{ChangeId, ConflictSide};
+
+    use super::*;
+    use crate::keys::device_signer;
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let nonce = ChangeId::random().unwrap().render();
+            let path = std::env::temp_dir().join(format!("ord-resolve-unit-{label}-{nonce}"));
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn setup_repo_with_conflicts(
+        label: &str,
+        conflicts: Vec<(&[u8], Conflict)>,
+    ) -> (TempDir, TempDir, crate::test_env::EnvGuard, RunContext) {
+        let work = TempDir::new(label);
+        let keys_dir = TempDir::new(&format!("{label}-keys"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&keys_dir.path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut env = crate::test_env::EnvGuard::new();
+        env.set("PQVCS_KEY_DIR", &keys_dir.path);
+
+        let repo = Repo::init(&work.path, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let (mut idx, _) = OpIndex::open(&repo).unwrap();
+        let key_store = KeyStore::file(keys_dir.path.clone());
+        let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
+
+        let mut flat = BTreeMap::new();
+        for (path, conflict) in conflicts {
+            let cid = repo.store().put(&conflict.encode().unwrap()).unwrap();
+            flat.insert(
+                path.to_vec(),
+                Entry {
+                    kind: EntryKind::Conflict,
+                    target: cid,
+                },
+            );
+            if let Some(bytes) = conflict::render(repo.store(), &conflict).unwrap() {
+                let full = disk_path(repo.root(), path).unwrap();
+                if let Some(parent) = full.parent() {
+                    fs::create_dir_all(parent).unwrap();
+                }
+                fs::write(full, bytes).unwrap();
+            }
+        }
+        let tree = build_tree(repo.store(), &flat).unwrap();
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![],
+            predecessors: vec![],
+            tree,
+            description: vec![],
+            time: SystemClock.now(),
+        };
+        let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+        let view = View::new(rev.clone(), vec![]).unwrap();
+        record(&repo, &mut idx, &signer, op_type::INIT, &view, &[rev], None).unwrap();
+        let ctx = RunContext::resolve_from(&work.path, &[], None).unwrap();
+        (work, keys_dir, env, ctx)
+    }
+
+    fn make_text_conflict(
+        repo: &Repo,
+        origin: ConflictOrigin,
+        cur: &[u8],
+        base: &[u8],
+        oth: &[u8],
+    ) -> Conflict {
+        let alg = repo.config().hash;
+        let put = |b: &[u8]| store_file(repo.store(), alg, b, &ChunkerParams::default()).unwrap();
+        Conflict {
+            origin,
+            current: ConflictSide::entry(EntryKind::File, put(cur)),
+            base: ConflictSide::entry(EntryKind::File, put(base)),
+            other: ConflictSide::entry(EntryKind::File, put(oth)),
+        }
+    }
+
+    #[test]
+    fn non_tty_fallback_prints_conflict_list_without_reading_stdin() {
+        let work = TempDir::new("non-tty");
+        let keys_dir = TempDir::new("non-tty-keys");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&keys_dir.path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut env = crate::test_env::EnvGuard::new();
+        env.set("PQVCS_KEY_DIR", &keys_dir.path);
+
+        let repo = Repo::init(&work.path, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let c = make_text_conflict(
+            &repo,
+            ConflictOrigin::Merge,
+            b"ours\n",
+            b"base\n",
+            b"theirs\n",
+        );
+        let (mut idx, _) = OpIndex::open(&repo).unwrap();
+        let key_store = KeyStore::file(keys_dir.path.clone());
+        let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
+        let cid = repo.store().put(&c.encode().unwrap()).unwrap();
+        let mut flat = BTreeMap::new();
+        flat.insert(
+            b"a.txt".to_vec(),
+            Entry {
+                kind: EntryKind::Conflict,
+                target: cid,
+            },
+        );
+        let tree = build_tree(repo.store(), &flat).unwrap();
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![],
+            predecessors: vec![],
+            tree,
+            description: vec![],
+            time: SystemClock.now(),
+        };
+        let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+        let view = View::new(rev.clone(), vec![]).unwrap();
+        record(&repo, &mut idx, &signer, op_type::INIT, &view, &[rev], None).unwrap();
+        drop(repo);
+
+        let ctx = RunContext::resolve_from(&work.path, &[], None).unwrap();
+        let mut input = Cursor::new(b"" as &[u8]);
+        let mut output = Vec::new();
+        resolve_interactive_in(&ctx, false, &[], &mut input, &mut output, false).unwrap();
+
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("a.txt [text, merge]"), "{text}");
+        assert!(text.contains("hunks:   1 conflicting hunk"), "{text}");
+        assert!(text.contains("ours:"), "{text}");
+    }
+
+    #[test]
+    fn wizard_tty_handles_preview_take_skip_quit_and_origin_labels() {
+        let (work, _keys, _env, ctx) = setup_repo_with_conflicts("wizard-flow", vec![]);
+        let repo = Repo::open(&work.path, LockMode::Write).unwrap();
+        let c_merge = make_text_conflict(
+            &repo,
+            ConflictOrigin::Merge,
+            b"ours_a\n",
+            b"base_a\n",
+            b"theirs_a\n",
+        );
+        let c_undo = make_text_conflict(
+            &repo,
+            ConflictOrigin::UndoRun,
+            b"cur_b\n",
+            b"after_b\n",
+            b"before_b\n",
+        );
+        let c_skip = make_text_conflict(
+            &repo,
+            ConflictOrigin::Rebase,
+            b"ours_c\n",
+            b"base_c\n",
+            b"theirs_c\n",
+        );
+        let (mut idx, _) = OpIndex::open(&repo).unwrap();
+        let key_store = KeyStore::device_default().unwrap();
+        let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
+        let mut flat = BTreeMap::new();
+        for (name, c) in [
+            (b"a.txt".as_slice(), c_merge),
+            (b"b.txt".as_slice(), c_undo),
+            (b"c.txt".as_slice(), c_skip),
+        ] {
+            let cid = repo.store().put(&c.encode().unwrap()).unwrap();
+            flat.insert(
+                name.to_vec(),
+                Entry {
+                    kind: EntryKind::Conflict,
+                    target: cid,
+                },
+            );
+            let bytes = conflict::render(repo.store(), &c).unwrap().unwrap();
+            fs::write(work.path.join(std::str::from_utf8(name).unwrap()), bytes).unwrap();
+        }
+        let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
+        let tree = build_tree(repo.store(), &flat).unwrap();
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![],
+            predecessors: vec![],
+            tree: tree.clone(),
+            description: vec![],
+            time: SystemClock.now(),
+        };
+        let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+        let view = View::new(rev.clone(), vec![]).unwrap();
+        record(
+            &repo,
+            &mut idx,
+            &signer,
+            op_type::RESTORE,
+            &view,
+            &[rev],
+            None,
+        )
+        .unwrap();
+        checkout::checkout(&repo, &mut idx, &signer, &empty_tree, &tree).unwrap();
+        drop(repo);
+
+        // On a.txt: preview ('p'), then take ours ('o').
+        // On b.txt: take current ('c').
+        // On c.txt: skip ('s').
+        let mut input = Cursor::new(b"p\no\nc\ns\n" as &[u8]);
+        let mut output = Vec::new();
+        resolve_interactive_in(&ctx, false, &[], &mut input, &mut output, true).unwrap();
+
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("<<<<<<< ours\n"), "{text}");
+        assert!(text.contains("resolved a.txt (took ours)"), "{text}");
+        assert!(text.contains("o=ours, b=base, t=theirs"), "{text}");
+        assert!(text.contains("c=current, a=after, t=before"), "{text}");
+        assert!(text.contains("resolved b.txt (took current)"), "{text}");
+        assert!(text.contains("skipped c.txt"), "{text}");
+
+        assert_eq!(fs::read(work.path.join("a.txt")).unwrap(), b"ours_a\n");
+        assert_eq!(fs::read(work.path.join("b.txt")).unwrap(), b"cur_b\n");
+    }
+
+    /// Custom `BufRead` that invokes a callback right when the wizard prompts
+    /// for input, proving the repository lock is NOT held while prompting.
+    struct HookedReader<F> {
+        inner: Cursor<Vec<u8>>,
+        on_read: Option<F>,
+    }
+
+    impl<F: FnOnce()> io::Read for HookedReader<F> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.inner.read(buf)
+        }
+    }
+
+    impl<F: FnOnce()> BufRead for HookedReader<F> {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            if let Some(cb) = self.on_read.take() {
+                cb();
+            }
+            self.inner.fill_buf()
+        }
+
+        fn consume(&mut self, amt: usize) {
+            self.inner.consume(amt);
+        }
+    }
+
+    #[test]
+    fn wizard_releases_lock_during_prompt_and_detects_concurrent_conflict_change() {
+        let (work, _keys, _env, ctx) = setup_repo_with_conflicts("wizard-lock", vec![]);
+        let repo = Repo::open(&work.path, LockMode::Write).unwrap();
+        let c1 = make_text_conflict(
+            &repo,
+            ConflictOrigin::Merge,
+            b"ours1\n",
+            b"base1\n",
+            b"theirs1\n",
+        );
+        let c2 = make_text_conflict(
+            &repo,
+            ConflictOrigin::Merge,
+            b"ours2\n",
+            b"base2\n",
+            b"theirs2\n",
+        );
+        let (mut idx, _) = OpIndex::open(&repo).unwrap();
+        let key_store = KeyStore::device_default().unwrap();
+        let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
+        let cid1 = repo.store().put(&c1.encode().unwrap()).unwrap();
+        let cid2 = repo.store().put(&c2.encode().unwrap()).unwrap();
+
+        let mut flat = BTreeMap::new();
+        flat.insert(
+            b"race.txt".to_vec(),
+            Entry {
+                kind: EntryKind::Conflict,
+                target: cid1,
+            },
+        );
+        let tree = build_tree(repo.store(), &flat).unwrap();
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![],
+            predecessors: vec![],
+            tree,
+            description: vec![],
+            time: SystemClock.now(),
+        };
+        let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+        let view = View::new(rev.clone(), vec![]).unwrap();
+        record(
+            &repo,
+            &mut idx,
+            &signer,
+            op_type::RESTORE,
+            &view,
+            &[rev],
+            None,
+        )
+        .unwrap();
+        drop(repo);
+
+        // While blocked at the wizard prompt, acquire LockMode::Write (proving
+        // no lock is held) and replace `race.txt` with a different conflict ID.
+        let repo_path = work.path.clone();
+        let mut reader = HookedReader {
+            inner: Cursor::new(b"o\n".to_vec()),
+            on_read: Some(move || {
+                let repo = Repo::open(&repo_path, LockMode::Write)
+                    .expect("LockMode::Write must succeed while wizard is prompting");
+                let (mut idx, _) = OpIndex::open(&repo).unwrap();
+                let ks = KeyStore::device_default().unwrap();
+                let signer = current_signer(&repo, &ks, SystemClock.now()).unwrap();
+                let mut flat = BTreeMap::new();
+                flat.insert(
+                    b"race.txt".to_vec(),
+                    Entry {
+                        kind: EntryKind::Conflict,
+                        target: cid2,
+                    },
+                );
+                let tree = build_tree(repo.store(), &flat).unwrap();
+                let change = Change {
+                    id: ChangeId::random().unwrap(),
+                    parents: vec![],
+                    predecessors: vec![],
+                    tree,
+                    description: vec![],
+                    time: SystemClock.now(),
+                };
+                let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+                let view = View::new(rev.clone(), vec![]).unwrap();
+                record(
+                    &repo,
+                    &mut idx,
+                    &signer,
+                    op_type::RESTORE,
+                    &view,
+                    &[rev],
+                    None,
+                )
+                .unwrap();
+            }),
+        };
+
+        let mut output = Vec::new();
+        let err =
+            resolve_interactive_in(&ctx, false, &[], &mut reader, &mut output, true).unwrap_err();
+        assert!(
+            err.to_string().contains("conflict changed"),
+            "expected concurrent conflict change error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn disambiguate_tool_arg_handles_implicit_and_explicit_forms() {
+        let (t, p) = disambiguate_tool_arg("", false, &[PathBuf::from("a.txt")]);
+        assert_eq!(t, None);
+        assert_eq!(p, vec![PathBuf::from("a.txt")]);
+
+        let (t, p) = disambiguate_tool_arg("a.txt", false, &[]);
+        assert_eq!(t, None);
+        assert_eq!(p, vec![PathBuf::from("a.txt")]);
+
+        let (t, p) = disambiguate_tool_arg("meld", false, &[PathBuf::from("a.txt")]);
+        assert_eq!(t, Some("meld"));
+        assert_eq!(p, vec![PathBuf::from("a.txt")]);
+
+        let (t, p) = disambiguate_tool_arg("unknown_name", false, &[PathBuf::from("a.txt")]);
+        assert_eq!(t, Some("unknown_name"));
+        assert_eq!(p, vec![PathBuf::from("a.txt")]);
+
+        let (t, p) = disambiguate_tool_arg("", true, &[]);
+        assert_eq!(t, None);
+        assert!(p.is_empty());
+    }
+
+    #[test]
+    fn wizard_tty_handles_base_theirs_mark_resolved_and_quit() {
+        let (work, _keys, _env, ctx) = setup_repo_with_conflicts("wizard-all-actions", vec![]);
+        let repo = Repo::open(&work.path, LockMode::Write).unwrap();
+        let c_a = make_text_conflict(
+            &repo,
+            ConflictOrigin::Merge,
+            b"ours_a\n",
+            b"base_a\n",
+            b"theirs_a\n",
+        );
+        let c_b = make_text_conflict(
+            &repo,
+            ConflictOrigin::Merge,
+            b"ours_b\n",
+            b"base_b\n",
+            b"theirs_b\n",
+        );
+        let c_c = make_text_conflict(
+            &repo,
+            ConflictOrigin::Merge,
+            b"ours_c\n",
+            b"base_c\n",
+            b"theirs_c\n",
+        );
+        let c_d = make_text_conflict(
+            &repo,
+            ConflictOrigin::Merge,
+            b"ours_d\n",
+            b"base_d\n",
+            b"theirs_d\n",
+        );
+        let (mut idx, _) = OpIndex::open(&repo).unwrap();
+        let key_store = KeyStore::device_default().unwrap();
+        let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
+        let mut flat = BTreeMap::new();
+        for (name, c) in [
+            (b"a.txt".as_slice(), c_a),
+            (b"b.txt".as_slice(), c_b),
+            (b"c.txt".as_slice(), c_c),
+            (b"d.txt".as_slice(), c_d),
+        ] {
+            let cid = repo.store().put(&c.encode().unwrap()).unwrap();
+            flat.insert(
+                name.to_vec(),
+                Entry {
+                    kind: EntryKind::Conflict,
+                    target: cid,
+                },
+            );
+        }
+        let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
+        let tree = build_tree(repo.store(), &flat).unwrap();
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![],
+            predecessors: vec![],
+            tree: tree.clone(),
+            description: vec![],
+            time: SystemClock.now(),
+        };
+        let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+        let view = View::new(rev.clone(), vec![]).unwrap();
+        record(
+            &repo,
+            &mut idx,
+            &signer,
+            op_type::RESTORE,
+            &view,
+            &[rev],
+            None,
+        )
+        .unwrap();
+        checkout::checkout(&repo, &mut idx, &signer, &empty_tree, &tree).unwrap();
+        drop(repo);
+
+        // Cleanly edit c.txt on disk so `r` (mark-resolved) succeeds on it.
+        fs::write(work.path.join("c.txt"), b"manual_c\n").unwrap();
+
+        // a.txt -> 'b' (base)
+        // b.txt -> 't' (theirs)
+        // c.txt -> 'r' (mark-resolved)
+        // d.txt -> 'q' (quit safely)
+        let mut input = Cursor::new(b"b\nt\nr\nq\n" as &[u8]);
+        let mut output = Vec::new();
+        resolve_interactive_in(&ctx, false, &[], &mut input, &mut output, true).unwrap();
+
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("resolved a.txt (took base)"), "{text}");
+        assert!(text.contains("resolved b.txt (took theirs)"), "{text}");
+        assert!(text.contains("resolved c.txt (marked resolved)"), "{text}");
+        assert!(text.contains("quit: 3 resolved, 0 skipped"), "{text}");
+
+        assert_eq!(fs::read(work.path.join("a.txt")).unwrap(), b"base_a\n");
+        assert_eq!(fs::read(work.path.join("b.txt")).unwrap(), b"theirs_b\n");
+        assert_eq!(fs::read(work.path.join("c.txt")).unwrap(), b"manual_c\n");
+
+        // d.txt must still be conflicted after quitting safely.
+        let repo = Repo::open(&work.path, LockMode::Read).unwrap();
+        let (idx, _) = OpIndex::open(&repo).unwrap();
+        let wc = load_working_copy(&repo, &idx).unwrap();
+        assert_eq!(
+            wc.flat.get(b"d.txt".as_slice()).map(|e| e.kind),
+            Some(EntryKind::Conflict)
+        );
     }
 }

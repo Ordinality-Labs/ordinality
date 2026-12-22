@@ -67,6 +67,9 @@ pub struct Config {
     pub normalization: Normalization,
     /// The size above which new untracked files are skipped; 0 means no limit.
     pub max_new_file_size: u64,
+    /// Optional default merge tool preset (`vimdiff`, `meld`, `kdiff3`, `code`,
+    /// `smerge`, `opendiff`, `custom`, or `env`).
+    pub mergetool: Option<String>,
 }
 
 impl Config {
@@ -76,7 +79,7 @@ impl Config {
             Profile::Default => "default",
             Profile::Strict => "strict",
         };
-        format!(
+        let mut out = format!(
             "format = {}\nrepository = {}\nhash = {}\nprofile = {}\ncase_insensitive = {}\nnormalization = {}\nmax_new_file_size = {}\n",
             self.format,
             hex::encode(self.repository),
@@ -85,7 +88,11 @@ impl Config {
             self.case_insensitive,
             self.normalization.as_str(),
             self.max_new_file_size,
-        )
+        );
+        if let Some(mergetool) = &self.mergetool {
+            out.push_str(&format!("mergetool = {mergetool}\n"));
+        }
+        out
     }
 
     /// How names compare on the Working_Copy's disk.
@@ -115,6 +122,7 @@ impl Config {
         let mut case_insensitive = None;
         let mut normalization = None;
         let mut max_new_file_size = None;
+        let mut mergetool = None;
         for line in body.split('\n') {
             let Some((key, value)) = line.split_once(" = ") else {
                 return Err(bad(line, ""));
@@ -155,6 +163,13 @@ impl Config {
                 "max_new_file_size" => max_new_file_size
                     .replace(parse_size(value).ok_or_else(invalid)?)
                     .is_some(),
+                "mergetool" => mergetool
+                    .replace(
+                        crate::commands::mergetool::is_valid_tool_selector(value)
+                            .then(|| value.to_owned())
+                            .ok_or_else(invalid)?,
+                    )
+                    .is_some(),
                 _ => return Err(invalid()),
             };
             if repeated {
@@ -170,6 +185,7 @@ impl Config {
             case_insensitive: case_insensitive.ok_or_else(|| missing("case_insensitive"))?,
             normalization: normalization.unwrap_or_default(),
             max_new_file_size: max_new_file_size.ok_or_else(|| missing("max_new_file_size"))?,
+            mergetool,
         })
     }
 }
@@ -754,6 +770,7 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
         case_insensitive: case_probe(temp)?,
         normalization: normalization_probe(temp)?,
         max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+        mergetool: None,
     };
     create_flushed(&temp.join("config"), config.render().as_bytes())?;
     // An empty file is an empty Operation_Log.
@@ -879,6 +896,7 @@ mod tests {
             case_insensitive: false,
             normalization: Normalization::None,
             max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+            mergetool: None,
         }
     }
 
@@ -908,6 +926,21 @@ mod tests {
             ..sample()
         };
         assert_eq!(Config::parse(strict.render().as_bytes()).unwrap(), strict);
+        let with_tool = Config {
+            mergetool: Some("meld".to_owned()),
+            ..sample()
+        };
+        assert!(with_tool.render().ends_with("mergetool = meld\n"));
+        assert_eq!(
+            Config::parse(with_tool.render().as_bytes()).unwrap(),
+            with_tool
+        );
+        let bad_tool = format!("{}mergetool = invalid_tool\n", sample().render());
+        assert!(is_config_error(
+            Config::parse(bad_tool.as_bytes()),
+            "mergetool",
+            "invalid_tool"
+        ));
     }
 
     #[test]

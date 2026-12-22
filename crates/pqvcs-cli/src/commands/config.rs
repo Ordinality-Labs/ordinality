@@ -86,6 +86,7 @@ enum ConfigKey {
     CaseInsensitive,
     Normalization,
     MaxNewFileSize,
+    Mergetool,
 }
 
 impl ConfigKey {
@@ -98,6 +99,7 @@ impl ConfigKey {
             "case_insensitive" => Ok(Self::CaseInsensitive),
             "normalization" => Ok(Self::Normalization),
             "max_new_file_size" => Ok(Self::MaxNewFileSize),
+            "mergetool" => Ok(Self::Mergetool),
             _ => Err(CliError::ConfigUnknownKey(key.to_owned())),
         }
     }
@@ -111,11 +113,12 @@ impl ConfigKey {
             Self::CaseInsensitive => "case_insensitive",
             Self::Normalization => "normalization",
             Self::MaxNewFileSize => "max_new_file_size",
+            Self::Mergetool => "mergetool",
         }
     }
 
     fn is_mutable(self) -> bool {
-        matches!(self, Self::MaxNewFileSize)
+        matches!(self, Self::MaxNewFileSize | Self::Mergetool)
     }
 
     fn immutability_reason(self) -> Option<&'static str> {
@@ -134,7 +137,7 @@ impl ConfigKey {
             Self::Normalization => Some(
                 "filesystem Unicode normalization is probed from the working copy disk at initialization",
             ),
-            Self::MaxNewFileSize => None,
+            Self::MaxNewFileSize | Self::Mergetool => None,
         }
     }
 
@@ -147,6 +150,7 @@ impl ConfigKey {
             Self::CaseInsensitive => config.case_insensitive.to_string(),
             Self::Normalization => config.normalization.as_str().to_owned(),
             Self::MaxNewFileSize => config.max_new_file_size.to_string(),
+            Self::Mergetool => config.mergetool.clone().unwrap_or_default(),
         }
     }
 
@@ -159,6 +163,7 @@ impl ConfigKey {
             Self::CaseInsensitive => Json::Bool(config.case_insensitive),
             Self::Normalization => Json::text(config.normalization.as_str()),
             Self::MaxNewFileSize => Json::Number(config.max_new_file_size),
+            Self::Mergetool => Json::opt_text(config.mergetool.as_deref()),
         }
     }
 }
@@ -199,6 +204,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "max_new_file_size",
                 ConfigKey::MaxNewFileSize.json_value(cfg),
             ),
+            ("mergetool", ConfigKey::Mergetool.json_value(cfg)),
         ]);
         super::log::print(&json::success("config list", data))
     } else {
@@ -223,6 +229,11 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 }
 
+enum ParsedConfigValue {
+    MaxNewFileSize(u64),
+    Mergetool(String),
+}
+
 fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key = ConfigKey::parse(&args.key)?;
     if let Some(reason) = key.immutability_reason() {
@@ -231,9 +242,15 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             reason,
         });
     }
-    let parsed_size = match key {
-        ConfigKey::MaxNewFileSize => {
-            parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?
+    let parsed_value = match key {
+        ConfigKey::MaxNewFileSize => ParsedConfigValue::MaxNewFileSize(
+            parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+        ),
+        ConfigKey::Mergetool => {
+            if !super::mergetool::is_valid_tool_selector(&args.value) {
+                return Err(bad(key.as_str(), &args.value));
+            }
+            ParsedConfigValue::Mergetool(args.value.clone())
         }
         _ => {
             return Err(CliError::ConfigImmutable {
@@ -245,7 +262,10 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut updated = repo.config().clone();
-    updated.max_new_file_size = parsed_size;
+    match parsed_value {
+        ParsedConfigValue::MaxNewFileSize(size) => updated.max_new_file_size = size,
+        ParsedConfigValue::Mergetool(tool) => updated.mergetool = Some(tool),
+    }
     repo.write_config(updated)?;
 
     if args.json {
@@ -271,7 +291,11 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut updated = repo.config().clone();
-    updated.max_new_file_size = DEFAULT_MAX_NEW_FILE_SIZE;
+    match key {
+        ConfigKey::MaxNewFileSize => updated.max_new_file_size = DEFAULT_MAX_NEW_FILE_SIZE,
+        ConfigKey::Mergetool => updated.mergetool = None,
+        _ => {}
+    }
     repo.write_config(updated)?;
 
     if args.json {
