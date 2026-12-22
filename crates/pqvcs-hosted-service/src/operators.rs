@@ -77,7 +77,8 @@ fn finish(reader: &Reader<'_>, len: usize) -> Result<(), OperatorExchangeError> 
     }
 }
 
-fn base64_encode(bytes: &[u8]) -> Vec<u8> {
+#[doc(hidden)]
+pub fn base64_encode(bytes: &[u8]) -> Vec<u8> {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = Vec::new();
     for chunk in bytes.chunks(3) {
