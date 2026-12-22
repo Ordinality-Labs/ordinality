@@ -1,6 +1,6 @@
 # Local CLI user guide
 
-`ord` is Ordinality's local command-line tool. It keeps a signed, append-only repository on one computer. This early developer preview is local-first with no server, no background daemon, no network sync, and no multi-user landing service. File formats are drafts, no FIPS-validated build is shipped, no CNSA 2.0 compliance claim is made, and Git author/committer identities remain unverified claims.
+`ord` is Ordinality's local command-line tool. It keeps a signed, append-only repository on one computer. This early developer preview is local-first with no server, no background daemon, no network sync, and no multi-user landing service. File formats are drafts, no FIPS-validated build is shipped and no CNSA 2.0 compliance claim is made, and Git author/committer identities remain unverified claims.
 
 The model is simple:
 
