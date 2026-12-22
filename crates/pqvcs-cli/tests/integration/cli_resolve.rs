@@ -1810,7 +1810,7 @@ fn mark_resolved_unix_checks_owner_exec_bit_0610_and_0700() {
 #[test]
 fn mark_resolved_non_unix_preserves_executable_and_symlink_and_refuses_mixed() {
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-    use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide, TreeEntry};
+    use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide, TreeEntry};
 
     let sor = Sor::new("resolve-non-unix-kinds");
     init_repo(&sor);
