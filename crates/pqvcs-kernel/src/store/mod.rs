@@ -12,8 +12,14 @@ pub use fs::{CleanupStats, FsStore, FsStoreBatch};
 pub use memory::MemoryStore;
 pub use pack::PackSummary;
 
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use crate::error::KernelError;
 use crate::hash::ObjectId;
+
+/// Upper bound on worker threads used by parallel batch operations.
+const MAX_PARALLEL_WORKERS: usize = 16;
 
 /// An immutable object store.
 pub trait ObjectStore {
@@ -32,15 +38,155 @@ pub trait ObjectStore {
 
     /// Whether an object with this Object_ID is stored. Does not verify it.
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError>;
+
+    /// Stores a slice of encoded objects and returns their Object_IDs in input order.
+    ///
+    /// The default implementation calls [`Self::put`] sequentially so `!Sync`
+    /// wrappers continue working unchanged. Concurrent backends override this
+    /// to validate and hash objects across bounded worker threads.
+    fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+        let mut ids = Vec::with_capacity(encoded.len());
+        for bytes in encoded {
+            ids.push(self.put(bytes)?);
+        }
+        Ok(ids)
+    }
+
+    /// Fetches and verifies a slice of objects, returning their bytes in input order.
+    ///
+    /// The default implementation calls [`Self::get`] sequentially so `!Sync`
+    /// wrappers continue working unchanged. Concurrent backends override this
+    /// to read and verify objects across bounded worker threads.
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(self.get(id)?);
+        }
+        Ok(out)
+    }
+}
+
+/// Checks that `bytes` hash to `id`, returning [`KernelError::Integrity`] on mismatch.
+fn verify_bytes(id: &ObjectId, bytes: &[u8]) -> Result<(), KernelError> {
+    if id.alg().digest(bytes) == id.digest() {
+        Ok(())
+    } else {
+        Err(KernelError::Integrity(id.clone()))
+    }
 }
 
 /// Returns `bytes` if they hash to `id`, otherwise [`KernelError::Integrity`].
 fn verified(id: &ObjectId, bytes: Vec<u8>) -> Result<Vec<u8>, KernelError> {
-    if id.alg().digest(&bytes) == id.digest() {
-        Ok(bytes)
-    } else {
-        Err(KernelError::Integrity(id.clone()))
+    verify_bytes(id, &bytes)?;
+    Ok(bytes)
+}
+
+/// Returns the bounded worker count for a batch of `item_count` items.
+fn parallel_workers(item_count: usize) -> usize {
+    let available = std::thread::available_parallelism()
+        .map(NonZeroUsize::get)
+        .unwrap_or(1);
+    item_count.min(available).min(MAX_PARALLEL_WORKERS)
+}
+
+/// Applies `f` to every item in `items` across bounded scoped worker threads.
+///
+/// Preserves exact input order in the returned vector. If one or more items
+/// fail, returns the error for the lowest-indexed failing item deterministically.
+pub(crate) fn try_map_parallel<T, U>(
+    items: &[T],
+    f: impl Fn(&T) -> Result<U, KernelError> + Sync,
+) -> Result<Vec<U>, KernelError>
+where
+    T: Sync,
+    U: Send,
+{
+    let worker_count = parallel_workers(items.len());
+    if worker_count <= 1 {
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            out.push(f(item)?);
+        }
+        return Ok(out);
     }
+
+    type WorkerBatch<U> = Vec<(usize, Result<U, KernelError>)>;
+
+    let next = AtomicUsize::new(0);
+    let first_err_idx = AtomicUsize::new(usize::MAX);
+    let worker_results: Result<Vec<WorkerBatch<U>>, KernelError> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            handles.push(scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let limit = first_err_idx.load(Ordering::Relaxed);
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    if idx >= limit {
+                        break;
+                    }
+                    let Some(item) = items.get(idx) else {
+                        break;
+                    };
+                    match f(item) {
+                        Ok(val) => local.push((idx, Ok(val))),
+                        Err(err) => {
+                            first_err_idx.fetch_min(idx, Ordering::Relaxed);
+                            local.push((idx, Err(err)));
+                            break;
+                        }
+                    }
+                }
+                local
+            }));
+        }
+
+        let mut all = Vec::with_capacity(worker_count);
+        let mut panicked = false;
+        for handle in handles {
+            match handle.join() {
+                Ok(local) => all.push(local),
+                Err(_) => panicked = true,
+            }
+        }
+        if panicked {
+            return Err(KernelError::Io(std::io::Error::other(
+                "parallel worker thread panicked",
+            )));
+        }
+        Ok(all)
+    });
+
+    let all = worker_results?;
+    let mut slots: Vec<Option<U>> = (0..items.len()).map(|_| None).collect();
+    let mut first_err: Option<(usize, KernelError)> = None;
+    for local in all {
+        for (idx, res) in local {
+            match res {
+                Ok(val) => {
+                    if let Some(slot) = slots.get_mut(idx) {
+                        *slot = Some(val);
+                    }
+                }
+                Err(err) => {
+                    if first_err.as_ref().is_none_or(|(best, _)| idx < *best) {
+                        first_err = Some((idx, err));
+                    }
+                }
+            }
+        }
+    }
+    if let Some((_, err)) = first_err {
+        return Err(err);
+    }
+    slots
+        .into_iter()
+        .map(|opt| {
+            opt.ok_or_else(|| {
+                KernelError::Io(std::io::Error::other("missing parallel worker output"))
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -178,5 +324,106 @@ mod tests {
         // The store never overwrites an existing object file.
         store.put(&blob).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+    }
+
+    #[test]
+    fn batch_put_and_get_round_trip_and_preserve_order() {
+        each_backend(|store, alg| {
+            assert!(store.put_batch(&[]).unwrap().is_empty());
+            assert!(store.get_batch(&[]).unwrap().is_empty());
+
+            let encoded: Vec<Vec<u8>> = (0..12)
+                .map(|i| {
+                    Blob {
+                        content: format!("batch-item-{i}").into_bytes(),
+                    }
+                    .encode()
+                    .unwrap()
+                })
+                .collect();
+            let refs: Vec<&[u8]> = encoded.iter().map(Vec::as_slice).collect();
+
+            // Single-item fast path.
+            let single_ids = store.put_batch(&refs[..1]).unwrap();
+            assert_eq!(single_ids.len(), 1);
+            assert_eq!(single_ids[0], ObjectId::of_encoded(alg, refs[0]));
+            assert_eq!(
+                store.get_batch(&[&single_ids[0]]).unwrap(),
+                vec![encoded[0].clone()]
+            );
+
+            // Multi-item batch with duplicate entry.
+            let mut with_dup = refs.clone();
+            with_dup.push(refs[3]);
+            let ids = store.put_batch(&with_dup).unwrap();
+            assert_eq!(ids.len(), encoded.len() + 1);
+            for (id, bytes) in ids.iter().zip(with_dup.iter()) {
+                assert_eq!(*id, ObjectId::of_encoded(alg, bytes));
+            }
+            assert_eq!(ids[3], ids[encoded.len()]);
+
+            let id_refs: Vec<&ObjectId> = ids.iter().collect();
+            let fetched = store.get_batch(&id_refs).unwrap();
+            assert_eq!(fetched.len(), with_dup.len());
+            for (got, expected) in fetched.iter().zip(with_dup.iter()) {
+                assert_eq!(got.as_slice(), *expected);
+            }
+        });
+    }
+
+    #[test]
+    fn batch_put_rejects_invalid_object_deterministically() {
+        each_backend(|store, _| {
+            let valid = Blob {
+                content: b"ok".to_vec(),
+            }
+            .encode()
+            .unwrap();
+            let mut trailing = Chunk { content: vec![1] }.encode().unwrap();
+            trailing.push(0);
+            let inputs: [&[u8]; 4] = [&valid, b"not an object", &trailing, &valid];
+            assert!(matches!(
+                store.put_batch(&inputs),
+                Err(KernelError::Decode(
+                    crate::error::DecodeError::UnknownRecord { .. }
+                ))
+            ));
+        });
+    }
+
+    #[test]
+    fn batch_get_returns_first_missing_id_deterministically() {
+        each_backend(|store, alg| {
+            let present = Blob {
+                content: b"present".to_vec(),
+            }
+            .encode()
+            .unwrap();
+            let present_id = store.put(&present).unwrap();
+            let missing_first = random_id(alg);
+            let missing_second = random_id(alg);
+            let err = store
+                .get_batch(&[&present_id, &missing_first, &present_id, &missing_second])
+                .unwrap_err();
+            assert!(
+                matches!(err, KernelError::NotFound(ref id) if *id == missing_first),
+                "expected first missing id {missing_first}, got {err:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn try_map_parallel_returns_lowest_index_error() {
+        let items: Vec<usize> = (0..32).collect();
+        let err = try_map_parallel(&items, |&i| {
+            if i == 7 || i == 19 || i == 25 {
+                let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &i.to_be_bytes());
+                return Err(KernelError::NotFound(id));
+            }
+            Ok(i * 2)
+        })
+        .unwrap_err();
+        let expected = ObjectId::of_encoded(HashAlgorithm::Sha384, &7usize.to_be_bytes());
+        assert!(matches!(err, KernelError::NotFound(ref id) if *id == expected));
     }
 }

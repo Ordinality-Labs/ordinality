@@ -25,6 +25,7 @@ pub(in crate::git) fn config(autocrlf: AutoCrlf, eol: Eol) -> GitConfig {
         sparse_checkout: false,
         worktree: None,
         bare: false,
+        filters: std::collections::BTreeMap::new(),
     }
 }
 
@@ -82,13 +83,13 @@ fn loads_tree_not_worktree_and_overrides_per_attribute() {
     cfg.attributes_file = Some("global".into());
     let attrs = Attributes::from_tree(&repo, &root, &cfg).unwrap();
     let other = attrs.for_path(b"other/sub/file").unwrap();
-    assert!(matches!(other.text, Text::Auto) && other.filter);
+    assert!(matches!(other.text, Text::Auto) && other.filter.as_deref() == Some(b"lfs"));
     assert!(matches!(other.crlf, Some(CrlfAttr::Input)));
     let child = attrs.for_path(b"sub/file").unwrap();
-    assert!(matches!(child.text, Text::Unset) && !child.filter);
+    assert!(matches!(child.text, Text::Unset) && child.filter.is_none());
     assert!(matches!(child.eol, Some(Eol::Lf)));
     let keep = attrs.for_path(b"sub/keep").unwrap();
-    assert!(matches!(keep.text, Text::Unspecified) && !keep.filter);
+    assert!(matches!(keep.text, Text::Unspecified) && keep.filter.is_none());
     assert!(matches!(keep.eol, Some(Eol::Crlf)));
 }
 
@@ -105,9 +106,12 @@ fn patterns_match_entries_not_ancestors() {
     );
     assert!(attrs.for_path(b"DIR").unwrap().ident);
     let child = attrs.for_path(b"dir/sub/file.txt").unwrap();
-    assert!(matches!(child.text, Text::Set) && !child.ident && !child.filter);
-    assert!(attrs.for_path(b"dir/a1/b").unwrap().encoding);
-    assert!(!attrs.for_path(b"dir/x/a1/b").unwrap().encoding);
+    assert!(matches!(child.text, Text::Set) && !child.ident && child.filter.is_none());
+    assert_eq!(
+        attrs.for_path(b"dir/a1/b").unwrap().encoding.as_deref(),
+        Some(b"UTF-16".as_slice())
+    );
+    assert!(attrs.for_path(b"dir/x/a1/b").unwrap().encoding.is_none());
     assert!(matches!(
         attrs.for_path(b"dir/x/q").unwrap().crlf,
         Some(CrlfAttr::Input)

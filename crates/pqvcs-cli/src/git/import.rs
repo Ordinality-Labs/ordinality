@@ -488,11 +488,17 @@ fn convert_git_file(
     path: &[u8],
     entry_id: &GitId,
 ) -> Result<ObjectId, CliError> {
-    let blob = object(reader, entry_id, GitObjectType::Blob)?;
     let attrs_for_path = attrs.for_path(path)?;
-    let bytes = match convert::smudge(&attrs_for_path, cfg, &blob)? {
-        Smudged::Bytes(bytes) => bytes,
-        Smudged::AskGit => convert::smudge_with_attributes(git, scratch, attrs, path, entry_id)?,
+    let bytes = if convert::asks_git(&attrs_for_path) {
+        convert::smudge_with_attributes(git, scratch, attrs, path, entry_id)?
+    } else {
+        let blob = object(reader, entry_id, GitObjectType::Blob)?;
+        match convert::smudge(&attrs_for_path, cfg, &blob)? {
+            Smudged::Bytes(bytes) => bytes,
+            Smudged::AskGit => {
+                convert::smudge_with_attributes(git, scratch, attrs, path, entry_id)?
+            }
+        }
     };
     Ok(store_file(
         repo.store(),
@@ -570,7 +576,7 @@ struct Conversion<'a> {
     tree_cache: &'a mut ParsedGitTreeCache,
     /// The first parent's foreign entries, carried into reused directories.
     inherited: &'a [ForeignEntry],
-    scratch: AttributeScratch,
+    scratch: &'a mut AttributeScratch,
     foreign: Vec<ForeignEntry>,
     warnings: Vec<String>,
 }
@@ -616,7 +622,7 @@ impl Conversion<'_> {
             self.cfg,
             self.attrs,
             self.reader,
-            &mut self.scratch,
+            self.scratch,
             path,
             entry,
         )
@@ -745,10 +751,7 @@ impl Conversion<'_> {
                                             true
                                         } else {
                                             let path_attrs = self.attrs.for_path(&path)?;
-                                            if path_attrs.filter
-                                                || path_attrs.ident
-                                                || path_attrs.encoding
-                                            {
+                                            if convert::asks_git(&path_attrs) {
                                                 false
                                             } else if let Some(parent_attrs) = parent_attrs {
                                                 parent_attrs.for_path(&path)? == path_attrs
@@ -1332,6 +1335,7 @@ fn prepare_import(
     let mut budget_cache: TreeBudgetCache = HashMap::new();
     let mut tree_cache = ParsedGitTreeCache::default();
     let mut attrs_loader = AttributesLoader::new(repo, cfg);
+    let mut scratch = AttributeScratch::new(repo, cfg);
     let mut imported: HashMap<GitId, ObjectId> = HashMap::new();
     let mut imported_foreign: HashMap<GitId, Vec<ForeignEntry>> = HashMap::new();
     let mut latest = latest_revisions(repo, idx)?;
@@ -1471,7 +1475,7 @@ fn prepare_import(
             budget_cache: &mut budget_cache,
             tree_cache: &mut tree_cache,
             inherited: &inherited,
-            scratch: AttributeScratch::new(repo, cfg),
+            scratch: &mut scratch,
             foreign: Vec::new(),
             warnings: Vec::new(),
         };
@@ -1578,6 +1582,7 @@ fn prepare_import(
                 &mut budget_cache,
                 &mut tree_cache,
                 &mut attrs_loader,
+                &mut scratch,
             )?;
             let revision = store(
                 repo,

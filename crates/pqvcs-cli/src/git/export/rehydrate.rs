@@ -24,6 +24,7 @@ pub(crate) fn rehydrate_commits(
         checker: None,
     };
     let mut attrs_loader = AttributesLoader::new(repo, cfg);
+    let mut scratch = AttributeScratch::new(repo, cfg);
     let mut known_records: HashMap<GitId, GitCommitRecord> = HashMap::new();
     let mut written_commits: HashSet<GitId> = HashSet::new();
     for record_id in commit_records {
@@ -143,7 +144,6 @@ pub(crate) fn rehydrate_commits(
             },
             None => None,
         };
-        let mut scratch = AttributeScratch::new(repo, cfg);
         let built = {
             let mut trees = TreeBuilder::new(
                 &mut objects,

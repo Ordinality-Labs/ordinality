@@ -67,12 +67,12 @@ pub struct PathAttrs {
     pub eol: Option<Eol>,
     /// A legacy line-ending attribute.
     pub crlf: Option<CrlfAttr>,
-    /// Whether a Git filter applies.
-    pub filter: bool,
+    /// The Git filter attribute value, if active (`Some(Vec::new())` when set without a value).
+    pub filter: Option<Vec<u8>>,
     /// Whether Git ident conversion applies.
     pub ident: bool,
-    /// Whether Git working-tree encoding conversion applies.
-    pub encoding: bool,
+    /// The Git working-tree-encoding attribute value, if active.
+    pub encoding: Option<Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -707,6 +707,11 @@ fn assignment(word: &[u8]) -> Option<Assignment> {
 fn path_attrs(values: &Values<'_>) -> PathAttrs {
     let get = |name: &[u8]| values.get(name).copied();
     let active = |name: &[u8]| matches!(get(name), Some(Value::Set | Value::String(_)));
+    let value_of = |name: &[u8]| match get(name) {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Set) => Some(Vec::new()),
+        _ => None,
+    };
     let mut crlf = match get(b"crlf") {
         Some(Value::Set) => Some(CrlfAttr::Set),
         Some(Value::Unset) => Some(CrlfAttr::Unset),
@@ -732,9 +737,9 @@ fn path_attrs(values: &Values<'_>) -> PathAttrs {
             Some(Value::String(value)) if value == b"crlf" => Some(Eol::Crlf),
             _ => None,
         },
-        filter: active(b"filter"),
+        filter: value_of(b"filter"),
         ident: active(b"ident"),
-        encoding: active(b"working-tree-encoding"),
+        encoding: value_of(b"working-tree-encoding"),
     }
 }
 
