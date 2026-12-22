@@ -53,8 +53,8 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let rev_id = resolve_single_revision(&repo, &idx, &mut listing, args.revision.as_deref())?;
     let change = listing.change(&rev_id)?;
     let (time, signer, tag) = listing.revision_origin(&rev_id, &change);
-    let git_commit = listing.git_for_revision(&rev_id).cloned();
-    let observed_identity = listing.observed_identity(&rev_id);
+    let git_commit = listing.git_for_revision(&rev_id)?;
+    let observed_identity = listing.observed_identity(&rev_id)?;
 
     let parent_tree = match change.parents.first() {
         Some(parent_id) => Some(listing.change(parent_id)?.tree),
