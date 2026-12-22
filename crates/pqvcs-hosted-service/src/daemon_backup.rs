@@ -25,7 +25,7 @@ use pqvcs_hosted_store::recovery::{
     recovery_genesis, CustodyReceipt, IndependentRecoveryCustodian, RecoveryError,
     RecoveryJournalHead, SafetyFloors, SealedJournalEntry, SealedSnapshot, SignedSafetyFloors,
 };
-use pqvcs_server_core::rec_codec::{put_b, put_u64, Reader};
+use pqvcs_server_foundation::rec_codec::{put_b, put_u64, Reader};
 use std::sync::Arc;
 
 use crate::daemon_config::{
@@ -1528,7 +1528,7 @@ mod tests {
     impl pqvcs_hosted_store::recovery::RecoveryStore for TestRecoveryStore {
         fn recovery_journal_head(
             &mut self,
-        ) -> Result<RecoveryJournalHead, pqvcs_server_core::error::StorageFailure> {
+        ) -> Result<RecoveryJournalHead, pqvcs_server_error::StorageFailure> {
             Ok(self.head)
         }
 
@@ -1536,9 +1536,9 @@ mod tests {
             &mut self,
             entry: &SealedJournalEntry,
             _receipt: &CustodyReceipt,
-        ) -> Result<RecoveryJournalHead, pqvcs_server_core::error::StorageFailure> {
+        ) -> Result<RecoveryJournalHead, pqvcs_server_error::StorageFailure> {
             if entry.scope != self.scope {
-                return Err(pqvcs_server_core::error::StorageFailure::PermissionDenied);
+                return Err(pqvcs_server_error::StorageFailure::PermissionDenied);
             }
             self.entries.insert(entry.sequence, entry.clone());
             self.head = RecoveryJournalHead {
@@ -1552,14 +1552,14 @@ mod tests {
             &mut self,
             snapshot: &SealedSnapshot,
             _receipt: &CustodyReceipt,
-        ) -> Result<[u8; 48], pqvcs_server_core::error::StorageFailure> {
+        ) -> Result<[u8; 48], pqvcs_server_error::StorageFailure> {
             Ok(snapshot.manifest.id())
         }
 
         fn load_recovery_snapshot(
             &mut self,
             _snapshot_id: &[u8; 48],
-        ) -> Result<Option<SealedSnapshot>, pqvcs_server_core::error::StorageFailure> {
+        ) -> Result<Option<SealedSnapshot>, pqvcs_server_error::StorageFailure> {
             Ok(None)
         }
 
@@ -1567,7 +1567,7 @@ mod tests {
             &mut self,
             first: u64,
             last: u64,
-        ) -> Result<Vec<SealedJournalEntry>, pqvcs_server_core::error::StorageFailure> {
+        ) -> Result<Vec<SealedJournalEntry>, pqvcs_server_error::StorageFailure> {
             Ok(self
                 .entries
                 .range(first..=last)
@@ -1578,7 +1578,7 @@ mod tests {
         fn record_recovery_key_rotation(
             &mut self,
             _key: &pqvcs_hosted_store::recovery::WrappedRecoveryKey,
-        ) -> Result<(), pqvcs_server_core::error::StorageFailure> {
+        ) -> Result<(), pqvcs_server_error::StorageFailure> {
             Ok(())
         }
 
@@ -1586,14 +1586,14 @@ mod tests {
             &mut self,
             _restore_id: &[u8],
             _snapshot_id: &[u8; 48],
-        ) -> Result<u64, pqvcs_server_core::error::StorageFailure> {
+        ) -> Result<u64, pqvcs_server_error::StorageFailure> {
             Ok(1)
         }
 
         fn mark_quarantine_restore_checked(
             &mut self,
             _ready: &pqvcs_hosted_store::recovery::ReadyRestore,
-        ) -> Result<(), pqvcs_server_core::error::StorageFailure> {
+        ) -> Result<(), pqvcs_server_error::StorageFailure> {
             Ok(())
         }
     }

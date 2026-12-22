@@ -62,7 +62,7 @@ format-rev	inspect	-	printf "HEAD\n" | git format-rev --stdin-mode=revs --format
 fsck	inspect	-	git fsck --strict	0	-
 fsck-objects	inspect	-	git fsck-objects --strict	0	-
 fsmonitor--daemon	helper	-	git_help	0	-
-gc	maintain	prepare_sor_undo	git gc --prune=now	0	#git-gc-after-ord-undo
+gc	maintain	prepare_ord_undo	git gc --prune=now	0	#git-gc-after-ord-undo
 get-tar-commit-id	remote	-	git archive --format=tar -o head.tar HEAD; git get-tar-commit-id < head.tar	0	-
 grep	inspect	-	git grep -n alpha HEAD -- src/app.txt	0	-
 gui	service	-	test -x "$(git --exec-path)/git-gui"	0	-

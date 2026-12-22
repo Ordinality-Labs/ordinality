@@ -28,8 +28,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 
-use crate::common::git::{sor_ok, sync_records};
-use crate::common::{self, checked_args, Sor};
+use crate::common::git::{ord_ok, sync_records};
+use crate::common::{self, checked_args, OrdHarness};
 use crate::git_common::{git, RepoTemplate};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
@@ -43,8 +43,8 @@ const FOREIGN_PATH: &str = "SOR~17";
 type Refs = BTreeMap<String, GitId>;
 type GitEntries = BTreeMap<String, (u32, GitId)>;
 
-fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
-    checked_args(git(sor, args), args)
+fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
+    checked_args(git(ord, args), args)
 }
 
 fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
@@ -73,8 +73,8 @@ fn git_hex(id: &GitId) -> String {
     hex::encode(id.bytes())
 }
 
-fn fixture_ref(sor: &Sor, name: &str, id: &GitId) {
-    let path = sor.work().join(".git").join(name);
+fn fixture_ref(ord: &OrdHarness, name: &str, id: &GitId) {
+    let path = ord.work().join(".git").join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, format!("{}\n", git_hex(id))).unwrap();
 }
@@ -137,8 +137,8 @@ struct Observed {
 /// Installs a matching Git state and import record before activating the bridge.
 /// The alternate parent tests parent order. The branch-only revision tests
 /// non-file modes without requiring native symlinks or chmod on Windows.
-fn seed_history(sor: &Sor, writer: &LooseWriter) -> Observed {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+fn seed_history(ord: &OrdHarness, writer: &LooseWriter) -> Observed {
+    let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let (mut index, _) = OpIndex::open(&repo).unwrap();
     let view: View = load(&repo, index.current_view().unwrap());
     let initial: Change = load(&repo, &view.working_copy);
@@ -147,8 +147,8 @@ fn seed_history(sor: &Sor, writer: &LooseWriter) -> Observed {
     let second = put(&repo, &fixture_revision(2, initial.tree.clone()));
     let branch_only = mode_fixture(&repo);
 
-    let bytes = b"foreign bytes not representable in a ord Tree\n";
-    fs::write(sor.work().join(FOREIGN_PATH), bytes).unwrap();
+    let bytes = b"foreign bytes not representable in an ord Tree\n";
+    fs::write(ord.work().join(FOREIGN_PATH), bytes).unwrap();
     let foreign = ForeignEntry {
         path: FOREIGN_PATH.as_bytes().to_vec(),
         mode: 0o100644,
@@ -171,9 +171,9 @@ fn seed_history(sor: &Sor, writer: &LooseWriter) -> Observed {
     .into_bytes();
     let commit = writer.write(GitObjectType::Commit, &body).unwrap();
     for name in [MAIN, TOPIC] {
-        fixture_ref(sor, name, &commit);
+        fixture_ref(ord, name, &commit);
     }
-    git_ok(sor, &["read-tree", &git_hex(&commit)]);
+    git_ok(ord, &["read-tree", &git_hex(&commit)]);
 
     let observed = GitCommitRecord::new(
         commit.clone(),
@@ -210,7 +210,7 @@ fn seed_history(sor: &Sor, writer: &LooseWriter) -> Observed {
         ],
     )
     .unwrap();
-    let signer = device_signer(&repo, &KeyStore::file(sor.key_dir()), &mut Vec::new()).unwrap();
+    let signer = device_signer(&repo, &KeyStore::file(ord.key_dir()), &mut Vec::new()).unwrap();
     record(
         &repo,
         &mut index,
@@ -224,10 +224,10 @@ fn seed_history(sor: &Sor, writer: &LooseWriter) -> Observed {
     Observed { revision, foreign }
 }
 
-fn setup(sor: &Sor, seeded: bool) -> (Refs, Option<Observed>) {
+fn setup(ord: &OrdHarness, seeded: bool) -> (Refs, Option<Observed>) {
     let initial_branch = if seeded { "topic" } else { "main" };
     git_ok(
-        sor,
+        ord,
         &[
             "init",
             "--quiet",
@@ -237,7 +237,7 @@ fn setup(sor: &Sor, seeded: bool) -> (Refs, Option<Observed>) {
             initial_branch,
         ],
     );
-    let dot_git = sor.work().join(".git");
+    let dot_git = ord.work().join(".git");
     OpenOptions::new()
         .append(true)
         .open(dot_git.join("config"))
@@ -247,7 +247,7 @@ fn setup(sor: &Sor, seeded: bool) -> (Refs, Option<Observed>) {
               [user]\n\tname = Export Test\n\temail = export@ord.invalid\n",
         )
         .unwrap();
-    sor_ok(sor, &["init", "--no-git"]);
+    ord_ok(ord, &["init", "--no-git"]);
 
     let writer = LooseWriter::new(dot_git.join("objects"), FORMAT);
     let sentinel = writer
@@ -256,16 +256,16 @@ fn setup(sor: &Sor, seeded: bool) -> (Refs, Option<Observed>) {
     let protected: Refs = ["refs/tags/fixture", "refs/sor/parked/topic/not-a-number"]
         .into_iter()
         .map(|name| {
-            fixture_ref(sor, name, &sentinel);
+            fixture_ref(ord, name, &sentinel);
             (name.to_owned(), sentinel.clone())
         })
         .collect();
-    let observed = seeded.then(|| seed_history(sor, &writer));
+    let observed = seeded.then(|| seed_history(ord, &writer));
 
-    git_ok(sor, &["init", "--bare", "-q", "--template=", ".sor/.git"]);
+    git_ok(ord, &["init", "--bare", "-q", "--template=", ".sor/.git"]);
     fs::create_dir_all(dot_git.join("info")).unwrap();
     fs::write(dot_git.join("info/exclude"), b"/.sor/\n*.local\n").unwrap();
-    let bridge = sor.work().join(".sor/git");
+    let bridge = ord.work().join(".sor/git");
     fs::create_dir_all(bridge.join("no-hooks")).unwrap();
     fs::write(bridge.join("config"), b"format = 1\nobject_format = sha1\n").unwrap();
     (protected, observed)
@@ -291,19 +291,19 @@ fn clean(path: &str, bytes: &[u8]) -> GitId {
 }
 
 #[derive(Default)]
-struct SorTree {
+struct OrdTree {
     leaves: GitEntries,
     dirs: BTreeMap<String, ObjectId>,
 }
 
-fn sor_tree(repo: &Repo, tree_id: &ObjectId, prefix: &str, result: &mut SorTree) {
+fn ord_tree(repo: &Repo, tree_id: &ObjectId, prefix: &str, result: &mut OrdTree) {
     let tree: Tree = load(repo, tree_id);
     for entry in tree.entries() {
         let name = std::str::from_utf8(&entry.name).unwrap();
         let path = format!("{prefix}{name}");
         let leaf = match entry.kind {
             EntryKind::Directory => {
-                sor_tree(repo, &entry.target, &format!("{path}/"), result);
+                ord_tree(repo, &entry.target, &format!("{path}/"), result);
                 result.dirs.insert(path, entry.target.clone());
                 continue;
             }
@@ -336,8 +336,8 @@ fn sor_tree(repo: &Repo, tree_id: &ObjectId, prefix: &str, result: &mut SorTree)
     }
 }
 
-fn git_tree(sor: &Sor, id: &GitId) -> GitEntries {
-    let listing = git_ok(sor, &["ls-tree", "-r", "-t", "-z", &git_hex(id)]);
+fn git_tree(ord: &OrdHarness, id: &GitId) -> GitEntries {
+    let listing = git_ok(ord, &["ls-tree", "-r", "-t", "-z", &git_hex(id)]);
     std::str::from_utf8(&listing)
         .unwrap()
         .split_terminator('\0')
@@ -360,7 +360,7 @@ struct Verified {
 }
 
 fn verify_commit(
-    sor: &Sor,
+    ord: &OrdHarness,
     repo: &Repo,
     commits: &HashMap<ObjectId, Verified>,
     observed: Option<&Observed>,
@@ -405,8 +405,8 @@ fn verify_commit(
         record.id,
     );
 
-    let mut expected = SorTree::default();
-    sor_tree(repo, &revision.tree, "", &mut expected);
+    let mut expected = OrdTree::default();
+    ord_tree(repo, &revision.tree, "", &mut expected);
     for entry in foreign {
         let path = std::str::from_utf8(&entry.path).unwrap().to_owned();
         assert!(expected
@@ -414,7 +414,7 @@ fn verify_commit(
             .insert(path, (entry.mode, entry.id.clone()))
             .is_none());
     }
-    let mut actual = git_tree(sor, &record.id);
+    let mut actual = git_tree(ord, &record.id);
     let dirs = expected
         .dirs
         .into_iter()
@@ -465,8 +465,8 @@ fn ref_name(name: &[u8]) -> String {
     }
 }
 
-fn actual_refs(sor: &Sor) -> Refs {
-    let lines = git_ok(sor, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+fn actual_refs(ord: &OrdHarness) -> Refs {
+    let lines = git_ok(ord, &["for-each-ref", "--format=%(refname) %(objectname)"]);
     std::str::from_utf8(&lines)
         .unwrap()
         .lines()
@@ -478,7 +478,7 @@ fn actual_refs(sor: &Sor) -> Refs {
 }
 
 fn check_head(
-    sor: &Sor,
+    ord: &OrdHarness,
     previous: &HeadState,
     parent: Option<&Verified>,
     refs: &Refs,
@@ -506,7 +506,7 @@ fn check_head(
         }
         HeadState::Detached(id) => git_hex(id),
     };
-    let actual = fs::read_to_string(sor.work().join(".git/HEAD")).unwrap();
+    let actual = fs::read_to_string(ord.work().join(".git/HEAD")).unwrap();
     assert_eq!(
         actual.trim_end(),
         raw,
@@ -533,9 +533,9 @@ fn working_files(root: &Path, prefix: &str, files: &mut BTreeMap<String, GitId>)
     }
 }
 
-fn status_porcelain(sor: &Sor) -> Vec<u8> {
+fn status_porcelain(ord: &OrdHarness) -> Vec<u8> {
     git_ok(
-        sor,
+        ord,
         &[
             "--no-optional-locks",
             "status",
@@ -549,30 +549,30 @@ fn status_porcelain(sor: &Sor) -> Vec<u8> {
 
 /// Git can report a changed raw size without rehashing, even on `--refresh`.
 /// Invalidate just the stat data of the verified, ordinary stage-zero entry.
-fn refresh_story_stat(sor: &Sor, mode: u32, blob: &GitId) {
+fn refresh_story_stat(ord: &OrdHarness, mode: u32, blob: &GitId) {
     let id = git_hex(blob);
-    let entry = git_ok(sor, &["ls-files", "-v", "--stage", "--", STORY]);
+    let entry = git_ok(ord, &["ls-files", "-v", "--stage", "--", STORY]);
     assert_eq!(
         std::str::from_utf8(&entry).unwrap().trim_end(),
         format!("H {mode:06o} {id} 0\t{STORY}"),
         "story index entry disagrees with HEAD",
     );
     git_ok(
-        sor,
+        ord,
         &[
             "update-index",
             "--cacheinfo",
             &format!("{mode:06o},{id},{STORY}"),
         ],
     );
-    git_ok(sor, &["update-index", "-q", "--refresh"]);
+    git_ok(ord, &["update-index", "-q", "--refresh"]);
 }
 
-fn check_status(sor: &Sor, parent: Option<&Verified>) {
+fn check_status(ord: &OrdHarness, parent: Option<&Verified>) {
     let empty = GitEntries::new();
     let tracked = parent.map_or(&empty, |commit| &commit.leaves);
     let mut working = BTreeMap::new();
-    working_files(&sor.work(), "", &mut working);
+    working_files(&ord.work(), "", &mut working);
     let clean_story = tracked
         .get(STORY)
         .filter(|(_, blob)| working.get(STORY) == Some(blob));
@@ -589,15 +589,15 @@ fn check_status(sor: &Sor, parent: Option<&Verified>) {
             expected.push(format!("?? {path}"));
         }
     }
-    let mut output = status_porcelain(sor);
+    let mut output = status_porcelain(ord);
     let modified_story = format!(" M {STORY}");
     if let Some((mode, blob)) = clean_story.filter(|_| {
         output
             .split(|byte| *byte == 0)
             .any(|row| row == modified_story.as_bytes())
     }) {
-        refresh_story_stat(sor, *mode, blob);
-        output = status_porcelain(sor);
+        refresh_story_stat(ord, *mode, blob);
+        output = status_porcelain(ord);
     }
     expected.sort_unstable();
     let mut actual: Vec<_> = std::str::from_utf8(&output)
@@ -612,9 +612,9 @@ fn check_status(sor: &Sor, parent: Option<&Verified>) {
     );
 }
 
-fn actual_commits(sor: &Sor) -> HashSet<GitId> {
+fn actual_commits(ord: &OrdHarness) -> HashSet<GitId> {
     let catalog = git_ok(
-        sor,
+        ord,
         &[
             "cat-file",
             "--batch-all-objects",
@@ -629,7 +629,7 @@ fn actual_commits(sor: &Sor) -> HashSet<GitId> {
 }
 
 struct Oracle<'a> {
-    sor: &'a Sor,
+    ord: &'a OrdHarness,
     protected: Refs,
     observed: Option<Observed>,
     head: HeadState,
@@ -641,7 +641,7 @@ impl Oracle<'_> {
         // These repositories never get a commit-graph or multi-pack index, so
         // skip the two verify processes fsck would start for them.
         git_ok(
-            self.sor,
+            self.ord,
             &[
                 "-c",
                 "core.commitGraph=false",
@@ -651,7 +651,7 @@ impl Oracle<'_> {
                 "--strict",
             ],
         );
-        let repo = Repo::open(&self.sor.work(), LockMode::Read).unwrap();
+        let repo = Repo::open(&self.ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         let view: View = load(&repo, index.current_view().unwrap());
         let working: Change = load(&repo, &view.working_copy);
@@ -683,7 +683,7 @@ impl Oracle<'_> {
                         "non-exportable revision"
                     );
                     let verified = verify_commit(
-                        self.sor,
+                        self.ord,
                         &repo,
                         &self.verified,
                         self.observed.as_ref(),
@@ -699,7 +699,7 @@ impl Oracle<'_> {
             "{step}: exportable revision missing"
         );
         assert_eq!(
-            actual_commits(self.sor),
+            actual_commits(self.ord),
             ids,
             "{step}: Git contains missing or unrecorded commits, including dangling ones",
         );
@@ -712,13 +712,13 @@ impl Oracle<'_> {
         let mut expected = self.protected.clone();
         expected.extend(managed.clone());
         assert_eq!(
-            actual_refs(self.sor),
+            actual_refs(self.ord),
             expected,
             "{step}: refs disagree with the View",
         );
         let first = working.parents.first();
         let parent = first.map(|id| &self.verified[id]);
-        self.head = check_head(self.sor, &self.head, parent, &managed);
+        self.head = check_head(self.ord, &self.head, parent, &managed);
         let sync = last_sync.expect("colocated command must have recorded a sync point");
         assert_eq!(sync.head, self.head);
         assert_eq!(
@@ -728,15 +728,15 @@ impl Oracle<'_> {
                 .map(|(name, id)| (name.into_bytes(), id))
                 .collect::<Vec<_>>(),
         );
-        check_status(self.sor, parent);
+        check_status(self.ord, parent);
         first.cloned()
     }
 }
 
 /// The base has no branch CLI. Record a signed branch-only View edit before
 /// running the ordinary writing `ord status` command to snapshot and export it.
-fn move_branches(sor: &Sor, anchor: &ObjectId, remove_main: bool) {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+fn move_branches(ord: &OrdHarness, anchor: &ObjectId, remove_main: bool) {
+    let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let (mut index, _) = OpIndex::open(&repo).unwrap();
     let view: View = load(&repo, index.current_view().unwrap());
     let working: Change = load(&repo, &view.working_copy);
@@ -754,7 +754,7 @@ fn move_branches(sor: &Sor, anchor: &ObjectId, remove_main: bool) {
     }
     branches.push((b"parked:topic:2".to_vec(), anchor.clone()));
     let next = View::new(revision.clone(), branches).unwrap();
-    let signer = device_signer(&repo, &KeyStore::file(sor.key_dir()), &mut Vec::new()).unwrap();
+    let signer = device_signer(&repo, &KeyStore::file(ord.key_dir()), &mut Vec::new()).unwrap();
     record(
         &repo,
         &mut index,
@@ -774,8 +774,8 @@ enum Step {
     Move,
 }
 
-fn edit(sor: &Sor, position: usize, input: u64) {
-    let story = sor.work().join(STORY);
+fn edit(ord: &OrdHarness, position: usize, input: u64) {
+    let story = ord.work().join(STORY);
     match input % 3 {
         0 => match fs::read_to_string(&story) {
             Ok(bytes) => {
@@ -798,7 +798,7 @@ fn edit(sor: &Sor, position: usize, input: u64) {
         },
     }
     fs::write(
-        sor.work().join(format!("draft {position}.txt")),
+        ord.work().join(format!("draft {position}.txt")),
         format!("{input:x}\r\n"),
     )
     .unwrap();
@@ -812,15 +812,15 @@ struct ExportTemplates {
 impl ExportTemplates {
     fn new() -> Self {
         let mut unseeded_protected = None;
-        let unseeded_repo = RepoTemplate::new("git-export-template-unseeded", |sor| {
-            let (protected, observed) = setup(sor, false);
+        let unseeded_repo = RepoTemplate::new("git-export-template-unseeded", |ord| {
+            let (protected, observed) = setup(ord, false);
             assert!(observed.is_none());
             unseeded_protected = Some(protected);
         });
         let mut seeded_state = None;
         let seeded_repo =
-            RepoTemplate::sharing_keys("git-export-template-seeded", unseeded_repo.sor(), |sor| {
-                let (protected, observed) = setup(sor, true);
+            RepoTemplate::sharing_keys("git-export-template-seeded", unseeded_repo.ord(), |ord| {
+                let (protected, observed) = setup(ord, true);
                 seeded_state = Some((protected, observed.expect("seeded template state")));
             });
         let (seeded_protected, seeded_observed) = seeded_state.expect("seeded template state");
@@ -833,7 +833,7 @@ impl ExportTemplates {
         }
     }
 
-    fn instantiate(&self, seeded: bool) -> (Sor, Refs, Option<Observed>) {
+    fn instantiate(&self, seeded: bool) -> (OrdHarness, Refs, Option<Observed>) {
         if seeded {
             let (template, protected, observed) = &self.seeded;
             (
@@ -848,10 +848,10 @@ impl ExportTemplates {
     }
 }
 
-/// Runs one seeded case in `sor` using pre-initialized setup state.
+/// Runs one seeded case in `ord` using pre-initialized setup state.
 fn run_case_with_setup(
     seed: u64,
-    sor: Sor,
+    ord: OrdHarness,
     seeded: bool,
     protected: Refs,
     observed: Option<Observed>,
@@ -871,16 +871,16 @@ fn run_case_with_setup(
         HeadState::Unborn(MAIN.as_bytes().to_vec())
     };
     let mut oracle = Oracle {
-        sor: &sor,
+        ord: &ord,
         protected,
         observed,
         head,
         verified: HashMap::new(),
     };
 
-    sor_ok(&sor, &["restore", "--from", "@"]);
+    ord_ok(&ord, &["restore", "--from", "@"]);
     oracle.check("initial restore");
-    fs::create_dir(sor.work().join("stable")).unwrap();
+    fs::create_dir(ord.work().join("stable")).unwrap();
     for (name, bytes) in [
         (".gitattributes", ATTRIBUTES),
         (".gitignore", b"*.ignored\n"),
@@ -888,34 +888,34 @@ fn run_case_with_setup(
         ("scratch.ignored", b"ignored by .gitignore\n"),
         ("scratch.local", b"ignored by info/exclude\n"),
     ] {
-        fs::write(sor.work().join(name), bytes).unwrap();
+        fs::write(ord.work().join(name), bytes).unwrap();
     }
-    fs::write(sor.work().join(STORY), format!("first {seed:x}\r\n")).unwrap();
-    sor_ok(&sor, &["save", "-m", "first"]);
+    fs::write(ord.work().join(STORY), format!("first {seed:x}\r\n")).unwrap();
+    ord_ok(&ord, &["save", "-m", "first"]);
     let anchor = oracle.check("first save").unwrap();
 
     let mut story_in_parent = true;
     let order = ORDERS[usize::try_from(seed % 6).unwrap()];
     for (position, step) in order.into_iter().enumerate() {
         let input = seed.rotate_right(u32::try_from(13 * (position + 1)).unwrap());
-        edit(&sor, position, input);
+        edit(&ord, position, input);
         match step {
             Save => {
-                sor_ok(&sor, &["save", "--allow-empty", "-m", "next"]);
-                story_in_parent = sor.work().join(STORY).exists();
+                ord_ok(&ord, &["save", "--allow-empty", "-m", "next"]);
+                story_in_parent = ord.work().join(STORY).exists();
             }
             Restore => {
-                let path = if input & 1 == 0 && (story_in_parent || sor.work().join(STORY).exists())
+                let path = if input & 1 == 0 && (story_in_parent || ord.work().join(STORY).exists())
                 {
                     STORY
                 } else {
                     "stable/keep.txt"
                 };
-                sor_ok(&sor, &["restore", "--from", "@-", path]);
+                ord_ok(&ord, &["restore", "--from", "@-", path]);
             }
             Move => {
-                move_branches(&sor, &anchor, input & 1 == 0);
-                sor_ok(&sor, &["status"]);
+                move_branches(&ord, &anchor, input & 1 == 0);
+                ord_ok(&ord, &["status"]);
             }
         }
         oracle.check(&format!("seed {seed:#018x}, step {position}: {step:?}"));
@@ -926,9 +926,9 @@ fn run_case_with_setup(
 fn crlf_only_edit_after_save_and_restore_is_clean() {
     let seed: u64 = 8_475_185_118_070_501_896;
     let seeded = seed.rotate_right(8).is_multiple_of(4);
-    let sor = Sor::new("git-export");
-    let (protected, observed) = setup(&sor, seeded);
-    run_case_with_setup(seed, sor, seeded, protected, observed);
+    let ord = OrdHarness::new("git-export");
+    let (protected, observed) = setup(&ord, seeded);
+    run_case_with_setup(seed, ord, seeded, protected, observed);
 }
 
 const EXPORT_SHARD_SEEDS: [u64; 8] = [
@@ -965,8 +965,8 @@ fn exported_history_is_what_git_expects_shard(shard: usize) {
         || any::<u64>().no_shrink(),
         |&seed| {
             let seeded = seed.rotate_right(8).is_multiple_of(4);
-            let (sor, protected, observed) = templates.instantiate(seeded);
-            run_case_with_setup(seed, sor, seeded, protected, observed);
+            let (ord, protected, observed) = templates.instantiate(seeded);
+            run_case_with_setup(seed, ord, seeded, protected, observed);
             Ok(())
         },
     )

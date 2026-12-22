@@ -12,8 +12,8 @@
     "FIREWALL"
   ],
   "implementation": {
-    "rustModule": "crates/pqvcs-server-core/src/hosted_operations.rs",
-    "rustPackage": "pqvcs-server-core",
+    "rustModule": "crates/pqvcs-server-ops/src/hosted_operations.rs",
+    "rustPackage": "pqvcs-server-ops",
     "testPrefix": "m7sig",
     "workerFilter": "test(m7sig)",
     "sansIo": true
