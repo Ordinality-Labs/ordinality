@@ -125,7 +125,7 @@ fn render_status(
         None,
         EmptyDirs::Omit,
     )?;
-    let git = observe_git(repo)?;
+    let git = observe_git(repo, idx)?;
     let attrs = match &git {
         Some(GitObservation::Active { config, .. }) => {
             status_attributes(repo, &change.tree, config)?
@@ -299,10 +299,11 @@ enum GitObservation {
 }
 
 /// Reads the live colocated Git state for display, without writing anything.
-fn observe_git(repo: &Repo) -> Result<Option<GitObservation>, CliError> {
+fn observe_git(repo: &Repo, idx: &OpIndex) -> Result<Option<GitObservation>, CliError> {
     if !colocate::is_colocated(repo) {
         return Ok(None);
     }
+    let mapping = crate::git::mapping::load(repo, idx)?;
     let git = match Git::find(repo.root()) {
         Ok(git) => git,
         Err(unavailable) => return Ok(Some(GitObservation::Unavailable(unavailable.0))),
@@ -314,7 +315,7 @@ fn observe_git(repo: &Repo) -> Result<Option<GitObservation>, CliError> {
         }
         Err(error) => return Err(error),
     };
-    let state = refs::read_state(git.git_dir(), &config, &git)?;
+    let state = refs::read_state_with_mapping(git.git_dir(), &config, &git, Some(&mapping))?;
     let operation = index::in_progress(git.git_dir())?;
     let bridge_marked = index::bridge_marked(repo)?;
     let mut sparse: Vec<Vec<u8>> = index::sparse_paths(&git, &config)?

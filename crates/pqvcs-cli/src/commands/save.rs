@@ -43,13 +43,40 @@ pub struct SaveArgs {
     /// Save even when nothing changed.
     #[arg(long)]
     pub allow_empty: bool,
+    /// Skip pre-save hooks (allowed for human device signers only; refused in `ord agent` runs).
+    #[arg(long)]
+    pub no_verify: bool,
 }
 
 /// Describes the working-copy change and starts a new one.
 pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let key_store = KeyStore::device_default()?;
+    let (repo_root, config, colocated, is_agent) = {
+        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+        (
+            repo.root().to_path_buf(),
+            repo.config().clone(),
+            crate::git::colocate::is_colocated(&repo),
+            signer.is_agent(),
+        )
+    };
+    let signer_kind = if is_agent {
+        crate::hooks::SignerKind::Agent
+    } else {
+        crate::hooks::SignerKind::Device
+    };
+    if args.no_verify {
+        if signer_kind == crate::hooks::SignerKind::Agent {
+            return Err(CliError::AgentNoVerify);
+        }
+        eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
+    } else {
+        crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+    }
+
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
-    let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
     let (proof_path, report) = if signer.is_agent() {
