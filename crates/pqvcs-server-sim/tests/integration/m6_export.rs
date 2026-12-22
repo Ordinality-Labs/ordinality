@@ -22,8 +22,8 @@ use pqvcs_server_core::hosted_archive::{
     HostedArchiveError, HostedArchiveService, ProofSetInput,
 };
 use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    RetentionTerms, TransferChoices, TransferKind,
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, RetentionTerms, TransferChoices,
+    TransferKind,
 };
 use pqvcs_server_core::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
@@ -162,32 +162,10 @@ pub(crate) struct ProducedProof {
 }
 
 fn ord_in(work: &Path, keys: &Path, sign_keys: &Path, args: &[&str]) -> Output {
-    Command::new(ord_binary())
-        .args(args)
-        .current_dir(work)
-        .env("PQVCS_KEY_DIR", keys)
-        .env("PQVCS_SIGN_KEY_DIR", sign_keys)
-        .env_remove("ORD_AGENT_RUN")
-        .env_remove("ORD_AGENT_KEY")
-        .output()
-        .unwrap()
+    crate::common::hosted::ord_in(&ord_binary(), work, keys, sign_keys, args)
 }
 
-fn run_git(work: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(work)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .expect("run git");
-    assert!(
-        output.status.success(),
-        "git {:?} failed: {}{}",
-        args,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
+use crate::common::hosted::{python_executable, run_git, scope};
 
 fn proof_path(output: &[u8]) -> String {
     serde_json::from_slice::<serde_json::Value>(output)
@@ -343,27 +321,6 @@ pub(crate) fn produce_real_proof() -> ProducedProof {
 
 fn digest(fill: u8) -> [u8; 48] {
     [fill; 48]
-}
-
-fn repository(repo: u8) -> HostedRepositoryIdentity {
-    HostedRepositoryIdentity::new(
-        [repo; 16],
-        1,
-        b"sha384".to_vec(),
-        b"pqvcs-profile-strict-v1".to_vec(),
-    )
-    .unwrap()
-}
-
-fn scope(team: u8, repo: u8) -> HostedScope {
-    HostedScope::new(
-        [team; 16],
-        repository(repo),
-        [team.wrapping_add(30); 16],
-        [repo.wrapping_add(60); 16],
-        b"refs/heads/main".to_vec(),
-    )
-    .unwrap()
 }
 
 const ADMIN_A: [u8; 16] = [10; 16];
@@ -528,6 +485,7 @@ fn retain_and_export() -> RetainedExport {
             &selected,
             SVC_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     let HostOutcome::Accepted(artifact) = created else {
@@ -592,16 +550,6 @@ pub(crate) fn executable_on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&paths)
         .map(|directory| directory.join(name))
         .find(|candidate| candidate.is_file())
-}
-
-fn python_executable() -> String {
-    std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".to_owned()
-        } else {
-            "python3".to_owned()
-        }
-    })
 }
 
 pub(crate) fn offline_runner_setting() -> Option<String> {
@@ -1169,6 +1117,7 @@ fn m6_export_refuses_incomplete_inventory_and_unsafe_portable_names_before_stora
 fn m6_export_refuses_oversized_selection_before_freeze() {
     let fixture = archive_fixture_for(None);
     let mut archive = HostedArchiveService::new();
+    let mut store = SimArchiveStore::new();
     let mut selected = BTreeSet::new();
     for index in 0..33_u8 {
         let mut proof_id = [0_u8; 48];
@@ -1183,6 +1132,7 @@ fn m6_export_refuses_oversized_selection_before_freeze() {
             &selected,
             SVC_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap_err();
     assert!(
@@ -1209,6 +1159,7 @@ fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
             &selected,
             SVC_CANCEL_MS - 1,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     let HostOutcome::Accepted(frozen_artifact) = before_cancel else {
@@ -1239,6 +1190,7 @@ fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
             &selected,
             cancellation.export_cutoff_ms,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     assert!(matches!(new_export_at_cutoff, HostOutcome::DenyScope));
@@ -1249,6 +1201,7 @@ fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
         &export_request,
         cancellation.export_cutoff_ms,
         &fixture.scopes,
+        &mut store,
     );
     let HostOutcome::InertRetry(downloaded_at_cutoff) = download_at_cutoff else {
         panic!("frozen export at cutoff must download: {download_at_cutoff:?}");
@@ -1263,6 +1216,7 @@ fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
             &selected,
             cancellation.export_cutoff_ms + 1,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     assert!(matches!(late, HostOutcome::DenyScope));
@@ -1272,6 +1226,7 @@ fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
         &export_request,
         cancellation.export_cutoff_ms + 1,
         &fixture.scopes,
+        &mut store,
     );
     assert!(matches!(late_download, HostOutcome::DenyScope));
 }

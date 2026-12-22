@@ -10,14 +10,7 @@ fn scheduler() -> PrepareScheduler<SimStorageFs, Sha384> {
     PrepareScheduler::new(SimStorageFs::new(), Sha384)
 }
 
-fn zero_counts(storage: &SimStorageFs) -> bool {
-    let counts = storage.counts();
-    counts.read_at == 0
-        && counts.stat == 0
-        && counts.create_exclusive == 0
-        && counts.publish == 0
-        && counts.sync_dir == 0
-}
+use crate::common::storage::zero_counts;
 
 // Feature: m4-server-core, Property AT-C18: quota evidence cannot be substituted across scope
 #[test]
