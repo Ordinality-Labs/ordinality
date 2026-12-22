@@ -151,7 +151,7 @@ pub(super) fn is_owned_index_lock(path: &Path) -> Result<bool, CliError> {
         Ok(()) => Ok(bytes == INDEX_LOCK_OWNER_MAGIC),
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
         #[cfg(windows)]
-        Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => return Ok(false),
+        Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => Ok(false),
         Err(error) => Err(io_err(path, error)),
     }
 }
