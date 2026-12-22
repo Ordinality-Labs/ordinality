@@ -140,11 +140,24 @@ const BATCH_CHUNK_SIZE: usize = 64;
 #[cfg(any(test, all(unix, not(target_os = "linux"))))]
 const MAX_SYNC_WORKERS: usize = 8;
 
+/// Minimum number of staged objects on Linux before [`FsStoreBatch::finish`]
+/// switches from per-file [`File::sync_data`] + targeted `sync_dir` to
+/// two-phase `syncfs(2)`.
+///
+/// Small batches (1 to 3 objects, such as `ord save` or single-file edits)
+/// avoid stalling on unrelated dirty writes across the mount, while larger
+/// batches retain two-phase `syncfs(2)` throughput and hold zero open
+/// per-object file descriptors.
+#[cfg(target_os = "linux")]
+const LINUX_SYNCFS_THRESHOLD: usize = 4;
+
 /// A staged temporary file waiting to be flushed and renamed into place.
 struct StagedWrite {
     temp: PathBuf,
     target: PathBuf,
     dir: PathBuf,
+    #[cfg(target_os = "linux")]
+    file: Option<File>,
     #[cfg(not(target_os = "linux"))]
     file: File,
 }
@@ -155,15 +168,18 @@ struct BatchState {
     staged_paths: HashMap<ObjectId, PathBuf>,
     known_dirs: HashSet<PathBuf>,
     touched_dirs: HashSet<PathBuf>,
-    #[cfg(not(target_os = "linux"))]
     created_parents: HashSet<PathBuf>,
 }
 
 /// A batched writer for [`FsStore`] that defers durability barriers until
 /// [`finish`](Self::finish) before the commit point.
 ///
-/// On Linux, staged files are written and closed immediately, and
-/// [`finish`](Self::finish) executes a two-phase `syncfs` protocol on the
+/// On Linux, batches with fewer than `LINUX_SYNCFS_THRESHOLD` staged objects
+/// retain open file handles and flush each file with [`File::sync_data`]
+/// before renaming and syncing touched shard directories and newly created
+/// parent directories deepest-first. Once a batch reaches
+/// `LINUX_SYNCFS_THRESHOLD`, all retained file handles are dropped immediately
+/// and [`finish`](Self::finish) executes a two-phase `syncfs` protocol on the
 /// store's `objects` directory descriptor: one `syncfs` before renaming any
 /// staged file (making all payloads durable before publication) and one
 /// `syncfs` after all renames (making all directory entries and lazily created
@@ -208,6 +224,56 @@ impl FsStoreBatch<'_> {
         let staged = std::mem::take(&mut state.staged);
         state.staged_paths.clear();
 
+        if staged.len() < LINUX_SYNCFS_THRESHOLD {
+            // Phase 1: make all staged file payloads durable before publishing
+            // any content-addressed entry via rename.
+            for item in &staged {
+                let sync_res = match item.file.as_ref() {
+                    Some(file) => sync_staged_file(file),
+                    None => File::open(&item.temp).and_then(|file| sync_staged_file(&file)),
+                };
+                if let Err(e) = sync_res {
+                    cleanup_staged(staged);
+                    return Err(e.into());
+                }
+            }
+
+            // Phase 2: publish all staged files, then sync each unique touched
+            // shard directory and any newly created parent directories
+            // deepest-first.
+            let mut iter = staged.into_iter();
+            while let Some(item) = iter.next() {
+                let StagedWrite {
+                    temp,
+                    target,
+                    dir,
+                    file,
+                } = item;
+                drop(file);
+                if let Err(e) = fs::rename(&temp, &target) {
+                    let _ = fs::remove_file(&temp);
+                    cleanup_staged(iter);
+                    return Err(e.into());
+                }
+                state.touched_dirs.insert(dir);
+            }
+            let dirs: Vec<PathBuf> = state.touched_dirs.drain().collect();
+            let mut parents: Vec<PathBuf> = state.created_parents.drain().collect();
+            drop(state);
+
+            for dir in &dirs {
+                sync_dir(dir)?;
+            }
+            parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
+            for parent in &parents {
+                sync_dir(parent)?;
+            }
+            return Ok(());
+        }
+
+        state.created_parents.clear();
+        drop(state);
+
         let objects_dir = match File::open(self.store.root.join("objects")) {
             Ok(dir) => dir,
             Err(e) => {
@@ -227,15 +293,19 @@ impl FsStoreBatch<'_> {
         // lazily created parent directories durable in a second syncfs barrier.
         let mut iter = staged.into_iter();
         while let Some(item) = iter.next() {
-            let StagedWrite { temp, target, dir } = item;
+            let StagedWrite {
+                temp,
+                target,
+                dir: _,
+                file,
+            } = item;
+            drop(file);
             if let Err(e) = fs::rename(&temp, &target) {
                 let _ = fs::remove_file(&temp);
                 cleanup_staged(iter);
                 return Err(e.into());
             }
-            state.touched_dirs.insert(dir);
         }
-        drop(state);
 
         syncfs_dir(&objects_dir)?;
         Ok(())
@@ -269,7 +339,6 @@ impl Drop for FsStoreBatch<'_> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.staged_paths.clear();
         for item in state.staged.drain(..) {
-            #[cfg(not(target_os = "linux"))]
             drop(item.file);
             let _ = fs::remove_file(&item.temp);
         }
@@ -317,7 +386,6 @@ impl ObjectStore for FsStoreBatch<'_> {
         } else {
             let existed = dir.try_exists()?;
             if !existed {
-                #[cfg(not(target_os = "linux"))]
                 record_missing_parents(&dir, &mut state.created_parents)?;
                 fs::create_dir_all(&dir)?;
             }
@@ -337,9 +405,25 @@ impl ObjectStore for FsStoreBatch<'_> {
 
         #[cfg(target_os = "linux")]
         {
-            drop(file);
+            let next_len = state.staged.len().saturating_add(1);
+            let file = if next_len < LINUX_SYNCFS_THRESHOLD {
+                Some(file)
+            } else {
+                drop(file);
+                if next_len == LINUX_SYNCFS_THRESHOLD {
+                    for item in &mut state.staged {
+                        item.file = None;
+                    }
+                }
+                None
+            };
             state.staged_paths.insert(id.clone(), temp.clone());
-            state.staged.push(StagedWrite { temp, target, dir });
+            state.staged.push(StagedWrite {
+                temp,
+                target,
+                dir,
+                file,
+            });
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -395,7 +479,66 @@ impl ObjectStore for FsStoreBatch<'_> {
 #[cfg(target_os = "linux")]
 fn cleanup_staged(staged: impl IntoIterator<Item = StagedWrite>) {
     for item in staged {
+        drop(item.file);
         let _ = fs::remove_file(&item.temp);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn sync_staged_file(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    sync_data_hook::before_call()?;
+    file.sync_data()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod sync_data_hook {
+    use std::cell::RefCell;
+    use std::io;
+
+    #[derive(Default)]
+    struct State {
+        calls: usize,
+        fail_on_call: Option<usize>,
+    }
+
+    thread_local! {
+        static STATE: RefCell<State> = RefCell::new(State::default());
+    }
+
+    pub(super) fn reset() {
+        STATE.with(|s| *s.borrow_mut() = State::default());
+    }
+
+    pub(super) fn fail_on_call(call_index: usize) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = 0;
+            state.fail_on_call = Some(call_index);
+        });
+    }
+
+    pub(super) fn take_count() -> usize {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            let calls = state.calls;
+            state.calls = 0;
+            state.fail_on_call = None;
+            calls
+        })
+    }
+
+    pub(super) fn before_call() -> io::Result<()> {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            let current = state.calls;
+            state.calls = state.calls.saturating_add(1);
+            if state.fail_on_call == Some(current) {
+                state.fail_on_call = None;
+                return Err(io::Error::other("injected sync_data failure"));
+            }
+            Ok(())
+        })
     }
 }
 
@@ -460,7 +603,6 @@ mod syncfs_hook {
 /// Records every parent directory that will receive a new subdirectory entry
 /// when `dir` is created via [`fs::create_dir_all`], walking up to the first
 /// already-existing ancestor.
-#[cfg(any(test, not(target_os = "linux")))]
 fn record_missing_parents(dir: &Path, parents: &mut HashSet<PathBuf>) -> io::Result<()> {
     let mut cur = dir;
     while let Some(parent) = cur.parent() {
@@ -1077,7 +1219,6 @@ mod tests {
         let temp = item.temp.clone();
         let target = item.target.clone();
         batch_get_hook::set(move || {
-            #[cfg(not(target_os = "linux"))]
             drop(item.file);
             fs::rename(&temp, &target).unwrap();
         });
@@ -1195,28 +1336,145 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn batch_finish_uses_at_most_two_syncfs_barriers_regardless_of_object_count() {
-        let dir = TestDir::new("fs-batch-syncfs-count");
+    fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
+        let dir = TestDir::new("fs-batch-syncfs-threshold");
         let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+        let objects = dir.path().join("objects");
+        let alg_dir = objects.join("sha384");
 
-        // Empty batch skips both syncfs calls.
+        // Empty batch skips both syncfs and sync_dir calls.
+        synced::take();
         syncfs_hook::reset();
+        sync_data_hook::reset();
         store.batch().finish().unwrap();
         assert_eq!(syncfs_hook::take_count(), 0);
+        assert_eq!(sync_data_hook::take_count(), 0);
+        assert!(synced::take().is_empty());
 
-        // Varying object counts (including well above BATCH_CHUNK_SIZE) all use
-        // exactly 2 syncfs barriers per non-empty batch and zero sync_dir calls.
-        for count in [1, 5, BATCH_CHUNK_SIZE * 2 + 17] {
+        // Small batches (1, 2, 3 objects) use per-file sync_data + targeted
+        // sync_dir and zero syncfs calls.
+        let mut first_small_bytes = None;
+        for count in 1..LINUX_SYNCFS_THRESHOLD {
             synced::take();
             syncfs_hook::reset();
+            sync_data_hook::reset();
+            let batch = store.batch();
+            let mut ids = Vec::with_capacity(count);
+            let mut expected_shards = HashSet::new();
+            let mut expected_parents = HashSet::new();
+            for i in 0..count {
+                let bytes = encoded_blob(format!("small-batch-{count}-{i}").as_bytes());
+                let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes);
+                let shard = store.object_path(&id).parent().unwrap().to_path_buf();
+                if !shard.exists() {
+                    record_missing_parents(&shard, &mut expected_parents).unwrap();
+                }
+                expected_shards.insert(shard);
+                let put_id = batch.put(&bytes).unwrap();
+                assert_eq!(put_id, id);
+                if first_small_bytes.is_none() {
+                    first_small_bytes = Some(bytes.clone());
+                }
+                ids.push((id, bytes));
+            }
+            {
+                let state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
+                assert_eq!(state.staged.len(), count);
+                assert!(
+                    state.staged.iter().all(|item| item.file.is_some()),
+                    "count={count} should retain open file handles below threshold"
+                );
+            }
+            batch.finish().unwrap();
+
+            assert_eq!(syncfs_hook::take_count(), 0, "count={count}");
+            assert_eq!(sync_data_hook::take_count(), count, "count={count}");
+
+            let synced_dirs = synced::take();
+            assert_eq!(
+                synced_dirs.len(),
+                expected_shards.len() + expected_parents.len(),
+                "count={count}: {synced_dirs:?}"
+            );
+            let actual_shards: HashSet<PathBuf> = synced_dirs[..expected_shards.len()]
+                .iter()
+                .cloned()
+                .collect();
+            assert_eq!(actual_shards, expected_shards, "count={count}");
+
+            let mut expected_parents_ordered: Vec<PathBuf> = expected_parents.into_iter().collect();
+            expected_parents_ordered.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
+            if count == 1 {
+                // First batch on an empty store creates objects/, objects/sha384/,
+                // and the shard, so parents are synced deepest-first:
+                // alg_dir -> objects -> root.
+                assert_eq!(
+                    expected_parents_ordered,
+                    vec![alg_dir.clone(), objects.clone(), dir.path().to_path_buf()]
+                );
+            }
+            assert_eq!(
+                &synced_dirs[expected_shards.len()..],
+                expected_parents_ordered.as_slice(),
+                "count={count}"
+            );
+            assert_no_temp_files(dir.path());
+            for (id, bytes) in &ids {
+                assert_eq!(store.get(id).unwrap(), *bytes);
+            }
+        }
+
+        // Two objects landing in the same existing shard sync that shard only once.
+        let same_shard_first = encoded_blob(b"same-shard-seed");
+        let seed_id = store.put(&same_shard_first).unwrap();
+        let target_shard = store.object_path(&seed_id).parent().unwrap().to_path_buf();
+        let mut same_shard_objs = Vec::new();
+        for n in 0u32.. {
+            let bytes = encoded_blob(format!("same-shard-pair-{n}").as_bytes());
+            let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes);
+            if store.object_path(&id).parent().unwrap() == target_shard {
+                same_shard_objs.push((id, bytes));
+                if same_shard_objs.len() == 2 {
+                    break;
+                }
+            }
+        }
+        synced::take();
+        syncfs_hook::reset();
+        sync_data_hook::reset();
+        let batch = store.batch();
+        for (_, bytes) in &same_shard_objs {
+            batch.put(bytes).unwrap();
+        }
+        batch.finish().unwrap();
+        assert_eq!(syncfs_hook::take_count(), 0);
+        assert_eq!(sync_data_hook::take_count(), 2);
+        assert_eq!(synced::take(), vec![target_shard]);
+        assert_no_temp_files(dir.path());
+
+        // Batches at or above LINUX_SYNCFS_THRESHOLD drop retained handles and
+        // use exactly 2 syncfs barriers and zero sync_dir / sync_data calls.
+        for count in [LINUX_SYNCFS_THRESHOLD, 5, BATCH_CHUNK_SIZE * 2 + 17] {
+            synced::take();
+            syncfs_hook::reset();
+            sync_data_hook::reset();
             let batch = store.batch();
             let mut ids = Vec::with_capacity(count);
             for i in 0..count {
                 let bytes = encoded_blob(format!("syncfs-count-{count}-{i}").as_bytes());
                 ids.push((batch.put(&bytes).unwrap(), bytes));
             }
+            {
+                let state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
+                assert_eq!(state.staged.len(), count);
+                assert!(
+                    state.staged.iter().all(|item| item.file.is_none()),
+                    "count={count} should drop all retained file handles at/above threshold"
+                );
+            }
             batch.finish().unwrap();
             assert_eq!(syncfs_hook::take_count(), 2, "count={count}");
+            assert_eq!(sync_data_hook::take_count(), 0, "count={count}");
             assert!(synced::take().is_empty(), "count={count}");
             assert_no_temp_files(dir.path());
             for (id, bytes) in &ids {
@@ -1224,12 +1482,88 @@ mod tests {
             }
         }
 
-        // Batch containing only already-existing objects skips both syncfs calls.
+        // Batch containing only already-existing objects skips syncfs, sync_data, and sync_dir.
+        synced::take();
         syncfs_hook::reset();
+        sync_data_hook::reset();
         let batch = store.batch();
-        batch.put(&encoded_blob(b"syncfs-count-1-0")).unwrap();
+        batch.put(first_small_bytes.as_ref().unwrap()).unwrap();
         batch.finish().unwrap();
         assert_eq!(syncfs_hook::take_count(), 0);
+        assert_eq!(sync_data_hook::take_count(), 0);
+        assert!(synced::take().is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn batch_finish_small_sync_data_failure_removes_every_staged_temp_file() {
+        let dir = TestDir::new("fs-batch-small-sync-data-failure");
+        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+        let batch = store.batch();
+        let mut ids = Vec::new();
+        for i in 0..(LINUX_SYNCFS_THRESHOLD - 1) {
+            ids.push(
+                batch
+                    .put(&encoded_blob(format!("small-sync-failure-{i}").as_bytes()))
+                    .unwrap(),
+            );
+        }
+
+        synced::take();
+        syncfs_hook::reset();
+        // Inject failure on the second staged file's sync_data call (index 1).
+        sync_data_hook::fail_on_call(1);
+        let err = batch.finish().unwrap_err();
+        assert!(matches!(err, KernelError::Io(_)), "{err:?}");
+        assert_eq!(syncfs_hook::take_count(), 0);
+        assert_eq!(sync_data_hook::take_count(), 2);
+        assert!(synced::take().is_empty());
+        assert_no_temp_files(dir.path());
+        for id in &ids {
+            assert!(!store.contains(id).unwrap());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn batch_finish_small_rename_failure_cleans_every_unrenamed_temp_file() {
+        for failing in 0..(LINUX_SYNCFS_THRESHOLD - 1) {
+            let dir = TestDir::new(&format!("fs-batch-small-rename-failure-{failing}"));
+            let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+            let batch = store.batch();
+            let mut objects = Vec::new();
+            for i in 0..(LINUX_SYNCFS_THRESHOLD - 1) {
+                let encoded = encoded_blob(format!("small-rename-failure-{i}").as_bytes());
+                let id = batch.put(&encoded).unwrap();
+                objects.push((id, encoded));
+            }
+
+            fs::create_dir(store.object_path(&objects[failing].0)).unwrap();
+            synced::take();
+            syncfs_hook::reset();
+            sync_data_hook::reset();
+            let err = batch.finish().unwrap_err();
+            assert!(matches!(err, KernelError::Io(_)), "{err:?}");
+            assert_eq!(syncfs_hook::take_count(), 0);
+            assert_eq!(sync_data_hook::take_count(), objects.len());
+            assert!(synced::take().is_empty());
+            assert_no_temp_files(dir.path());
+
+            for (i, (id, encoded)) in objects.iter().enumerate() {
+                let path = store.object_path(id);
+                if i < failing {
+                    assert_eq!(fs::read(&path).unwrap(), *encoded);
+                } else if i == failing {
+                    assert!(path.is_dir(), "{} is not the blocking dir", path.display());
+                } else {
+                    assert!(
+                        !path.exists(),
+                        "{} was renamed after the failure",
+                        path.display()
+                    );
+                }
+            }
+        }
     }
 
     #[cfg(target_os = "linux")]
