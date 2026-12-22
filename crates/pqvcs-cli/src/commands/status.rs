@@ -9,7 +9,7 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Conflict, EntryKind, Tree, View};
+use pqvcs_kernel::history::{Change, Conflict, EntryKind, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
@@ -32,7 +32,7 @@ use crate::wc::conflict;
 use crate::wc::portable::portability_warnings;
 use crate::wc::scan::{self, Warning};
 use crate::wc::state::{Entry, PathState, WcState};
-use crate::wc::tree::{flatten, EmptyDirs};
+use crate::wc::tree::{EmptyDirs, TreeCache, TreeDiffEntry};
 
 const REVISION_PREFIX_CHARS: usize = 12;
 const CHANGE_PREFIX_CHARS: usize = 8;
@@ -100,34 +100,20 @@ fn render_status(
     ))?;
     let view = load_view(repo, view_id)?;
     let change = load_change(repo, &view.working_copy)?;
-    let current_tree = load_tree(repo, &change.tree)?;
-    let (parent_revision, parent_tree) = match change.parents.first() {
+    let (parent_revision, parent_tree_id) = match change.parents.first() {
         Some(parent) => {
             let parent_change = load_change(repo, parent)?;
-            (Some(parent.clone()), load_tree(repo, &parent_change.tree)?)
+            (Some(parent.clone()), Some(parent_change.tree))
         }
-        None => (None, Tree::empty()),
+        None => (None, None),
     };
-    let mut parent_entries = BTreeMap::new();
-    flatten(
-        repo.store(),
-        &parent_tree,
-        &mut parent_entries,
-        None,
-        EmptyDirs::Omit,
-    )?;
+    let mut cache = TreeCache::new(repo.store());
     let mut current_entries = BTreeMap::new();
-    flatten(
-        repo.store(),
-        &current_tree,
-        &mut current_entries,
-        None,
-        EmptyDirs::Omit,
-    )?;
+    cache.flatten(&change.tree, &mut current_entries, None, EmptyDirs::Omit)?;
     let git = observe_git(repo)?;
     let attrs = match &git {
         Some(GitObservation::Active { config, .. }) => {
-            status_attributes(repo, &change.tree, config)?
+            status_attributes(repo, &mut cache, &change.tree, config)?
         }
         _ => None,
     };
@@ -137,14 +123,27 @@ fn render_status(
         }
         _ => None,
     };
-    let changes = changed_paths(repo, &parent_entries, &current_entries, git_line_endings);
+    let changes = match parent_tree_id.as_ref() {
+        Some(parent_id) if parent_id == &change.tree => Vec::new(),
+        Some(parent_id) => {
+            let diff = cache.diff_trees(parent_id, &change.tree)?;
+            changed_paths_from_diff(repo, &mut cache, diff, git_line_endings)?
+        }
+        None => current_entries
+            .keys()
+            .map(|path| PathChange {
+                path: path.clone(),
+                kind: PathChangeKind::Added,
+            })
+            .collect(),
+    };
     let conflicts: Vec<(&Vec<u8>, &Entry)> = current_entries
         .iter()
         .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
         .collect();
     let tree_paths: Vec<Vec<u8>> = current_entries.keys().cloned().collect();
     let portable = portability_warnings(repo.root(), &tree_paths);
-    let rescues = rescue_lines(repo, idx)?;
+    let rescues = rescue_lines(repo, idx, &mut cache)?;
 
     let mut out = String::new();
     line(
@@ -262,10 +261,11 @@ fn render_status(
 /// line-endings label instead of failing.
 fn status_attributes(
     repo: &Repo,
+    cache: &mut TreeCache<'_>,
     tree: &ObjectId,
     config: &GitConfig,
 ) -> Result<Option<Attributes>, CliError> {
-    match Attributes::from_tree(repo, tree, config) {
+    match Attributes::from_tree_cached(repo, cache, tree, config) {
         Ok(attrs) => Ok(Some(attrs)),
         Err(CliError::Io { .. }) => Ok(None),
         Err(other) => Err(other),
@@ -278,10 +278,6 @@ fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
 
 fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
     Ok(Change::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
-}
-
-fn load_tree(repo: &Repo, id: &ObjectId) -> Result<Tree, CliError> {
-    Ok(Tree::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
 /// What `ord status` learned about the colocated Git repository.
@@ -525,6 +521,52 @@ impl PathChange {
     }
 }
 
+fn classify_path_change(
+    repo: &Repo,
+    path: &[u8],
+    before: Option<&Entry>,
+    after: Option<&Entry>,
+    git: Option<(&Attributes, &GitConfig)>,
+) -> Option<PathChangeKind> {
+    match (before, after) {
+        (None, Some(_)) => Some(PathChangeKind::Added),
+        (Some(_), None) => Some(PathChangeKind::Deleted),
+        (Some(old), Some(new)) if old.kind != new.kind => Some(PathChangeKind::KindChanged {
+            from: old.kind,
+            to: new.kind,
+        }),
+        (Some(old), Some(new)) if old.target != new.target => Some(PathChangeKind::Modified {
+            line_endings: line_endings(repo, path, old, new, git),
+        }),
+        _ => None,
+    }
+}
+
+fn changed_paths_from_diff(
+    repo: &Repo,
+    cache: &mut TreeCache<'_>,
+    diff: BTreeMap<Vec<u8>, TreeDiffEntry>,
+    git: Option<(&Attributes, &GitConfig)>,
+) -> Result<Vec<PathChange>, CliError> {
+    let mut out = Vec::new();
+    for (path, TreeDiffEntry { old, new }) in diff {
+        let before = match old {
+            Some(entry) if !cache.is_empty_dir_entry(&entry)? => Some(entry),
+            _ => None,
+        };
+        let after = match new {
+            Some(entry) if !cache.is_empty_dir_entry(&entry)? => Some(entry),
+            _ => None,
+        };
+        if let Some(kind) = classify_path_change(repo, &path, before.as_ref(), after.as_ref(), git)
+        {
+            out.push(PathChange { path, kind });
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
 fn changed_paths(
     repo: &Repo,
     parent: &BTreeMap<Vec<u8>, Entry>,
@@ -534,21 +576,9 @@ fn changed_paths(
     let paths: BTreeSet<Vec<u8>> = parent.keys().chain(current.keys()).cloned().collect();
     let mut out = Vec::new();
     for path in paths {
-        let before = parent.get(&path);
-        let after = current.get(&path);
-        let kind = match (before, after) {
-            (None, Some(_)) => Some(PathChangeKind::Added),
-            (Some(_), None) => Some(PathChangeKind::Deleted),
-            (Some(old), Some(new)) if old.kind != new.kind => Some(PathChangeKind::KindChanged {
-                from: old.kind,
-                to: new.kind,
-            }),
-            (Some(old), Some(new)) if old.target != new.target => Some(PathChangeKind::Modified {
-                line_endings: line_endings(repo, &path, old, new, git),
-            }),
-            _ => None,
-        };
-        if let Some(kind) = kind {
+        if let Some(kind) =
+            classify_path_change(repo, &path, parent.get(&path), current.get(&path), git)
+        {
             out.push(PathChange { path, kind });
         }
     }
@@ -631,7 +661,11 @@ fn kind_name(kind: EntryKind) -> &'static str {
     }
 }
 
-fn rescue_lines(repo: &Repo, idx: &OpIndex) -> Result<Vec<String>, CliError> {
+fn rescue_lines(
+    repo: &Repo,
+    idx: &OpIndex,
+    cache: &mut TreeCache<'_>,
+) -> Result<Vec<String>, CliError> {
     let mut out = Vec::new();
     for op in idx.ops().iter().filter(|op| op.op_type == op_type::RESCUE) {
         for revision in &op.created {
@@ -640,25 +674,9 @@ fn rescue_lines(repo: &Repo, idx: &OpIndex) -> Result<Vec<String>, CliError> {
                 Some(input_view) => {
                     let before_view = load_view(repo, input_view)?;
                     let before_change = load_change(repo, &before_view.working_copy)?;
-                    let before_tree = load_tree(repo, &before_change.tree)?;
-                    let rescue_tree = load_tree(repo, &change.tree)?;
-                    let mut before = BTreeMap::new();
-                    flatten(
-                        repo.store(),
-                        &before_tree,
-                        &mut before,
-                        None,
-                        EmptyDirs::Omit,
-                    )?;
-                    let mut after = BTreeMap::new();
-                    flatten(
-                        repo.store(),
-                        &rescue_tree,
-                        &mut after,
-                        None,
-                        EmptyDirs::Omit,
-                    )?;
-                    changed_entry_count(&before, &after)
+                    let mut changed = BTreeSet::new();
+                    cache.diff_paths_into(&before_change.tree, &change.tree, &mut changed)?;
+                    changed.len()
                 }
                 None => 0,
             };
@@ -670,17 +688,6 @@ fn rescue_lines(repo: &Repo, idx: &OpIndex) -> Result<Vec<String>, CliError> {
         }
     }
     Ok(out)
-}
-
-fn changed_entry_count(
-    before: &BTreeMap<Vec<u8>, Entry>,
-    after: &BTreeMap<Vec<u8>, Entry>,
-) -> usize {
-    let paths: BTreeSet<Vec<u8>> = before.keys().chain(after.keys()).cloned().collect();
-    paths
-        .iter()
-        .filter(|path| before.get(path.as_slice()) != after.get(path.as_slice()))
-        .count()
 }
 
 fn change_prefix(id: &pqvcs_kernel::history::ChangeId) -> String {
@@ -716,6 +723,7 @@ fn write_warning(text: &str) {
 #[cfg(test)]
 mod tests {
     use pqvcs_kernel::git::{GitId, ObjectFormat};
+    use pqvcs_kernel::history::Tree;
     use pqvcs_kernel::object::Blob;
 
     use super::*;
@@ -794,7 +802,8 @@ mod tests {
             .store()
             .put(&Tree::empty().encode().unwrap())
             .unwrap();
-        let attrs = status_attributes(&f.repo, &tree, &config).unwrap();
+        let mut cache = TreeCache::new(f.repo.store());
+        let attrs = status_attributes(&f.repo, &mut cache, &tree, &config).unwrap();
         assert!(attrs.is_none());
         let path = b"a.txt".to_vec();
         let mut parent = BTreeMap::new();
@@ -886,5 +895,194 @@ mod tests {
             ));
             std::fs::remove_file(&path).unwrap();
         }
+    }
+
+    #[test]
+    fn render_status_handles_clean_dirty_empty_dirs_conflicts_portability_and_rescues() {
+        use pqvcs_kernel::history::{ChangeId, ConflictOrigin, ConflictSide, TreeEntry};
+        use pqvcs_kernel::store::ObjectStore;
+
+        use crate::ops::test_support::init;
+        use crate::wc::tree::build_tree;
+
+        let mut f = fixture();
+        init(&mut f);
+
+        let empty_dir = f
+            .repo
+            .store()
+            .put(&Tree::empty().encode().unwrap())
+            .unwrap();
+        let file_v1 = file_entry(&f.repo, b"v1\n");
+        let file_v2 = file_entry(&f.repo, b"v2\n");
+        let conflict_obj = Conflict {
+            origin: ConflictOrigin::from_code(1).unwrap(),
+            base: ConflictSide::entry(EntryKind::File, file_v1.target.clone()),
+            current: ConflictSide::entry(EntryKind::File, file_v1.target.clone()),
+            other: ConflictSide::entry(EntryKind::File, file_v2.target.clone()),
+        };
+        let conflict_id = f.repo.store().put(&conflict_obj.encode().unwrap()).unwrap();
+
+        let mut parent_flat = BTreeMap::new();
+        parent_flat.insert(b"kept.txt".to_vec(), file_v1.clone());
+        parent_flat.insert(b"removed.txt".to_vec(), file_v1.clone());
+        parent_flat.insert(
+            b"opaque_empty".to_vec(),
+            Entry {
+                kind: EntryKind::Directory,
+                target: empty_dir.clone(),
+            },
+        );
+        let parent_tree = build_tree(f.repo.store(), &parent_flat).unwrap();
+
+        let parent_change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree: parent_tree.clone(),
+            description: b"parent".to_vec(),
+            time: 1,
+        };
+        let parent_rev = f
+            .repo
+            .store()
+            .put(&parent_change.encode().unwrap())
+            .unwrap();
+
+        // Clean working copy: current tree equals parent tree.
+        let wc_id = ChangeId::random().unwrap();
+        let clean_wc = Change {
+            id: wc_id,
+            parents: vec![parent_rev.clone()],
+            predecessors: Vec::new(),
+            tree: parent_tree.clone(),
+            description: Vec::new(),
+            time: 2,
+        };
+        let clean_rev = f.repo.store().put(&clean_wc.encode().unwrap()).unwrap();
+        let clean_view = View::new(clean_rev.clone(), Vec::new()).unwrap();
+        crate::ops::record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SNAPSHOT,
+            &clean_view,
+            &[clean_rev],
+            None,
+        )
+        .unwrap();
+
+        let report = scan::SnapshotReport::default();
+        let state = WcState::new(0);
+        let clean_text = render_status(&f.repo, &f.idx, &report, &state).unwrap();
+        assert!(clean_text.contains("changes: none\n"), "{clean_text}");
+
+        // Dirty working copy with modified, added, deleted, conflict, portability warning,
+        // and an added opaque empty dir (which must be omitted under EmptyDirs::Omit).
+        let mut dirty_flat = BTreeMap::new();
+        dirty_flat.insert(b"kept.txt".to_vec(), file_v2.clone());
+        dirty_flat.insert(b"CON.txt".to_vec(), file_v1.clone());
+        dirty_flat.insert(
+            b"conflicted.txt".to_vec(),
+            Entry {
+                kind: EntryKind::Conflict,
+                target: conflict_id,
+            },
+        );
+        dirty_flat.insert(
+            b"new_empty".to_vec(),
+            Entry {
+                kind: EntryKind::Directory,
+                target: empty_dir,
+            },
+        );
+        let dirty_tree = build_tree(f.repo.store(), &dirty_flat).unwrap();
+        let dirty_wc = Change {
+            id: wc_id,
+            parents: vec![parent_rev],
+            predecessors: Vec::new(),
+            tree: dirty_tree,
+            description: Vec::new(),
+            time: 3,
+        };
+        let dirty_rev = f.repo.store().put(&dirty_wc.encode().unwrap()).unwrap();
+        let dirty_view = View::new(dirty_rev.clone(), Vec::new()).unwrap();
+        crate::ops::record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SNAPSHOT,
+            &dirty_view,
+            std::slice::from_ref(&dirty_rev),
+            None,
+        )
+        .unwrap();
+
+        // Also record a RESCUE operation relative to dirty_view.
+        let rescue_tree = f
+            .repo
+            .store()
+            .put(
+                &Tree::new(vec![TreeEntry {
+                    name: b"rescued.txt".to_vec(),
+                    kind: EntryKind::File,
+                    target: file_v2.target,
+                }])
+                .unwrap()
+                .encode()
+                .unwrap(),
+            )
+            .unwrap();
+        let rescue_change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree: rescue_tree,
+            description: b"rescue".to_vec(),
+            time: 4,
+        };
+        let rescue_rev = f
+            .repo
+            .store()
+            .put(&rescue_change.encode().unwrap())
+            .unwrap();
+        crate::ops::record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::RESCUE,
+            &dirty_view,
+            &[rescue_rev],
+            None,
+        )
+        .unwrap();
+
+        let dirty_text = render_status(&f.repo, &f.idx, &report, &state).unwrap();
+        assert!(dirty_text.contains("  added CON.txt\n"), "{dirty_text}");
+        assert!(
+            dirty_text.contains("  added conflicted.txt\n"),
+            "{dirty_text}"
+        );
+        assert!(dirty_text.contains("  modified kept.txt\n"), "{dirty_text}");
+        assert!(
+            dirty_text.contains("  deleted removed.txt\n"),
+            "{dirty_text}"
+        );
+        assert!(
+            !dirty_text.contains("opaque_empty") && !dirty_text.contains("new_empty"),
+            "empty dirs must be omitted under EmptyDirs::Omit:\n{dirty_text}"
+        );
+        assert!(dirty_text.contains("conflicts:\n"), "{dirty_text}");
+        assert!(dirty_text.contains("  conflicted.txt ("), "{dirty_text}");
+        assert!(
+            dirty_text.contains("portability warnings:\n"),
+            "{dirty_text}"
+        );
+        assert!(dirty_text.contains("  CON.txt:"), "{dirty_text}");
+        assert!(dirty_text.contains("rescues:\n"), "{dirty_text}");
+        assert!(
+            dirty_text.contains("  rescued 5 files into "),
+            "{dirty_text}"
+        );
     }
 }

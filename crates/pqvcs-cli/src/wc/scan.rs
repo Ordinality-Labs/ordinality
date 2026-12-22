@@ -1,6 +1,7 @@
 //! Snapshot: reading the working copy into a Tree (Requirements 8, 10.4 to
 //! 10.6, 10.9; design.md, "CLI: snapshot").
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -13,7 +14,7 @@ use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{check_entry_name, Change, EntryKind, Tree, View};
+use pqvcs_kernel::history::{check_entry_name, Change, EntryKind, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
@@ -28,7 +29,7 @@ use crate::repo::Repo;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{fold_key, is_hfs_repository_alias, portability_warnings, Problem};
 use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
-use crate::wc::tree::{build_tree, flatten, join, validate, EmptyDirs};
+use crate::wc::tree::{join, EmptyDirs, TreeCache};
 
 /// Something a Snapshot skipped or kept, named for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -348,18 +349,12 @@ fn scan_revision_with_store_and_preserved(
         ))?;
     let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
     let old_rev = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
-    let old_root = Tree::decode(&store.get(&old_rev.tree)?).map_err(KernelError::from)?;
+    let mut tree_cache = TreeCache::new(store);
     let mut old = BTreeMap::new();
     let mut opaque = Vec::new();
     // Empty-directory markers can carry Git foreign-only structure that the
     // filesystem scan cannot observe; keep them as opaque entries.
-    flatten(
-        store,
-        &old_root,
-        &mut old,
-        Some(&mut opaque),
-        EmptyDirs::Keep,
-    )?;
+    tree_cache.flatten(&old_rev.tree, &mut old, Some(&mut opaque), EmptyDirs::Keep)?;
     let old_state = WcState::load(repo)?;
 
     let resolved_include: Vec<Vec<u8>> = if repo.config().case_insensitive {
@@ -412,30 +407,33 @@ fn scan_revision_with_store_and_preserved(
     // Step 4.
     scan.add_back(&opaque);
     // Step 5.
-    let root = build_tree(scan_store, &scan.new)?;
     let Scan {
         new,
         new_state,
         mut report,
         ..
     } = scan;
-    let changed = if root != old_rev.tree {
-        let tree = Tree::decode(&scan_store.get(&root)?).map_err(KernelError::from)?;
-        validate(scan_store, &tree)?;
-        let change = Change {
-            id: old_rev.id,
-            parents: old_rev.parents.clone(),
-            predecessors: vec![view.working_copy.clone()],
-            tree: root,
-            description: old_rev.description.clone(),
-            time: change_time.unwrap_or_else(|| SystemClock.now()),
-        };
-        let rev = scan_store.put(&change.encode()?)?;
-        let new_view = View::new(rev.clone(), view.branches().to_vec())?;
-        scan_store.put(&new_view.encode()?)?;
-        Some((new_view, rev))
-    } else {
+    let changed = if new == old {
         None
+    } else {
+        let delta = diff_flat_entries(&old, &new);
+        let root = tree_cache.patch_tree(scan_store, &old_rev.tree, &delta)?;
+        if root != old_rev.tree {
+            let change = Change {
+                id: old_rev.id,
+                parents: old_rev.parents.clone(),
+                predecessors: vec![view.working_copy.clone()],
+                tree: root,
+                description: old_rev.description.clone(),
+                time: change_time.unwrap_or_else(|| SystemClock.now()),
+            };
+            let rev = scan_store.put(&change.encode()?)?;
+            let new_view = View::new(rev.clone(), view.branches().to_vec())?;
+            scan_store.put(&new_view.encode()?)?;
+            Some((new_view, rev))
+        } else {
+            None
+        }
     };
     // Step 6.
     if new.keys().any(|p| !old.contains_key(p)) {
@@ -451,6 +449,43 @@ fn scan_revision_with_store_and_preserved(
         state: new_state,
         report,
     })
+}
+
+fn diff_flat_entries(
+    old: &BTreeMap<Vec<u8>, Entry>,
+    new: &BTreeMap<Vec<u8>, Entry>,
+) -> BTreeMap<Vec<u8>, Option<Entry>> {
+    let mut delta = BTreeMap::new();
+    let mut old_iter = old.iter().peekable();
+    let mut new_iter = new.iter().peekable();
+    while let (Some(&(old_path, old_entry)), Some(&(new_path, new_entry))) =
+        (old_iter.peek(), new_iter.peek())
+    {
+        match old_path.cmp(new_path) {
+            Ordering::Less => {
+                old_iter.next();
+                delta.insert(old_path.clone(), None);
+            }
+            Ordering::Greater => {
+                new_iter.next();
+                delta.insert(new_path.clone(), Some(new_entry.clone()));
+            }
+            Ordering::Equal => {
+                old_iter.next();
+                new_iter.next();
+                if old_entry != new_entry {
+                    delta.insert(new_path.clone(), Some(new_entry.clone()));
+                }
+            }
+        }
+    }
+    for (old_path, _) in old_iter {
+        delta.insert(old_path.clone(), None);
+    }
+    for (new_path, new_entry) in new_iter {
+        delta.insert(new_path.clone(), Some(new_entry.clone()));
+    }
+    delta
 }
 
 /// `path` as a warning names it: relative to the root when it is inside it,
@@ -1252,11 +1287,12 @@ mod tests {
     use pqvcs_kernel::chunk::read_file;
     use pqvcs_kernel::crypto::{KeyPair, Profile};
     use pqvcs_kernel::git::{GitId, GitLink, ObjectFormat};
-    use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide};
+    use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide, Tree};
 
     use super::*;
     use crate::git::binary::test_support::{isolate_git_env, EnvGuard, TestDir as GitTestDir};
     use crate::ops::test_support::{fixture, init, Fixture, TestDir};
+    use crate::wc::tree::{build_tree, flatten};
 
     fn setup() -> Fixture {
         let mut f = fixture();
@@ -2807,5 +2843,69 @@ mod tests {
                 .iter()
                 .any(|w| matches!(w, Warning::Unreadable { .. })));
         }
+    }
+
+    #[test]
+    fn clean_and_incremental_scans_avoid_redundant_tree_puts() {
+        struct CountingStore<'a> {
+            inner: &'a dyn ObjectStore,
+            puts: std::cell::RefCell<Vec<Vec<u8>>>,
+        }
+        impl ObjectStore for CountingStore<'_> {
+            fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+                self.puts.borrow_mut().push(encoded.to_vec());
+                self.inner.put(encoded)
+            }
+            fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+                self.inner.get(id)
+            }
+            fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+                self.inner.contains(id)
+            }
+        }
+
+        let mut f = setup();
+        for d1 in 0..4u8 {
+            for d2 in 0..4u8 {
+                write(&f, &format!("d{d1}/s{d2}/a.txt"), &[d1, d2, 1]);
+                write(&f, &format!("d{d1}/s{d2}/b.txt"), &[d1, d2, 2]);
+            }
+        }
+        snap(&mut f);
+        let mut state = WcState::load(&f.repo).unwrap();
+        state.written_ms = state.written_ms.saturating_add(5_000);
+        state.save(&f.repo).unwrap();
+
+        // Clean scan performs zero object-store puts.
+        let clean_counter = CountingStore {
+            inner: f.repo.store(),
+            puts: std::cell::RefCell::new(Vec::new()),
+        };
+        let clean = scan_revision_with_store(&f.repo, &f.idx, &[], &clean_counter).unwrap();
+        assert!(clean.changed.is_none());
+        assert_eq!(
+            clean_counter.puts.borrow().len(),
+            0,
+            "clean scan must perform zero puts"
+        );
+
+        // Single-file incremental edit writes only O(depth) Tree objects (root + d1 + d1/s2 = 3).
+        write(&f, "d1/s2/a.txt", b"modified-content");
+        let dirty_counter = CountingStore {
+            inner: f.repo.store(),
+            puts: std::cell::RefCell::new(Vec::new()),
+        };
+        let dirty = scan_revision_with_store(&f.repo, &f.idx, &[], &dirty_counter).unwrap();
+        assert!(dirty.changed.is_some());
+        let tree_puts = dirty_counter
+            .puts
+            .borrow()
+            .iter()
+            .filter(|bytes| Tree::decode(bytes).is_ok())
+            .count();
+        assert_eq!(
+            tree_puts, 3,
+            "single-file depth-2 edit should encode only 3 ancestor trees, got {tree_puts}"
+        );
     }
 }
