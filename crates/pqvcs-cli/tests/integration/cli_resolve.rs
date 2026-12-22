@@ -8,14 +8,15 @@ use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::scan;
 use pqvcs_cli::wc::state::{PathState, WcState};
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
+use crate::common::fixture::Hist;
 use crate::common::{inspect, Sor, TestDir};
 
 fn text(bytes: &[u8]) -> String {
@@ -27,31 +28,9 @@ fn key_store(sor: &Sor) -> KeyStore {
 }
 
 fn init_repo(sor: &Sor) {
-    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let keys = key_store(sor);
-    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
-    let tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors: vec![],
-        tree,
-        description: vec![],
-        time: SystemClock.now(),
-    };
-    let revision = repo.store().put(&change.encode().unwrap()).unwrap();
-    let view = View::new(revision.clone(), vec![]).unwrap();
-    record(
-        &repo,
-        &mut idx,
-        &signer,
-        op_type::INIT,
-        &view,
-        &[revision],
-        None,
-    )
-    .unwrap();
+    let mut hist = Hist::for_sor(sor);
+    hist.init();
+    hist.close();
 }
 
 fn with_write_repo<T>(sor: &Sor, f: impl FnOnce(&Repo, &mut OpIndex, &Signer) -> T) -> T {
@@ -141,7 +120,7 @@ fn working_tree_id(sor: &Sor) -> ObjectId {
 
 #[test]
 fn binary_conflict_list_extract_take_current_undo_and_verify() {
-    let sor = Sor::new("resolve-binary");
+    let sor = Sor::shared("resolve-binary");
     init_repo(&sor);
     write_work(&sor, "blob.bin", b"\x00before");
     write_work(&sor, "clean.txt", b"unchanged\n");
@@ -274,7 +253,7 @@ fn binary_conflict_list_extract_take_current_undo_and_verify() {
 
 #[test]
 fn absent_binary_conflict_mark_resolved_and_unblocks_undo_run() {
-    let sor = Sor::new("resolve-absent");
+    let sor = Sor::shared("resolve-absent");
     init_repo(&sor);
     write_work(&sor, "gone.bin", b"\x00v1");
     write_work(&sor, "other.txt", b"initial\n");
@@ -366,7 +345,7 @@ fn absent_binary_conflict_mark_resolved_and_unblocks_undo_run() {
 
 #[test]
 fn directory_conflict_inspect_extract_take_and_undo() {
-    let sor = Sor::new("resolve-dir");
+    let sor = Sor::shared("resolve-dir");
     init_repo(&sor);
     write_work(&sor, "item", b"before file\n");
     with_write_repo(&sor, |repo, idx, device| {
@@ -478,7 +457,7 @@ fn directory_conflict_inspect_extract_take_and_undo() {
 
 #[test]
 fn resolve_list_reports_no_conflicts_when_clean() {
-    let sor = Sor::new("resolve-clean");
+    let sor = Sor::shared("resolve-clean");
     init_repo(&sor);
     let list = sor.run(["resolve", "--list"]);
     assert_eq!(list.status.code(), Some(0), "{}", text(&list.stderr));
@@ -487,7 +466,7 @@ fn resolve_list_reports_no_conflicts_when_clean() {
 
 #[test]
 fn resolve_refuses_while_colocated_git_operation_is_in_progress_without_force() {
-    let sor = Sor::new("resolve-git-in-progress");
+    let sor = Sor::shared("resolve-git-in-progress");
     crate::cli_git_colocate::ok(crate::cli_git_colocate::sor_command(&sor, &["init"]));
     write_work(&sor, "blob.bin", b"\x00before");
     with_write_repo(&sor, |repo, idx, device| {
@@ -527,7 +506,7 @@ fn resolve_refuses_while_colocated_git_operation_is_in_progress_without_force() 
 fn symlink_conflict_inspect_extract_and_take() {
     use std::os::unix::fs::symlink;
 
-    let sor = Sor::new("resolve-symlink");
+    let sor = Sor::shared("resolve-symlink");
     init_repo(&sor);
     symlink("target-before", sor.work().join("link")).unwrap();
     with_write_repo(&sor, |repo, idx, device| {
@@ -599,7 +578,7 @@ fn symlink_conflict_inspect_extract_and_take() {
 fn resolve_extract_rejects_file_side_onto_existing_symlink() {
     use std::os::unix::fs::{symlink, PermissionsExt};
 
-    let sor = Sor::new("resolve-extract-file-symlink");
+    let sor = Sor::shared("resolve-extract-file-symlink");
     init_repo(&sor);
     write_work(&sor, "script.sh", b"#!/bin/sh\necho before\n");
     fs::set_permissions(
@@ -667,7 +646,7 @@ fn resolve_extract_rejects_directory_side_when_dest_root_is_symlink() {
     fs::write(&canary, b"ORIGINAL_SAFE_CONTENT").unwrap();
     fs::set_permissions(&canary, fs::Permissions::from_mode(0o644)).unwrap();
 
-    let sor = Sor::new("resolve-extract-dir-root-symlink");
+    let sor = Sor::shared("resolve-extract-dir-root-symlink");
     init_repo(&sor);
     write_work(&sor, "pkg/sub/canary.txt", b"OVERWRITTEN_BY_BEFORE");
     fs::set_permissions(
@@ -767,7 +746,7 @@ fn resolve_extract_rejects_directory_side_when_dest_root_is_symlink() {
 fn resolve_extract_rejects_intermediate_symlink_inside_dest_directory() {
     use std::os::unix::fs::{symlink, PermissionsExt};
 
-    let sor = Sor::new("resolve-extract-nested-symlink");
+    let sor = Sor::shared("resolve-extract-nested-symlink");
     init_repo(&sor);
     write_work(&sor, "item", b"before file\n");
     with_write_repo(&sor, |repo, idx, device| {
@@ -829,7 +808,7 @@ fn resolve_extract_rejects_intermediate_symlink_inside_dest_directory() {
 fn resolve_extract_symlink_side_rejects_symlink_ancestor_but_replaces_leaf_symlink() {
     use std::os::unix::fs::symlink;
 
-    let sor = Sor::new("resolve-extract-symlink-parent");
+    let sor = Sor::shared("resolve-extract-symlink-parent");
     init_repo(&sor);
     symlink("target-before", sor.work().join("link")).unwrap();
     with_write_repo(&sor, |repo, idx, device| {
@@ -915,7 +894,7 @@ fn create_two_text_conflicts(sor: &Sor) {
 
 #[test]
 fn resolve_all_takes_side_and_marks_resolved_and_rejects_explicit_paths() {
-    let sor = Sor::new("resolve-all-batch");
+    let sor = Sor::shared("resolve-all-batch");
     create_two_text_conflicts(&sor);
 
     // Combining --all with an explicit path must be rejected.
@@ -981,7 +960,7 @@ fn resolve_all_takes_side_and_marks_resolved_and_rejects_explicit_paths() {
 fn resolve_tool_launches_custom_mergetool_records_result_and_cleans_up() {
     use std::os::unix::fs::PermissionsExt;
 
-    let sor = Sor::new("resolve-tool-success");
+    let sor = Sor::shared("resolve-tool-success");
     create_two_text_conflicts(&sor);
 
     let tool_dir = TestDir::new("resolve-tool-script");
@@ -1043,7 +1022,7 @@ fn resolve_tool_launches_custom_mergetool_records_result_and_cleans_up() {
 fn resolve_tool_aborts_on_nonzero_exit_or_remaining_markers_and_cleans_up() {
     use std::os::unix::fs::PermissionsExt;
 
-    let sor = Sor::new("resolve-tool-failure");
+    let sor = Sor::shared("resolve-tool-failure");
     create_two_text_conflicts(&sor);
     let orig_a = fs::read(sor.work().join("a.txt")).unwrap();
 
@@ -1116,7 +1095,7 @@ fn resolve_tool_aborts_on_nonzero_exit_or_remaining_markers_and_cleans_up() {
 
 #[test]
 fn resolve_tool_rejects_non_text_conflicts_with_actionable_error() {
-    let sor = Sor::new("resolve-tool-nontext");
+    let sor = Sor::shared("resolve-tool-nontext");
     init_repo(&sor);
     write_work(&sor, "blob.bin", b"\x00before");
     write_work(&sor, "gone.bin", b"\x00v1");
@@ -1155,7 +1134,7 @@ fn resolve_tool_rejects_non_text_conflicts_with_actionable_error() {
 
 #[test]
 fn text_conflict_edit_then_mark_resolved_and_marker_guard() {
-    let sor = Sor::new("resolve-text-mark");
+    let sor = Sor::shared("resolve-text-mark");
     init_repo(&sor);
     write_work(&sor, "notes.txt", b"before\n");
     write_work(&sor, "unrelated.txt", b"initial\n");
@@ -1240,7 +1219,7 @@ fn text_conflict_edit_then_mark_resolved_and_marker_guard() {
 
 #[test]
 fn text_conflict_mark_resolved_allow_markers_override() {
-    let sor = Sor::new("resolve-allow-markers");
+    let sor = Sor::shared("resolve-allow-markers");
     init_repo(&sor);
     write_work(&sor, "doc.md", b"before\n");
     with_write_repo(&sor, |repo, idx, device| {
@@ -1279,7 +1258,7 @@ fn text_conflict_mark_resolved_allow_markers_override() {
 
 #[test]
 fn text_conflict_edit_then_take_restores_selected_side_and_preserves_unrelated_edits() {
-    let sor = Sor::new("resolve-edit-take");
+    let sor = Sor::shared("resolve-edit-take");
     init_repo(&sor);
     write_work(&sor, "doc.txt", b"before\n");
     write_work(&sor, "other.txt", b"initial\n");
@@ -1319,7 +1298,7 @@ fn text_conflict_edit_then_take_restores_selected_side_and_preserves_unrelated_e
 
 #[test]
 fn resolve_non_conflicted_path_with_dirty_wc_fails_without_recording_snapshot() {
-    let sor = Sor::new("resolve-invalid-dirty");
+    let sor = Sor::shared("resolve-invalid-dirty");
     init_repo(&sor);
     write_work(&sor, "a.txt", b"before\n");
     write_work(&sor, "clean.txt", b"initial\n");
@@ -1363,7 +1342,7 @@ fn resolve_non_conflicted_path_with_dirty_wc_fails_without_recording_snapshot() 
 
 #[test]
 fn resolve_list_flags_only_edited_conflicts_and_remains_read_only() {
-    let sor = Sor::new("resolve-list-modified");
+    let sor = Sor::shared("resolve-list-modified");
     init_repo(&sor);
     write_work(&sor, "first.txt", b"before1\n");
     write_work(&sor, "second.txt", b"before2\n");
@@ -1405,7 +1384,7 @@ fn resolve_list_flags_only_edited_conflicts_and_remains_read_only() {
 
 #[test]
 fn binary_conflict_mark_resolved_skips_text_marker_guard() {
-    let sor = Sor::new("resolve-binary-markers");
+    let sor = Sor::shared("resolve-binary-markers");
     init_repo(&sor);
     write_work(&sor, "bin.dat", b"\x00before");
     with_write_repo(&sor, |repo, idx, device| {
@@ -1438,7 +1417,7 @@ fn binary_conflict_mark_resolved_skips_text_marker_guard() {
 
 #[test]
 fn text_conflict_edit_then_save_auto_resolution_still_works() {
-    let sor = Sor::new("resolve-edit-save");
+    let sor = Sor::shared("resolve-edit-save");
     init_repo(&sor);
     write_work(&sor, "auto.txt", b"before\n");
     with_write_repo(&sor, |repo, idx, device| {
@@ -1477,7 +1456,7 @@ fn resolve_tool_releases_lock_so_concurrent_commands_succeed() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
-    let sor = Sor::new("resolve-tool-concurrent-lock");
+    let sor = Sor::shared("resolve-tool-concurrent-lock");
     create_two_text_conflicts(&sor);
 
     let tool_dir = TestDir::new("resolve-tool-lock-script");
@@ -1565,7 +1544,7 @@ fn resolve_tool_releases_lock_so_concurrent_commands_succeed() {
 fn resolve_tool_multi_file_abort_preserves_earlier_committed_resolutions() {
     use std::os::unix::fs::PermissionsExt;
 
-    let sor = Sor::new("resolve-tool-multi-abort");
+    let sor = Sor::shared("resolve-tool-multi-abort");
     create_two_text_conflicts(&sor);
     let orig_b = fs::read(sor.work().join("b.txt")).unwrap();
     let ops_before = op_count(&sor);
@@ -1637,7 +1616,7 @@ fn resolve_tool_multi_file_abort_preserves_earlier_committed_resolutions() {
 
 #[test]
 fn resolve_tool_preflight_rejects_unknown_tool_and_non_text_on_dirty_tree_without_snapshotting() {
-    let sor = Sor::new("resolve-tool-preflight");
+    let sor = Sor::shared("resolve-tool-preflight");
     init_repo(&sor);
     write_work(&sor, "a.txt", b"before\n");
     write_work(&sor, "blob.bin", b"\x00before");
@@ -1710,7 +1689,7 @@ fn resolve_tool_preflight_rejects_unknown_tool_and_non_text_on_dirty_tree_withou
 fn resolve_tool_preserves_prior_manual_on_disk_edits_and_includes_filename_stem() {
     use std::os::unix::fs::PermissionsExt;
 
-    let sor = Sor::new("resolve-tool-manual-edits");
+    let sor = Sor::shared("resolve-tool-manual-edits");
     create_two_text_conflicts(&sor);
 
     // User makes partial manual edits to `a.txt` on disk before launching a merge tool.
@@ -1769,7 +1748,7 @@ fn resolve_tool_refuses_to_overwrite_concurrent_resolution() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
-    let sor = Sor::new("resolve-tool-concurrent-conflict");
+    let sor = Sor::shared("resolve-tool-concurrent-conflict");
     create_two_text_conflicts(&sor);
 
     let tool_dir = TestDir::new("resolve-tool-conflict-script");

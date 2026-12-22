@@ -12,14 +12,15 @@ use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, Conflict, ConflictOrigin, EntryKind, Tree, View};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, Conflict, ConflictOrigin, EntryKind, Tree, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
+use crate::common::fixture::Hist;
 use crate::common::{inspect, Sor};
 
 struct RunInfo {
@@ -33,31 +34,9 @@ fn key_store(sor: &Sor) -> KeyStore {
 }
 
 fn init_repo(sor: &Sor) {
-    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let keys = key_store(sor);
-    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
-    let tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors: vec![],
-        tree,
-        description: vec![],
-        time: SystemClock.now(),
-    };
-    let revision = repo.store().put(&change.encode().unwrap()).unwrap();
-    let view = View::new(revision.clone(), vec![]).unwrap();
-    record(
-        &repo,
-        &mut idx,
-        &signer,
-        op_type::INIT,
-        &view,
-        &[revision],
-        None,
-    )
-    .unwrap();
+    let mut hist = Hist::for_sor(sor);
+    hist.init();
+    hist.close();
 }
 
 fn with_write_repo<T>(sor: &Sor, f: impl FnOnce(&Repo, &mut OpIndex, &Signer) -> T) -> T {
@@ -195,7 +174,7 @@ fn root_entry(sor: &Sor, name: &[u8]) -> Option<(EntryKind, ObjectId)> {
 
 #[test]
 fn undo_run_reverts_removes_conflicts_and_keeps_device_work() {
-    let sor = Sor::new("undo-run-main");
+    let sor = Sor::shared("undo-run-main");
     init_repo(&sor);
     let info = standard_run(&sor, [0x42; 16]);
     let prefix = run_hex_prefix(&info);
@@ -282,7 +261,7 @@ fn undo_run_reverts_removes_conflicts_and_keeps_device_work() {
 
 #[test]
 fn dead_run_is_closed_then_undo_uses_the_run_closed_operation() {
-    let sor = Sor::new("undo-run-closed");
+    let sor = Sor::shared("undo-run-closed");
     init_repo(&sor);
     let run = [0x51; 16];
     let info = with_write_repo(&sor, |repo, idx, device| {
@@ -333,7 +312,7 @@ fn dead_run_is_closed_then_undo_uses_the_run_closed_operation() {
 
 #[test]
 fn restored_file_colliding_with_a_later_directory_becomes_one_conflict() {
-    let sor = Sor::new("undo-run-file-dir-collision");
+    let sor = Sor::shared("undo-run-file-dir-collision");
     init_repo(&sor);
     let run = [0x63; 16];
     let info = with_write_repo(&sor, |repo, idx, device| {
@@ -381,7 +360,7 @@ fn restored_file_colliding_with_a_later_directory_becomes_one_conflict() {
 
 #[test]
 fn child_change_colliding_with_a_later_file_becomes_one_conflict() {
-    let sor = Sor::new("undo-run-dir-file-collision");
+    let sor = Sor::shared("undo-run-dir-file-collision");
     init_repo(&sor);
     let run = [0x64; 16];
     let info = with_write_repo(&sor, |repo, idx, device| {
@@ -430,7 +409,7 @@ fn child_change_colliding_with_a_later_file_becomes_one_conflict() {
 
 #[test]
 fn conflicted_collision_parent_is_refused_in_the_preview() {
-    let sor = Sor::new("undo-run-conflicted-parent");
+    let sor = Sor::shared("undo-run-conflicted-parent");
     init_repo(&sor);
     let run = [0x75; 16];
     let info = with_write_repo(&sor, |repo, idx, device| {
@@ -493,7 +472,7 @@ fn conflicted_collision_parent_is_refused_in_the_preview() {
 
 #[test]
 fn changed_file_replaced_by_a_later_directory_conflicts_with_that_directory() {
-    let sor = Sor::new("undo-run-changed-file-later-dir");
+    let sor = Sor::shared("undo-run-changed-file-later-dir");
     init_repo(&sor);
     let run = [0x65; 16];
     let info = with_write_repo(&sor, |repo, idx, device| {
@@ -540,7 +519,7 @@ fn changed_file_replaced_by_a_later_directory_conflicts_with_that_directory() {
 
 #[test]
 fn unknown_and_ambiguous_prefixes_are_refused() {
-    let sor = Sor::new("undo-run-prefixes");
+    let sor = Sor::shared("undo-run-prefixes");
     init_repo(&sor);
     let runs = [
         [0xab, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -570,7 +549,7 @@ fn unknown_and_ambiguous_prefixes_are_refused() {
 
 #[test]
 fn non_terminal_requires_yes_after_printing_the_preview() {
-    let sor = Sor::new("undo-run-needs-yes");
+    let sor = Sor::shared("undo-run-needs-yes");
     init_repo(&sor);
     let info = standard_run(&sor, [0x62; 16]);
     let count = operations(&sor).len();
@@ -588,7 +567,7 @@ fn non_terminal_requires_yes_after_printing_the_preview() {
 
 #[test]
 fn open_run_uses_its_last_agent_operation_as_the_after_tree() {
-    let sor = Sor::new("undo-run-open");
+    let sor = Sor::shared("undo-run-open");
     init_repo(&sor);
     let run = [0x71; 16];
     let info = with_write_repo(&sor, |repo, idx, device| {
@@ -622,7 +601,7 @@ fn open_run_uses_its_last_agent_operation_as_the_after_tree() {
 
 #[test]
 fn added_file_replaced_by_a_later_directory_conflicts_instead_of_nothing_to_undo() {
-    let sor = Sor::new("undo-run-added-file-later-dir");
+    let sor = Sor::shared("undo-run-added-file-later-dir");
     init_repo(&sor);
     let run = [0x66; 16];
     let info = with_write_repo(&sor, |repo, idx, device| {
@@ -688,7 +667,7 @@ fn added_file_replaced_by_a_later_directory_conflicts_instead_of_nothing_to_undo
 
 #[test]
 fn conflicted_child_below_a_collapsed_collision_is_still_refused() {
-    let sor = Sor::new("undo-run-collapsed-child-refusal");
+    let sor = Sor::shared("undo-run-collapsed-child-refusal");
     init_repo(&sor);
     let run_a = [0x67; 16];
     let run_b = [0x68; 16];
@@ -782,7 +761,7 @@ fn conflicted_child_below_a_collapsed_collision_is_still_refused() {
 
 #[test]
 fn second_undo_with_every_path_already_reverted_records_nothing() {
-    let sor = Sor::new("undo-run-twice-clean");
+    let sor = Sor::shared("undo-run-twice-clean");
     init_repo(&sor);
     let run = [0x73; 16];
     let info = with_write_repo(&sor, |repo, idx, device| {
@@ -841,7 +820,7 @@ fn second_undo_with_every_path_already_reverted_records_nothing() {
 
 #[test]
 fn existing_conflict_is_refused_in_the_preview_before_confirmation() {
-    let sor = Sor::new("undo-run-existing-conflict");
+    let sor = Sor::shared("undo-run-existing-conflict");
     init_repo(&sor);
     let info = standard_run(&sor, [0x74; 16]);
     let first = undo_yes(&sor, &run_hex_prefix(&info));
@@ -893,7 +872,7 @@ fn terminal_question_declined_applies_nothing() {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let sor = Sor::new("undo-run-tty-decline");
+    let sor = Sor::shared("undo-run-tty-decline");
     init_repo(&sor);
     let info = standard_run(&sor, [0x72; 16]);
     let count = operations(&sor).len();
@@ -936,7 +915,7 @@ fn terminal_question_declined_applies_nothing() {
 
 #[test]
 fn undo_run_dry_run_previews_off_tty_without_yes_or_mutation() {
-    let sor = Sor::new("undo-run-dry-run");
+    let sor = Sor::shared("undo-run-dry-run");
     init_repo(&sor);
     let info = standard_run(&sor, [0x42; 16]);
     // Unsnapshotted working-copy file proves commands::prepare is not called.
@@ -973,7 +952,7 @@ fn undo_run_dry_run_previews_off_tty_without_yes_or_mutation() {
 
 #[test]
 fn undo_run_dry_run_refuses_existing_conflict_without_mutation() {
-    let sor = Sor::new("undo-run-dry-run-refuse");
+    let sor = Sor::shared("undo-run-dry-run-refuse");
     init_repo(&sor);
     let info = standard_run(&sor, [0x79; 16]);
 
@@ -1006,7 +985,7 @@ fn undo_run_dry_run_refuses_existing_conflict_without_mutation() {
 
 #[test]
 fn non_overlapping_text_edit_previews_as_merge_and_completes_without_conflict() {
-    let sor = Sor::new("undo-run-3way-clean-merge");
+    let sor = Sor::shared("undo-run-3way-clean-merge");
     init_repo(&sor);
     let run = [0x81; 16];
     let info = with_write_repo(&sor, |repo, idx, device| {
@@ -1130,7 +1109,7 @@ fn non_overlapping_text_edit_previews_as_merge_and_completes_without_conflict() 
 
 #[test]
 fn overlapping_multiline_edit_writes_hunk_markers_and_status_detects_untouched_conflict() {
-    let sor = Sor::new("undo-run-hunk-conflict");
+    let sor = Sor::shared("undo-run-hunk-conflict");
     init_repo(&sor);
     let run = [0x82; 16];
     let info = with_write_repo(&sor, |repo, idx, device| {
@@ -1211,7 +1190,7 @@ line 6\n";
 fn mode_mismatch_with_non_overlapping_text_stays_conflict() {
     use std::os::unix::fs::PermissionsExt;
 
-    let sor = Sor::new("undo-run-mode-mismatch");
+    let sor = Sor::shared("undo-run-mode-mismatch");
     init_repo(&sor);
     let run = [0x83; 16];
     let info = with_write_repo(&sor, |repo, idx, device| {
@@ -1252,7 +1231,7 @@ fn mode_mismatch_with_non_overlapping_text_stays_conflict() {
 
 #[test]
 fn binary_non_overlapping_bytes_stay_conflict() {
-    let sor = Sor::new("undo-run-binary-no-merge");
+    let sor = Sor::shared("undo-run-binary-no-merge");
     init_repo(&sor);
     let run = [0x84; 16];
     let info = with_write_repo(&sor, |repo, idx, device| {
@@ -1331,7 +1310,7 @@ fn sor_store_snapshot(sor: &Sor) -> SorStoreSnapshot {
 
 #[test]
 fn undo_run_dry_run_detects_unsaved_conflict_and_collision_without_mutation() {
-    let sor = Sor::new("undo-run-dry-run-dirty-conflict");
+    let sor = Sor::shared("undo-run-dry-run-dirty-conflict");
     init_repo(&sor);
     let info = standard_run(&sor, [0x51; 16]);
 
@@ -1386,7 +1365,7 @@ fn undo_run_dry_run_detects_unsaved_conflict_and_collision_without_mutation() {
 
 #[test]
 fn undo_run_dry_run_refuses_active_git_operation_unless_forced() {
-    let sor = Sor::new("undo-run-dry-run-git-in-progress");
+    let sor = Sor::shared("undo-run-dry-run-git-in-progress");
     crate::common::git::init_git(&sor, "false");
     let run_isolated = |args: &[&str]| {
         let mut cmd = sor.command(args);

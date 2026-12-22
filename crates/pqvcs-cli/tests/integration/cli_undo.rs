@@ -12,15 +12,16 @@ use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
+use crate::common::fixture::Hist;
 use crate::common::{inspect, Sor};
 
 struct InitFixture {
@@ -34,37 +35,14 @@ struct Recorded {
 }
 
 fn init_repo(sor: &Sor) -> InitFixture {
-    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = key_store(sor);
-    let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
-
-    let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: Vec::new(),
-        predecessors: Vec::new(),
-        tree: empty_tree,
-        description: Vec::new(),
-        time: SystemClock.now(),
-    };
-    let revision = repo.store().put(&change.encode().unwrap()).unwrap();
-    let view = View::new(revision.clone(), Vec::new()).unwrap();
-    let init_op = record(
-        &repo,
-        &mut idx,
-        &signer,
-        op_type::INIT,
-        &view,
-        std::slice::from_ref(&revision),
-        None,
-    )
-    .unwrap();
-    assert!(snapshot_in(&repo, &mut idx, &signer).is_none());
+    let mut hist = Hist::for_sor(sor);
+    let init_op = hist.init_wc();
+    let init_revision = hist.view().working_copy;
+    hist.close();
 
     InitFixture {
         init_op,
-        init_revision: revision,
+        init_revision,
     }
 }
 
@@ -236,7 +214,7 @@ fn record_rescue_and_run_closed(sor: &Sor) {
 
 #[test]
 fn undo_restores_the_view_before_the_latest_undoable_operation() {
-    let sor = Sor::new("undo-latest");
+    let sor = Sor::shared("undo-latest");
     init_repo(&sor);
     write_work(&sor, "a.txt", b"one");
     let first = snapshot(&sor);
@@ -263,7 +241,7 @@ fn undo_restores_the_view_before_the_latest_undoable_operation() {
 
 #[test]
 fn a_second_undo_walks_to_the_next_earlier_undoable_operation() {
-    let sor = Sor::new("undo-twice");
+    let sor = Sor::shared("undo-twice");
     init_repo(&sor);
     write_work(&sor, "a.txt", b"one");
     let first = snapshot(&sor);
@@ -284,7 +262,7 @@ fn a_second_undo_walks_to_the_next_earlier_undoable_operation() {
 
 #[test]
 fn undo_op_restores_the_view_before_the_named_operation() {
-    let sor = Sor::new("undo-op");
+    let sor = Sor::shared("undo-op");
     init_repo(&sor);
     write_work(&sor, "a.txt", b"one");
     snapshot(&sor);
@@ -317,7 +295,7 @@ fn undo_op_restores_the_view_before_the_named_operation() {
 
 #[test]
 fn undo_op_accepts_the_hash_algorithm_prefix_and_refuses_bad_or_unknown_prefixes() {
-    let sor = Sor::new("undo-op-prefix-resolution");
+    let sor = Sor::shared("undo-op-prefix-resolution");
     init_repo(&sor);
     write_work(&sor, "a.txt", b"one");
     snapshot(&sor);
@@ -373,7 +351,7 @@ fn undo_op_accepts_the_hash_algorithm_prefix_and_refuses_bad_or_unknown_prefixes
 
 #[test]
 fn undo_op_refuses_a_prefix_matching_two_operations() {
-    let sor = Sor::new("undo-op-ambiguous-prefix");
+    let sor = Sor::shared("undo-op-ambiguous-prefix");
     init_repo(&sor);
     write_work(&sor, "a.txt", b"one");
     let first = snapshot(&sor);
@@ -399,7 +377,7 @@ fn undo_op_refuses_a_prefix_matching_two_operations() {
 
 #[test]
 fn undoing_an_undo_is_a_redo_and_the_next_undo_targets_the_redone_operation() {
-    let sor = Sor::new("undo-redo");
+    let sor = Sor::shared("undo-redo");
     init_repo(&sor);
     write_work(&sor, "a.txt", b"one");
     snapshot(&sor);
@@ -435,7 +413,7 @@ fn undoing_an_undo_is_a_redo_and_the_next_undo_targets_the_redone_operation() {
 
 #[test]
 fn undo_never_removes_operations_revisions_or_objects() {
-    let sor = Sor::new("undo-keeps-history");
+    let sor = Sor::shared("undo-keeps-history");
     let fixture = init_repo(&sor);
     write_work(&sor, "a.txt", b"one");
     let first = snapshot(&sor);
@@ -473,7 +451,7 @@ fn undo_never_removes_operations_revisions_or_objects() {
 
 #[test]
 fn a_fresh_repository_reports_nothing_to_undo_and_records_nothing() {
-    let sor = Sor::new("undo-fresh");
+    let sor = Sor::shared("undo-fresh");
     init_repo(&sor);
     let operations_before = inspect(&sor, |_, idx| idx.ops().len());
 
@@ -489,7 +467,7 @@ fn a_fresh_repository_reports_nothing_to_undo_and_records_nothing() {
 
 #[test]
 fn rescue_and_run_closed_operations_are_never_plain_undo_targets() {
-    let sor = Sor::new("undo-skips-non-targets");
+    let sor = Sor::shared("undo-skips-non-targets");
     init_repo(&sor);
     write_work(&sor, "a.txt", b"one");
     snapshot(&sor);
@@ -510,7 +488,7 @@ fn rescue_and_run_closed_operations_are_never_plain_undo_targets() {
 
 #[test]
 fn a_checkout_failure_after_the_operation_is_recorded_reports_the_operation() {
-    let sor = Sor::new("undo-recorded-then-failed");
+    let sor = Sor::shared("undo-recorded-then-failed");
     init_repo(&sor);
     write_work(&sor, "a.txt", b"one");
     snapshot(&sor);
@@ -543,7 +521,7 @@ fn a_checkout_failure_after_the_operation_is_recorded_reports_the_operation() {
 
 #[test]
 fn undo_run_unknown_prefix_is_refused() {
-    let sor = Sor::new("undo-run-unknown-from-core-tests");
+    let sor = Sor::shared("undo-run-unknown-from-core-tests");
     init_repo(&sor);
 
     let out = sor.run(["undo", "--run", "abcd", "--yes"]);
@@ -558,7 +536,7 @@ fn undo_run_unknown_prefix_is_refused() {
 
 #[test]
 fn undo_dry_run_previews_latest_and_op_without_mutating_oplog_or_working_copy() {
-    let sor = Sor::new("undo-dry-run");
+    let sor = Sor::shared("undo-dry-run");
     init_repo(&sor);
 
     // Fresh repo: dry-run reports nothing to undo without touching oplog.
@@ -667,7 +645,7 @@ fn sor_store_snapshot(sor: &Sor) -> SorStoreSnapshot {
 
 #[test]
 fn undo_dry_run_simulates_unsaved_working_copy_edits_without_mutation() {
-    let sor = Sor::new("undo-dry-run-dirty");
+    let sor = Sor::shared("undo-dry-run-dirty");
     init_repo(&sor);
 
     write_work(&sor, "keep.txt", b"v1\n");
@@ -726,7 +704,7 @@ fn undo_dry_run_simulates_unsaved_working_copy_edits_without_mutation() {
 
 #[test]
 fn undo_op_dry_run_includes_unsaved_files_without_mutation() {
-    let sor = Sor::new("undo-op-dry-run-dirty");
+    let sor = Sor::shared("undo-op-dry-run-dirty");
     init_repo(&sor);
 
     write_work(&sor, "a.txt", b"v1\n");
@@ -773,7 +751,7 @@ fn undo_op_dry_run_includes_unsaved_files_without_mutation() {
 
 #[test]
 fn undo_dry_run_refuses_active_git_operation_unless_forced() {
-    let sor = Sor::new("undo-dry-run-git-in-progress");
+    let sor = Sor::shared("undo-dry-run-git-in-progress");
     crate::common::git::init_git(&sor, "false");
     let run_isolated = |args: &[&str]| {
         let mut cmd = sor.command(args);
@@ -828,7 +806,7 @@ fn undo_dry_run_refuses_active_git_operation_unless_forced() {
 
 #[test]
 fn undo_dry_run_warns_on_pending_markers_and_colocated_git_drift() {
-    let sor = Sor::new("undo-dry-run-preflight-warnings");
+    let sor = Sor::shared("undo-dry-run-preflight-warnings");
     crate::common::git::init_git(&sor, "false");
     let run_isolated = |args: &[&str]| {
         let mut cmd = sor.command(args);

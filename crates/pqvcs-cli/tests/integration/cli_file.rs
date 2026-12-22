@@ -40,7 +40,7 @@ struct Built {
 
 impl Built {
     fn new(name: &str) -> Self {
-        let sor = Sor::new(name);
+        let sor = Sor::shared(name);
         let repo = Repo::init(&sor.work(), ALG, Profile::Default).unwrap();
         let (idx, _) = OpIndex::open(&repo).unwrap();
         let key_dir = sor.key_dir();

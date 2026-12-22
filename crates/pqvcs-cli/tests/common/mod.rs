@@ -16,11 +16,19 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
 
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+static SHARED_KEYS: LazyLock<Sor> = LazyLock::new(|| Sor::key_holder("shared-keys"));
+
+/// Returns a process-wide read-only [`Sor`] key holder initialized once per
+/// test binary, for tests that do not mutate or inspect device key creation.
+pub fn shared_keys() -> &'static Sor {
+    &SHARED_KEYS
+}
 
 /// A directory under the test temp root, unique to this process and call,
 /// removed on drop.
@@ -141,15 +149,15 @@ impl Sor {
     }
 
     /// A fresh environment with a Device_Key already created in it, for
-    /// property tests to share through [`Sor::sharing_keys`]. Creating the key
+    /// tests to share through [`Sor::sharing_keys`]. Creating the key
     /// once, before any case runs, means parallel cases never race to create
     /// it and no case pays for a key of its own.
     pub fn key_holder(name: &str) -> Self {
         let holder = Self::new(name);
-        let init = holder.run(["init"]);
+        let init = holder.run(["init", "--no-git"]);
         assert!(
             init.status.success(),
-            "ord init for the shared key: {}",
+            "ord init --no-git for the shared key: {}",
             String::from_utf8_lossy(&init.stderr)
         );
         holder
@@ -161,6 +169,12 @@ impl Sor {
         let mut sor = Self::new(name);
         sor.keys = Some((holder.key_dir(), holder.sign_key_dir()));
         sor
+    }
+
+    /// A fresh environment sharing the process-wide read-only key directories
+    /// from [`shared_keys`].
+    pub fn shared(name: &str) -> Self {
+        Self::sharing_keys(name, shared_keys())
     }
 
     /// The directory everything happens in.

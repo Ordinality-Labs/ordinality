@@ -124,7 +124,7 @@ fn snapshot_work(repo: &Repo, idx: &mut OpIndex, signer: &Signer) {
 
 #[test]
 fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
-    let sor = Sor::new("agent-list-statuses");
+    let sor = Sor::shared("agent-list-statuses");
     init_repo(&sor);
 
     let ended_run = [0x11; 16];
@@ -274,7 +274,7 @@ fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
 
 #[test]
 fn agent_show_displays_metadata_changed_files_and_errors() {
-    let sor = Sor::new("agent-show");
+    let sor = Sor::shared("agent-show");
     init_repo(&sor);
 
     let run_a = [0xaa, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -388,7 +388,7 @@ fn agent_show_displays_metadata_changed_files_and_errors() {
 
 #[test]
 fn agent_list_and_show_escape_untrusted_workload_and_paths() {
-    let sor = Sor::new("agent-escape");
+    let sor = Sor::shared("agent-escape");
     init_repo(&sor);
 
     let run = [0x55; 16];
@@ -459,7 +459,7 @@ fn agent_list_and_show_escape_untrusted_workload_and_paths() {
 
 #[test]
 fn agent_list_and_show_outside_repo_emit_json_error_envelope() {
-    let sor = Sor::new("agent-no-repo-json");
+    let sor = Sor::shared("agent-no-repo-json");
     for (args, cmd) in [
         (&["agent", "list", "--json"][..], "agent list"),
         (&["agent", "show", "abcd", "--json"][..], "agent show"),
@@ -479,7 +479,7 @@ fn agent_list_and_show_outside_repo_emit_json_error_envelope() {
 
 #[test]
 fn agent_wrapper_invocation_and_usage_errors_still_work() {
-    let sor = Sor::new("agent-wrapper-regression");
+    let sor = Sor::shared("agent-wrapper-regression");
     init_repo(&sor);
 
     // Usage errors must still exit 2.

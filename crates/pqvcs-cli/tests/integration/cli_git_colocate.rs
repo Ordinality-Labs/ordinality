@@ -9,6 +9,7 @@ use pqvcs_cli::ops::OpIndex;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 
+use crate::common::fixture::Hist;
 use crate::common::{Sor, TestDir};
 
 pub(super) use crate::common::git::{git_ok, ok, sor_command};
@@ -272,7 +273,7 @@ mod tests {
 
     #[test]
     fn git_probe_executable_uses_disk_temp_storage() {
-        let sor = Sor::new("colocate-probe-storage");
+        let sor = Sor::shared("colocate-probe-storage");
         let probe = GitProbe::new(&sor);
         assert!(
             probe.exe.starts_with(std::env::temp_dir()),
@@ -283,7 +284,7 @@ mod tests {
 
     #[test]
     fn init_colocates_with_an_existing_empty_git() {
-        let sor = Sor::new("colocate-existing");
+        let sor = Sor::shared("colocate-existing");
         init_git(&sor, "false");
         let exclude = sor.work().join(".git/info/exclude");
         fs::create_dir_all(exclude.parent().unwrap()).unwrap();
@@ -297,7 +298,7 @@ mod tests {
 
     #[test]
     fn init_creates_git_by_default() {
-        let sor = Sor::new("colocate-default");
+        let sor = Sor::shared("colocate-default");
         assert!(!sor.work().join(".git").exists());
         ok(sor_command(&sor, &["init"]));
         assert_colocated(&sor);
@@ -305,7 +306,7 @@ mod tests {
 
     #[test]
     fn no_git_opts_out_and_explicit_colocate_can_create_git() {
-        let sor = Sor::new("colocate-opt-out");
+        let sor = Sor::shared("colocate-opt-out");
         let probe = GitProbe::new(&sor);
         ok(probe.command(&sor, &["init", "--no-git"]));
         assert!(probe.starts().is_empty());
@@ -318,7 +319,7 @@ mod tests {
 
     #[test]
     fn explicit_colocate_keeps_an_existing_exclude_line() {
-        let sor = Sor::new("colocate-exclude");
+        let sor = Sor::shared("colocate-exclude");
         init_git(&sor, "false");
         let exclude = sor.work().join(".git/info/exclude");
         fs::create_dir_all(exclude.parent().unwrap()).unwrap();
@@ -359,7 +360,7 @@ mod tests {
 
     #[test]
     fn gitfile_is_refused_without_writing_git() {
-        let sor = Sor::new("colocate-gitfile");
+        let sor = Sor::shared("colocate-gitfile");
         git_ok(
             &sor,
             &["init", "-q", "--template=", "--separate-git-dir=../git-dir"],
@@ -372,14 +373,14 @@ mod tests {
 
     #[test]
     fn bare_repository_is_refused_without_writing_git() {
-        let sor = Sor::new("colocate-bare");
+        let sor = Sor::shared("colocate-bare");
         git_ok(&sor, &["init", "-q", "--bare", "--template=", ".git"]);
         assert_refused(&sor, "the Git repository is bare");
     }
 
     #[test]
     fn core_worktree_is_refused_without_writing_git() {
-        let sor = Sor::new("colocate-worktree");
+        let sor = Sor::shared("colocate-worktree");
         init_git(&sor, "false");
         git_ok(&sor, &["config", "--local", "core.worktree", ".."]);
         assert_refused(&sor, "core.worktree");
@@ -387,7 +388,7 @@ mod tests {
 
     #[test]
     fn existing_commits_are_colocated_instead_of_refused() {
-        let sor = Sor::new("colocate-history-import");
+        let sor = Sor::shared("colocate-history-import");
         init_git(&sor, "false");
         git_ok(
             &sor,
@@ -407,7 +408,7 @@ mod tests {
     // Task 6.1 replaces the one-way bridge's deliberate history refusal with import.
     #[test]
     fn init_imports_tips_without_boundary_parents_or_a_redundant_snapshot() {
-        let sor = Sor::new("colocate-import-tips");
+        let sor = Sor::shared("colocate-import-tips");
         init_git(&sor, "false");
         git_ok(&sor, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         fs::write(sor.work().join("note.txt"), b"matches HEAD\n").unwrap();
@@ -469,7 +470,7 @@ mod tests {
 
     #[test]
     fn old_git_override_disables_colocation_with_one_warning() {
-        let sor = Sor::new("colocate-old-git");
+        let sor = Sor::shared("colocate-old-git");
         let probe = GitProbe::new(&sor);
         let mut init = probe.command(&sor, &["init"]);
         init.env("TEST_GIT_MODE", "old")
@@ -488,7 +489,7 @@ mod tests {
 
     #[test]
     fn missing_git_does_not_prevent_init_and_is_reported_once() {
-        let sor = Sor::new("colocate-missing-git");
+        let sor = Sor::shared("colocate-missing-git");
         let mut init = sor_command(&sor, &["init"]);
         init.env("ORD_GIT", sor.dir().join("missing-git"));
         let out = ok(init);
@@ -502,7 +503,7 @@ mod tests {
 
     #[test]
     fn git_children_do_not_inherit_repository_redirects_or_agent_key() {
-        let sor = Sor::new("colocate-git-env");
+        let sor = Sor::shared("colocate-git-env");
         init_git(&sor, "false");
         let probe = GitProbe::new(&sor);
         let wrong_git = sor.dir().join("wrong-git");
@@ -523,7 +524,7 @@ mod tests {
 
     #[test]
     fn ownership_refusal_turns_the_bridge_off_before_config_or_ref_writes() {
-        let sor = Sor::new("colocate-unsafe-git");
+        let sor = Sor::shared("colocate-unsafe-git");
         ok(sor_command(&sor, &["init"]));
         let probe = GitProbe::new(&sor);
         let dot_git = sor.work().join(".git");
@@ -554,7 +555,7 @@ mod tests {
 
     #[test]
     fn config_cache_is_reused_and_refreshed_when_git_config_changes() {
-        let sor = Sor::new("colocate-cache");
+        let sor = Sor::shared("colocate-cache");
         let probe = GitProbe::new(&sor);
         ok(probe.command(&sor, &["init"]));
         assert!(probe.starts().lines().any(|verb| verb == "config"));
@@ -580,7 +581,7 @@ mod tests {
 
     #[test]
     fn version_cache_is_reused_during_a_later_export() {
-        let sor = Sor::new("colocate-version-cache");
+        let sor = Sor::shared("colocate-version-cache");
         let probe = GitProbe::new(&sor);
         ok(probe.command(&sor, &["init"]));
         assert!(probe.starts().lines().any(|verb| verb == "version"));
@@ -593,7 +594,7 @@ mod tests {
 
     #[test]
     fn read_only_commands_do_not_run_the_bridge_or_snapshot() {
-        let sor = Sor::new("colocate-read-only");
+        let sor = Sor::shared("colocate-read-only");
         ok(sor_command(&sor, &["init"]));
         fs::write(
             sor.work().join("unsnapshotted.txt"),
@@ -624,7 +625,7 @@ mod tests {
 
     #[test]
     fn verify_works_offline_on_a_colocated_repo_without_running_the_bridge() {
-        let sor = Sor::new("colocate-offline-verify");
+        let sor = Sor::shared("colocate-offline-verify");
         ok(sor_command(&sor, &["init"]));
         fs::rename(sor.work().join(".git"), sor.dir().join("offline-git")).unwrap();
         let probe = GitProbe::new(&sor);
@@ -688,9 +689,13 @@ mod tests {
         let root = sor.work();
         init_git(&sor, "false");
         git_ok(&sor, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-        ok(sor_command(&sor, &["init", "--no-git"]));
-        fs::write(root.join("note.txt"), b"first export\n").unwrap();
-        ok(sor_command(&sor, &["save", "-m", "First export"]));
+        {
+            let mut hist = Hist::for_sor(&sor);
+            hist.init_wc();
+            fs::write(root.join("note.txt"), b"first export\n").unwrap();
+            hist.save_worktree("First export");
+            hist.close();
+        }
 
         git_ok(&sor, &["init", "--bare", "-q", "--template=", ".sor/.git"]);
         fs::create_dir_all(root.join(".git/info")).unwrap();
@@ -736,7 +741,7 @@ mod tests {
 
     #[test]
     fn git_clean_keeps_the_marker_and_operation_log() {
-        let sor = Sor::new("colocate-clean");
+        let sor = Sor::shared("colocate-clean");
         init_git(&sor, "false");
         let exclude = sor.work().join(".git/info/exclude");
         fs::create_dir_all(exclude.parent().unwrap()).unwrap();
@@ -761,7 +766,7 @@ mod tests {
 
     #[test]
     fn explicit_git_sync_retries_branch_deferred_by_merge() {
-        let sor = Sor::new("colocate-deferred-merge-sync");
+        let sor = Sor::shared("colocate-deferred-merge-sync");
         ok(sor_command(&sor, &["init"]));
         ok(sor_command(&sor, &["save", "--allow-empty", "-m", "base"]));
         let base_tip = git_ok(&sor, &["rev-parse", "refs/heads/main"]);
@@ -795,7 +800,7 @@ mod tests {
 
     #[test]
     fn verify_accepts_colocated_repo_with_exported_commits() {
-        let sor = Sor::new("colocate-verify-with-commits");
+        let sor = Sor::shared("colocate-verify-with-commits");
         ok(sor_command(&sor, &["init"]));
         fs::write(sor.work().join("hello.txt"), b"hello\n").unwrap();
         ok(sor_command(&sor, &["save", "-m", "first commit"]));
@@ -804,7 +809,7 @@ mod tests {
 
     #[test]
     fn explicit_git_sync_does_not_resurrect_git_deleted_branch() {
-        let sor = Sor::new("colocate-sync-deleted-branch");
+        let sor = Sor::shared("colocate-sync-deleted-branch");
         ok(sor_command(&sor, &["init"]));
         ok(sor_command(&sor, &["save", "--allow-empty", "-m", "base"]));
         git_ok(&sor, &["checkout", "-q", "-b", "other"]);
@@ -824,8 +829,12 @@ mod tests {
 
     #[test]
     fn git_sync_fails_without_colocation_and_leaves_repo_unchanged() {
-        let sor = Sor::new("colocate-sync-without-git");
-        ok(sor_command(&sor, &["init", "--no-git"]));
+        let sor = Sor::shared("colocate-sync-without-git");
+        {
+            let mut hist = Hist::for_sor(&sor);
+            hist.init_wc();
+            hist.close();
+        }
         fs::write(sor.work().join("dirty.txt"), b"unsnapshotted\n").unwrap();
         let oplog_path = sor.work().join(".sor/oplog");
         let oplog_before = fs::read(&oplog_path).unwrap();
@@ -846,7 +855,7 @@ mod tests {
 
     #[test]
     fn git_sync_reports_import_export_refs_and_noop() {
-        let sor = Sor::new("colocate-sync-stats");
+        let sor = Sor::shared("colocate-sync-stats");
         ok(sor_command(&sor, &["init"]));
 
         // 1. Report imported commits from Git.

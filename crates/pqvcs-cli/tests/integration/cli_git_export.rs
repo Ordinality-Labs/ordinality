@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn commit_records_exist_before_the_export_operation_is_appended() {
-        let sor = Sor::new("export-record-order");
+        let sor = Sor::shared("export-record-order");
         ok(sor_command(&sor, &["init"]));
         fs::write(sor.work().join("note.txt"), "exported contents\n").unwrap();
         git_ok(&sor, &["add", "note.txt"]);
@@ -189,7 +189,7 @@ mod tests {
 
     #[test]
     fn next_export_rebuilds_a_pruned_commit_after_undo() {
-        let sor = Sor::new("export-pruned");
+        let sor = Sor::shared("export-pruned");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "first\n");
         let first = git_text(&sor, &["rev-parse", "HEAD"]);
@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn mapping_lists_a_commit_git_gc_pruned_after_undo() {
-        let sor = Sor::new("mapping-pruned");
+        let sor = Sor::shared("mapping-pruned");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "first\n");
         let first = git_text(&sor, &["rev-parse", "HEAD"]);
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn mapping_is_empty_without_colocated_git() {
-        let sor = Sor::new("mapping-no-git");
+        let sor = Sor::shared("mapping-no-git");
         ok(sor_command(&sor, &["init", "--no-git"]));
         save(&sor, "first\n");
         assert!(mapping_lines(&sor).is_empty());
@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn index_lock_leaves_pending_update_until_the_next_command() {
-        let sor = Sor::new("export-index-lock");
+        let sor = Sor::shared("export-index-lock");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "first\n");
         let index_path = sor.work().join(".git/index");
@@ -305,11 +305,27 @@ mod tests {
         let lock = fs::OpenOptions::new().write(true).open(&lock_path).unwrap();
         fs::write(sor.work().join("note.txt"), "second\n").unwrap();
 
+        let retry_count = pqvcs_cli::git::index::INDEX_LOCK_BACKOFF_MS.len() as u64;
+        let test_retry_ms: u64 = 20;
+        let mut save_cmd = sor_command(&sor, &["save", "-m", "second"]);
+        #[cfg(any(debug_assertions, feature = "test-utils"))]
+        save_cmd.env(
+            pqvcs_cli::git::sync::INDEX_RETRY_DELAY_ENV,
+            test_retry_ms.to_string(),
+        );
+        let expected_min_wait = if cfg!(any(debug_assertions, feature = "test-utils")) {
+            Duration::from_millis(test_retry_ms * retry_count)
+        } else {
+            Duration::from_millis(1550)
+        };
+
         let start = Instant::now();
-        let out = ok(sor_command(&sor, &["save", "-m", "second"]));
+        let out = ok(save_cmd);
         assert!(
-            start.elapsed() >= Duration::from_millis(1550),
-            "index retries were skipped"
+            start.elapsed() >= expected_min_wait,
+            "index retries were skipped (elapsed {:?}, expected >= {:?})",
+            start.elapsed(),
+            expected_min_wait
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains("Git index update is pending"), "{stderr}");
@@ -335,7 +351,7 @@ mod tests {
 
     #[test]
     fn second_sor_waits_for_the_repository_lock_during_export() {
-        let sor = Sor::new("export-repo-lock");
+        let sor = Sor::shared("export-repo-lock");
         ok(sor_command(&sor, &["init"]));
         fs::write(sor.work().join("note.txt"), "only one writer\n").unwrap();
         let paused = PausedExport::start(&sor);
@@ -388,7 +404,7 @@ mod tests {
 
     #[test]
     fn export_error_reports_git_failure_and_the_already_recorded_operation() {
-        let sor = Sor::new("export-failure-status");
+        let sor = Sor::shared("export-failure-status");
         let mut init = sor_command(&sor, &["init"]);
         init.env("GIT_DEFAULT_REF_FORMAT", "files");
         ok(init);
@@ -440,7 +456,7 @@ mod tests {
 
     #[test]
     fn recovery_warns_and_keeps_a_ref_whose_target_commit_is_missing() {
-        let sor = Sor::new("export-missing-target-warning");
+        let sor = Sor::shared("export-missing-target-warning");
         struct ReleaseOnDrop(PathBuf);
 
         impl Drop for ReleaseOnDrop {
@@ -545,7 +561,7 @@ mod tests {
 
     #[test]
     fn recovery_warns_when_git_moved_head() {
-        let sor = Sor::new("export-head-drift-warning");
+        let sor = Sor::shared("export-head-drift-warning");
         ok(sor_command(&sor, &["init"]));
         fs::write(sor.work().join("note.txt"), "first\n").unwrap();
         let mut paused = PausedExport::start(&sor);
@@ -565,7 +581,7 @@ mod tests {
 
     #[test]
     fn legacy_recovery_warns_and_keeps_a_ref_git_moved() {
-        let sor = Sor::new("export-legacy-drift-warning");
+        let sor = Sor::shared("export-legacy-drift-warning");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "first\n");
         fs::write(sor.work().join("note.txt"), "second\n").unwrap();
@@ -614,7 +630,7 @@ mod tests {
 
     #[test]
     fn consecutive_clean_saves_skip_git_write_tree() {
-        let sor = Sor::new("export-index-cache-clean");
+        let sor = Sor::shared("export-index-cache-clean");
         let probe = GitProbe::new(&sor);
         ok(probe.command(&sor, &["init"]));
         fs::write(sor.work().join("note.txt"), "first\n").unwrap();
@@ -633,7 +649,7 @@ mod tests {
 
     #[test]
     fn git_add_invalidates_the_index_cache_and_is_rescued() {
-        let sor = Sor::new("export-index-cache-rescue");
+        let sor = Sor::shared("export-index-cache-rescue");
         let probe = GitProbe::new(&sor);
         ok(probe.command(&sor, &["init"]));
         fs::write(sor.work().join("note.txt"), "first\n").unwrap();
@@ -663,7 +679,7 @@ mod tests {
 
     #[test]
     fn packed_mapped_commits_still_resolve_without_being_rehydrated() {
-        let sor = Sor::new("export-packed-mapped-commit");
+        let sor = Sor::shared("export-packed-mapped-commit");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "first\n");
         let first = git_text(&sor, &["rev-parse", "HEAD"]);
@@ -686,7 +702,7 @@ mod tests {
 
     #[test]
     fn no_change_on_the_files_ref_store_starts_no_git_child() {
-        let sor = Sor::new("export-no-change");
+        let sor = Sor::shared("export-no-change");
         init_git(&sor, "false");
         let probe = GitProbe::new(&sor);
         ok(probe.command(&sor, &["init"]));
