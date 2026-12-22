@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use aws_lc_rs::digest::{digest, SHA384};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair as _, ECDSA_P256_SHA256_ASN1_SIGNING};
 use pqvcs_hosted_net::tls::{cert_digest, PeerPin, TlsClient, TlsIdentityMaterial, TlsTrust};
@@ -26,7 +25,7 @@ use pqvcs_hosted_service::{encode_archive_payload, payload, ExpectedArchiveInven
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
-use pqvcs_server_core::change_proof::canonical_policy_digest;
+use pqvcs_server_core::change_proof::{canonical_policy_digest, sha384};
 use pqvcs_server_core::hosted_archive::ProofSetInput;
 use pqvcs_server_core::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
@@ -59,13 +58,6 @@ const TARGET_LOG_2: [u8; 16] = [0x54; 16];
 const TARGET: &str = "refs/heads/main";
 const VALID_BEFORE: (i32, u8, u8) = (2020, 1, 1);
 const VALID_AFTER: (i32, u8, u8) = (2040, 1, 1);
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn sha384_text(bytes: &[u8]) -> String {
     format!("sha384:{}", hex_encode(&sha384(bytes)))
@@ -628,33 +620,65 @@ struct ControlEvent {
     result: Vec<u8>,
 }
 
-fn parse_control_events(state: &[u8]) -> Vec<ControlEvent> {
-    const SNAP_TAG: &[u8] = b"pqvcs/hosted-control-plane/v1\0";
-    assert!(state.starts_with(SNAP_TAG), "control-plane snapshot tag");
-    let mut pos = SNAP_TAG.len();
-    let count = read_u32(state, &mut pos) as usize;
-    let mut events = Vec::with_capacity(count);
-    for _ in 0..count {
-        let event = read_bytes(state, &mut pos);
-        let mut event_pos = 0;
-        let kind = read_u64(&event, &mut event_pos);
-        let actor = String::from_utf8(read_bytes(&event, &mut event_pos)).unwrap();
-        let request_id = read_bytes(&event, &mut event_pos);
-        let payload = read_bytes(&event, &mut event_pos);
-        let outcome = String::from_utf8(read_bytes(&event, &mut event_pos)).unwrap();
-        let result = read_bytes(&event, &mut event_pos);
-        assert_eq!(event_pos, event.len(), "canonical event length");
-        events.push(ControlEvent {
-            kind,
-            actor,
-            request_id,
-            payload,
-            outcome,
-            result,
-        });
+fn parse_control_event(event: &[u8]) -> ControlEvent {
+    let mut event_pos = 0;
+    let kind = read_u64(event, &mut event_pos);
+    let actor = String::from_utf8(read_bytes(event, &mut event_pos)).unwrap();
+    let request_id = read_bytes(event, &mut event_pos);
+    let payload = read_bytes(event, &mut event_pos);
+    let outcome = String::from_utf8(read_bytes(event, &mut event_pos)).unwrap();
+    let result = read_bytes(event, &mut event_pos);
+    if event_pos < event.len() {
+        let _evaluation_time_ms = read_u64(event, &mut event_pos);
     }
-    assert_eq!(pos, state.len(), "canonical snapshot length");
-    events
+    assert_eq!(event_pos, event.len(), "canonical event length");
+    ControlEvent {
+        kind,
+        actor,
+        request_id,
+        payload,
+        outcome,
+        result,
+    }
+}
+
+fn parse_journal_head(state: &[u8]) -> (u64, [u8; 48]) {
+    const JOURNAL_HEAD_TAG: &[u8] = b"pqvcs/hosted-control-plane/v2\0";
+    assert!(
+        state.starts_with(JOURNAL_HEAD_TAG),
+        "control-plane journal head tag"
+    );
+    let mut pos = JOURNAL_HEAD_TAG.len();
+    let count = read_u64(state, &mut pos);
+    let chain_hash: [u8; 48] = take(state, &mut pos, 48).try_into().unwrap();
+    assert_eq!(pos, state.len(), "fixed-size journal head length");
+    (count, chain_hash)
+}
+
+fn next_journal_chain_hash(prev: &[u8; 48], event_bytes: &[u8]) -> [u8; 48] {
+    const JOURNAL_CHAIN_TAG: &[u8] = b"pqvcs/hosted-control-plane-journal-chain/v1\0";
+    let mut preimage = Vec::with_capacity(JOURNAL_CHAIN_TAG.len() + 48 + 8 + event_bytes.len());
+    preimage.extend_from_slice(JOURNAL_CHAIN_TAG);
+    preimage.extend_from_slice(prev);
+    preimage.extend_from_slice(&(event_bytes.len() as u64).to_be_bytes());
+    preimage.extend_from_slice(event_bytes);
+    sha384(&preimage)
+}
+
+fn control_plane_journal_rows(container: &str) -> Vec<(u64, Vec<u8>)> {
+    let sql = "SELECT COALESCE(string_agg(encode(sequence,'hex')||':'||encode(payload,'hex'), ',' ORDER BY sequence ASC), '') FROM pqvcs_hosted_store.journal WHERE subject=convert_to('hosted-control-plane','UTF8')";
+    let out = sql_scalar(container, sql);
+    if out.is_empty() {
+        return Vec::new();
+    }
+    out.split(',')
+        .map(|row| {
+            let mut parts = row.splitn(2, ':');
+            let sequence = u64::from_str_radix(parts.next().unwrap(), 16).unwrap();
+            let payload = hex::decode(parts.next().unwrap()).unwrap();
+            (sequence, payload)
+        })
+        .collect()
 }
 
 fn parse_stored_result(bytes: &[u8]) -> (String, Vec<u8>) {
@@ -849,12 +873,38 @@ fn read_accepted_evidence(
     service_result: &[u8],
 ) -> AcceptedEvidence {
     let (revision, fence, state) = control_plane_state(container).expect("control-plane state row");
+    assert!(
+        state.len() < 128,
+        "durable control-plane head must stay fixed-size (< 128 bytes), got {}",
+        state.len()
+    );
     let state_sha384 = hex_encode(&sha384(&state));
-    let events = parse_control_events(&state);
+    let (head_count, head_chain_hash) = parse_journal_head(&state);
     assert_eq!(
-        events.len(),
+        head_count as usize, expected_event_count,
+        "durable control-plane head event count"
+    );
+    let journal_rows = control_plane_journal_rows(container);
+    assert_eq!(
+        journal_rows.len(),
         expected_event_count,
-        "durable control-plane event count"
+        "durable control-plane journal row count"
+    );
+    let mut chain_hash = [0u8; 48];
+    let mut last_sequence = 0u64;
+    let mut events = Vec::with_capacity(journal_rows.len());
+    for (sequence, raw_event) in &journal_rows {
+        assert!(
+            *sequence > last_sequence,
+            "journal sequence must be strictly increasing"
+        );
+        last_sequence = *sequence;
+        chain_hash = next_journal_chain_hash(&chain_hash, raw_event);
+        events.push(parse_control_event(raw_event));
+    }
+    assert_eq!(
+        chain_hash, head_chain_hash,
+        "journal head rolling SHA-384 chain hash must match ordered journal rows"
     );
     let event = events
         .iter()

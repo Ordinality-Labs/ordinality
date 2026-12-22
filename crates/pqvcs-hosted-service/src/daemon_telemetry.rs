@@ -19,7 +19,9 @@ use pqvcs_server_core::hosted_operations::{
 };
 use pqvcs_server_core::rec_codec::{put_b, put_u64, Reader};
 
-use crate::daemon_config::{hex_encode, read_bounded, write_immutable, write_private_atomic};
+use crate::daemon_config::{
+    create_private_dir_all, hex_encode, read_bounded, write_immutable, write_private_atomic,
+};
 use crate::ingress::canonical_scope_digest;
 use crate::operations::FileOperationsSink;
 
@@ -319,7 +321,7 @@ pub struct TelemetryDaemon {
 impl TelemetryDaemon {
     /// Opens the durable local telemetry root.
     pub fn new(storage_dir: PathBuf) -> Result<Self, TransportError> {
-        fs::create_dir_all(&storage_dir)
+        create_private_dir_all(&storage_dir)
             .map_err(|_| rejected("ERR_M8_TELEMETRY_STORE_UNAVAILABLE"))?;
         Ok(Self {
             storage_dir,

@@ -21,7 +21,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 _DOCS_DIR = str(Path(__file__).resolve().parents[1])
 if _DOCS_DIR not in sys.path:
@@ -414,6 +414,43 @@ def assert_zero_mutations(before: dict[str, Any], after: dict[str, Any]) -> dict
     return {"durable_acceptance": [], "git_publication": []}
 
 
+DEFAULT_ORD_NEXT_ACTION = (
+    "build ord with `cargo build --locked --release -p pqvcs-cli -p pqvcs-sign` "
+    "or pass --ord /path/to/ord"
+)
+
+
+def default_ord_candidates(
+    *, is_windows: bool | None = None, base_dir: Path | None = None
+) -> tuple[Path, Path]:
+    windows = (os.name == "nt") if is_windows is None else is_windows
+    binary = "ord.exe" if windows else "ord"
+    prefix = Path() if base_dir is None else base_dir
+    return (
+        prefix / "target" / "release" / binary,
+        prefix / "target" / "debug" / binary,
+    )
+
+
+def select_ord_bin(
+    cli_ord: str | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    is_windows: bool | None = None,
+    base_dir: Path | None = None,
+) -> str:
+    if cli_ord is not None:
+        return cli_ord
+    environ = os.environ if env is None else env
+    env_ord = environ.get("ORD_BIN")
+    if env_ord:
+        return env_ord
+    release_bin, debug_bin = default_ord_candidates(is_windows=is_windows, base_dir=base_dir)
+    if release_bin.is_file():
+        return str(release_bin)
+    return str(debug_bin)
+
+
 class ProductionDriver:
     def __init__(self, root: Path, ord_bin: str, env: dict[str, str], offline_runner: str):
         self.root = root
@@ -432,7 +469,11 @@ class ProductionDriver:
 
     @staticmethod
     def resolve_ord(ord_bin: str) -> str:
-        return harness_common.resolve_ord(ord_bin, missing_code="ERR_M5_COMMAND_MISSING")
+        return harness_common.resolve_ord(
+            ord_bin,
+            missing_code="ERR_M5_COMMAND_MISSING",
+            next_action=DEFAULT_ORD_NEXT_ACTION,
+        )
 
     def run_ord(self, args: list[str], cwd: Path | None = None) -> CommandResult:
         return harness_common.run_ord(self.ord_bin, args, cwd or self.repo, self.env, run=run_process)
@@ -1058,6 +1099,30 @@ def run_contract_detailed(mode: str, ord_bin: str, offline_runner: str) -> Contr
 ARCHIVE_SUMMARY_FILE = "m5-demo-summary.json"
 ARCHIVE_TRANSCRIPT_FILE = "m5-demo-transcript.txt"
 ARCHIVE_DIGESTS_FILE = "m5-demo-digests.json"
+ARCHIVE_FILES = (
+    ARCHIVE_SUMMARY_FILE,
+    ARCHIVE_TRANSCRIPT_FILE,
+    ARCHIVE_DIGESTS_FILE,
+)
+
+
+def precheck_archive_dir(archive_dir: Path) -> None:
+    if not archive_dir.exists():
+        return
+    if not archive_dir.is_dir():
+        fail(
+            "ERR_M5_ARCHIVE_WRITE",
+            "archive.dir",
+            f"archive path is not a directory: {archive_dir}",
+        )
+    existing = sorted(name for name in ARCHIVE_FILES if (archive_dir / name).exists())
+    if existing:
+        fail(
+            "ERR_M5_ARCHIVE_EXISTS",
+            "archive.dir",
+            "archive files already exist: " + ", ".join(existing),
+            "pass a fresh archive directory so demo evidence cannot be overwritten",
+        )
 
 
 def write_archive(archive_dir: Path, run: ContractRun) -> None:
@@ -1139,6 +1204,7 @@ def render_human(summary: dict[str, Any], transcript: str | None = None) -> str:
     lines = [
         f"Ordinality Proof five-minute demand-test passed ({evidence_note})",
         f"proof fingerprint (SHA-384 digest): {summary['proof_digest']}",
+        "durable receipt: present",
         f"negative refusal: {summary['negative_code']}",
         "zero durable acceptance mutations: yes",
         "zero Git publication mutations: yes",
@@ -1151,7 +1217,11 @@ def render_human(summary: dict[str, Any], transcript: str | None = None) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="run the frozen M5-0.1 five-minute demo contract")
-    parser.add_argument("--ord", default=os.environ.get("ORD_BIN", "target/debug/ord"), help="ord binary for implementation mode")
+    parser.add_argument(
+        "--ord",
+        default=None,
+        help="ord binary for implementation mode (defaults to ORD_BIN, then target/release/ord, then target/debug/ord)",
+    )
     parser.add_argument("--mode", choices=("implementation", "self-test"), default="implementation")
     parser.add_argument(
         "--offline-runner",
@@ -1175,7 +1245,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_test_verify_bundle is not None:
         return self_test_verify_bundle(args.self_test_verify_bundle)
     try:
-        run = run_contract_detailed(args.mode, args.ord, args.offline_runner)
+        if args.archive_dir is not None:
+            precheck_archive_dir(args.archive_dir)
+        ord_bin = select_ord_bin(args.ord)
+        run = run_contract_detailed(args.mode, ord_bin, args.offline_runner)
         if args.archive_dir is not None:
             write_archive(args.archive_dir, run)
         summary = run.summary

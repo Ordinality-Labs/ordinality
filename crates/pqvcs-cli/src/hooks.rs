@@ -1,0 +1,543 @@
+//! Native pre-save hooks and opt-in colocated Git `pre-commit` hook bridge.
+//!
+//! Pre-save hooks run before `ord save` acquires `LockMode::Write`, snapshots
+//! the working copy, mints an agent proof, or appends `op_type::SAVE`. This
+//! lets hooks run read-only `ord` commands without lock contention and lets
+//! formatters update working-copy files before snapshotting.
+//!
+//! Every hook subprocess runs with:
+//! - the repository root as its working directory (regardless of `-C` / `-R`),
+//! - `ORD_AGENT_KEY`, `ORD_AGENT_RUN`, and Git repository/config override
+//!   variables scrubbed from its environment,
+//! - deterministic metadata variables (`ORD_REPO_ROOT`, `ORD_SIGNER_KIND`),
+//! - inherited stdout/stderr so hook output streams directly to the caller.
+
+#[cfg(windows)]
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::error::CliError;
+use crate::git::binary::{Git, GitHooksPath, REMOVED_ENVIRONMENT};
+use crate::keys::AGENT_RUN_VAR;
+use crate::repo::Config;
+
+/// Repository-root metadata variable passed to every hook subprocess.
+pub const HOOK_REPO_ROOT_ENV: &str = "ORD_REPO_ROOT";
+/// Signer kind metadata variable (`"device"` or `"agent"`) passed to hooks.
+pub const HOOK_SIGNER_KIND_ENV: &str = "ORD_SIGNER_KIND";
+
+/// Signer category exposed to pre-save hooks via [`HOOK_SIGNER_KIND_ENV`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignerKind {
+    /// Human device signer (`Signer::Device`).
+    Device,
+    /// Delegated `ord agent` signer (`Signer::Agent`).
+    Agent,
+}
+
+impl SignerKind {
+    /// Stable lowercase string value exported in [`HOOK_SIGNER_KIND_ENV`].
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Device => "device",
+            Self::Agent => "agent",
+        }
+    }
+}
+
+/// Runs all active pre-save hooks in deterministic order:
+/// 1. Native `.ord/hooks/pre-save` executable (when present).
+/// 2. Configured `pre_save_hook` shell command from `.sor/config` (when set).
+/// 3. Colocated Git `pre-commit` hook (when `config.git_pre_commit_hook` and
+///    `colocated` are both `true`).
+pub fn run_pre_save(
+    repo_root: &Path,
+    config: &Config,
+    colocated: bool,
+    signer_kind: SignerKind,
+) -> Result<(), CliError> {
+    let native_base = repo_root.join(".ord").join("hooks").join("pre-save");
+    if let Some(hook_path) = resolve_hook_executable(&native_base, ".ord/hooks/pre-save", false)? {
+        run_hook_file(repo_root, &hook_path, ".ord/hooks/pre-save", signer_kind)?;
+    }
+
+    if let Some(command) = &config.pre_save_hook {
+        run_shell_command(repo_root, command, "config pre_save_hook", signer_kind)?;
+    }
+
+    if config.git_pre_commit_hook && colocated {
+        if let Some(git_hook) = resolve_git_pre_commit_hook(repo_root)? {
+            let label = format!("git pre-commit ({})", git_hook.display());
+            run_hook_file(repo_root, &git_hook, &label, signer_kind)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Resolves the active Git `pre-commit` hook path for a colocated repository,
+/// honoring `core.hooksPath` without applying `HOOKS_OVERRIDE`.
+pub(crate) fn resolve_git_pre_commit_hook(repo_root: &Path) -> Result<Option<PathBuf>, CliError> {
+    let git = Git::find(repo_root).map_err(|unavailable| CliError::HookFailed {
+        hook: "git pre-commit".to_owned(),
+        reason: unavailable.0.to_owned(),
+    })?;
+    let hooks_dir = match git.read_hooks_path()? {
+        GitHooksPath::Unset => git.git_dir().join("hooks"),
+        GitHooksPath::Disabled => return Ok(None),
+        GitHooksPath::Custom(path) => path,
+    };
+    let candidate = hooks_dir.join("pre-commit");
+    resolve_hook_executable(&candidate, "git pre-commit", true)
+}
+
+/// Validates and selects an executable hook file at `base_path`.
+///
+/// Refuses non-regular files (such as FIFOs, broken symlinks, directories, or
+/// device nodes) so a hostile repository cannot hang `ord save`.
+///
+/// When `allow_not_a_dir` is true, `ErrorKind::NotADirectory` is treated as
+/// absent (for example, `core.hooksPath=/dev/null` on Unix).
+fn resolve_hook_executable(
+    base_path: &Path,
+    label: &str,
+    allow_not_a_dir: bool,
+) -> Result<Option<PathBuf>, CliError> {
+    let candidates = platform_hook_candidates(base_path);
+    for candidate in candidates {
+        match inspect_hook_file(&candidate, label, allow_not_a_dir)? {
+            HookPresence::Missing => continue,
+            #[cfg(unix)]
+            HookPresence::NotExecutable => return Ok(None),
+            HookPresence::Ready => return Ok(Some(candidate)),
+        }
+    }
+    Ok(None)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HookPresence {
+    Missing,
+    #[cfg(unix)]
+    NotExecutable,
+    Ready,
+}
+
+fn inspect_hook_file(
+    path: &Path,
+    label: &str,
+    allow_not_a_dir: bool,
+) -> Result<HookPresence, CliError> {
+    let sym_meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(HookPresence::Missing),
+        Err(err) if allow_not_a_dir && err.kind() == io::ErrorKind::NotADirectory => {
+            return Ok(HookPresence::Missing);
+        }
+        Err(err) => {
+            return Err(CliError::HookFailed {
+                hook: label.to_owned(),
+                reason: format!("cannot inspect {}: {err}", path.display()),
+            });
+        }
+    };
+
+    let meta = if sym_meta.file_type().is_symlink() {
+        fs::metadata(path).map_err(|err| CliError::HookFailed {
+            hook: label.to_owned(),
+            reason: format!(
+                "refusing broken or unreadable symlink at {}: {err}",
+                path.display()
+            ),
+        })?
+    } else {
+        sym_meta
+    };
+
+    if !meta.is_file() {
+        return Err(CliError::HookFailed {
+            hook: label.to_owned(),
+            reason: format!("refusing non-regular file at {}", path.display()),
+        });
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Ok(HookPresence::NotExecutable);
+        }
+    }
+
+    Ok(HookPresence::Ready)
+}
+
+#[cfg(not(windows))]
+fn platform_hook_candidates(base_path: &Path) -> Vec<PathBuf> {
+    vec![base_path.to_path_buf()]
+}
+
+#[cfg(windows)]
+fn platform_hook_candidates(base_path: &Path) -> Vec<PathBuf> {
+    let mut candidates = vec![base_path.to_path_buf()];
+    if base_path.extension().is_none() {
+        let base_os = base_path.as_os_str();
+        for ext in [".cmd", ".bat", ".exe"] {
+            let mut candidate = base_os.to_os_string();
+            candidate.push(ext);
+            candidates.push(PathBuf::from(candidate));
+        }
+    }
+    candidates
+}
+
+fn run_shell_command(
+    repo_root: &Path,
+    shell_command: &str,
+    label: &str,
+    signer_kind: SignerKind,
+) -> Result<(), CliError> {
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(shell_command);
+        cmd
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let mut cmd = Command::new("cmd");
+        cmd.arg("/C").arg(shell_command);
+        cmd
+    };
+    prepare_hook_command(&mut command, repo_root, signer_kind);
+    run_prepared_command(&mut command, label)
+}
+
+fn run_hook_file(
+    repo_root: &Path,
+    hook_path: &Path,
+    label: &str,
+    signer_kind: SignerKind,
+) -> Result<(), CliError> {
+    let mut command = build_hook_file_command(hook_path)?;
+    prepare_hook_command(&mut command, repo_root, signer_kind);
+    run_prepared_command(&mut command, label)
+}
+
+#[cfg(not(windows))]
+fn build_hook_file_command(hook_path: &Path) -> Result<Command, CliError> {
+    Ok(Command::new(hook_path))
+}
+
+#[cfg(windows)]
+fn build_hook_file_command(hook_path: &Path) -> Result<Command, CliError> {
+    let ext = hook_path
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("bat" | "cmd") => {
+            let mut cmd = Command::new("cmd");
+            cmd.arg("/C").arg(hook_path);
+            Ok(cmd)
+        }
+        Some("exe" | "com") => Ok(Command::new(hook_path)),
+        _ => {
+            if has_shebang(hook_path) {
+                let sh = find_windows_sh().unwrap_or_else(|| PathBuf::from("sh"));
+                let mut cmd = Command::new(sh);
+                cmd.arg(hook_path);
+                Ok(cmd)
+            } else {
+                Ok(Command::new(hook_path))
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn has_shebang(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut prefix = [0u8; 2];
+    file.read_exact(&mut prefix).is_ok() && prefix == *b"#!"
+}
+
+#[cfg(windows)]
+fn find_windows_sh() -> Option<PathBuf> {
+    if let Some(git_exe) = crate::git::binary::selected_executable() {
+        let mut cursor = git_exe.parent();
+        while let Some(dir) = cursor {
+            for rel in [
+                Path::new("usr").join("bin").join("sh.exe"),
+                Path::new("bin").join("sh.exe"),
+            ] {
+                let candidate = dir.join(rel);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+            cursor = dir.parent();
+        }
+    }
+    let path = crate::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join("sh.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn prepare_hook_command(command: &mut Command, repo_root: &Path, signer_kind: SignerKind) {
+    command
+        .current_dir(repo_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    crate::env::apply_to_command(command);
+    for variable in REMOVED_ENVIRONMENT {
+        command.env_remove(variable);
+    }
+    command.env_remove(AGENT_RUN_VAR);
+    command.env(HOOK_REPO_ROOT_ENV, repo_root);
+    command.env(HOOK_SIGNER_KIND_ENV, signer_kind.as_str());
+}
+
+fn run_prepared_command(command: &mut Command, label: &str) -> Result<(), CliError> {
+    let status = status_with_retry(command).map_err(|err| CliError::HookFailed {
+        hook: label.to_owned(),
+        reason: err.to_string(),
+    })?;
+    if status.success() {
+        return Ok(());
+    }
+    let reason = match status.code() {
+        Some(code) => format!("exited with status {code}"),
+        None => "terminated by signal".to_owned(),
+    };
+    Err(CliError::HookFailed {
+        hook: label.to_owned(),
+        reason,
+    })
+}
+
+#[cfg(unix)]
+fn status_with_retry(command: &mut Command) -> io::Result<std::process::ExitStatus> {
+    for attempt in 0u32..8 {
+        match command.status() {
+            Ok(status) => return Ok(status),
+            Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy && attempt < 7 => {
+                let shift = attempt.min(3);
+                std::thread::sleep(std::time::Duration::from_millis(2u64 << shift));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    command.status()
+}
+
+#[cfg(not(unix))]
+fn status_with_retry(command: &mut Command) -> io::Result<std::process::ExitStatus> {
+    command.status()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard, TestDir};
+    use crate::keys::AGENT_KEY_VAR;
+    use pqvcs_kernel::crypto::keys::Profile;
+    use pqvcs_kernel::hash::HashAlgorithm;
+
+    fn sample_config() -> Config {
+        Config {
+            format: 1,
+            repository: [0x11; 16],
+            hash: HashAlgorithm::Sha384,
+            profile: Profile::Default,
+            case_insensitive: false,
+            normalization: crate::wc::portable::Normalization::None,
+            max_new_file_size: crate::repo::DEFAULT_MAX_NEW_FILE_SIZE,
+            git_provenance_trailers: crate::repo::DEFAULT_GIT_PROVENANCE_TRAILERS,
+            pre_save_hook: None,
+            git_pre_commit_hook: false,
+        }
+    }
+
+    fn write_hook(path: &Path, unix: &str, windows: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let _ = unix;
+            fs::write(path, windows).unwrap();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = windows;
+            fs::write(path, unix).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn configured_hook_scrubs_agent_env_and_sets_metadata() {
+        let dir = TestDir::new("hook-env-scrub");
+        let root = dir.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        let report = root.join("env-report.txt");
+        let mut env = EnvGuard::new();
+        env.set(AGENT_KEY_VAR, "secret-agent-key-material");
+        env.set(AGENT_RUN_VAR, "0123456789abcdef0123456789abcdef");
+        env.set("GIT_DIR", "/tmp/wrong-git");
+
+        let mut cfg = sample_config();
+        #[cfg(not(windows))]
+        {
+            cfg.pre_save_hook = Some(
+                "printf 'key=%s\\nrun=%s\\ngit=%s\\nsigner=%s\\nroot=%s\\ncwd=%s\\n' \
+                 \"${ORD_AGENT_KEY:-absent}\" \"${ORD_AGENT_RUN:-absent}\" \
+                 \"${GIT_DIR:-absent}\" \"$ORD_SIGNER_KIND\" \"$ORD_REPO_ROOT\" \"$(pwd)\" \
+                 > env-report.txt"
+                    .to_owned(),
+            );
+        }
+        #[cfg(windows)]
+        {
+            cfg.pre_save_hook = Some(
+                "(echo key=%ORD_AGENT_KEY%& echo run=%ORD_AGENT_RUN%& echo git=%GIT_DIR%& \
+                 echo signer=%ORD_SIGNER_KIND%& echo root=%ORD_REPO_ROOT%& echo cwd=%CD%) > env-report.txt"
+                    .to_owned(),
+            );
+        }
+
+        run_pre_save(&root, &cfg, false, SignerKind::Agent).unwrap();
+        let text = fs::read_to_string(&report).unwrap();
+        assert!(!text.contains("secret-agent-key-material"), "{text}");
+        assert!(!text.contains("0123456789abcdef0123456789abcdef"), "{text}");
+        assert!(!text.contains("/tmp/wrong-git"), "{text}");
+        assert!(text.contains("signer=agent"), "{text}");
+        assert!(
+            text.contains(&format!("root={}", root.display())),
+            "missing repo root in {text}"
+        );
+    }
+
+    #[test]
+    fn non_regular_hook_files_are_refused() {
+        let dir = TestDir::new("hook-non-regular");
+        let root = dir.path().join("repo");
+        let hook_path = root.join(".ord").join("hooks").join("pre-save");
+        fs::create_dir_all(&hook_path).unwrap();
+
+        let err = run_pre_save(&root, &sample_config(), false, SignerKind::Device).unwrap_err();
+        assert!(
+            matches!(err, CliError::HookFailed { .. }),
+            "expected HookFailed for directory, got {err:?}"
+        );
+        fs::remove_dir(&hook_path).unwrap();
+
+        #[cfg(unix)]
+        {
+            use rustix::fs::{mkfifoat, Mode, CWD};
+            use std::os::unix::fs::symlink;
+
+            // Broken symlink is refused.
+            symlink(root.join("does-not-exist"), &hook_path).unwrap();
+            let err = run_pre_save(&root, &sample_config(), false, SignerKind::Device).unwrap_err();
+            assert!(
+                matches!(err, CliError::HookFailed { .. }),
+                "expected HookFailed for broken symlink, got {err:?}"
+            );
+            fs::remove_file(&hook_path).unwrap();
+
+            // FIFO is refused without blocking.
+            mkfifoat(CWD, &hook_path, Mode::RUSR | Mode::WUSR | Mode::XUSR).unwrap();
+            let err = run_pre_save(&root, &sample_config(), false, SignerKind::Device).unwrap_err();
+            assert!(
+                matches!(err, CliError::HookFailed { .. }),
+                "expected HookFailed for FIFO, got {err:?}"
+            );
+            fs::remove_file(&hook_path).unwrap();
+        }
+    }
+
+    #[test]
+    fn git_pre_commit_resolution_respects_core_hooks_path_and_default_fallback() {
+        let dir = TestDir::new("hook-git-path");
+        let home = TestDir::new("hook-git-home");
+        let mut env = EnvGuard::new();
+        isolate_git_env(&mut env, home.path());
+        env.remove("ORD_GIT");
+
+        let root = dir.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        assert!(real_git(&root, &["init", "--quiet", "--template="])
+            .status
+            .success());
+
+        // Default fallback: .git/hooks/pre-commit.
+        #[cfg(windows)]
+        let default_hook = root.join(".git/hooks/pre-commit.cmd");
+        #[cfg(not(windows))]
+        let default_hook = root.join(".git/hooks/pre-commit");
+        write_hook(
+            &default_hook,
+            "#!/bin/sh\necho default > ran.txt\n",
+            "@echo off\r\necho default> ran.txt\r\n",
+        );
+        assert_eq!(
+            resolve_git_pre_commit_hook(&root).unwrap(),
+            Some(default_hook.clone())
+        );
+
+        // Relative core.hooksPath overrides default.
+        assert!(real_git(&root, &["config", "core.hooksPath", ".githooks"])
+            .status
+            .success());
+        #[cfg(windows)]
+        let custom_rel = root.join(".githooks/pre-commit.cmd");
+        #[cfg(not(windows))]
+        let custom_rel = root.join(".githooks/pre-commit");
+        write_hook(
+            &custom_rel,
+            "#!/bin/sh\necho custom-rel > ran.txt\n",
+            "@echo off\r\necho custom-rel> ran.txt\r\n",
+        );
+        assert_eq!(
+            resolve_git_pre_commit_hook(&root).unwrap(),
+            Some(custom_rel.clone())
+        );
+
+        // Absolute core.hooksPath overrides relative.
+        let abs_dir = dir.path().join("abs-hooks");
+        #[cfg(windows)]
+        let custom_abs = abs_dir.join("pre-commit.cmd");
+        #[cfg(not(windows))]
+        let custom_abs = abs_dir.join("pre-commit");
+        write_hook(
+            &custom_abs,
+            "#!/bin/sh\necho custom-abs > ran.txt\n",
+            "@echo off\r\necho custom-abs> ran.txt\r\n",
+        );
+        assert!(real_git(
+            &root,
+            &["config", "core.hooksPath", abs_dir.to_str().unwrap()]
+        )
+        .status
+        .success());
+        assert_eq!(
+            resolve_git_pre_commit_hook(&root).unwrap(),
+            Some(custom_abs)
+        );
+    }
+}

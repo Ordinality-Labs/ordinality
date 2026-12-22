@@ -36,6 +36,7 @@ use pqvcs_cli::commands::rebase::{self, RebaseArgs};
 use pqvcs_cli::commands::resolve::{self, ResolveArgs};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
+use pqvcs_cli::commands::tag::{self, TagCommand};
 use pqvcs_cli::commands::undo::{self, UndoArgs};
 use pqvcs_cli::commands::verify::VerifyArgs;
 use pqvcs_cli::commands::version::{self, VersionArgs};
@@ -43,8 +44,12 @@ use pqvcs_cli::commands::who::{self, WhoArgs};
 use pqvcs_cli::commands::{status, undo_run, verify, RunContext};
 use pqvcs_cli::CliError;
 
-/// Signed, undoable version control for one computer. Every change is
-/// recorded as a signed operation, and `ord undo` takes it back.
+/// Local-first signed, undoable version control with Git colocation,
+/// coding-agent attribution, and offline proof verification.
+///
+/// Early developer preview: runs entirely locally with no remote server
+/// or daemon. Every change is recorded as a signed operation, and
+/// `ord undo` takes it back.
 #[derive(Debug, Parser)]
 #[command(name = "ord", arg_required_else_help = true)]
 struct Cli {
@@ -109,7 +114,9 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
-    /// Preview or pin hosted enrollment, import signed policy, and control local sync.
+    /// Manage local-only enrollment pins, signed policies, and sync gates (no remote server).
+    ///
+    /// These subcommands manage local pins and policy state and never contact a remote host.
     #[command(subcommand)]
     Hosted(Box<HostedCommand>),
     /// Set up or sync a colocated Git repository.
@@ -120,6 +127,9 @@ enum Command {
     File(FileCommand),
     /// Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`).
     Blame(FileAnnotateArgs),
+    /// Create, list, or delete lightweight tags.
+    #[command(subcommand)]
+    Tag(TagCommand),
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
@@ -147,6 +157,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Git(command) => git::git(command, &ctx),
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
+        Command::Tag(command) => tag::tag(command, &ctx),
     }
 }
 
@@ -181,6 +192,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
             _ => None,
         },
         Command::Blame(args) if args.json => Some("file annotate"),
+        Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),
@@ -190,7 +202,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
     }
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
