@@ -1,5 +1,10 @@
 # Ordinality
 
+[![CI check](https://github.com/danielrwhitaker/ordinality/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/danielrwhitaker/ordinality/actions/workflows/check.yml)
+[![CodeQL](https://github.com/danielrwhitaker/ordinality/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/danielrwhitaker/ordinality/actions/workflows/codeql.yml)
+[![Reproducible build](https://github.com/danielrwhitaker/ordinality/actions/workflows/repro.yml/badge.svg?branch=main)](https://github.com/danielrwhitaker/ordinality/actions/workflows/repro.yml)
+[![License: Apache-2.0](.github/badges/license-apache-2.0.svg)](LICENSE)
+
 > **Early developer preview.** Ordinality is local-first preview software under
 > active development—no server, no daemon, and no production hosted service.
 > This is a source-only preview for building, inspecting, and evaluating the
@@ -394,6 +399,9 @@ published test keys only; never use them for real signatures.
 
 Ordinality is licensed under the Apache License, Version 2.0; see
 [LICENSE](LICENSE). Third-party package notices are in [NOTICE](NOTICE).
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local build prerequisites,
+validation checks, and pull request guidelines.
 
 Report vulnerabilities privately through the instructions in
 [SECURITY.md](SECURITY.md). Do not open public issues, discussions, or pull
