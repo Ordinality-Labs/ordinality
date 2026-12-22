@@ -1,7 +1,8 @@
 # Merge queue for a user-owned repo, where GitHub's own merge queue is unavailable.
-# Add the `queue` label (or comment `@mergifyio queue`) to queue a PR. Mergify batches
-# queued PRs, tests them speculatively on top of main plus everything ahead of them,
-# auto-bisects on failure, and merges when all required checks pass.
+# Every non-draft PR targeting main that passes all four required checks auto-queues
+# (add the `hold` label or convert to Draft to pause a PR). Mergify batches queued PRs,
+# tests them speculatively on top of main plus everything ahead of them, auto-bisects
+# on failure, and merges when all required checks pass.
 merge_queue:
   max_parallel_checks: 3
 
@@ -12,7 +13,8 @@ queue_rules:
       max: 5
     queue_conditions:
       - base=main
-      - label=queue
+      - -draft
+      - -label=hold
       - check-success=check (linux)
       - check-success=check (windows)
       - check-success=Gitleaks secret scan
