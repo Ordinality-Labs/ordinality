@@ -1983,29 +1983,28 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
     let mapping = super::mapping::load_read_only(repo, idx)?;
     let effective_sync = mapping.sync_point();
     let mut fast_fallback = None;
-    if let Some(sync) = effective_sync {
-        if let Some(bridge) = super::colocate::read_config(repo)? {
-            match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
-                FastFilesRead::State(state) => {
-                    if same_state(&state, sync) {
-                        return Ok(false);
-                    }
-                }
-                FastFilesRead::Fallback { git_dir, format } => {
-                    fast_fallback = Some((git_dir, format));
-                }
-                FastFilesRead::Skipped => {}
+    if let Some(bridge) = super::colocate::read_config(repo)? {
+        match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
+            FastFilesRead::State(state) => {
+                return Ok(state_is_stale(&state, effective_sync));
             }
+            FastFilesRead::Fallback { git_dir, format } => {
+                fast_fallback = Some((git_dir, format));
+            }
+            FastFilesRead::Skipped => {}
         }
     }
     let git = match Git::find(repo.root()) {
         Ok(git) => git,
         Err(_) => return Ok(false),
     };
-    let cfg = match config::read(&git, repo) {
-        Ok(cfg) => cfg,
-        Err(CliError::GitOwnershipRefused(_)) => return Ok(false),
-        Err(error) => return Err(error),
+    let cfg = match config::read_cache_valid(repo) {
+        Some(cfg) => cfg,
+        None => match config::read_uncached(&git) {
+            Ok(cfg) => cfg,
+            Err(CliError::GitOwnershipRefused(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        },
     };
     let state = if matches!(cfg.ref_storage, RefStorage::Files)
         && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
@@ -2015,16 +2014,26 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
     } else {
         refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping))?
     };
-    if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
-        return Ok(false);
+    Ok(state_is_stale(&state, effective_sync))
+}
+
+fn state_is_stale(state: &GitState, sync: Option<&GitSyncRecord>) -> bool {
+    if let Some(sync) = sync {
+        !same_state(state, sync)
+    } else {
+        !(state.refs.is_empty() && matches!(state.head, HeadState::Unborn(_)))
     }
-    if effective_sync.is_none()
-        && state.refs.is_empty()
-        && matches!(state.head, HeadState::Unborn(_))
-    {
-        return Ok(false);
+}
+
+/// Checks whether colocated `.git` `HEAD` or managed refs moved past the last
+/// recorded `GitSyncRecord` without mutating `.ord`/`.sor`, the working copy,
+/// or `.git`, and writes a warning to `stderr` when stale.
+pub(crate) fn warn_if_git_stale(repo: &Repo, idx: &OpIndex) {
+    if matches!(has_pending_import(repo, idx), Ok(true)) {
+        print_warning(
+            "colocated Git state has moved since the last sync; run 'ord git sync' to update",
+        );
     }
-    Ok(true)
 }
 
 fn import_impl(

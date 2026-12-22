@@ -1097,7 +1097,10 @@ fn plan_refs(
         .observed
         .refs
         .keys()
-        .filter(|name| !desired_refs.contains_key(*name))
+        .filter(|name| {
+            !desired_refs.contains_key(*name)
+                && !pqvcs_kernel::git::is_remote_tracking_ref_name(name)
+        })
         .cloned()
         .collect();
     let mut updates = Vec::new();
