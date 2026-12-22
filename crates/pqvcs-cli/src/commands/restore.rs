@@ -7,7 +7,7 @@ use std::rc::Rc;
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
@@ -63,7 +63,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
-    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
 
     let view_id = idx
@@ -74,15 +74,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         ))?;
     let view = load_view(repo.store(), &view_id)?;
     let from_expr = args.from.as_deref().unwrap_or("@-");
-    let plan = plan_restore(
-        repo.store(),
-        repo.config().hash,
-        repo.config().case_insensitive,
-        &idx,
-        &view,
-        from_expr,
-        &paths,
-    )?;
+    let plan = plan_restore(&repo, repo.store(), &idx, &view, from_expr, &paths)?;
 
     let restored_change = Change {
         id: plan.current.id,
@@ -142,9 +134,8 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
         let view = state.effective_view()?;
         let from_expr = args.from.as_deref().unwrap_or("@-");
         let plan = plan_restore(
+            state.repo,
             state.overlay,
-            state.repo.config().hash,
-            state.repo.config().case_insensitive,
             state.idx,
             &view,
             from_expr,
@@ -178,17 +169,17 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
 }
 
 fn plan_restore(
+    repo: &Repo,
     store: &dyn ObjectStore,
-    hash: HashAlgorithm,
-    case_insensitive: bool,
     idx: &OpIndex,
     view: &View,
     from_expr: &str,
     paths: &[Vec<u8>],
 ) -> Result<RestorePlan, CliError> {
-    let source_revision = revset::resolve_with(store, hash, idx, Some(view), from_expr)?;
+    let source_revision = revset::resolve_with(repo, store, idx, Some(view), from_expr)?;
     let source_change = load_change(store, &source_revision)?;
     let current = load_change(store, &view.working_copy)?;
+    let case_insensitive = repo.config().case_insensitive;
 
     let mut resolved_paths = Vec::with_capacity(paths.len());
     let target_tree = if paths.is_empty() {

@@ -71,14 +71,13 @@ pub(crate) fn resolve_revisions(
     view: &View,
     exprs: &[String],
 ) -> Result<Vec<ObjectId>, CliError> {
-    let hash = repo.config().hash;
     let mut ordered = Vec::new();
     let mut seen = HashSet::new();
     let mut ctx: Option<Listing<'_>> = None;
     for expr in exprs {
         // Prefer direct single-revision resolution first when the expression
         // resolves to one revision, preserving the user's argument order.
-        if let Ok(single) = revset::resolve_with(store, hash, idx, Some(view), expr) {
+        if let Ok(single) = revset::resolve_with(repo, store, idx, Some(view), expr) {
             if seen.insert(single.clone()) {
                 ordered.push(single);
             }
@@ -88,7 +87,7 @@ pub(crate) fn resolve_revisions(
             Some(listing) => listing,
             None => ctx.insert(Listing::open(repo, idx, warn_unreadable_key)?),
         };
-        let set = revset::resolve_set_with(store, hash, idx, Some(view), expr, listing)?;
+        let set = revset::resolve_set_with(repo, store, idx, Some(view), expr, listing)?;
         if set.is_empty() {
             return Err(CliError::UnknownRevision(expr.clone()));
         }
@@ -111,12 +110,11 @@ pub(crate) fn resolve_single(
     view: &View,
     expr: &str,
 ) -> Result<ObjectId, CliError> {
-    let hash = repo.config().hash;
-    if let Ok(single) = revset::resolve_with(store, hash, idx, Some(view), expr) {
+    if let Ok(single) = revset::resolve_with(repo, store, idx, Some(view), expr) {
         return Ok(single);
     }
     let mut ctx = Listing::open(repo, idx, warn_unreadable_key)?;
-    let set = revset::resolve_set_with(store, hash, idx, Some(view), expr, &mut ctx)?;
+    let set = revset::resolve_set_with(repo, store, idx, Some(view), expr, &mut ctx)?;
     let mut iter = set.into_iter();
     match (iter.next(), iter.next()) {
         (Some(only), None) => Ok(only),

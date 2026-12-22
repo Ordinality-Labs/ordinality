@@ -120,7 +120,7 @@ pub(crate) fn apply_undo_operation(
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
 
     // Every writing command starts with `prepare`.
-    let report = prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, _) = prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     for warning in &report.warnings {
         eprintln!("ord: warning: {warning}");
     }
