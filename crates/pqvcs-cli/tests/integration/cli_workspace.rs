@@ -3,10 +3,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+#[cfg(unix)]
+use std::process::Stdio;
+use std::process::{Command, Output};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use pqvcs_cli::ops::OpIndex;
+#[cfg(unix)]
 use pqvcs_cli::repo::{LockMode, Repo};
 
 use crate::common::{binary, Sor};
@@ -60,6 +65,7 @@ fn init_with_base(sor: &Sor) {
     );
 }
 
+#[cfg(unix)]
 fn wait_for_file(path: &Path, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
