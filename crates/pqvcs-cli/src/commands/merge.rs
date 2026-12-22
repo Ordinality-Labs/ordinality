@@ -11,8 +11,9 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use super::integrate::{
-    after_snapshot, dedup_preserving_order, empty_tree_id, ensure_no_existing_conflicts,
-    load_change, load_current_view, merge_base_tree, resolve_revisions, rev_prefix,
+    after_snapshot, dedup_preserving_order, empty_tree_id_in, ensure_no_existing_conflicts,
+    load_change, load_change_from, load_current_view, merge_base_tree, resolve_revisions,
+    rev_prefix,
 };
 use super::save::{
     attached_sync_point_branch, branch_to_move, id_prefix, print_snapshot_warnings, write_stdout,
@@ -26,6 +27,7 @@ use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
+use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
 /// Arguments of `ord merge`.
@@ -148,9 +150,11 @@ fn compute_merge(
 
     let attached = attached_sync_point_branch(repo, idx)?;
     let now = SystemClock.now();
-    let hash = repo.config().hash;
-
+    let hash_alg = repo.config().hash;
     repo.with_store_batch(|batch| {
+        let mut cache = TreeCache::new(batch);
+        let mut clean_trees: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
+
         // Determine the parent list to merge.
         let (parents, single_arg_mode) = if resolved.len() == 1 {
             let Some(theirs) = resolved.first().cloned() else {
@@ -159,14 +163,14 @@ fn compute_merge(
                 ));
             };
             let parent_tree = match wc_change.parents.first() {
-                Some(p) => Some(load_change(repo, p)?.tree),
+                Some(p) => Some(load_change_from(batch, p)?.tree),
                 None => None,
             };
             let wc_clean = wc_change.description.is_empty()
                 && wc_change.parents.len() == 1
                 && match &parent_tree {
                     Some(tree) => wc_change.tree == *tree,
-                    None => wc_change.tree == empty_tree_id(batch)?,
+                    None => wc_change.tree == empty_tree_id_in(batch)?,
                 };
             let ours = if wc_clean {
                 wc_change
@@ -195,8 +199,14 @@ fn compute_merge(
                     }
                     let theirs_ancestors = revset::ancestors_of(repo, [theirs.clone()])?;
                     if theirs_ancestors.contains(ours) {
-                        let theirs_change = load_change(repo, theirs)?;
-                        ensure_no_existing_conflicts(repo, theirs, &theirs_change, "merge")?;
+                        let theirs_change = load_change_from(batch, theirs)?;
+                        ensure_no_existing_conflicts(
+                            &mut cache,
+                            &mut clean_trees,
+                            theirs,
+                            &theirs_change,
+                            "merge",
+                        )?;
                         let next_wc_change = Change {
                             id: ChangeId::random()?,
                             parents: vec![theirs.clone()],
@@ -239,8 +249,14 @@ fn compute_merge(
         }
 
         for parent_id in &parents {
-            let change = load_change(repo, parent_id)?;
-            ensure_no_existing_conflicts(repo, parent_id, &change, "merge")?;
+            let change = load_change_from(batch, parent_id)?;
+            ensure_no_existing_conflicts(
+                &mut cache,
+                &mut clean_trees,
+                parent_id,
+                &change,
+                "merge",
+            )?;
         }
 
         // Sequentially 3-way merge all parents.
@@ -249,15 +265,15 @@ fn compute_merge(
                 "merge requires at least two distinct revisions".to_owned(),
             ));
         };
-        let mut acc_tree = load_change(repo, first_parent)?.tree;
+        let mut acc_tree = load_change_from(batch, first_parent)?.tree;
         let mut prev_rev = first_parent.clone();
         let mut conflicted_paths: Vec<Vec<u8>> = Vec::new();
         for next_parent in parents.iter().skip(1) {
-            let base_tree = merge_base_tree(batch, hash, &prev_rev, next_parent)?;
-            let next_tree = load_change(repo, next_parent)?.tree;
-            let merged = tree_merge::merge_trees(
-                batch,
-                hash,
+            let base_tree = merge_base_tree(&mut cache, hash_alg, &prev_rev, next_parent)?;
+            let next_tree = load_change_from(batch, next_parent)?.tree;
+            let merged = tree_merge::merge_trees_with_cache(
+                &mut cache,
+                hash_alg,
                 &base_tree,
                 &acc_tree,
                 &next_tree,

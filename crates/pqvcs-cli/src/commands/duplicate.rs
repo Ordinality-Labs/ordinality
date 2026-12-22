@@ -14,7 +14,7 @@ use pqvcs_keystore::KeyStore;
 
 use super::integrate::{
     after_snapshot, dedup_preserving_order, ensure_no_existing_conflicts, load_change,
-    load_current_view, parents_tree, resolve_revisions, rev_prefix, topo_sort,
+    load_change_from, load_current_view, parents_tree, resolve_revisions, rev_prefix, topo_sort,
 };
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::undo::refuse_git_in_progress;
@@ -25,6 +25,7 @@ use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
+use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
 /// Arguments of `ord duplicate`.
@@ -140,33 +141,48 @@ fn compute_duplicate(
         ));
     }
 
-    let destinations = if args.destination.is_empty() {
-        None
-    } else {
-        let dests = dedup_preserving_order(resolve_revisions(repo, idx, &args.destination)?);
-        if dests.is_empty() {
-            return Err(CliError::Integrate(
-                "destination matched no revisions".to_owned(),
-            ));
-        }
-        for dest_id in &dests {
-            let dest_change = load_change(repo, dest_id)?;
-            ensure_no_existing_conflicts(repo, dest_id, &dest_change, "duplicate onto")?;
-        }
-        Some(dests)
-    };
-
-    let target_set: HashSet<ObjectId> = targets.iter().cloned().collect();
-    let order = topo_sort(repo, &target_set)?;
-
-    for rev_id in &order {
-        let change = load_change(repo, rev_id)?;
-        ensure_no_existing_conflicts(repo, rev_id, &change, "duplicate")?;
-    }
-
-    let now = SystemClock.now();
-    let hash = repo.config().hash;
+    let hash_alg = repo.config().hash;
     repo.with_store_batch(|batch| {
+        let mut cache = TreeCache::new(batch);
+        let mut clean_trees: HashSet<ObjectId> = HashSet::new();
+
+        let destinations = if args.destination.is_empty() {
+            None
+        } else {
+            let dests = dedup_preserving_order(resolve_revisions(repo, idx, &args.destination)?);
+            if dests.is_empty() {
+                return Err(CliError::Integrate(
+                    "destination matched no revisions".to_owned(),
+                ));
+            }
+            for dest_id in &dests {
+                let dest_change = load_change_from(batch, dest_id)?;
+                ensure_no_existing_conflicts(
+                    &mut cache,
+                    &mut clean_trees,
+                    dest_id,
+                    &dest_change,
+                    "duplicate onto",
+                )?;
+            }
+            Some(dests)
+        };
+
+        let target_set: HashSet<ObjectId> = targets.iter().cloned().collect();
+        let order = topo_sort(repo, &target_set)?;
+
+        for rev_id in &order {
+            let change = load_change_from(batch, rev_id)?;
+            ensure_no_existing_conflicts(
+                &mut cache,
+                &mut clean_trees,
+                rev_id,
+                &change,
+                "duplicate",
+            )?;
+        }
+
+        let now = SystemClock.now();
         let mut duplicated: HashMap<ObjectId, ObjectId> = HashMap::new();
         let mut created: Vec<ObjectId> = Vec::new();
         let mut summary_lines: Vec<String> = Vec::new();
@@ -174,7 +190,7 @@ fn compute_duplicate(
         let mut last_tree = old_wc_change.tree.clone();
 
         for rev_id in &order {
-            let old_change = load_change(repo, rev_id)?;
+            let old_change = load_change_from(batch, rev_id)?;
             let is_root = !old_change.parents.iter().any(|p| target_set.contains(p));
             let new_parents = if is_root {
                 match &destinations {
@@ -191,15 +207,21 @@ fn compute_duplicate(
                 )
             };
 
-            let old_parent_tree =
-                parents_tree(batch, hash, &old_change.parents, ConflictOrigin::Rebase)?.tree;
-            let new_parent_res = parents_tree(batch, hash, &new_parents, ConflictOrigin::Rebase)?;
+            let old_parent_tree = parents_tree(
+                &mut cache,
+                hash_alg,
+                &old_change.parents,
+                ConflictOrigin::Rebase,
+            )?
+            .tree;
+            let new_parent_res =
+                parents_tree(&mut cache, hash_alg, &new_parents, ConflictOrigin::Rebase)?;
             let (new_tree, conflicts) = if old_parent_tree == new_parent_res.tree {
                 (old_change.tree.clone(), new_parent_res.conflicts)
             } else {
-                let merged = tree_merge::merge_trees(
-                    batch,
-                    hash,
+                let merged = tree_merge::merge_trees_with_cache(
+                    &mut cache,
+                    hash_alg,
                     &old_parent_tree,
                     &new_parent_res.tree,
                     &old_change.tree,
