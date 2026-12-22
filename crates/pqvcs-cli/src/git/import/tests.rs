@@ -2519,3 +2519,10 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
     assert!(!reloaded.records.contains_key(b"stale_pending".as_slice()));
     assert!(!reloaded.records.contains_key(b"stale_conflict".as_slice()));
 }
+
+fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
+    match fast_files_state_with_mapping(repo, format, None) {
+        FastFilesRead::State(state) => Some(state),
+        FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
+    }
+}
