@@ -411,6 +411,64 @@ fn configured_excludes_file_handles_oversized_non_regular_and_global_symlinks() 
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn git_excludes_rejects_symlinked_dot_git_and_bridge_config() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TestDir::new("excludes-symlink-git");
+    let home = TestDir::new("excludes-symlink-home");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, home.path());
+
+    let root = dir.path().join("repo");
+    let sor = root.join(".sor");
+    let foreign_git = dir.path().join("foreign-git");
+    fs::create_dir_all(foreign_git.join("info")).unwrap();
+    fs::create_dir_all(sor.join("git")).unwrap();
+    fs::write(sor.join("git").join("config"), b"format = 1\n").unwrap();
+    symlink(&foreign_git, root.join(".git")).unwrap();
+
+    assert!(git_excludes(&root, &sor).is_none());
+
+    // Replace symlinked .git with a real dir, then symlink .sor/git/config.
+    fs::remove_file(root.join(".git")).unwrap();
+    fs::create_dir_all(root.join(".git").join("info")).unwrap();
+    let outside_cfg = dir.path().join("outside-bridge-config");
+    fs::write(&outside_cfg, b"format = 1\n").unwrap();
+    fs::remove_file(sor.join("git").join("config")).unwrap();
+    symlink(&outside_cfg, sor.join("git").join("config")).unwrap();
+    assert!(git_excludes(&root, &sor).is_none());
+}
+
+#[test]
+fn config_files_ignores_git_config_global_and_system_env() {
+    let home = TestDir::new("ignore-env-home");
+    let repo = TestDir::new("ignore-env-repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, home.path());
+    fs::create_dir_all(repo.path().join(".git")).unwrap();
+
+    let injected_global = home.path().join("injected-global");
+    let injected_system = home.path().join("injected-system");
+    fs::write(
+        &injected_global,
+        b"[core]\n\texcludesFile = from-global-env\n",
+    )
+    .unwrap();
+    fs::write(
+        &injected_system,
+        b"[core]\n\texcludesFile = from-system-env\n",
+    )
+    .unwrap();
+    env.set("GIT_CONFIG_GLOBAL", &injected_global);
+    env.set("GIT_CONFIG_SYSTEM", &injected_system);
+    env.remove("GIT_CONFIG_NOSYSTEM");
+
+    let default = Some(home.path().join(".config").join("git").join("ignore"));
+    assert_eq!(user_excludes_file(repo.path()), default);
+}
+
 #[test]
 fn lazy_segs_buf_matches_general_and_non_general_patterns() {
     let r = rules(&[(

@@ -22,7 +22,7 @@ use proptest::prelude::*;
 
 use crate::common::git::git_stdin;
 use crate::common::{self, assert_checked_action, OrdHarness};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{append_git_config, git, init_git, isolate_git, RepoTemplate};
 
 const CASES: u32 = 100;
 
@@ -451,23 +451,11 @@ fn write_file(ord: &OrdHarness, path: &str) {
 
 fn run_case(
     case: &Case,
-    keys: &OrdHarness,
+    template: &RepoTemplate,
     ignored_count: &AtomicUsize,
     recorded_count: &AtomicUsize,
 ) -> Result<(), TestCaseError> {
-    let ord = OrdHarness::sharing_keys("git-ignore-prop", keys);
-    init_git(&ord, "false");
-    // Pin case folding off, so that neither side's answer can depend on the
-    // disk; every generated name is lower case, so this changes no name.
-    let folding = git(&ord, ["config", "--local", "core.ignorecase", "false"]);
-    assert_checked_action(&folding, "set core.ignorecase");
-
-    let init = run_ord(&ord, &["init"]);
-    assert_checked_action(&init, "ord init");
-
-    let mark = ord.work().join(".sor").join("git");
-    fs::create_dir_all(&mark).expect("create .sor/git");
-    fs::write(mark.join("config"), MARK_CONFIG).expect("write .sor/git/config");
+    let ord = template.instantiate("git-ignore-prop");
 
     write_ignore_files(&ord, case);
     for path in &case.paths {
@@ -547,11 +535,23 @@ fn ignore_rules_match_git_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let keys = OrdHarness::key_holder("git-ignore-keys");
+    let template = RepoTemplate::new("git-ignore-template", |ord| {
+        init_git(ord, "false");
+        // Pin case folding off, so that neither side's answer can depend on the
+        // disk; every generated name is lower case, so this changes no name.
+        append_git_config(ord, "\n[core]\n\tignorecase = false\n");
+
+        let init = run_ord(ord, &["init"]);
+        assert_checked_action(&init, "ord init");
+
+        let mark = ord.work().join(".sor").join("git");
+        fs::create_dir_all(&mark).expect("create .sor/git");
+        fs::write(mark.join("config"), MARK_CONFIG).expect("write .sor/git/config");
+    });
     let ignored = AtomicUsize::new(0);
     let recorded = AtomicUsize::new(0);
     common::run_property_shard(count, IGNORE_SHARD_SEEDS[shard], case, |case| {
-        run_case(case, &keys, &ignored, &recorded)
+        run_case(case, &template, &ignored, &recorded)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
     // The generator must reach both answers often, so that neither half of the

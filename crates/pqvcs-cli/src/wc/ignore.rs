@@ -380,7 +380,9 @@ fn file_patterns(contents: &[u8]) -> impl Iterator<Item = Pattern> + '_ {
 /// wrote `<sor_dir>/git/config` (Requirement 4.4). Until it did, no Repository
 /// is colocated and a Snapshot reads no Git file at all.
 pub fn git_excludes(root: &Path, sor_dir: &Path) -> Option<Vec<(ExcludeSource, PathBuf)>> {
-    if !root.join(".git").is_dir() || !sor_dir.join("git").join("config").is_file() {
+    if !crate::git::colocate::is_real_dir(&root.join(".git"))
+        || !crate::git::colocate::is_real_file(&sor_dir.join("git").join("config"))
+    {
         return None;
     }
     let mut files = Vec::with_capacity(2);
@@ -449,26 +451,21 @@ fn configured_excludes_file(root: &Path) -> Option<ExcludesSetting> {
 /// the repository-local `.git/config` is untrusted and must not follow symlinks.
 fn config_files(root: &Path) -> Vec<(PathBuf, bool)> {
     let mut files = Vec::new();
+    // Ignore `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_GLOBAL` to match
+    // `REMOVED_ENVIRONMENT` in `git/binary.rs`.
     if crate::env::var_os("GIT_CONFIG_NOSYSTEM").is_none() {
-        match crate::env::var_os("GIT_CONFIG_SYSTEM") {
-            Some(path) if !path.is_empty() => files.push((PathBuf::from(path), true)),
-            Some(_) => {}
-            None => files.extend(system_config_file().map(|path| (path, true))),
-        }
+        files.extend(system_config_file().map(|path| (path, true)));
     }
-    match crate::env::var_os("GIT_CONFIG_GLOBAL") {
-        Some(path) if !path.is_empty() => files.push((PathBuf::from(path), true)),
-        Some(_) => {}
-        None => {
-            if let Some(dir) = xdg_config_dir() {
-                files.push((dir.join("git").join("config"), true));
-            }
-            if let Some(home) = home_dir() {
-                files.push((home.join(".gitconfig"), true));
-            }
-        }
+    if let Some(dir) = xdg_config_dir() {
+        files.push((dir.join("git").join("config"), true));
     }
-    files.push((root.join(".git").join("config"), false));
+    if let Some(home) = home_dir() {
+        files.push((home.join(".gitconfig"), true));
+    }
+    let dot_git = root.join(".git");
+    if crate::git::colocate::is_real_dir(&dot_git) {
+        files.push((dot_git.join("config"), false));
+    }
     files
 }
 
@@ -947,4 +944,5 @@ fn parse_class(mut rest: &[u8]) -> Option<(Tok, &[u8])> {
 }
 
 #[cfg(test)]
+#[path = "ignore_tests.rs"]
 mod tests;

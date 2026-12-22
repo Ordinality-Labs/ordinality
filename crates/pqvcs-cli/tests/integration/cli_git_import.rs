@@ -163,16 +163,30 @@ mod tests {
         save(&ord, "base.txt", "base\n", "base");
         let detach = git(&ord, ["checkout", "-q", "--detach", "HEAD"]);
         assert!(detach.status.success(), "{detach:?}");
-        ok(ord_command(&ord, &["git", "sync"]));
+        assert!(
+            !git(&ord, ["symbolic-ref", "-q", "HEAD"]).status.success(),
+            "HEAD should be detached before ord save"
+        );
         let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
 
         save(&ord, "detached.txt", "detached work\n", "detached work");
 
         let main_after = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
-        assert_ne!(main_after, main_before);
-        assert_eq!(
-            git_ok(&ord, &["show", "refs/heads/main:detached.txt"]),
-            b"detached work\n"
+        assert_eq!(main_after, main_before);
+        assert!(
+            !git(&ord, ["symbolic-ref", "-q", "HEAD"]).status.success(),
+            "HEAD should remain detached after detached ord save"
+        );
+        let missing = git(&ord, ["cat-file", "-e", "refs/heads/main:detached.txt"]);
+        assert!(
+            !missing.status.success(),
+            "main should not advance on a detached colocated save"
+        );
+        let log = ok(ord_command(&ord, &["log"]));
+        assert!(
+            stdout(&log).contains("detached work"),
+            "detached save should still be recorded in Ordinality: {}",
+            stdout(&log)
         );
     }
 
@@ -209,12 +223,19 @@ mod tests {
 
         let head_before = fs::read(ord.work().join(".git/HEAD")).unwrap();
         let index_before = fs::read(ord.work().join(".git/index")).unwrap();
+        let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
+        let topic_before = git_ok(&ord, &["rev-parse", "refs/heads/topic"]);
         fs::write(ord.work().join("during.txt"), "during rebase\n").unwrap();
         ok(ord_command(&ord, &["save", "-m", "during rebase"]));
         assert_eq!(fs::read(ord.work().join(".git/HEAD")).unwrap(), head_before);
         assert_eq!(
             fs::read(ord.work().join(".git/index")).unwrap(),
             index_before
+        );
+        assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
+        assert_eq!(
+            git_ok(&ord, &["rev-parse", "refs/heads/topic"]),
+            topic_before
         );
 
         let status = ok(ord_command(&ord, &["status"]));
@@ -229,5 +250,43 @@ mod tests {
         assert!(err.contains("Git rebase is in progress"), "{err}");
         assert!(err.contains("finish or abort it in Git"), "{err}");
         assert!(err.contains("--force"), "{err}");
+
+        let abort = git(&ord, ["rebase", "--abort"]);
+        assert!(abort.status.success(), "{abort:?}");
+        ok(ord_command(&ord, &["git", "sync"]));
+        assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
+        assert_eq!(
+            git_ok(&ord, &["rev-parse", "refs/heads/topic"]),
+            topic_before
+        );
+    }
+
+    #[test]
+    fn save_during_rebase_then_continue_and_git_sync_reconciles() {
+        let ord = OrdHarness::new("git-rebase-continue-sync");
+        start_conflicting_interactive_rebase(&ord);
+
+        let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
+        let topic_before = git_ok(&ord, &["rev-parse", "refs/heads/topic"]);
+        fs::write(ord.work().join("during.txt"), "during rebase\n").unwrap();
+        ok(ord_command(&ord, &["save", "-m", "during rebase"]));
+        assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
+        assert_eq!(
+            git_ok(&ord, &["rev-parse", "refs/heads/topic"]),
+            topic_before
+        );
+
+        fs::write(ord.work().join("conflict.txt"), "resolved\n").unwrap();
+        let add = git(&ord, ["add", "conflict.txt"]);
+        assert!(add.status.success(), "{add:?}");
+        let cont = git(&ord, ["-c", "core.editor=true", "rebase", "--continue"]);
+        assert!(cont.status.success(), "{cont:?}");
+
+        ok(ord_command(&ord, &["git", "sync"]));
+        assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
+        assert_ne!(
+            git_ok(&ord, &["rev-parse", "refs/heads/topic"]),
+            topic_before
+        );
     }
 }
