@@ -52,7 +52,7 @@ if "--method" in args and "DELETE" in args:
     endpoint = args[-1]
     cache_id = endpoint.rsplit("/", 1)[-1]
     not_found = set(filter(None, "{not_found_csv}".split(",")))
-    with open("{deleted_log}", "a", encoding="utf-8") as fh:
+    with open({deleted_log.as_posix()!r}, "a", encoding="utf-8") as fh:
         fh.write(cache_id + "\\n")
     if cache_id in not_found:
         sys.stderr.write("gh: Not Found (HTTP 404)\\n")
@@ -61,7 +61,7 @@ if "--method" in args and "DELETE" in args:
 elif any("/pulls/" in a for a in args):
     endpoint = next(a for a in args if "/pulls/" in a)
     pr_num = endpoint.rsplit("/", 1)[-1]
-    with open("{pr_states_file}", "r", encoding="utf-8") as fh:
+    with open({pr_states_file.as_posix()!r}, "r", encoding="utf-8") as fh:
         states = json.load(fh)
     state = states.get(pr_num, "open")
     if state == "404":
@@ -70,11 +70,18 @@ elif any("/pulls/" in a for a in args):
     sys.stdout.write(state + "\\n")
     sys.exit(0)
 else:
-    with open("{caches_file}", "r", encoding="utf-8") as fh:
+    with open({caches_file.as_posix()!r}, "r", encoding="utf-8") as fh:
         sys.stdout.write(fh.read())
     sys.exit(0)
 """
         write_executable(bin_dir / "gh", stub_code)
+        if os.name == "nt":
+            gh_py = bin_dir / "gh.py"
+            gh_py.write_text(stub_code, encoding="utf-8")
+            (bin_dir / "gh.cmd").write_text(
+                f'@echo off\r\n"{sys.executable}" "%~dp0gh.py" %*\r\n',
+                encoding="utf-8",
+            )
         env = os.environ.copy()
         env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
         return env, deleted_log
