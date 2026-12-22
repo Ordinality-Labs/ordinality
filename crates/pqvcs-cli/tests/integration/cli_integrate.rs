@@ -2,12 +2,9 @@
 
 use std::fs;
 
-use pqvcs_cli::commands::merge::{merge_with_terminal_for_test, MergeArgs};
-use pqvcs_cli::commands::RunContext;
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -816,6 +813,10 @@ fn merge_non_tty_without_message_records_empty_description_without_editor() {
 fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
     use std::os::unix::fs::PermissionsExt;
 
+    use pqvcs_cli::commands::merge::{merge_with_terminal_for_test, MergeArgs};
+    use pqvcs_cli::commands::RunContext;
+    use pqvcs_cli::test_env::EnvGuard;
+
     let sor = Sor::new("merge-tty-editor");
     assert!(sor.run(["init", "--no-git"]).status.success());
 
@@ -869,7 +870,7 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
     let helper_dir = crate::common::TestDir::new("merge-editor-script");
     let template_dump = helper_dir.path().join("template.txt");
     let script = helper_dir.path().join("fake-merge-editor.sh");
-    let ord_bin = env!("CARGO_BIN_EXE_ord");
+    let ord_bin = crate::common::binary();
     fs::write(
         &script,
         format!(
@@ -879,7 +880,7 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
              printf 'Interactive merge message\\n# ignored comment\\n' > \"$1\"\n",
             template_dump.display(),
             sor.key_dir().display(),
-            ord_bin,
+            ord_bin.display(),
             sor.work().display(),
         ),
     )

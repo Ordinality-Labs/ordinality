@@ -437,7 +437,7 @@ fn save_tty_launches_editor_releases_lock_and_picks_up_concurrent_edits() {
     let template_dump = helper_dir.path().join("template.txt");
     let tmp_dir_record = helper_dir.path().join("tmpdir.txt");
     let script = helper_dir.path().join("fake-editor.sh");
-    let ord_bin = env!("CARGO_BIN_EXE_ord");
+    let ord_bin = crate::common::binary();
     fs::write(
         &script,
         format!(
@@ -450,7 +450,7 @@ fn save_tty_launches_editor_releases_lock_and_picks_up_concurrent_edits() {
             template_dump.display(),
             tmp_dir_record.display(),
             sor.key_dir().display(),
-            ord_bin,
+            ord_bin.display(),
             sor.work().display(),
             sor.work().join("b.txt").display(),
         ),
