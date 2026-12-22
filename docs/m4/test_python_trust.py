@@ -6,10 +6,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -371,6 +373,60 @@ class PythonTrustUnitTests(unittest.TestCase):
         report = python_trust.TrustVerifier(boundary).verify_certificate_package(package, {})
         self.assertEqual(python_trust.STATUS_INVALID, report.status)
         self.assertEqual(len(package) - 1, report.checks[0].offset)
+
+    def test_subprocess_boundary_prefers_prebuilt_binary_and_falls_back_to_cargo(self):
+        with tempfile.TemporaryDirectory() as temp_name:
+            root = Path(temp_name)
+            env_clear = {"PQVCS_PRIMITIVE_BOUNDARY": "", "CARGO_TARGET_DIR": ""}
+            with mock.patch.dict(os.environ, env_clear, clear=False):
+                fallback = python_trust.SubprocessPrimitiveBoundary(cwd=root)
+                self.assertEqual("cargo", fallback._command[0])
+
+                binary_name = "aws_lc_primitive_boundary.exe" if os.name == "nt" else "aws_lc_primitive_boundary"
+                prebuilt = root / "target" / "debug" / "examples" / binary_name
+                prebuilt.parent.mkdir(parents=True)
+                prebuilt.write_bytes(b"#!/bin/sh\n")
+                prebuilt.chmod(prebuilt.stat().st_mode | stat.S_IXUSR)
+
+                resolved = python_trust.SubprocessPrimitiveBoundary(cwd=root)
+                self.assertEqual([str(prebuilt)], resolved._command)
+
+            custom_target = root / "custom-target"
+            custom_bin = custom_target / "debug" / "examples" / binary_name
+            custom_bin.parent.mkdir(parents=True)
+            custom_bin.write_bytes(b"#!/bin/sh\n")
+            custom_bin.chmod(custom_bin.stat().st_mode | stat.S_IXUSR)
+            with mock.patch.dict(
+                os.environ,
+                {"PQVCS_PRIMITIVE_BOUNDARY": "", "CARGO_TARGET_DIR": str(custom_target)},
+                clear=False,
+            ):
+                from_target_dir = python_trust.SubprocessPrimitiveBoundary(cwd=root)
+                self.assertEqual([str(custom_bin)], from_target_dir._command)
+
+            with mock.patch.dict(
+                os.environ,
+                {"PQVCS_PRIMITIVE_BOUNDARY": "/custom/boundary --flag", "CARGO_TARGET_DIR": str(custom_target)},
+                clear=False,
+            ):
+                overridden = python_trust.SubprocessPrimitiveBoundary(cwd=root)
+                self.assertEqual(["/custom/boundary", "--flag"], overridden._command)
+
+            win_target = root / "win-target"
+            win_bin = win_target / "debug" / "examples" / "aws_lc_primitive_boundary.exe"
+            win_bin.parent.mkdir(parents=True)
+            win_bin.write_bytes(b"MZ")
+            win_bin.chmod(win_bin.stat().st_mode | stat.S_IXUSR)
+            with (
+                mock.patch.object(python_trust.os, "name", "nt"),
+                mock.patch.dict(
+                    os.environ,
+                    {"PQVCS_PRIMITIVE_BOUNDARY": "", "CARGO_TARGET_DIR": str(win_target)},
+                    clear=False,
+                ),
+            ):
+                win_resolved = python_trust.SubprocessPrimitiveBoundary(cwd=root)
+                self.assertEqual([str(win_bin)], win_resolved._command)
 
 
 @unittest.skipUnless(os.environ.get("PQVCS_RUN_AWS_LC_INTEGRATION", "1") != "0", "AWS-LC integration disabled")

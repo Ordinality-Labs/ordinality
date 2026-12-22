@@ -4,7 +4,7 @@ use pqvcs_server_core::client_freshness::{
     ClientFreshnessClock, ClientFreshnessPaths, ClientFreshnessPin, ClientNowSample,
     ContinuityAttestation, IndependentHeadObservation, ObservedPublicationHead,
 };
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_core::rec_codec::HashAlg;
 use pqvcs_server_core::{StoragePath, TimeIntervalMs};
 
 pub const DOMAIN: [u8; 16] = [0xd4; 16];
@@ -40,12 +40,7 @@ pub fn ivl(lo: u64, hi: u64) -> TimeIntervalMs {
     TimeIntervalMs::new(lo, hi).expect("ordered fixture interval")
 }
 
-pub fn id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
+pub use super::fill_id as id;
 
 /// Builds a shape-valid exact head. Positions follow the publication tree's
 /// adjacent-pair invariant `dependent = anchor + 1` and `size = dependent + 1`.
