@@ -69,6 +69,7 @@ class GitHooksTest(unittest.TestCase):
             "scripts/ci-scope.sh",
             "scripts/cargo-env.sh",
             "scripts/privacy-guard.py",
+            "scripts/automation/run_tests.py",
         ):
             source = ROOT / relative
             target = repo / relative
@@ -345,7 +346,7 @@ class GitHooksTest(unittest.TestCase):
             return {
                 key: value
                 for key, value in parsed.items()
-                if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "sign_action"}
+                if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab", "sign_action"}
             }
 
         self.assertEqual(
@@ -358,6 +359,7 @@ class GitHooksTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "true",
+                "m8_lab": "false",
                 "sign_action": "false",
             },
         )
@@ -387,6 +389,7 @@ class GitHooksTest(unittest.TestCase):
                 "actions": "false",
                 "action_pins": "false",
                 "automation": "true",
+                "m8_lab": "false",
                 "sign_action": "false",
             },
         )
@@ -403,7 +406,8 @@ class GitHooksTest(unittest.TestCase):
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
-                    "automation": "true",
+                    "automation": "false",
+                    "m8_lab": "true",
                     "sign_action": "false",
                 },
             )
@@ -424,6 +428,7 @@ class GitHooksTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "m8_lab": "false",
                     "sign_action": "false",
                 },
             )
@@ -449,6 +454,7 @@ class GitHooksTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "true",
+                "m8_lab": "true",
                 "sign_action": "true",
             },
         )
@@ -496,7 +502,8 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/automation/test_sample.py")
         passed = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
-        self.assertIn("touched Python unit tests", passed.stdout)
+        self.assertIn("automation unit tests", passed.stdout)
+        self.assertNotIn("M8 lab unit tests", passed.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", passed.stdout)
         self.assertFalse(cargo_log.exists())
 
@@ -508,7 +515,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/automation/test_sample.py")
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("FAILED [pre-commit]: touched Python unit tests", failed.stderr)
+        self.assertIn("FAILED [pre-commit]: automation unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_m8_lab_only_passes_and_fails_without_cargo(self):
@@ -525,8 +532,8 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/m8-lab/test_sample.py")
         passed = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
-        self.assertIn("touched Python unit tests", passed.stdout)
-        self.assertNotIn("M8 lab unit tests", passed.stdout)
+        self.assertNotIn("automation unit tests", passed.stdout)
+        self.assertIn("M8 lab unit tests", passed.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", passed.stdout)
         self.assertFalse(cargo_log.exists())
 
@@ -538,7 +545,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/m8-lab/test_sample.py")
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("FAILED [pre-commit]: touched Python unit tests", failed.stderr)
+        self.assertIn("FAILED [pre-commit]: M8 lab unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_ci_runner_only_runs_automation_tests_without_cargo(self):
@@ -555,7 +562,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/ci-runner/runner_staleness.py")
         passed = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
-        self.assertNotIn("touched Python unit tests", passed.stdout)
+        self.assertIn("automation unit tests", passed.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", passed.stdout)
         self.assertFalse(cargo_log.exists())
 
@@ -567,7 +574,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/automation/test_sample.py")
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("FAILED [pre-commit]: touched Python unit tests", failed.stderr)
+        self.assertIn("FAILED [pre-commit]: automation unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_python_fallback_and_missing_python_failure(self):
@@ -610,7 +617,7 @@ class GitHooksTest(unittest.TestCase):
 
         pre_commit = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(pre_commit.returncode, 0, pre_commit.stdout + pre_commit.stderr)
-        self.assertNotIn("touched Python unit tests", pre_commit.stdout)
+        self.assertIn("automation unit tests", pre_commit.stdout)
 
         write_executable(
             bin_dir / "pwsh",
@@ -690,6 +697,7 @@ class GitHooksTest(unittest.TestCase):
         )
         self.assertEqual(res_auto.returncode, 0, res_auto.stdout + res_auto.stderr)
         self.assertIn("automation unit tests", res_auto.stdout)
+        self.assertNotIn("M8 lab unit tests", res_auto.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", res_auto.stdout)
         self.assertIn("skipping full check suite", res_auto.stdout)
         self.assertFalse(check_log.exists())
@@ -733,7 +741,7 @@ class GitHooksTest(unittest.TestCase):
             f"refs/heads/main {m8_lab_sha} refs/heads/main {restored_sha}\n",
         )
         self.assertEqual(res_m8_lab.returncode, 0, res_m8_lab.stdout + res_m8_lab.stderr)
-        self.assertIn("automation unit tests", res_m8_lab.stdout)
+        self.assertNotIn("automation unit tests", res_m8_lab.stdout)
         self.assertIn("M8 lab unit tests", res_m8_lab.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", res_m8_lab.stdout)
         self.assertIn("skipping full check suite", res_m8_lab.stdout)
@@ -887,7 +895,61 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("privacy and hygiene guard", res.stdout)
         self.assertIn("GitHub Actions SHA pinning", res.stdout)
         self.assertIn("automation unit tests", res.stdout)
+        self.assertIn("M8 lab unit tests", res.stdout)
         self.assertEqual(check_log.read_text(encoding="utf-8").strip(), "ran")
+
+    def test_pre_commit_targets_owning_automation_module_and_fails_open(self):
+        self.init_hook_repo(cargo_env_fails=True)
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+
+        write_text(
+            self.repo / "scripts" / "automation" / "test_required_checks.py",
+            "import unittest\n\n\nclass RequiredChecksStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
+        )
+        write_text(
+            self.repo / "scripts" / "automation" / "test_workflow_concurrency.py",
+            "import unittest\n\n\nclass WorkflowConcurrencyStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
+        )
+        write_text(
+            self.repo / "scripts" / "automation" / "test_other.py",
+            "import unittest\n\n\nclass OtherStub(unittest.TestCase):\n    def test_fails_when_run(self):\n        self.fail('should not run for privacy-guard.yml')\n",
+        )
+        git(
+            self.repo,
+            "add",
+            "scripts/automation/test_required_checks.py",
+            "scripts/automation/test_workflow_concurrency.py",
+            "scripts/automation/test_other.py",
+        )
+        git(self.repo, "commit", "-m", "add targeted and failing stubs")
+
+        # Staged workflow edit runs only owning modules (not test_other) and passes.
+        write_text(
+            self.repo / ".github" / "workflows" / "privacy-guard.yml",
+            f"name: privacy-guard\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+        )
+        git(self.repo, "add", ".github/workflows/privacy-guard.yml")
+        targeted = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(targeted.returncode, 0, targeted.stdout + targeted.stderr)
+        self.assertIn("GitHub Actions SHA pinning", targeted.stdout)
+        self.assertRegex(targeted.stderr, r"Ran 2 tests in [\d.]+s \(\d+ workers?\)")
+        self.assertIn("OK", targeted.stderr)
+        self.assertNotIn("test_other", targeted.stderr)
+        self.assertNotIn("M8 lab unit tests", targeted.stdout)
+        self.assertFalse(cargo_log.exists())
+
+        # Unmapped automation file fails open and runs all automation modules (including test_other).
+        write_text(
+            self.repo / "scripts" / "automation" / "unknown_helper.py",
+            "VALUE = 1\n",
+        )
+        git(self.repo, "add", "scripts/automation/unknown_helper.py")
+        fail_open = self.run_hook(".githooks/pre-commit", env)
+        self.assertNotEqual(fail_open.returncode, 0)
+        self.assertIn("FAIL: test_fails_when_run", fail_open.stderr)
+        self.assertIn("FAILED [pre-commit]: automation unit tests", fail_open.stderr)
 
     def test_pre_commit_blocks_privacy_and_author_email_violations_on_docs_only_changes(self):
         self.init_hook_repo(cargo_env_fails=True)
@@ -1137,7 +1199,7 @@ class GitHooksTest(unittest.TestCase):
                 self.assertEqual(pc_res.returncode, 0, pc_res.stdout + pc_res.stderr)
                 self.assertFalse(cargo_log.exists())
                 if expects_automation:
-                    self.assertNotIn("touched Python unit tests", pc_res.stdout)
+                    self.assertIn("automation unit tests", pc_res.stdout)
                 else:
                     self.assertIn("skipping remaining checks", pc_res.stdout)
 
@@ -1161,10 +1223,13 @@ class GitHooksTest(unittest.TestCase):
 
     def test_hooks_use_parallel_runner_when_present(self):
         base_sha = self.init_hook_repo(cargo_env_fails=True)
+        runner_path = self.repo / "scripts" / "automation" / "run_tests.py"
         shutil.copy2(
             ROOT / "scripts" / "automation" / "run_tests.py",
-            self.repo / "scripts" / "automation" / "run_tests.py",
+            runner_path,
         )
+        with open(runner_path, "a", encoding="utf-8", newline="\n") as handle:
+            handle.write("\n# touch for hook push diff\n")
         git(self.repo, "add", "scripts/automation/run_tests.py")
         git(self.repo, "commit", "-m", "add parallel runner")
         pass_sha = git(self.repo, "rev-parse", "HEAD")
