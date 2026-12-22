@@ -1,6 +1,8 @@
 //! `ord undo [--op X] [--force]` (Requirement 12). `ord undo --run` is in
 //! [`undo_run`](super::undo_run).
 
+use std::path::PathBuf;
+
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -40,6 +42,17 @@ pub struct UndoArgs {
     /// Show what undo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Exclude these file or directory paths when undoing an agent run.
+    #[arg(
+        long = "exclude",
+        value_name = "PATH",
+        requires = "run",
+        conflicts_with = "op"
+    )]
+    pub exclude: Vec<PathBuf>,
+    /// Undo only these file or directory paths from the agent run.
+    #[arg(value_name = "PATH", requires = "run", conflicts_with = "op")]
+    pub paths: Vec<PathBuf>,
 }
 
 pub(crate) fn refuse_git_in_progress(repo: &Repo, force: bool) -> Result<(), CliError> {

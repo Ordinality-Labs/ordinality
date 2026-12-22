@@ -14,7 +14,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 
 use clap::{Args, Subcommand, ValueEnum};
@@ -32,6 +32,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::file_diff::{diff_text_lines, DEFAULT_CONTEXT_LINES};
+use super::save::paths_for_repo;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -43,6 +45,8 @@ use crate::keys::{
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc;
+use crate::wc::merge::is_utf8_text;
+use crate::wc::portable::fold_key;
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
@@ -78,6 +82,8 @@ pub enum AgentCommand {
     List(AgentListArgs),
     /// Show metadata and changed files for one agent run.
     Show(AgentShowArgs),
+    /// Show unified diffs or file stats for one agent run.
+    Diff(AgentDiffArgs),
 }
 
 /// Arguments of `ord agent list`.
@@ -100,16 +106,39 @@ pub struct AgentShowArgs {
     /// The agent run to inspect (a Run_ID hex prefix).
     #[arg(value_name = "PREFIX")]
     pub run: String,
+    /// Include per-file change kinds and line counts.
+    #[arg(long)]
+    pub stat: bool,
+    /// Include unified patch diffs for changed files.
+    #[arg(long)]
+    pub patch: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
+}
+
+/// Arguments of `ord agent diff`.
+#[derive(Debug, Args)]
+pub struct AgentDiffArgs {
+    /// The agent run to inspect (a Run_ID hex prefix).
+    #[arg(value_name = "PREFIX")]
+    pub run: String,
+    /// Show per-file change kinds and line counts instead of unified hunks.
+    #[arg(long)]
+    pub stat: bool,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
+    /// Limit diff output to these file or directory paths.
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
 }
 
 /// Arguments of `ord agent`.
 #[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct AgentArgs {
-    /// Optional inspection subcommand (`list` or `show`).
+    /// Optional inspection subcommand (`list`, `show`, or `diff`).
     #[command(subcommand)]
     pub subcommand: Option<AgentCommand>,
     /// The agent's name, recorded as the workload ID `local:<name>`.
@@ -124,7 +153,7 @@ pub struct AgentArgs {
 }
 
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
-/// read-only agent run inspection (`list` / `show`). The child's exit
+/// read-only agent run inspection (`list` / `show` / `diff`). The child's exit
 /// status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
 pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -132,6 +161,7 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
         return match subcommand {
             AgentCommand::List(list_args) => agent_list(list_args, ctx),
             AgentCommand::Show(show_args) => agent_show(show_args, ctx),
+            AgentCommand::Diff(diff_args) => agent_diff(diff_args, ctx),
         };
     }
     let status = run_agent(args, ctx)?;
@@ -957,6 +987,20 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let summary = summarize_run(&repo, &idx, start, end)?;
     let changes = changed_summary_by_run(&repo, &idx, start, end)?;
     let timeline = run_timeline(&repo, &idx, start, end)?;
+    let diffs = if args.stat || args.patch {
+        let mut tree_cache = TreeCache::new(repo.store());
+        let changed = changed_by_run_with_cache(repo.store(), &idx, start, end, &mut tree_cache)?;
+        Some(compute_run_diffs(
+            repo.store(),
+            start,
+            end,
+            &changed,
+            &mut tree_cache,
+            args.patch,
+        )?)
+    } else {
+        None
+    };
 
     if args.json {
         let mut members = run_summary_fields(&summary);
@@ -1012,6 +1056,10 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             })
             .collect();
         members.push(("timeline", Json::Array(timeline_items)));
+        if let Some(diffs) = &diffs {
+            members.push(("files", diff_files_json(diffs, args.patch)));
+            members.push(("summary", diff_summary_json(diffs)));
+        }
         return super::log::print(&json::success("agent show", Json::Object(members)));
     }
 
@@ -1093,6 +1141,16 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             style.header("changed:"),
             style.dim("(none)")
         );
+    } else if args.stat {
+        if let Some(diffs) = &diffs {
+            let _ = writeln!(
+                out,
+                "{}",
+                style.header(&format!("changed ({}):", diffs.len()))
+            );
+            render_stat_entries(&mut out, diffs, "  ");
+            render_stat_summary(&mut out, diffs);
+        }
     } else {
         let _ = writeln!(
             out,
@@ -1117,6 +1175,14 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 DiffStat::Unavailable => {
                     let _ = writeln!(out, "  {code}  {escaped}");
                 }
+            }
+        }
+    }
+    if args.patch {
+        if let Some(diffs) = &diffs {
+            if !diffs.is_empty() {
+                out.push('\n');
+                render_patches(&mut out, diffs);
             }
         }
     }
@@ -1162,6 +1228,14 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     super::log::print(&out)
 }
+
+#[path = "agent_diff.rs"]
+mod diff;
+pub(crate) use diff::filter_changed_paths;
+use diff::{
+    agent_diff, compute_run_diffs, diff_files_json, diff_summary_json, render_patches,
+    render_stat_entries, render_stat_summary,
+};
 
 fn style_file_action(action: FileAction, style: crate::term::Style) -> String {
     match action {
