@@ -43,8 +43,19 @@ pub(crate) mod file_sync_log {
 pub struct GitState {
     /// Git's attached, detached or unborn HEAD.
     pub head: HeadState,
-    /// Managed ref names and the commits they point to.
+    /// Managed ref names and the commits they point to (annotated tags are peeled).
     pub refs: BTreeMap<Vec<u8>, GitId>,
+    /// Raw tag object IDs for peeled annotated tags, keyed by full ref name.
+    /// Used as the expected `old` value in compare-and-swap ref updates.
+    pub raw_tag_oids: BTreeMap<Vec<u8>, GitId>,
+}
+
+impl GitState {
+    /// The raw object ID currently stored at `name` in Git: the tag object ID
+    /// for a peeled annotated tag, or the commit ID otherwise.
+    pub fn raw_ref_oid(&self, name: &[u8]) -> Option<&GitId> {
+        self.raw_tag_oids.get(name).or_else(|| self.refs.get(name))
+    }
 }
 
 /// One ref update with an expected old value.
@@ -133,7 +144,7 @@ fn parse_git_id_any(text: &[u8]) -> Option<GitId> {
     }
 }
 
-fn valid_ref_name(name: &[u8]) -> bool {
+pub(crate) fn valid_ref_name(name: &[u8]) -> bool {
     if name.is_empty()
         || name == b"@"
         || !name.contains(&b'/')
@@ -183,15 +194,44 @@ fn is_parked_ref_name(name: &[u8]) -> bool {
 fn is_managed_ref_name(name: &[u8]) -> bool {
     name.strip_prefix(b"refs/heads/")
         .is_some_and(|branch| !branch.is_empty())
+        || name
+            .strip_prefix(b"refs/tags/")
+            .is_some_and(|tag| !tag.is_empty())
         || is_parked_ref_name(name)
 }
 
-fn packed_refs(data: &[u8], format: ObjectFormat) -> Result<BTreeMap<Vec<u8>, GitId>, ()> {
+type RefMaps = (BTreeMap<Vec<u8>, GitId>, BTreeMap<Vec<u8>, GitId>);
+
+fn packed_refs(data: &[u8], format: ObjectFormat) -> Result<RefMaps, ()> {
     let mut refs = BTreeMap::new();
+    let mut raw_tag_oids = BTreeMap::new();
+    let mut has_peeled_header = false;
+    let mut last_ref: Option<(Vec<u8>, GitId)> = None;
     for line in byte_lines(data) {
-        if line.first() == Some(&b'#') || line.first() == Some(&b'^') {
+        if let Some(comment) = line.strip_prefix(b"#") {
+            if let Some(rest) = comment.strip_prefix(b" pack-refs with:") {
+                if rest
+                    .split(|&b| b == b' ')
+                    .any(|tok| tok == b"peeled" || tok == b"fully-peeled")
+                {
+                    has_peeled_header = true;
+                }
+            }
             continue;
         }
+        if let Some(peeled_hex) = line.strip_prefix(b"^") {
+            if let Some((last_name, raw_id)) = last_ref.take() {
+                let peeled_id = parse_git_id(format, peeled_hex).ok_or(())?;
+                if last_name.starts_with(b"refs/tags/") {
+                    refs.insert(last_name.clone(), peeled_id);
+                    raw_tag_oids.insert(last_name, raw_id);
+                }
+            } else if !is_valid_hex_id(format, peeled_hex) {
+                return Err(());
+            }
+            continue;
+        }
+        last_ref = None;
         if line.is_empty() {
             return Err(());
         }
@@ -202,15 +242,19 @@ fn packed_refs(data: &[u8], format: ObjectFormat) -> Result<BTreeMap<Vec<u8>, Gi
             return Err(());
         }
         if is_managed_ref_name(name) {
-            let id = parse_git_id(format, hex).ok_or(())?;
-            if refs.insert(name.to_vec(), id).is_some() {
+            if name.starts_with(b"refs/tags/") && !has_peeled_header {
                 return Err(());
             }
+            let id = parse_git_id(format, hex).ok_or(())?;
+            if refs.insert(name.to_vec(), id.clone()).is_some() {
+                return Err(());
+            }
+            last_ref = Some((name.to_vec(), id));
         } else if !is_valid_hex_id(format, hex) {
             return Err(());
         }
     }
-    Ok(refs)
+    Ok((refs, raw_tag_oids))
 }
 
 #[cfg(unix)]
@@ -367,6 +411,60 @@ fn scan_loose_dir(
     Ok(false)
 }
 
+fn has_loose_tag_files(dir: &Path, budget: &mut LooseRefBudget) -> Result<bool, CliError> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(CliError::GitData("Git loose ref is not a regular file"));
+        }
+        Ok(_) => return Ok(false),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(e) => return Err(io_err(dir, e)),
+    }
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((current_dir, depth)) = stack.pop() {
+        let entries = match fs::read_dir(&current_dir) {
+            Ok(entries) => entries,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(io_err(&current_dir, e)),
+        };
+        for entry in entries {
+            if !budget.take_entry() {
+                return Ok(true);
+            }
+            let entry = entry.map_err(|e| io_err(&current_dir, e))?;
+            let path = entry.path();
+            let file_type = entry.file_type().map_err(|e| io_err(&path, e))?;
+            if file_type.is_dir() {
+                let next_depth = depth.saturating_add(1);
+                if !budget.allows_depth(next_depth) {
+                    return Ok(true);
+                }
+                stack.push((path, next_depth));
+            } else {
+                // Any loose tag ref may be an annotated tag object and needs
+                // `git for-each-ref` to peel accurately.
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn scan_loose_refs(
     git_dir: &Path,
     format: ObjectFormat,
@@ -378,7 +476,11 @@ fn scan_loose_refs(
         return Ok(true);
     }
     let parked = git_dir.join("refs").join("sor").join("parked");
-    scan_loose_dir(&parked, b"refs/sor/parked", format, refs, budget)
+    if scan_loose_dir(&parked, b"refs/sor/parked", format, refs, budget)? {
+        return Ok(true);
+    }
+    let tags = git_dir.join("refs").join("tags");
+    has_loose_tag_files(&tags, budget)
 }
 
 fn parse_files_head(
@@ -421,12 +523,12 @@ fn read_files_state_with_limits(
     budget: &mut LooseRefBudget,
 ) -> Result<FastRead, CliError> {
     let packed_path = git_dir.join("packed-refs");
-    let mut refs = match read_bounded(&packed_path, max_packed_refs_bytes) {
+    let (mut refs, raw_tag_oids) = match read_bounded(&packed_path, max_packed_refs_bytes) {
         Ok(BoundedFile::Bytes(data)) => match packed_refs(&data, format) {
-            Ok(refs) => refs,
+            Ok(maps) => maps,
             Err(()) => return Ok(FastRead::Fallback),
         },
-        Ok(BoundedFile::NotFound) => BTreeMap::new(),
+        Ok(BoundedFile::NotFound) => (BTreeMap::new(), BTreeMap::new()),
         Ok(BoundedFile::NotRegular) => {
             return Err(CliError::GitData("Git packed-refs is not a regular file"));
         }
@@ -453,34 +555,72 @@ fn read_files_state_with_limits(
     let Some(head) = parse_files_head(&head_data, format, &refs) else {
         return Ok(FastRead::Fallback);
     };
-    Ok(FastRead::State(GitState { head, refs }))
+    Ok(FastRead::State(GitState {
+        head,
+        refs,
+        raw_tag_oids,
+    }))
 }
 
-fn parse_for_each_ref(
-    data: &[u8],
-    format: ObjectFormat,
-) -> Result<BTreeMap<Vec<u8>, GitId>, CliError> {
+fn parse_for_each_ref(data: &[u8], format: ObjectFormat) -> Result<RefMaps, CliError> {
     let mut refs = BTreeMap::new();
+    let mut raw_tag_oids = BTreeMap::new();
     for line in byte_lines(data) {
         if line.is_empty() {
             return Err(CliError::GitData("malformed Git ref output"));
         }
-        let mut fields = line.splitn(2, |&b| b == b' ');
+        let mut fields = line.split(|&b| b == b' ');
         let name = fields
             .next()
             .ok_or(CliError::GitData("malformed Git ref output"))?;
         let hex = fields
             .next()
             .ok_or(CliError::GitData("malformed Git ref output"))?;
+        let obj_type = fields.next();
+        let peeled_hex = fields.next();
+        let peeled_type = fields.next();
+        if fields.next().is_some() {
+            return Err(CliError::GitData("malformed Git ref output"));
+        }
         if name.is_empty() || hex.is_empty() || !valid_ref_name(name) {
             return Err(CliError::GitData("invalid Git ref name"));
         }
         let id = parse_git_id(format, hex).ok_or(CliError::GitData("invalid Git object id"))?;
-        if is_managed_ref_name(name) && refs.insert(name.to_vec(), id).is_some() {
+        if !is_managed_ref_name(name) {
+            continue;
+        }
+        let is_tag_ref = name.starts_with(b"refs/tags/");
+        if is_tag_ref {
+            match obj_type {
+                Some(b"tag") => {
+                    let Some(p_hex) = peeled_hex.filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    if peeled_type != Some(b"commit") {
+                        // Annotated tag pointing to a non-commit (e.g. blob/tree): skip.
+                        continue;
+                    }
+                    let peeled_id = parse_git_id(format, p_hex)
+                        .ok_or(CliError::GitData("invalid Git object id"))?;
+                    if refs.insert(name.to_vec(), peeled_id).is_some() {
+                        return Err(CliError::GitData("repeated Git ref output"));
+                    }
+                    raw_tag_oids.insert(name.to_vec(), id);
+                }
+                Some(b"commit") | None => {
+                    if refs.insert(name.to_vec(), id).is_some() {
+                        return Err(CliError::GitData("repeated Git ref output"));
+                    }
+                }
+                Some(_) => {
+                    // Lightweight tag pointing to a non-commit (e.g. blob/tree): skip.
+                }
+            }
+        } else if refs.insert(name.to_vec(), id).is_some() {
             return Err(CliError::GitData("repeated Git ref output"));
         }
     }
-    Ok(refs)
+    Ok((refs, raw_tag_oids))
 }
 
 fn parse_symbolic_ref(data: &[u8]) -> Result<Vec<u8>, CliError> {
@@ -755,14 +895,20 @@ fn read_head_fallback(
 
 fn read_state_fallback(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<GitState, CliError> {
     let command = OsStr::new("for-each-ref");
-    let format = OsStr::new("--format=%(refname) %(objectname)");
+    let format =
+        OsStr::new("--format=%(refname) %(objectname) %(objecttype) %(*objectname) %(*objecttype)");
     let end_of_options = OsStr::new("--");
     let heads = OsStr::new("refs/heads");
     let parked = OsStr::new("refs/sor/parked");
-    let out = git.run(&[command, format, end_of_options, heads, parked], &[])?;
-    let refs = parse_for_each_ref(&out, cfg.object_format)?;
+    let tags = OsStr::new("refs/tags");
+    let out = git.run(&[command, format, end_of_options, heads, parked, tags], &[])?;
+    let (refs, raw_tag_oids) = parse_for_each_ref(&out, cfg.object_format)?;
     let head = read_head_fallback(git_dir, cfg, git, &refs)?;
-    Ok(GitState { head, refs })
+    Ok(GitState {
+        head,
+        refs,
+        raw_tag_oids,
+    })
 }
 
 /// Reads HEAD and the managed refs of a files-backend repository without starting Git.
@@ -1790,19 +1936,23 @@ mod tests {
     }
 
     #[test]
-    fn packed_refs_parser_skips_comments_and_peeled_lines() {
+    fn packed_refs_parser_skips_comments_and_peels_tags() {
         let branch = fixed_id(1);
-        let other = fixed_id(2);
+        let tag_obj = fixed_id(2);
+        let commit = fixed_id(3);
         let packed = format!(
-            "# pack-refs with: peeled fully-peeled sorted\n{} refs/heads/topic\n^{}\n{} refs/tags/tag\n",
+            "# pack-refs with: peeled fully-peeled sorted\n{} refs/heads/topic\n{} refs/tags/tag\n^{}\n{} refs/remotes/origin/main\n",
             hex::encode(branch.bytes()),
-            hex::encode(other.bytes()),
-            hex::encode(other.bytes()),
+            hex::encode(tag_obj.bytes()),
+            hex::encode(commit.bytes()),
+            hex::encode(commit.bytes()),
         );
-        let refs = packed_refs(packed.as_bytes(), ObjectFormat::Sha1).unwrap();
+        let (refs, raw_tag_oids) = packed_refs(packed.as_bytes(), ObjectFormat::Sha1).unwrap();
         assert_eq!(ref_get(&refs, b"refs/heads/topic"), Some(&branch));
-        assert_eq!(ref_get(&refs, b"refs/tags/tag"), None);
-        assert_eq!(refs.len(), 1);
+        assert_eq!(ref_get(&refs, b"refs/tags/tag"), Some(&commit));
+        assert_eq!(ref_get(&raw_tag_oids, b"refs/tags/tag"), Some(&tag_obj));
+        assert_eq!(ref_get(&refs, b"refs/remotes/origin/main"), None);
+        assert_eq!(refs.len(), 2);
     }
 
     #[test]
@@ -1938,7 +2088,7 @@ mod tests {
                 format!("refs/heads/main {sha256_id}\n").as_bytes(),
                 ObjectFormat::Sha256,
             ),
-            Ok(refs) if refs.len() == 1
+            Ok((refs, _)) if refs.len() == 1
         ));
     }
 
@@ -1951,8 +2101,8 @@ mod tests {
             Err(CliError::GitData("repeated Git ref output"))
         ));
 
-        let unmanaged = format!("refs/tags/v1 {id}\nrefs/tags/v1 {id}\n");
-        let refs = parse_for_each_ref(unmanaged.as_bytes(), ObjectFormat::Sha1).unwrap();
+        let unmanaged = format!("refs/notes/commits {id}\nrefs/notes/commits {id}\n");
+        let (refs, _) = parse_for_each_ref(unmanaged.as_bytes(), ObjectFormat::Sha1).unwrap();
         assert!(refs.is_empty());
     }
 
@@ -1992,10 +2142,11 @@ mod tests {
         };
         let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
         for name in [
-            &b"refs/tags/v1"[..],
+            &b"refs/notes/commits"[..],
             b"HEAD",
             b"refs/remotes/origin/main",
             b"refs/heads/",
+            b"refs/tags/",
             b"refs/heads/a..b",
         ] {
             let updates = [RefUpdate {
@@ -2022,7 +2173,7 @@ mod tests {
                 old: None,
             },
             RefUpdate {
-                name: b"refs/tags/v1".to_vec(),
+                name: b"refs/notes/commits".to_vec(),
                 new: Some(id),
                 old: None,
             },
@@ -3162,15 +3313,16 @@ commit: ok
         let parked_oid = "fedcba9876543210fedcba9876543210fedcba98";
         let mut data = String::from("# pack-refs with: peeled fully-peeled sorted\n");
         for i in 0..200 {
-            data.push_str(&format!("{valid_oid} refs/tags/v{i}\n"));
+            data.push_str(&format!("{valid_oid} refs/notes/n{i}\n"));
             data.push_str(&format!("^{valid_oid}\n"));
             data.push_str(&format!("{valid_oid} refs/remotes/origin/branch-{i}\n"));
         }
         data.push_str(&format!("{valid_oid} refs/heads/main\n"));
         data.push_str(&format!("{parked_oid} refs/sor/parked/main/1\n"));
 
-        let parsed = packed_refs(data.as_bytes(), ObjectFormat::Sha1).unwrap();
+        let (parsed, raw_tag_oids) = packed_refs(data.as_bytes(), ObjectFormat::Sha1).unwrap();
         assert_eq!(parsed.len(), 2);
+        assert!(raw_tag_oids.is_empty());
         assert_eq!(
             parsed.get(b"refs/heads/main".as_slice()),
             Some(&parse_git_id(ObjectFormat::Sha1, valid_oid.as_bytes()).unwrap())
@@ -3182,7 +3334,7 @@ commit: ok
 
         // Malformed hex on an unmanaged line must still trigger fallback.
         let bad_hex = format!(
-            "{valid_oid} refs/heads/main\nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz refs/tags/bad\n"
+            "{valid_oid} refs/heads/main\nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz refs/notes/bad\n"
         );
         assert!(packed_refs(bad_hex.as_bytes(), ObjectFormat::Sha1).is_err());
 

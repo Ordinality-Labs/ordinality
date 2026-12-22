@@ -15,7 +15,7 @@ use pqvcs_server_core::real_os_fault_runner::{
 use pqvcs_server_core::real_process_recorder::{
     RealProcessCompletion, RealProcessRecorder, RealProcessRecorderLimits,
 };
-use pqvcs_server_core::storage::{StorageFs, StoragePath};
+use pqvcs_server_core::storage::StorageFs;
 use pqvcs_server_core::StorageFailure;
 use pqvcs_server_sim::real_os_scenario::{
     canonical_versions, capture_scenario_step, scenario_metadata, scenario_paths,
@@ -204,24 +204,7 @@ fn first_row_mut(
         .expect("matrix lane exists")
 }
 
-fn read_all<S: StorageFs + ?Sized>(
-    storage: &mut S,
-    path: &StoragePath,
-) -> Result<Vec<u8>, StorageFailure> {
-    let mut out = Vec::new();
-    let mut offset = 0u64;
-    loop {
-        let mut chunk = [0u8; 8192];
-        let count = storage.read_at(path, offset, &mut chunk)?;
-        if count == 0 {
-            return Ok(out);
-        }
-        out.extend_from_slice(&chunk[..count]);
-        offset = offset
-            .checked_add(u64::try_from(count).map_err(|_| StorageFailure::OutOfRange)?)
-            .ok_or(StorageFailure::OutOfRange)?;
-    }
-}
+use crate::common::storage::read_all;
 
 // Feature: m4-server-core, Task 7.3: complete simulation plus dm-flakey and power-cut ext4/xfs/btrfs matrices qualify every filesystem boundary through the recorder/checker oracle
 #[test]
