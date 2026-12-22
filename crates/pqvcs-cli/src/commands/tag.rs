@@ -1,0 +1,279 @@
+//! `ord tag {list, set, delete}`: lightweight tags stored in `View` and synced
+//! with colocated Git `refs/tags/*`.
+
+use std::fmt::Write as _;
+use std::io::{self, Write};
+use std::path::PathBuf;
+
+use clap::{Args, Subcommand};
+use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
+use pqvcs_keystore::KeyStore;
+
+use super::log::{hex_prefix, open_index, prefix, CHANGE_PREFIX, HEX_PREFIX};
+use super::RunContext;
+use crate::display::escape;
+use crate::error::CliError;
+use crate::git::refs::valid_ref_name;
+use crate::json::{self, Json};
+use crate::keys::current_signer;
+use crate::ops::{record, OpIndex};
+use crate::repo::{LockMode, Repo};
+use crate::revset;
+use crate::wc::scan::SnapshotReport;
+
+/// Subcommands of `ord tag`.
+#[derive(Debug, Subcommand)]
+pub enum TagCommand {
+    /// List lightweight tags in the current view.
+    List(TagListArgs),
+    /// Create or move a lightweight tag pointing to a saved revision.
+    Set(TagSetArgs),
+    /// Delete a lightweight tag from the current view.
+    Delete(TagDeleteArgs),
+}
+
+/// Arguments of `ord tag list`.
+#[derive(Debug, Args)]
+pub struct TagListArgs {
+    /// Emit machine-readable JSON (`ordinality.cli.v1`).
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments of `ord tag set`.
+#[derive(Debug, Args)]
+pub struct TagSetArgs {
+    /// Tag name (must be a valid Git tag ref name).
+    pub name: String,
+    /// Target revision (defaults to `@-`).
+    #[arg(short = 'r', long = "revision", value_name = "REV")]
+    pub revision: Option<String>,
+    /// Overwrite an existing tag with the same name.
+    #[arg(short = 'f', long)]
+    pub force: bool,
+}
+
+/// Arguments of `ord tag delete`.
+#[derive(Debug, Args)]
+pub struct TagDeleteArgs {
+    /// Name of the tag to delete.
+    pub name: String,
+}
+
+/// Dispatches an `ord tag` subcommand.
+pub fn tag(command: &TagCommand, ctx: &RunContext) -> Result<(), CliError> {
+    match command {
+        TagCommand::List(args) => list(args, ctx),
+        TagCommand::Set(args) => set(args, ctx),
+        TagCommand::Delete(args) => delete(args, ctx),
+    }
+}
+
+fn validate_tag_name(name: &str) -> Result<(), CliError> {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.first() == Some(&b'-') {
+        return Err(CliError::Tag(format!(
+            "invalid tag name '{}'",
+            escape(bytes)
+        )));
+    }
+    let full_ref = [b"refs/tags/", bytes].concat();
+    if !valid_ref_name(&full_ref) {
+        return Err(CliError::Tag(format!(
+            "invalid tag name '{}': must be a valid Git ref name",
+            escape(bytes)
+        )));
+    }
+    Ok(())
+}
+
+fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let idx = open_index(&repo)?;
+    let view = match idx.current_view() {
+        Some(view_id) => Some(load_view(&repo, view_id)?),
+        None => None,
+    };
+
+    if args.json {
+        let mut items = Vec::new();
+        if let Some(view) = &view {
+            for (name, rev) in view.tags() {
+                let change = load_change(&repo, rev)?;
+                items.push(Json::Object(vec![
+                    ("name", Json::text(escape(name))),
+                    ("revision", Json::text(format_object_id(rev))),
+                    ("change_id", Json::text(change.id.render())),
+                ]));
+            }
+        }
+        let body = json::success("tag list", Json::Object(vec![("tags", Json::Array(items))]));
+        return write_stdout(&body);
+    }
+
+    let mut out = String::new();
+    if let Some(view) = &view {
+        for (name, rev) in view.tags() {
+            let change = load_change(&repo, rev)?;
+            let _ = write!(
+                out,
+                "{}  {} {}",
+                escape(name),
+                prefix(&change.id.render(), CHANGE_PREFIX),
+                hex_prefix(rev.digest(), HEX_PREFIX),
+            );
+            if !change.description.is_empty() {
+                out.push_str("  ");
+                out.push_str(&escape(&change.description));
+            }
+            out.push('\n');
+        }
+    }
+    write_stdout(&out)
+}
+
+fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
+    validate_tag_name(&args.name)?;
+
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let (mut idx, _) = OpIndex::open(&repo)?;
+    let key_store = KeyStore::device_default()?;
+    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    print_snapshot_warnings(&report);
+
+    let view_id = idx
+        .current_view()
+        .cloned()
+        .ok_or(KernelError::InvalidParams(
+            "tag requires the init operation first",
+        ))?;
+    let view = load_view(&repo, &view_id)?;
+
+    let rev_expr = args.revision.as_deref().unwrap_or("@-");
+    let target = revset::resolve(&repo, &idx, rev_expr)?;
+    if target == view.working_copy {
+        return Err(CliError::Tag(
+            "cannot tag the working-copy change '@'; save it first or target a saved revision such as '@-'"
+                .to_owned(),
+        ));
+    }
+
+    let name_bytes = args.name.as_bytes();
+    if view.tag(name_bytes).is_some() && !args.force {
+        return Err(CliError::Tag(format!(
+            "tag '{}' already exists; pass --force to overwrite it",
+            escape(name_bytes)
+        )));
+    }
+
+    let mut tags = view.tags().to_vec();
+    tags.retain(|(existing, _)| existing.as_slice() != name_bytes);
+    tags.push((name_bytes.to_vec(), target.clone()));
+    let next_view = View::new_with_tags(view.working_copy.clone(), view.branches().to_vec(), tags)?;
+
+    let op = record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::TAG,
+        &next_view,
+        &[],
+        None,
+    )?;
+
+    let target_change = load_change(&repo, &target)?;
+    let text = format!(
+        "tagged {} -> {} {}\n",
+        escape(name_bytes),
+        prefix(&target_change.id.render(), CHANGE_PREFIX),
+        hex_prefix(target.digest(), HEX_PREFIX),
+    );
+    write_stdout(&text)
+        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: hex_prefix(op.digest(), HEX_PREFIX),
+            source: Box::new(source),
+        })
+}
+
+fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let (mut idx, _) = OpIndex::open(&repo)?;
+    let key_store = KeyStore::device_default()?;
+    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    print_snapshot_warnings(&report);
+
+    let view_id = idx
+        .current_view()
+        .cloned()
+        .ok_or(KernelError::InvalidParams(
+            "tag requires the init operation first",
+        ))?;
+    let view = load_view(&repo, &view_id)?;
+
+    let name_bytes = args.name.as_bytes();
+    if view.tag(name_bytes).is_none() {
+        return Err(CliError::Tag(format!(
+            "tag '{}' does not exist",
+            escape(name_bytes)
+        )));
+    }
+
+    let mut tags = view.tags().to_vec();
+    tags.retain(|(existing, _)| existing.as_slice() != name_bytes);
+    let next_view = View::new_with_tags(view.working_copy.clone(), view.branches().to_vec(), tags)?;
+
+    let op = record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::TAG,
+        &next_view,
+        &[],
+        None,
+    )?;
+
+    let text = format!("deleted tag {}\n", escape(name_bytes));
+    write_stdout(&text)
+        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: hex_prefix(op.digest(), HEX_PREFIX),
+            source: Box::new(source),
+        })
+}
+
+fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
+    Ok(View::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+}
+
+fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
+    Ok(Change::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+}
+
+fn format_object_id(id: &ObjectId) -> String {
+    format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
+}
+
+fn print_snapshot_warnings(report: &SnapshotReport) {
+    for warning in &report.warnings {
+        eprintln!("ord: warning: {warning}");
+    }
+}
+
+fn write_stdout(text: &str) -> Result<(), CliError> {
+    let mut out = io::stdout().lock();
+    out.write_all(text.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|source| CliError::Io {
+            path: PathBuf::from("<stdout>"),
+            source,
+        })
+}
