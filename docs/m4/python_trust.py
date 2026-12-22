@@ -145,6 +145,21 @@ def _parse_kv_tokens(tokens: Iterable[str]) -> dict[str, str]:
     return out
 
 
+def _resolve_prebuilt_boundary(cwd: Path) -> Path | None:
+    target_dir_env = os.environ.get("CARGO_TARGET_DIR")
+    if target_dir_env:
+        target_dir = Path(target_dir_env)
+        if not target_dir.is_absolute():
+            target_dir = cwd / target_dir
+    else:
+        target_dir = cwd / "target"
+    binary_name = "aws_lc_primitive_boundary.exe" if os.name == "nt" else "aws_lc_primitive_boundary"
+    candidate = target_dir / "debug" / "examples" / binary_name
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return candidate
+    return None
+
+
 class SubprocessPrimitiveBoundary(PrimitiveBoundary):
     """Approved AWS-LC primitive boundary over the pinned Rust helper.
 
@@ -155,25 +170,29 @@ class SubprocessPrimitiveBoundary(PrimitiveBoundary):
     """
 
     def __init__(self, command: Sequence[str] | str | None = None, cwd: Path | None = None):
+        self._cwd = cwd or Path(__file__).resolve().parents[2]
         if command is None:
             override = os.environ.get("PQVCS_PRIMITIVE_BOUNDARY")
             if override:
                 command = shlex.split(override)
             else:
-                command = [
-                    "cargo",
-                    "run",
-                    "-q",
-                    "--locked",
-                    "-p",
-                    "pqvcs-server-sim",
-                    "--example",
-                    "aws_lc_primitive_boundary",
-                ]
+                prebuilt = _resolve_prebuilt_boundary(self._cwd)
+                if prebuilt is not None:
+                    command = [str(prebuilt)]
+                else:
+                    command = [
+                        "cargo",
+                        "run",
+                        "-q",
+                        "--locked",
+                        "-p",
+                        "pqvcs-server-sim",
+                        "--example",
+                        "aws_lc_primitive_boundary",
+                    ]
         if isinstance(command, str):
             command = shlex.split(command)
         self._command = list(command)
-        self._cwd = cwd or Path(__file__).resolve().parents[2]
         self._proc: subprocess.Popen[bytes] | None = None
         self._agreement: PrimitiveAgreement | None = None
 

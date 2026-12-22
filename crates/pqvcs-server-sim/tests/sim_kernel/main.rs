@@ -39,4 +39,39 @@ mod regional_status_proof;
 mod common {
     pub use super::common_base::*;
     pub use super::m6_signed_proof;
+
+    pub mod encoding {
+        use pqvcs_kernel::crypto::KeyPair;
+
+        pub use super::super::common_base::encoding::*;
+
+        pub fn typed_keypair(key: &KeyPair) -> Vec<u8> {
+            let mut out = Vec::new();
+            for bytes in [key.alg().id(), key.public().encode().as_slice()] {
+                out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+                out.extend_from_slice(bytes);
+            }
+            out
+        }
+    }
+
+    pub mod hosted {
+        use pqvcs_server_core::hosted_enrollment::HostedScope;
+
+        pub use super::super::common_base::hosted::*;
+
+        fn flip_id(mut id: [u8; 16]) -> [u8; 16] {
+            id[0] ^= 0x80;
+            id
+        }
+
+        pub fn beta_scope(proof_bytes: &[u8]) -> HostedScope {
+            let mut scope = super::m6_signed_proof::scope_from_proof([3; 16], proof_bytes);
+            scope.repository.repository_id = flip_id(scope.repository.repository_id);
+            scope.authority_journal_id = flip_id(scope.authority_journal_id);
+            scope.target_log_id = flip_id(scope.target_log_id);
+            scope.target = b"refs/heads/beta".to_vec();
+            scope
+        }
+    }
 }
