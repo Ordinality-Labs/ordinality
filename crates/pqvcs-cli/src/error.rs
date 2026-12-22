@@ -68,6 +68,9 @@ pub enum CliError {
     /// `ord undo` found no Operation that can be undone.
     #[error("nothing to undo")]
     NothingToUndo,
+    /// `ord redo` found no undone Operation that can be redone.
+    #[error("nothing to redo")]
+    NothingToRedo,
     /// A path given to `ord restore` does not exist in the working copy or
     /// source revision.
     #[error("path not found: {}", crate::display::escape(.0))]
@@ -233,6 +236,7 @@ impl CliError {
             Self::NothingToSave => "nothing_to_save",
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
+            Self::NothingToRedo => "nothing_to_redo",
             Self::PathNotFound(_) => "path_not_found",
             Self::UnknownRevision(_) => "unknown_revision",
             Self::InvalidPattern(_) => "invalid_pattern",

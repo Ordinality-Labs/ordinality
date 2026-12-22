@@ -6,12 +6,13 @@ use std::collections::{HashMap, HashSet};
 use clap::{ArgAction, Args};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
+use super::dry_run::{render_wc_diff, run_dry_run};
 use super::integrate::{
     after_snapshot, dedup_preserving_order, ensure_no_existing_conflicts, load_change,
     load_current_view, parents_tree, resolve_revisions, rev_prefix, topo_sort,
@@ -45,6 +46,9 @@ pub struct DuplicateArgs {
     /// Allow duplicate during a Git operation (reserved for the Git bridge).
     #[arg(long)]
     pub force: bool,
+    /// Show what duplicate would change without modifying the repository or working copy.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
 }
 
 struct DuplicatePlan {
@@ -59,6 +63,9 @@ struct DuplicatePlan {
 /// Duplicates selected revisions with fresh `ChangeId` values, optionally
 /// replaying them onto `-d <dest>`, while leaving source revisions untouched.
 pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.dry_run {
+        return duplicate_dry_run(args, ctx);
+    }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
@@ -69,8 +76,11 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
-    let plan = compute_duplicate(&repo, &idx, args)
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let plan = (|| -> Result<DuplicatePlan, CliError> {
+        let view = load_current_view(repo.store(), &idx)?;
+        compute_duplicate(repo.store(), repo.config().hash, &idx, &view, args, false)
+    })()
+    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
     let needs_checkout = plan.old_wc_tree != plan.new_wc_tree;
     if needs_checkout {
@@ -126,14 +136,52 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
         })
 }
 
+/// Read-only preview of `ord duplicate --dry-run`. Opens under the shared lock
+/// and never mutates `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, or the
+/// working copy.
+fn duplicate_dry_run(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError> {
+    run_dry_run(ctx, args.force, "ord duplicate", |state| {
+        let view = state.effective_view()?;
+        let plan = compute_duplicate(
+            state.overlay,
+            state.repo.config().hash,
+            state.idx,
+            &view,
+            args,
+            true,
+        )?;
+
+        let mut out = String::new();
+        for line in &plan.summary_lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+        if !plan.conflicted_paths.is_empty() {
+            out.push_str("conflicts:\n");
+            for path in &plan.conflicted_paths {
+                out.push_str(&format!("  {}\n", escape(path)));
+            }
+        }
+        out.push_str(&render_wc_diff(
+            state.overlay,
+            &plan.old_wc_tree,
+            &plan.new_wc_tree,
+        )?);
+        write_stdout(&out)
+    })
+}
+
 fn compute_duplicate(
-    repo: &Repo,
+    store: &dyn ObjectStore,
+    hash: HashAlgorithm,
     idx: &OpIndex,
+    view: &View,
     args: &DuplicateArgs,
+    dry_run: bool,
 ) -> Result<DuplicatePlan, CliError> {
-    let view = load_current_view(repo, idx)?;
-    let old_wc_change = load_change(repo, &view.working_copy)?;
-    let targets = dedup_preserving_order(resolve_revisions(repo, idx, &args.revisions)?);
+    let old_wc_change = load_change(store, &view.working_copy)?;
+    let targets =
+        dedup_preserving_order(resolve_revisions(store, hash, idx, view, &args.revisions)?);
     if targets.is_empty() {
         return Err(CliError::Integrate(
             "duplicate requires at least one revision".to_owned(),
@@ -143,25 +191,31 @@ fn compute_duplicate(
     let destinations = if args.destination.is_empty() {
         None
     } else {
-        let dests = dedup_preserving_order(resolve_revisions(repo, idx, &args.destination)?);
+        let dests = dedup_preserving_order(resolve_revisions(
+            store,
+            hash,
+            idx,
+            view,
+            &args.destination,
+        )?);
         if dests.is_empty() {
             return Err(CliError::Integrate(
                 "destination matched no revisions".to_owned(),
             ));
         }
         for dest_id in &dests {
-            let dest_change = load_change(repo, dest_id)?;
-            ensure_no_existing_conflicts(repo, dest_id, &dest_change, "duplicate onto")?;
+            let dest_change = load_change(store, dest_id)?;
+            ensure_no_existing_conflicts(store, dest_id, &dest_change, "duplicate onto")?;
         }
         Some(dests)
     };
 
     let target_set: HashSet<ObjectId> = targets.iter().cloned().collect();
-    let order = topo_sort(repo, &target_set)?;
+    let order = topo_sort(store, &target_set)?;
 
     for rev_id in &order {
-        let change = load_change(repo, rev_id)?;
-        ensure_no_existing_conflicts(repo, rev_id, &change, "duplicate")?;
+        let change = load_change(store, rev_id)?;
+        ensure_no_existing_conflicts(store, rev_id, &change, "duplicate")?;
     }
 
     let now = SystemClock.now();
@@ -170,9 +224,14 @@ fn compute_duplicate(
     let mut summary_lines: Vec<String> = Vec::new();
     let mut conflicted_paths: Vec<Vec<u8>> = Vec::new();
     let mut last_tree = old_wc_change.tree.clone();
+    let verb = if dry_run {
+        "would duplicate"
+    } else {
+        "duplicated"
+    };
 
     for rev_id in &order {
-        let old_change = load_change(repo, rev_id)?;
+        let old_change = load_change(store, rev_id)?;
         let is_root = !old_change.parents.iter().any(|p| target_set.contains(p));
         let new_parents = if is_root {
             match &destinations {
@@ -189,14 +248,15 @@ fn compute_duplicate(
             )
         };
 
-        let old_parent_tree = parents_tree(repo, &old_change.parents, ConflictOrigin::Rebase)?.tree;
-        let new_parent_res = parents_tree(repo, &new_parents, ConflictOrigin::Rebase)?;
+        let old_parent_tree =
+            parents_tree(store, hash, &old_change.parents, ConflictOrigin::Rebase)?.tree;
+        let new_parent_res = parents_tree(store, hash, &new_parents, ConflictOrigin::Rebase)?;
         let (new_tree, conflicts) = if old_parent_tree == new_parent_res.tree {
             (old_change.tree.clone(), new_parent_res.conflicts)
         } else {
             let merged = tree_merge::merge_trees(
-                repo.store(),
-                repo.config().hash,
+                store,
+                hash,
                 &old_parent_tree,
                 &new_parent_res.tree,
                 &old_change.tree,
@@ -214,9 +274,9 @@ fn compute_duplicate(
             description: old_change.description.clone(),
             time: now,
         };
-        let new_id = repo.store().put(&new_change.encode()?)?;
+        let new_id = store.put(&new_change.encode()?)?;
         summary_lines.push(format!(
-            "duplicated {} as {} ({})",
+            "{verb} {} as {} ({})",
             rev_prefix(rev_id),
             new_change_id.render(),
             rev_prefix(&new_id)

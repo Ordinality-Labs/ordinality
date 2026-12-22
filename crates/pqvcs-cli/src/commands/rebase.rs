@@ -6,12 +6,13 @@ use std::collections::{HashMap, HashSet};
 use clap::{ArgAction, ArgGroup, Args};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
+use super::dry_run::{render_wc_diff, run_dry_run};
 use super::integrate::{
     after_snapshot, dedup_preserving_order, descendants_of, ensure_no_existing_conflicts,
     load_change, load_current_view, parents_tree, reachable_children, resolve_revisions,
@@ -58,6 +59,9 @@ pub struct RebaseArgs {
     /// Allow rebase during a Git operation (reserved for the Git bridge).
     #[arg(long)]
     pub force: bool,
+    /// Show what rebase would change without modifying the repository or working copy.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
 }
 
 struct RebasePlan {
@@ -72,6 +76,9 @@ struct RebasePlan {
 /// Rebases revisions onto one or more destination revisions, preserving any
 /// conflicts as first-class tree entries.
 pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.dry_run {
+        return rebase_dry_run(args, ctx);
+    }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
@@ -82,8 +89,11 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
-    let Some(plan) =
-        compute_rebase(&repo, &idx, args).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
+    let Some(plan) = (|| -> Result<Option<RebasePlan>, CliError> {
+        let view = load_current_view(repo.store(), &idx)?;
+        compute_rebase(repo.store(), repo.config().hash, &idx, &view, args)
+    })()
+    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
     else {
         return write_stdout("nothing to rebase\n")
             .map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
@@ -147,51 +157,99 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
 }
 
+/// Read-only preview of `ord rebase --dry-run`. Opens under the shared lock
+/// and never mutates `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, or the
+/// working copy.
+fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    run_dry_run(ctx, args.force, "ord rebase", |state| {
+        let view = state.effective_view()?;
+        let Some(plan) = compute_rebase(
+            state.overlay,
+            state.repo.config().hash,
+            state.idx,
+            &view,
+            args,
+        )?
+        else {
+            return write_stdout("nothing to rebase\n");
+        };
+
+        let mut out = format!(
+            "would rebase {} {}\n",
+            plan.rebased_count,
+            if plan.rebased_count == 1 {
+                "revision"
+            } else {
+                "revisions"
+            }
+        );
+        if !plan.conflicted_paths.is_empty() {
+            out.push_str("conflicts:\n");
+            for path in &plan.conflicted_paths {
+                out.push_str(&format!("  {}\n", escape(path)));
+            }
+        }
+        out.push_str(&render_wc_diff(
+            state.overlay,
+            &plan.old_wc_tree,
+            &plan.new_wc_tree,
+        )?);
+        write_stdout(&out)
+    })
+}
+
 fn compute_rebase(
-    repo: &Repo,
+    store: &dyn ObjectStore,
+    hash: HashAlgorithm,
     idx: &OpIndex,
+    view: &View,
     args: &RebaseArgs,
 ) -> Result<Option<RebasePlan>, CliError> {
-    let view = load_current_view(repo, idx)?;
-    let old_wc_change = load_change(repo, &view.working_copy)?;
-    let destinations = dedup_preserving_order(resolve_revisions(repo, idx, &args.destination)?);
+    let old_wc_change = load_change(store, &view.working_copy)?;
+    let destinations = dedup_preserving_order(resolve_revisions(
+        store,
+        hash,
+        idx,
+        view,
+        &args.destination,
+    )?);
     if destinations.is_empty() {
         return Err(CliError::Integrate(
             "rebase requires at least one destination revision".to_owned(),
         ));
     }
     for dest_id in &destinations {
-        let dest_change = load_change(repo, dest_id)?;
-        ensure_no_existing_conflicts(repo, dest_id, &dest_change, "rebase onto")?;
+        let dest_change = load_change(store, dest_id)?;
+        ensure_no_existing_conflicts(store, dest_id, &dest_change, "rebase onto")?;
     }
 
-    let children = reachable_children(repo, idx)?;
+    let children = reachable_children(store, view)?;
     let now = SystemClock.now();
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
     let mut conflicted_paths: Vec<Vec<u8>> = Vec::new();
 
     if let Some(rev_expr) = args.revision.as_deref() {
-        let target = resolve_single(repo, idx, rev_expr)?;
+        let target = resolve_single(store, hash, idx, view, rev_expr)?;
         if destinations.contains(&target) {
             return Err(CliError::Integrate(format!(
                 "cannot rebase revision {} onto itself",
                 rev_prefix(&target)
             )));
         }
-        let target_change = load_change(repo, &target)?;
-        ensure_no_existing_conflicts(repo, &target, &target_change, "rebase")?;
+        let target_change = load_change(store, &target)?;
+        ensure_no_existing_conflicts(store, &target, &target_change, "rebase")?;
 
         let descendants = descendants_of([target.clone()], &children);
-        let desc_order = topo_sort(repo, &descendants)?;
+        let desc_order = topo_sort(store, &descendants)?;
         for desc_id in &desc_order {
-            let desc_change = load_change(repo, desc_id)?;
-            ensure_no_existing_conflicts(repo, desc_id, &desc_change, "rebase")?;
+            let desc_change = load_change(store, desc_id)?;
+            ensure_no_existing_conflicts(store, desc_id, &desc_change, "rebase")?;
         }
 
         // Phase 1: rebase descendants of `target` onto `target`'s original parents.
         for desc_id in desc_order {
-            let desc_change = load_change(repo, &desc_id)?;
+            let desc_change = load_change(store, &desc_id)?;
             let mut new_parents = Vec::new();
             for p in &desc_change.parents {
                 if *p == target {
@@ -202,7 +260,7 @@ fn compute_rebase(
             }
             let new_parents = dedup_preserving_order(new_parents);
             let (new_id, conflicts) =
-                replay_revision(repo, &desc_id, &desc_change, new_parents, now)?;
+                replay_revision(store, hash, &desc_id, &desc_change, new_parents, now)?;
             rewritten.insert(desc_id, new_id.clone());
             created.push(new_id);
             conflicted_paths.extend(conflicts);
@@ -216,12 +274,12 @@ fn compute_rebase(
                 .collect(),
         );
         let (new_target_id, conflicts) =
-            replay_revision(repo, &target, &target_change, mapped_dests, now)?;
+            replay_revision(store, hash, &target, &target_change, mapped_dests, now)?;
         rewritten.insert(target, new_target_id.clone());
         created.push(new_target_id);
         conflicted_paths.extend(conflicts);
     } else if let Some(src_expr) = args.source.as_deref() {
-        let source = resolve_single(repo, idx, src_expr)?;
+        let source = resolve_single(store, hash, idx, view, src_expr)?;
         let mut to_rebase = descendants_of([source.clone()], &children);
         to_rebase.insert(source.clone());
 
@@ -235,16 +293,17 @@ fn compute_rebase(
             }
         }
 
-        let order = topo_sort(repo, &to_rebase)?;
+        let order = topo_sort(store, &to_rebase)?;
         for rev_id in &order {
-            let change = load_change(repo, rev_id)?;
-            ensure_no_existing_conflicts(repo, rev_id, &change, "rebase")?;
+            let change = load_change(store, rev_id)?;
+            ensure_no_existing_conflicts(store, rev_id, &change, "rebase")?;
         }
 
         let mut roots = HashSet::new();
         roots.insert(source);
         replay_set(
-            repo,
+            store,
+            hash,
             &order,
             &roots,
             &destinations,
@@ -255,9 +314,9 @@ fn compute_rebase(
         )?;
     } else {
         let branch_expr = args.branch.as_deref().unwrap_or("@");
-        let branch_rev = resolve_single(repo, idx, branch_expr)?;
-        let dest_ancestors = revset::ancestors_of(repo, destinations.clone())?;
-        let branch_ancestors = revset::ancestors_of(repo, [branch_rev.clone()])?;
+        let branch_rev = resolve_single(store, hash, idx, view, branch_expr)?;
+        let dest_ancestors = revset::ancestors_of_with(store, destinations.clone())?;
+        let branch_ancestors = revset::ancestors_of_with(store, [branch_rev.clone()])?;
         let branch_only: HashSet<ObjectId> = branch_ancestors
             .difference(&dest_ancestors)
             .cloned()
@@ -268,7 +327,7 @@ fn compute_rebase(
 
         let mut roots = HashSet::new();
         for rev_id in &branch_only {
-            let change = load_change(repo, rev_id)?;
+            let change = load_change(store, rev_id)?;
             if !change.parents.iter().any(|p| branch_only.contains(p)) {
                 roots.insert(rev_id.clone());
             }
@@ -286,14 +345,15 @@ fn compute_rebase(
             }
         }
 
-        let order = topo_sort(repo, &to_rebase)?;
+        let order = topo_sort(store, &to_rebase)?;
         for rev_id in &order {
-            let change = load_change(repo, rev_id)?;
-            ensure_no_existing_conflicts(repo, rev_id, &change, "rebase")?;
+            let change = load_change(store, rev_id)?;
+            ensure_no_existing_conflicts(store, rev_id, &change, "rebase")?;
         }
 
         replay_set(
-            repo,
+            store,
+            hash,
             &order,
             &roots,
             &destinations,
@@ -321,7 +381,7 @@ fn compute_rebase(
         })
         .collect();
     let next_view = View::new(next_wc.clone(), next_branches)?;
-    let new_wc_change = load_change(repo, &next_wc)?;
+    let new_wc_change = load_change(store, &next_wc)?;
 
     conflicted_paths.sort();
     conflicted_paths.dedup();
@@ -338,7 +398,8 @@ fn compute_rebase(
 
 #[allow(clippy::too_many_arguments)]
 fn replay_set(
-    repo: &Repo,
+    store: &dyn ObjectStore,
+    hash: HashAlgorithm,
     order: &[ObjectId],
     roots: &HashSet<ObjectId>,
     destinations: &[ObjectId],
@@ -348,7 +409,7 @@ fn replay_set(
     conflicted_paths: &mut Vec<Vec<u8>>,
 ) -> Result<(), CliError> {
     for rev_id in order {
-        let change = load_change(repo, rev_id)?;
+        let change = load_change(store, rev_id)?;
         let new_parents = if roots.contains(rev_id) {
             destinations.to_vec()
         } else {
@@ -360,7 +421,7 @@ fn replay_set(
                     .collect(),
             )
         };
-        let (new_id, conflicts) = replay_revision(repo, rev_id, &change, new_parents, now)?;
+        let (new_id, conflicts) = replay_revision(store, hash, rev_id, &change, new_parents, now)?;
         rewritten.insert(rev_id.clone(), new_id.clone());
         created.push(new_id);
         conflicted_paths.extend(conflicts);
@@ -369,20 +430,22 @@ fn replay_set(
 }
 
 fn replay_revision(
-    repo: &Repo,
+    store: &dyn ObjectStore,
+    hash: HashAlgorithm,
     old_id: &ObjectId,
     old_change: &Change,
     new_parents: Vec<ObjectId>,
     now: u64,
 ) -> Result<(ObjectId, Vec<Vec<u8>>), CliError> {
-    let old_parent_tree = parents_tree(repo, &old_change.parents, ConflictOrigin::Rebase)?.tree;
-    let new_parent_res = parents_tree(repo, &new_parents, ConflictOrigin::Rebase)?;
+    let old_parent_tree =
+        parents_tree(store, hash, &old_change.parents, ConflictOrigin::Rebase)?.tree;
+    let new_parent_res = parents_tree(store, hash, &new_parents, ConflictOrigin::Rebase)?;
     let (new_tree, conflicts) = if old_parent_tree == new_parent_res.tree {
         (old_change.tree.clone(), new_parent_res.conflicts)
     } else {
         let merged = tree_merge::merge_trees(
-            repo.store(),
-            repo.config().hash,
+            store,
+            hash,
             &old_parent_tree,
             &new_parent_res.tree,
             &old_change.tree,
@@ -399,6 +462,6 @@ fn replay_revision(
         description: old_change.description.clone(),
         time: now,
     };
-    let new_id = repo.store().put(&new_change.encode()?)?;
+    let new_id = store.put(&new_change.encode()?)?;
     Ok((new_id, conflicts))
 }

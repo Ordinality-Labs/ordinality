@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ConflictOrigin, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -13,7 +13,6 @@ use crate::commands::save::id_prefix;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::ops::OpIndex;
-use crate::repo::Repo;
 use crate::revset::{self, NoAuthorContext};
 use crate::wc::tree_merge::{self, TreeMergeResult};
 
@@ -22,25 +21,25 @@ use crate::wc::tree_merge::{self, TreeMergeResult};
 const MAX_VIRTUAL_BASE_DEPTH: usize = 8;
 
 /// Loads the current [`View`] from the object store.
-pub(crate) fn load_current_view(repo: &Repo, idx: &OpIndex) -> Result<View, CliError> {
+pub(crate) fn load_current_view(store: &dyn ObjectStore, idx: &OpIndex) -> Result<View, CliError> {
     let view_id = idx
         .current_view()
         .cloned()
         .ok_or(KernelError::InvalidParams(
             "command needs the init operation first",
         ))?;
-    Ok(View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?)
+    Ok(View::decode(&store.get(&view_id)?).map_err(KernelError::from)?)
 }
 
 /// Loads one [`Change`] object from the store.
-pub(crate) fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    Ok(Change::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+pub(crate) fn load_change(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, CliError> {
+    Ok(Change::decode(&store.get(id)?).map_err(KernelError::from)?)
 }
 
 /// Returns the canonical empty [`Tree`] ID, storing it if needed.
-pub(crate) fn empty_tree_id(repo: &Repo) -> Result<ObjectId, CliError> {
+pub(crate) fn empty_tree_id(store: &dyn ObjectStore) -> Result<ObjectId, CliError> {
     let encoded = Tree::empty().encode()?;
-    Ok(repo.store().put(&encoded)?)
+    Ok(store.put(&encoded)?)
 }
 
 /// Wraps a failure after an automatic snapshot so the user knows the snapshot
@@ -64,8 +63,10 @@ pub(crate) fn rev_prefix(id: &ObjectId) -> String {
 /// Resolves a revset expression to one or more revisions in deterministic
 /// topological order (parents before children).
 pub(crate) fn resolve_revisions(
-    repo: &Repo,
+    store: &dyn ObjectStore,
+    hash: HashAlgorithm,
     idx: &OpIndex,
+    view: &View,
     exprs: &[String],
 ) -> Result<Vec<ObjectId>, CliError> {
     let mut ordered = Vec::new();
@@ -74,17 +75,17 @@ pub(crate) fn resolve_revisions(
     for expr in exprs {
         // Prefer direct single-revision resolution first when the expression
         // resolves to one revision, preserving the user's argument order.
-        if let Ok(single) = revset::resolve(repo, idx, expr) {
+        if let Ok(single) = revset::resolve_with(store, hash, idx, Some(view), expr) {
             if seen.insert(single.clone()) {
                 ordered.push(single);
             }
             continue;
         }
-        let set = revset::resolve_set(repo, idx, expr, &mut ctx)?;
+        let set = revset::resolve_set_with(store, hash, idx, Some(view), expr, &mut ctx)?;
         if set.is_empty() {
             return Err(CliError::UnknownRevision(expr.clone()));
         }
-        let sorted = topo_sort(repo, &set)?;
+        let sorted = topo_sort(store, &set)?;
         for rev in sorted {
             if seen.insert(rev.clone()) {
                 ordered.push(rev);
@@ -96,12 +97,18 @@ pub(crate) fn resolve_revisions(
 
 /// Resolves a single revision expression, failing if it matches zero or
 /// multiple revisions.
-pub(crate) fn resolve_single(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliError> {
-    if let Ok(single) = revset::resolve(repo, idx, expr) {
+pub(crate) fn resolve_single(
+    store: &dyn ObjectStore,
+    hash: HashAlgorithm,
+    idx: &OpIndex,
+    view: &View,
+    expr: &str,
+) -> Result<ObjectId, CliError> {
+    if let Ok(single) = revset::resolve_with(store, hash, idx, Some(view), expr) {
         return Ok(single);
     }
     let mut ctx = NoAuthorContext;
-    let set = revset::resolve_set(repo, idx, expr, &mut ctx)?;
+    let set = revset::resolve_set_with(store, hash, idx, Some(view), expr, &mut ctx)?;
     let mut iter = set.into_iter();
     match (iter.next(), iter.next()) {
         (Some(only), None) => Ok(only),
@@ -116,12 +123,12 @@ pub(crate) fn resolve_single(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<O
 /// Refuses to integrate a revision whose tree already contains an unresolved
 /// [`EntryKind::Conflict`](pqvcs_kernel::history::EntryKind::Conflict).
 pub(crate) fn ensure_no_existing_conflicts(
-    repo: &Repo,
+    store: &dyn ObjectStore,
     rev_id: &ObjectId,
     change: &Change,
     verb: &str,
 ) -> Result<(), CliError> {
-    if let Some(path) = tree_merge::first_conflict_path(repo.store(), &change.tree)? {
+    if let Some(path) = tree_merge::first_conflict_path(store, &change.tree)? {
         return Err(CliError::Integrate(format!(
             "cannot {verb} revision {} because it contains an unresolved conflict at {}; run 'ord resolve' first",
             rev_prefix(rev_id),
@@ -132,15 +139,15 @@ pub(crate) fn ensure_no_existing_conflicts(
 }
 
 /// Builds a deterministic parent -> sorted-children map for all revisions
-/// reachable from the current [`View`].
+/// reachable from `view`.
 pub(crate) fn reachable_children(
-    repo: &Repo,
-    idx: &OpIndex,
+    store: &dyn ObjectStore,
+    view: &View,
 ) -> Result<HashMap<ObjectId, Vec<ObjectId>>, CliError> {
-    let reachable = revset::all_reachable(repo, idx)?;
+    let reachable = revset::all_reachable_with(store, Some(view))?;
     let mut children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
     for rev in &reachable {
-        let change = load_change(repo, rev)?;
+        let change = load_change(store, rev)?;
         for parent in change.parents {
             children.entry(parent).or_default().push(rev.clone());
         }
@@ -173,12 +180,15 @@ pub(crate) fn descendants_of(
 
 /// Topologically sorts `revs` (parents before children) with deterministic
 /// tie-breaking by revision digest.
-pub(crate) fn topo_sort(repo: &Repo, revs: &HashSet<ObjectId>) -> Result<Vec<ObjectId>, CliError> {
+pub(crate) fn topo_sort(
+    store: &dyn ObjectStore,
+    revs: &HashSet<ObjectId>,
+) -> Result<Vec<ObjectId>, CliError> {
     let mut indegree: HashMap<ObjectId, usize> = HashMap::with_capacity(revs.len());
     let mut forward: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
     for rev in revs {
         indegree.entry(rev.clone()).or_insert(0);
-        let change = load_change(repo, rev)?;
+        let change = load_change(store, rev)?;
         for parent in change.parents {
             if revs.contains(&parent) {
                 forward.entry(parent).or_default().push(rev.clone());
@@ -239,12 +249,12 @@ pub(crate) fn dedup_preserving_order(ids: Vec<ObjectId>) -> Vec<ObjectId> {
 /// Computes the lowest common ancestors (maximal common ancestors) of `a` and
 /// `b`, sorted deterministically.
 pub(crate) fn find_lcas(
-    repo: &Repo,
+    store: &dyn ObjectStore,
     a: &ObjectId,
     b: &ObjectId,
 ) -> Result<Vec<ObjectId>, CliError> {
-    let anc_a = revset::ancestors_of(repo, [a.clone()])?;
-    let anc_b = revset::ancestors_of(repo, [b.clone()])?;
+    let anc_a = revset::ancestors_of_with(store, [a.clone()])?;
+    let anc_b = revset::ancestors_of_with(store, [b.clone()])?;
     let common: HashSet<ObjectId> = anc_a.intersection(&anc_b).cloned().collect();
     if common.is_empty() {
         return Ok(Vec::new());
@@ -254,7 +264,7 @@ pub(crate) fn find_lcas(
     // strict ancestor of another common ancestor, so it is not minimal/lowest.
     let mut non_lca = HashSet::new();
     for rev in &common {
-        let change = load_change(repo, rev)?;
+        let change = load_change(store, rev)?;
         for parent in change.parents {
             if common.contains(&parent) {
                 non_lca.insert(parent);
@@ -275,35 +285,38 @@ pub(crate) fn find_lcas(
 ///   merge base across the LCAs so edits are never silently dropped; falls back
 ///   to deterministic selection if recursion exceeds `MAX_VIRTUAL_BASE_DEPTH`.
 pub(crate) fn merge_base_tree(
-    repo: &Repo,
+    store: &dyn ObjectStore,
+    hash: HashAlgorithm,
     a: &ObjectId,
     b: &ObjectId,
 ) -> Result<ObjectId, CliError> {
-    merge_base_tree_depth(repo, a, b, 0)
+    merge_base_tree_depth(store, hash, a, b, 0)
 }
 
 fn merge_base_tree_depth(
-    repo: &Repo,
+    store: &dyn ObjectStore,
+    hash: HashAlgorithm,
     a: &ObjectId,
     b: &ObjectId,
     depth: usize,
 ) -> Result<ObjectId, CliError> {
-    let lcas = find_lcas(repo, a, b)?;
+    let lcas = find_lcas(store, a, b)?;
     let Some(first) = lcas.first() else {
-        return empty_tree_id(repo);
+        return empty_tree_id(store);
     };
     if lcas.len() == 1 || depth >= MAX_VIRTUAL_BASE_DEPTH {
-        return Ok(load_change(repo, first)?.tree);
+        return Ok(load_change(store, first)?.tree);
     }
 
-    let mut acc_tree = load_change(repo, first)?.tree;
+    let mut acc_tree = load_change(store, first)?.tree;
     let mut acc_rev = first.clone();
     for next_lca in lcas.iter().skip(1) {
-        let sub_base = merge_base_tree_depth(repo, &acc_rev, next_lca, depth.saturating_add(1))?;
-        let next_tree = load_change(repo, next_lca)?.tree;
+        let sub_base =
+            merge_base_tree_depth(store, hash, &acc_rev, next_lca, depth.saturating_add(1))?;
+        let next_tree = load_change(store, next_lca)?.tree;
         let merged = tree_merge::merge_trees(
-            repo.store(),
-            repo.config().hash,
+            store,
+            hash,
             &sub_base,
             &acc_tree,
             &next_tree,
@@ -320,34 +333,29 @@ fn merge_base_tree_depth(
 /// - 1 parent: that parent's tree
 /// - 2+ parents: sequentially merges parent trees using their merge bases
 pub(crate) fn parents_tree(
-    repo: &Repo,
+    store: &dyn ObjectStore,
+    hash: HashAlgorithm,
     parents: &[ObjectId],
     origin: ConflictOrigin,
 ) -> Result<TreeMergeResult, CliError> {
     match parents {
         [] => Ok(TreeMergeResult {
-            tree: empty_tree_id(repo)?,
+            tree: empty_tree_id(store)?,
             conflicts: Vec::new(),
         }),
         [only] => Ok(TreeMergeResult {
-            tree: load_change(repo, only)?.tree,
+            tree: load_change(store, only)?.tree,
             conflicts: Vec::new(),
         }),
         [first, rest @ ..] => {
-            let mut acc_tree = load_change(repo, first)?.tree;
+            let mut acc_tree = load_change(store, first)?.tree;
             let mut acc_conflicts = Vec::new();
             let mut prev_rev = first.clone();
             for next in rest {
-                let base = merge_base_tree(repo, &prev_rev, next)?;
-                let next_tree = load_change(repo, next)?.tree;
-                let merged = tree_merge::merge_trees(
-                    repo.store(),
-                    repo.config().hash,
-                    &base,
-                    &acc_tree,
-                    &next_tree,
-                    origin,
-                )?;
+                let base = merge_base_tree(store, hash, &prev_rev, next)?;
+                let next_tree = load_change(store, next)?.tree;
+                let merged =
+                    tree_merge::merge_trees(store, hash, &base, &acc_tree, &next_tree, origin)?;
                 acc_tree = merged.tree;
                 acc_conflicts.extend(merged.conflicts);
                 prev_rev = next.clone();

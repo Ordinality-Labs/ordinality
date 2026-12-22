@@ -323,22 +323,50 @@ impl OpIndex {
     /// save, restore, undo-by-agent-run or View-changing git import Operation
     /// that isn't undone (Requirements 12.1, 12.2). Git export is never a target.
     pub fn undo_target(&self) -> Option<&IndexedOp> {
-        self.index.ops.iter().rev().find(|op| {
-            if op.undone {
-                return false;
+        self.index
+            .ops
+            .iter()
+            .rev()
+            .find(|op| !op.undone && is_undoable_op(op))
+    }
+
+    /// The active `op_type::UNDO` Operation that `ord redo` reverses: the
+    /// latest `UNDO` that still has active marks in `IndexData` and has not
+    /// been superseded by a newer view-changing non-undo Operation.
+    pub fn redo_target(&self) -> Option<&IndexedOp> {
+        for op in self.index.ops.iter().rev() {
+            if op.op_type == op_type::UNDO {
+                let has_active_marks = self
+                    .index
+                    .marked_by
+                    .iter()
+                    .any(|marks| marks.contains(&op.position));
+                if has_active_marks && op.input_view.is_some() {
+                    return Some(op);
+                }
+                continue;
             }
-            match op.op_type {
-                op_type::SNAPSHOT
-                | op_type::SAVE
-                | op_type::RESTORE
-                | op_type::UNDO_RUN
-                | op_type::REBASE
-                | op_type::MERGE
-                | op_type::DUPLICATE => true,
-                op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
-                _ => false,
+            if is_undoable_op(op) {
+                return None;
             }
-        })
+        }
+        None
+    }
+}
+
+/// Whether `op` is a view-changing non-undo Operation that `ord undo` can
+/// target and that supersedes earlier undos for `ord redo`.
+fn is_undoable_op(op: &IndexedOp) -> bool {
+    match op.op_type {
+        op_type::SNAPSHOT
+        | op_type::SAVE
+        | op_type::RESTORE
+        | op_type::UNDO_RUN
+        | op_type::REBASE
+        | op_type::MERGE
+        | op_type::DUPLICATE => true,
+        op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
+        _ => false,
     }
 }
 
@@ -1682,8 +1710,57 @@ mod tests {
             let (replayed, _) = OpIndex::open_read_only(&f.repo).unwrap();
             assert_eq!(replayed.creator(&export_revision).unwrap().op_id, exported);
             assert_eq!(replayed.undo_target().unwrap().op_id, imported);
-            undo(&mut f, &imported);
+            let undo_op = undo(&mut f, &imported);
             assert_eq!(f.idx.undo_target().unwrap().op_id, snapshot_op);
+            assert_eq!(f.idx.redo_target().unwrap().op_id, undo_op);
+
+            // A colocated Git export after undo must not supersede redo.
+            let post_undo_view =
+                View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+            let post_sync = sync_record(&f, vec![]);
+            record(
+                &f.repo,
+                &mut f.idx,
+                &f.device,
+                op_type::GIT_EXPORT,
+                &post_undo_view,
+                &[post_sync],
+                None,
+            )
+            .unwrap();
+            assert_eq!(f.idx.redo_target().unwrap().op_id, undo_op);
+        }
+
+        #[test]
+        fn redo_target_tracks_undo_stack_and_stops_at_new_work() {
+            let mut f = fixture();
+            init(&mut f);
+            assert!(f.idx.redo_target().is_none());
+
+            let change = ChangeId([7; 16]);
+            let (s1, _) = snapshot(&mut f, change, b"one");
+            let (s2, _) = snapshot(&mut f, change, b"two");
+            assert!(f.idx.redo_target().is_none());
+
+            // Two consecutive undos build a redo stack: u2 then u1.
+            let u1 = undo(&mut f, &s2);
+            assert_eq!(f.idx.redo_target().unwrap().op_id, u1);
+            let u2 = undo(&mut f, &s1);
+            assert_eq!(f.idx.redo_target().unwrap().op_id, u2);
+
+            // Redo u2 -> next redo target is u1.
+            undo(&mut f, &u2);
+            assert_eq!(f.idx.redo_target().unwrap().op_id, u1);
+
+            // Redo u1 -> stack empty.
+            undo(&mut f, &u1);
+            assert!(f.idx.redo_target().is_none());
+
+            // Undo again, then record new work -> redo is superseded.
+            let u3 = undo(&mut f, &s2);
+            assert_eq!(f.idx.redo_target().unwrap().op_id, u3);
+            let _s3 = snapshot(&mut f, change, b"three");
+            assert!(f.idx.redo_target().is_none());
         }
     }
 }
