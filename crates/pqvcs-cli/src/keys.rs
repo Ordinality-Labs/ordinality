@@ -23,7 +23,7 @@ use std::cell::{OnceCell, RefCell};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use pqvcs_kernel::crypto::{
@@ -41,6 +41,7 @@ use crate::display::escape;
 #[cfg(not(windows))]
 use crate::display::shell_quote;
 use crate::error::CliError;
+use crate::helpers::read_bounded;
 use crate::repo::{flush_dir, Repo};
 
 /// The environment variable that holds the Agent_Run's Run_ID, in hex.
@@ -500,18 +501,6 @@ pub fn publish_delegation(
         .and_then(|()| file.sync_all())
         .map_err(|e| io_err(&path, e))?;
     flush_dir(&dir)
-}
-
-/// Reads at most `max` bytes of `path`; a longer file is `InvalidData`.
-fn read_bounded(path: &Path, max: u64) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(max.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if u64::try_from(bytes.len()).map_or(true, |n| n > max) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "file too long"));
-    }
-    Ok(bytes)
 }
 
 fn corrupt_signer(path: &Path) -> CliError {

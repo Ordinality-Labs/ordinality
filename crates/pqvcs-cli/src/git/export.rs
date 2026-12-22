@@ -19,7 +19,7 @@ use super::attributes::Attributes;
 use super::binary::Git;
 use super::config::{self, GitConfig};
 use super::convert::{self, AttributeScratch, Cleaned};
-use super::drift::branch_for_ref;
+use super::drift::{branch_for_ref, ref_for_tag, tag_for_ref};
 use super::mapping::Mapping;
 use super::objects::{
     commit_body, parse_tree, read_blob_source, tree_body, CatFile, CatFileCheck, GitTreeEntry,
@@ -123,6 +123,7 @@ pub(crate) fn export_with_config(
         .parents
         .iter()
         .chain(view.branches().iter().map(|(_, id)| id))
+        .chain(view.tags().iter().map(|(_, id)| id))
     {
         exporter.resolve(revision, &view.working_copy)?;
     }
@@ -971,7 +972,13 @@ fn planned<'a>(
 }
 
 fn view_has_ref_branch(view: &View, name: &[u8]) -> bool {
-    branch_for_ref(name).is_some_and(|branch| view.branch(&branch).is_some())
+    if let Some(branch) = branch_for_ref(name) {
+        view.branch(&branch).is_some()
+    } else if let Some(tag) = tag_for_ref(name) {
+        view.tag(&tag).is_some()
+    } else {
+        false
+    }
 }
 
 /// Finds observed refs whose absence from the View is a Repository-side
@@ -1056,18 +1063,36 @@ fn plan_refs(
         };
         branches.insert(name, target);
     }
+    let mut desired_refs = branches.clone();
+    for (tag, revision) in view.tags() {
+        let name = ref_for_tag(tag);
+        if revision == &view.working_copy {
+            warn_unchanged(report, &name, "it names the working-copy change");
+            desired_refs.insert(name, None);
+            continue;
+        }
+        let target = match planned(resolved, revision)? {
+            Ok(git) => Some(git.clone()),
+            Err(reason) => {
+                warn_unchanged(report, &name, reason);
+                None
+            }
+        };
+        desired_refs.insert(name, target);
+    }
     let mut candidates: BTreeSet<_> = report
         .observed
         .refs
         .keys()
-        .filter(|name| !branches.contains_key(*name))
+        .filter(|name| !desired_refs.contains_key(*name))
         .cloned()
         .collect();
     let mut updates = Vec::new();
-    for (name, target) in &branches {
+    for (name, target) in &desired_refs {
         if let Some(git) = target {
-            let old = report.observed.refs.get(name).cloned();
-            if old.as_ref() != Some(git) {
+            let observed_commit = report.observed.refs.get(name);
+            if observed_commit != Some(git) {
+                let old = report.observed.raw_ref_oid(name).cloned();
                 updates.push(RefUpdate {
                     name: name.clone(),
                     old,
@@ -1078,7 +1103,7 @@ fn plan_refs(
     }
     for name in repository_deletion_intent(repo, idx, mapping, &candidates)? {
         if candidates.remove(&name) {
-            let old = report.observed.refs.get(&name).cloned();
+            let old = report.observed.raw_ref_oid(&name).cloned();
             updates.push(RefUpdate {
                 name,
                 old,

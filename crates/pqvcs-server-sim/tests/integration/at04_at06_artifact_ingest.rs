@@ -1,9 +1,6 @@
 //! AT-04/AT-06 artifact ingest: scoped same-key promotion and evidence-only fallback.
 
-use aws_lc_rs::digest::{digest, SHA384, SHA512};
-use aws_lc_rs::signature::{
-    KeyPair, PqdsaKeyPair, UnparsedPublicKey, ML_DSA_87, ML_DSA_87_SIGNING,
-};
+use aws_lc_rs::signature::{UnparsedPublicKey, ML_DSA_87};
 use pqvcs_server_core::artifact_ingest::{
     admit_artifact_ingest, decode_statement, pop_input, role9_signing_input, ArtifactDestination,
     ArtifactIngestInput, ArtifactIngestVerdict, ArtifactSignatureVerifier, EvidenceOnlyReason,
@@ -13,36 +10,11 @@ use pqvcs_server_core::endorsement::{Package, Role};
 use pqvcs_server_core::enrollment_pins::{EnrollmentKeyFacts, EnrollmentRoster};
 use pqvcs_server_core::lineage_stop::LineageStatus;
 use pqvcs_server_core::rec_codec::{put_b, put_n, put_u64, Ctx, HashAlg};
-use pqvcs_server_core::{typed_key_ids, Digest48, Profile, ProfileSet};
+use pqvcs_server_core::{Profile, ProfileSet};
 
-const SIG_LEN: usize = 4_627;
 const ALG: &[u8] = b"ML-DSA-87";
 
-struct Key {
-    pair: PqdsaKeyPair,
-    public: Vec<u8>,
-    typed_id: [u8; 48],
-    signer: [u8; 48],
-}
-
-impl Key {
-    fn new() -> Self {
-        let pair = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).unwrap();
-        let public = pair.public_key().as_ref().to_vec();
-        let (typed_id, components) = typed_key_ids(ALG, &public).unwrap();
-        Self {
-            pair,
-            public,
-            typed_id,
-            signer: components[0],
-        }
-    }
-    fn sign(&self, input: &[u8]) -> Vec<u8> {
-        let mut signature = vec![0; SIG_LEN];
-        self.pair.sign(input, &mut signature).unwrap();
-        signature
-    }
-}
+use crate::common::release_closure::ReleaseKey as Key;
 
 struct MlDsa;
 impl ArtifactSignatureVerifier for MlDsa {
@@ -60,13 +32,7 @@ impl ArtifactSignatureVerifier for MlDsa {
     }
 }
 
-fn native(algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
-    match algorithm {
-        b"sha384" => Some(digest(&SHA384, bytes).as_ref().to_vec()),
-        b"sha512" => Some(digest(&SHA512, bytes).as_ref().to_vec()),
-        _ => None,
-    }
-}
+use crate::common::encoding::native_digest as native;
 
 fn statement(key: &Key) -> Vec<u8> {
     let mut out = TAG.to_vec();
@@ -130,14 +96,7 @@ impl EnrollmentRoster for Roster {
     }
 }
 
-fn package(role: Role, signer: [u8; 48], signature: Vec<u8>) -> Package {
-    Package {
-        role,
-        signer: Digest48::from_array(signer),
-        sig_alg: ALG.to_vec(),
-        sig: signature,
-    }
-}
+use crate::common::release_closure::package;
 
 struct Fixture {
     key: Key,

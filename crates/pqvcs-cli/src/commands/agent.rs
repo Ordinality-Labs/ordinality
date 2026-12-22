@@ -33,6 +33,7 @@ use pqvcs_keystore::KeyStore;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::helpers::corrupt;
 use crate::json::{self, Json};
 use crate::keys::{
     device_signer, existing_device_signer, publish_delegation, Signer, SignerProvider,
@@ -1105,13 +1106,6 @@ fn view_root_tree_cached(
     let change = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
     cache.insert(view_id.clone(), change.tree.clone());
     Ok(change.tree)
-}
-
-fn corrupt(position: usize) -> CliError {
-    KernelError::Corrupt {
-        index: u64::try_from(position).unwrap_or(u64::MAX),
-    }
-    .into()
 }
 
 fn io_err(path: &Path, source: io::Error) -> CliError {

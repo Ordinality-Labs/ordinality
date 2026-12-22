@@ -18,6 +18,7 @@ mod tests {
     use pqvcs_kernel::store::{FsStore, ObjectStore};
 
     use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, sor_command, GitProbe};
+    use crate::common::git::git_text;
     use crate::common::Sor;
     use crate::git_common::{git, init_git};
 
@@ -28,13 +29,6 @@ mod tests {
     fn save(sor: &Sor, text: &str) {
         fs::write(sor.work().join("note.txt"), text).unwrap();
         ok(sor_command(sor, &["save", "-m", text.trim()]));
-    }
-
-    fn git_text(sor: &Sor, args: &[&str]) -> String {
-        String::from_utf8(git_ok(sor, args))
-            .unwrap()
-            .trim()
-            .to_owned()
     }
 
     struct Running(Option<Child>);
