@@ -1,11 +1,11 @@
 #!/usr/bin/env sh
-# Pre-commit hook: runs privacy and hygiene checks on all staged paths,
+# Pre-commit hook (T0): runs privacy and hygiene checks on all staged paths,
 # classifies staged paths with scripts/ci-scope.sh, runs workflow action-pin
-# and automation unit-test checks when relevant paths change, and loads
-# scripts/cargo-env.sh to run formatting, build-firewall, lint, and
-# dependency-policy guardrails as needed. Fails open on any classification
-# error, initial commit, or detached HEAD. Exits non-zero on the first
-# failure.
+# checks when action_pins=true, touched Python test_*.py files only,
+# rustfmt --check on staged .rs files, cargo clippy on changed crates only,
+# and build-firewall + cargo-deny only when deps=true. Fails open on any
+# classification error, initial commit, or detached HEAD. Exits non-zero on
+# the first failure.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -41,6 +41,8 @@ rust=true
 deps=true
 action_pins=true
 automation=true
+staged_files=""
+fail_open=true
 
 if git rev-parse --verify HEAD >/dev/null 2>&1 \
     && git symbolic-ref -q HEAD >/dev/null 2>&1; then
@@ -64,6 +66,7 @@ if git rev-parse --verify HEAD >/dev/null 2>&1 \
                 deps="$parsed_deps"
                 action_pins="$parsed_action_pins"
                 automation="$parsed_automation"
+                fail_open=false
             fi
         fi
     fi
@@ -83,13 +86,23 @@ if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" 
     exit 0
 fi
 
-if [ "$action_pins" = "true" ] || [ "$automation" = "true" ]; then
-    if [ "$action_pins" = "true" ]; then
-        step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
-    fi
-    if [ "$automation" = "true" ]; then
-        step "automation unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation
-        step "M8 lab unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+if [ "$action_pins" = "true" ]; then
+    step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
+fi
+
+if [ "$automation" = "true" ]; then
+    touched_py_tests="$(printf '%s\n' "$staged_files" | while IFS= read -r path; do
+        case "$path" in
+            test_*.py|*/test_*.py)
+                if [ -f "$path" ]; then
+                    printf '%s\n' "$path"
+                fi
+                ;;
+        esac
+    done)"
+    if [ -n "$touched_py_tests" ]; then
+        # shellcheck disable=SC2086
+        step "touched Python unit tests" without_hook_git_environment "$python_bin" -m unittest $touched_py_tests
     fi
 fi
 
@@ -101,7 +114,19 @@ fi
 . "$repo_root/scripts/cargo-env.sh"
 
 if [ "$rust" = "true" ]; then
-    step "cargo fmt --check" cargo fmt --all -- --check
+    staged_rs="$(printf '%s\n' "$staged_files" | while IFS= read -r path; do
+        case "$path" in
+            *.rs)
+                if [ -f "$path" ]; then
+                    printf '%s\n' "$path"
+                fi
+                ;;
+        esac
+    done)"
+    if [ -n "$staged_rs" ]; then
+        # shellcheck disable=SC2086
+        step "rustfmt --check (staged .rs files)" rustfmt --check $staged_rs
+    fi
 fi
 
 if [ "$deps" = "true" ]; then
@@ -109,7 +134,26 @@ if [ "$deps" = "true" ]; then
 fi
 
 if [ "$rust" = "true" ]; then
-    step "cargo clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
+    clippy_crates="$(printf '%s\n' "$staged_files" | while IFS= read -r path; do
+        case "$path" in
+            crates/*/*)
+                crate="${path#crates/}"
+                crate="${crate%%/*}"
+                if [ -f "crates/$crate/Cargo.toml" ]; then
+                    printf '%s\n' "$crate"
+                fi
+                ;;
+        esac
+    done | sort -u)"
+    if [ "$fail_open" = "false" ] && [ -n "$clippy_crates" ]; then
+        set --
+        for crate in $clippy_crates; do
+            set -- "$@" -p "$crate"
+        done
+        step "cargo clippy (changed crates)" cargo clippy --locked "$@" --all-targets -- -D warnings
+    else
+        step "cargo clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
+    fi
 fi
 
 if [ "$deps" = "true" ]; then

@@ -4,9 +4,10 @@
 # captured IDE command replays. Writes docs/m3/experiment-2.md and exits 1
 # when a matrix row fails. Usage (from anywhere):
 #
-#   scripts/experiment-2.sh [--git <path>] [--list-only] [--keep-work]
+#   scripts/experiment-2.sh [--git <path>] [--jobs <N>] [--list-only] [--keep-work]
 #
 #   --git <path>  use this Git binary for the matrix and for ord through ORD_GIT
+#   --jobs <N>    run up to N matrix rows concurrently (default: E2E_JOBS or nproc, fallback 4)
 #   --list-only   print the planned command, drift and IDE rows without
 #                 building ord or touching docs/m3/experiment-2.md
 #   --keep-work   keep the temporary fixture and row evidence directory
@@ -39,11 +40,12 @@ fi
 
 usage() {
     cat <<'USAGE'
-usage: scripts/experiment-2.sh [--git <path>] [--list-only] [--keep-work]
+usage: scripts/experiment-2.sh [--git <path>] [--jobs <N>] [--list-only] [--keep-work]
 
 Run Experiment 2 and write docs/m3/experiment-2.md.
 
-  --git <path>  use this Git binary for the matrix and for sor through ORD_GIT
+  --git <path>  use this Git binary for the matrix and for ord through ORD_GIT
+  --jobs <N>    run up to N matrix rows concurrently (default: E2E_JOBS or nproc, fallback 4)
   --list-only   print the planned rows without building or running them
   --keep-work   keep the temporary row evidence directory
   --help        show this usage text
@@ -51,6 +53,7 @@ USAGE
 }
 
 git_bin="${ORD_GIT:-git}"
+jobs="${E2E_JOBS:-}"
 list_only=0
 keep_work=0
 while [ $# -gt 0 ]; do
@@ -59,6 +62,15 @@ while [ $# -gt 0 ]; do
             [ $# -ge 2 ] || { usage >&2; exit 2; }
             git_bin="$2"
             shift 2
+            ;;
+        --jobs)
+            [ $# -ge 2 ] || { usage >&2; exit 2; }
+            jobs="$2"
+            shift 2
+            ;;
+        --jobs=*)
+            jobs="${1#--jobs=}"
+            shift
             ;;
         --list-only)
             list_only=1
@@ -78,6 +90,8 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+e2e_validate_jobs "$jobs" || exit 2
 
 if [[ "$git_bin" == */* ]]; then
     [ -x "$git_bin" ] || { e2e_error "Git binary is not executable: $git_bin"; exit 2; }
@@ -106,6 +120,7 @@ e2e_validate_supervisor || exit 2
 
 tmp="$(mktemp -d)"
 cleanup() {
+    e2e_cleanup_workers
     if [ "$keep_work" -eq 0 ]; then
         rm -rf "$tmp" 2>/dev/null || e2e_error "warning: could not remove $tmp"
     else
@@ -113,6 +128,8 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
+trap 'e2e_cleanup_workers; exit 130' INT
+trap 'e2e_cleanup_workers; exit 143' TERM
 
 absolute() {
     case "$1" in
