@@ -25,7 +25,7 @@ use crate::git::binary::Git;
 use crate::git::config::{self, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
-use crate::git::{colocate, index, MAX_EXPORT_MARKER_BYTES};
+use crate::git::{colocate, index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
 use crate::helpers::{load_view, write_warning};
 use crate::keys::{current_signer, ensure_key_store_outside_repo};
 use crate::ops::OpIndex;
@@ -316,6 +316,39 @@ fn render_status(
                     shell_quote(&escape(path))
                 ),
             );
+        }
+    }
+    let submodules: Vec<_> = submodule::report(repo.store(), repo.root(), &current_entries)?
+        .into_iter()
+        .filter(|state| {
+            !matches!(&state.worktree, submodule::SubmoduleWorktree::At(head) if *head == state.recorded)
+        })
+        .collect();
+    if !submodules.is_empty() {
+        line(&mut out, "submodules (read-only; ord never writes them):");
+        for state in &submodules {
+            line(
+                &mut out,
+                &format!("  {}: {}", escape(&state.path), state.describe()),
+            );
+        }
+    }
+    if matches!(git, Some(GitObservation::Active { .. })) {
+        let missing =
+            lfs::missing_objects(repo.store(), &repo.root().join(".git"), &current_entries)?;
+        if !missing.is_empty() {
+            line(&mut out, "lfs objects missing (pointer kept as is):");
+            for item in &missing {
+                line(
+                    &mut out,
+                    &format!(
+                        "  {} (oid {}, {} bytes); run: git lfs pull",
+                        escape(&item.path),
+                        &item.pointer.oid[..12],
+                        item.pointer.size
+                    ),
+                );
+            }
         }
     }
     if !rescues.is_empty() {
