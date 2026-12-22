@@ -10,8 +10,8 @@ mod tests {
     use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord, Origin};
     use pqvcs_kernel::store::ObjectStore;
 
-    use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, sor_command};
-    use crate::common::Sor;
+    use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, ord_command};
+    use crate::common::OrdHarness;
     use crate::git_common::git;
 
     fn stdout(out: &Output) -> String {
@@ -22,52 +22,52 @@ mod tests {
         String::from_utf8_lossy(&out.stderr).into_owned()
     }
 
-    fn save(sor: &Sor, path: &str, text: &str, message: &str) {
-        fs::write(sor.work().join(path), text).unwrap();
-        ok(sor_command(sor, &["save", "-m", message]));
+    fn save(ord: &OrdHarness, path: &str, text: &str, message: &str) {
+        fs::write(ord.work().join(path), text).unwrap();
+        ok(ord_command(ord, &["save", "-m", message]));
     }
 
-    fn make_drift(sor: &Sor, git_message: &str) -> Output {
-        ok(sor_command(sor, &["init"]));
-        save(sor, "base.txt", "base\n", "base");
+    fn make_drift(ord: &OrdHarness, git_message: &str) -> Output {
+        ok(ord_command(ord, &["init"]));
+        save(ord, "base.txt", "base\n", "base");
 
-        fs::write(sor.work().join("sor-side.txt"), "ord side\n").unwrap();
-        let mut save = sor_command(sor, &["save", "-m", "ord side"]);
-        save.env("ORD_GIT", sor.dir().join("missing-git"));
+        fs::write(ord.work().join("ord-side.txt"), "ord side\n").unwrap();
+        let mut save = ord_command(ord, &["save", "-m", "ord side"]);
+        save.env("ORD_GIT", ord.dir().join("missing-git"));
         let saved = ok(save);
         assert!(stderr(&saved).contains("git not found"), "{saved:?}");
 
-        fs::write(sor.work().join("git-side.txt"), "git side\n").unwrap();
-        let add = git(sor, ["add", "git-side.txt"]);
+        fs::write(ord.work().join("git-side.txt"), "git side\n").unwrap();
+        let add = git(ord, ["add", "git-side.txt"]);
         assert!(add.status.success(), "{add:?}");
-        let commit = git(sor, ["commit", "-q", "-m", git_message]);
+        let commit = git(ord, ["commit", "-q", "-m", git_message]);
         assert!(commit.status.success(), "{commit:?}");
 
-        ok(sor_command(sor, &["git", "sync"]))
+        ok(ord_command(ord, &["git", "sync"]))
     }
 
     #[test]
     fn sor_alias_paths_import_as_foreign_entries_with_warnings() {
-        let sor = Sor::new("git-import-sor-aliases");
-        ok(sor_command(&sor, &["init"]));
-        fs::write(sor.work().join("payload.tmp"), b"reserved path payload\n").unwrap();
-        let blob = git_ok(&sor, &["hash-object", "-w", "payload.tmp"]);
+        let ord = OrdHarness::new("git-import-sor-aliases");
+        ok(ord_command(&ord, &["init"]));
+        fs::write(ord.work().join("payload.tmp"), b"reserved path payload\n").unwrap();
+        let blob = git_ok(&ord, &["hash-object", "-w", "payload.tmp"]);
         let blob = std::str::from_utf8(&blob).unwrap().trim().to_owned();
-        fs::remove_file(sor.work().join("payload.tmp")).unwrap();
+        fs::remove_file(ord.work().join("payload.tmp")).unwrap();
         for path in [".ord/oplog", "ord~1/x"] {
             let cacheinfo = format!("100644,{blob},{path}");
             let out = git(
-                &sor,
+                &ord,
                 ["update-index", "--add", "--cacheinfo", cacheinfo.as_str()],
             );
             assert!(out.status.success(), "{out:?}");
         }
-        let commit = git(&sor, ["commit", "-q", "-m", "reserved paths"]);
+        let commit = git(&ord, ["commit", "-q", "-m", "reserved paths"]);
         assert!(commit.status.success(), "{commit:?}");
-        let commit_id = git_ok(&sor, &["rev-parse", "HEAD"]);
+        let commit_id = git_ok(&ord, &["rev-parse", "HEAD"]);
         let commit_id = std::str::from_utf8(&commit_id).unwrap().trim().to_owned();
 
-        let out = ok(sor_command(&sor, &["git", "sync"]));
+        let out = ok(ord_command(&ord, &["git", "sync"]));
         let err = stderr(&out);
         assert!(
             err.contains(&format!(
@@ -82,7 +82,7 @@ mod tests {
             "{err}"
         );
 
-        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         let sync_ids = git_sync_ids(&index);
         let sync =
@@ -102,9 +102,9 @@ mod tests {
 
     #[test]
     fn parked_commit_report_names_branch_ref_message_and_both_recovery_commands() {
-        let sor = Sor::new("git-import-parked-report");
+        let ord = OrdHarness::new("git-import-parked-report");
         let message = "git side \u{1b}[31mfirst\nsecond line";
-        let out = make_drift(&sor, message);
+        let out = make_drift(&ord, message);
         let err = stderr(&out);
         let line = err
             .lines()
@@ -122,108 +122,108 @@ mod tests {
         );
         assert!(!line.contains(['\u{1b}', '\n']), "{line}");
 
-        let parked = git_ok(&sor, &["rev-parse", "refs/ord/parked/main/1"]);
+        let parked = git_ok(&ord, &["rev-parse", "refs/ord/parked/main/1"]);
         let parked = std::str::from_utf8(&parked).unwrap().trim().to_owned();
-        let subject = git_ok(&sor, &["show", "-s", "--format=%B", &parked]);
+        let subject = git_ok(&ord, &["show", "-s", "--format=%B", &parked]);
         let shown = format!("{message}\n\n");
         assert_eq!(subject, shown.as_bytes());
-        let main = git_ok(&sor, &["show", "refs/heads/main:sor-side.txt"]);
+        let main = git_ok(&ord, &["show", "refs/heads/main:ord-side.txt"]);
         assert_eq!(main, b"ord side\n");
     }
 
     #[test]
     fn save_moves_the_feature_branch_head_is_attached_to() {
-        let sor = Sor::new("git-save-feature-branch");
-        ok(sor_command(&sor, &["init"]));
-        save(&sor, "base.txt", "base\n", "base");
-        let checkout = git(&sor, ["checkout", "-q", "-b", "feature"]);
+        let ord = OrdHarness::new("git-save-feature-branch");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "base.txt", "base\n", "base");
+        let checkout = git(&ord, ["checkout", "-q", "-b", "feature"]);
         assert!(checkout.status.success(), "{checkout:?}");
-        ok(sor_command(&sor, &["git", "sync"]));
-        let main_before = git_ok(&sor, &["rev-parse", "refs/heads/main"]);
-        let feature_before = git_ok(&sor, &["rev-parse", "refs/heads/feature"]);
+        ok(ord_command(&ord, &["git", "sync"]));
+        let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
+        let feature_before = git_ok(&ord, &["rev-parse", "refs/heads/feature"]);
 
-        save(&sor, "feature.txt", "feature work\n", "feature work");
+        save(&ord, "feature.txt", "feature work\n", "feature work");
 
-        let main_after = git_ok(&sor, &["rev-parse", "refs/heads/main"]);
-        let feature_after = git_ok(&sor, &["rev-parse", "refs/heads/feature"]);
+        let main_after = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
+        let feature_after = git_ok(&ord, &["rev-parse", "refs/heads/feature"]);
         assert_eq!(main_after, main_before);
         assert_ne!(feature_after, feature_before);
         assert_eq!(
-            git_ok(&sor, &["show", "refs/heads/feature:feature.txt"]),
+            git_ok(&ord, &["show", "refs/heads/feature:feature.txt"]),
             b"feature work\n"
         );
-        let missing = git(&sor, ["cat-file", "-e", "refs/heads/main:feature.txt"]);
+        let missing = git(&ord, ["cat-file", "-e", "refs/heads/main:feature.txt"]);
         assert!(!missing.status.success(), "main moved to the feature save");
     }
 
     #[test]
     fn save_with_detached_head_keeps_the_main_branch_rule() {
-        let sor = Sor::new("git-save-detached-head");
-        ok(sor_command(&sor, &["init"]));
-        save(&sor, "base.txt", "base\n", "base");
-        let detach = git(&sor, ["checkout", "-q", "--detach", "HEAD"]);
+        let ord = OrdHarness::new("git-save-detached-head");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "base.txt", "base\n", "base");
+        let detach = git(&ord, ["checkout", "-q", "--detach", "HEAD"]);
         assert!(detach.status.success(), "{detach:?}");
-        ok(sor_command(&sor, &["git", "sync"]));
-        let main_before = git_ok(&sor, &["rev-parse", "refs/heads/main"]);
+        ok(ord_command(&ord, &["git", "sync"]));
+        let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
 
-        save(&sor, "detached.txt", "detached work\n", "detached work");
+        save(&ord, "detached.txt", "detached work\n", "detached work");
 
-        let main_after = git_ok(&sor, &["rev-parse", "refs/heads/main"]);
+        let main_after = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
         assert_ne!(main_after, main_before);
         assert_eq!(
-            git_ok(&sor, &["show", "refs/heads/main:detached.txt"]),
+            git_ok(&ord, &["show", "refs/heads/main:detached.txt"]),
             b"detached work\n"
         );
     }
 
-    fn start_conflicting_interactive_rebase(sor: &Sor) {
-        ok(sor_command(sor, &["init"]));
-        save(sor, "conflict.txt", "base\n", "base");
+    fn start_conflicting_interactive_rebase(ord: &OrdHarness) {
+        ok(ord_command(ord, &["init"]));
+        save(ord, "conflict.txt", "base\n", "base");
 
-        let checkout = git(sor, ["checkout", "-q", "-b", "topic"]);
+        let checkout = git(ord, ["checkout", "-q", "-b", "topic"]);
         assert!(checkout.status.success(), "{checkout:?}");
-        fs::write(sor.work().join("conflict.txt"), "topic\n").unwrap();
-        let add = git(sor, ["add", "conflict.txt"]);
+        fs::write(ord.work().join("conflict.txt"), "topic\n").unwrap();
+        let add = git(ord, ["add", "conflict.txt"]);
         assert!(add.status.success(), "{add:?}");
-        let commit = git(sor, ["commit", "-q", "-m", "topic edit"]);
+        let commit = git(ord, ["commit", "-q", "-m", "topic edit"]);
         assert!(commit.status.success(), "{commit:?}");
-        let checkout = git(sor, ["checkout", "-q", "main"]);
+        let checkout = git(ord, ["checkout", "-q", "main"]);
         assert!(checkout.status.success(), "{checkout:?}");
-        fs::write(sor.work().join("conflict.txt"), "main\n").unwrap();
-        let add = git(sor, ["add", "conflict.txt"]);
+        fs::write(ord.work().join("conflict.txt"), "main\n").unwrap();
+        let add = git(ord, ["add", "conflict.txt"]);
         assert!(add.status.success(), "{add:?}");
-        let commit = git(sor, ["commit", "-q", "-m", "main edit"]);
+        let commit = git(ord, ["commit", "-q", "-m", "main edit"]);
         assert!(commit.status.success(), "{commit:?}");
-        ok(sor_command(sor, &["git", "sync"]));
-        let checkout = git(sor, ["checkout", "-q", "topic"]);
+        ok(ord_command(ord, &["git", "sync"]));
+        let checkout = git(ord, ["checkout", "-q", "topic"]);
         assert!(checkout.status.success(), "{checkout:?}");
-        let rebase = git(sor, ["-c", "sequence.editor=true", "rebase", "-i", "main"]);
+        let rebase = git(ord, ["-c", "sequence.editor=true", "rebase", "-i", "main"]);
         assert!(!rebase.status.success(), "rebase should stop: {rebase:?}");
-        assert!(sor.work().join(".git/rebase-merge").is_dir());
+        assert!(ord.work().join(".git/rebase-merge").is_dir());
     }
 
     #[test]
     fn save_during_rebase_leaves_head_and_index_and_undo_refuses_without_force() {
-        let sor = Sor::new("git-rebase-in-progress");
-        start_conflicting_interactive_rebase(&sor);
+        let ord = OrdHarness::new("git-rebase-in-progress");
+        start_conflicting_interactive_rebase(&ord);
 
-        let head_before = fs::read(sor.work().join(".git/HEAD")).unwrap();
-        let index_before = fs::read(sor.work().join(".git/index")).unwrap();
-        fs::write(sor.work().join("during.txt"), "during rebase\n").unwrap();
-        ok(sor_command(&sor, &["save", "-m", "during rebase"]));
-        assert_eq!(fs::read(sor.work().join(".git/HEAD")).unwrap(), head_before);
+        let head_before = fs::read(ord.work().join(".git/HEAD")).unwrap();
+        let index_before = fs::read(ord.work().join(".git/index")).unwrap();
+        fs::write(ord.work().join("during.txt"), "during rebase\n").unwrap();
+        ok(ord_command(&ord, &["save", "-m", "during rebase"]));
+        assert_eq!(fs::read(ord.work().join(".git/HEAD")).unwrap(), head_before);
         assert_eq!(
-            fs::read(sor.work().join(".git/index")).unwrap(),
+            fs::read(ord.work().join(".git/index")).unwrap(),
             index_before
         );
 
-        let status = ok(sor_command(&sor, &["status"]));
+        let status = ok(ord_command(&ord, &["status"]));
         assert!(
             stdout(&status).contains("  git rebase in progress\n"),
             "{}",
             stdout(&status)
         );
-        let undo = sor_command(&sor, &["undo"]).output().unwrap();
+        let undo = ord_command(&ord, &["undo"]).output().unwrap();
         assert_eq!(undo.status.code(), Some(1), "{undo:?}");
         let err = stderr(&undo);
         assert!(err.contains("Git rebase is in progress"), "{err}");

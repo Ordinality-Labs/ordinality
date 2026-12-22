@@ -176,7 +176,7 @@ e2e_prepare_environment() {
     export PQVCS_KEY_DIR="$work/device-keys"
     export PQVCS_SIGN_KEY_DIR="$work/sign-keys"
     # E2E_GIT_BIN is already absolute (scripts/experiment-2.sh resolves it).
-    # Sor needs a native path on Windows.
+    # ord needs a native path on Windows.
     if e2e_is_windows && command -v cygpath >/dev/null 2>&1; then
         ORD_GIT="$(cygpath -w "$E2E_GIT_BIN")"
     else
@@ -224,16 +224,16 @@ e2e_build_base_fixture() {
         set -e
         cd "$seed" || exit 1
         e2e_write_fixture_files
-        "$E2E_SOR_BIN" init
+        "$E2E_ORD_BIN" init
         # Current master colocates explicitly; once init does it automatically
         # this command is a successful no-op ("already colocated").
-        "$E2E_SOR_BIN" git colocate
+        "$E2E_ORD_BIN" git colocate
         printf 'line three\n' >> README.md
-        "$E2E_SOR_BIN" save -m 'experiment: README line three'
+        "$E2E_ORD_BIN" save -m 'experiment: README line three'
         printf 'gamma\n' >> src/app.txt
-        "$E2E_SOR_BIN" save -m 'experiment: app gamma'
+        "$E2E_ORD_BIN" save -m 'experiment: app gamma'
         git fsck --strict
-        "$E2E_SOR_BIN" verify
+        "$E2E_ORD_BIN" verify
     ) >"$E2E_WORK/base-fixture.log" 2>&1
 }
 
@@ -250,11 +250,11 @@ e2e_shell_single_quote() {
 # with the standard handles inherited unchanged, so binary Git protocol bytes
 # never pass through PowerShell's text output stream.
 e2e_write_windows_launcher() {
-    local script="$1" expected_sor="${2:-}" bash_path bat launcher
+    local script="$1" expected_ord="${2:-}" bash_path bat launcher
     command -v cygpath >/dev/null 2>&1 || return 1
     bash_path="$(cygpath -w "$(command -v bash)")" || return 1
-    if [ -n "$expected_sor" ]; then
-        expected_sor="$(cygpath -w "$expected_sor")" || return 1
+    if [ -n "$expected_ord" ]; then
+        expected_ord="$(cygpath -w "$expected_ord")" || return 1
     fi
     bat="$script.bat"
     launcher="$script-launcher.ps1"
@@ -288,7 +288,7 @@ function Normalize-LauncherPath {
     return (($Text -replace '/', [string][char]92).Trim().ToLowerInvariant())
 }
 
-$expected = $env:E2E_EXPECTED_SOR
+$expected = $env:E2E_EXPECTED_ORD
 if ($expected) {
     $expectedPath = Normalize-LauncherPath $expected
     $executablePath = Normalize-LauncherPath ([string]$target.ExecutablePath)
@@ -308,14 +308,14 @@ PSEOF
         printf 'setlocal\r\n'
         printf 'set "E2E_LAUNCHER_BASH=%s"\r\n' "$bash_path"
         printf 'set "E2E_LAUNCHER_SCRIPT=%s"\r\n' "$script"
-        printf 'set "E2E_EXPECTED_SOR=%s"\r\n' "$expected_sor"
+        printf 'set "E2E_EXPECTED_ORD=%s"\r\n' "$expected_ord"
         printf 'set "E2E_LAUNCHER_PID_FILE=%%~dp0git-pid-%%RANDOM%%-%%RANDOM%%.txt"\r\n'
         printf 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%%~dp0%s" >NUL 2>&1 <NUL\r\n' "$(basename "$launcher")"
         printf 'if errorlevel 1 exit /b %%ERRORLEVEL%%\r\n'
         printf 'if not exist "%%E2E_LAUNCHER_PID_FILE%%" exit /b 95\r\n'
-        printf 'for /f "usebackq delims=" %%%%P in ("%%E2E_LAUNCHER_PID_FILE%%") do set "E2E_SOR_TARGET_PID=%%%%P"\r\n'
+        printf 'for /f "usebackq delims=" %%%%P in ("%%E2E_LAUNCHER_PID_FILE%%") do set "E2E_ORD_TARGET_PID=%%%%P"\r\n'
         printf 'del /q "%%E2E_LAUNCHER_PID_FILE%%" >NUL 2>&1\r\n'
-        printf 'if not defined E2E_SOR_TARGET_PID exit /b 95\r\n'
+        printf 'if not defined E2E_ORD_TARGET_PID exit /b 95\r\n'
         printf '"%%E2E_LAUNCHER_BASH%%" --noprofile --norc "%%E2E_LAUNCHER_SCRIPT%%" %%*\r\n'
         printf 'set "E2E_LAUNCHER_STATUS=%%ERRORLEVEL%%"\r\n'
         printf 'endlocal & exit /b %%E2E_LAUNCHER_STATUS%%\r\n'
@@ -327,9 +327,9 @@ PSEOF
 # that is the script itself. On Windows it must be the native .bat path; an
 # MSYS path or an extensionless shell script is not executable by ord.exe.
 e2e_launcher_for_script() {
-    local script="$1" expected_sor="${2:-}"
+    local script="$1" expected_ord="${2:-}"
     if e2e_is_windows; then
-        e2e_write_windows_launcher "$script" "$expected_sor"
+        e2e_write_windows_launcher "$script" "$expected_ord"
     else
         printf '%s' "$script"
     fi
@@ -354,26 +354,26 @@ create_export_fault_wrapper() {
 real=$real_q
 point=$point_q
 dir=$dir_q
-sor_pid=\$PPID
+ord_pid=\$PPID
 args=" \$* "
 is_update=0; is_head_write=0; is_write_tree=0; is_refresh=0; is_unmark=0
 
-kill_sor_process() {
+kill_ord_process() {
     # The Windows launcher discovers and validates ord's native PID. Use a
     # native process API for it: the MSYS kill builtin's PID namespace is not
     # the native Windows one. Without the launcher variable this script was
     # exec'd directly by ord, so PPID is ord on Linux.
-    if [ -n "\${E2E_SOR_TARGET_PID:-}" ]; then
-        E2E_KILL_TARGET="\$E2E_SOR_TARGET_PID" powershell.exe -NoProfile -NonInteractive -Command 'Stop-Process -Id ([int]\$env:E2E_KILL_TARGET) -Force' >/dev/null 2>&1 && return 0
-        taskkill //PID "\$E2E_SOR_TARGET_PID" //F >/dev/null 2>&1 && return 0
+    if [ -n "\${E2E_ORD_TARGET_PID:-}" ]; then
+        E2E_KILL_TARGET="\$E2E_ORD_TARGET_PID" powershell.exe -NoProfile -NonInteractive -Command 'Stop-Process -Id ([int]\$env:E2E_KILL_TARGET) -Force' >/dev/null 2>&1 && return 0
+        taskkill //PID "\$E2E_ORD_TARGET_PID" //F >/dev/null 2>&1 && return 0
         return 1
     fi
-    kill -KILL "\$sor_pid" 2>/dev/null
+    kill -KILL "\$ord_pid" 2>/dev/null
 }
 
 mark_kill() {
     : > "\$dir/fired"
-    if kill_sor_process; then
+    if kill_ord_process; then
         : > "\$dir/kill-ok"
     else
         : > "\$dir/kill-failed"
@@ -401,7 +401,7 @@ start_oplog_killer() {
     (
         watch_iterations=0
         while [ "\$watch_iterations" -lt 2000 ]; do
-            if [ -z "\${E2E_SOR_TARGET_PID:-}" ] && ! kill -0 "\$sor_pid" 2>/dev/null; then
+            if [ -z "\${E2E_ORD_TARGET_PID:-}" ] && ! kill -0 "\$ord_pid" 2>/dev/null; then
                 break
             fi
             now=\$(stat -c %s .ord/oplog 2>/dev/null || printf 0)
@@ -452,7 +452,7 @@ fi
 exec "\$real" "\$@"
 EOF
     chmod +x "$script" || return 1
-    e2e_launcher_for_script "$script" "$E2E_SOR_BIN"
+    e2e_launcher_for_script "$script" "$E2E_ORD_BIN"
 }
 
 e2e_wait_for_kill_result() {
@@ -498,7 +498,7 @@ EOF
     e2e_launcher_for_script "$script"
 }
 
-e2e_strip_sor_from_plain() {
+e2e_strip_ord_from_plain() {
     local plain="$1"
     rm -rf "$plain/.ord" || return 1
     if [ -f "$plain/.git/info/exclude" ]; then
@@ -537,7 +537,7 @@ e2e_prepare_pair() {
             fi
         fi
         cp -a "$colocated" "$plain" || return 1
-        e2e_strip_sor_from_plain "$plain" || return 1
+        e2e_strip_ord_from_plain "$plain" || return 1
     fi
     if [ "$needs_remote" = 1 ]; then
         if [ "$setup" = "-" ] && [ -n "${E2E_BASE_REMOTE:-}" ] && [ -d "$E2E_BASE_REMOTE" ]; then
@@ -716,7 +716,7 @@ e2e_run_eval() {
         # a failed row, not a harness that never finishes. The child sources
         # the library again so the same helper functions are available while
         # `timeout` can still supervise the whole scenario process.
-        E2E_GIT_BIN="${E2E_GIT_BIN:-}" E2E_SOR_BIN="${E2E_SOR_BIN:-}" E2E_SOR_FAULT_BIN="${E2E_SOR_FAULT_BIN:-}" timeout --kill-after=5 "$timeout_s" bash -uo pipefail -c '
+        E2E_GIT_BIN="${E2E_GIT_BIN:-}" E2E_ORD_BIN="${E2E_ORD_BIN:-}" E2E_ORD_FAULT_BIN="${E2E_ORD_FAULT_BIN:-}" timeout --kill-after=5 "$timeout_s" bash -uo pipefail -c '
             source "$7"
             cd "$1" || exit 99
             export EXPERIMENT_REMOTE="$3"
@@ -1029,14 +1029,14 @@ e2e_run_postchecks() {
         return 0
     fi
 
-    code="$(e2e_run_capture "$colocated" "$row/ord-sync.out" "$row/ord-sync.err" "$E2E_SOR_BIN" git sync)"
+    code="$(e2e_run_capture "$colocated" "$row/ord-sync.out" "$row/ord-sync.err" "$E2E_ORD_BIN" git sync)"
     if [ "$code" != 0 ]; then
         detail="$(e2e_first_line "$row/ord-sync.err")"
         e2e_problem "ord git sync failed after the scenario (import may be unavailable until task 6.1 lands): $detail"
     fi
-    code="$(e2e_run_capture "$colocated" "$row/ord-status.out" "$row/ord-status.err" "$E2E_SOR_BIN" status)"
+    code="$(e2e_run_capture "$colocated" "$row/ord-status.out" "$row/ord-status.err" "$E2E_ORD_BIN" status)"
     [ "$code" = 0 ] || e2e_problem "ord status failed after the scenario: $(e2e_first_line "$row/ord-status.err")"
-    code="$(e2e_run_capture "$colocated" "$row/ord-verify.out" "$row/ord-verify.err" "$E2E_SOR_BIN" verify)"
+    code="$(e2e_run_capture "$colocated" "$row/ord-verify.out" "$row/ord-verify.err" "$E2E_ORD_BIN" verify)"
     [ "$code" = 0 ] || e2e_problem "ord verify failed after the scenario: $(e2e_first_line "$row/ord-verify.err")"
 }
 
@@ -1211,14 +1211,14 @@ e2e_run_command_matrix() {
 
 # The commits either side has: Git's refs, HEAD and reflogs, and every commit
 # the Repository exported or imported. The bridge writes refs without reflog
-# entries, so a sor-side commit that a later undo moved off every ref is only
+# entries, so an ord-side commit that a later undo moved off every ref is only
 # found through the mapping.
 e2e_collect_commit_ledger() {
     local repo="$1" out="$2"
     (
         cd "$repo" || exit 1
         {
-            "$E2E_SOR_BIN" git mapping 2>/dev/null <"$E2E_NULL_INPUT" | awk '{ print $1 }' || true
+            "$E2E_ORD_BIN" git mapping 2>/dev/null <"$E2E_NULL_INPUT" | awk '{ print $1 }' || true
             git rev-list --all 2>/dev/null || true
             git rev-list HEAD 2>/dev/null || true
             git reflog --all --format=%H 2>/dev/null || true
@@ -1239,7 +1239,7 @@ e2e_reachable_commits() {
     ) > "$out"
 }
 
-# The newest ordinary undo Operation in a `ord log --ops` listing. `undo run`
+# The newest ordinary undo Operation in an `ord log --ops` listing. `undo run`
 # is a different Operation type and must not be selected.
 e2e_undo_operation_prefix() {
     awk '$3 == "undo" && $4 != "run" { print $1; exit }' "$1"
@@ -1289,7 +1289,7 @@ e2e_verify_undo_recovery() {
         printf '%s\n' "$commit" >> "$absent"
     done < "$candidates"
 
-    code="$(e2e_run_capture "$copy" "$ops" "$row/recovery-ord-ops.err" "$E2E_SOR_BIN" log --ops)"
+    code="$(e2e_run_capture "$copy" "$ops" "$row/recovery-ord-ops.err" "$E2E_ORD_BIN" log --ops)"
     if [ "$code" != 0 ]; then
         e2e_problem "could not list operations in the scratch recovery copy: $(e2e_first_line "$row/recovery-ord-ops.err")"
         return 1
@@ -1299,12 +1299,12 @@ e2e_verify_undo_recovery() {
         e2e_problem "scratch recovery found no ordinary undo operation to undo"
         return 1
     fi
-    code="$(e2e_run_capture "$copy" "$row/recovery-undo.out" "$row/recovery-undo.err" "$E2E_SOR_BIN" undo --op "$undo_op")"
+    code="$(e2e_run_capture "$copy" "$row/recovery-undo.out" "$row/recovery-undo.err" "$E2E_ORD_BIN" undo --op "$undo_op")"
     if [ "$code" != 0 ]; then
         e2e_problem "scratch recovery with ord undo --op $undo_op failed: $(e2e_first_line "$row/recovery-undo.err")"
         return 1
     fi
-    code="$(e2e_run_capture "$copy" "$row/recovery-verify.out" "$row/recovery-verify.err" "$E2E_SOR_BIN" verify)"
+    code="$(e2e_run_capture "$copy" "$row/recovery-verify.out" "$row/recovery-verify.err" "$E2E_ORD_BIN" verify)"
     if [ "$code" != 0 ]; then
         e2e_problem "ord verify failed in the scratch recovery copy: $(e2e_first_line "$row/recovery-verify.err")"
         return 1
@@ -1335,7 +1335,7 @@ e2e_verify_undo_recovery() {
 # git gc can drop it.
 e2e_check_commit_retention() {
     local repo="$1" union="$2" row="$3" case_name="${4:-}"
-    local reachable="$row/reachable-after" sor_log="$row/ord-log-after" missing="$row/missing-commits"
+    local reachable="$row/reachable-after" ord_log="$row/ord-log-after" missing="$row/missing-commits"
     local mapping="$row/ord-mapping-after" mapped="$row/mapped-git-ids"
     local candidates="$row/candidate-missing-commits" recovered="$row/recovered-commits"
     : > "$candidates"
@@ -1346,14 +1346,14 @@ e2e_check_commit_retention() {
         return
     fi
     local map_code
-    map_code="$(e2e_run_capture "$repo" "$mapping" "$row/ord-mapping.err" "$E2E_SOR_BIN" git mapping)"
+    map_code="$(e2e_run_capture "$repo" "$mapping" "$row/ord-mapping.err" "$E2E_ORD_BIN" git mapping)"
     if [ "$map_code" != 0 ]; then
         e2e_problem "could not read ord git mapping while checking commit retention: $(e2e_first_line "$row/ord-mapping.err")"
         return
     fi
     awk '{ print $1 }' "$mapping" | LC_ALL=C sort -u > "$mapped"
     local log_code
-    log_code="$(e2e_run_capture "$repo" "$sor_log" "$row/ord-log.err" "$E2E_SOR_BIN" log)"
+    log_code="$(e2e_run_capture "$repo" "$ord_log" "$row/ord-log.err" "$E2E_ORD_BIN" log)"
     if [ "$log_code" != 0 ]; then
         e2e_problem "could not read ord log while checking commit retention: $(e2e_first_line "$row/ord-log.err")"
         return
@@ -1368,7 +1368,7 @@ e2e_check_commit_retention() {
             continue
         fi
         prefix="$(printf '%s' "$commit" | cut -c1-12)"
-        if grep -Fq "git:$prefix" "$sor_log"; then
+        if grep -Fq "git:$prefix" "$ord_log"; then
             continue
         fi
         printf '%s\n' "$commit" >> "$candidates"
@@ -1515,7 +1515,7 @@ e2e_rescue_retained_blobs() {
         e2e_note "could not copy the repository for scratch rescue restore"
         return 0
     fi
-    code="$(e2e_run_capture "$copy" "$row/rescue-restore.out" "$row/rescue-restore.err" "$E2E_SOR_BIN" restore --from "$revision")"
+    code="$(e2e_run_capture "$copy" "$row/rescue-restore.out" "$row/rescue-restore.err" "$E2E_ORD_BIN" restore --from "$revision")"
     if [ "$code" != 0 ]; then
         e2e_note "scratch rescue restore from $revision failed: $(e2e_first_line "$row/rescue-restore.err")"
         return 0
@@ -1598,11 +1598,11 @@ e2e_run_drift_row() {
             e2e_problem "could not preserve the pre-recovery export marker"
         fi
 
-        code="$(e2e_run_capture "$repo" "$row/ord-sync.out" "$row/ord-sync.err" "$E2E_SOR_BIN" git sync)"
+        code="$(e2e_run_capture "$repo" "$row/ord-sync.out" "$row/ord-sync.err" "$E2E_ORD_BIN" git sync)"
         if [ "$code" != 0 ]; then
             e2e_problem "ord git sync failed after the drift case (import may be unavailable until task 6.1 lands): $(e2e_first_line "$row/ord-sync.err")"
         fi
-        code="$(e2e_run_capture "$repo" "$row/ord-verify.out" "$row/ord-verify.err" "$E2E_SOR_BIN" verify)"
+        code="$(e2e_run_capture "$repo" "$row/ord-verify.out" "$row/ord-verify.err" "$E2E_ORD_BIN" verify)"
         [ "$code" = 0 ] || e2e_problem "ord verify failed: $(e2e_first_line "$row/ord-verify.err")"
         code="$(e2e_run_capture "$repo" "$row/git-fsck.out" "$row/git-fsck.err" git fsck --strict)"
         [ "$code" = 0 ] || e2e_problem "git fsck --strict failed: $(e2e_first_line "$row/git-fsck.err")"
@@ -1700,7 +1700,7 @@ e2e_prepare_ide_pair() {
 # A colocated status run with --ignored lists the excluded /.ord/ directory as
 # ignored (docs/m3/README.md#git-status-and-git-add). Removes exactly that entry,
 # in short, porcelain v1 or v2 form, NUL- or newline-terminated.
-e2e_strip_sor_ignored() {
+e2e_strip_ord_ignored() {
     LC_ALL=C sed -e 's#^!! \.ord/\x00##' -e 's#\x00!! \.ord/\x00#\x00#g' -e 's#^! \.ord/\x00##' -e 's#\x00! \.ord/\x00#\x00#g' \
         -e '/^!\{1,2\} \.ord\/$/d' "$1" > "$2"
 }
@@ -1733,7 +1733,7 @@ e2e_run_ide_file() {
             if e2e_launch_failed "$code_c" || [ "$code_c" != "$code_p" ] || ! cmp -s "$row-c.err.norm" "$row-p.err.norm"; then
                 failures=$((failures + 1))
             elif ! cmp -s "$row-c.out.norm" "$row-p.out.norm"; then
-                e2e_strip_sor_ignored "$row-c.out.norm" "$row-c.out.ord"
+                e2e_strip_ord_ignored "$row-c.out.norm" "$row-c.out.ord"
                 if cmp -s "$row-c.out.ord" "$row-p.out.norm"; then
                     documented=$((documented + 1))
                 else
@@ -1955,7 +1955,7 @@ e2e_write_fixture_failure_report() {
 e2e_run_all() {
     E2E_WORK="$1"
     E2E_GIT_BIN="$2"
-    E2E_SOR_BIN="$3"
+    E2E_ORD_BIN="$3"
     local report="$4"
     E2E_COMMAND_RESULTS=()
     E2E_DRIFT_RESULTS=()
@@ -1981,7 +1981,7 @@ e2e_run_all() {
     E2E_BASE_PLAIN="$E2E_WORK/base-plain"
     E2E_BASE_REMOTE="$E2E_WORK/base-remote.git"
     cp -a "$E2E_BASE_COLOCATED" "$E2E_BASE_PLAIN"
-    e2e_strip_sor_from_plain "$E2E_BASE_PLAIN"
+    e2e_strip_ord_from_plain "$E2E_BASE_PLAIN"
     git clone -q --bare "$E2E_BASE_COLOCATED" "$E2E_BASE_REMOTE"
     e2e_log "running the command matrix (jobs=$E2E_JOBS)"
     e2e_run_command_matrix

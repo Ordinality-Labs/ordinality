@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStoreError;
 
-/// Everything a `ord` command can fail with.
+/// Everything an `ord` command can fail with.
 #[derive(thiserror::Error, Debug)]
 pub enum CliError {
     /// No `.ord` directory here or in any parent directory.
-    #[error("not in a ord repository (no .ord directory here or above)")]
+    #[error("not in an ord repository (no .ord directory here or above)")]
     NoRepository,
     /// `ord init` found an existing repository.
     ///

@@ -21,18 +21,18 @@ use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 use std::io::Write;
 
-use crate::common::Sor;
+use crate::common::OrdHarness;
 use crate::git_common::{git, git_executable, isolate_git, verify_git_version};
 
 struct ScratchRepo {
-    ord: Sor,
+    ord: OrdHarness,
     format: ObjectFormat,
     fixture_parents: Vec<GitId>,
 }
 
 impl ScratchRepo {
     fn new(format: ObjectFormat) -> Self {
-        let sor = Sor::new(match format {
+        let ord = OrdHarness::new(match format {
             ObjectFormat::Sha1 => "git-objects-sha1",
             ObjectFormat::Sha256 => "git-objects-sha256",
         });
@@ -42,17 +42,17 @@ impl ScratchRepo {
             ObjectFormat::Sha1 => "--object-format=sha1",
             ObjectFormat::Sha256 => "--object-format=sha256",
         };
-        let init = git(&sor, ["init", "--quiet", "--template=", format_arg]);
+        let init = git(&ord, ["init", "--quiet", "--template=", format_arg]);
         assert!(init.status.success(), "git init {format_arg}: {init:?}");
 
-        let writer = LooseWriter::new(sor.work().join(".git").join("objects"), format);
+        let writer = LooseWriter::new(ord.work().join(".git").join("objects"), format);
         let empty_tree = writer
             .write(GitObjectType::Tree, b"")
             .expect("write fixture empty tree");
         let first = write_fixture_commit(&writer, empty_tree.clone(), &[], 0x31);
         let second = write_fixture_commit(&writer, empty_tree, std::slice::from_ref(&first), 0x32);
         Self {
-            ord: sor,
+            ord,
             format,
             fixture_parents: vec![first, second],
         }

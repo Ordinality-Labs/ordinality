@@ -1,6 +1,6 @@
 //! FD-17's stable JSON envelope and exit-code contract examples.
 
-use crate::common::Sor;
+use crate::common::OrdHarness;
 
 fn stdout(out: &std::process::Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
@@ -12,12 +12,12 @@ fn stderr(out: &std::process::Output) -> String {
 
 #[test]
 fn version_identifies_ordinality_in_text_and_json() {
-    let sor = Sor::new("json-version");
-    let human = sor.run(["version"]);
+    let ord = OrdHarness::new("json-version");
+    let human = ord.run(["version"]);
     assert_eq!(human.status.code(), Some(0));
     assert_eq!(stdout(&human), "ord 0.1.0 (Ordinality)\n");
 
-    let json = sor.run(["version", "--json"]);
+    let json = ord.run(["version", "--json"]);
     assert_eq!(json.status.code(), Some(0));
     assert_eq!(
         stdout(&json),
@@ -28,11 +28,11 @@ fn version_identifies_ordinality_in_text_and_json() {
 
 #[test]
 fn verify_json_has_the_stable_counts_schema() {
-    let sor = Sor::new("json-verify");
-    let init = sor.run(["init", "--no-git"]);
+    let ord = OrdHarness::new("json-verify");
+    let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    let out = sor.run(["verify", "--json"]);
+    let out = ord.run(["verify", "--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = stdout(&out);
     assert!(
@@ -56,11 +56,11 @@ fn verify_json_has_the_stable_counts_schema() {
 
 #[test]
 fn git_mapping_json_is_an_empty_entries_list_before_any_bridge_sync() {
-    let sor = Sor::new("json-mapping");
-    let init = sor.run(["init", "--no-git"]);
+    let ord = OrdHarness::new("json-mapping");
+    let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    let out = sor.run(["git", "mapping", "--json"]);
+    let out = ord.run(["git", "mapping", "--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(
         stdout(&out),
@@ -70,30 +70,30 @@ fn git_mapping_json_is_an_empty_entries_list_before_any_bridge_sync() {
 
 #[test]
 fn json_runtime_errors_are_enveloped_on_stderr_with_exit_one() {
-    let sor = Sor::new("json-error");
-    let out = sor.run(["verify", "--json"]);
+    let ord = OrdHarness::new("json-error");
+    let out = ord.run(["verify", "--json"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(out.stdout, b"");
     assert_eq!(
         stderr(&out),
-        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"verify\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in a ord repository (no .ord directory here or above)\"}}\n"
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"verify\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in an ord repository (no .ord directory here or above)\"}}\n"
     );
 }
 
 #[test]
 fn json_and_usage_failures_keep_their_distinct_exit_codes() {
-    let sor = Sor::new("json-exit-codes");
-    let runtime = sor.run(["verify", "--json"]);
+    let ord = OrdHarness::new("json-exit-codes");
+    let runtime = ord.run(["verify", "--json"]);
     assert_eq!(runtime.status.code(), Some(1));
-    let usage = sor.run(["verify", "--json", "--no-such-flag"]);
+    let usage = ord.run(["verify", "--json", "--no-such-flag"]);
     assert_eq!(usage.status.code(), Some(2));
 }
 
 #[test]
 fn json_output_is_byte_stable_when_color_is_forced() {
-    let sor = Sor::new("json-no-color");
-    let plain = sor.run(["version", "--json"]);
-    let mut forced_command = sor.command(["version", "--json"]);
+    let ord = OrdHarness::new("json-no-color");
+    let plain = ord.run(["version", "--json"]);
+    let mut forced_command = ord.command(["version", "--json"]);
     forced_command
         .env("CLICOLOR_FORCE", "1")
         .env("TERM", "xterm-256color")
@@ -104,8 +104,8 @@ fn json_output_is_byte_stable_when_color_is_forced() {
     assert!(!forced.stdout.contains(&0x1b));
     assert!(forced.stderr.is_empty());
 
-    let plain_error = sor.run(["verify", "--json"]);
-    let mut forced_error_command = sor.command(["verify", "--json"]);
+    let plain_error = ord.run(["verify", "--json"]);
+    let mut forced_error_command = ord.command(["verify", "--json"]);
     forced_error_command
         .env("CLICOLOR_FORCE", "1")
         .env("TERM", "xterm-256color")
@@ -119,13 +119,13 @@ fn json_output_is_byte_stable_when_color_is_forced() {
 
 #[test]
 fn verbs_without_stable_json_do_not_advertise_or_accept_it() {
-    let sor = Sor::new("json-inactive-verbs");
+    let ord = OrdHarness::new("json-inactive-verbs");
     for args in [
         vec!["status", "--help"],
         vec!["save", "--help"],
         vec!["log", "--help"],
     ] {
-        let help = sor.run(args);
+        let help = ord.run(args);
         assert_eq!(help.status.code(), Some(0));
         assert!(
             !String::from_utf8_lossy(&help.stdout).contains("--json"),
@@ -134,7 +134,7 @@ fn verbs_without_stable_json_do_not_advertise_or_accept_it() {
         );
     }
 
-    let out = sor.run(["status", "--json"]);
+    let out = ord.run(["status", "--json"]);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(out.stdout, b"");
     assert!(String::from_utf8_lossy(&out.stderr).contains("--json"));

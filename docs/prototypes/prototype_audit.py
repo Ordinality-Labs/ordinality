@@ -156,7 +156,7 @@ def collect_html_files(targets: list[Path]) -> list[Path]:
     files: list[Path] = []
     for target in targets:
         if target.is_dir():
-            files.extend(sorted(target.glob("*.html")))
+            files.extend(sorted(target.glob("*.html"), key=lambda path: path.name))
         elif target.is_file():
             files.append(target)
         else:

@@ -27,16 +27,16 @@ use crate::common::fixture::{
     disk_files as read_disk_files, tree_in_view as read_tree_in_view, DiskSkip,
 };
 use crate::common::{
-    self, inspect_read_only, key_store, run_ok, with_write_repo, write_work, Rng, Sor,
+    self, inspect_read_only, key_store, run_ok, with_write_repo, write_work, OrdHarness, Rng,
 };
 use crate::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
 };
 
-fn init_repo(sor: &Sor) {
-    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+fn init_repo(ord: &OrdHarness) {
+    let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = key_store(sor);
+    let key_store = key_store(ord);
     let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
 
     let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
@@ -106,8 +106,8 @@ fn record_boundary(repo: &Repo, idx: &mut OpIndex, agent: &Signer, kind: u64) {
     record(repo, idx, agent, kind, &view, &[], None).unwrap();
 }
 
-fn remove_work(sor: &Sor, path: &str) {
-    let work = sor.work();
+fn remove_work(ord: &OrdHarness, path: &str) {
+    let work = ord.work();
     let path = work.join(path);
     fs::remove_file(&path).unwrap();
     for parent in path.ancestors().skip(1) {
@@ -120,13 +120,13 @@ fn remove_work(sor: &Sor, path: &str) {
     }
 }
 
-fn edit_work(sor: &Sor, before: &FileState, after: &FileState) {
+fn edit_work(ord: &OrdHarness, before: &FileState, after: &FileState) {
     for path in before.keys().filter(|path| !after.contains_key(*path)) {
-        remove_work(sor, std::str::from_utf8(path).unwrap());
+        remove_work(ord, std::str::from_utf8(path).unwrap());
     }
     for (path, bytes) in after {
         if before.get(path) != Some(bytes) {
-            write_work(sor, std::str::from_utf8(path).unwrap(), bytes);
+            write_work(ord, std::str::from_utf8(path).unwrap(), bytes);
         }
     }
 }
@@ -170,9 +170,9 @@ fn collect_objects(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
     }
 }
 
-fn sync_model(sor: &Sor, expected: &FileState, context: &str) -> Vec<IndexedOp> {
-    inspect_read_only(sor, |repo, idx| {
-        assert_eq!(&disk_files(&sor.work()), expected, "disk after {context}");
+fn sync_model(ord: &OrdHarness, expected: &FileState, context: &str) -> Vec<IndexedOp> {
+    inspect_read_only(ord, |repo, idx| {
+        assert_eq!(&disk_files(&ord.work()), expected, "disk after {context}");
         assert_files_in_view(repo, idx.current_view().unwrap(), expected, context);
         idx.ops().to_vec()
     })
@@ -397,9 +397,9 @@ impl Scenario {
 
 fn run_case(case: u64) {
     let scenario = Scenario::generate(case);
-    let sor = Sor::new(&format!("prop-undo-run-{case}"));
-    init_repo(&sor);
-    let initial = sync_model(&sor, &FileState::new(), "init");
+    let ord = OrdHarness::new(&format!("prop-undo-run-{case}"));
+    init_repo(&ord);
+    let initial = sync_model(&ord, &FileState::new(), "init");
     let [init] = initial.as_slice() else {
         panic!("expected one init Operation");
     };
@@ -409,8 +409,8 @@ fn run_case(case: u64) {
 
     let run = u128::from(case).to_le_bytes();
     let run_hex = hex::encode(run);
-    let (agent, secret, active) = with_write_repo(&sor, |repo, idx, device| {
-        edit_work(&sor, &FileState::new(), &scenario.before);
+    let (agent, secret, active) = with_write_repo(&ord, |repo, idx, device| {
+        edit_work(&ord, &FileState::new(), &scenario.before);
         assert!(scan::snapshot(repo, idx, device).unwrap().is_some());
         let (agent, secret) = agent_for(repo, device, run);
         let active = OpenOptions::new()
@@ -421,14 +421,14 @@ fn run_case(case: u64) {
             .unwrap();
         active.lock().unwrap();
         record_boundary(repo, idx, &agent, op_type::RUN_START);
-        edit_work(&sor, &scenario.before, &scenario.first_agent);
+        edit_work(&ord, &scenario.before, &scenario.first_agent);
         assert!(scan::snapshot(repo, idx, &agent).unwrap().is_some());
         (agent, secret, active)
     });
     let agent_key = agent.key().key_id();
     let agent_run = Some(run.as_slice());
     model.record(OpKind::Agent, &scenario.first_agent);
-    let started = sync_model(&sor, &scenario.first_agent, "first agent snapshot");
+    let started = sync_model(&ord, &scenario.first_agent, "first agent snapshot");
     let [baseline, start, first] = appended(&initial, &started) else {
         panic!("expected baseline, run start and first agent snapshot");
     };
@@ -436,23 +436,23 @@ fn run_case(case: u64) {
     assert_op(start, op_type::RUN_START, agent_key, agent_run, None, 0);
     assert_eq!(baseline.output_view, start.output_view);
     assert_op(first, op_type::SNAPSHOT, agent_key, agent_run, None, 1);
-    inspect_read_only(&sor, |repo, _| {
+    inspect_read_only(&ord, |repo, _| {
         assert_files_in_view(repo, &baseline.output_view, &scenario.before, "run start");
     });
 
-    edit_work(&sor, &scenario.first_agent, &scenario.device);
-    run_ok(sor.run(["status"]), "ord status with active lock held");
+    edit_work(&ord, &scenario.first_agent, &scenario.device);
+    run_ok(ord.run(["status"]), "ord status with active lock held");
     model.record(OpKind::Device, &scenario.device);
-    let interleaved = sync_model(&sor, &scenario.device, "interleaved device status");
+    let interleaved = sync_model(&ord, &scenario.device, "interleaved device status");
     let [snapshot] = appended(&started, &interleaved) else {
         panic!("an active run must not be closed by the device command");
     };
     assert_op(snapshot, op_type::SNAPSHOT, device_key, None, None, 1);
 
-    edit_work(&sor, &scenario.device, &scenario.saved);
+    edit_work(&ord, &scenario.device, &scenario.saved);
     let secret_text = secret.to_text().unwrap();
     run_ok(
-        sor.command(["save", "--allow-empty", "-m", "undo run property"])
+        ord.command(["save", "--allow-empty", "-m", "undo run property"])
             .env(AGENT_RUN_VAR, &run_hex)
             .env(AGENT_KEY_VAR, secret_text.as_str())
             .output()
@@ -462,31 +462,31 @@ fn run_case(case: u64) {
     drop(secret_text);
     drop(secret);
     model.record(OpKind::Agent, &scenario.saved);
-    let saved = sync_model(&sor, &scenario.saved, "agent save");
+    let saved = sync_model(&ord, &scenario.saved, "agent save");
     let [snapshot, save] = appended(&interleaved, &saved) else {
         panic!("expected an agent snapshot and save");
     };
     assert_op(snapshot, op_type::SNAPSHOT, agent_key, agent_run, None, 1);
     assert_op(save, op_type::SAVE, agent_key, agent_run, None, 2);
-    let main = inspect_read_only(&sor, |repo, _| {
+    let main = inspect_read_only(&ord, |repo, _| {
         let view = load_view(repo, &save.output_view);
         assert_eq!(view.branch(b"main"), save.created.first());
         view.branches().to_vec()
     });
 
-    edit_work(&sor, &scenario.saved, &scenario.after);
+    edit_work(&ord, &scenario.saved, &scenario.after);
     let mut live = Some((agent, active));
     let history = match scenario.ending {
         Ending::Normal => {
             let (agent, active) = live.take().unwrap();
-            with_write_repo(&sor, |repo, idx, _| {
+            with_write_repo(&ord, |repo, idx, _| {
                 assert!(scan::snapshot(repo, idx, &agent).unwrap().is_some());
                 record_boundary(repo, idx, &agent, op_type::RUN_END);
             });
             drop(agent);
             drop(active);
             model.record(OpKind::Agent, &scenario.after);
-            let ended = sync_model(&sor, &scenario.after, "normal run end");
+            let ended = sync_model(&ord, &scenario.after, "normal run end");
             let [snapshot, end] = appended(&saved, &ended) else {
                 panic!("expected an agent end snapshot and run end");
             };
@@ -497,9 +497,9 @@ fn run_case(case: u64) {
         }
         Ending::Dead => {
             drop(live.take());
-            run_ok(sor.run(["status"]), "ord status after wrapper death");
+            run_ok(ord.run(["status"]), "ord status after wrapper death");
             model.record(OpKind::RunClosed, &scenario.after);
-            let closed = sync_model(&sor, &scenario.after, "dead run closure");
+            let closed = sync_model(&ord, &scenario.after, "dead run closure");
             let [close] = appended(&saved, &closed) else {
                 panic!("expected a single run closed Operation before the status snapshot");
             };
@@ -516,17 +516,17 @@ fn run_case(case: u64) {
         Ending::Live => saved,
     };
 
-    edit_work(&sor, &scenario.after, &scenario.later);
+    edit_work(&ord, &scenario.after, &scenario.later);
     let expected = model.undo(&scenario.later);
-    let objects = object_inventory(&sor.work());
-    let log_path = sor.work().join(".ord/oplog");
+    let objects = object_inventory(&ord.work());
+    let log_path = ord.work().join(".ord/oplog");
     let log_before = fs::read(&log_path).unwrap();
     run_ok(
-        sor.run(["undo", "--run", &run_hex, "--yes"]),
+        ord.run(["undo", "--run", &run_hex, "--yes"]),
         "ord undo --run",
     );
     drop(live);
-    inspect_read_only(&sor, |repo, idx| {
+    inspect_read_only(&ord, |repo, idx| {
         let [snapshot, undo] = appended(&history, idx.ops()) else {
             panic!("expected the later device snapshot and one undo-by-run Operation");
         };
@@ -558,10 +558,10 @@ fn run_case(case: u64) {
         );
     });
     let expected_disk = expected.disk();
-    assert_eq!(disk_files(&sor.work()), expected_disk, "undo checkout");
+    assert_eq!(disk_files(&ord.work()), expected_disk, "undo checkout");
     for path in expected.conflicts.keys() {
         if !expected_disk.contains_key(path) {
-            let path = sor.work().join(std::str::from_utf8(path).unwrap());
+            let path = ord.work().join(std::str::from_utf8(path).unwrap());
             assert!(!path.exists(), "unexpected materialization at {path:?}");
         }
     }

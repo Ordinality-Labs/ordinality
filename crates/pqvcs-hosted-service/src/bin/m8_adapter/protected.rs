@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pqvcs_server_core::change_proof::{self, RecordKind};
+use pqvcs_server_proofs::change_proof::{self, RecordKind};
 use serde_json::{json, Value};
 
 use super::common::{

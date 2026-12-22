@@ -9,102 +9,102 @@ use std::time::{Duration, Instant};
 use pqvcs_cli::git::sync::fault::process::{parse, Action};
 use pqvcs_cli::git::sync::fault::Point;
 
-use crate::common::git::{git, git_ok, git_text, init_git, ok, sor_command};
-use crate::common::Sor;
+use crate::common::git::{git, git_ok, git_text, init_git, ok, ord_command};
+use crate::common::OrdHarness;
 
 const FAULT_EXIT: i32 = 86;
 const MARKER: &str = ".ord/git/export-pending";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
 
-fn colocated(name: &str) -> Sor {
-    let sor = Sor::new(name);
-    init_git(&sor, "false");
-    ok(sor_command(&sor, &["init"]));
-    fs::write(sor.work().join("note.txt"), "first\n").unwrap();
-    ok(sor_command(&sor, &["save", "-m", "first"]));
-    sor
+fn colocated(name: &str) -> OrdHarness {
+    let ord = OrdHarness::new(name);
+    init_git(&ord, "false");
+    ok(ord_command(&ord, &["init"]));
+    fs::write(ord.work().join("note.txt"), "first\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "first"]));
+    ord
 }
 
-fn faulted(sor: &Sor, spec: &str, args: &[&str]) -> Command {
-    let mut command = sor_command(sor, args);
+fn faulted(ord: &OrdHarness, spec: &str, args: &[&str]) -> Command {
+    let mut command = ord_command(ord, args);
     command
         .env("ORD_TEST_FAULT", spec)
-        .env("ORD_TEST_FAULT_DIR", sor.dir());
+        .env("ORD_TEST_FAULT_DIR", ord.dir());
     command
 }
 
-fn recover(sor: &Sor) {
-    ok(sor_command(sor, &["git", "sync"]));
-    assert!(!sor.work().join(MARKER).exists());
-    git_ok(sor, &["fsck", "--strict"]);
-    ok(sor_command(sor, &["verify"]));
+fn recover(ord: &OrdHarness) {
+    ok(ord_command(ord, &["git", "sync"]));
+    assert!(!ord.work().join(MARKER).exists());
+    git_ok(ord, &["fsck", "--strict"]);
+    ok(ord_command(ord, &["verify"]));
 }
 
-fn assert_exited_at(sor: &Sor, out: &Output, point: &str) {
+fn assert_exited_at(ord: &OrdHarness, out: &Output, point: &str) {
     assert_eq!(out.status.code(), Some(FAULT_EXIT), "{out:?}");
-    assert!(sor.dir().join(format!("{point}.reached")).is_file());
+    assert!(ord.dir().join(format!("{point}.reached")).is_file());
     assert!(
-        sor.work().join(MARKER).is_file(),
+        ord.work().join(MARKER).is_file(),
         "the export was not interrupted"
     );
 }
 
 #[test]
 fn index_done_exits_after_the_replacement_index_is_installed() {
-    let sor = colocated("export-fault-env-index-done");
-    fs::write(sor.work().join("fault.txt"), "fault\n").unwrap();
-    let out = faulted(&sor, "index-done", &["save", "-m", "fault"])
+    let ord = colocated("export-fault-env-index-done");
+    fs::write(ord.work().join("fault.txt"), "fault\n").unwrap();
+    let out = faulted(&ord, "index-done", &["save", "-m", "fault"])
         .output()
         .unwrap();
-    assert_exited_at(&sor, &out, "index-done");
-    assert!(git(&sor, ["ls-files", "--error-unmatch", "fault.txt"])
+    assert_exited_at(&ord, &out, "index-done");
+    assert!(git(&ord, ["ls-files", "--error-unmatch", "fault.txt"])
         .status
         .success());
     assert_eq!(
-        git_text(&sor, &["write-tree"]),
-        git_text(&sor, &["rev-parse", "HEAD^{tree}"])
+        git_text(&ord, &["write-tree"]),
+        git_text(&ord, &["rev-parse", "HEAD^{tree}"])
     );
-    recover(&sor);
+    recover(&ord);
 }
 
 #[test]
 fn head_written_exits_after_undoing_a_git_head_move() {
-    let sor = colocated("export-fault-env-head-written");
-    fs::write(sor.work().join("note2.txt"), "second\n").unwrap();
-    ok(sor_command(&sor, &["save", "-m", "second"]));
-    git_ok(&sor, &["checkout", "-q", "-b", "fault-feature", "HEAD~1"]);
-    ok(sor_command(&sor, &["git", "sync"]));
+    let ord = colocated("export-fault-env-head-written");
+    fs::write(ord.work().join("note2.txt"), "second\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "second"]));
+    git_ok(&ord, &["checkout", "-q", "-b", "fault-feature", "HEAD~1"]);
+    ok(ord_command(&ord, &["git", "sync"]));
 
     // Undoing the import of that Git-side HEAD move exports a return to main.
     // An ordinary save on fault-feature now moves fault-feature itself, so it
     // no longer exercises the HEAD write.
-    let out = faulted(&sor, "head-written", &["undo"]).output().unwrap();
-    assert_exited_at(&sor, &out, "head-written");
-    assert_eq!(git_text(&sor, &["symbolic-ref", "HEAD"]), "refs/heads/main");
-    recover(&sor);
+    let out = faulted(&ord, "head-written", &["undo"]).output().unwrap();
+    assert_exited_at(&ord, &out, "head-written");
+    assert_eq!(git_text(&ord, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    recover(&ord);
 }
 
 #[test]
 fn head_written_exits_after_undoing_a_git_head_move_with_autocrlf() {
-    let sor = Sor::new("export-fault-env-head-written-autocrlf");
-    init_git(&sor, "true");
-    ok(sor_command(&sor, &["init"]));
-    fs::write(sor.work().join("note.txt"), "first\n").unwrap();
-    fs::write(sor.work().join("stable.txt"), "stable\n").unwrap();
-    ok(sor_command(&sor, &["save", "-m", "first"]));
-    fs::write(sor.work().join("note.txt"), "first\nsecond\n").unwrap();
-    ok(sor_command(&sor, &["save", "-m", "second"]));
-    git_ok(&sor, &["checkout", "-q", "-b", "fault-feature", "HEAD~1"]);
-    ok(sor_command(&sor, &["git", "sync"]));
+    let ord = OrdHarness::new("export-fault-env-head-written-autocrlf");
+    init_git(&ord, "true");
+    ok(ord_command(&ord, &["init"]));
+    fs::write(ord.work().join("note.txt"), "first\n").unwrap();
+    fs::write(ord.work().join("stable.txt"), "stable\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "first"]));
+    fs::write(ord.work().join("note.txt"), "first\nsecond\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "second"]));
+    git_ok(&ord, &["checkout", "-q", "-b", "fault-feature", "HEAD~1"]);
+    ok(ord_command(&ord, &["git", "sync"]));
 
     // With Git's Windows Installer default conversion on, importing the HEAD
     // move must record the bytes Git checked out for note.txt without
     // converting unchanged stable.txt. Otherwise the following working-copy
     // snapshot shadows the import and undo never exercises the HEAD write.
-    let out = faulted(&sor, "head-written", &["undo"]).output().unwrap();
-    assert_exited_at(&sor, &out, "head-written");
-    assert_eq!(git_text(&sor, &["symbolic-ref", "HEAD"]), "refs/heads/main");
-    recover(&sor);
+    let out = faulted(&ord, "head-written", &["undo"]).output().unwrap();
+    assert_exited_at(&ord, &out, "head-written");
+    assert_eq!(git_text(&ord, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    recover(&ord);
 }
 
 fn is_pid_seq_tmp(rest: &str) -> bool {
@@ -118,8 +118,8 @@ fn is_pid_seq_tmp(rest: &str) -> bool {
     is_decimal(parts.next()) && is_decimal(parts.next()) && parts.next().is_none()
 }
 
-fn matching_index_temps(sor: &Sor, index_prefix: &str, lock_prefix: &str) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(sor.work().join(".git"))
+fn matching_index_temps(ord: &OrdHarness, index_prefix: &str, lock_prefix: &str) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(ord.work().join(".git"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| {
@@ -136,22 +136,22 @@ fn matching_index_temps(sor: &Sor, index_prefix: &str, lock_prefix: &str) -> Vec
     names
 }
 
-fn ord_index_temps(sor: &Sor) -> Vec<String> {
-    matching_index_temps(sor, "ord-index.", "ord-index-lock.")
+fn ord_index_temps(ord: &OrdHarness) -> Vec<String> {
+    matching_index_temps(ord, "ord-index.", "ord-index-lock.")
 }
 
-fn legacy_sor_index_temps(sor: &Sor) -> Vec<String> {
-    matching_index_temps(sor, "sor-index.", "sor-index-lock.")
+fn legacy_sor_index_temps(ord: &OrdHarness) -> Vec<String> {
+    matching_index_temps(ord, "sor-index.", "sor-index-lock.")
 }
 
-fn assert_interrupted_index_recovery(sor: &Sor, point: &str, expect_temps: bool) {
-    fs::write(sor.work().join("fault.txt"), format!("fault at {point}\n")).unwrap();
-    let out = faulted(sor, point, &["save", "-m", "fault"])
+fn assert_interrupted_index_recovery(ord: &OrdHarness, point: &str, expect_temps: bool) {
+    fs::write(ord.work().join("fault.txt"), format!("fault at {point}\n")).unwrap();
+    let out = faulted(ord, point, &["save", "-m", "fault"])
         .output()
         .unwrap();
-    assert_exited_at(sor, &out, point);
+    assert_exited_at(ord, &out, point);
 
-    let lock = sor.work().join(".git/index.lock");
+    let lock = ord.work().join(".git/index.lock");
     if point == "index-replacement-staged" {
         assert!(!lock.exists(), "the index lock exists before acquisition");
     } else {
@@ -162,14 +162,14 @@ fn assert_interrupted_index_recovery(sor: &Sor, point: &str, expect_temps: bool)
             "the interrupted index lock is not bridge-owned"
         );
     }
-    let temps = ord_index_temps(sor);
+    let temps = ord_index_temps(ord);
     assert_eq!(
         !temps.is_empty(),
         expect_temps,
         "temporary ord-index files after {point}: {temps:?}"
     );
     assert_eq!(
-        legacy_sor_index_temps(sor),
+        legacy_sor_index_temps(ord),
         Vec::<String>::new(),
         "new binary must not create legacy sor-index temporary files after {point}"
     );
@@ -177,7 +177,7 @@ fn assert_interrupted_index_recovery(sor: &Sor, point: &str, expect_temps: bool)
     // Seed leftover legacy sor-index* files and user decoys to verify that
     // recovery removes both current ord-index* and orphaned sor-index* files
     // without touching user-owned decoys.
-    let git_dir = sor.work().join(".git");
+    let git_dir = ord.work().join(".git");
     let legacy = [
         "sor-index.999999.0.tmp",
         "sor-index.999999.0.tmp.lock",
@@ -196,18 +196,18 @@ fn assert_interrupted_index_recovery(sor: &Sor, point: &str, expect_temps: bool)
         fs::write(git_dir.join(name), b"user decoy").unwrap();
     }
 
-    recover(sor);
+    recover(ord);
     assert!(
         !lock.exists(),
         "bridge-owned index.lock survived recovery at {point}"
     );
     assert_eq!(
-        ord_index_temps(sor),
+        ord_index_temps(ord),
         Vec::<String>::new(),
         "temporary ord-index files survived recovery at {point}"
     );
     assert_eq!(
-        legacy_sor_index_temps(sor),
+        legacy_sor_index_temps(ord),
         Vec::<String>::new(),
         "legacy sor-index files survived recovery at {point}"
     );
@@ -222,65 +222,65 @@ fn assert_interrupted_index_recovery(sor: &Sor, point: &str, expect_temps: bool)
 
 #[test]
 fn index_replacement_staged_exit_leaves_only_recoverable_temp_files() {
-    let sor = colocated("export-fault-env-index-staged");
-    assert_interrupted_index_recovery(&sor, "index-replacement-staged", true);
+    let ord = colocated("export-fault-env-index-staged");
+    assert_interrupted_index_recovery(&ord, "index-replacement-staged", true);
 }
 
 #[test]
 fn index_lock_acquired_exit_leaves_owned_lock_and_recovery_removes_it() {
-    let sor = colocated("export-fault-env-index-lock");
-    assert_interrupted_index_recovery(&sor, "index-lock-acquired", true);
+    let ord = colocated("export-fault-env-index-lock");
+    assert_interrupted_index_recovery(&ord, "index-lock-acquired", true);
 }
 
 #[test]
 fn index_renamed_exit_leaves_owned_lock_after_installing_the_index() {
-    let sor = colocated("export-fault-env-index-renamed");
-    assert_interrupted_index_recovery(&sor, "index-renamed", false);
-    assert!(git(&sor, ["ls-files", "--error-unmatch", "fault.txt"])
+    let ord = colocated("export-fault-env-index-renamed");
+    assert_interrupted_index_recovery(&ord, "index-renamed", false);
+    assert!(git(&ord, ["ls-files", "--error-unmatch", "fault.txt"])
         .status
         .success());
 }
 
 #[test]
 fn pause_waits_at_the_point_until_released() {
-    let sor = colocated("export-fault-env-pause");
-    fs::write(sor.work().join("paused.txt"), "paused\n").unwrap();
-    let mut child = faulted(&sor, "marker-written:pause", &["save", "-m", "paused"])
+    let ord = colocated("export-fault-env-pause");
+    fs::write(ord.work().join("paused.txt"), "paused\n").unwrap();
+    let mut child = faulted(&ord, "marker-written:pause", &["save", "-m", "paused"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let reached = sor.dir().join("marker-written.reached");
+    let reached = ord.dir().join("marker-written.reached");
     let start = Instant::now();
     while !reached.exists() {
         assert!(child.try_wait().unwrap().is_none(), "ord exited early");
         assert!(start.elapsed() < CHILD_TIMEOUT, "never reached the marker");
         thread::sleep(Duration::from_millis(10));
     }
-    assert!(sor.work().join(MARKER).is_file());
+    assert!(ord.work().join(MARKER).is_file());
     thread::sleep(Duration::from_millis(100));
     assert!(
         child.try_wait().unwrap().is_none(),
         "the pause did not hold"
     );
-    fs::write(sor.dir().join("marker-written.release"), "").unwrap();
+    fs::write(ord.dir().join("marker-written.release"), "").unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{out:?}");
-    assert!(!sor.work().join(MARKER).exists());
+    assert!(!ord.work().join(MARKER).exists());
 }
 
 #[test]
 fn an_unknown_point_fails_instead_of_running_unfaulted() {
-    let sor = colocated("export-fault-env-unknown");
-    fs::write(sor.work().join("fault.txt"), "fault\n").unwrap();
-    let out = faulted(&sor, "index-finished", &["save", "-m", "fault"])
+    let ord = colocated("export-fault-env-unknown");
+    fs::write(ord.work().join("fault.txt"), "fault\n").unwrap();
+    let out = faulted(&ord, "index-finished", &["save", "-m", "fault"])
         .output()
         .unwrap();
     assert!(!out.status.success(), "{out:?}");
     assert_ne!(out.status.code(), Some(FAULT_EXIT));
     assert!(String::from_utf8_lossy(&out.stderr).contains("ORD_TEST_FAULT"));
-    recover(&sor);
+    recover(&ord);
 }
 
 #[test]

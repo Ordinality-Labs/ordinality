@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pqvcs_server_core::hosted_exit::{
+use pqvcs_server_hosted::hosted_exit::{
     evaluate_exit_access, BackupKeyErasure, CustodyCopyLedger, ExitAccess, HostedCopyClass,
     TrustedServiceTime,
 };

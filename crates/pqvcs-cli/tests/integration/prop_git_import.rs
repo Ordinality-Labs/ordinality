@@ -24,31 +24,31 @@ use proptest::prelude::*;
 
 use crate::cli_git_colocate::{ok, GitProbe};
 use crate::common::git::git_stdin;
-use crate::common::{self, checked, Rng, Sor};
+use crate::common::{self, checked, OrdHarness, Rng};
 use crate::git_common::{git, init_git};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
-fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
-    checked(git(sor, args), "git", args)
+fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
+    checked(git(ord, args), "git", args)
 }
 
-fn git_text(sor: &Sor, args: &[&str]) -> String {
-    String::from_utf8(git_ok(sor, args).trim_ascii_end().to_vec()).unwrap()
+fn git_text(ord: &OrdHarness, args: &[&str]) -> String {
+    String::from_utf8(git_ok(ord, args).trim_ascii_end().to_vec()).unwrap()
 }
 
-fn write_worktree(sor: &Sor, path: &str, bytes: &[u8]) {
-    let path = sor.work().join(path);
+fn write_worktree(ord: &OrdHarness, path: &str, bytes: &[u8]) {
+    let path = ord.work().join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, bytes).unwrap();
 }
 
-fn head_hex(sor: &Sor) -> String {
-    git_text(sor, &["rev-parse", "--verify", "HEAD"])
+fn head_hex(ord: &OrdHarness) -> String {
+    git_text(ord, &["rev-parse", "--verify", "HEAD"])
 }
 
-fn current_branch(sor: &Sor) -> Option<String> {
-    let out = git(sor, ["symbolic-ref", "-q", "--short", "HEAD"]);
+fn current_branch(ord: &OrdHarness) -> Option<String> {
+    let out = git(ord, ["symbolic-ref", "-q", "--short", "HEAD"]);
     (out.status.success()).then(|| String::from_utf8(out.stdout.trim_ascii_end().to_vec()).unwrap())
 }
 
@@ -69,7 +69,7 @@ impl History {
         }
     }
 
-    fn commit_file(&mut self, sor: &Sor, label: &str) {
+    fn commit_file(&mut self, ord: &OrdHarness, label: &str) {
         self.counter += 1;
         let n = self.counter;
         let path = if n.is_multiple_of(3) {
@@ -78,26 +78,26 @@ impl History {
             format!("file-{n}.txt")
         };
         write_worktree(
-            sor,
+            ord,
             &path,
             format!("{label} {n} {:016x}\n", self.rng.next_u64()).as_bytes(),
         );
-        git_ok(sor, &["add", "--", &path]);
-        git_ok(sor, &["commit", "-q", "-m", &format!("{label} {n}")]);
-        let head = head_hex(sor);
+        git_ok(ord, &["add", "--", &path]);
+        git_ok(ord, &["commit", "-q", "-m", &format!("{label} {n}")]);
+        let head = head_hex(ord);
         self.commits.push(head);
     }
 
-    fn amend(&mut self, sor: &Sor, label: &str) {
+    fn amend(&mut self, ord: &OrdHarness, label: &str) {
         if self.rng.below_u64(2) == 0 {
             self.counter += 1;
             let n = self.counter;
             let path = format!("amend-{n}.txt");
-            write_worktree(sor, &path, format!("{label} {n}\n").as_bytes());
-            git_ok(sor, &["add", "--", &path]);
+            write_worktree(ord, &path, format!("{label} {n}\n").as_bytes());
+            git_ok(ord, &["add", "--", &path]);
         }
         git_ok(
-            sor,
+            ord,
             &[
                 "commit",
                 "--amend",
@@ -107,60 +107,60 @@ impl History {
                 &format!("{label} amend"),
             ],
         );
-        let head = head_hex(sor);
+        let head = head_hex(ord);
         self.commits.push(head);
     }
 
-    fn commit_special(&mut self, sor: &Sor) {
+    fn commit_special(&mut self, ord: &OrdHarness) {
         self.counter += 1;
         let n = self.counter;
         let script = format!("tool-{n}.sh");
-        write_worktree(sor, &script, b"#!/bin/sh\necho special\n");
-        git_ok(sor, &["add", "--", &script]);
-        git_ok(sor, &["update-index", "--chmod=+x", &script]);
+        write_worktree(ord, &script, b"#!/bin/sh\necho special\n");
+        git_ok(ord, &["add", "--", &script]);
+        git_ok(ord, &["update-index", "--chmod=+x", &script]);
 
-        let blob = git_stdin(sor, ["hash-object", "-w", "--stdin"], b"foreign bytes\n");
+        let blob = git_stdin(ord, ["hash-object", "-w", "--stdin"], b"foreign bytes\n");
         let blob = checked(blob, "git", &["hash-object"]);
         let blob = String::from_utf8(blob.trim_ascii_end().to_vec()).unwrap();
-        let link_blob = git_stdin(sor, ["hash-object", "-w", "--stdin"], b"target\n");
+        let link_blob = git_stdin(ord, ["hash-object", "-w", "--stdin"], b"target\n");
         let link_blob = checked(link_blob, "git", &["hash-object"]);
         let link_blob = String::from_utf8(link_blob.trim_ascii_end().to_vec()).unwrap();
-        let module = head_hex(sor);
+        let module = head_hex(ord);
         for (mode, id, path) in [
             ("100644", blob.as_str(), format!("docs/ord~1/data-{n}")),
             ("120000", link_blob.as_str(), format!("link-{n}")),
             ("160000", module.as_str(), format!("sub-{n}")),
         ] {
             let cacheinfo = format!("{mode},{id},{path}");
-            git_ok(sor, &["update-index", "--add", "--cacheinfo", &cacheinfo]);
+            git_ok(ord, &["update-index", "--add", "--cacheinfo", &cacheinfo]);
         }
 
         // `git commit` canonicalizes modes it writes from the index. Build the
         // root tree bytes directly for one valid name with the unsupported
         // mode 100600; `zz-` keeps the entry last in Git's sorted tree order.
-        let base_tree = git_text(sor, &["write-tree"]);
-        let mut tree_bytes = git_ok(sor, &["cat-file", "tree", &base_tree]);
+        let base_tree = git_text(ord, &["write-tree"]);
+        let mut tree_bytes = git_ok(ord, &["cat-file", "tree", &base_tree]);
         let odd_name = format!("zz-odd-{n}");
         tree_bytes.extend_from_slice(b"100600 ");
         tree_bytes.extend_from_slice(odd_name.as_bytes());
         tree_bytes.push(0);
         tree_bytes.extend_from_slice(&hex::decode(&blob).unwrap());
         let odd_tree = git_stdin(
-            sor,
+            ord,
             ["hash-object", "-t", "tree", "-w", "--literally", "--stdin"],
             &tree_bytes,
         );
         let odd_tree = checked(odd_tree, "git", &["hash-object"]);
         let odd_tree = String::from_utf8(odd_tree.trim_ascii_end().to_vec()).unwrap();
-        let parent = head_hex(sor);
+        let parent = head_hex(ord);
         let message = format!("special {n}");
         let commit = git_ok(
-            sor,
+            ord,
             &["commit-tree", &odd_tree, "-p", &parent, "-m", &message],
         );
         let commit = String::from_utf8(commit.trim_ascii_end().to_vec()).unwrap();
-        git_ok(sor, &["update-ref", "HEAD", &commit]);
-        git_ok(sor, &["reset", "-q", "--hard", "HEAD"]);
+        git_ok(ord, &["update-ref", "HEAD", &commit]);
+        git_ok(ord, &["reset", "-q", "--hard", "HEAD"]);
         self.commits.push(commit);
     }
 
@@ -174,20 +174,20 @@ impl History {
         }
     }
 
-    fn move_branch(&mut self, sor: &Sor) {
+    fn move_branch(&mut self, ord: &OrdHarness) {
         let names = ["topic", "side", "alt"];
         let branch = names[self.rng.below_u64(names.len() as u64) as usize].to_owned();
         let target = self.choose_target();
-        if current_branch(sor).as_deref() == Some(branch.as_str()) {
-            git_ok(sor, &["reset", "-q", "--hard", &target]);
+        if current_branch(ord).as_deref() == Some(branch.as_str()) {
+            git_ok(ord, &["reset", "-q", "--hard", &target]);
         } else {
-            git_ok(sor, &["branch", "-f", &branch, &target]);
+            git_ok(ord, &["branch", "-f", &branch, &target]);
         }
         self.branches.insert(branch);
     }
 
-    fn delete_branch(&mut self, sor: &Sor) {
-        let current = current_branch(sor);
+    fn delete_branch(&mut self, ord: &OrdHarness) {
+        let current = current_branch(ord);
         let candidates = self
             .branches
             .iter()
@@ -198,25 +198,25 @@ impl History {
             return;
         }
         let victim = candidates[self.rng.below_u64(candidates.len() as u64) as usize].clone();
-        git_ok(sor, &["branch", "-q", "-D", &victim]);
+        git_ok(ord, &["branch", "-q", "-D", &victim]);
         self.branches.remove(&victim);
     }
 
-    fn checkout(&mut self, sor: &Sor) {
+    fn checkout(&mut self, ord: &OrdHarness) {
         let target = self.choose_target();
-        git_ok(sor, &["checkout", "-q", &target]);
+        git_ok(ord, &["checkout", "-q", &target]);
     }
 
-    fn reset(&mut self, sor: &Sor) {
+    fn reset(&mut self, ord: &OrdHarness) {
         let target = self.choose_target();
-        git_ok(sor, &["reset", "-q", "--hard", &target]);
+        git_ok(ord, &["reset", "-q", "--hard", &target]);
     }
 
-    fn merge(&mut self, sor: &Sor) {
+    fn merge(&mut self, ord: &OrdHarness) {
         let at = self.rng.below_u64(self.branches.len() as u64) as usize;
         let branch = self.branches.iter().nth(at).unwrap().clone();
         git_ok(
-            sor,
+            ord,
             &[
                 "merge",
                 "--no-ff",
@@ -226,53 +226,53 @@ impl History {
                 &branch,
             ],
         );
-        let head = head_hex(sor);
+        let head = head_hex(ord);
         self.commits.push(head);
     }
 }
 
-fn generate_history(sor: &Sor, seed: u64, base: String, setup_tip: String) {
+fn generate_history(ord: &OrdHarness, seed: u64, base: String, setup_tip: String) {
     let exported_setup = setup_tip != base;
     let mut commits = vec![base];
     if !commits.contains(&setup_tip) {
         commits.push(setup_tip.clone());
     }
     let mut h = History::new(seed, commits);
-    git_ok(sor, &["branch", "-f", "topic", "main"]);
+    git_ok(ord, &["branch", "-f", "topic", "main"]);
     h.branches.insert("topic".to_owned());
     if exported_setup && h.rng.below_u64(10) < 7 {
-        git_ok(sor, &["reset", "-q", "--hard", &setup_tip]);
-        h.amend(sor, "exported setup");
+        git_ok(ord, &["reset", "-q", "--hard", &setup_tip]);
+        h.amend(ord, "exported setup");
     }
 
-    h.commit_file(sor, "main line");
+    h.commit_file(ord, "main line");
     if h.rng.below_u64(10) < 8 {
-        git_ok(sor, &["checkout", "-q", "topic"]);
+        git_ok(ord, &["checkout", "-q", "topic"]);
     }
-    h.commit_file(sor, "branch line");
+    h.commit_file(ord, "branch line");
     if h.rng.below_u64(2) == 0 {
-        h.amend(sor, "branch line");
+        h.amend(ord, "branch line");
     }
     if h.rng.below_u64(10) < 7 {
-        if current_branch(sor).as_deref() == Some("topic") && h.rng.below_u64(2) == 0 {
-            git_ok(sor, &["checkout", "-q", "main"]);
+        if current_branch(ord).as_deref() == Some("topic") && h.rng.below_u64(2) == 0 {
+            git_ok(ord, &["checkout", "-q", "main"]);
         }
-        h.merge(sor);
+        h.merge(ord);
     }
-    h.move_branch(sor);
-    h.reset(sor);
-    h.checkout(sor);
+    h.move_branch(ord);
+    h.reset(ord);
+    h.checkout(ord);
     match h.rng.below_u64(100) {
-        0..=29 => h.commit_file(sor, "final"),
-        30..=49 => h.amend(sor, "final"),
-        50..=74 => h.commit_special(sor),
-        _ => h.commit_file(sor, "final"),
+        0..=29 => h.commit_file(ord, "final"),
+        30..=49 => h.amend(ord, "final"),
+        50..=74 => h.commit_special(ord),
+        _ => h.commit_file(ord, "final"),
     }
     if h.rng.below_u64(100) < 35 {
-        h.move_branch(sor);
+        h.move_branch(ord);
     }
     if h.rng.below_u64(100) < 25 {
-        h.delete_branch(sor);
+        h.delete_branch(ord);
     }
 }
 
@@ -283,9 +283,9 @@ struct Freeze {
     head: String,
 }
 
-fn object_catalog(sor: &Sor) -> BTreeMap<String, String> {
+fn object_catalog(ord: &OrdHarness) -> BTreeMap<String, String> {
     let out = git_ok(
-        sor,
+        ord,
         &[
             "cat-file",
             "--batch-all-objects",
@@ -302,8 +302,8 @@ fn object_catalog(sor: &Sor) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn freeze(sor: &Sor) -> Freeze {
-    let refs = git_ok(sor, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+fn freeze(ord: &OrdHarness) -> Freeze {
+    let refs = git_ok(ord, &["for-each-ref", "--format=%(refname) %(objectname)"]);
     let refs = String::from_utf8(refs)
         .unwrap()
         .lines()
@@ -312,18 +312,18 @@ fn freeze(sor: &Sor) -> Freeze {
                 .map(|(name, id)| (name.to_owned(), id.to_owned()))
         })
         .collect();
-    let head = fs::read_to_string(sor.work().join(".git/HEAD"))
+    let head = fs::read_to_string(ord.work().join(".git/HEAD"))
         .unwrap()
         .trim_end()
         .to_owned();
     Freeze {
-        objects: object_catalog(sor),
+        objects: object_catalog(ord),
         refs,
         head,
     }
 }
 
-fn cat_file_batch(sor: &Sor, ids: &BTreeSet<String>) -> HashMap<String, (String, Vec<u8>)> {
+fn cat_file_batch(ord: &OrdHarness, ids: &BTreeSet<String>) -> HashMap<String, (String, Vec<u8>)> {
     if ids.is_empty() {
         return HashMap::new();
     }
@@ -332,7 +332,7 @@ fn cat_file_batch(sor: &Sor, ids: &BTreeSet<String>) -> HashMap<String, (String,
         input.extend_from_slice(id.as_bytes());
         input.push(b'\n');
     }
-    let output = git_stdin(sor, ["cat-file", "--batch"], &input);
+    let output = git_stdin(ord, ["cat-file", "--batch"], &input);
     let output = checked(output, "git", &["cat-file", "--batch"]);
     let mut cursor = 0usize;
     let mut out = HashMap::new();
@@ -372,13 +372,13 @@ struct Oracle {
     objects: HashMap<String, (String, Vec<u8>)>,
 }
 
-fn commit_graph(sor: &Sor, freeze: &Freeze) -> BTreeMap<String, Vec<String>> {
+fn commit_graph(ord: &OrdHarness, freeze: &Freeze) -> BTreeMap<String, Vec<String>> {
     let mut tips: BTreeSet<String> = freeze.refs.values().cloned().collect();
-    tips.insert(git_text(sor, &["rev-parse", "--verify", "HEAD"]));
+    tips.insert(git_text(ord, &["rev-parse", "--verify", "HEAD"]));
     let mut args = vec!["rev-list", "--parents"];
     let tip_refs: Vec<&str> = tips.iter().map(String::as_str).collect();
     args.extend(tip_refs);
-    let out = git_ok(sor, &args);
+    let out = git_ok(ord, &args);
     let mut graph = BTreeMap::new();
     for line in String::from_utf8(out).unwrap().lines() {
         let mut parts = line.split_whitespace();
@@ -393,13 +393,13 @@ fn commit_graph(sor: &Sor, freeze: &Freeze) -> BTreeMap<String, Vec<String>> {
 }
 
 fn object_oracle(
-    sor: &Sor,
+    ord: &OrdHarness,
     graph: &BTreeMap<String, Vec<String>>,
 ) -> HashMap<String, (String, Vec<u8>)> {
     let mut pending: BTreeSet<String> = graph.keys().cloned().collect();
     let mut objects = HashMap::new();
     while !pending.is_empty() {
-        let batch = cat_file_batch(sor, &pending);
+        let batch = cat_file_batch(ord, &pending);
         pending = BTreeSet::new();
         for (id, (kind, body)) in &batch {
             match kind.as_str() {
@@ -427,9 +427,9 @@ fn object_oracle(
     objects
 }
 
-fn oracle(sor: &Sor, freeze: &Freeze) -> Oracle {
-    let graph = commit_graph(sor, freeze);
-    let objects = object_oracle(sor, &graph);
+fn oracle(ord: &OrdHarness, freeze: &Freeze) -> Oracle {
+    let graph = commit_graph(ord, freeze);
+    let objects = object_oracle(ord, &graph);
     Oracle { graph, objects }
 }
 
@@ -437,8 +437,8 @@ fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
     T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
-fn with_index<T>(sor: &Sor, inspect: impl FnOnce(&Repo, &OpIndex) -> T) -> T {
-    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+fn with_index<T>(ord: &OrdHarness, inspect: impl FnOnce(&Repo, &OpIndex) -> T) -> T {
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, report) = OpIndex::open_read_only(&repo).unwrap();
     assert_eq!(report.unrecovered_tail_bytes, 0);
     inspect(&repo, &idx)
@@ -472,8 +472,8 @@ struct Before {
     wc_first_git: Option<GitId>,
 }
 
-fn before_state(sor: &Sor) -> Before {
-    with_index(sor, |repo, idx| {
+fn before_state(ord: &OrdHarness) -> Before {
+    with_index(ord, |repo, idx| {
         let mut by_git = HashMap::new();
         let mut by_rev = HashMap::new();
         for (_, _, sync) in syncs(repo, idx) {
@@ -513,8 +513,8 @@ struct ImportEvidence {
     ops: usize,
 }
 
-fn import_evidence(sor: &Sor, from: usize) -> ImportEvidence {
-    with_index(sor, |repo, idx| {
+fn import_evidence(ord: &OrdHarness, from: usize) -> ImportEvidence {
+    with_index(ord, |repo, idx| {
         let new: Vec<_> = idx.ops().iter().zip(idx.records()).skip(from).collect();
         let op_types = new.iter().map(|(op, _)| op.op_type).collect::<Vec<_>>();
         assert!(
@@ -632,7 +632,7 @@ fn git_tree_oracle(objects: &HashMap<String, (String, Vec<u8>)>, tree: &GitId) -
     out
 }
 
-fn flatten_sor(
+fn flatten_ord(
     repo: &Repo,
     tree: &ObjectId,
     prefix: &[u8],
@@ -647,7 +647,7 @@ fn flatten_sor(
         path.extend_from_slice(&entry.name);
         out.insert(path.clone(), (entry.kind, entry.target.clone()));
         if entry.kind == EntryKind::Directory {
-            flatten_sor(repo, &entry.target, &path, out);
+            flatten_ord(repo, &entry.target, &path, out);
         }
     }
 }
@@ -663,7 +663,7 @@ fn check_tree(
     prop_assert_eq!(record.foreign_entries(), expected.foreign.as_slice());
 
     let mut actual = BTreeMap::new();
-    flatten_sor(repo, &change.tree, b"", &mut actual);
+    flatten_ord(repo, &change.tree, b"", &mut actual);
     prop_assert_eq!(
         actual.keys().collect::<Vec<_>>(),
         expected.entries.keys().collect::<Vec<_>>()
@@ -704,7 +704,7 @@ fn check_tree(
 }
 
 fn validate_import(
-    sor: &Sor,
+    ord: &OrdHarness,
     before: &Before,
     evidence: &ImportEvidence,
     freeze_before: &Freeze,
@@ -736,7 +736,7 @@ fn validate_import(
         .sync
         .commits
         .iter()
-        .map(|id| with_index(sor, |repo, _| hex_id(&load::<GitCommitRecord>(repo, id).id)))
+        .map(|id| with_index(ord, |repo, _| hex_id(&load::<GitCommitRecord>(repo, id).id)))
         .collect();
     let actual_new_count = actual_new.len();
     prop_assert_eq!(actual_new, expected_new);
@@ -782,16 +782,16 @@ fn validate_import(
         evidence.view.branches().iter().cloned().collect();
     prop_assert_eq!(actual_branches, expected_branches);
 
-    let head_commit = git_text(sor, &["rev-parse", "--verify", "HEAD"]);
+    let head_commit = git_text(ord, &["rev-parse", "--verify", "HEAD"]);
     let head_revision = by_git.get(&git_id(&head_commit)).unwrap();
-    with_index(sor, |repo, _| {
+    with_index(ord, |repo, _| {
         let working: Change = load(repo, &evidence.view.working_copy);
         prop_assert_eq!(working.parents.first(), Some(head_revision));
         let parent: Change = load(repo, head_revision);
         prop_assert_eq!(working.tree, parent.tree);
         Ok::<(), TestCaseError>(())
     })?;
-    let imported: Vec<(GitCommitRecord, Change)> = with_index(sor, |repo, _| {
+    let imported: Vec<(GitCommitRecord, Change)> = with_index(ord, |repo, _| {
         evidence
             .sync
             .commits
@@ -881,64 +881,64 @@ fn validate_import(
         latest.insert(change.id, revision_id.clone());
         known_ids.insert(change.id);
 
-        with_index(sor, |repo, _| check_tree(repo, change, record, oracle))?;
+        with_index(ord, |repo, _| check_tree(repo, change, record, oracle))?;
     }
     Ok(())
 }
 
-fn run_sor(probe: &GitProbe, sor: &Sor, args: &[&str]) {
-    ok(probe.command(sor, args));
+fn run_ord(probe: &GitProbe, ord: &OrdHarness, args: &[&str]) {
+    ok(probe.command(ord, args));
 }
 
-fn run_case(seed: u64, keys: &Sor) -> Result<(), TestCaseError> {
-    let sor = Sor::sharing_keys("git-import-prop", keys);
-    init_git(&sor, "false");
-    git_ok(&sor, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    let probe = GitProbe::new(&sor);
-    run_sor(&probe, &sor, &["init"]);
+fn run_case(seed: u64, keys: &OrdHarness) -> Result<(), TestCaseError> {
+    let ord = OrdHarness::sharing_keys("git-import-prop", keys);
+    init_git(&ord, "false");
+    git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    let probe = GitProbe::new(&ord);
+    run_ord(&probe, &ord, &["init"]);
 
-    write_worktree(&sor, "base.txt", format!("base {seed:016x}\n").as_bytes());
-    git_ok(&sor, &["add", "--", "base.txt"]);
-    git_ok(&sor, &["commit", "-q", "-m", "base"]);
-    let base = head_hex(&sor);
+    write_worktree(&ord, "base.txt", format!("base {seed:016x}\n").as_bytes());
+    git_ok(&ord, &["add", "--", "base.txt"]);
+    git_ok(&ord, &["commit", "-q", "-m", "base"]);
+    let base = head_hex(&ord);
     match seed % 10 {
-        0..=3 => run_sor(&probe, &sor, &["status"]),
-        4..=7 => run_sor(
+        0..=3 => run_ord(&probe, &ord, &["status"]),
+        4..=7 => run_ord(
             &probe,
-            &sor,
+            &ord,
             &["save", "--allow-empty", "-m", "setup export"],
         ),
         _ => {}
     }
 
-    let setup_tip = head_hex(&sor);
-    generate_history(&sor, seed, base, setup_tip);
-    let freeze_before = freeze(&sor);
-    let oracle = oracle(&sor, &freeze_before);
-    let before = before_state(&sor);
+    let setup_tip = head_hex(&ord);
+    generate_history(&ord, seed, base, setup_tip);
+    let freeze_before = freeze(&ord);
+    let oracle = oracle(&ord, &freeze_before);
+    let before = before_state(&ord);
 
-    run_sor(&probe, &sor, &["status"]);
-    let freeze_after = freeze(&sor);
+    run_ord(&probe, &ord, &["status"]);
+    let freeze_after = freeze(&ord);
     prop_assert_eq!(
         &freeze_after,
         &freeze_before,
         "Git changed across import/export"
     );
-    let evidence = import_evidence(&sor, before.ops);
-    validate_import(&sor, &before, &evidence, &freeze_before, &oracle)?;
+    let evidence = import_evidence(&ord, before.ops);
+    validate_import(&ord, &before, &evidence, &freeze_before, &oracle)?;
 
     probe.clear();
     let before_ops = evidence.ops;
-    run_sor(&probe, &sor, &["status"]);
+    run_ord(&probe, &ord, &["status"]);
     prop_assert_eq!(probe.starts(), "", "a no-change command started Git");
-    let after_ops = with_index(&sor, |_, idx| idx.ops().len());
+    let after_ops = with_index(&ord, |_, idx| idx.ops().len());
     prop_assert_eq!(
         after_ops,
         before_ops,
         "a no-change command recorded an operation"
     );
     prop_assert_eq!(
-        freeze(&sor),
+        freeze(&ord),
         freeze_before,
         "Git changed on the no-change command"
     );
@@ -974,7 +974,7 @@ fn import_then_export_changes_nothing_in_git_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let keys = Sor::key_holder("git-import-keys");
+    let keys = OrdHarness::key_holder("git-import-keys");
     common::run_property_shard(
         count,
         IMPORT_SHARD_SEEDS[shard],

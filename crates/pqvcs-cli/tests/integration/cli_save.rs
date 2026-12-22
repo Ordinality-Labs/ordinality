@@ -16,7 +16,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::common::{
     init_repo_with_snapshot as init_repo, inspect, ok_output as ok, set_case_insensitive,
-    write_work as write, Sor,
+    write_work as write, OrdHarness,
 };
 
 fn stdout(out: &Output) -> String {
@@ -35,14 +35,14 @@ fn current_change(repo: &Repo, idx: &OpIndex) -> Change {
     get(repo, &current_view(repo, idx).working_copy)
 }
 
-fn op_types(sor: &Sor) -> Vec<u64> {
-    inspect(sor, |_, idx| {
+fn op_types(ord: &OrdHarness) -> Vec<u64> {
+    inspect(ord, |_, idx| {
         idx.ops().iter().map(|op| op.op_type).collect()
     })
 }
 
-fn save_op_created(sor: &Sor) -> Vec<ObjectId> {
-    inspect(sor, |_, idx| {
+fn save_op_created(ord: &OrdHarness) -> Vec<ObjectId> {
+    inspect(ord, |_, idx| {
         idx.ops()
             .iter()
             .rev()
@@ -76,8 +76,8 @@ fn tree_entry(
     }
 }
 
-fn saved_description_and_child(sor: &Sor) -> (Change, Change, View) {
-    inspect(sor, |repo, idx| {
+fn saved_description_and_child(ord: &OrdHarness) -> (Change, Change, View) {
+    inspect(ord, |repo, idx| {
         let created = idx
             .ops()
             .iter()
@@ -93,16 +93,16 @@ fn saved_description_and_child(sor: &Sor) -> (Change, Change, View) {
     })
 }
 
-fn open_write(sor: &Sor) -> (Repo, OpIndex, pqvcs_cli::keys::Signer) {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+fn open_write(ord: &OrdHarness) -> (Repo, OpIndex, pqvcs_cli::keys::Signer) {
+    let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = KeyStore::file(sor.key_dir());
+    let key_store = KeyStore::file(ord.key_dir());
     let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
     (repo, idx, signer)
 }
 
-fn put_main_elsewhere(sor: &Sor, main: ObjectId) {
-    let (repo, mut idx, signer) = open_write(sor);
+fn put_main_elsewhere(ord: &OrdHarness, main: ObjectId) {
+    let (repo, mut idx, signer) = open_write(ord);
     let view = current_view(&repo, &idx);
     let current: Change = get(&repo, &view.working_copy);
     let revision = repo
@@ -133,8 +133,8 @@ fn put_main_elsewhere(sor: &Sor, main: ObjectId) {
     .unwrap();
 }
 
-fn set_size_limit_zero(sor: &Sor) {
-    let path = sor.work().join(".ord/config");
+fn set_size_limit_zero(ord: &OrdHarness) {
+    let path = ord.work().join(".ord/config");
     let text = fs::read_to_string(&path).unwrap();
     fs::write(
         path,
@@ -143,8 +143,8 @@ fn set_size_limit_zero(sor: &Sor) {
     .unwrap();
 }
 
-fn config_path_exists(sor: &Sor, path: &str) -> bool {
-    inspect(sor, |repo, idx| {
+fn config_path_exists(ord: &OrdHarness, path: &str) -> bool {
+    inspect(ord, |repo, idx| {
         let change = current_change(repo, idx);
         tree_entry(repo, &change.tree, path).is_some()
     })
@@ -152,10 +152,10 @@ fn config_path_exists(sor: &Sor, path: &str) -> bool {
 
 #[test]
 fn save_records_two_revisions_description_main_and_escaped_output() {
-    let sor = Sor::new("save-two-revisions");
-    init_repo(&sor);
-    write(&sor, "a.txt", b"one");
-    let out = ok(sor.run(["save", "-m", "first\nmessage"]));
+    let ord = OrdHarness::new("save-two-revisions");
+    init_repo(&ord);
+    write(&ord, "a.txt", b"one");
+    let out = ok(ord.run(["save", "-m", "first\nmessage"]));
     let text = stdout(&out);
     assert!(text.starts_with("saved "), "{text}");
     assert!(text.ends_with(": first\\x0amessage\n"), "{text}");
@@ -168,126 +168,126 @@ fn save_records_two_revisions_description_main_and_escaped_output() {
     assert_eq!(id.len(), 32);
     assert!(id.bytes().all(|b| (b'k'..=b'z').contains(&b)));
 
-    let types = op_types(&sor);
+    let types = op_types(&ord);
     assert_eq!(types, [op_type::INIT, op_type::SNAPSHOT, op_type::SAVE]);
-    let (described, child, view) = saved_description_and_child(&sor);
+    let (described, child, view) = saved_description_and_child(&ord);
     assert_eq!(described.description, b"first\nmessage");
     assert_eq!(described.predecessors.len(), 1);
-    assert_eq!(child.parents, save_op_created(&sor)[..1]);
+    assert_eq!(child.parents, save_op_created(&ord)[..1]);
     assert!(child.predecessors.is_empty());
     assert!(child.description.is_empty());
     assert_eq!(child.tree, described.tree);
-    assert_eq!(view.working_copy, save_op_created(&sor)[1]);
-    assert_eq!(view.branch(b"main"), Some(&save_op_created(&sor)[0]));
+    assert_eq!(view.working_copy, save_op_created(&ord)[1]);
+    assert_eq!(view.branch(b"main"), Some(&save_op_created(&ord)[0]));
 }
 
 #[test]
 fn save_moves_main_when_it_points_at_the_parent() {
-    let sor = Sor::new("save-main-follows");
-    init_repo(&sor);
-    write(&sor, "a", b"one");
-    ok(sor.run(["save", "-m", "one"]));
-    let first = save_op_created(&sor)[0].clone();
-    write(&sor, "a", b"two");
-    ok(sor.run(["save", "-m", "two"]));
-    let second = save_op_created(&sor)[0].clone();
+    let ord = OrdHarness::new("save-main-follows");
+    init_repo(&ord);
+    write(&ord, "a", b"one");
+    ok(ord.run(["save", "-m", "one"]));
+    let first = save_op_created(&ord)[0].clone();
+    write(&ord, "a", b"two");
+    ok(ord.run(["save", "-m", "two"]));
+    let second = save_op_created(&ord)[0].clone();
     assert_ne!(first, second);
-    inspect(&sor, |repo, idx| {
+    inspect(&ord, |repo, idx| {
         assert_eq!(current_view(repo, idx).branch(b"main"), Some(&second));
     });
 }
 
 #[test]
 fn save_leaves_main_when_it_points_elsewhere() {
-    let sor = Sor::new("save-main-stays");
-    init_repo(&sor);
-    write(&sor, "a", b"one");
-    ok(sor.run(["save", "-m", "one"]));
-    let first = save_op_created(&sor)[0].clone();
-    write(&sor, "a", b"two");
-    ok(sor.run(["save", "-m", "two"]));
-    put_main_elsewhere(&sor, first.clone());
-    write(&sor, "a", b"three");
-    ok(sor.run(["save", "-m", "three"]));
-    inspect(&sor, |repo, idx| {
+    let ord = OrdHarness::new("save-main-stays");
+    init_repo(&ord);
+    write(&ord, "a", b"one");
+    ok(ord.run(["save", "-m", "one"]));
+    let first = save_op_created(&ord)[0].clone();
+    write(&ord, "a", b"two");
+    ok(ord.run(["save", "-m", "two"]));
+    put_main_elsewhere(&ord, first.clone());
+    write(&ord, "a", b"three");
+    ok(ord.run(["save", "-m", "three"]));
+    inspect(&ord, |repo, idx| {
         assert_eq!(current_view(repo, idx).branch(b"main"), Some(&first));
     });
 }
 
 #[test]
 fn nothing_to_save_and_allow_empty() {
-    let sor = Sor::new("save-empty");
-    init_repo(&sor);
-    let out = sor.run(["save", "-m", "nothing"]);
+    let ord = OrdHarness::new("save-empty");
+    init_repo(&ord);
+    let out = ord.run(["save", "-m", "nothing"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("nothing to save"));
-    assert_eq!(op_types(&sor), [op_type::INIT]);
+    assert_eq!(op_types(&ord), [op_type::INIT]);
 
-    ok(sor.run(["save", "--allow-empty", "-m", "empty"]));
-    assert_eq!(op_types(&sor), [op_type::INIT, op_type::SAVE]);
-    let (described, child, _) = saved_description_and_child(&sor);
+    ok(ord.run(["save", "--allow-empty", "-m", "empty"]));
+    assert_eq!(op_types(&ord), [op_type::INIT, op_type::SAVE]);
+    let (described, child, _) = saved_description_and_child(&ord);
     assert_eq!(described.description, b"empty");
     assert!(described.parents.is_empty());
     assert_eq!(child.tree, described.tree);
 
-    let before = op_types(&sor).len();
-    let out = sor.run(["save", "-m", "again"]);
+    let before = op_types(&ord).len();
+    let out = ord.run(["save", "-m", "again"]);
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(op_types(&sor).len(), before);
+    assert_eq!(op_types(&ord).len(), before);
 }
 
 #[test]
 fn include_adds_a_large_file_and_tracked_growth_needs_no_include() {
-    let sor = Sor::new("save-include-large");
-    init_repo(&sor);
+    let ord = OrdHarness::new("save-include-large");
+    init_repo(&ord);
     let big = vec![7u8; 2 * 1024 * 1024];
-    write(&sor, "big.bin", &big);
-    let out = sor.run(["save", "-m", "skipped"]);
+    write(&ord, "big.bin", &big);
+    let out = ord.run(["save", "-m", "skipped"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(!config_path_exists(&sor, "big.bin"));
+    assert!(!config_path_exists(&ord, "big.bin"));
 
-    ok(sor.run(["save", "--include", "big.bin", "-m", "big"]));
-    assert!(config_path_exists(&sor, "big.bin"));
+    ok(ord.run(["save", "--include", "big.bin", "-m", "big"]));
+    assert!(config_path_exists(&ord, "big.bin"));
 
     let bigger = vec![8u8; 2 * 1024 * 1024 + 1];
-    write(&sor, "big.bin", &bigger);
-    ok(sor.run(["save", "-m", "bigger"]));
-    assert!(config_path_exists(&sor, "big.bin"));
+    write(&ord, "big.bin", &bigger);
+    ok(ord.run(["save", "-m", "bigger"]));
+    assert!(config_path_exists(&ord, "big.bin"));
 }
 
 #[test]
 fn zero_size_limit_adds_a_large_file_without_include() {
-    let sor = Sor::new("save-limit-zero");
-    init_repo(&sor);
-    set_size_limit_zero(&sor);
-    write(&sor, "big.bin", &vec![9u8; 2 * 1024 * 1024]);
-    ok(sor.run(["save", "-m", "big"]));
-    assert!(config_path_exists(&sor, "big.bin"));
+    let ord = OrdHarness::new("save-limit-zero");
+    init_repo(&ord);
+    set_size_limit_zero(&ord);
+    write(&ord, "big.bin", &vec![9u8; 2 * 1024 * 1024]);
+    ok(ord.run(["save", "-m", "big"]));
+    assert!(config_path_exists(&ord, "big.bin"));
 }
 
 #[test]
 fn include_is_relative_to_the_command_directory() {
-    let sor = Sor::new("save-include-subdir");
-    init_repo(&sor);
-    write(&sor, "dir/big.bin", &vec![5u8; 2 * 1024 * 1024]);
-    let cwd = sor.work().join("dir");
-    ok(sor
+    let ord = OrdHarness::new("save-include-subdir");
+    init_repo(&ord);
+    write(&ord, "dir/big.bin", &vec![5u8; 2 * 1024 * 1024]);
+    let cwd = ord.work().join("dir");
+    ok(ord
         .command_in(&cwd, ["save", "--include", "big.bin", "-m", "big"])
         .output()
         .unwrap());
-    assert!(config_path_exists(&sor, "dir/big.bin"));
+    assert!(config_path_exists(&ord, "dir/big.bin"));
 }
 
 #[test]
 fn include_case_alias_follows_repo_case_sensitivity() {
-    let sor = Sor::new("save-include-case-alias");
-    init_repo(&sor);
+    let ord = OrdHarness::new("save-include-case-alias");
+    init_repo(&ord);
     let big = vec![6u8; 2 * 1024 * 1024];
-    write(&sor, "Big.bin", &big);
-    write(&sor, "Sub/Nested.bin", &big);
+    write(&ord, "Big.bin", &big);
+    write(&ord, "Sub/Nested.bin", &big);
 
-    set_case_insensitive(&sor, false);
-    let out = sor.run([
+    set_case_insensitive(&ord, false);
+    let out = ord.run([
         "save",
         "--include",
         "big.bin",
@@ -297,11 +297,11 @@ fn include_case_alias_follows_repo_case_sensitivity() {
         "miss",
     ]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(!config_path_exists(&sor, "Big.bin"));
-    assert!(!config_path_exists(&sor, "Sub/Nested.bin"));
+    assert!(!config_path_exists(&ord, "Big.bin"));
+    assert!(!config_path_exists(&ord, "Sub/Nested.bin"));
 
-    set_case_insensitive(&sor, true);
-    ok(sor.run([
+    set_case_insensitive(&ord, true);
+    ok(ord.run([
         "save",
         "--include",
         "big.bin",
@@ -310,30 +310,30 @@ fn include_case_alias_follows_repo_case_sensitivity() {
         "-m",
         "hit",
     ]));
-    assert!(config_path_exists(&sor, "Big.bin"));
-    assert!(config_path_exists(&sor, "Sub/Nested.bin"));
+    assert!(config_path_exists(&ord, "Big.bin"));
+    assert!(config_path_exists(&ord, "Sub/Nested.bin"));
 }
 
 #[cfg(windows)]
 #[test]
 fn include_case_alias_works_on_ntfs_by_default() {
-    let sor = Sor::new("save-include-ntfs-case-alias");
-    init_repo(&sor);
+    let ord = OrdHarness::new("save-include-ntfs-case-alias");
+    init_repo(&ord);
     let big = vec![4u8; 2 * 1024 * 1024];
-    write(&sor, "Big.bin", &big);
-    write(&sor, "tracked.txt", b"edit");
+    write(&ord, "Big.bin", &big);
+    write(&ord, "tracked.txt", b"edit");
 
-    ok(sor.run(["save", "--include", "big.bin", "-m", "big"]));
-    assert!(config_path_exists(&sor, "Big.bin"));
-    assert!(config_path_exists(&sor, "tracked.txt"));
+    ok(ord.run(["save", "--include", "big.bin", "-m", "big"]));
+    assert!(config_path_exists(&ord, "Big.bin"));
+    assert!(config_path_exists(&ord, "tracked.txt"));
 
-    write(&sor, "Sub/Other.bin", &big);
-    let abs_other = sor
+    write(&ord, "Sub/Other.bin", &big);
+    let abs_other = ord
         .work()
         .join("sub")
         .join("other.bin")
         .to_string_lossy()
         .to_lowercase();
-    ok(sor.run(["save", "--include", &abs_other, "-m", "abs-big"]));
-    assert!(config_path_exists(&sor, "Sub/Other.bin"));
+    ok(ord.run(["save", "--include", &abs_other, "-m", "abs-big"]));
+    assert!(config_path_exists(&ord, "Sub/Other.bin"));
 }

@@ -27,3 +27,5 @@ pub(crate) const MAX_ATTRIBUTES_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const MAX_BRIDGE_CONFIG_BYTES: u64 = 1024 * 1024;
 /// Maximum size for `.ord/git/export-pending`.
 pub(crate) const MAX_EXPORT_MARKER_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum size for `.ord/git/mapping-cache`.
+pub(crate) const MAX_MAPPING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
