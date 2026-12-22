@@ -6,7 +6,7 @@
 
 use std::{error::Error, fmt};
 
-use pqvcs_server_core::error::StorageFailure;
+use pqvcs_server_error::StorageFailure;
 
 use crate::pool::{DurableTx, PooledClient};
 use crate::{sha384, PgHostedStore, CORRUPT, MAX_ID_BYTES, MAX_RECORD_BYTES};

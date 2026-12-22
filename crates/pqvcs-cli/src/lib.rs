@@ -35,6 +35,7 @@ pub mod proof;
 pub mod protected_compose;
 pub mod repo;
 pub mod revset;
+pub(crate) mod temp_name;
 pub mod trust;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_env {

@@ -147,8 +147,9 @@ and Git colocation.
   not hardware-backed keys.
 - `pqvcs-sign` signatures do not yet have a witnessed transparency log, trusted
   timestamp, revocation mechanism, or completeness proof.
-- The default composite profile is not represented as CNSA 2.0 compliant, and
-  no FIPS-validated build or cryptographic certification is offered.
+- Neither the default composite profile nor the strict ML-DSA-87 profile is
+  represented as CNSA 2.0 compliant, and no FIPS-validated build or
+  cryptographic certification is offered.
 - macOS is not a supported platform for native local CLI builds in this
   preview. Linux and Windows-specific behavior is implemented, and macOS
   evaluators can run the Linux CLI inside the evaluation container below, but
