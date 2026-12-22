@@ -1,0 +1,82 @@
+name: Bug report
+description: Report a bug in Ordinality (early developer preview)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Early developer preview:** Ordinality is a local-first early developer
+        preview with no server, daemon, or multi-user landing service. File
+        formats are drafts and are not frozen.
+
+        **Security vulnerabilities:** Do **not** open a public issue for a
+        security vulnerability. Report it privately through
+        [GitHub Security Advisories](https://github.com/danielrwhitaker/ordinality/security/advisories/new)
+        as described in `SECURITY.md`.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which part of Ordinality is affected?
+      options:
+        - ord CLI (local history / commands)
+        - Git colocation / bridge
+        - pqvcs-sign / actions/sign
+        - pqvcs-kernel / pqvcs-keystore
+        - Build / CI / validation scripts (scripts/check.sh, scripts/check.ps1)
+        - Documentation / community files
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      description: Note that macOS is not a supported platform for the local CLI in this preview.
+      options:
+        - Linux
+        - Windows
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit SHA or version output
+      description: Paste `git rev-parse --short HEAD` or `ord version --json` output.
+      placeholder: "e.g., 2290fcf"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands or repository state needed to trigger the bug.
+      placeholder: |
+        1. Run `ord init`
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. actual behavior
+      description: Describe what you expected to happen and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output or logs
+      description: Paste relevant terminal output with secrets, private keys, and personal file paths removed.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: This is not a security vulnerability (security reports belong in GitHub Security Advisories).
+          required: true
+        - label: I removed secrets, private keys, and personal paths from any pasted output.
+          required: true
