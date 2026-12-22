@@ -3,460 +3,863 @@
 <head>
   <meta charset="utf-8">
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
-  <title>Ordinality — Local-First Workbench</title>
-  <link href="https://fonts.googleapis.com" rel="preconnect">
-  <link crossorigin href="https://fonts.gstatic.com" rel="preconnect">
-  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&amp;family=Geist:wght@400;500;600&amp;family=Metrophobic&amp;display=swap" rel="stylesheet">
-  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <title>Ordinality — Engineering Workspace</title>
   <style>
-    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
-    @keyframes dashFlow { to { stroke-dashoffset: -22; } }
-    @keyframes fadeSlide { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
-    .animate-dash { stroke-dasharray: 6 5; animation: dashFlow 1.4s linear infinite; }
-    .animate-fade-slide { animation: fadeSlide 200ms ease-out; }
+    :root {
+      --canvas: #F8FAFC;
+      --panel: #FFFFFF;
+      --hairline: #E2E8F0;
+      --border-strong: #CBD5E1;
+      --ink: #0F172A;
+      --ink-secondary: #334155;
+      --ink-muted: #475569;
+      --ink-subtle: #64748B;
+      --line-num: #94A3B8;
+      --cobalt: #2151DA;
+      --cobalt-tint: #EFF6FF;
+      --cobalt-border: #BFDBFE;
+      --add-bg: #F0FDF4;
+      --add-fg: #166534;
+      --add-num: #16A34A;
+      --del-bg: #FEF2F2;
+      --del-fg: #991B1B;
+      --del-num: #DC2626;
+      --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      min-height: 100vh;
+      background-color: var(--canvas);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 14px;
+    }
+
+    button,
+    input,
+    select {
+      font-family: inherit;
+    }
+
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    [tabindex]:focus-visible {
+      outline: 2px solid var(--cobalt);
+      outline-offset: 1px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    /* Main 1280px Direct-Manipulation Workspace Container */
+    .workspace-shell {
+      width: 100%;
+      max-width: 1252px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    /* 1. Top Command Bar */
+    .top-bar {
+      width: 100%;
+      height: 48px;
+      background: var(--panel);
+      border: 1px solid var(--hairline);
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .top-bar-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-shrink: 0;
+    }
+
+    .wordmark {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+      text-decoration: none;
+    }
+
+    .wordmark-mark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      border: 1px solid var(--ink);
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 1;
+    }
+
+    .divider-v {
+      width: 1px;
+      height: 16px;
+      background: var(--hairline);
+    }
+
+    .repo-selector {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: var(--canvas);
+      border: 1px solid var(--hairline);
+      color: var(--ink);
+      padding: 5px 28px 5px 10px;
+      cursor: pointer;
+    }
+
+    .repo-selector:focus {
+      outline: none;
+      border-color: var(--cobalt);
+    }
+
+    .command-palette {
+      flex: 1;
+      max-width: 620px;
+      display: flex;
+      align-items: center;
+    }
+
+    .command-palette-wrap {
+      position: relative;
+      width: 100%;
+      display: flex;
+      align-items: center;
+    }
+
+    .command-input {
+      width: 100%;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: var(--canvas);
+      border: 1px solid var(--hairline);
+      color: var(--ink);
+      padding: 6px 64px 6px 12px;
+    }
+
+    .command-input:focus {
+      outline: none;
+      border-color: var(--cobalt);
+    }
+
+    .command-run-btn {
+      position: absolute;
+      right: 4px;
+      padding: 3px 10px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      background: var(--panel);
+      border: 1px solid var(--hairline);
+      color: var(--ink);
+      cursor: pointer;
+    }
+
+    .command-run-btn:hover {
+      border-color: var(--cobalt);
+      color: var(--cobalt);
+    }
+
+    /* 2. Upper Split Pane (300px Working Copy + 940px Diff & Command Output) */
+    .upper-split-pane {
+      width: 100%;
+      display: flex;
+      gap: 12px;
+      align-items: stretch;
+    }
+
+    .file-tree-panel {
+      width: 300px;
+      flex-shrink: 0;
+      background: var(--panel);
+      border: 1px solid var(--hairline);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .panel-header {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--hairline);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .section-heading {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-muted);
+    }
+
+    .staged-counter {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--cobalt);
+      font-weight: 500;
+    }
+
+    .file-tree-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .file-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      cursor: pointer;
+      background: var(--panel);
+      border-bottom: 1px solid var(--hairline);
+      border-left: 2px solid transparent;
+      gap: 8px;
+    }
+
+    .file-row:hover {
+      background: var(--canvas);
+    }
+
+    .file-row.is-selected {
+      background: var(--canvas);
+      border-left-color: var(--cobalt);
+    }
+
+    .file-row-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .stage-checkbox {
+      width: 14px;
+      height: 14px;
+      margin: 0;
+      accent-color: var(--cobalt);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .file-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--ink-secondary);
+    }
+
+    .file-row.is-selected .file-name {
+      color: var(--ink);
+      font-weight: 500;
+    }
+
+    .file-badge {
+      flex-shrink: 0;
+      padding: 1px 6px;
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      background: var(--canvas);
+      color: var(--ink-subtle);
+      border: 1px solid var(--hairline);
+    }
+
+    .file-badge.is-staged {
+      background: var(--cobalt-tint);
+      color: var(--cobalt);
+      border-color: var(--cobalt-border);
+    }
+
+    .file-badge.is-reverted {
+      background: var(--del-bg);
+      color: var(--del-fg);
+      border-color: #FECACA;
+    }
+
+    .file-tree-footer {
+      margin-top: auto;
+      padding: 8px 12px;
+      border-top: 1px solid var(--hairline);
+      background: var(--canvas);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Right Diff & Command Pane */
+    .diff-command-pane {
+      flex: 1;
+      min-width: 0;
+      background: var(--panel);
+      border: 1px solid var(--hairline);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .ord-verb-toolbar {
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--hairline);
+      background: var(--canvas);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .verb-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .ord-verb-btn {
+      padding: 4px 10px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: var(--panel);
+      color: var(--ink);
+      border: 1px solid var(--hairline);
+      cursor: pointer;
+    }
+
+    .ord-verb-btn:hover {
+      border-color: var(--cobalt);
+    }
+
+    .ord-verb-btn.is-active {
+      background: var(--cobalt);
+      color: var(--panel);
+      border-color: var(--cobalt);
+    }
+
+    .active-file-label {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+
+    /* Unified Diff View */
+    .unified-diff-view {
+      flex: 1;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .hunk-block + .hunk-block {
+      border-top: 1px solid var(--hairline);
+    }
+
+    .hunk-header {
+      padding: 6px 12px;
+      background: var(--canvas);
+      border-bottom: 1px solid var(--hairline);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .hunk-header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .hunk-range {
+      color: var(--ink-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .hunk-status-pill {
+      padding: 1px 6px;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      border: 1px solid var(--hairline);
+      background: var(--panel);
+      color: var(--ink-subtle);
+      flex-shrink: 0;
+    }
+
+    .hunk-status-pill.is-staged {
+      background: var(--cobalt-tint);
+      color: var(--cobalt);
+      border-color: var(--cobalt-border);
+    }
+
+    .hunk-status-pill.is-reverted {
+      background: var(--del-bg);
+      color: var(--del-fg);
+      border-color: #FECACA;
+    }
+
+    .hunk-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .btn-hunk {
+      padding: 2px 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: var(--panel);
+      cursor: pointer;
+    }
+
+    .btn-hunk:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-hunk-stage {
+      border: 1px solid var(--cobalt);
+      color: var(--cobalt);
+    }
+
+    .btn-hunk-stage:hover:not(:disabled),
+    .btn-hunk-stage.is-staged {
+      background: var(--cobalt);
+      color: var(--panel);
+    }
+
+    .btn-hunk-revert {
+      border: 1px solid var(--hairline);
+      color: var(--ink);
+    }
+
+    .btn-hunk-revert:hover {
+      border-color: var(--ink);
+    }
+
+    .diff-lines {
+      line-height: 24px;
+    }
+
+    .diff-lines.is-reverted {
+      opacity: 0.55;
+      text-decoration: line-through;
+    }
+
+    .diff-line {
+      display: flex;
+      padding: 0 12px;
+      white-space: pre;
+    }
+
+    .diff-line-ctx {
+      background: var(--panel);
+      color: var(--ink-secondary);
+    }
+
+    .diff-line-add {
+      background: var(--add-bg);
+      color: var(--add-fg);
+    }
+
+    .diff-line-del {
+      background: var(--del-bg);
+      color: var(--del-fg);
+    }
+
+    .line-num {
+      width: 36px;
+      flex-shrink: 0;
+      color: var(--line-num);
+      user-select: none;
+    }
+
+    .line-num.is-add {
+      color: var(--add-num);
+    }
+
+    .line-num.is-del {
+      color: var(--del-num);
+    }
+
+    .line-code {
+      flex: 1;
+      min-width: 0;
+    }
+
+    /* Live Command Output Strip */
+    .command-output-panel {
+      border-top: 1px solid var(--hairline);
+      background: var(--canvas);
+      padding: 8px 12px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .command-output-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--ink-subtle);
+      margin-bottom: 4px;
+    }
+
+    .cmd-status-code {
+      color: var(--add-num);
+      font-weight: 500;
+    }
+
+    .cmd-status-code.is-error {
+      color: var(--del-num);
+    }
+
+    .command-output-pre {
+      margin: 0;
+      color: var(--ink);
+      white-space: pre-wrap;
+      line-height: 1.45;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    /* 3. Bottom Interactive Action Graph & Timeline */
+    .action-graph-timeline {
+      width: 100%;
+      background: var(--panel);
+      border: 1px solid var(--hairline);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .graph-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .selected-revision-summary {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink);
+    }
+
+    .summary-highlight {
+      color: var(--cobalt);
+      font-weight: 600;
+    }
+
+    .svg-dag-container {
+      width: 100%;
+      border: 1px solid var(--hairline);
+      background: var(--canvas);
+      padding: 10px 12px;
+      overflow-x: auto;
+    }
+
+    .dag-svg {
+      display: block;
+      width: 100%;
+      height: 130px;
+      user-select: none;
+    }
+
+    .dag-node {
+      cursor: pointer;
+    }
+
+    .dag-node:focus-visible .dag-dot {
+      stroke: var(--cobalt);
+      stroke-width: 3;
+    }
+
+    .dag-label,
+    .dag-tooltip-text {
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    /* Timeline Scrubber Bar */
+    .timeline-scrubber-bar {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 0 2px;
+    }
+
+    .scrubber-label {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-subtle);
+      flex-shrink: 0;
+    }
+
+    input[type="range"].timeline-scrubber {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      background: transparent;
+      cursor: pointer;
+      margin: 0;
+    }
+
+    input[type="range"].timeline-scrubber::-webkit-slider-runnable-track {
+      height: 4px;
+      background: var(--hairline);
+      border-radius: 2px;
+    }
+
+    input[type="range"].timeline-scrubber::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      background: var(--cobalt);
+      border: 2px solid var(--panel);
+      outline: 1px solid var(--cobalt);
+      border-radius: 2px;
+      margin-top: -5px;
+    }
+
+    input[type="range"].timeline-scrubber::-moz-range-track {
+      height: 4px;
+      background: var(--hairline);
+      border-radius: 2px;
+    }
+
+    input[type="range"].timeline-scrubber::-moz-range-thumb {
+      width: 14px;
+      height: 14px;
+      background: var(--cobalt);
+      border: 2px solid var(--panel);
+      outline: 1px solid var(--cobalt);
+      border-radius: 2px;
+    }
+
+    .scrubber-readout {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--cobalt);
+      flex-shrink: 0;
+      width: 120px;
+      text-align: right;
+    }
   </style>
-  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-  <script id="tailwind-config">
-globalThis.tailwind = globalThis.tailwind || {};
-globalThis.tailwind.config = {
-  darkMode: 'class',
-  theme: {
-    extend: {
-      colors: {
-        'canvas': '#F8FAFC',
-        'panel': '#FFFFFF',
-        'hairline': '#E2E8F0',
-        'ink': '#0F172A',
-        'ink-secondary': '#475569',
-        'ink-muted': '#64748B',
-        'primary': '#2151DA',
-        'on-primary': '#FFFFFF',
-        'primary-hover': '#1D4ED8',
-        'primary-container': '#2151DA',
-        'secondary': '#0039B5',
-        'tertiary': '#3158E0',
-        'accent': '#6989FF',
-        'surface': '#F8FAFC',
-        'on-surface': '#0F172A',
-        'on-surface-variant': '#475569',
-        'surface-container-lowest': '#FFFFFF',
-        'surface-container-low': '#F8FAFC',
-        'surface-container': '#F1F5F9',
-        'outline': '#64748B',
-        'outline-variant': '#E2E8F0',
-        'error': '#BA1A1A',
-        'success': '#047857',
-      },
-      borderRadius: {
-        'sm': '2px',
-        'DEFAULT': '4px',
-        'md': '6px',
-        'lg': '8px',
-        'xl': '10px',
-        'full': '9999px',
-      },
-      fontFamily: {
-        'display': ['"Metrophobic"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-        'headline': ['"Metrophobic"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-        'title': ['"Geist"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-        'body': ['"Geist"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-        'label': ['"Geist Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
-      },
-      fontSize: {
-        'display-lg': ['44px', { lineHeight: '1.15', fontWeight: '400' }],
-        'display-lg-mobile': ['34px', { lineHeight: '1.2', fontWeight: '400' }],
-        'headline-lg': ['38px', { lineHeight: '1.2', fontWeight: '400' }],
-        'headline-lg-mobile': ['28px', { lineHeight: '1.25', fontWeight: '400' }],
-        'headline-md': ['26px', { lineHeight: '1.25', fontWeight: '400' }],
-        'headline-md-mobile': ['22px', { lineHeight: '1.25', fontWeight: '400' }],
-        'headline-sm': ['20px', { lineHeight: '1.3', fontWeight: '400' }],
-        'title-lg': ['18px', { lineHeight: '1.35', fontWeight: '600' }],
-        'body-lg': ['16px', { lineHeight: '1.5', fontWeight: '400' }],
-        'body-md': ['14px', { lineHeight: '1.5', fontWeight: '400' }],
-        'body-sm': ['13px', { lineHeight: '1.45', fontWeight: '400' }],
-        'label-lg': ['13px', { lineHeight: '1.4', fontWeight: '500' }],
-        'label-md': ['12px', { lineHeight: '1.4', fontWeight: '500' }],
-        'label-sm': ['11px', { lineHeight: '1.4', fontWeight: '500' }],
-      },
-      transitionDuration: {
-        'fast': '150ms',
-      },
-    },
-  },
-};
-if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
-  </script>
 </head>
-<body class="bg-[#F8FAFC] text-[#0F172A] font-body text-body-md antialiased selection:bg-[#2151DA] selection:text-[#FFFFFF] min-h-screen flex flex-col">
-
-  <!-- Flat Opaque Sticky Header -->
-  <header class="sticky top-0 z-50 border-b border-[#E2E8F0] bg-[#FFFFFF]">
-    <div class="w-full max-w-[1280px] mx-auto px-6 md:px-8 h-16 flex items-center justify-between gap-4">
-      <div class="flex items-center gap-8">
-        <a class="flex items-baseline gap-2.5" href="Home.html">
-          <span class="font-headline text-headline-sm text-[#0F172A] tracking-tight inline-flex items-baseline">
-            <svg aria-hidden="true" width="16" height="19" viewBox="0 0 56 68" fill="none" style="transform:translateY(2px);margin-right:-0.5px;">
-              <path class="fill-primary" fill-rule="evenodd" clip-rule="evenodd" d="M28 7C16 7 6.5 19 6.5 34C6.5 49 16 61 28 61C40 61 49.5 49 49.5 34C49.5 19 40 7 28 7ZM28 13C19.8 13 13.5 22.4 13.5 34C13.5 45.6 19.8 55 28 55C36.2 55 42.5 45.6 42.5 34C42.5 22.4 36.2 13 28 13Z"></path>
-              <line stroke="#2151DA" x1="6.5" y1="59" x2="49.5" y2="9" stroke-width="5.5" stroke-linecap="round"></line>
-            </svg>
-            <span>rdinality</span>
-          </span>
-          <span class="hidden sm:inline font-label text-label-sm text-ink-secondary">ordinality.dev</span>
+<body>
+  <div class="workspace-shell" data-purpose="workspace-shell">
+    <!-- 1. Top Command Bar (1280px) -->
+    <header class="top-bar" data-purpose="top-bar">
+      <div class="top-bar-left">
+        <a class="wordmark" href="Home.html">
+          <span class="wordmark-mark" aria-hidden="true">Ø</span>
+          <span>Ordinality</span>
         </a>
-        <nav aria-label="Primary Navigation" class="hidden md:flex items-center gap-6">
-          <a class="font-label text-label-md text-[#2151DA] font-medium" href="Home.html">Home</a>
-          <a class="font-label text-label-md text-ink-secondary hover:text-[#0F172A] transition-colors duration-fast" href="HowItWorks.html">How It Works</a>
-          <a class="font-label text-label-md text-ink-secondary hover:text-[#0F172A] transition-colors duration-fast" href="TryIt.html">Try It</a>
-        </nav>
+        <span aria-hidden="true" class="divider-v"></span>
+        <div>
+          <label class="sr-only" for="repo-selector">Repository</label>
+          <select class="repo-selector" data-purpose="repository-selector" id="repo-selector">
+            <option selected value="my-team/app-repo@main">my-team/app-repo @ main</option>
+            <option value="my-team/app-repo@feat/auth-v2">my-team/app-repo @ feat/auth-v2</option>
+            <option value="my-team/core-sdk@main">my-team/core-sdk @ main</option>
+          </select>
+        </div>
       </div>
-      <div class="flex items-center gap-3">
-        <span class="hidden lg:inline-flex items-center px-3 py-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] font-label text-label-sm text-[#0F172A]">
-          EARLY PREVIEW · APACHE 2.0
+
+      <form class="command-palette" data-purpose="command-palette" id="command-palette-form">
+        <div class="command-palette-wrap">
+          <input
+            aria-label="Command palette"
+            class="command-input"
+            id="command-palette-input"
+            type="text"
+            value="$ ord status --json"
+          >
+          <button class="command-run-btn" id="command-run-btn" type="submit">Run</button>
+        </div>
+      </form>
+    </header>
+
+    <!-- 2. Upper Split Pane (300px Working Copy + 940px Diff & Command Output) -->
+    <main class="upper-split-pane" data-purpose="upper-split-pane">
+      <aside class="file-tree-panel" data-purpose="file-tree-panel" aria-label="Working Copy">
+        <div class="panel-header">
+          <h1 class="section-heading">Working Copy</h1>
+          <span class="staged-counter" id="staged-counter">1/3 staged</span>
+        </div>
+
+        <ul
+          class="file-tree-list"
+          data-purpose="file-tree-list"
+          id="file-tree-list"
+          role="listbox"
+          aria-label="Working copy files"
+        ></ul>
+
+        <div class="file-tree-footer">
+          <span id="wc-head-label">HEAD: #4091</span>
+          <span id="wc-sync-label">.git synced</span>
+        </div>
+      </aside>
+
+      <section class="diff-command-pane" data-purpose="diff-command-pane" aria-label="Diff and Command Output">
+        <!-- Live ord Verb Toolbar -->
+        <div class="ord-verb-toolbar" data-purpose="ord-verb-toolbar" role="toolbar" aria-label="ord commands">
+          <div class="verb-group">
+            <button class="ord-verb-btn is-active" data-ord-cmd="ord status" aria-pressed="true" type="button">ord status</button>
+            <button class="ord-verb-btn" data-ord-cmd="ord diff" aria-pressed="false" type="button">ord diff</button>
+            <button class="ord-verb-btn" data-ord-cmd="ord save" aria-pressed="false" type="button">ord save</button>
+            <button class="ord-verb-btn" data-ord-cmd="ord undo --run" aria-pressed="false" type="button">ord undo --run</button>
+            <button class="ord-verb-btn" data-ord-cmd="ord log" aria-pressed="false" type="button">ord log</button>
+            <button class="ord-verb-btn" data-ord-cmd="ord proof verify" aria-pressed="false" type="button">ord proof verify</button>
+          </div>
+          <span class="active-file-label" id="active-file-label">src/auth/token.rs</span>
+        </div>
+
+        <!-- Inline Unified Diff View -->
+        <div class="unified-diff-view" data-purpose="unified-diff-view" id="diff-container"></div>
+
+        <!-- Live Command Output Strip -->
+        <div class="command-output-panel" data-purpose="command-output-panel">
+          <div class="command-output-head">
+            <span>COMMAND OUTPUT</span>
+            <span class="cmd-status-code" id="cmd-status-code">exit 0</span>
+          </div>
+          <pre class="command-output-pre" id="command-output-pre"></pre>
+        </div>
+      </section>
+    </main>
+
+    <!-- 3. Bottom Interactive Action Graph & Timeline (1280px) -->
+    <section class="action-graph-timeline" data-purpose="action-graph-timeline" aria-label="Action Graph and Timeline">
+      <div class="graph-header">
+        <h2 class="section-heading">Action Graph &amp; Timeline</h2>
+        <span class="selected-revision-summary" id="selected-revision-summary">
+          Selected: <strong class="summary-highlight">#4091 Agent Run #8f2a</strong> (2 changed files)
         </span>
-        <a class="inline-flex items-center gap-2 px-4 py-2 rounded bg-[#2151DA] text-[#FFFFFF] font-label text-label-md hover:bg-primary-hover transition-colors duration-fast" href="TryIt.html">
-          <span>Try Locally</span>
-          <span class="material-symbols-outlined text-body-md">arrow_forward</span>
-        </a>
-        <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation menu" aria-expanded="false" class="md:hidden inline-flex items-center justify-center p-2 rounded border border-[#E2E8F0] bg-[#FFFFFF] text-[#0F172A]">
-          <span class="material-symbols-outlined text-headline-sm">menu</span>
-        </button>
       </div>
-    </div>
-    <div id="mobile-menu" class="hidden md:hidden border-t border-[#E2E8F0] bg-[#FFFFFF] px-6 py-4">
-      <nav aria-label="Mobile Navigation" class="flex flex-col gap-3">
-        <a class="font-label text-label-md text-[#2151DA] font-medium" href="Home.html">Home</a>
-        <a class="font-label text-label-md text-ink-secondary" href="HowItWorks.html">How It Works</a>
-        <a class="font-label text-label-md text-ink-secondary" href="TryIt.html">Try It</a>
-      </nav>
-    </div>
-  </header>
 
-  <main class="flex-1">
-    <!-- Hero with Flat Hairline Workbench -->
-    <section class="bg-[#F8FAFC] border-b border-[#E2E8F0]">
-      <div class="w-full max-w-[1280px] mx-auto px-6 md:px-8 pt-12 pb-16 lg:pt-16 lg:pb-20">
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-          <div class="lg:col-span-5 space-y-5">
-            <div class="inline-flex items-center px-3 py-1 rounded border border-[#E2E8F0] bg-[#FFFFFF]">
-              <span class="font-label text-label-sm text-[#2151DA]">HUMAN + AI VERSION CONTROL</span>
-            </div>
+      <div class="svg-dag-container" data-purpose="svg-dag-container">
+        <svg aria-label="Revision Action Graph" class="dag-svg" id="dag-svg" role="img" viewBox="0 0 1200 130">
+          <!-- Connector Edges -->
+          <line stroke="#CBD5E1" stroke-width="2" x1="150" x2="450" y1="45" y2="45"></line>
+          <line stroke="#CBD5E1" stroke-width="2" x1="450" x2="750" y1="45" y2="45"></line>
+          <line stroke="#CBD5E1" stroke-width="2" x1="750" x2="1050" y1="45" y2="45"></line>
 
-            <h1 class="font-headline text-headline-lg-mobile md:text-display-lg text-[#0F172A] text-balance">
-              Version control built for humans and AI working side by side.
-            </h1>
+          <!-- Selected Revision Cobalt Ring -->
+          <circle cx="750" cy="45" fill="none" id="active-ring" r="15" stroke="#2151DA" stroke-width="2"></circle>
 
-            <p class="font-body text-body-lg text-ink-secondary text-pretty">
-              Local-first, signed version control with zero daemon or server required. Use any AI coding tool, keep your working copy snapshotted, and undo any agent run in one command.
-            </p>
+          <!-- Node #4089: Init -->
+          <g class="dag-node" data-id="#4089" data-label="Init" data-rev="0" role="button" tabindex="0" aria-label="Select revision #4089 Init" aria-pressed="false">
+            <rect x="75" y="22" width="150" height="62" fill="transparent" pointer-events="all"></rect>
+            <circle class="dag-dot" cx="150" cy="45" fill="#FFFFFF" r="10" stroke="#64748B" stroke-width="2"></circle>
+            <text class="dag-label" fill="#0F172A" text-anchor="middle" x="150" y="75">#4089 Init</text>
+          </g>
 
-            <div class="flex flex-wrap items-center gap-3 pt-1">
-              <a class="inline-flex items-center gap-2 px-5 py-2.5 rounded bg-[#2151DA] text-[#FFFFFF] font-label text-label-lg hover:bg-primary-hover transition-colors duration-fast" href="TryIt.html">
-                <span>Get Started with ord</span>
-                <span class="material-symbols-outlined text-title-lg">terminal</span>
-              </a>
-              <a class="inline-flex items-center gap-2 px-5 py-2.5 rounded border border-[#E2E8F0] bg-[#FFFFFF] text-[#0F172A] font-label text-label-lg hover:border-[#2151DA] hover:text-[#2151DA] transition-colors duration-fast" href="HowItWorks.html">
-                <span>See How It Works</span>
-              </a>
-            </div>
+          <!-- Node #4090: .git Sync -->
+          <g class="dag-node" data-id="#4090" data-label=".git Sync" data-rev="1" role="button" tabindex="0" aria-label="Select revision #4090 .git Sync" aria-pressed="false">
+            <rect x="375" y="22" width="150" height="62" fill="transparent" pointer-events="all"></rect>
+            <circle class="dag-dot" cx="450" cy="45" fill="#FFFFFF" r="10" stroke="#64748B" stroke-width="2"></circle>
+            <text class="dag-label" fill="#0F172A" text-anchor="middle" x="450" y="75">#4090 .git Sync</text>
+          </g>
 
-            <div class="pt-2 flex flex-wrap gap-x-5 gap-y-2 font-label text-label-sm text-ink-secondary">
-              <span class="inline-flex items-center gap-1.5"><span class="material-symbols-outlined text-[#2151DA] text-body-md">check_circle</span>Auto-snapshots</span>
-              <span class="inline-flex items-center gap-1.5"><span class="material-symbols-outlined text-[#2151DA] text-body-md">check_circle</span>Keeps .git intact</span>
-              <span class="inline-flex items-center gap-1.5"><span class="material-symbols-outlined text-[#2151DA] text-body-md">check_circle</span>Offline-verifiable proofs</span>
-            </div>
-          </div>
+          <!-- Node #4091: Agent Run #8f2a -->
+          <g class="dag-node is-selected" data-id="#4091" data-label="Agent Run #8f2a" data-rev="2" role="button" tabindex="0" aria-label="Select revision #4091 Agent Run #8f2a" aria-pressed="true">
+            <rect x="660" y="22" width="180" height="62" fill="transparent" pointer-events="all"></rect>
+            <circle class="dag-dot" cx="750" cy="45" fill="#2151DA" r="10" stroke="#FFFFFF" stroke-width="2"></circle>
+            <text class="dag-label" fill="#2151DA" font-weight="600" text-anchor="middle" x="750" y="75">#4091 Agent Run #8f2a</text>
+          </g>
 
-          <!-- Flat Opaque Hairline Workbench -->
-          <div class="lg:col-span-7">
-            <div class="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] overflow-hidden">
-              <!-- Chrome -->
-              <div class="px-5 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-3">
-                <div class="flex items-center gap-1.5" role="tablist" aria-label="Workflow simulation">
-                  <button type="button" data-sim="init" class="sim-tab px-3 py-1.5 rounded bg-[#2151DA] text-[#FFFFFF] font-label text-label-sm transition-colors duration-fast">1. Init</button>
-                  <button type="button" data-sim="agent" class="sim-tab px-3 py-1.5 rounded bg-[#FFFFFF] border border-[#E2E8F0] text-ink-secondary hover:text-[#0F172A] font-label text-label-sm transition-colors duration-fast">2. Run Agent</button>
-                  <button type="button" data-sim="undo" class="sim-tab px-3 py-1.5 rounded bg-[#FFFFFF] border border-[#E2E8F0] text-ink-secondary hover:text-[#0F172A] font-label text-label-sm transition-colors duration-fast">3. Undo Run</button>
-                </div>
-                <span class="inline-flex items-center px-2.5 py-1 rounded bg-[#FFFFFF] border border-[#E2E8F0] font-label text-label-sm text-[#0F172A]">
-                  LOCAL WORKBENCH
-                </span>
-              </div>
+          <!-- Node #4092: Human Checkpoint -->
+          <g class="dag-node" data-id="#4092" data-label="Human Checkpoint" data-rev="3" role="button" tabindex="0" aria-label="Select revision #4092 Human Checkpoint" aria-pressed="false">
+            <rect x="960" y="22" width="180" height="62" fill="transparent" pointer-events="all"></rect>
+            <circle class="dag-dot" cx="1050" cy="45" fill="#FFFFFF" r="10" stroke="#64748B" stroke-width="2"></circle>
+            <text class="dag-label" fill="#0F172A" text-anchor="middle" x="1050" y="75">#4092 Human Checkpoint</text>
+          </g>
 
-              <div class="grid grid-cols-1 md:grid-cols-12">
-                <div class="md:col-span-7 p-6 space-y-4 border-b md:border-b-0 md:border-r border-[#E2E8F0] bg-[#F8FAFC]">
-                  <div class="flex items-center justify-between">
-                    <span class="font-label text-label-sm text-ink-muted">TERMINAL</span>
-                    <span class="font-label text-label-sm text-ink-secondary">~/my-app</span>
-                  </div>
-                  <div id="sim-terminal-card" class="p-4 rounded bg-[#FFFFFF] border border-[#E2E8F0] font-label text-label-md space-y-2 animate-fade-slide">
-                    <div id="sim-cmd" class="text-[#0F172A]"><span class="text-[#2151DA]">$</span> ord init</div>
-                    <div id="sim-out" class="font-body text-body-sm text-ink-secondary leading-relaxed">
-                      Initialized repository with auto-snapshots and local signing active.
-                    </div>
-                  </div>
-                  <div id="sim-badge" class="p-3 rounded bg-[#FFFFFF] border border-[#E2E8F0] flex items-center justify-between gap-2">
-                    <span class="font-body text-body-sm text-[#0F172A]">Ready for human edits or any AI tool.</span>
-                    <span class="px-2 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] font-label text-label-sm text-[#0F172A] shrink-0">CLEAN</span>
-                  </div>
-                </div>
+          <!-- Expanded Tooltip -->
+          <g id="dag-tooltip" transform="translate(640, 86)">
+            <rect fill="#FFFFFF" height="32" stroke="#2151DA" stroke-width="1" width="220" x="0" y="0"></rect>
+            <text class="dag-tooltip-text" fill="#0F172A" id="dag-tooltip-text" text-anchor="middle" x="110" y="20">2 changed files · verified</text>
+          </g>
+        </svg>
+      </div>
 
-                <div class="md:col-span-5 p-6 space-y-4 bg-[#FFFFFF]">
-                  <div class="flex items-center justify-between">
-                    <span class="font-label text-label-sm text-ink-muted">WORKSPACE FILES</span>
-                    <span id="sim-run-tag" class="font-label text-label-sm text-[#2151DA]">HEAD</span>
-                  </div>
-                  <div id="sim-tree" class="space-y-2 font-label text-label-sm animate-fade-slide">
-                    <div class="p-2.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-between">
-                      <span class="text-[#0F172A]">src/index.ts</span>
-                      <span class="text-[#2151DA]">saved</span>
-                    </div>
-                    <div class="p-2.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-between">
-                      <span class="text-[#0F172A]">src/auth.ts</span>
-                      <span class="text-ink-muted">clean</span>
-                    </div>
-                    <div class="p-2.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-between">
-                      <span class="text-[#0F172A]">src/session.ts</span>
-                      <span class="text-ink-muted">clean</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Bottom Status Strip -->
-              <div class="px-5 py-2.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2 font-label text-label-sm text-ink-secondary">
-                <span>.git synced · auto-snapshot on</span>
-                <span class="text-[#2151DA]">ord status · ord git sync</span>
-              </div>
-            </div>
-          </div>
-        </div>
+      <!-- Draggable Timeline Scrubber Bar -->
+      <div class="timeline-scrubber-bar" data-purpose="timeline-scrubber-bar">
+        <label class="scrubber-label" for="timeline-scrubber">SCRUBBER</label>
+        <input
+          aria-label="Timeline revision scrubber"
+          class="timeline-scrubber"
+          id="timeline-scrubber"
+          max="3"
+          min="0"
+          step="1"
+          type="range"
+          value="2"
+        >
+        <span class="scrubber-readout" id="scrubber-readout">Rev 3 / 4 (#4091)</span>
       </div>
     </section>
+  </div>
 
-    <!-- 9-Verb Keyboard-Key Command Dock -->
-    <section class="w-full border-b border-[#E2E8F0] bg-[#FFFFFF]">
-      <div class="w-full max-w-[1280px] mx-auto px-6 md:px-8 py-12 space-y-5">
-        <div class="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <div class="font-label text-label-sm text-[#2151DA]">9-VERB COMMAND SURFACE</div>
-            <h2 class="font-headline text-headline-md-mobile md:text-headline-md text-[#0F172A] mt-1">Simple enough for day one. Fast at scale.</h2>
-          </div>
-          <span class="px-3 py-1.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] font-label text-label-sm text-[#0F172A]">Auto-snapshot before every command</span>
-        </div>
-
-        <div class="grid grid-cols-3 sm:grid-cols-9 gap-2.5" role="tablist" aria-label="ord commands">
-          <button type="button" data-verb="init" class="verb-btn px-2 py-3 rounded bg-[#F8FAFC] border border-[#2151DA] text-center font-label text-label-md text-[#2151DA] transition-colors duration-fast">init</button>
-          <button type="button" data-verb="status" class="verb-btn px-2 py-3 rounded bg-[#FFFFFF] border border-[#E2E8F0] hover:border-[#2151DA] text-center font-label text-label-md text-[#0F172A] transition-colors duration-fast">status</button>
-          <button type="button" data-verb="save" class="verb-btn px-2 py-3 rounded bg-[#FFFFFF] border border-[#E2E8F0] hover:border-[#2151DA] text-center font-label text-label-md text-[#0F172A] transition-colors duration-fast">save</button>
-          <button type="button" data-verb="restore" class="verb-btn px-2 py-3 rounded bg-[#FFFFFF] border border-[#E2E8F0] hover:border-[#2151DA] text-center font-label text-label-md text-[#0F172A] transition-colors duration-fast">restore</button>
-          <button type="button" data-verb="undo" class="verb-btn px-2 py-3 rounded bg-[#FFFFFF] border border-[#E2E8F0] hover:border-[#2151DA] text-center font-label text-label-md text-[#2151DA] transition-colors duration-fast">undo</button>
-          <button type="button" data-verb="agent" class="verb-btn px-2 py-3 rounded bg-[#FFFFFF] border border-[#E2E8F0] hover:border-[#2151DA] text-center font-label text-label-md text-tertiary transition-colors duration-fast">agent</button>
-          <button type="button" data-verb="log" class="verb-btn px-2 py-3 rounded bg-[#FFFFFF] border border-[#E2E8F0] hover:border-[#2151DA] text-center font-label text-label-md text-[#0F172A] transition-colors duration-fast">log</button>
-          <button type="button" data-verb="who" class="verb-btn px-2 py-3 rounded bg-[#FFFFFF] border border-[#E2E8F0] hover:border-[#2151DA] text-center font-label text-label-md text-[#0F172A] transition-colors duration-fast">who</button>
-          <button type="button" data-verb="verify" class="verb-btn px-2 py-3 rounded bg-[#FFFFFF] border border-[#E2E8F0] hover:border-[#2151DA] text-center font-label text-label-md text-secondary transition-colors duration-fast">verify</button>
-        </div>
-
-        <div id="verb-detail" class="p-4 rounded bg-[#F8FAFC] border border-[#E2E8F0] flex flex-wrap items-center justify-between gap-4">
-          <div class="font-body text-body-md text-ink-secondary">
-            <span class="font-label text-[#2151DA] mr-2">ord init</span> Start a repository in one step with automatic snapshots and local signing ready to go.
-          </div>
-          <span class="font-label text-label-sm text-ink-muted">Click any verb above</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- Interactive Action Graph + 3 Flat Pillars -->
-    <section class="w-full max-w-[1280px] mx-auto px-6 md:px-8 py-14 space-y-12">
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-        <div class="lg:col-span-5 space-y-4">
-          <div class="font-label text-label-sm text-[#2151DA]">COLLABORATIVE TIMELINE</div>
-          <h2 class="font-headline text-headline-md-mobile md:text-headline-md text-[#0F172A] text-balance">
-            Undo an agent run without losing your afternoon.
-          </h2>
-          <p class="font-body text-body-md text-ink-secondary text-pretty">
-            Pair <code class="font-label text-[#2151DA]">ord</code> with Claude, Cursor, Codex, or your own scripts—right alongside your existing <code class="font-label text-[#0F172A]">.git</code> folder. Every AI run is isolated and labeled, so you can revert it cleanly even after you&#39;ve kept coding.
-          </p>
-          <button id="graph-toggle-btn" type="button" class="inline-flex items-center gap-2 px-4 py-2 rounded border border-[#E2E8F0] bg-[#FFFFFF] text-[#2151DA] font-label text-label-sm hover:border-[#2151DA] hover:bg-[#2151DA] hover:text-[#FFFFFF] transition-colors duration-fast">
-            <span class="material-symbols-outlined text-body-md">replay</span>
-            <span id="graph-toggle-label">Preview Live Run #8f2a</span>
-          </button>
-        </div>
-
-        <div class="lg:col-span-7 p-6 md:p-8 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] space-y-4">
-          <div class="flex items-center justify-between font-label text-label-sm text-ink-muted">
-            <span>ACTION GRAPH · HUMAN + AGENT TRACKS</span>
-            <span id="graph-status-pill" class="px-2.5 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] text-[#2151DA]">ord undo --run 8f2a</span>
-          </div>
-          <svg viewBox="0 0 640 175" class="w-full h-auto" role="img" aria-label="Timeline showing human commits preserved while AI agent run 8f2a is cleanly reverted">
-            <line x1="40" y1="55" x2="600" y2="55" stroke="#2151DA" stroke-width="3" stroke-linecap="round"></line>
-            <path id="agent-branch-path" class="animate-dash" d="M 160 55 C 200 55, 210 128, 255 128 L 405 128 C 450 128, 460 55, 500 55" fill="none" stroke="#6989FF" stroke-width="2.5"></path>
-            <circle cx="80" cy="55" r="10" fill="#FFFFFF" stroke="#2151DA" stroke-width="3"></circle>
-            <text x="80" y="32" text-anchor="middle" fill="#0F172A" font-family="Geist Mono, monospace" font-size="11">you #4090</text>
-            <circle cx="160" cy="55" r="10" fill="#FFFFFF" stroke="#2151DA" stroke-width="3"></circle>
-            <text x="160" y="32" text-anchor="middle" fill="#0F172A" font-family="Geist Mono, monospace" font-size="11">snapshot</text>
-            <circle cx="330" cy="55" r="11" fill="#2151DA"></circle>
-            <text x="330" y="32" text-anchor="middle" fill="#2151DA" font-family="Geist Mono, monospace" font-size="11" font-weight="600">you #4092 (kept)</text>
-            <circle cx="560" cy="55" r="10" fill="#047857"></circle>
-            <text x="560" y="32" text-anchor="middle" fill="#047857" font-family="Geist Mono, monospace" font-size="11">clean state</text>
-            <rect x="245" y="110" width="170" height="36" rx="4" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"></rect>
-            <text id="graph-agent-label" x="330" y="132" text-anchor="middle" fill="#2151DA" font-family="Geist Mono, monospace" font-size="11">agent #8f2a (reverted)</text>
-          </svg>
-        </div>
-      </div>
-
-      <!-- 3 Flat Hairline Pillars -->
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div class="p-6 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] space-y-3">
-          <div class="w-10 h-10 rounded border border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-center text-[#2151DA]">
-            <span class="material-symbols-outlined">hub</span>
-          </div>
-          <div class="font-label text-label-sm text-[#2151DA]">ANY TOOL</div>
-          <h3 class="font-headline text-headline-sm text-[#0F172A]">Works with your editors &amp; agents</h3>
-          <p class="font-body text-body-md text-ink-secondary">Use Claude, Cursor, Codex, or local scripts without changing how you write code.</p>
-        </div>
-        <div class="p-6 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] space-y-3">
-          <div class="w-10 h-10 rounded border border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-center text-[#2151DA]">
-            <span class="material-symbols-outlined">folder_managed</span>
-          </div>
-          <div class="font-label text-label-sm text-[#2151DA]">GIT COMPATIBLE</div>
-          <h3 class="font-headline text-headline-sm text-[#0F172A]">Keeps your .git folder intact</h3>
-          <p class="font-body text-body-md text-ink-secondary">Run <code class="font-label text-[#2151DA]">ord</code> alongside existing Git tooling and sync history with <code class="font-label text-[#0F172A]">ord git sync</code>.</p>
-        </div>
-        <div class="p-6 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] space-y-3">
-          <div class="w-10 h-10 rounded border border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-center text-secondary">
-            <span class="material-symbols-outlined">verified_user</span>
-          </div>
-          <div class="font-label text-label-sm text-secondary">SIGNED BY DEFAULT</div>
-          <h3 class="font-headline text-headline-sm text-[#0F172A]">Offline-verifiable receipts</h3>
-          <p class="font-body text-body-md text-ink-secondary">Every operation is signed locally and can be checked offline with <code class="font-label text-[#0F172A]">ord proof verify</code>.</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- Closing CTA -->
-    <section class="w-full max-w-[1280px] mx-auto px-6 md:px-8 pb-14">
-      <div class="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-8 md:p-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-        <div class="space-y-2 max-w-2xl">
-          <div class="font-label text-label-sm text-[#2151DA]">LOCAL-FIRST CLI · APACHE 2.0</div>
-          <h2 class="font-headline text-headline-md text-[#0F172A]">Built in the open. Ready to try locally.</h2>
-          <p class="font-body text-body-md text-ink-secondary">Apache 2.0 open source early developer preview. Runs locally with no server or daemon required.</p>
-        </div>
-        <a class="inline-flex items-center gap-2 px-5 py-2.5 rounded bg-[#2151DA] text-[#FFFFFF] font-label text-label-lg hover:bg-primary-hover transition-colors duration-fast shrink-0" href="TryIt.html">
-          <span>Try Ordinality</span>
-          <span class="material-symbols-outlined text-title-lg">arrow_forward</span>
-        </a>
-      </div>
-    </section>
-  </main>
-
-  <footer class="border-t border-[#E2E8F0] bg-[#FFFFFF]">
-    <div class="w-full max-w-[1280px] mx-auto px-6 md:px-8 py-8 flex flex-col md:flex-row items-center justify-between gap-6">
-      <div class="flex items-center gap-3">
-        <span class="font-headline text-headline-sm text-[#0F172A] inline-flex items-baseline">
-          <svg aria-hidden="true" width="15" height="18" viewBox="0 0 56 68" fill="none" style="transform:translateY(2px);margin-right:-0.5px;">
-            <path class="fill-primary" fill-rule="evenodd" clip-rule="evenodd" d="M28 7C16 7 6.5 19 6.5 34C6.5 49 16 61 28 61C40 61 49.5 49 49.5 34C49.5 19 40 7 28 7ZM28 13C19.8 13 13.5 22.4 13.5 34C13.5 45.6 19.8 55 28 55C36.2 55 42.5 45.6 42.5 34C42.5 22.4 36.2 13 28 13Z"></path>
-            <line stroke="#2151DA" x1="6.5" y1="59" x2="49.5" y2="9" stroke-width="5.5" stroke-linecap="round"></line>
-          </svg>
-          <span>rdinality</span>
-        </span>
-        <span class="font-body text-body-sm text-ink-secondary">Apache 2.0 Open Source · Early Developer Preview.</span>
-      </div>
-      <nav aria-label="Footer Navigation" class="flex flex-wrap items-center justify-center gap-6">
-        <a class="font-label text-label-sm text-ink-secondary hover:text-[#0F172A]" href="Home.html">Home</a>
-        <a class="font-label text-label-sm text-ink-secondary hover:text-[#0F172A]" href="HowItWorks.html">How It Works</a>
-        <a class="font-label text-label-sm text-ink-secondary hover:text-[#0F172A]" href="TryIt.html">Try It</a>
-      </nav>
-    </div>
-  </footer>
-
-  <script>
-    var menuBtn = document.getElementById('mobile-menu-btn');
-    var mobileMenu = document.getElementById('mobile-menu');
-    if (menuBtn && mobileMenu) {
-      menuBtn.addEventListener('click', function () {
-        var isHidden = mobileMenu.classList.contains('hidden');
-        mobileMenu.classList.toggle('hidden', !isHidden);
-        menuBtn.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
-      });
-    }
-    var simData = {
-      init: {
-        cmd: '<span class="text-[#2151DA]">$</span> ord init',
-        out: 'Initialized repository with auto-snapshots and local signing active.',
-        badge: '<span class="font-body text-body-sm text-[#0F172A]">Ready for human edits or any AI tool.</span><span class="px-2 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] font-label text-label-sm text-[#0F172A] shrink-0">CLEAN</span>',
-        tag: 'HEAD',
-        tree: [['src/index.ts', 'saved', 'text-[#2151DA]'], ['src/auth.ts', 'clean', 'text-ink-muted'], ['src/session.ts', 'clean', 'text-ink-muted']]
-      },
-      agent: {
-        cmd: '<span class="text-[#2151DA]">$</span> ord agent -- claude "refactor auth middleware"',
-        out: 'Runs Claude under a temporary delegation (#8f2a) so its edits stay clearly separated from yours.',
-        badge: '<span class="font-body text-body-sm text-[#0F172A]">2 files updated by agent/claude.</span><span class="px-2 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] font-label text-label-sm text-tertiary shrink-0">RUN #8f2a</span>',
-        tag: 'RUN #8f2a',
-        tree: [['src/index.ts', 'you (#4092)', 'text-secondary'], ['src/auth.ts', 'agent #8f2a', 'text-tertiary'], ['src/session.ts', 'agent #8f2a', 'text-tertiary']]
-      },
-      undo: {
-        cmd: '<span class="text-[#2151DA]">$</span> ord undo --run 8f2a',
-        out: 'Reverts only Run #8f2a cleanly while preserving every human commit made afterward.',
-        badge: '<span class="font-body text-body-sm text-[#0F172A]">Run #8f2a rolled back; your work intact.</span><span class="px-2 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] font-label text-label-sm text-[#2151DA] shrink-0">RESTORED</span>',
-        tag: 'RESTORED',
-        tree: [['src/index.ts', 'you (#4092)', 'text-secondary'], ['src/auth.ts', 'reverted', 'text-[#2151DA]'], ['src/session.ts', 'reverted', 'text-[#2151DA]']]
-      }
-    };
-    document.querySelectorAll('.sim-tab').forEach(function (tab) {
-      tab.addEventListener('click', function () {
-        var key = tab.getAttribute('data-sim');
-        document.querySelectorAll('.sim-tab').forEach(function (t) {
-          t.className = 'sim-tab px-3 py-1.5 rounded bg-[#FFFFFF] border border-[#E2E8F0] text-ink-secondary hover:text-[#0F172A] font-label text-label-sm transition-colors duration-fast';
-        });
-        tab.className = 'sim-tab px-3 py-1.5 rounded bg-[#2151DA] text-[#FFFFFF] font-label text-label-sm transition-colors duration-fast';
-        var d = simData[key];
-        if (d) {
-          document.getElementById('sim-cmd').innerHTML = d.cmd;
-          document.getElementById('sim-out').textContent = d.out;
-          document.getElementById('sim-badge').innerHTML = d.badge;
-          document.getElementById('sim-run-tag').textContent = d.tag;
-          var treeEl = document.getElementById('sim-tree');
-          treeEl.innerHTML = d.tree.map(function (row) {
-            return '<div class="p-2.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-between"><span class="text-[#0F172A]">' + row[0] + '</span><span class="' + row[2] + '">' + row[1] + '</span></div>';
-          }).join('');
-        }
-      });
-    });
-    var verbCopy = {
-      init: 'Start a repository in one step with automatic snapshots and local signing ready to go.',
-      status: 'See what changed, which files were touched by you or an agent, and what is unsaved.',
-      save: 'Record a named checkpoint of your work—signed automatically on your machine.',
-      restore: 'Jump back to any saved file or checkpoint without losing your current state.',
-      undo: 'Reverse the last operation or an entire AI agent run while keeping later human edits.',
-      agent: 'Run any coding agent or script under its own temporary, clearly labeled delegation.',
-      log: 'Browse a clean timeline of human saves and agent runs side by side.',
-      who: 'Check who—human, device, or AI agent—made any change and under whose authority.',
-      verify: 'Confirm that your project history and signatures check out locally, completely offline.'
-    };
-    var detailBox = document.getElementById('verb-detail');
-    document.querySelectorAll('.verb-btn').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        var verb = btn.getAttribute('data-verb');
-        document.querySelectorAll('.verb-btn').forEach(function (b) {
-          b.classList.remove('border-[#2151DA]', 'bg-[#F8FAFC]');
-          b.classList.add('border-[#E2E8F0]', 'bg-[#FFFFFF]');
-        });
-        btn.classList.remove('border-[#E2E8F0]', 'bg-[#FFFFFF]');
-        btn.classList.add('border-[#2151DA]', 'bg-[#F8FAFC]');
-        if (detailBox && verbCopy[verb]) {
-          detailBox.innerHTML = '<div class="font-body text-body-md text-ink-secondary"><span class="font-label text-[#2151DA] mr-2">ord ' + verb + '</span> ' + verbCopy[verb] + '</div><span class="font-label text-label-sm text-ink-muted">Click any verb above</span>';
-        }
-      });
-    });
-    var graphReverted = true;
-    var graphBtn = document.getElementById('graph-toggle-btn');
-    if (graphBtn) {
-      graphBtn.addEventListener('click', function () {
-        graphReverted = !graphReverted;
-        document.getElementById('graph-agent-label').textContent = graphReverted ? 'agent #8f2a (reverted)' : 'agent #8f2a (active)';
-        document.getElementById('graph-status-pill').textContent = graphReverted ? 'ord undo --run 8f2a' : 'ord agent -- claude';
-        document.getElementById('graph-toggle-label').textContent = graphReverted ? 'Preview Live Run #8f2a' : 'Simulate ord undo --run 8f2a';
-      });
-    }
-  </script>
+  <script src="./home-fixtures.js"></script>
+  <script src="./home-workbench.js"></script>
 </body>
 </html>
