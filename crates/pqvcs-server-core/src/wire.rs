@@ -4,4 +4,4 @@ pub use pqvcs_wire::wire::*;
 
 #[cfg(test)]
 #[allow(hidden_glob_reexports)]
-pub(crate) use pqvcs_wire::wire::testenc;
+pub(crate) use pqvcs_wire_test_support::wire as testenc;

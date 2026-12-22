@@ -34,9 +34,7 @@ use clap::Args;
 
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{
-    git_object_id, parse_commit_body, GitCommitRecord, GitId, GitObjectType, GitSyncRecord,
-};
+use pqvcs_kernel::git::{GitCommitRecord, GitId, GitLink, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, Conflict, Tree, View};
 use pqvcs_kernel::identity::verify_delegation;
@@ -54,7 +52,9 @@ use pqvcs_keystore::KeyStore;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::git::colocate;
 use crate::git::mapping::Mapping;
+use crate::git::validate;
 use crate::helpers::read_bounded;
 use crate::json::{self, Json};
 use crate::repo::{LockMode, Repo};
@@ -864,14 +864,30 @@ impl<'a> Verify<'a> {
     /// a commit is checked against exactly the mappings held when it was added.
     fn check_bridge(&mut self, ops: &[Op], walk: &Walk) -> Result<(), CliError> {
         let store = self.repo.store();
+        let mut expected_format = match colocate::read_config(self.repo) {
+            Ok(Some(bridge)) => Some(bridge.object_format),
+            Ok(None) => None,
+            Err(CliError::GitData(msg)) => {
+                self.fail(0, format!("bridge config is invalid: {msg}"));
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
         let mut mapping = Mapping::empty();
         let mut claims: HashMap<GitId, ObjectId> = HashMap::new();
-        let mut reachable: HashMap<usize, Vec<ObjectId>> = HashMap::new();
+        let mut reachable_commits: HashMap<usize, Vec<ObjectId>> = HashMap::new();
         for (position, commit_id) in &walk.git_commits {
-            reachable
+            reachable_commits
                 .entry(*position)
                 .or_default()
                 .push(commit_id.clone());
+        }
+        let mut reachable_links: HashMap<usize, Vec<ObjectId>> = HashMap::new();
+        for (position, link_id) in &walk.git_links {
+            reachable_links
+                .entry(*position)
+                .or_default()
+                .push(link_id.clone());
         }
         for (k, op) in ops.iter().enumerate().take(self.limit(ops.len())) {
             let mut in_sync = HashSet::new();
@@ -879,29 +895,86 @@ impl<'a> Verify<'a> {
                 op.rec.operation_type,
                 op_type::GIT_IMPORT | op_type::GIT_EXPORT
             ) {
-                let Some(sync_id) = op.rec.outputs.get(1) else {
-                    continue;
-                };
-                let sync = match decode_stored::<GitSyncRecord>(store, sync_id)? {
-                    Ok(sync) => sync,
-                    Err(reason) => {
-                        self.fail(k, reason);
-                        return Ok(());
-                    }
-                };
-                let mut sync_git_ids = HashSet::new();
-                for commit_id in &sync.commits {
-                    let commit = match decode_stored::<GitCommitRecord>(store, commit_id)? {
-                        Ok(commit) => commit,
+                if let Some(sync_id) = op.rec.outputs.get(1) {
+                    let sync = match decode_stored::<GitSyncRecord>(store, sync_id)? {
+                        Ok(sync) => sync,
                         Err(reason) => {
                             self.fail(k, reason);
                             return Ok(());
                         }
                     };
-                    sync_git_ids.insert(commit.id.clone());
-                    in_sync.insert(commit_id.clone());
+                    if let Err(violation) = validate::check_object_format(
+                        &mut expected_format,
+                        sync.format,
+                        format!("git sync record {}", sync_id.render()),
+                    ) {
+                        self.fail(k, violation.to_string());
+                        return Ok(());
+                    }
+                    let mut sync_git_ids = HashSet::new();
+                    let mut decoded_commits = Vec::with_capacity(sync.commits.len());
+                    for commit_id in &sync.commits {
+                        let commit = match decode_stored::<GitCommitRecord>(store, commit_id)? {
+                            Ok(commit) => commit,
+                            Err(reason) => {
+                                self.fail(k, reason);
+                                return Ok(());
+                            }
+                        };
+                        sync_git_ids.insert(commit.id.clone());
+                        in_sync.insert(commit_id.clone());
+                        decoded_commits.push(commit);
+                    }
+                    if let Err(violation) = validate::validate_sync_revisions(
+                        op.rec.operation_type,
+                        &sync,
+                        &decoded_commits,
+                    ) {
+                        self.fail(k, violation.to_string());
+                        return Ok(());
+                    }
+                    let expected_origin = validate::expected_origin(op.rec.operation_type);
+                    for (commit_id, commit) in sync.commits.iter().zip(&decoded_commits) {
+                        let change = match decode_stored::<Change>(store, &commit.revision)? {
+                            Ok(change) => change,
+                            Err(reason) => {
+                                self.fail(k, reason);
+                                return Ok(());
+                            }
+                        };
+                        let validated = match validate::validate_commit_record(
+                            commit_id,
+                            commit,
+                            &mut expected_format,
+                            expected_origin,
+                            &change,
+                            &mapping,
+                            &claims,
+                        ) {
+                            Ok(validated) => validated,
+                            Err(violation) => {
+                                self.fail(k, violation.to_string());
+                                return Ok(());
+                            }
+                        };
+                        if let Err(violation) = validate::validate_parent_order(
+                            &validated.non_boundary_parents,
+                            &sync_git_ids,
+                            &mapping,
+                        ) {
+                            self.fail(k, violation.to_string());
+                            return Ok(());
+                        }
+                        claims.insert(commit.id.clone(), commit.revision.clone());
+                        mapping.add_commit(commit_id, commit);
+                    }
                 }
-                for commit_id in &sync.commits {
+            }
+            if let Some(extra) = reachable_commits.get(&k) {
+                for commit_id in extra {
+                    if in_sync.contains(commit_id) {
+                        continue;
+                    }
                     let commit = match decode_stored::<GitCommitRecord>(store, commit_id)? {
                         Ok(commit) => commit,
                         Err(reason) => {
@@ -909,119 +982,48 @@ impl<'a> Verify<'a> {
                             return Ok(());
                         }
                     };
-                    let parents = match check_commit(store, &mapping, commit_id, &commit)? {
-                        Ok(parents) => parents,
+                    let change = match decode_stored::<Change>(store, &commit.revision)? {
+                        Ok(change) => change,
                         Err(reason) => {
                             self.fail(k, reason);
                             return Ok(());
                         }
                     };
-                    if parents.iter().any(|parent| {
-                        sync_git_ids.contains(parent) && mapping.revision_for_git(parent).is_none()
-                    }) {
-                        self.fail(
-                            k,
-                            "git sync record lists a child before its parent".to_string(),
-                        );
-                        return Ok(());
-                    }
-                    if claims
-                        .get(&commit.id)
-                        .is_some_and(|revision| revision != &commit.revision)
-                    {
-                        self.fail(
-                            k,
-                            format!(
-                                "git commit record {} maps its Git_ID to two revisions",
-                                commit_id.render()
-                            ),
-                        );
+                    if let Err(violation) = validate::validate_commit_record(
+                        commit_id,
+                        &commit,
+                        &mut expected_format,
+                        None,
+                        &change,
+                        &mapping,
+                        &claims,
+                    ) {
+                        self.fail(k, violation.to_string());
                         return Ok(());
                     }
                     claims.insert(commit.id.clone(), commit.revision.clone());
-                    mapping.add_commit(commit_id, &commit);
                 }
             }
-            let Some(extra) = reachable.get(&k) else {
-                continue;
-            };
-            for commit_id in extra {
-                if in_sync.contains(commit_id) {
-                    continue;
-                }
-                let commit = match decode_stored::<GitCommitRecord>(store, commit_id)? {
-                    Ok(commit) => commit,
-                    Err(reason) => {
-                        self.fail(k, reason);
+            if let Some(links) = reachable_links.get(&k) {
+                for link_id in links {
+                    let link = match decode_stored::<GitLink>(store, link_id)? {
+                        Ok(link) => link,
+                        Err(reason) => {
+                            self.fail(k, reason);
+                            return Ok(());
+                        }
+                    };
+                    if let Err(violation) =
+                        validate::validate_git_link(link_id, &link, &mut expected_format)
+                    {
+                        self.fail(k, violation.to_string());
                         return Ok(());
                     }
-                };
-                if let Err(reason) = check_commit(store, &mapping, commit_id, &commit)? {
-                    self.fail(k, reason);
-                    return Ok(());
                 }
-                if claims
-                    .get(&commit.id)
-                    .is_some_and(|revision| revision != &commit.revision)
-                {
-                    self.fail(
-                        k,
-                        format!(
-                            "git commit record {} maps its Git_ID to two revisions",
-                            commit_id.render()
-                        ),
-                    );
-                    return Ok(());
-                }
-                claims.insert(commit.id.clone(), commit.revision.clone());
             }
         }
         Ok(())
     }
-}
-
-/// Checks one commit record's Git_ID, body, stored Revision and mapped
-/// parents against the Mapping replayed up to that record.
-fn check_commit(
-    store: &FsStore,
-    mapping: &Mapping,
-    commit_id: &ObjectId,
-    commit: &GitCommitRecord,
-) -> Result<Result<Vec<GitId>, String>, CliError> {
-    let shown = commit_id.render();
-    let expected = git_object_id(
-        commit.id.format(),
-        GitObjectType::Commit,
-        commit.body.as_slice(),
-    );
-    if expected != commit.id {
-        return Ok(Err(format!(
-            "git commit record {shown} has a Git_ID that doesn't match its body"
-        )));
-    }
-    let parsed = match parse_commit_body(commit.id.format(), &commit.body) {
-        Ok(parsed) => parsed,
-        Err(e) => {
-            return Ok(Err(format!(
-                "git commit record {shown} has a commit body that doesn't parse: {e}"
-            )))
-        }
-    };
-    let change = match decode_stored::<Change>(store, &commit.revision)? {
-        Ok(change) => change,
-        Err(reason) => return Ok(Err(reason)),
-    };
-    let mapped_parents: Vec<ObjectId> = parsed
-        .parents
-        .iter()
-        .filter_map(|parent| mapping.revision_for_git(parent).cloned())
-        .collect();
-    if mapped_parents != change.parents {
-        return Ok(Err(format!(
-            "git commit record {shown} has mapped parents that aren't the revision's parents in order"
-        )));
-    }
-    Ok(Ok(parsed.parents))
 }
 
 /// Decodes one stored object, turning content or decode failures into verify
@@ -1168,6 +1170,7 @@ struct Walk<'a> {
     seen: HashMap<ObjectId, SeenObject>,
     not_decoded: u64,
     git_commits: Vec<(usize, ObjectId)>,
+    git_links: Vec<(usize, ObjectId)>,
 }
 
 impl<'a> Walk<'a> {
@@ -1177,6 +1180,7 @@ impl<'a> Walk<'a> {
             seen: HashMap::new(),
             not_decoded: 0,
             git_commits: Vec::new(),
+            git_links: Vec::new(),
         }
     }
 
@@ -1252,6 +1256,9 @@ impl<'a> Walk<'a> {
             }
             if kind == Some(ObjectKind::GitCommit) {
                 self.git_commits.push((position, id.clone()));
+            }
+            if kind == Some(ObjectKind::GitLink) {
+                self.git_links.push((position, id.clone()));
             }
             self.seen.insert(id, SeenObject { kind, chunk_len });
             // Every reference is pushed, so each one's expected kind is
