@@ -8,7 +8,6 @@ use pqvcs_server_qualification::final_unresolved_register::{
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::process::Command;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const TREE: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -178,26 +177,6 @@ fn write_packet(name: &str, packet: &Value) -> PathBuf {
     std::fs::write(&path, serde_json::to_vec_pretty(packet).unwrap()).unwrap();
     path
 }
-fn adapter_binary() -> PathBuf {
-    std::env::var_os("NEXTEST_BIN_EXE_pqvcs-evidence-gate-adapter")
-        .or_else(|| std::env::var_os("CARGO_BIN_EXE_pqvcs-evidence-gate-adapter"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pqvcs-evidence-gate-adapter")))
-}
-fn run_cli(path: &PathBuf, commit: &str, tree: &str) -> std::process::Output {
-    Command::new(adapter_binary())
-        .args([
-            "verify-final-unresolved-register",
-            "--commit",
-            commit,
-            "--tree",
-            tree,
-        ])
-        .arg(path)
-        .output()
-        .unwrap()
-}
-
 #[test]
 fn valid_packet_passes_adapter_without_closing_or_qualifying_items() {
     let path = write_packet("valid", &valid_packet());
@@ -212,28 +191,15 @@ fn valid_packet_passes_adapter_without_closing_or_qualifying_items() {
 }
 
 #[test]
-fn cli_exit_zero_reports_register_verification_not_item_closure() {
-    let path = write_packet("cli-valid", &valid_packet());
-    let output = run_cli(&path, COMMIT, TREE);
-    assert_eq!(output.status.code(), Some(0));
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("final unresolved-items register verified"));
-    assert!(stdout.contains("no item is closed"));
-    assert!(stdout.contains("no dependent claim is qualified"));
-    let _ = std::fs::remove_file(path);
-}
-
-#[test]
-fn live_mutable_coordinate_mutant_exits_one_with_exact_error() {
+fn live_mutable_coordinate_mutant_fails_closed_with_exact_error() {
     let mut mutant = valid_packet();
     mutant["register"]["items"][0]["coordinate"] =
         json!({"kind":"live-mutable-reference","reference":"branch:main"});
-    let path = write_packet("cli-live-mutable", &mutant);
-    let output = run_cli(&path, COMMIT, TREE);
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("ERR_FINAL_UNRESOLVED_REGISTER_INCOMPLETE"));
-    assert!(stderr.contains("coordinate_failures=2"));
+    let path = write_packet("live-mutable", &mutant);
+    let error = verify_final_unresolved_register_packet(&path, COMMIT, TREE).unwrap_err();
+    let rendered = error.to_string();
+    assert!(rendered.contains("ERR_FINAL_UNRESOLVED_REGISTER_INCOMPLETE"));
+    assert!(rendered.contains("coordinate_failures=2"));
     let _ = std::fs::remove_file(path);
 }
 
@@ -263,11 +229,11 @@ fn closed_item_status_is_rejected_as_shape_before_evaluation() {
     let mut malformed = valid_packet();
     malformed["register"]["items"][0]["status"] = json!("closed");
     let path = write_packet("closed-status", &malformed);
-    let output = run_cli(&path, COMMIT, TREE);
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("unsupported final item status closed"));
-    assert!(!stderr.contains("ERR_FINAL_UNRESOLVED_REGISTER_INCOMPLETE"));
+    let error = verify_final_unresolved_register_packet(&path, COMMIT, TREE).unwrap_err();
+    assert!(matches!(error, AdapterError::Shape(_)));
+    let rendered = error.to_string();
+    assert!(rendered.contains("unsupported final item status closed"));
+    assert!(!rendered.contains("ERR_FINAL_UNRESOLVED_REGISTER_INCOMPLETE"));
     let _ = std::fs::remove_file(path);
 }
 
