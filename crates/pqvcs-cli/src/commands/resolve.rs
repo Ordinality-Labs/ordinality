@@ -31,8 +31,9 @@ use crate::wc::scan;
 use crate::wc::state::{mtime_ns, Entry, PathState, WcState};
 use crate::wc::tree::{build_tree, flatten, join, EmptyDirs};
 
+use super::integrate::after_snapshot;
 use super::mergetool;
-use super::save::{paths_for_repo, print_snapshot_warnings, write_stdout};
+use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
 use super::RunContext;
 
 /// Which side of a conflict to inspect or apply.
@@ -652,7 +653,11 @@ fn commit_wizard_resolution(
             time: SystemClock.now(),
         };
         let resolved_id = repo.store().put(&resolved_change.encode()?)?;
-        let next_view = View::new(resolved_id.clone(), wc.view.branches().to_vec())?;
+        let next_view = View::new_with_tags(
+            resolved_id.clone(),
+            wc.view.branches().to_vec(),
+            wc.view.tags().to_vec(),
+        )?;
         Ok((how, wc.change, next_view, resolved_id, target_tree))
     })();
 
@@ -1016,7 +1021,11 @@ fn apply_resolution(
             time: SystemClock.now(),
         };
         let resolved_id = repo.store().put(&resolved_change.encode()?)?;
-        let next_view = View::new(resolved_id.clone(), wc.view.branches().to_vec())?;
+        let next_view = View::new_with_tags(
+            resolved_id.clone(),
+            wc.view.branches().to_vec(),
+            wc.view.tags().to_vec(),
+        )?;
         Ok(PreparedResolution {
             resolved_entries,
             current: wc.change,
@@ -1340,7 +1349,11 @@ fn commit_tool_resolution(
         time: SystemClock.now(),
     };
     let resolved_id = repo.store().put(&resolved_change.encode()?)?;
-    let next_view = View::new(resolved_id.clone(), wc.view.branches().to_vec())?;
+    let next_view = View::new_with_tags(
+        resolved_id.clone(),
+        wc.view.branches().to_vec(),
+        wc.view.tags().to_vec(),
+    )?;
 
     checkout::begin(&repo, &wc.change.tree, &target_tree)?;
     let op = record(
@@ -2161,22 +2174,6 @@ fn render_resolved(resolved: &[(Vec<u8>, String)], report: Option<&CheckoutRepor
         }
     }
     out
-}
-
-fn id_prefix(id: &ObjectId) -> String {
-    let hex = hex::encode(id.digest());
-    let prefix: String = hex.chars().take(12).collect();
-    format!("{}:{prefix}", id.alg().name())
-}
-
-fn after_snapshot(snapshot: Option<&ObjectId>, error: CliError) -> CliError {
-    match snapshot {
-        Some(op) => CliError::RecordedThenFailed {
-            op: id_prefix(op),
-            source: Box::new(error),
-        },
-        None => error,
-    }
 }
 
 #[cfg(test)]

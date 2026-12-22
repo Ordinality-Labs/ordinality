@@ -1,6 +1,5 @@
 //! AT-C21/RC-09 evidence and operations checkpoint composition (M4 task 6.100).
 
-use aws_lc_rs::digest;
 use pqvcs_server_core::contract_vector_checkpoint::{
     REQUIRED_CRYPTO_PROVIDER, REQUIRED_CRYPTO_PROVIDER_VERSION, REQUIRED_CRYPTO_SYS_VERSION,
     REQUIRED_GENERATOR_SCRIPT, REQUIRED_VECTOR_FAMILIES,
@@ -34,7 +33,7 @@ use pqvcs_server_core::profile_promotion::{
     CAPABILITY_DAG_SCHEMA_VERSION, PROFILE_PROMOTION_SCHEMA_VERSION,
 };
 use pqvcs_server_core::{RestoreOutcome, StorageFs, StoragePath};
-use pqvcs_server_sim::{SimStorageCounts, SimStorageFs};
+use pqvcs_server_sim::SimStorageFs;
 
 use crate::atc02_atc12_operations_automation::{
     certain_floor, export_digests, export_floor, restore_fixture, FileExportOperation,
@@ -47,14 +46,7 @@ const TASKS: [&str; 16] = [
     "6.11", "6.12", "6.13", "6.14",
 ];
 
-fn sha256_hex(bytes: &[u8]) -> &'static str {
-    let digest = digest::digest(&digest::SHA256, bytes);
-    let mut hex = String::with_capacity(digest.as_ref().len() * 2);
-    for byte in digest.as_ref() {
-        hex.push_str(&format!("{byte:02x}"));
-    }
-    Box::leak(hex.into_boxed_str())
-}
+use crate::common::encoding::sha256_hex;
 
 fn producer(index: usize) -> CapabilityProducer {
     if index < 9 {
@@ -89,10 +81,7 @@ fn state_hash(task: &str) -> &'static str {
 }
 
 fn task_index(task: &str) -> usize {
-    TASKS
-        .iter()
-        .position(|candidate| *candidate == task)
-        .expect("fixture task exists")
+    crate::common::operations::task_index(&TASKS, task)
 }
 
 fn prerequisites(index: usize) -> &'static [&'static str] {
@@ -275,11 +264,7 @@ fn automation(max_attempts: u32) -> OperationsAutomation {
     .expect("valid operations automation")
 }
 
-fn mutation_delta(before: SimStorageCounts, after: SimStorageCounts) -> u64 {
-    (after.create_exclusive - before.create_exclusive)
-        + (after.publish - before.publish)
-        + (after.sync_dir - before.sync_dir)
-}
+use crate::common::storage::mutation_delta;
 
 struct MismatchedRestoreOperation {
     inner: RealRestoreOperation,
