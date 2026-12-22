@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: check-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  group: check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   linux_scope:
@@ -30,6 +30,12 @@ jobs:
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
       rust: ${{ steps.scope.outputs.rust }}
+      linux_rust: ${{ steps.scope.outputs.linux_rust }}
+      tier: ${{ steps.scope.outputs.tier }}
+      fault: ${{ steps.scope.outputs.fault }}
+      no_default: ${{ steps.scope.outputs.no_default }}
+      e5: ${{ steps.scope.outputs.e5 }}
+      linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -47,18 +53,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.skip != 'true'
         with:
-          # The PR merge result and its first parent are enough for review prompts.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - name: Test worker helpers
-        if: steps.gate.outputs.skip != 'true'
-        run: python3 -m unittest discover -s scripts/automation
-      - name: Test M8 lab harness
-        if: steps.gate.outputs.skip != 'true'
-        run: python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'
-      - name: Check M4 review risks
-        if: steps.gate.outputs.skip != 'true' && github.event_name == 'pull_request'
-        run: |
-          python3 scripts/automation/review_check.py --base HEAD^1 --head HEAD >> "$GITHUB_STEP_SUMMARY"
+          fetch-depth: 1
       - name: Classify changed paths
         id: scope
         if: steps.gate.outputs.skip != 'true'
@@ -75,14 +70,35 @@ jobs:
           CURRENT_RUN_ID: ${{ github.run_id }}
         run: scripts/ci-scope.sh
 
+  linux_automation:
+    name: check (linux automation)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The PR merge result and its first parent are enough for review prompts.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - name: Test worker helpers
+        run: python3 scripts/automation/run_tests.py
+      - name: Test M8 lab harness
+        run: python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+      - name: Check M4 review risks
+        if: github.event_name == 'pull_request'
+        run: |
+          python3 scripts/automation/review_check.py --base HEAD^1 --head HEAD >> "$GITHUB_STEP_SUMMARY"
+
   linux_build:
     name: check (linux build)
     needs: [linux_scope]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.rust == 'true'
+    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true'
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,7 +113,7 @@ jobs:
         run: scripts/sccache-probe.sh
       - name: Cache mold
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.install-action/bin/mold
@@ -139,10 +155,10 @@ jobs:
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
           restore-keys: |
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
@@ -155,7 +171,7 @@ jobs:
         run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-nextest*
           key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
@@ -192,7 +208,7 @@ jobs:
         run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
@@ -204,7 +220,7 @@ jobs:
   linux_static:
     name: check (linux static)
     needs: [linux_scope]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.rust == 'true'
+    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true'
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
@@ -221,7 +237,7 @@ jobs:
         run: scripts/sccache-probe.sh
       - name: Cache mold
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.install-action/bin/mold
@@ -263,7 +279,7 @@ jobs:
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
@@ -279,7 +295,7 @@ jobs:
         run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Cache cargo-deny
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-deny*
           key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
@@ -301,7 +317,7 @@ jobs:
         run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
@@ -313,15 +329,16 @@ jobs:
   linux_secondary:
     name: check (linux ${{ matrix.lane }})
     needs: [linux_scope]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.rust == 'true'
+    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true' && (needs.linux_scope.outputs.fault == 'true' || needs.linux_scope.outputs.no_default == 'true' || needs.linux_scope.outputs.e5 == 'true')
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        lane: [NoDefaultBackend, FaultInjection, E5]
+        lane: ${{ fromJSON(needs.linux_scope.outputs.linux_secondary_lanes || '[]') }}
     env:
       CARGO_INCREMENTAL: 0
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -334,7 +351,7 @@ jobs:
         run: scripts/sccache-probe.sh
       - name: Cache mold
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.install-action/bin/mold
@@ -376,7 +393,7 @@ jobs:
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
@@ -421,7 +438,7 @@ jobs:
         run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
@@ -433,7 +450,7 @@ jobs:
   linux_shard:
     name: check (linux shard ${{ matrix.shard }})
     needs: [linux_scope, linux_build]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.rust == 'true'
+    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true'
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
@@ -442,51 +459,27 @@ jobs:
         shard: [1, 2, 3, 4]
     env:
       CARGO_INCREMENTAL: 0
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Select preinstalled Rust toolchain
-        shell: bash
-        run: |
-          toolchain=""
-          if default_output="$(rustup default 2>/dev/null)" && [[ -n "$default_output" ]]; then
-            default_line="${default_output%%$'\n'*}"
-            candidate="${default_line%%[[:space:]]*}"
-            if [[ -n "$candidate" ]]; then
-              rustc_output="$(rustc "+$candidate" --version 2>/dev/null || true)"
-              rustc_line="${rustc_output%%$'\n'*}"
-              if [[ "$rustc_line" =~ ^rustc[[:space:]]+([0-9]+)\.([0-9]+)\. ]]; then
-                major="${BASH_REMATCH[1]}"
-                minor="${BASH_REMATCH[2]}"
-                if (( major > 1 || (major == 1 && minor >= 78) )); then
-                  if cargo "+$candidate" --version >/dev/null 2>&1; then
-                    toolchain="$candidate"
-                  fi
-                fi
-              fi
-            fi
-          fi
-          if [[ -z "$toolchain" ]]; then
-            toolchain="$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*["'\'']([^"'\'']+)["'\''].*/\1/p' rust-toolchain.toml)"
-            toolchain="${toolchain%%$'\n'*}"
-            if [[ -z "$toolchain" ]]; then
-              echo "Could not determine toolchain channel from rust-toolchain.toml" >&2
-              exit 1
-            fi
-            echo "No compatible preinstalled Rust toolchain found; installing minimal $toolchain."
-            rustup toolchain install "$toolchain" --profile minimal --no-self-update
-          fi
-          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
-          echo "Using Rust toolchain: $toolchain"
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Restore ~/.cargo/bin and ~/.cargo/registry populated by linux_build on main (read-only).
+          # Restore ~/.cargo/bin and ~/.cargo/registry populated by linux_static on main (read-only).
           cache-targets: false
           shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
           save-if: false
+      - name: Restore cargo-nextest cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest*
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         run: |
@@ -526,7 +519,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [linux_scope, linux_build, linux_static, linux_secondary, linux_shard]
+    needs: [linux_scope, linux_automation, linux_build, linux_static, linux_secondary, linux_shard]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -537,13 +530,19 @@ jobs:
         env:
           LINUX_SCOPE_RESULT: ${{ needs.linux_scope.result }}
           LINUX_SCOPE_SKIP: ${{ needs.linux_scope.outputs.skip }}
-          LINUX_SCOPE_RUST: ${{ needs.linux_scope.outputs.rust }}
+          LINUX_SCOPE_LINUX_RUST: ${{ needs.linux_scope.outputs.linux_rust }}
+          LINUX_SCOPE_FAULT: ${{ needs.linux_scope.outputs.fault }}
+          LINUX_SCOPE_NO_DEFAULT: ${{ needs.linux_scope.outputs.no_default }}
+          LINUX_SCOPE_E5: ${{ needs.linux_scope.outputs.e5 }}
+          LINUX_SECONDARY_LANES: ${{ needs.linux_scope.outputs.linux_secondary_lanes }}
+          LINUX_AUTOMATION_RESULT: ${{ needs.linux_automation.result }}
           LINUX_BUILD_RESULT: ${{ needs.linux_build.result }}
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
           LINUX_SHARD_RESULT: ${{ needs.linux_shard.result }}
         run: |
-          echo "linux_scope result: $LINUX_SCOPE_RESULT (skip=$LINUX_SCOPE_SKIP, rust=$LINUX_SCOPE_RUST)"
+          echo "linux_scope result: $LINUX_SCOPE_RESULT (skip=$LINUX_SCOPE_SKIP, linux_rust=$LINUX_SCOPE_LINUX_RUST, fault=$LINUX_SCOPE_FAULT, no_default=$LINUX_SCOPE_NO_DEFAULT, e5=$LINUX_SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
@@ -552,21 +551,43 @@ jobs:
             echo "Linux scope classification failed, was cancelled, or did not complete."
             exit 1
           fi
-          if [[ "$LINUX_SCOPE_SKIP" == "true" || "$LINUX_SCOPE_RUST" != "true" ]]; then
-            if [[ ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
+          if [[ "$LINUX_SCOPE_SKIP" == "true" ]]; then
+            if [[ ( "$LINUX_AUTOMATION_RESULT" == "skipped" || "$LINUX_AUTOMATION_RESULT" == "success" ) &&
+                  ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) ]]; then
-              echo "Linux checks were skipped because this run did not require Rust checks."
+              echo "Linux checks were skipped for draft pull request."
+              echo "verify=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          elif [[ "$LINUX_SCOPE_LINUX_RUST" != "true" ]]; then
+            if [[ "$LINUX_AUTOMATION_RESULT" == "success" &&
+                  ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
+                  ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
+                  ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
+                  ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) ]]; then
+              echo "Linux Rust checks were skipped because this run did not require Linux Rust checks."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           fi
+          for flag_pair in \
+            "fault:$LINUX_SCOPE_FAULT" \
+            "no_default:$LINUX_SCOPE_NO_DEFAULT" \
+            "e5:$LINUX_SCOPE_E5"; do
+            flag_name="${flag_pair%%:*}"
+            flag_val="${flag_pair#*:}"
+            if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
+              echo "Invalid Linux scope flag $flag_name='$flag_val'."
+              exit 1
+            fi
+          done
           failed=0
           for pair in \
+            "linux_automation:$LINUX_AUTOMATION_RESULT" \
             "linux_build:$LINUX_BUILD_RESULT" \
             "linux_static:$LINUX_STATIC_RESULT" \
-            "linux_secondary:$LINUX_SECONDARY_RESULT" \
             "linux_shard:$LINUX_SHARD_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
@@ -575,10 +596,26 @@ jobs:
               failed=1
             fi
           done
+          if [[ "$LINUX_SCOPE_FAULT" == "true" || "$LINUX_SCOPE_NO_DEFAULT" == "true" || "$LINUX_SCOPE_E5" == "true" ]]; then
+            if [[ "$LINUX_SECONDARY_RESULT" != "success" ]]; then
+              echo "linux_secondary failed, was cancelled, or was unexpectedly skipped (result=$LINUX_SECONDARY_RESULT)."
+              failed=1
+            fi
+          else
+            if [[ "$LINUX_SECONDARY_RESULT" != "skipped" && "$LINUX_SECONDARY_RESULT" != "success" ]]; then
+              echo "linux_secondary failed or was cancelled (result=$LINUX_SECONDARY_RESULT)."
+              failed=1
+            fi
+          fi
           if [[ "$failed" -ne 0 ]]; then
             exit "$failed"
           fi
-          echo "verify=true" >> "$GITHUB_OUTPUT"
+          if [[ "$LINUX_SCOPE_FAULT" == "true" && "$LINUX_SCOPE_NO_DEFAULT" == "true" ]]; then
+            echo "verify=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping four-lane feature-qualification merge verification because fault=$LINUX_SCOPE_FAULT and no_default=$LINUX_SCOPE_NO_DEFAULT are outside the changed crate closure."
+            echo "verify=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Download Linux qualification evidence
         if: steps.gate.outputs.verify == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -608,6 +645,12 @@ jobs:
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
       rust: ${{ steps.scope.outputs.rust }}
+      windows_rust: ${{ steps.scope.outputs.windows_rust }}
+      tier: ${{ steps.scope.outputs.tier }}
+      fault: ${{ steps.scope.outputs.fault }}
+      no_default: ${{ steps.scope.outputs.no_default }}
+      e5: ${{ steps.scope.outputs.e5 }}
+      windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -645,11 +688,13 @@ jobs:
   windows_build:
     name: check (windows build)
     needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
       RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
@@ -719,10 +764,10 @@ jobs:
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
           restore-keys: |
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
@@ -741,7 +786,7 @@ jobs:
           "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-nextest*
           key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
@@ -774,7 +819,7 @@ jobs:
         run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
@@ -782,11 +827,13 @@ jobs:
   windows_fault_build:
     name: check (windows fault build)
     needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && needs.windows_scope.outputs.fault == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
       RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
@@ -854,10 +901,10 @@ jobs:
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}
+          key: rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
           restore-keys: |
             rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-
             rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
@@ -876,7 +923,7 @@ jobs:
           "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-nextest*
           key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
@@ -909,7 +956,7 @@ jobs:
         run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
@@ -917,7 +964,7 @@ jobs:
   windows_static:
     name: check (windows static)
     needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -989,7 +1036,7 @@ jobs:
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
@@ -1011,7 +1058,7 @@ jobs:
           "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Cache cargo-deny
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-deny*
           key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
@@ -1036,7 +1083,7 @@ jobs:
         run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
@@ -1044,13 +1091,13 @@ jobs:
   windows_secondary:
     name: check (windows ${{ matrix.lane }})
     needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && (needs.windows_scope.outputs.no_default == 'true' || needs.windows_scope.outputs.e5 == 'true')
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        lane: [NoDefaultTests, E5]
+        lane: ${{ fromJSON(needs.windows_scope.outputs.windows_secondary_lanes || '[]') }}
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
@@ -1120,7 +1167,7 @@ jobs:
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
@@ -1161,7 +1208,7 @@ jobs:
         run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
@@ -1169,7 +1216,7 @@ jobs:
   windows_fault:
     name: check (windows fault shard ${{ matrix.shard }})
     needs: [windows_scope, windows_fault_build]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && needs.windows_scope.outputs.fault == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -1179,6 +1226,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - name: Disable Defender real-time scanning
         shell: pwsh
@@ -1213,62 +1261,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Select preinstalled Rust toolchain
-        shell: pwsh
-        run: |
-          $toolchain = $null
-          try {
-            $defaultOutput = & {
-              $PSNativeCommandUseErrorActionPreference = $false
-              rustup default 2>$null
-            }
-            if ($LASTEXITCODE -eq 0 -and $defaultOutput) {
-              $candidateLine = ($defaultOutput | Select-Object -First 1)
-              if (-not [string]::IsNullOrWhiteSpace($candidateLine)) {
-                $candidate = ($candidateLine.Trim() -split '\s+')[0]
-                $rustcVersion = & {
-                  $PSNativeCommandUseErrorActionPreference = $false
-                  rustc "+$candidate" --version 2>$null
-                }
-                $rustcVersionLine = ($rustcVersion | Select-Object -First 1)
-                if ($LASTEXITCODE -eq 0 -and $rustcVersionLine -match '^rustc\s+(\d+)\.(\d+)\.') {
-                  $major = [int]$Matches[1]
-                  $minor = [int]$Matches[2]
-                  if ($major -gt 1 -or ($major -eq 1 -and $minor -ge 78)) {
-                    $null = & {
-                      $PSNativeCommandUseErrorActionPreference = $false
-                      cargo "+$candidate" --version 2>$null
-                    }
-                    if ($LASTEXITCODE -eq 0) {
-                      $toolchain = $candidate
-                    }
-                  }
-                }
-              }
-            }
-          } catch {
-            $toolchain = $null
-          }
-          if (-not $toolchain) {
-            $channelMatch = [regex]::Match((Get-Content -LiteralPath "rust-toolchain.toml" -Raw), '(?m)^\s*channel\s*=\s*["'']([^"'']+)["'']')
-            if (-not $channelMatch.Success) {
-              throw "Could not determine toolchain channel from rust-toolchain.toml"
-            }
-            $toolchain = $channelMatch.Groups[1].Value
-            Write-Host "No compatible preinstalled Rust toolchain found; installing minimal $toolchain."
-            rustup toolchain install $toolchain --profile minimal --no-self-update
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          "RUSTUP_TOOLCHAIN=$toolchain" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Using Rust toolchain: $toolchain"
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_build on main (read-only).
+          # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_static on main (read-only).
           cache-targets: false
           shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
           save-if: false
+      - name: Restore cargo-nextest cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest*
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         shell: bash
@@ -1293,7 +1301,7 @@ jobs:
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})
     needs: [windows_scope, windows_build]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -1303,6 +1311,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - name: Disable Defender real-time scanning
         shell: pwsh
@@ -1337,62 +1346,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Select preinstalled Rust toolchain
-        shell: pwsh
-        run: |
-          $toolchain = $null
-          try {
-            $defaultOutput = & {
-              $PSNativeCommandUseErrorActionPreference = $false
-              rustup default 2>$null
-            }
-            if ($LASTEXITCODE -eq 0 -and $defaultOutput) {
-              $candidateLine = ($defaultOutput | Select-Object -First 1)
-              if (-not [string]::IsNullOrWhiteSpace($candidateLine)) {
-                $candidate = ($candidateLine.Trim() -split '\s+')[0]
-                $rustcVersion = & {
-                  $PSNativeCommandUseErrorActionPreference = $false
-                  rustc "+$candidate" --version 2>$null
-                }
-                $rustcVersionLine = ($rustcVersion | Select-Object -First 1)
-                if ($LASTEXITCODE -eq 0 -and $rustcVersionLine -match '^rustc\s+(\d+)\.(\d+)\.') {
-                  $major = [int]$Matches[1]
-                  $minor = [int]$Matches[2]
-                  if ($major -gt 1 -or ($major -eq 1 -and $minor -ge 78)) {
-                    $null = & {
-                      $PSNativeCommandUseErrorActionPreference = $false
-                      cargo "+$candidate" --version 2>$null
-                    }
-                    if ($LASTEXITCODE -eq 0) {
-                      $toolchain = $candidate
-                    }
-                  }
-                }
-              }
-            }
-          } catch {
-            $toolchain = $null
-          }
-          if (-not $toolchain) {
-            $channelMatch = [regex]::Match((Get-Content -LiteralPath "rust-toolchain.toml" -Raw), '(?m)^\s*channel\s*=\s*["'']([^"'']+)["'']')
-            if (-not $channelMatch.Success) {
-              throw "Could not determine toolchain channel from rust-toolchain.toml"
-            }
-            $toolchain = $channelMatch.Groups[1].Value
-            Write-Host "No compatible preinstalled Rust toolchain found; installing minimal $toolchain."
-            rustup toolchain install $toolchain --profile minimal --no-self-update
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          "RUSTUP_TOOLCHAIN=$toolchain" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Using Rust toolchain: $toolchain"
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_build on main (read-only).
+          # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_static on main (read-only).
           cache-targets: false
           shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
           save-if: false
+      - name: Restore cargo-nextest cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest*
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         shell: bash
@@ -1426,7 +1395,14 @@ jobs:
         env:
           WINDOWS_SCOPE_RESULT: ${{ needs.windows_scope.result }}
           WINDOWS_SCOPE_SKIP: ${{ needs.windows_scope.outputs.skip }}
-          WINDOWS_SCOPE_RUST: ${{ needs.windows_scope.outputs.rust }}
+          WINDOWS_SCOPE_WINDOWS_RUST: ${{ needs.windows_scope.outputs.windows_rust }}
+          WINDOWS_SCOPE_TIER: ${{ needs.windows_scope.outputs.tier }}
+          EVENT_NAME: ${{ github.event_name }}
+          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          WINDOWS_SCOPE_FAULT: ${{ needs.windows_scope.outputs.fault }}
+          WINDOWS_SCOPE_NO_DEFAULT: ${{ needs.windows_scope.outputs.no_default }}
+          WINDOWS_SCOPE_E5: ${{ needs.windows_scope.outputs.e5 }}
+          WINDOWS_SECONDARY_LANES: ${{ needs.windows_scope.outputs.windows_secondary_lanes }}
           WINDOWS_BUILD_RESULT: ${{ needs.windows_build.result }}
           WINDOWS_FAULT_BUILD_RESULT: ${{ needs.windows_fault_build.result }}
           WINDOWS_STATIC_RESULT: ${{ needs.windows_static.result }}
@@ -1434,7 +1410,7 @@ jobs:
           WINDOWS_FAULT_RESULT: ${{ needs.windows_fault.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
         run: |
-          echo "windows_scope result: $WINDOWS_SCOPE_RESULT (skip=$WINDOWS_SCOPE_SKIP, rust=$WINDOWS_SCOPE_RUST)"
+          echo "windows_scope result: $WINDOWS_SCOPE_RESULT (skip=$WINDOWS_SCOPE_SKIP, windows_rust=$WINDOWS_SCOPE_WINDOWS_RUST, tier=$WINDOWS_SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, fault=$WINDOWS_SCOPE_FAULT, no_default=$WINDOWS_SCOPE_NO_DEFAULT, e5=$WINDOWS_SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_fault_build result: $WINDOWS_FAULT_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
@@ -1445,25 +1421,32 @@ jobs:
             echo "Windows scope classification failed, was cancelled, or did not complete."
             exit 1
           fi
-          if [[ "$WINDOWS_SCOPE_SKIP" == "true" || "$WINDOWS_SCOPE_RUST" != "true" ]]; then
+          if [[ "$WINDOWS_SCOPE_SKIP" == "true" || "$WINDOWS_SCOPE_WINDOWS_RUST" != "true" ]]; then
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_FAULT_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
                   ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
                   ( "$WINDOWS_FAULT_RESULT" == "skipped" || "$WINDOWS_FAULT_RESULT" == "success" ) &&
                   ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
-              echo "Windows checks were skipped because this run did not require Rust checks."
+              echo "Windows checks were skipped because this run did not require Windows Rust checks."
               exit 0
             fi
           fi
+          for flag_pair in \
+            "fault:$WINDOWS_SCOPE_FAULT" \
+            "no_default:$WINDOWS_SCOPE_NO_DEFAULT" \
+            "e5:$WINDOWS_SCOPE_E5"; do
+            flag_name="${flag_pair%%:*}"
+            flag_val="${flag_pair#*:}"
+            if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
+              echo "Invalid Windows scope flag $flag_name='$flag_val'."
+              exit 1
+            fi
+          done
           failed=0
           for pair in \
             "windows_build:$WINDOWS_BUILD_RESULT" \
-            "windows_fault_build:$WINDOWS_FAULT_BUILD_RESULT" \
-            "windows_static:$WINDOWS_STATIC_RESULT" \
-            "windows_secondary:$WINDOWS_SECONDARY_RESULT" \
-            "windows_fault:$WINDOWS_FAULT_RESULT" \
-            "windows_shard:$WINDOWS_SHARD_RESULT"; do
+            "windows_static:$WINDOWS_STATIC_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
             if [[ "$result" != "success" ]]; then
@@ -1471,6 +1454,49 @@ jobs:
               failed=1
             fi
           done
+          if [[ "$WINDOWS_SCOPE_FAULT" == "true" ]]; then
+            for pair in \
+              "windows_fault_build:$WINDOWS_FAULT_BUILD_RESULT" \
+              "windows_fault:$WINDOWS_FAULT_RESULT"; do
+              job="${pair%%:*}"
+              result="${pair#*:}"
+              if [[ "$result" != "success" ]]; then
+                echo "$job failed, was cancelled, or was unexpectedly skipped (result=$result)."
+                failed=1
+              fi
+            done
+          else
+            for pair in \
+              "windows_fault_build:$WINDOWS_FAULT_BUILD_RESULT" \
+              "windows_fault:$WINDOWS_FAULT_RESULT"; do
+              job="${pair%%:*}"
+              result="${pair#*:}"
+              if [[ "$result" != "skipped" && "$result" != "success" ]]; then
+                echo "$job failed or was cancelled (result=$result)."
+                failed=1
+              fi
+            done
+          fi
+          if [[ "$WINDOWS_SCOPE_NO_DEFAULT" == "true" || "$WINDOWS_SCOPE_E5" == "true" ]]; then
+            if [[ "$WINDOWS_SECONDARY_RESULT" != "success" ]]; then
+              echo "windows_secondary failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_SECONDARY_RESULT)."
+              failed=1
+            fi
+          else
+            if [[ "$WINDOWS_SECONDARY_RESULT" != "skipped" && "$WINDOWS_SECONDARY_RESULT" != "success" ]]; then
+              echo "windows_secondary failed or was cancelled (result=$WINDOWS_SECONDARY_RESULT)."
+              failed=1
+            fi
+          fi
+          if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
+            if [[ "$WINDOWS_SHARD_RESULT" != "skipped" && "$WINDOWS_SHARD_RESULT" != "success" ]]; then
+              echo "windows_shard failed, was cancelled, or did not complete (result=$WINDOWS_SHARD_RESULT)."
+              failed=1
+            fi
+          elif [[ "$WINDOWS_SHARD_RESULT" != "success" ]]; then
+            echo "windows_shard failed, was cancelled, or did not complete (result=$WINDOWS_SHARD_RESULT)."
+            failed=1
+          fi
           exit "$failed"
 
   prune_target_caches:

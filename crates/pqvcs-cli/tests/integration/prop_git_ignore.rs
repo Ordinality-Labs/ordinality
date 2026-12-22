@@ -13,15 +13,14 @@
 //! once.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Output;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use proptest::prelude::*;
 
+use crate::common::git::git_stdin;
 use crate::common::{self, assert_checked_action, Sor};
 use crate::git_common::{git, init_git, isolate_git};
 
@@ -338,29 +337,6 @@ fn run_sor(sor: &Sor, args: &[&str]) -> Output {
     command.output().expect("run ord in the scratch repository")
 }
 
-fn git_stdin<I, S>(sor: &Sor, args: I, input: &[u8]) -> Output
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let mut command = Command::new("git");
-    command
-        .current_dir(sor.work())
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    isolate_git(&mut command, sor);
-    let mut child = command.spawn().expect("spawn Git with piped input");
-    child
-        .stdin
-        .take()
-        .expect("Git stdin")
-        .write_all(input)
-        .expect("write Git stdin");
-    child.wait_with_output().expect("wait for Git")
-}
-
 /// Git's answer for every path at once: with `--stdin -z` it reads and writes
 /// NUL-separated paths, and exits 1 when none of them is ignored.
 fn git_check_ignore(sor: &Sor, paths: &[String]) -> BTreeSet<String> {
@@ -555,9 +531,17 @@ const IGNORE_SHARD_SEEDS: [u64; 8] = [
     0xc06e_9731_d58b_4a12,
 ];
 
+const IGNORE_SHARD_OFFSET: usize = 4;
+
 fn ignore_rules_match_git_shard(shard: usize) {
     let count = u32::try_from(
-        common::shard_indices(common::cases(CASES), shard, IGNORE_SHARD_SEEDS.len()).len(),
+        common::shard_indices_with_offset(
+            common::cases(CASES),
+            shard,
+            IGNORE_SHARD_SEEDS.len(),
+            IGNORE_SHARD_OFFSET,
+        )
+        .len(),
     )
     .expect("shard case count fits in u32");
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {

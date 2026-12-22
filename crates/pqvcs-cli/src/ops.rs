@@ -70,6 +70,8 @@ struct IndexData {
     revisions: Vec<ObjectId>,
     /// Git_Sync_Record outputs, in log order (including undone imports).
     git_syncs: Vec<ObjectId>,
+    /// `(operation_type, Git_Sync_Record Object_ID)` pairs, in log order.
+    git_sync_entries: Vec<(u64, ObjectId)>,
     /// Position of each Op_ID.
     positions: HashMap<ObjectId, usize>,
     /// For each Operation, the undo Operations whose marks make it undone.
@@ -103,6 +105,8 @@ impl IndexData {
             return;
         };
         let created = if let Some((sync_id, sync)) = git_sync {
+            self.git_sync_entries
+                .push((op.operation_type, sync_id.clone()));
             self.git_syncs.push(sync_id);
             sync.revisions
         } else {
@@ -299,6 +303,12 @@ impl OpIndex {
         &self.index.git_syncs
     }
 
+    /// `(operation_type, Git_Sync_Record ID)` pairs named by git import and
+    /// git export Operations, in log order.
+    pub(crate) fn git_sync_entries(&self) -> &[(u64, ObjectId)] {
+        &self.index.git_sync_entries
+    }
+
     /// Whether `start` is an agent run start Operation whose run has no end
     /// Operation and no run closed Operation yet.
     pub fn run_is_open(&self, start: &ObjectId) -> bool {
@@ -334,7 +344,8 @@ impl OpIndex {
                 | op_type::UNDO_RUN
                 | op_type::REBASE
                 | op_type::MERGE
-                | op_type::DUPLICATE => true,
+                | op_type::DUPLICATE
+                | op_type::TAG => true,
                 op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
                 _ => false,
             }
@@ -415,6 +426,7 @@ fn shape(t: u64) -> Option<Shape> {
         op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => {
             s(OutputCount::AtLeast(1), false, false, None)
         }
+        op_type::TAG => s(OutputCount::Exact(&[0]), false, false, None),
         _ => return None,
     })
 }
@@ -487,6 +499,7 @@ pub fn record(
     let view_id = store.put(&encoded_view)?;
     let named = std::iter::once(&view.working_copy)
         .chain(view.branches().iter().map(|(_, id)| id))
+        .chain(view.tags().iter().map(|(_, id)| id))
         .chain(created);
     for id in named {
         if !store.contains(id)? {

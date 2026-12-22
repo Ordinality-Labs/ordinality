@@ -25,6 +25,7 @@ use crate::git::{binary::Git, colocate, config, index, MAX_EXCLUDE_FILE_BYTES};
 use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
+use crate::wc::file_kind;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{fold_key, is_hfs_repository_alias, portability_warnings, Problem};
 use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
@@ -431,7 +432,8 @@ fn scan_revision_with_store_and_preserved(
             time: change_time.unwrap_or_else(|| SystemClock.now()),
         };
         let rev = scan_store.put(&change.encode()?)?;
-        let new_view = View::new(rev.clone(), view.branches().to_vec())?;
+        let new_view =
+            View::new_with_tags(rev.clone(), view.branches().to_vec(), view.tags().to_vec())?;
         scan_store.put(&new_view.encode()?)?;
         Some((new_view, rev))
     } else {
@@ -580,26 +582,6 @@ fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError
     let mut e = Encoder::new(DomainTag::BLOB);
     e.bytes(data);
     Ok(store.put(&e.finish()?)?)
-}
-
-/// The kind of the regular file `meta`: the owner execute bit on Unix.
-#[cfg(unix)]
-fn disk_kind(meta: &Metadata, _old: Option<&Entry>) -> EntryKind {
-    use std::os::unix::fs::PermissionsExt;
-    if meta.permissions().mode() & 0o100 != 0 {
-        EntryKind::Executable
-    } else {
-        EntryKind::File
-    }
-}
-
-/// Elsewhere: the previous Tree's file kind, else file (Requirement 10.4).
-#[cfg(not(unix))]
-fn disk_kind(_meta: &Metadata, old: Option<&Entry>) -> EntryKind {
-    match old.map(|e| e.kind) {
-        Some(EntryKind::Executable) => EntryKind::Executable,
-        _ => EntryKind::File,
-    }
 }
 
 /// What reading a file gave.
@@ -1058,7 +1040,7 @@ impl Scan<'_> {
         let mtime = mtime_ns(meta);
         let rec = old_rec;
         let state = rec.map(|r| &r.state);
-        let kind = disk_kind(meta, old_entry);
+        let kind = file_kind::classify_regular_file(meta, old_entry.map(|e| e.kind));
         let git_link_target =
             if self.symlinks_as_files && !matches!(state, Some(PathState::SymlinkAsFile { .. })) {
                 old_entry
