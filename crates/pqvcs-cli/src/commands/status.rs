@@ -403,7 +403,7 @@ fn render_git_head(out: &mut String, state: &GitState) {
                 .strip_prefix(b"refs/heads/")
                 .map_or(name.as_slice(), |branch| branch);
             line(out, &format!("  branch: {}", escape(branch)));
-            match state.refs.get(name) {
+            match state.head_commit() {
                 Some(id) => line(out, &format!("  HEAD: {}", git_prefix(id))),
                 None => line(out, "  HEAD: none"),
             }
@@ -815,6 +815,7 @@ mod tests {
             config: Box::new(test_config(AutoCrlf::False)),
             state: GitState {
                 head: HeadState::Attached(branch),
+                head_commit: None,
                 refs,
                 raw_tag_oids: BTreeMap::new(),
             },

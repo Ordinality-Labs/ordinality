@@ -1114,10 +1114,13 @@ fn plan_refs(
     updates.sort_by(|left, right| left.name.cmp(&right.name));
     report.updates = updates;
     let (target, head_commit) = match head_parent {
-        None => (Some(HeadState::Unborn(MAIN_REF.to_vec())), None),
+        None => (
+            Some(unborn_head(&report.observed.head, mapping.sync_point())),
+            None,
+        ),
         Some(revision) => match planned(resolved, revision)? {
             Ok(git) => (
-                Some(target_head(mapping, &branches, git)),
+                Some(target_head(&report.observed, mapping, &branches, git)),
                 Some(git.clone()),
             ),
             Err(reason) => {
@@ -1236,13 +1239,40 @@ pub(crate) fn rehydrate_commits(
     Ok(warnings)
 }
 
+fn unborn_head(observed: &HeadState, sync: Option<&pqvcs_kernel::git::GitSyncRecord>) -> HeadState {
+    if let HeadState::Unborn(name) = observed {
+        return HeadState::Unborn(name.clone());
+    }
+    if let Some(HeadState::Unborn(name)) = sync.map(|sync| &sync.head) {
+        return HeadState::Unborn(name.clone());
+    }
+    HeadState::Unborn(MAIN_REF.to_vec())
+}
+
 fn target_head(
+    observed: &GitState,
     mapping: &Mapping,
     branches: &BTreeMap<Vec<u8>, Option<GitId>>,
     git: &GitId,
 ) -> HeadState {
     let points_to_head = |name: &[u8]| branches.get(name).and_then(Option::as_ref) == Some(git);
-    if let Some(HeadState::Attached(name)) = mapping.sync_point().map(|sync| &sync.head) {
+    if let HeadState::Attached(name) = &observed.head {
+        if !refs::is_managed_ref_name(name) {
+            return if observed.head_commit() == Some(git) {
+                HeadState::Attached(name.clone())
+            } else {
+                HeadState::Detached(git.clone())
+            };
+        }
+    }
+    if let Some(HeadState::Attached(name) | HeadState::Unborn(name)) =
+        mapping.sync_point().map(|sync| &sync.head)
+    {
+        if points_to_head(name) {
+            return HeadState::Attached(name.clone());
+        }
+    }
+    if let HeadState::Unborn(name) = &observed.head {
         if points_to_head(name) {
             return HeadState::Attached(name.clone());
         }

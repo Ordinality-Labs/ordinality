@@ -1199,14 +1199,22 @@ fn perform_index_update(
     const MAX_CHANGED_RETRIES: usize = 5;
 
     let planned_refs = sync_ref_map(planned);
-    let new_commit = head_commit(&planned.head, &planned_refs);
+    let new_commit = head_commit(&planned.head, &planned_refs).or_else(|| {
+        if matches!(&planned.head, HeadState::Attached(_)) && old_commit.is_some() {
+            // Export never writes to an unmanaged symbolic HEAD target; when it
+            // stays attached, its commit remains the observed pre-export commit.
+            old_commit.cloned()
+        } else {
+            None
+        }
+    });
     let stage = marker.index.as_ref().map(|pending| pending.stage);
     let reset_was_pending = matches!(stage, Some(PendingStage::Capture | PendingStage::Reset));
     let head_changed = old_commit != new_commit.as_ref();
 
     let head_still_matches = || -> Result<bool, CliError> {
         let current = refs::read_state(git.git_dir(), cfg, git)?;
-        let current_commit = head_commit(&current.head, &current.refs);
+        let current_commit = current.head_commit().cloned();
         Ok(current_commit == new_commit && (new_commit.is_some() || current.head == planned.head))
     };
     // An empty reset applies only to the unborn branch the plan targets.
@@ -1603,6 +1611,7 @@ fn detect_interference(
 fn copy_state(state: &GitState) -> GitState {
     GitState {
         head: state.head.clone(),
+        head_commit: state.head_commit.clone(),
         refs: state.refs.clone(),
         raw_tag_oids: state.raw_tag_oids.clone(),
     }
@@ -1615,6 +1624,7 @@ fn same_git_state(left: &GitState, right: &GitState) -> bool {
 fn state_from_sync(sync: &GitSyncRecord) -> GitState {
     GitState {
         head: sync.head.clone(),
+        head_commit: None,
         refs: sync.refs().iter().cloned().collect(),
         raw_tag_oids: BTreeMap::new(),
     }
@@ -1638,7 +1648,7 @@ fn sync_for_state(
 }
 
 fn first_sync_has_unreconciled_commit(state: &GitState) -> bool {
-    !state.refs.is_empty() || head_commit(&state.head, &state.refs).is_some()
+    !state.refs.is_empty() || state.head_commit().is_some()
 }
 
 fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
@@ -1716,6 +1726,7 @@ fn logical_sync_state(
     if interference.head {
         if let Some(source) = source {
             logical.head = source.head.clone();
+            logical.head_commit = source.head_commit.clone();
             if let HeadState::Attached(name) = &source.head {
                 set_logical_ref(&mut logical, name, source.refs.get(name));
             }
@@ -1733,6 +1744,7 @@ fn marker_observed_state(marker: &Marker) -> Option<GitState> {
         .collect();
     Some(GitState {
         head,
+        head_commit: marker.before_head_commit.clone().flatten(),
         refs,
         raw_tag_oids: BTreeMap::new(),
     })
@@ -2022,7 +2034,7 @@ fn export_once(
             None
         }
     } else {
-        head_commit(&report.observed.head, &report.observed.refs)
+        report.observed.head_commit().cloned()
     };
     let from = idx.git_syncs().last().cloned();
     let mut marker = Marker {
@@ -3002,11 +3014,13 @@ mod tests {
         let topic = b"refs/heads/topic".to_vec();
         let source = GitState {
             head: HeadState::Detached(before),
+            head_commit: None,
             refs: BTreeMap::from([(topic.clone(), topic_before.clone())]),
             raw_tag_oids: BTreeMap::new(),
         };
         let actual = GitState {
             head: HeadState::Detached(exported),
+            head_commit: None,
             refs: BTreeMap::from([(topic.clone(), topic_now)]),
             raw_tag_oids: BTreeMap::new(),
         };
@@ -3028,11 +3042,13 @@ mod tests {
         let main = b"refs/heads/main".to_vec();
         let source = GitState {
             head: HeadState::Attached(main.clone()),
+            head_commit: None,
             refs: BTreeMap::from([(main.clone(), before.clone())]),
             raw_tag_oids: BTreeMap::new(),
         };
         let actual = GitState {
             head: HeadState::Detached(before.clone()),
+            head_commit: None,
             refs: BTreeMap::from([(main.clone(), exported)]),
             raw_tag_oids: BTreeMap::new(),
         };

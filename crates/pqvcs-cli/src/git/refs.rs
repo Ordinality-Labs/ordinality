@@ -19,6 +19,9 @@ use crate::CliError;
 pub struct GitState {
     /// Git's attached, detached or unborn HEAD.
     pub head: HeadState,
+    /// Resolved commit ID when `head` is `HeadState::Attached` to an unmanaged
+    /// symbolic ref that is not present in `refs`, or `None` otherwise.
+    pub head_commit: Option<GitId>,
     /// Managed ref names and the commits they point to (annotated tags are peeled).
     pub refs: BTreeMap<Vec<u8>, GitId>,
     /// Raw tag object IDs for peeled annotated tags, keyed by full ref name.
@@ -31,6 +34,16 @@ impl GitState {
     /// for a peeled annotated tag, or the commit ID otherwise.
     pub fn raw_ref_oid(&self, name: &[u8]) -> Option<&GitId> {
         self.raw_tag_oids.get(name).or_else(|| self.refs.get(name))
+    }
+
+    /// The commit ID that `HEAD` resolves to, including when `HEAD` points
+    /// symbolically to an existing unmanaged ref.
+    pub fn head_commit(&self) -> Option<&GitId> {
+        match &self.head {
+            HeadState::Attached(name) => self.refs.get(name).or(self.head_commit.as_ref()),
+            HeadState::Detached(id) => Some(id),
+            HeadState::Unborn(_) => None,
+        }
     }
 }
 
@@ -169,7 +182,7 @@ fn is_parked_ref_name(name: &[u8]) -> bool {
     }
 }
 
-fn is_managed_ref_name(name: &[u8]) -> bool {
+pub(crate) fn is_managed_ref_name(name: &[u8]) -> bool {
     name.strip_prefix(b"refs/heads/")
         .is_some_and(|branch| !branch.is_empty())
         || name
@@ -531,6 +544,7 @@ fn read_files_state_with_limits(
     };
     Ok(FastRead::State(GitState {
         head,
+        head_commit: None,
         refs,
         raw_tag_oids,
     }))
@@ -715,26 +729,52 @@ fn read_head_link(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<HeadLink
     }
 }
 
+fn rev_parse_head_commit(git: &Git, format: ObjectFormat) -> Result<Option<GitId>, CliError> {
+    let rev_parse = OsStr::new("rev-parse");
+    let verify = OsStr::new("--verify");
+    let head = OsStr::new("HEAD^{commit}");
+    match git.run(&[rev_parse, verify, head], &[]) {
+        Ok(out) => {
+            let lines = byte_lines(&out);
+            if lines.len() != 1 {
+                return Err(CliError::GitData("malformed Git HEAD object id"));
+            }
+            let line = lines
+                .first()
+                .ok_or(CliError::GitData("malformed Git HEAD object id"))?;
+            let id = parse_git_id(format, line)
+                .ok_or(CliError::GitData("invalid Git HEAD object id"))?;
+            Ok(Some(id))
+        }
+        Err(error) if cli_git_status(&error) == Some(128) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn read_head_fallback(
     git_dir: &Path,
     cfg: &GitConfig,
     git: &Git,
     refs: &BTreeMap<Vec<u8>, GitId>,
-) -> Result<HeadState, CliError> {
+) -> Result<(HeadState, Option<GitId>), CliError> {
     match read_head_link(git_dir, cfg, git)? {
         HeadLink::Symbolic(target) => {
-            let exists = if is_managed_ref_name(&target) {
-                refs.contains_key(target.as_slice())
+            if is_managed_ref_name(&target) {
+                if refs.contains_key(target.as_slice()) {
+                    Ok((HeadState::Attached(target), None))
+                } else {
+                    Ok((HeadState::Unborn(target), None))
+                }
+            } else if head_ref_exists(git, &target)? {
+                match rev_parse_head_commit(git, cfg.object_format)? {
+                    Some(commit) => Ok((HeadState::Attached(target), Some(commit))),
+                    None => Ok((HeadState::Unborn(target), None)),
+                }
             } else {
-                head_ref_exists(git, &target)?
-            };
-            if exists {
-                Ok(HeadState::Attached(target))
-            } else {
-                Ok(HeadState::Unborn(target))
+                Ok((HeadState::Unborn(target), None))
             }
         }
-        HeadLink::Detached(id) => Ok(HeadState::Detached(id)),
+        HeadLink::Detached(id) => Ok((HeadState::Detached(id), None)),
     }
 }
 
@@ -748,9 +788,10 @@ fn read_state_fallback(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<Git
     let tags = OsStr::new("refs/tags");
     let out = git.run(&[command, format, end_of_options, heads, parked, tags], &[])?;
     let (refs, raw_tag_oids) = parse_for_each_ref(&out, cfg.object_format)?;
-    let head = read_head_fallback(git_dir, cfg, git, &refs)?;
+    let (head, head_commit) = read_head_fallback(git_dir, cfg, git, &refs)?;
     Ok(GitState {
         head,
+        head_commit,
         refs,
         raw_tag_oids,
     })
@@ -2863,6 +2904,75 @@ commit: ok
         assert!(
             matches!(res, FastRead::Fallback),
             "exhausted loose ref entry budget must fall back, got {res:?}"
+        );
+    }
+
+    fn assert_unmanaged_symbolic_head_resolution(
+        name: &str,
+        init_args: &[&str],
+        storage: RefStorage,
+    ) {
+        let scratch = init_repo(name, init_args);
+        let first = commit_file(&scratch, "a.txt", "first");
+        let second = commit_file(&scratch, "b.txt", "second");
+        git_ok(
+            &scratch,
+            &[
+                "update-ref",
+                "refs/remotes/origin/feature",
+                &hex::encode(second.bytes()),
+            ],
+        );
+        git_ok(
+            &scratch,
+            &["update-ref", "refs/heads/main", &hex::encode(first.bytes())],
+        );
+        git_ok(
+            &scratch,
+            &["symbolic-ref", "HEAD", "refs/remotes/origin/feature"],
+        );
+        let Some(git) = find_git(&scratch) else {
+            return;
+        };
+        let cfg = test_config(ObjectFormat::Sha1, storage);
+        let state = read_state(&scratch.git_dir(), &cfg, &git).unwrap();
+        assert_eq!(
+            state.head,
+            HeadState::Attached(b"refs/remotes/origin/feature".to_vec())
+        );
+        assert_eq!(state.head_commit(), Some(&second));
+        assert!(!state
+            .refs
+            .contains_key(b"refs/remotes/origin/feature".as_slice()));
+
+        // Dangling unmanaged symbolic ref must report Unborn, never Attached without a commit.
+        git_ok(
+            &scratch,
+            &["symbolic-ref", "HEAD", "refs/remotes/origin/missing"],
+        );
+        let dangling = read_state(&scratch.git_dir(), &cfg, &git).unwrap();
+        assert_eq!(
+            dangling.head,
+            HeadState::Unborn(b"refs/remotes/origin/missing".to_vec())
+        );
+        assert_eq!(dangling.head_commit(), None);
+    }
+
+    #[test]
+    fn unmanaged_symbolic_head_resolves_commit_in_files_repo() {
+        assert_unmanaged_symbolic_head_resolution("unmanaged-head-files", &[], RefStorage::Files);
+    }
+
+    #[test]
+    fn unmanaged_symbolic_head_resolves_commit_in_reftable_repo() {
+        if !git_version_at_least(2, 45) {
+            eprintln!("skipping reftable unmanaged HEAD test: installed git is older than 2.45");
+            return;
+        }
+        assert_unmanaged_symbolic_head_resolution(
+            "unmanaged-head-reftable",
+            &["--ref-format=reftable"],
+            RefStorage::Reftable,
         );
     }
 }

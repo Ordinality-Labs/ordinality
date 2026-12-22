@@ -104,7 +104,7 @@ pub fn init_git(sor: &Sor, autocrlf: &str) {
     LazyLock::force(&GIT_VERSION_VERIFIED);
 
     for args in [
-        &["init", "--quiet", "--template="][..],
+        &["init", "--quiet", "--template=", "-b", "main"][..],
         &["config", "--local", "core.autocrlf", autocrlf],
     ] {
         let out = git(sor, args);

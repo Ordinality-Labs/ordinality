@@ -355,7 +355,7 @@ pub(crate) fn attached_sync_point_branch(
         return Ok(None);
     };
     let sync = GitSyncRecord::decode(&repo.store().get(sync_id)?).map_err(KernelError::from)?;
-    let HeadState::Attached(head) = sync.head else {
+    let (HeadState::Attached(head) | HeadState::Unborn(head)) = sync.head else {
         return Ok(None);
     };
     let Some(branch) = head.strip_prefix(b"refs/heads/") else {
@@ -378,7 +378,7 @@ pub(crate) fn branch_to_move(
         Some(tip) => Some(tip) == parent,
     };
     if let Some(branch) = attached {
-        if view.branch(branch).is_some_and(|tip| Some(tip) == parent) {
+        if view.branch(branch) == parent {
             return Some(branch.to_vec());
         }
     }

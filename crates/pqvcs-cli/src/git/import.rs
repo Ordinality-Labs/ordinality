@@ -102,6 +102,38 @@ fn sync_refs(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
     sync.refs().iter().cloned().collect()
 }
 
+fn sync_head_commit(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: &Mapping,
+    sync: &GitSyncRecord,
+    sync_override: Option<&GitSyncRecord>,
+) -> Result<Option<GitId>, CliError> {
+    let refs = sync_refs(sync);
+    if let Some(id) = head_commit(&sync.head, &refs) {
+        return Ok(Some(id));
+    }
+    if sync_override.is_none()
+        && matches!(&sync.head, HeadState::Attached(name) if !refs.contains_key(name))
+    {
+        if let Some(op) = idx
+            .ops()
+            .iter()
+            .rev()
+            .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+        {
+            let view: View = load(repo, &op.output_view)?;
+            let working: Change = load(repo, &view.working_copy)?;
+            return Ok(working
+                .parents
+                .first()
+                .and_then(|rev| mapping.git_for_revision(rev))
+                .cloned());
+        }
+    }
+    Ok(None)
+}
+
 fn same_state(state: &GitState, sync: &GitSyncRecord) -> bool {
     state.head == sync.head
         && state.refs.len() == sync.refs().len()
@@ -110,6 +142,24 @@ fn same_state(state: &GitState, sync: &GitSyncRecord) -> bool {
             .iter()
             .zip(sync.refs())
             .all(|((name, id), (sync_name, sync_id))| name == sync_name && id == sync_id)
+}
+
+fn same_state_for_sync(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: &Mapping,
+    state: &GitState,
+    sync: &GitSyncRecord,
+    sync_override: Option<&GitSyncRecord>,
+) -> Result<bool, CliError> {
+    if !same_state(state, sync) {
+        return Ok(false);
+    }
+    if state.head_commit.is_some() {
+        let old_head = sync_head_commit(repo, idx, mapping, sync, sync_override)?;
+        return Ok(old_head == state.head_commit);
+    }
+    Ok(true)
 }
 
 fn import_limit() -> usize {
@@ -1038,6 +1088,44 @@ fn checkout_tree_for_move(
     crate::wc::tree::build_tree(repo.store(), &hybrid)
 }
 
+fn checkout_tree_for_unborn(
+    repo: &Repo,
+    cfg: &GitConfig,
+    reader: &mut CatFile,
+    old_commit: Option<&GitId>,
+    old_working_tree: &ObjectId,
+    empty_tree: &ObjectId,
+    budget_cache: &mut TreeBudgetCache,
+) -> Result<ObjectId, CliError> {
+    let old_git_tree = match old_commit {
+        None => None,
+        Some(commit) => {
+            let Some(tree) = available_commit_tree(reader, commit)? else {
+                return Ok(empty_tree.clone());
+            };
+            Some(tree)
+        }
+    };
+    let mut hybrid = checkout_entries(repo, old_working_tree)?;
+    let mut old_shape = GitTreeShape::default();
+    if let Some(tree) = old_git_tree.as_ref() {
+        flatten_git_tree(
+            reader,
+            cfg.object_format,
+            tree,
+            b"",
+            true,
+            budget_cache,
+            &mut old_shape,
+        )?;
+    }
+    for path in old_shape.leaves.keys() {
+        hybrid.remove(path);
+    }
+    hybrid.retain(|_, entry| entry.kind != EntryKind::Directory);
+    crate::wc::tree::build_tree(repo.store(), &hybrid)
+}
+
 type ProbeCache = HashMap<GitId, (Option<ObjectId>, TreeStats)>;
 
 #[cfg(test)]
@@ -1374,7 +1462,7 @@ fn latest_revisions(repo: &Repo, idx: &OpIndex) -> Result<HashMap<ChangeId, Obje
 
 fn state_values(state: &GitState) -> Vec<GitId> {
     let mut values: Vec<GitId> = state.refs.values().cloned().collect();
-    if let Some(head) = head_commit(&state.head, &state.refs) {
+    if let Some(head) = state.head_commit().cloned() {
         values.push(head);
     }
     values.sort();
@@ -1398,7 +1486,7 @@ fn changed_values(state: &GitState, sync: Option<&GitSyncRecord>) -> Vec<GitId> 
         }
     }
     let old_head = head_commit(&sync.head, &old_refs);
-    let new_head = head_commit(&state.head, &state.refs);
+    let new_head = state.head_commit().cloned();
     if state.head != sync.head || new_head != old_head {
         values.extend(new_head);
     }
@@ -1871,9 +1959,11 @@ fn prepare_import(
         &mut numbering,
     )?;
     let mut working_copy = old_view.working_copy.clone();
-    let old_refs = sync.map(sync_refs).unwrap_or_default();
-    let old_head = sync.and_then(|sync| head_commit(&sync.head, &old_refs));
-    let new_head = head_commit(&state.head, &state.refs);
+    let old_head = match sync {
+        Some(sync) => sync_head_commit(repo, idx, mapping, sync, sync_override)?,
+        None => None,
+    };
+    let new_head = state.head_commit().cloned();
     let repo_head_changed = if sync.is_none() && idx.ops().len() > 1 {
         true
     } else {
@@ -1912,6 +2002,29 @@ fn prepare_import(
                 &Change {
                     id: ChangeId::random()?,
                     parents: vec![parent.clone()],
+                    predecessors: Vec::new(),
+                    tree: tree.clone(),
+                    description: Vec::new(),
+                    time: SystemClock.now(),
+                },
+            )?;
+            working_copy = revision;
+            filter_wc_state(repo, &tree)?;
+        } else if matches!(state.head, HeadState::Unborn(_)) {
+            let tree = checkout_tree_for_unborn(
+                repo,
+                cfg,
+                &mut reader,
+                old_head.as_ref(),
+                &old_working.tree,
+                &empty_tree,
+                &mut budget_cache,
+            )?;
+            let revision = store(
+                repo,
+                &Change {
+                    id: ChangeId::random()?,
+                    parents: Vec::new(),
                     predecessors: Vec::new(),
                     tree: tree.clone(),
                     description: Vec::new(),
@@ -1974,6 +2087,7 @@ fn print_parked(repo: &Repo, parked: &Parked) -> Result<(), CliError> {
 fn copy_state(state: &GitState) -> GitState {
     GitState {
         head: state.head.clone(),
+        head_commit: state.head_commit.clone(),
         refs: state.refs.clone(),
         raw_tag_oids: state.raw_tag_oids.clone(),
     }
@@ -2010,16 +2124,14 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
         Err(error) => return Err(error),
     };
     let state = refs::read_state(git.git_dir(), &cfg, &git)?;
-    if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
-        return Ok(false);
+    if let Some(sync) = effective_sync {
+        if same_state_for_sync(repo, idx, &mapping, &state, sync, None)? {
+            return Ok(false);
+        }
     }
-    if effective_sync.is_none()
+    Ok(!(effective_sync.is_none()
         && state.refs.is_empty()
-        && matches!(state.head, HeadState::Unborn(_))
-    {
-        return Ok(false);
-    }
-    Ok(true)
+        && matches!(state.head, HeadState::Unborn(_))))
 }
 
 fn import_impl(
@@ -2067,8 +2179,10 @@ fn import_impl(
         Err(error) => return Err(error),
     };
     let state = refs::read_state(git.git_dir(), &cfg, &git)?;
-    if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
-        return Ok(Some((state, ImportSummary::default())));
+    if let Some(sync) = effective_sync {
+        if same_state_for_sync(repo, idx, &mapping, &state, sync, baseline)? {
+            return Ok(Some((state, ImportSummary::default())));
+        }
     }
     if effective_sync.is_none()
         && state.refs.is_empty()

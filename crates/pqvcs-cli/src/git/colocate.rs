@@ -136,7 +136,7 @@ pub fn colocate(repo: &Repo) -> Result<BridgeConfig, CliError> {
         }
         Ok(_) => return Err(CliError::NotColocatable(".git is not a directory")),
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            git.init(&[], repo.root())?;
+            git.init(&[OsStr::new("-b"), OsStr::new("main")], repo.root())?;
         }
         Err(source) => return Err(io_err(&dot_git, source)),
     }
