@@ -468,3 +468,22 @@ fn config_files_ignores_git_config_global_and_system_env() {
     let default = Some(home.path().join(".config").join("git").join("ignore"));
     assert_eq!(user_excludes_file(repo.path()), default);
 }
+
+#[test]
+fn lazy_segs_buf_matches_general_and_non_general_patterns() {
+    let r = rules(&[(
+        "",
+        "*.log\n/root_only\nsrc/gen/*.rs\na/**/middle/**/end.txt\n!a/**/keep/**/end.txt\nout/**\n",
+    )]);
+    assert!(ignored(&r, "debug.log"));
+    assert!(ignored(&r, "root_only"));
+    assert!(!ignored(&r, "sub/root_only"));
+    assert!(ignored(&r, "src/gen/foo.rs"));
+    assert!(!ignored(&r, "src/gen/sub/foo.rs"));
+    // Fast-reject on first_m / last_m and full General matching reusing SegsBuf.
+    assert!(!ignored(&r, "b/x/middle/y/end.txt"));
+    assert!(!ignored(&r, "a/x/middle/y/other.txt"));
+    assert!(ignored(&r, "a/x/middle/y/end.txt"));
+    assert!(!ignored(&r, "a/x/middle/keep/y/end.txt"));
+    assert!(ignored(&r, "out/a/b/c"));
+}
