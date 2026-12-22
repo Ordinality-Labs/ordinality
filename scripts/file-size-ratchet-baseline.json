@@ -8,7 +8,7 @@
     "crates/pqvcs-cli/src/commands/hosted.rs": 1283,
     "crates/pqvcs-cli/src/commands/log.rs": 1820,
     "crates/pqvcs-cli/src/commands/proof_create.rs": 1187,
-    "crates/pqvcs-cli/src/commands/resolve.rs": 2063,
+    "crates/pqvcs-cli/src/commands/resolve.rs": 2078,
     "crates/pqvcs-cli/src/commands/status.rs": 1137,
     "crates/pqvcs-cli/src/commands/undo_run.rs": 1213,
     "crates/pqvcs-cli/src/commands/verify.rs": 1428,
