@@ -35,7 +35,7 @@ use pqvcs_kernel::store::ObjectStore;
 
 use crate::cli_verify::fixture;
 use crate::common::{checked_args, Rng, Sor};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{git, git_executable, init_git, isolate_git};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -240,7 +240,7 @@ fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
 }
 
 fn git_stdin(sor: &Sor, args: &[&str], input: &[u8]) -> Vec<u8> {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     command.current_dir(sor.work()).args(args);
     isolate_git(&mut command, sor);
     command.stdin(Stdio::piped()).stdout(Stdio::piped());

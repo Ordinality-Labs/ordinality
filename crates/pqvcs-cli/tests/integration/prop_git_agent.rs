@@ -26,7 +26,7 @@ use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload};
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::{binary, checked, inspect_read_only_clean, join, Rng, Sor};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{git, git_executable, init_git, isolate_git};
 use crate::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
 };
@@ -281,7 +281,7 @@ fn decode_text(text: &str) -> String {
 }
 
 fn run_child_git(work: &Path, args: &[&str]) -> Vec<u8> {
-    let output = Command::new("git")
+    let output = Command::new(git_executable())
         .current_dir(work)
         .args(args)
         .output()

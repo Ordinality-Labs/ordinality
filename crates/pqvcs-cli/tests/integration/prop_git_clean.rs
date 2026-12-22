@@ -17,7 +17,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
 use crate::common::{assert_checked_action, Sor};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{git, git_executable, init_git, isolate_git};
 
 const CASES: u32 = 100;
 const FILES_PER_CASE: usize = 4;
@@ -408,7 +408,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     command
         .current_dir(sor.work())
         .args(args)

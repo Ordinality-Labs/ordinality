@@ -27,7 +27,7 @@ use proptest::prelude::*;
 
 use crate::cli_git_colocate::{ok, GitProbe};
 use crate::common::{self, checked, Rng, Sor};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{git, git_executable, init_git, isolate_git};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -44,7 +44,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     command
         .current_dir(sor.work())
         .args(args)

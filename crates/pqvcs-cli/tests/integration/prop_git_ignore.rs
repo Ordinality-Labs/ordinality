@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use proptest::prelude::*;
 
 use crate::common::{self, assert_checked_action, Sor};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{git, git_executable, init_git, isolate_git};
 
 const CASES: u32 = 100;
 
@@ -343,7 +343,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     command
         .current_dir(sor.work())
         .args(args)
