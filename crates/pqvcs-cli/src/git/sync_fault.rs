@@ -79,6 +79,19 @@ pub(crate) fn hit(point: Point) -> Result<(), CliError> {
 }
 
 #[cfg(any(test, feature = "fault-injection"))]
+pub(crate) fn split_refs_and_head() -> bool {
+    let hook_active = HOOK.with(|h| h.borrow().is_some());
+    #[cfg(feature = "fault-injection")]
+    {
+        hook_active || crate::env::var_os(process::FAULT_ENV).is_some()
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    {
+        hook_active
+    }
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
 impl Point {
     /// The point's name in [`process::FAULT_ENV`].
     pub fn name(&self) -> &'static str {
@@ -242,4 +255,9 @@ pub(crate) enum Point {
 #[cfg(not(any(test, feature = "fault-injection")))]
 pub(crate) fn hit(_point: Point) -> Result<(), CliError> {
     Ok(())
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+pub(crate) const fn split_refs_and_head() -> bool {
+    false
 }
