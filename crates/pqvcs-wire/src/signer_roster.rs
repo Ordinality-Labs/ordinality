@@ -314,7 +314,7 @@ impl Roster {
 mod tests {
     use super::*;
     use crate::config::Profile;
-    use crate::rec_codec::testenc as e;
+    use pqvcs_wire_test_support::rec_codec as e;
 
     // Feature: m4-server-core, Property AT-06/AT-18: signer roster positive and single-field negatives
 
