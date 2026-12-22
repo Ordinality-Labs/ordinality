@@ -478,7 +478,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/m8-lab/test_sample.py")
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("FAILED [pre-commit]: M8 lab unit tests", failed.stderr)
+        self.assertIn("FAILED [pre-commit]: touched Python unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_ci_runner_only_runs_automation_tests_without_cargo(self):
