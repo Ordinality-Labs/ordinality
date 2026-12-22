@@ -148,15 +148,14 @@ pub fn device_signer(
     let profile = repo.config().profile;
     let alg = device_algorithm(profile);
     let entry = device_entry_name(alg);
-    let (secret, created) = store.load_or_create(entry, profile)?;
-    if secret.alg() != alg {
+    let (key, created) = store.load_or_create_key_pair(entry, profile)?;
+    if key.alg() != alg {
         // The entry name fixes the binding; a key bound otherwise is not this entry's.
         return Err(KeyStoreError::Damaged {
             entry: entry.to_owned(),
         }
         .into());
     }
-    let key = secret.key_pair()?;
     if created == Created::New {
         // Best effort: a closed stderr must not stop the command.
         let _ = writeln!(
@@ -177,10 +176,10 @@ pub fn existing_device_signer(repo: &Repo, store: &KeyStore) -> Result<Option<Si
     let profile = repo.config().profile;
     let alg = device_algorithm(profile);
     let entry = device_entry_name(alg);
-    let Some(secret) = store.load(entry)? else {
+    let Some(key) = store.load_key_pair(entry)? else {
         return Ok(None);
     };
-    if secret.alg() != alg {
+    if key.alg() != alg {
         // The entry name fixes the binding; a key bound otherwise is not this entry's.
         return Err(KeyStoreError::Damaged {
             entry: entry.to_owned(),
@@ -188,7 +187,6 @@ pub fn existing_device_signer(repo: &Repo, store: &KeyStore) -> Result<Option<Si
         .into());
     }
     store.confirm_durability(entry)?;
-    let key = secret.key_pair()?;
     Ok(Some(Signer::Device(key)))
 }
 
@@ -204,9 +202,8 @@ fn agent_signer(
     ))?;
     // The kernel's messages never echo key text, but none is needed here.
     let bad_key = |_| CliError::AgentEnv("ORD_AGENT_KEY is not a valid secret key");
-    let key = SecretKey::from_text(&key_text)
-        .and_then(|secret| secret.key_pair())
-        .map_err(bad_key)?;
+    let (secret, key) = SecretKey::from_text_with_key_pair(&key_text).map_err(bad_key)?;
+    drop(secret);
     drop(key_text);
 
     let config = repo.config();

@@ -975,3 +975,127 @@ fn directory_sync_failure_before_publish_is_not_uncertain_publication() {
         assert_eq!(created, Created::New);
     }
 }
+
+#[test]
+fn load_key_pair_and_load_or_create_key_pair_round_trip() {
+    let t = TestDir::new("load-key-pair");
+    let dir = t.path().join("keys");
+    let store = KeyStore::file(&dir);
+
+    assert!(store.load_key_pair("device-key-strict").unwrap().is_none());
+    assert!(!dir.exists());
+
+    let (first, created) = store
+        .load_or_create_key_pair("device-key-strict", Profile::Strict)
+        .unwrap();
+    assert_eq!(created, Created::New);
+    assert_eq!(first.alg(), SigAlgorithm::MlDsa87);
+
+    let loaded = store.load_key_pair("device-key-strict").unwrap().unwrap();
+    assert_eq!(loaded.key_id(), first.key_id());
+    assert_eq!(loaded.public(), first.public());
+
+    let (second, created) = store
+        .load_or_create_key_pair("device-key-strict", Profile::Default)
+        .unwrap();
+    assert_eq!(created, Created::Existing);
+    assert_eq!(second.key_id(), first.key_id());
+    assert_eq!(second.public(), first.public());
+
+    let (secret, _) = store
+        .load_or_create("device-key-strict", Profile::Strict)
+        .unwrap();
+    assert_eq!(secret.key_id(), first.key_id());
+}
+
+#[test]
+fn load_key_pair_rejects_damaged_entry_and_leaves_it_unchanged() {
+    let t = TestDir::new("load-key-pair-damaged");
+    let dir = t.path().join("keys");
+    std::fs::create_dir(&dir).unwrap();
+    #[cfg(unix)]
+    set_mode(&dir, 0o700);
+    let store = KeyStore::file(&dir);
+    let file = store.path("device-key-strict");
+    let bad = b"pqvcs-secret-key-v1:zz\n".to_vec();
+    std::fs::write(&file, &bad).unwrap();
+    #[cfg(unix)]
+    set_mode(&file, 0o600);
+
+    for result in [
+        store.load_key_pair("device-key-strict").map(|_| ()),
+        store
+            .load_or_create_key_pair("device-key-strict", Profile::Strict)
+            .map(|_| ()),
+    ] {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(&err, KeyStoreError::Damaged { entry } if entry == "device-key-strict"),
+            "{err:?}"
+        );
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), bad);
+}
+
+#[cfg(not(feature = "mldsa-context"))]
+#[test]
+fn load_key_pair_reports_context_unavailable_not_damaged_in_an_interim_build() {
+    let t = TestDir::new("rfc-bound-key-pair-interim");
+    let dir = t.path().join("keys");
+    std::fs::create_dir(&dir).unwrap();
+    #[cfg(unix)]
+    set_mode(&dir, 0o700);
+    let store = KeyStore::file(&dir);
+    let file = store.path("device-key-default");
+    let bytes = format!("{}\n", rfc10073_composite_secret_text()).into_bytes();
+    std::fs::write(&file, &bytes).unwrap();
+    #[cfg(unix)]
+    set_mode(&file, 0o600);
+
+    for result in [
+        store.load_key_pair("device-key-default").map(|_| ()),
+        store
+            .load_or_create_key_pair("device-key-default", Profile::Default)
+            .map(|_| ()),
+    ] {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KeyStoreError::Kernel(pqvcs_kernel::KernelError::ContextUnavailable)
+            ),
+            "{err:?}"
+        );
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+}
+
+#[test]
+fn load_or_create_key_pair_lost_race_returns_rival_key_pair() {
+    let t = TestDir::new("rival-key-pair");
+    let dir = t.path().join("keys");
+    let other = t.path().join("other");
+    let entry = device_entry_name(default_composite_algorithm());
+    let (rival_pair, _) = KeyStore::file(&other)
+        .load_or_create_key_pair(entry, Profile::Default)
+        .unwrap();
+    let rival = std::fs::read(other.join(entry)).unwrap();
+
+    let r = KeyStore::file(&dir)
+        .without_hard_links()
+        .with_rival_before_publish(&rival)
+        .load_or_create_key_pair(entry, Profile::Default);
+    if FALLBACK_PUBLISHES {
+        let (pair, created) = r.unwrap();
+        assert_eq!(created, Created::Existing);
+        assert_eq!(pair.key_id(), rival_pair.key_id());
+        assert_eq!(pair.public(), rival_pair.public());
+    } else {
+        assert!(
+            matches!(r, Err(KeyStoreError::NoAtomicCreate { .. })),
+            "{r:?}"
+        );
+    }
+    assert_eq!(std::fs::read(dir.join(entry)).unwrap(), rival);
+    assert_eq!(sorted_names(&dir), vec![OsString::from(entry)]);
+}
