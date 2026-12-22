@@ -2936,9 +2936,9 @@ fn linux_syncfs_batches_writes_and_dirty_dirs_into_two_barriers() {
     let to = tree_of(&f, &map);
     let from = record_restore(&mut f, &to);
 
-    crate::repo::syncfs_hook::reset();
+    super::sync::syncfs_hook::reset();
     checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
-    let calls = crate::repo::syncfs_hook::take_count();
+    let calls = super::sync::syncfs_hook::take_count();
     assert_eq!(
         calls, 2,
         "expected exactly 2 syncfs barriers (pre-rename + dirty dirs), got {calls}"
@@ -2966,9 +2966,9 @@ fn linux_syncfs_error_cleans_up_uncommitted_temp_files() {
     let to = tree_of(&f, &map);
     let from = record_restore(&mut f, &to);
 
-    crate::repo::syncfs_hook::fail_on_call(0);
+    super::sync::syncfs_hook::fail_on_call(0);
     let err = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap_err();
-    assert_eq!(crate::repo::syncfs_hook::take_count(), 1);
+    assert_eq!(super::sync::syncfs_hook::take_count(), 1);
     assert!(
         matches!(err, CliError::Io { .. }),
         "unexpected error: {err:?}"
@@ -3015,10 +3015,10 @@ fn linux_syncfs_enosys_and_eperm_fall_back_to_sync_all() {
         let to = tree_of(&f, &map);
         let from = record_restore(&mut f, &to);
 
-        crate::repo::syncfs_hook::fail_on_call_errno(0, errno);
+        super::sync::syncfs_hook::fail_on_call_errno(0, errno);
         checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
         assert_eq!(
-            crate::repo::syncfs_hook::take_count(),
+            super::sync::syncfs_hook::take_count(),
             1,
             "syncfs should be disabled for the rest of the checkout after errno {errno}"
         );
@@ -3031,9 +3031,9 @@ fn linux_syncfs_enosys_and_eperm_fall_back_to_sync_all() {
         // during a removals-only checkout.
         let empty_to = tree_of(&f, &BTreeMap::new());
         let from_rm = record_restore(&mut f, &empty_to);
-        crate::repo::syncfs_hook::fail_on_call_errno(0, errno);
+        super::sync::syncfs_hook::fail_on_call_errno(0, errno);
         checkout(&f.repo, &mut f.idx, &f.device, &from_rm, &empty_to).unwrap();
-        assert_eq!(crate::repo::syncfs_hook::take_count(), 1);
+        assert_eq!(super::sync::syncfs_hook::take_count(), 1);
         assert_no_temp_files(&root(&f));
         for p in &paths {
             assert!(!root(&f).join(p).exists(), "{p} should have been removed");
