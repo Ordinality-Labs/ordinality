@@ -1334,12 +1334,12 @@ fn agent_missing_command_fails_without_recording_unlaunched_run() {
     assert_eq!(ops.len(), 1, "expected only INIT op, got: {ops:?}");
     assert_eq!(ops[0].op_type, op_type::INIT);
 
-    let runs_dir = sor.work().join(".sor/runs");
+    let runs_dir = sor.work().join(".ord/runs");
     let run_entries = fs::read_dir(&runs_dir)
         .map(|entries| entries.count())
         .unwrap_or(0);
     assert_eq!(
         run_entries, 0,
-        "missing command must not create delegation or active lock under .sor/runs"
+        "missing command must not create delegation or active lock under .ord/runs"
     );
 }
