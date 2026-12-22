@@ -10,17 +10,17 @@ use pqvcs_hosted_service::daemon_telemetry::{
     ACTION_APPEND_AUDIT, ACTION_CHECKPOINT_AUDIT, ACTION_EMIT_OBSERVATION, TELEMETRY_RESPONSE_TAG,
 };
 use pqvcs_hosted_service::recovery::{CanaryRolloutController, RoutingPin, ServiceRecoveryError};
-use pqvcs_server_core::hosted_incident::{
+use pqvcs_server_foundation::rec_codec::put_b;
+use pqvcs_server_ops::hosted_incident::{
     evaluate_promotion_control, DeploymentCutoverState, EvidenceState, ForwardRecoveryFacts,
     HostedIncidentError, PromotionDecision, PromotionStage, RecoveryStrategy,
     RecoveryStrategyDecision, RolloutControlFacts,
 };
-use pqvcs_server_core::hosted_operations::{
+use pqvcs_server_ops::hosted_operations::{
     summarize_availability, AlertSeverity, AuditAction, AuditOutcome, Deployment,
     MetricObservation, MetricPhase, MetricValue, OperationLatencyMeasurement, OperationOutcome,
     OperationPhase, OperationsObservation, ServiceOperation,
 };
-use pqvcs_server_core::rec_codec::put_b;
 use serde_json::{json, Value};
 
 use super::common::{
