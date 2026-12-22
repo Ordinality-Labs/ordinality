@@ -51,7 +51,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretKey, SecretText, SigAlgorithm};
+use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey, SecretText, SigAlgorithm};
 use pqvcs_kernel::KernelError;
 use zeroize::Zeroizing;
 
@@ -111,16 +111,8 @@ pub const DEVICE_KEY_DIR_NAME: &str = "pqvcs";
 /// composite vector is 428 bytes with `\r\n`. The 512-byte cap accepts both
 /// with headroom while refusing arbitrary large reads.
 pub const MAX_KEY_FILE_LEN: usize = 512;
-/// Magic header for a per-entry durability confirmation marker.
-const DURABILITY_MARKER_HEADER: &str = "pqvcs-keystore-durable-v1\n";
-/// Largest durability confirmation marker read. The format is the header plus
-/// the hex-encoded `Key_ID` and a newline (under 160 bytes).
-const MAX_DURABILITY_MARKER_LEN: usize = 256;
-
-/// The per-entry durability confirmation file name for `entry`.
-pub fn durability_marker_name(entry: &str) -> String {
-    format!("{entry}.durable")
-}
+mod durability;
+pub use durability::durability_marker_name;
 
 /// The Device_Key entry name for an algorithm binding (Requirement 7.5).
 pub fn device_entry_name(alg: SigAlgorithm) -> &'static str {
@@ -278,81 +270,6 @@ impl KeyStore {
                 source,
             }
         })
-    }
-
-    /// Confirms durability for `entry` with known `key_id`, skipping
-    /// `sync_dir_and_parents` when a matching confirmation marker is already
-    /// present and valid.
-    fn confirm_durability_for(&self, entry: &str, key_id: KeyId) -> Result<(), KeyStoreError> {
-        if self.is_durability_confirmed(entry, key_id) {
-            return Ok(());
-        }
-        sync_dir_and_parents(&self.dir).map_err(|(_path, source)| {
-            KeyStoreError::PublicationUncertain {
-                entry: entry.to_owned(),
-                dir: self.dir.clone(),
-                source,
-            }
-        })?;
-        self.record_durability_confirmation(entry, key_id);
-        Ok(())
-    }
-
-    /// Whether `entry` has a valid, private durability confirmation marker
-    /// matching `key_id`. Any missing, unreadable, non-private, symlinked, or
-    /// mismatched marker conservatively returns `false`.
-    fn is_durability_confirmed(&self, entry: &str, key_id: KeyId) -> bool {
-        let marker_name = durability_marker_name(entry);
-        let marker_path = self.dir.join(&marker_name);
-        let Ok(Some(bytes)) = read_private_marker(&self.dir, &marker_name, &marker_path) else {
-            return false;
-        };
-        bytes == format_durability_marker(key_id).as_bytes()
-    }
-
-    /// Persists the durability confirmation marker for `entry` after the key
-    /// directory and ancestry barriers have succeeded. Never overwrites or
-    /// deletes a rival file that does not carry our marker header.
-    fn record_durability_confirmation(&self, entry: &str, key_id: KeyId) {
-        let marker_name = durability_marker_name(entry);
-        let marker_path = self.dir.join(&marker_name);
-        let expected = format_durability_marker(key_id);
-
-        let replace_stale = match fs::symlink_metadata(&marker_path) {
-            Ok(_) => match read_private_marker(&self.dir, &marker_name, &marker_path) {
-                Ok(Some(existing)) if existing == expected.as_bytes() => return,
-                Ok(Some(existing)) if existing.starts_with(DURABILITY_MARKER_HEADER.as_bytes()) => {
-                    true
-                }
-                // Rival file, symlink, wrong permissions, or unreadable: never touch it.
-                _ => return,
-            },
-            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-            Err(_) => return,
-        };
-
-        let (tmp, file) = create_temp(&self.dir, OsStr::new(&marker_name), create_private);
-        let Ok(mut file) = file else {
-            return;
-        };
-        let written = file
-            .write_all(expected.as_bytes())
-            .and_then(|()| file.sync_all());
-        drop(file);
-        if written.is_ok() {
-            if replace_stale {
-                let _ = fs::rename(&tmp, &marker_path);
-            } else {
-                match self.hard_link(&tmp, &marker_path) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                    Err(_) => {
-                        let _ = rename_no_replace(&tmp, &marker_path);
-                    }
-                }
-            }
-        }
-        let _ = fs::remove_file(&tmp);
     }
 
     /// Loads `entry`, or creates it with a new `profile` key if it doesn't
@@ -774,82 +691,6 @@ fn read_private_entry(
     })
 }
 
-fn format_durability_marker(key_id: KeyId) -> String {
-    use std::fmt::Write as _;
-
-    let bytes = key_id.as_bytes();
-    let mut out = String::with_capacity(
-        DURABILITY_MARKER_HEADER
-            .len()
-            .saturating_add(bytes.len().saturating_mul(2))
-            .saturating_add(1),
-    );
-    out.push_str(DURABILITY_MARKER_HEADER);
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out.push('\n');
-    out
-}
-
-#[cfg(unix)]
-fn read_private_marker(
-    dir: &Path,
-    marker_name: &str,
-    path: &Path,
-) -> Result<Option<Vec<u8>>, KeyStoreError> {
-    use rustix::fs::{openat, Mode, OFlags};
-
-    let dir_file = open_private_dir(dir)?;
-    let file = File::from(
-        openat(
-            &dir_file,
-            marker_name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|source| io_error(path, source.into()))?,
-    );
-    let metadata = file.metadata().map_err(|source| io_error(path, source))?;
-    let (mut file, meta) =
-        require_regular_file(file, metadata).map_err(|source| io_error(path, source))?;
-    check_private(path, &meta)?;
-    read_bounded_from_file(&mut file, MAX_DURABILITY_MARKER_LEN)
-        .map_err(|source| io_error(path, source))
-}
-
-#[cfg(not(unix))]
-fn read_private_marker(
-    dir: &Path,
-    _marker_name: &str,
-    path: &Path,
-) -> Result<Option<Vec<u8>>, KeyStoreError> {
-    check_private_dir(dir)?;
-    let (mut file, meta) = open_regular_nofollow(path).map_err(|source| io_error(path, source))?;
-    check_private(path, &meta)?;
-    read_bounded_from_file(&mut file, MAX_DURABILITY_MARKER_LEN)
-        .map_err(|source| io_error(path, source))
-}
-
-fn read_bounded_from_file(file: &mut File, max_len: usize) -> io::Result<Option<Vec<u8>>> {
-    let cap = max_len.saturating_add(1);
-    let mut buf = vec![0u8; cap];
-    let mut filled = 0usize;
-    while let Some(rest) = buf.get_mut(filled..).filter(|r| !r.is_empty()) {
-        match file.read(rest) {
-            Ok(0) => break,
-            Ok(n) => filled = filled.saturating_add(n),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    if filled > max_len {
-        return Ok(None);
-    }
-    buf.truncate(filled);
-    Ok(Some(buf))
-}
-
 fn read_key_from_file(file: &mut File) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
     let cap = MAX_KEY_FILE_LEN.saturating_add(1);
     let mut buf = Zeroizing::new(vec![0u8; cap]);
@@ -1028,150 +869,4 @@ fn check_private_unix(
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-    /// A private file of this user's under a fresh mode-0700 directory.
-    fn own_private_file(name: &str) -> (PathBuf, fs::Metadata) {
-        let dir = std::env::temp_dir().join(format!("pqks-owner-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        let path = dir.join("k");
-        drop(create_private(&path).unwrap());
-        let meta = fs::metadata(&path).unwrap();
-        (dir, meta)
-    }
-
-    #[test]
-    fn owner_check_uses_effective_uid() {
-        let (dir, meta) = own_private_file("euid");
-        let path = dir.join("k");
-        let euid = rustix::process::geteuid().as_raw();
-        assert_eq!(meta.uid(), euid);
-        check_private(&path, &meta).unwrap();
-        check_private_unix(&path, &meta, euid).unwrap();
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn owner_check_refuses_a_file_owned_by_another_user() {
-        let (dir, meta) = own_private_file("wrong");
-        let path = dir.join("k");
-        let other_uid = meta.uid().wrapping_add(1);
-        let r = check_private_unix(&path, &meta, other_uid);
-        assert!(
-            matches!(&r, Err(KeyStoreError::WrongOwner { path: p }) if *p == path),
-            "{r:?}"
-        );
-        let msg = r.unwrap_err().to_string();
-        assert!(!msg.contains("HOME"), "{msg}");
-        assert!(!msg.contains("home directory"), "{msg}");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn symlinked_key_file_is_refused() {
-        let (dir, _) = own_private_file("symlink-file");
-        let real = dir.join("k");
-        let link = dir.join("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-
-        let err = read_private_key_file(&link).unwrap_err();
-        assert!(
-            matches!(&err, KeyStoreError::Io { path: p, .. } if *p == link),
-            "{err:?}"
-        );
-        assert!(read_key_file(&link).is_err());
-
-        let store = KeyStore::file(&dir);
-        let load_err = store.load("link").unwrap_err();
-        assert!(
-            matches!(&load_err, KeyStoreError::Unreadable { entry, .. } if entry == "link"),
-            "{load_err:?}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn dangling_symlink_key_file_is_refused() {
-        let (dir, _) = own_private_file("dangling-symlink");
-        let link = dir.join("dangling");
-        std::os::unix::fs::symlink(dir.join("missing"), &link).unwrap();
-
-        let store = KeyStore::file(&dir);
-        let load_err = store.load("dangling").unwrap_err();
-        assert!(
-            matches!(&load_err, KeyStoreError::Unreadable { entry, .. } if entry == "dangling"),
-            "{load_err:?}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn symlinked_key_directory_is_refused() {
-        let base = std::env::temp_dir().join(format!("pqks-symlink-dir-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let real_dir = base.join("real");
-        let link_dir = base.join("link");
-        let real_store = KeyStore::file(&real_dir);
-        real_store.load_or_create("k", Profile::Strict).unwrap();
-        std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
-
-        let symlink_store = KeyStore::file(&link_dir);
-        let load_err = symlink_store.load("k").unwrap_err();
-        assert!(
-            matches!(&load_err, KeyStoreError::Io { path: p, .. } if *p == link_dir),
-            "{load_err:?}"
-        );
-        let create_err = symlink_store
-            .load_or_create("new-key", Profile::Strict)
-            .unwrap_err();
-        assert!(
-            matches!(&create_err, KeyStoreError::Io { path: p, .. } if *p == link_dir),
-            "{create_err:?}"
-        );
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn non_regular_key_files_are_refused() {
-        let (dir, _) = own_private_file("non-regular");
-        let subdir = dir.join("subdir");
-        fs::create_dir(&subdir).unwrap();
-        fs::set_permissions(&subdir, fs::Permissions::from_mode(0o700)).unwrap();
-
-        let dir_err = read_private_key_file(&subdir).unwrap_err();
-        assert!(
-            matches!(&dir_err, KeyStoreError::Io { path: p, source } if *p == subdir && source.kind() == io::ErrorKind::InvalidData),
-            "{dir_err:?}"
-        );
-
-        let store = KeyStore::file(&dir);
-        let store_dir_err = store.load("subdir").unwrap_err();
-        assert!(
-            matches!(&store_dir_err, KeyStoreError::Unreadable { entry, source } if entry == "subdir" && source.kind() == io::ErrorKind::InvalidData),
-            "{store_dir_err:?}"
-        );
-
-        let fifo = dir.join("pipe");
-        let status = std::process::Command::new("mkfifo")
-            .args(["-m", "600"])
-            .arg(&fifo)
-            .status();
-        if status.is_ok_and(|s| s.success()) {
-            let fifo_err = read_private_key_file(&fifo).unwrap_err();
-            assert!(
-                matches!(&fifo_err, KeyStoreError::Io { path: p, source } if *p == fifo && source.kind() == io::ErrorKind::InvalidData),
-                "{fifo_err:?}"
-            );
-            let store_fifo_err = store.load("pipe").unwrap_err();
-            assert!(
-                matches!(&store_fifo_err, KeyStoreError::Unreadable { entry, source } if entry == "pipe" && source.kind() == io::ErrorKind::InvalidData),
-                "{store_fifo_err:?}"
-            );
-        }
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

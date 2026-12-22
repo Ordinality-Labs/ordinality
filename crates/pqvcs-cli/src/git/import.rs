@@ -11,9 +11,7 @@ use pqvcs_kernel::git::{
     GitSyncRecord, HeadState, ObjectFormat, Origin,
 };
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{
-    check_entry_name, fold, Change, ChangeId, EntryKind, Tree, TreeEntry, View,
-};
+use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
@@ -296,119 +294,8 @@ fn reachable_from_sync(
     Ok(reachable)
 }
 
-enum Visit {
-    Enter(GitId),
-    Finish(GitId),
-}
-
-struct Walk {
-    order: Vec<GitId>,
-    bodies: HashMap<GitId, Vec<u8>>,
-}
-
-/// Walks parents-first from `roots`. Every root is required: it is visited
-/// even when reached first as another root's ancestor, and it never counts
-/// against the limit, which only bounds the optional unmapped ancestors.
-fn walk_commits(
-    reader: &mut CatFile,
-    mapping: &Mapping,
-    sync_reachable: &HashSet<GitId>,
-    shallow: &HashSet<GitId>,
-    roots: &[GitId],
-    tips_only: bool,
-) -> Result<Walk, CliError> {
-    let required: HashSet<&GitId> = roots.iter().collect();
-    let optional_limit = import_limit().saturating_sub(required.len());
-    let mut optional = 0_usize;
-    let mut order = Vec::new();
-    let mut bodies = HashMap::new();
-    let mut active = HashSet::new();
-    let mut done = HashSet::new();
-    let mut boundary = HashSet::new();
-    let mut work: Vec<Visit> = roots
-        .iter()
-        .rev()
-        .map(|id| Visit::Enter(id.clone()))
-        .collect();
-    while let Some(visit) = work.pop() {
-        match visit {
-            Visit::Enter(id) => {
-                let root = required.contains(&id);
-                if mapping.revision_for_git(&id).is_some()
-                    || (!root && sync_reachable.contains(&id))
-                    || done.contains(&id)
-                    || active.contains(&id)
-                    || boundary.contains(&id)
-                {
-                    continue;
-                }
-                if !root {
-                    if tips_only || optional >= optional_limit {
-                        boundary.insert(id);
-                        continue;
-                    }
-                    optional = optional.saturating_add(1);
-                }
-                let body = read_commit(reader, &id)?;
-                let parsed = parse_commit_body(id.format(), &body).map_err(KernelError::from)?;
-                let parents = effective_parents(&id, &parsed.parents, shallow).to_vec();
-                active.insert(id.clone());
-                bodies.insert(id.clone(), body);
-                work.push(Visit::Finish(id));
-                for parent in parents.iter().rev() {
-                    work.push(Visit::Enter(parent.clone()));
-                }
-            }
-            Visit::Finish(id) => {
-                active.remove(&id);
-                if done.insert(id.clone()) {
-                    order.push(id);
-                }
-            }
-        }
-    }
-    Ok(Walk { order, bodies })
-}
-
-fn object(reader: &mut CatFile, id: &GitId, expected: GitObjectType) -> Result<Vec<u8>, CliError> {
-    match reader.read(id)? {
-        Some((kind, body)) if kind == expected => Ok(body),
-        Some(_) => Err(CliError::GitData(
-            "unexpected Git object type during import",
-        )),
-        None => Err(CliError::GitData("Git object is missing during import")),
-    }
-}
-
-fn sor_alias(name: &[u8]) -> bool {
-    let end = name
-        .iter()
-        .rposition(|&b| b != b' ' && b != b'.')
-        .map_or(0, |p| p.saturating_add(1));
-    let trimmed = name.get(..end).unwrap_or_default();
-    let folded = match std::str::from_utf8(trimmed) {
-        Ok(s) => fold(s).into_bytes(),
-        Err(_) => trimmed.to_ascii_uppercase(),
-    };
-    folded == b".SOR"
-        || folded
-            .strip_prefix(b"SOR~")
-            .is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
-}
-
-fn sor_alias_in_path(path: &[u8]) -> bool {
-    path.split(|&b| b == b'/').any(sor_alias)
-}
-
-fn foreign_warning(path: &[u8], commit: &GitId) -> Option<String> {
-    sor_alias_in_path(path).then(|| {
-        format!(
-            "imported commit {} leaves Git path {} inside .sor as a foreign entry",
-            hex::encode(commit.bytes()),
-            escape(path)
-        )
-    })
-}
+mod walk;
+use walk::{foreign_warning, object, walk_commits};
 
 type TreeBudgetCache = HashMap<(GitId, bool), TreeStats>;
 
