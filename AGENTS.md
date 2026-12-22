@@ -10,7 +10,7 @@ Read .entire/agent-guide.md for this repository's workflow, source inspection, a
 ## Hard rules
 
 - **Do not run full CI suites manually before pushing.** Iterate with targeted checks (`cargo test -p <pkg>`, `bash scripts/check.sh --worker -p <pkg> -E '<filter>'`, `pwsh scripts/check.ps1 -Quick`); let `.githooks/pre-push` and CI run the full suite.
-- **Do not manually consolidate PRs into Wave branches.** Label ready PRs `queue` (or comment `@mergifyio queue`). `.mergify.yml` batches (`1–5`) and runs speculative parallel checks (`3`); ruleset `29454572` uses `strict_required_status_checks_policy: false`.
+- **Do not manually consolidate PRs into Wave branches.** Green non-draft PRs targeting `main` auto-queue in `.mergify.yml` (batches `1–5`, speculative parallel checks `3`; ruleset `29454572` uses `strict_required_status_checks_policy: false`). Use Draft or `hold` to pause a PR.
 - **Do not bypass or weaken guardrails** (`deny.toml`, `pqvcs-build-firewall`, Gitleaks, action SHA pins, `privacy-guard.py`, tracked hooks).
 - **Never commit agent-injected `.githooks/` shims.**
 - **Local hygiene:** reuse one warm `CARGO_TARGET_DIR` + `sccache`; on Linux set `LC_ALL=C` and a short `TMPDIR` (e.g. `/tmp/ord`).
