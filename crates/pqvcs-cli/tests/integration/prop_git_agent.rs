@@ -21,11 +21,29 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::{disk_files as read_disk_files, DiskSkip};
+use crate::common::fixture::{
+    disk_files as read_disk_files, tree_in_view as read_tree_in_view, DiskSkip,
+};
 use crate::common::{binary, checked, inspect_read_only_clean, run_ok, OrdHarness, Rng};
 use crate::git_common::{git, git_executable, init_git, isolate_git};
-use crate::prop_undo_run::tree_in_view;
-use crate::reference::undo_run_model::{FileState, OpKind, ResultTree, UndoRunModel};
+use crate::reference::undo_run_model::{
+    Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
+};
+
+fn tree_in_view(repo: &Repo, view_id: &ObjectId) -> ResultTree {
+    read_tree_in_view(
+        repo,
+        view_id,
+        Side::File,
+        Side::Directory,
+        |base, current, other| ModelConflict {
+            base,
+            current,
+            other,
+        },
+        |files, conflicts| ResultTree { files, conflicts },
+    )
+}
 
 const SHARED: &str = "shared.txt";
 const REVERT: &str = "revert.txt";
