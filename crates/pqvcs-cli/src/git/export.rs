@@ -333,11 +333,16 @@ impl Exporter<'_> {
         let body = if let Some(old) = old {
             self.rebuild_body(old, &tree, &change.parents, &parents)?
         } else {
-            let key = self
-                .idx
-                .creator(revision)
-                .map_or_else(|| self.signer.key().key_id(), |op| op.signer);
+            let creator = self.idx.creator(revision);
+            let key = creator.map_or_else(|| self.signer.key().key_id(), |op| op.signer);
             let (name, email) = identity(self.objects.cfg, key);
+            let emit_trailers = self.objects.repo.config().git_provenance_trailers;
+            let ord_signer = emit_trailers.then_some(key);
+            let ord_agent_run = if emit_trailers {
+                creator.and_then(|op| op.run.clone())
+            } else {
+                None
+            };
             commit_body(&NewCommit {
                 tree,
                 parents,
@@ -346,6 +351,8 @@ impl Exporter<'_> {
                 time_ms: change.time,
                 change_id: change.id,
                 message: change.description,
+                ord_signer,
+                ord_agent_run,
             })?
         };
         let git = git_object_id(self.objects.cfg.object_format, GitObjectType::Commit, &body);
@@ -1687,6 +1694,8 @@ mod tests {
                 time_ms: 1000,
                 change_id: ChangeId([1; 16]),
                 message: b"observed\n".to_vec(),
+                ord_signer: None,
+                ord_agent_run: None,
             })
             .unwrap();
             let git = scratch

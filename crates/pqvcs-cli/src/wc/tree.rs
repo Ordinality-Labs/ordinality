@@ -493,6 +493,19 @@ impl<'a> TreeCache<'a> {
         })
     }
 
+    /// Inserts every leaf path present in `root` into `out`.
+    pub(crate) fn collect_paths_into(
+        &mut self,
+        root: &ObjectId,
+        out: &mut BTreeSet<Vec<u8>>,
+    ) -> Result<(), CliError> {
+        let tree = self.load(root)?;
+        let budget = TreeBudget::default();
+        self.collect_tree_leaves(&tree, b"", 0, true, &budget, &mut |path, _| {
+            out.insert(path);
+        })
+    }
+
     fn collect_tree_leaves<F>(
         &mut self,
         tree: &Tree,

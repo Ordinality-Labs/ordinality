@@ -89,6 +89,8 @@ fn write_fixture_commit(
         time_ms: 1_700_000_000_000,
         change_id: ChangeId([discriminator; 16]),
         message: b"fixture parent\n".to_vec(),
+        ord_signer: None,
+        ord_agent_run: None,
     })
     .expect("fixture commit body");
     writer
@@ -589,6 +591,8 @@ fn run_object_case(repos: &ScratchRepos, case: ObjectCase) -> Result<(), String>
         time_ms: case.commit.time_ms,
         change_id: ChangeId(case.commit.change),
         message: case.commit.message,
+        ord_signer: None,
+        ord_agent_run: None,
     })
     .map_err(|error| format!("commit_body failed: {error:?}"))?;
     write_once(repo, GitObjectType::Commit, &commit, &mut written)?;

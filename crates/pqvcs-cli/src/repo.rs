@@ -29,6 +29,8 @@ const INIT_PREFIX: &str = ".sor-init-";
 const FORMAT: u64 = 1;
 /// `max_new_file_size` when `ord init` writes the config (Requirement 6.2).
 pub const DEFAULT_MAX_NEW_FILE_SIZE: u64 = 1_048_576;
+/// `git_provenance_trailers` when `ord init` writes the config (opt-in, off by default).
+pub const DEFAULT_GIT_PROVENANCE_TRAILERS: bool = false;
 /// A config longer than this is refused unread: the real one is under 200 bytes.
 const MAX_CONFIG_LEN: u64 = 4096;
 /// How long a command waits for the lock (Requirement 6.8).
@@ -67,6 +69,10 @@ pub struct Config {
     pub normalization: Normalization,
     /// The size above which new untracked files are skipped; 0 means no limit.
     pub max_new_file_size: u64,
+    /// Whether newly exported Git commits append advisory `Ord-Signer` and
+    /// `Ord-Agent-Run` trailers. Configs written before the key existed lack
+    /// it; that reads as `false`.
+    pub git_provenance_trailers: bool,
 }
 
 impl Config {
@@ -77,7 +83,7 @@ impl Config {
             Profile::Strict => "strict",
         };
         format!(
-            "format = {}\nrepository = {}\nhash = {}\nprofile = {}\ncase_insensitive = {}\nnormalization = {}\nmax_new_file_size = {}\n",
+            "format = {}\nrepository = {}\nhash = {}\nprofile = {}\ncase_insensitive = {}\nnormalization = {}\nmax_new_file_size = {}\ngit_provenance_trailers = {}\n",
             self.format,
             hex::encode(self.repository),
             self.hash.name(),
@@ -85,6 +91,7 @@ impl Config {
             self.case_insensitive,
             self.normalization.as_str(),
             self.max_new_file_size,
+            self.git_provenance_trailers,
         )
     }
 
@@ -115,6 +122,7 @@ impl Config {
         let mut case_insensitive = None;
         let mut normalization = None;
         let mut max_new_file_size = None;
+        let mut git_provenance_trailers = None;
         for line in body.split('\n') {
             let Some((key, value)) = line.split_once(" = ") else {
                 return Err(bad(line, ""));
@@ -155,6 +163,13 @@ impl Config {
                 "max_new_file_size" => max_new_file_size
                     .replace(parse_size(value).ok_or_else(invalid)?)
                     .is_some(),
+                "git_provenance_trailers" => git_provenance_trailers
+                    .replace(match value {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(invalid()),
+                    })
+                    .is_some(),
                 _ => return Err(invalid()),
             };
             if repeated {
@@ -170,6 +185,8 @@ impl Config {
             case_insensitive: case_insensitive.ok_or_else(|| missing("case_insensitive"))?,
             normalization: normalization.unwrap_or_default(),
             max_new_file_size: max_new_file_size.ok_or_else(|| missing("max_new_file_size"))?,
+            git_provenance_trailers: git_provenance_trailers
+                .unwrap_or(DEFAULT_GIT_PROVENANCE_TRAILERS),
         })
     }
 }
@@ -754,6 +771,7 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
         case_insensitive: case_probe(temp)?,
         normalization: normalization_probe(temp)?,
         max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+        git_provenance_trailers: DEFAULT_GIT_PROVENANCE_TRAILERS,
     };
     create_flushed(&temp.join("config"), config.render().as_bytes())?;
     // An empty file is an empty Operation_Log.
@@ -879,6 +897,7 @@ mod tests {
             case_insensitive: false,
             normalization: Normalization::None,
             max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+            git_provenance_trailers: DEFAULT_GIT_PROVENANCE_TRAILERS,
         }
     }
 
@@ -894,7 +913,7 @@ mod tests {
             format!(
                 "format = 1\nrepository = {}\nhash = sha384\nprofile = default\n\
                  case_insensitive = false\nnormalization = none\n\
-                 max_new_file_size = 1048576\n",
+                 max_new_file_size = 1048576\ngit_provenance_trailers = false\n",
                 "ab".repeat(16)
             )
         );
@@ -905,9 +924,19 @@ mod tests {
             case_insensitive: true,
             normalization: Normalization::Canonical,
             max_new_file_size: 0,
+            git_provenance_trailers: true,
             ..sample()
         };
         assert_eq!(Config::parse(strict.render().as_bytes()).unwrap(), strict);
+
+        // Configs written before git_provenance_trailers existed default to false.
+        let legacy = format!(
+            "format = 1\nrepository = {}\nhash = sha384\nprofile = default\n\
+             case_insensitive = false\nnormalization = none\n\
+             max_new_file_size = 1048576\n",
+            "ab".repeat(16)
+        );
+        assert_eq!(Config::parse(legacy.as_bytes()).unwrap(), sample());
     }
 
     #[test]

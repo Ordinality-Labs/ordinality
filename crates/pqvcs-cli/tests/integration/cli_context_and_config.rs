@@ -439,6 +439,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
         "case_insensitive",
         "normalization",
         "max_new_file_size",
+        "git_provenance_trailers",
     ] {
         let out = sor.run(["config", "get", key]);
         assert_eq!(out.status.code(), Some(0), "get {key}: {}", stderr(&out));
@@ -496,6 +497,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
         "\"case_insensitive\":",
         "\"normalization\":\"",
         "\"max_new_file_size\":1048576",
+        "\"git_provenance_trailers\":false",
     ] {
         assert!(list_text.contains(field), "missing {field}: {list_text}");
     }
@@ -543,6 +545,16 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
             out.status.code(),
             Some(1),
             "set max_new_file_size={bad_value}: stderr={}",
+            stderr(&out)
+        );
+    }
+
+    for bad_value in ["1", "0", "yes", "no", "TRUE", ""] {
+        let out = sor.run(["config", "set", "git_provenance_trailers", bad_value]);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "set git_provenance_trailers={bad_value}: stderr={}",
             stderr(&out)
         );
     }

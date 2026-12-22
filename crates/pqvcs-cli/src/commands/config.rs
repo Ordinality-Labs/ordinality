@@ -11,7 +11,10 @@ use pqvcs_kernel::crypto::keys::Profile;
 use crate::commands::RunContext;
 use crate::error::CliError;
 use crate::json::{self, Json};
-use crate::repo::{bad, parse_size, Config, LockMode, Repo, DEFAULT_MAX_NEW_FILE_SIZE};
+use crate::repo::{
+    bad, parse_size, Config, LockMode, Repo, DEFAULT_GIT_PROVENANCE_TRAILERS,
+    DEFAULT_MAX_NEW_FILE_SIZE,
+};
 
 /// Subcommands of `ord config`.
 #[derive(Debug, Subcommand)]
@@ -86,6 +89,7 @@ enum ConfigKey {
     CaseInsensitive,
     Normalization,
     MaxNewFileSize,
+    GitProvenanceTrailers,
 }
 
 impl ConfigKey {
@@ -98,6 +102,7 @@ impl ConfigKey {
             "case_insensitive" => Ok(Self::CaseInsensitive),
             "normalization" => Ok(Self::Normalization),
             "max_new_file_size" => Ok(Self::MaxNewFileSize),
+            "git_provenance_trailers" => Ok(Self::GitProvenanceTrailers),
             _ => Err(CliError::ConfigUnknownKey(key.to_owned())),
         }
     }
@@ -111,11 +116,12 @@ impl ConfigKey {
             Self::CaseInsensitive => "case_insensitive",
             Self::Normalization => "normalization",
             Self::MaxNewFileSize => "max_new_file_size",
+            Self::GitProvenanceTrailers => "git_provenance_trailers",
         }
     }
 
     fn is_mutable(self) -> bool {
-        matches!(self, Self::MaxNewFileSize)
+        matches!(self, Self::MaxNewFileSize | Self::GitProvenanceTrailers)
     }
 
     fn immutability_reason(self) -> Option<&'static str> {
@@ -134,7 +140,7 @@ impl ConfigKey {
             Self::Normalization => Some(
                 "filesystem Unicode normalization is probed from the working copy disk at initialization",
             ),
-            Self::MaxNewFileSize => None,
+            Self::MaxNewFileSize | Self::GitProvenanceTrailers => None,
         }
     }
 
@@ -147,6 +153,7 @@ impl ConfigKey {
             Self::CaseInsensitive => config.case_insensitive.to_string(),
             Self::Normalization => config.normalization.as_str().to_owned(),
             Self::MaxNewFileSize => config.max_new_file_size.to_string(),
+            Self::GitProvenanceTrailers => config.git_provenance_trailers.to_string(),
         }
     }
 
@@ -159,6 +166,7 @@ impl ConfigKey {
             Self::CaseInsensitive => Json::Bool(config.case_insensitive),
             Self::Normalization => Json::text(config.normalization.as_str()),
             Self::MaxNewFileSize => Json::Number(config.max_new_file_size),
+            Self::GitProvenanceTrailers => Json::Bool(config.git_provenance_trailers),
         }
     }
 }
@@ -199,6 +207,10 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "max_new_file_size",
                 ConfigKey::MaxNewFileSize.json_value(cfg),
             ),
+            (
+                "git_provenance_trailers",
+                ConfigKey::GitProvenanceTrailers.json_value(cfg),
+            ),
         ]);
         super::log::print(&json::success("config list", data))
     } else {
@@ -231,9 +243,27 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             reason,
         });
     }
-    let parsed_size = match key {
+    let mut repo = match key {
         ConfigKey::MaxNewFileSize => {
-            parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?
+            let parsed_size =
+                parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?;
+            let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            let mut updated = repo.config().clone();
+            updated.max_new_file_size = parsed_size;
+            repo.write_config(updated)?;
+            repo
+        }
+        ConfigKey::GitProvenanceTrailers => {
+            let parsed_bool = match args.value.as_str() {
+                "true" => true,
+                "false" => false,
+                _ => return Err(bad(key.as_str(), &args.value)),
+            };
+            let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            let mut updated = repo.config().clone();
+            updated.git_provenance_trailers = parsed_bool;
+            repo.write_config(updated)?;
+            repo
         }
         _ => {
             return Err(CliError::ConfigImmutable {
@@ -242,11 +272,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         }
     };
-
-    let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let mut updated = repo.config().clone();
-    updated.max_new_file_size = parsed_size;
-    repo.write_config(updated)?;
+    let _ = &mut repo;
 
     if args.json {
         let data = Json::Object(vec![
@@ -271,7 +297,18 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut updated = repo.config().clone();
-    updated.max_new_file_size = DEFAULT_MAX_NEW_FILE_SIZE;
+    match key {
+        ConfigKey::MaxNewFileSize => updated.max_new_file_size = DEFAULT_MAX_NEW_FILE_SIZE,
+        ConfigKey::GitProvenanceTrailers => {
+            updated.git_provenance_trailers = DEFAULT_GIT_PROVENANCE_TRAILERS;
+        }
+        _ => {
+            return Err(CliError::ConfigImmutable {
+                key: key.as_str(),
+                reason: "this key cannot be changed after repository initialization",
+            });
+        }
+    }
     repo.write_config(updated)?;
 
     if args.json {
