@@ -8,8 +8,8 @@ use std::sync::Mutex;
 
 use pqvcs_hosted_net::{HostedRequest, HostedResponse, PeerRole, TransportError};
 use pqvcs_hosted_service::recovery::{CanaryRolloutController, RecoveryCoordinator, RoutingPin};
-use pqvcs_server_core::hosted_incident::DeploymentCutoverState;
-use pqvcs_server_core::rec_codec::{put_b, put_u64, Reader};
+use pqvcs_server_foundation::rec_codec::{put_b, put_u64, Reader};
+use pqvcs_server_ops::hosted_incident::DeploymentCutoverState;
 
 /// Canonical request/response tag for W3 ops/DR service probes.
 pub const W3_OPS_DR_TAG: &[u8] = b"pqvcs/m8/w3-ops-dr/v1\0";
