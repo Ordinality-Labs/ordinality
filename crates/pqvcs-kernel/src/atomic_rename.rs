@@ -17,12 +17,11 @@ pub const BUSY_BACKOFF_MS: [u64; 5] = [50, 100, 200, 400, 800];
 /// violation (`PermissionDenied`, or Windows `ERROR_ACCESS_DENIED` (5) /
 /// `ERROR_SHARING_VIOLATION` (32)).
 pub fn is_busy_error(err: &io::Error) -> bool {
-    is_busy_error_for_platform(err, cfg!(windows))
+    is_busy_error_parts(err.kind(), err.raw_os_error(), cfg!(windows))
 }
 
-fn is_busy_error_for_platform(err: &io::Error, is_windows: bool) -> bool {
-    err.kind() == io::ErrorKind::PermissionDenied
-        || (is_windows && matches!(err.raw_os_error(), Some(5 | 32)))
+fn is_busy_error_parts(kind: io::ErrorKind, raw_os_error: Option<i32>, is_windows: bool) -> bool {
+    kind == io::ErrorKind::PermissionDenied || (is_windows && matches!(raw_os_error, Some(5 | 32)))
 }
 
 /// Renames `from` to `to`, retrying transient busy errors with
@@ -80,21 +79,37 @@ mod tests {
             io::ErrorKind::AlreadyExists
         )));
 
+        // Windows ERROR_ACCESS_DENIED (5) and ERROR_SHARING_VIOLATION (32) are
+        // busy errors on Windows even when represented only by raw OS codes.
+        assert!(is_busy_error_parts(io::ErrorKind::Other, Some(5), true));
+        assert!(is_busy_error_parts(io::ErrorKind::Other, Some(32), true));
+        assert!(!is_busy_error_parts(io::ErrorKind::Other, Some(2), true));
+
+        // Raw OS errors 5 (EIO) and 32 (EPIPE) are not busy errors on Unix.
+        assert!(!is_busy_error_parts(io::ErrorKind::Other, Some(5), false));
+        assert!(!is_busy_error_parts(
+            io::ErrorKind::BrokenPipe,
+            Some(32),
+            false
+        ));
+        assert!(is_busy_error_parts(
+            io::ErrorKind::PermissionDenied,
+            None,
+            false
+        ));
+
+        // Verify live OS error classification for the current host platform.
         let err5 = io::Error::from_raw_os_error(5);
         let err32 = io::Error::from_raw_os_error(32);
         let err2 = io::Error::from_raw_os_error(2);
-
-        assert!(is_busy_error_for_platform(&err5, true));
-        assert!(is_busy_error_for_platform(&err32, true));
-        assert!(!is_busy_error_for_platform(&err2, true));
-
-        // Raw OS errors 5 (EIO) and 32 (EPIPE) are not busy errors on Unix.
-        assert!(!is_busy_error_for_platform(&err5, false));
-        assert!(!is_busy_error_for_platform(&err32, false));
-        assert!(is_busy_error_for_platform(
-            &io::Error::from(io::ErrorKind::PermissionDenied),
-            false
-        ));
+        if cfg!(windows) {
+            assert!(is_busy_error(&err5));
+            assert!(is_busy_error(&err32));
+        } else {
+            assert!(!is_busy_error(&err5));
+            assert!(!is_busy_error(&err32));
+        }
+        assert!(!is_busy_error(&err2));
     }
 
     #[test]
