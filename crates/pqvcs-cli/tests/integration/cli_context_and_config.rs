@@ -87,7 +87,14 @@ fn init_with_directory_creates_parents_and_rejects_non_directory() {
 
     let out = sor.run(["init", "--no-git", "nested/new-repo"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(stdout(&out), "initialized ord repository\n");
+    assert_eq!(
+        stdout(&out),
+        concat!(
+            "initialized ord repository\n",
+            "git colocation: off (skipped with --no-git)\n",
+            "next: ord status, ord save -m \"<message>\", ord verify\n",
+        )
+    );
     assert!(nested.join(".sor").is_dir());
     assert!(nested.join(".sor/config").is_file());
     assert!(
