@@ -48,6 +48,29 @@ def parse_kv(text: str) -> dict[str, str]:
     "ci-scope.sh tests need git and bash",
 )
 class CiScopeTest(unittest.TestCase):
+    _template_tmp: tempfile.TemporaryDirectory[str]
+    _template_repo: Path
+    _template_head_sha: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._template_tmp = tempfile.TemporaryDirectory()
+        cls._template_repo = Path(cls._template_tmp.name) / "repo"
+        cls._template_repo.mkdir()
+        git(cls._template_repo, "init")
+        git(cls._template_repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(cls._template_repo, "config", "user.name", "Scope Test")
+        git(cls._template_repo, "config", "user.email", "scope-test@example.invalid")
+        git(cls._template_repo, "config", "commit.gpgsign", "false")
+        (cls._template_repo / "README.md").write_text("init\n", encoding="utf-8")
+        git(cls._template_repo, "add", "README.md")
+        git(cls._template_repo, "commit", "-m", "initial")
+        cls._template_head_sha = git(cls._template_repo, "rev-parse", "HEAD")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._template_tmp.cleanup()
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -90,16 +113,8 @@ class CiScopeTest(unittest.TestCase):
 
     def init_repo(self) -> tuple[Path, str]:
         repo = self.tmp_root / "repo"
-        repo.mkdir()
-        git(repo, "init")
-        git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(repo, "config", "user.name", "Scope Test")
-        git(repo, "config", "user.email", "scope-test@example.invalid")
-        git(repo, "config", "commit.gpgsign", "false")
-        (repo / "README.md").write_text("init\n", encoding="utf-8")
-        git(repo, "add", "README.md")
-        git(repo, "commit", "-m", "initial")
-        return repo, git(repo, "rev-parse", "HEAD")
+        shutil.copytree(self._template_repo, repo)
+        return repo, self._template_head_sha
 
     def test_classify_stdin_empty_diff_fails_open(self) -> None:
         expected = {
@@ -868,12 +883,54 @@ class CiScopeTest(unittest.TestCase):
         bin_dir.mkdir()
         config_path = bin_dir / "config.json"
         log_path = bin_dir / "calls.log"
+        jq_bin = shutil.which("jq")
+        if jq_bin and shutil.which("sh"):
+            write_executable(
+                bin_dir / "gh",
+                f"""#!/bin/sh
+set -eu
+if [ "$#" -lt 2 ] || [ "$1" != "api" ]; then
+    exit 2
+fi
+endpoint="$2"
+shift 2
+jq_expr=""
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--jq" ] && [ "$#" -ge 2 ]; then
+        jq_expr="$2"
+        shift 2
+    else
+        shift
+    fi
+done
+if [ -n "${{GH_API_LOG:-}}" ]; then
+    printf '%s\\n' "$endpoint" >> "$GH_API_LOG"
+fi
+entry_json="$("{jq_bin}" -c --arg ep "$endpoint" '(to_entries | map(select(.key as $k | $ep | startswith($k))) | .[0].value) // null' "$GH_API_CONFIG")"
+if [ "$entry_json" = "null" ] || [ -z "$entry_json" ]; then
+    exit 1
+fi
+case "$entry_json" in
+    *'"exit_code"'*)
+        exit_code="$(printf '%s' "$entry_json" | "{jq_bin}" -r '.exit_code // 0')"
+        if [ "$exit_code" != "0" ]; then
+            exit "$exit_code"
+        fi
+        ;;
+esac
+if [ -n "$jq_expr" ]; then
+    printf '%s' "$entry_json" | "{jq_bin}" -r "(.json // {{}}) | ($jq_expr)"
+else
+    printf '%s' "$entry_json" | "{jq_bin}" -r '.json // {{}}'
+fi
+""",
+            )
+            return bin_dir, config_path, log_path
+
         stub_py = bin_dir / "gh_stub.py"
         stub_py.write_text(
             """import json
 import os
-import shutil
-import subprocess
 import sys
 
 args = sys.argv[1:]
@@ -881,15 +938,6 @@ if len(args) < 2 or args[0] != "api":
     sys.exit(2)
 
 endpoint = args[1]
-jq_expr = None
-i = 2
-while i < len(args):
-    if args[i] == "--jq" and i + 1 < len(args):
-        jq_expr = args[i + 1]
-        i += 2
-    else:
-        i += 1
-
 log_path = os.environ.get("GH_API_LOG")
 if log_path:
     with open(log_path, "a", encoding="utf-8") as handle:
@@ -912,18 +960,6 @@ if exit_code != 0:
     sys.exit(exit_code)
 
 payload = entry.get("json", {})
-jq_bin = shutil.which("jq")
-if jq_expr is not None and jq_bin:
-    proc = subprocess.run(
-        [jq_bin, "-r", jq_expr],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-    )
-    sys.stdout.write(proc.stdout)
-    sys.stderr.write(proc.stderr)
-    sys.exit(proc.returncode)
-
 if "workflow_runs" in payload:
     run_id = os.environ.get("CURRENT_RUN_ID", "")
     selected = ""

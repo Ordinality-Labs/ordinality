@@ -216,7 +216,11 @@ if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ]; then
         step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
     fi
     if [ "$needs_automation" = "true" ]; then
-        step "automation unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation
+        if [ -f scripts/automation/run_tests.py ]; then
+            step "automation unit tests" without_hook_git_environment "$python_bin" scripts/automation/run_tests.py
+        else
+            step "automation unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation
+        fi
         step "M8 lab unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
     fi
 fi

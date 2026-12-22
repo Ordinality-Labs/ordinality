@@ -1,11 +1,14 @@
 import importlib.util
+import io
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "privacy-guard.py"
@@ -134,17 +137,30 @@ class PrivacyGuardUnitTest(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("git"), "privacy-guard CLI tests require git")
 class PrivacyGuardRepoIntegrationTest(unittest.TestCase):
+    _template_tmp: tempfile.TemporaryDirectory[str]
+    _template_repo: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._template_tmp = tempfile.TemporaryDirectory()
+        cls._template_repo = Path(cls._template_tmp.name) / "repo"
+        cls._template_repo.mkdir()
+        git(cls._template_repo, "init")
+        git(cls._template_repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(cls._template_repo, "config", "user.name", "Guard Test")
+        git(cls._template_repo, "config", "user.email", NOREPLY_EMAIL)
+        git(cls._template_repo, "config", "commit.gpgsign", "false")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._template_tmp.cleanup()
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.tmp_root = Path(self.tmp.name)
         self.repo = self.tmp_root / "repo"
-        self.repo.mkdir()
-        git(self.repo, "init")
-        git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(self.repo, "config", "user.name", "Guard Test")
-        git(self.repo, "config", "user.email", NOREPLY_EMAIL)
-        git(self.repo, "config", "commit.gpgsign", "false")
+        shutil.copytree(self._template_repo, self.repo)
 
     def run_guard(
         self,
@@ -156,13 +172,52 @@ class PrivacyGuardRepoIntegrationTest(unittest.TestCase):
             env.pop(key, None)
         if env_overrides:
             env.update(env_overrides)
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        prev_cwd = os.getcwd()
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            redirect_stdout(stdout_buf),
+            redirect_stderr(stderr_buf),
+        ):
+            try:
+                os.chdir(self.repo)
+                try:
+                    rc = int(PG.main(list(args)))
+                except SystemExit as exc:
+                    rc = exc.code if isinstance(exc.code, int) else (1 if exc.code else 0)
+            finally:
+                os.chdir(prev_cwd)
+        return subprocess.CompletedProcess(
+            args=[str(SCRIPT), *args],
+            returncode=rc,
+            stdout=stdout_buf.getvalue(),
+            stderr=stderr_buf.getvalue(),
+        )
+
+    def test_cli_subprocess_smoke(self) -> None:
+        self.commit_file("README.md", "clean repo\n", "initial")
+        env = os.environ.copy()
+        for key in ("GITHUB_BASE_REF", "GITHUB_EVENT_BEFORE", "GIT_AUTHOR_EMAIL", "GIT_INDEX_FILE"):
+            env.pop(key, None)
+        ok = subprocess.run(
+            [sys.executable, str(SCRIPT)],
             cwd=self.repo,
             env=env,
             capture_output=True,
             text=True,
         )
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn("Privacy guard passed (1 tracked files checked).", ok.stdout)
+
+        bad = subprocess.run(
+            [sys.executable, str(SCRIPT), "--staged", "--rev-range", "HEAD~1..HEAD"],
+            cwd=self.repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
 
     def commit_file(
         self,

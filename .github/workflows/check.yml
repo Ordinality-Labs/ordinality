@@ -51,7 +51,7 @@ jobs:
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - name: Test worker helpers
         if: steps.gate.outputs.skip != 'true'
-        run: python3 -m unittest discover -s scripts/automation
+        run: python3 scripts/automation/run_tests.py
       - name: Test M8 lab harness
         if: steps.gate.outputs.skip != 'true'
         run: python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'

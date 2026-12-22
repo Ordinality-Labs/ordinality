@@ -9,20 +9,25 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "prune-target-cache.py"
+_PRUNE_MODULE = None
 
 
 def _load_prune_module():
+    global _PRUNE_MODULE
+    if _PRUNE_MODULE is not None:
+        return _PRUNE_MODULE
     spec = importlib.util.spec_from_file_location("prune_target_cache_mod", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
+    _PRUNE_MODULE = module
     return module
 
 
@@ -49,13 +54,50 @@ class PruneTargetCacheTest(unittest.TestCase):
         cwd: Path | None = None,
         env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
-            cwd=cwd,
-            env=env,
+        mod = _load_prune_module()
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        prev_cwd = os.getcwd() if cwd is not None else None
+        env_patch = mock.patch.dict(os.environ, env, clear=True) if env is not None else None
+        if env_patch is not None:
+            env_patch.start()
+        try:
+            if cwd is not None:
+                os.chdir(cwd)
+            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                try:
+                    rc = int(mod.main(list(args)))
+                except SystemExit as exc:
+                    rc = exc.code if isinstance(exc.code, int) else (1 if exc.code else 0)
+        finally:
+            if prev_cwd is not None:
+                os.chdir(prev_cwd)
+            if env_patch is not None:
+                env_patch.stop()
+        return subprocess.CompletedProcess(
+            args=[str(SCRIPT), *args],
+            returncode=rc,
+            stdout=stdout_buf.getvalue(),
+            stderr=stderr_buf.getvalue(),
+        )
+
+    def test_cli_subprocess_smoke(self) -> None:
+        missing = self.tmp_root / "missing-cli-target"
+        ok = subprocess.run(
+            [sys.executable, str(SCRIPT), "--target", str(missing)],
             capture_output=True,
             text=True,
         )
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn("does not exist", ok.stdout)
+
+        bad = subprocess.run(
+            [sys.executable, str(SCRIPT), "--prepare", "--restore-mtimes"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
+        self.assertIn("cannot be combined", bad.stderr)
 
     def test_missing_target_dir_exits_zero(self) -> None:
         missing = self.tmp_root / "does-not-exist"
