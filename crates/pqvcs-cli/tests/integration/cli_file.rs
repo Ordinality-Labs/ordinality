@@ -3,181 +3,16 @@
 use std::fs;
 use std::process::Output;
 
-use pqvcs_cli::keys::{delegation_path, Signer};
-use pqvcs_cli::ops::{record, OpIndex};
+use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-use pqvcs_kernel::crypto::{default_composite_algorithm, KeyPair, Profile};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{
-    Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, TreeEntry, View,
-};
-use pqvcs_kernel::object::Blob;
-use pqvcs_kernel::record::{
-    op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord, StoredRecord,
-};
-use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::{device_entry_name, KeyStore};
+use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind};
+use pqvcs_kernel::record::op_type;
 
-use crate::common::Sor;
+use crate::common::fixture::{Built, By};
 
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
-
-#[derive(Clone, Copy)]
-enum By {
-    You,
-    Other,
-    Agent(usize),
-}
-
-struct Built {
-    sor: Sor,
-    repo: Repo,
-    idx: OpIndex,
-    you: Signer,
-    other: Signer,
-    agents: Vec<Signer>,
-}
-
-impl Built {
-    fn new(name: &str) -> Self {
-        let sor = Sor::new(name);
-        let repo = Repo::init(&sor.work(), ALG, Profile::Default).unwrap();
-        let (idx, _) = OpIndex::open(&repo).unwrap();
-        let key_dir = sor.key_dir();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let alg = default_composite_algorithm();
-        let (secret, _) = KeyStore::file(key_dir)
-            .load_or_create(device_entry_name(alg), Profile::Default)
-            .unwrap();
-        let you = Signer::Device(secret.key_pair().unwrap());
-        let other = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
-        Self {
-            sor,
-            repo,
-            idx,
-            you,
-            other,
-            agents: Vec::new(),
-        }
-    }
-
-    fn agent(&mut self, run: [u8; 16], workload: &[u8]) -> By {
-        let key = KeyPair::generate(self.repo.config().profile).unwrap();
-        let delegation = SignedRecord::sign(
-            &DelegationRecord {
-                delegator: self.you.key().key_id(),
-                agent_public_key: key.public().clone(),
-                workload: workload.to_vec(),
-                agent_run: run.to_vec(),
-                scopes: vec![DelegationScope {
-                    repository: self.repo.config().repository.to_vec(),
-                    patterns: vec![b"**".to_vec()],
-                    actions: vec![ActionType::Land],
-                }],
-                not_before: 0,
-                expiry: u64::MAX,
-            },
-            self.you.key(),
-            self.repo.config().profile,
-        )
-        .unwrap();
-        let path = delegation_path(&self.repo, &run);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(
-            &path,
-            StoredRecord::from_signed(&delegation).encode().unwrap(),
-        )
-        .unwrap();
-        let delegation_id = delegation.entry_id(ALG);
-        self.agents.push(Signer::Agent {
-            key,
-            delegation,
-            delegation_id,
-            run,
-        });
-        By::Agent(self.agents.len() - 1)
-    }
-
-    fn put<T: Canonical>(&self, object: &T) -> ObjectId {
-        self.repo.store().put(&object.encode().unwrap()).unwrap()
-    }
-
-    fn blob(&self, bytes: &[u8]) -> ObjectId {
-        self.put(&Blob {
-            content: bytes.to_vec(),
-        })
-    }
-
-    fn tree(&self, entries: &[(&[u8], EntryKind, &ObjectId)]) -> ObjectId {
-        let entries = entries
-            .iter()
-            .map(|(name, kind, target)| TreeEntry {
-                name: name.to_vec(),
-                kind: *kind,
-                target: (*target).clone(),
-            })
-            .collect();
-        self.put(&Tree::new(entries).unwrap())
-    }
-
-    fn change(
-        &self,
-        id: ChangeId,
-        parents: &[&ObjectId],
-        tree: &ObjectId,
-        description: &[u8],
-        time: u64,
-    ) -> ObjectId {
-        self.put(&Change {
-            id,
-            parents: parents.iter().map(|p| (*p).clone()).collect(),
-            predecessors: vec![],
-            tree: tree.clone(),
-            description: description.to_vec(),
-            time,
-        })
-    }
-
-    fn record(&mut self, by: By, kind: u64, wc: &ObjectId) -> ObjectId {
-        let view = View::new(wc.clone(), vec![]).unwrap();
-        let signer = match by {
-            By::You => &self.you,
-            By::Other => &self.other,
-            By::Agent(i) => &self.agents[i],
-        };
-        record(
-            &self.repo,
-            &mut self.idx,
-            signer,
-            kind,
-            &view,
-            std::slice::from_ref(wc),
-            None,
-        )
-        .unwrap()
-    }
-
-    fn you_prefix(&self) -> String {
-        hex::encode(self.you.key().key_id().as_bytes())[..12].to_owned()
-    }
-
-    fn other_prefix(&self) -> String {
-        hex::encode(self.other.key().key_id().as_bytes())[..12].to_owned()
-    }
-
-    fn finish(self) -> Sor {
-        let Self { sor, repo, idx, .. } = self;
-        drop(idx);
-        drop(repo);
-        sor
-    }
-}
 
 fn stdout(out: &Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
@@ -193,7 +28,7 @@ fn rev_prefix(id: &ObjectId) -> String {
 
 #[test]
 fn annotate_and_blame_attribute_device_other_and_agent_lines() {
-    let mut b = Built::new("file-annotate-signers");
+    let mut b = Built::new_default("file-annotate-signers");
     let run = [0xab; 16];
     let agent = b.agent(run, b"coder-bot");
     let you_key = b.you_prefix();
@@ -201,30 +36,30 @@ fn annotate_and_blame_attribute_device_other_and_agent_lines() {
 
     let b1 = b.blob(b"line one\nline two\n");
     let t1 = b.tree(&[(b"app.rs", EntryKind::File, &b1)]);
-    let r1 = b.change(ChangeId([1; 16]), &[], &t1, b"init", 1_700_000_000_000);
-    b.record(By::You, op_type::INIT, &r1);
+    let r1 = b.change_with_parents(ChangeId([1; 16]), &[], &t1, b"init", 1_700_000_000_000);
+    b.record_wc(By::You, op_type::INIT, &r1);
 
     let b2 = b.blob(b"line one\nagent line\nline two\n");
     let t2 = b.tree(&[(b"app.rs", EntryKind::File, &b2)]);
-    let r2 = b.change(
+    let r2 = b.change_with_parents(
         ChangeId([2; 16]),
         &[&r1],
         &t2,
         b"agent edit",
         1_700_000_060_000,
     );
-    b.record(agent, op_type::SNAPSHOT, &r2);
+    b.record_wc(agent, op_type::SNAPSHOT, &r2);
 
     let b3 = b.blob(b"line one\nagent line\nline two\nother\x1b[31m line\n");
     let t3 = b.tree(&[(b"app.rs", EntryKind::File, &b3)]);
-    let r3 = b.change(
+    let r3 = b.change_with_parents(
         ChangeId([3; 16]),
         &[&r2],
         &t3,
         b"other edit",
         1_700_000_120_000,
     );
-    b.record(By::Other, op_type::SNAPSHOT, &r3);
+    b.record_wc(By::Other, op_type::SNAPSHOT, &r3);
 
     let sor = b.finish();
 
@@ -294,7 +129,7 @@ fn annotate_and_blame_attribute_device_other_and_agent_lines() {
 
 #[test]
 fn annotate_across_merge_attributes_each_branch_line_to_its_origin() {
-    let mut b = Built::new("file-annotate-merge");
+    let mut b = Built::new_default("file-annotate-merge");
     let run = [0xcd; 16];
     let agent = b.agent(run, b"merge-agent");
     let you_key = b.you_prefix();
@@ -302,47 +137,47 @@ fn annotate_across_merge_attributes_each_branch_line_to_its_origin() {
 
     let base_blob = b.blob(b"shared header\n");
     let base_tree = b.tree(&[(b"merged.txt", EntryKind::File, &base_blob)]);
-    let r_base = b.change(
+    let r_base = b.change_with_parents(
         ChangeId([10; 16]),
         &[],
         &base_tree,
         b"base",
         1_700_000_000_000,
     );
-    b.record(By::You, op_type::INIT, &r_base);
+    b.record_wc(By::You, op_type::INIT, &r_base);
 
     let a_blob = b.blob(b"shared header\nfrom branch A\n");
     let a_tree = b.tree(&[(b"merged.txt", EntryKind::File, &a_blob)]);
-    let r_a = b.change(
+    let r_a = b.change_with_parents(
         ChangeId([11; 16]),
         &[&r_base],
         &a_tree,
         b"branch a",
         1_700_000_010_000,
     );
-    b.record(By::You, op_type::SNAPSHOT, &r_a);
+    b.record_wc(By::You, op_type::SNAPSHOT, &r_a);
 
     let b_blob = b.blob(b"shared header\nfrom branch B\n");
     let b_tree = b.tree(&[(b"merged.txt", EntryKind::File, &b_blob)]);
-    let r_b = b.change(
+    let r_b = b.change_with_parents(
         ChangeId([12; 16]),
         &[&r_base],
         &b_tree,
         b"branch b",
         1_700_000_020_000,
     );
-    b.record(agent, op_type::SNAPSHOT, &r_b);
+    b.record_wc(agent, op_type::SNAPSHOT, &r_b);
 
     let m_blob = b.blob(b"shared header\nfrom branch A\nfrom branch B\nmerge resolution\n");
     let m_tree = b.tree(&[(b"merged.txt", EntryKind::File, &m_blob)]);
-    let r_merge = b.change(
+    let r_merge = b.change_with_parents(
         ChangeId([13; 16]),
         &[&r_a, &r_b],
         &m_tree,
         b"merge",
         1_700_000_030_000,
     );
-    b.record(By::Other, op_type::SNAPSHOT, &r_merge);
+    b.record_wc(By::Other, op_type::SNAPSHOT, &r_merge);
 
     let sor = b.finish();
     let out = sor.run(["file", "annotate", "merged.txt"]);
@@ -378,7 +213,7 @@ fn annotate_across_merge_attributes_each_branch_line_to_its_origin() {
 
 #[test]
 fn show_outputs_exact_blob_and_chunked_manifest_bytes_without_mutating_wc_or_ops() {
-    let mut b = Built::new("file-show-readonly");
+    let mut b = Built::new_default("file-show-readonly");
 
     let raw_small = b"\x00\x01\x1b[31mraw\r\n\xffbytes";
     let small_id = b.blob(raw_small);
@@ -395,13 +230,13 @@ fn show_outputs_exact_blob_and_chunked_manifest_bytes_without_mutating_wc_or_ops
         (b"big.bin", EntryKind::File, &chunked_id),
         (b"small.bin", EntryKind::File, &small_id),
     ]);
-    let r1 = b.change(ChangeId([20; 16]), &[], &t1, b"v1", 1_700_000_000_000);
-    b.record(By::You, op_type::INIT, &r1);
+    let r1 = b.change_with_parents(ChangeId([20; 16]), &[], &t1, b"v1", 1_700_000_000_000);
+    b.record_wc(By::You, op_type::INIT, &r1);
 
     let updated = b.blob(b"v2 working copy content\n");
     let t2 = b.tree(&[(b"small.bin", EntryKind::File, &updated)]);
-    let r2 = b.change(ChangeId([21; 16]), &[&r1], &t2, b"v2", 1_700_000_010_000);
-    b.record(By::You, op_type::SNAPSHOT, &r2);
+    let r2 = b.change_with_parents(ChangeId([21; 16]), &[&r1], &t2, b"v2", 1_700_000_010_000);
+    b.record_wc(By::You, op_type::SNAPSHOT, &r2);
 
     let op_count_before = b.idx.ops().len();
     let sor = b.finish();
@@ -432,7 +267,7 @@ fn show_outputs_exact_blob_and_chunked_manifest_bytes_without_mutating_wc_or_ops
 
 #[test]
 fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
-    let mut b = Built::new("file-list-search");
+    let mut b = Built::new_default("file-list-search");
 
     let a_v1 = b.blob(b"alpha target\nSecond LINE\n");
     let bin_v1 = b.blob(b"\x89PNG\x00\x00target inside binary\n");
@@ -444,8 +279,8 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
         (b"README.md", EntryKind::File, &a_v1),
         (b"src", EntryKind::Directory, &sub_tree_v1),
     ]);
-    let r1 = b.change(ChangeId([30; 16]), &[], &root_v1, b"v1", 1_700_000_000_000);
-    b.record(By::You, op_type::INIT, &r1);
+    let r1 = b.change_with_parents(ChangeId([30; 16]), &[], &root_v1, b"v1", 1_700_000_000_000);
+    b.record_wc(By::You, op_type::INIT, &r1);
 
     let a_v2 = b.blob(b"no match here\nother.value\n");
     let sub_tree_v2 = b.tree(&[
@@ -453,14 +288,14 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
         (b"lib.rs", EntryKind::File, &a_v2),
     ]);
     let root_v2 = b.tree(&[(b"src", EntryKind::Directory, &sub_tree_v2)]);
-    let r2 = b.change(
+    let r2 = b.change_with_parents(
         ChangeId([31; 16]),
         &[&r1],
         &root_v2,
         b"v2",
         1_700_000_010_000,
     );
-    b.record(By::You, op_type::SNAPSHOT, &r2);
+    b.record_wc(By::You, op_type::SNAPSHOT, &r2);
 
     let sor = b.finish();
     fs::create_dir_all(sor.work().join("src")).unwrap();
@@ -581,11 +416,11 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
 
 #[test]
 fn search_supports_word_boundaries_anchors_and_rejects_unsupported_escapes() {
-    let mut b = Built::new("file-search-regex-hardening");
+    let mut b = Built::new_default("file-search-regex-hardening");
     let src = b.blob(b"fn main() {}\nfn domain() {}\nmain_helper();\n");
     let tree = b.tree(&[(b"main.rs", EntryKind::File, &src)]);
-    let r1 = b.change(ChangeId([40; 16]), &[], &tree, b"init", 1_700_000_000_000);
-    b.record(By::You, op_type::INIT, &r1);
+    let r1 = b.change_with_parents(ChangeId([40; 16]), &[], &tree, b"init", 1_700_000_000_000);
+    b.record_wc(By::You, op_type::INIT, &r1);
     let sor = b.finish();
 
     let whole_word = sor.run(["file", "search", r"\bmain\b"]);
@@ -625,48 +460,48 @@ fn search_supports_word_boundaries_anchors_and_rejects_unsupported_escapes() {
 
 #[test]
 fn blame_rejects_binary_files_and_skips_binary_ancestors() {
-    let mut b = Built::new("file-blame-binary");
+    let mut b = Built::new_default("file-blame-binary");
     let png_blob = b.blob(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR");
     let bin_tree = b.tree(&[
         (b"logo.png", EntryKind::File, &png_blob),
         (b"switched.txt", EntryKind::File, &png_blob),
     ]);
-    let r1 = b.change(
+    let r1 = b.change_with_parents(
         ChangeId([41; 16]),
         &[],
         &bin_tree,
         b"add binary",
         1_700_000_000_000,
     );
-    b.record(By::You, op_type::INIT, &r1);
+    b.record_wc(By::You, op_type::INIT, &r1);
 
     let text_v2 = b.blob(b"first text line\n");
     let tree_v2 = b.tree(&[
         (b"logo.png", EntryKind::File, &png_blob),
         (b"switched.txt", EntryKind::File, &text_v2),
     ]);
-    let r2 = b.change(
+    let r2 = b.change_with_parents(
         ChangeId([42; 16]),
         &[&r1],
         &tree_v2,
         b"replace with text",
         1_700_000_010_000,
     );
-    b.record(By::You, op_type::SNAPSHOT, &r2);
+    b.record_wc(By::You, op_type::SNAPSHOT, &r2);
 
     let text_v3 = b.blob(b"first text line\nsecond text line\n");
     let tree_v3 = b.tree(&[
         (b"logo.png", EntryKind::File, &png_blob),
         (b"switched.txt", EntryKind::File, &text_v3),
     ]);
-    let r3 = b.change(
+    let r3 = b.change_with_parents(
         ChangeId([43; 16]),
         &[&r2],
         &tree_v3,
         b"append line",
         1_700_000_020_000,
     );
-    b.record(By::Other, op_type::SNAPSHOT, &r3);
+    b.record_wc(By::Other, op_type::SNAPSHOT, &r3);
 
     let sor = b.finish();
 
@@ -700,7 +535,7 @@ fn blame_rejects_binary_files_and_skips_binary_ancestors() {
 
 #[test]
 fn blame_bridges_across_resolved_conflict_ancestors() {
-    let mut b = Built::new("file-blame-conflict-bridge");
+    let mut b = Built::new_default("file-blame-conflict-bridge");
     let run = [0xef; 16];
     let agent = b.agent(run, b"conflict-agent");
     let you_key = b.you_prefix();
@@ -708,36 +543,36 @@ fn blame_bridges_across_resolved_conflict_ancestors() {
 
     let base_blob = b.blob(b"shared header\n");
     let base_tree = b.tree(&[(b"app.rs", EntryKind::File, &base_blob)]);
-    let r_base = b.change(
+    let r_base = b.change_with_parents(
         ChangeId([50; 16]),
         &[],
         &base_tree,
         b"base",
         1_700_000_000_000,
     );
-    b.record(By::You, op_type::INIT, &r_base);
+    b.record_wc(By::You, op_type::INIT, &r_base);
 
     let a_blob = b.blob(b"shared header\nfrom branch A\n");
     let a_tree = b.tree(&[(b"app.rs", EntryKind::File, &a_blob)]);
-    let r_a = b.change(
+    let r_a = b.change_with_parents(
         ChangeId([51; 16]),
         &[&r_base],
         &a_tree,
         b"branch a",
         1_700_000_010_000,
     );
-    b.record(By::You, op_type::SNAPSHOT, &r_a);
+    b.record_wc(By::You, op_type::SNAPSHOT, &r_a);
 
     let b_blob = b.blob(b"shared header\nfrom branch B\n");
     let b_tree = b.tree(&[(b"app.rs", EntryKind::File, &b_blob)]);
-    let r_b = b.change(
+    let r_b = b.change_with_parents(
         ChangeId([52; 16]),
         &[&r_base],
         &b_tree,
         b"branch b",
         1_700_000_020_000,
     );
-    b.record(agent, op_type::SNAPSHOT, &r_b);
+    b.record_wc(agent, op_type::SNAPSHOT, &r_b);
 
     let conflict_id = b.put(&Conflict {
         origin: ConflictOrigin::Merge,
@@ -746,25 +581,25 @@ fn blame_bridges_across_resolved_conflict_ancestors() {
         other: ConflictSide::entry(EntryKind::File, b_blob.clone()),
     });
     let conflict_tree = b.tree(&[(b"app.rs", EntryKind::Conflict, &conflict_id)]);
-    let r_conflict = b.change(
+    let r_conflict = b.change_with_parents(
         ChangeId([53; 16]),
         &[&r_a, &r_b],
         &conflict_tree,
         b"conflicted merge",
         1_700_000_030_000,
     );
-    b.record(By::You, op_type::SNAPSHOT, &r_conflict);
+    b.record_wc(By::You, op_type::SNAPSHOT, &r_conflict);
 
     let resolved_blob = b.blob(b"shared header\nfrom branch A\nfrom branch B\nresolved line\n");
     let resolved_tree = b.tree(&[(b"app.rs", EntryKind::File, &resolved_blob)]);
-    let r_resolved = b.change(
+    let r_resolved = b.change_with_parents(
         ChangeId([54; 16]),
         &[&r_conflict],
         &resolved_tree,
         b"resolve conflict",
         1_700_000_040_000,
     );
-    b.record(By::Other, op_type::SNAPSHOT, &r_resolved);
+    b.record_wc(By::Other, op_type::SNAPSHOT, &r_resolved);
 
     let sor = b.finish();
     let out = sor.run(["blame", "app.rs"]);
@@ -800,7 +635,7 @@ fn blame_bridges_across_resolved_conflict_ancestors() {
 
 #[test]
 fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands() {
-    let mut b = Built::new("file-conflict-and-missing-diagnostics");
+    let mut b = Built::new_default("file-conflict-and-missing-diagnostics");
     let base_blob = b.blob(b"base\n");
     let left_blob = b.blob(b"left target\n");
     let right_blob = b.blob(b"right target\n");
@@ -816,8 +651,8 @@ fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands
         (b"conflict.txt", EntryKind::Conflict, &conflict_id),
         (b"ok.txt", EntryKind::File, &ok_blob),
     ]);
-    let r1 = b.change(ChangeId([60; 16]), &[], &tree, b"init", 1_700_000_000_000);
-    b.record(By::You, op_type::INIT, &r1);
+    let r1 = b.change_with_parents(ChangeId([60; 16]), &[], &tree, b"init", 1_700_000_000_000);
+    b.record_wc(By::You, op_type::INIT, &r1);
     let sor = b.finish();
 
     // `show` on conflicted path mentions conflict and resolve flags.

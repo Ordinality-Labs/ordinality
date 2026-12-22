@@ -6,8 +6,7 @@ use pqvcs_server_core::http_request::{
     BodyId, Ctx, HashAlgorithm, Method, SignatureAlgorithm, SignedHeader,
 };
 use pqvcs_server_core::identity_replay::{ReplayedKey, PURPOSE_LAND};
-use pqvcs_server_core::identity_v2::PRINCIPAL_HUMAN;
-use pqvcs_server_core::policy::{Policy, Rule, Voter};
+use pqvcs_server_core::policy::{Policy, Rule};
 use pqvcs_server_core::request_auth::RequestAuthError;
 use pqvcs_server_core::status_mapping::{
     map_concealment_acl_error, map_request_auth_error, PUBLIC_ACTION_FORBIDDEN_CODE,
@@ -27,52 +26,17 @@ const JOURNAL: [u8; 16] = [2; 16];
 const REPO: [u8; 16] = [3; 16];
 const TARGET_LOG: [u8; 16] = [4; 16];
 const ACCOUNT: [u8; 16] = [0x11; 16];
-const KEY: [u8; 48] = [0x31; 48];
 
-fn typed_pk(seed: u8) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&(9u32).to_be_bytes());
-    out.extend_from_slice(b"ML-DSA-87");
-    out.extend_from_slice(&(2_592u32).to_be_bytes());
-    out.extend_from_slice(&[seed; 2_592]);
-    out
-}
-
-fn voter(seed: u8) -> Voter {
-    Voter {
-        account: [seed; 16],
-        typed_pk: typed_pk(seed),
-        role: 1,
-    }
-}
-
-fn grant(account: [u8; 16], pattern: &[u8], effect: u64) -> Rule {
-    Rule::Grant {
-        purpose: PURPOSE_LAND,
-        account,
-        pattern: pattern.to_vec(),
-        effect,
-    }
-}
+use crate::common::acl::{facts, grant};
 
 fn policy_with(rules: Vec<Rule>) -> Policy {
-    Policy {
-        domain: DOMAIN,
-        repo: Some(REPO),
-        epoch: 7,
-        previous: vec![0x77; 48],
-        proposer_account: [0x10; 16],
-        proposer_key: [0x10; 48],
-        update_threshold: 2,
-        voters: vec![voter(0x21), voter(0x22)],
-        e5_human: 4,
-        e5_agent: 4,
-        wait_enabled: false,
-        max_requests: 1,
-        request_lifetime_ms: 1_000,
-        rules,
-    }
+    crate::common::acl::policy_with(DOMAIN, REPO, rules)
 }
+
+fn scope() -> ConcealedScope {
+    crate::common::acl::scope(DOMAIN, JOURNAL, REPO, TARGET_LOG)
+}
+const KEY: [u8; 48] = [0x31; 48];
 
 fn base_policy() -> Policy {
     policy_with(vec![
@@ -82,16 +46,6 @@ fn base_policy() -> Policy {
             mode: 1,
         },
     ])
-}
-
-fn scope() -> ConcealedScope {
-    ConcealedScope {
-        domain: DOMAIN,
-        journal: JOURNAL,
-        repo: Some(REPO),
-        target_log: TARGET_LOG,
-        policy_epoch: 7,
-    }
 }
 
 fn make_request(
@@ -120,18 +74,6 @@ fn make_request(
         token: [7; 16],
         nonce: [8; 16],
         expires_ms: 2_000,
-    }
-}
-
-fn facts(account: [u8; 16], key: [u8; 48]) -> ReplayedKey {
-    ReplayedKey {
-        account,
-        key,
-        generation: 1,
-        principal_kind: PRINCIPAL_HUMAN,
-        purposes: PURPOSE_LAND,
-        not_after_ms: 9_000,
-        active: true,
     }
 }
 

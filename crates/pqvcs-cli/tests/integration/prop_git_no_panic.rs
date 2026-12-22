@@ -203,22 +203,12 @@ fn valid_bridge_bytes(format: ObjectFormat) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     (commit, sync, link)
 }
 
-fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_owned()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "non-string panic payload".to_owned()
-    }
-}
-
 fn no_panic<T>(seed: u64, target: &'static str, input: &[u8], f: impl FnOnce() -> T) -> T {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(value) => value,
         Err(payload) => panic!(
             "seed {seed}: {target} panicked: {}; input hex {}",
-            panic_message(payload),
+            crate::common::panic_text(payload.as_ref()),
             hex::encode(input)
         ),
     }

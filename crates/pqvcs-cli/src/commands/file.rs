@@ -22,12 +22,13 @@ use clap::{Args, Subcommand};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, EntryKind, Tree};
+use pqvcs_kernel::history::{EntryKind, Tree};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::file_diff::match_lines;
 use super::file_search::{is_binary_content, PatternMatcher};
+use super::integrate::load_change;
 use super::log::{
     format_time, hex_prefix, io_err, open_index, prefix, print, warn_unreadable_key, Listing,
     CHANGE_PREFIX, HEX_PREFIX,
@@ -633,11 +634,6 @@ fn resolve_revision(
     revision: Option<&str>,
 ) -> Result<ObjectId, CliError> {
     revset::resolve(repo, idx, revision.unwrap_or("@"))
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    let bytes = repo.store().get(id)?;
-    Ok(Change::decode(&bytes).map_err(KernelError::from)?)
 }
 
 fn flatten_revision_tree(
