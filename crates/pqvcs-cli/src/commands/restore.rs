@@ -61,7 +61,8 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
             "restore needs the init operation first",
         ))?;
     let view = load_view(&repo, &view_id)?;
-    let current = load_change(&repo, &view.working_copy)?;
+    let wc_rev_id = view.working_copy(repo.workspace())?.clone();
+    let current = load_change(&repo, &wc_rev_id)?;
     let current_flat = load_flat(&repo, &current.tree)?;
 
     let mut target = current_flat.clone();
@@ -86,13 +87,13 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let restored_change = Change {
         id: current.id,
         parents: current.parents.clone(),
-        predecessors: vec![view.working_copy.clone()],
+        predecessors: vec![wc_rev_id],
         tree: target_tree.clone(),
         description: current.description.clone(),
         time: SystemClock.now(),
     };
     let restored = repo.store().put(&restored_change.encode()?)?;
-    let next_view = View::new(restored.clone(), view.branches().to_vec())?;
+    let next_view = view.with_workspace(repo.workspace().as_bytes().to_vec(), restored.clone())?;
 
     checkout::begin(&repo, &current.tree, &target_tree)?;
     let op = record(

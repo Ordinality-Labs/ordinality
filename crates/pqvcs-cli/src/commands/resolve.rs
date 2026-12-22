@@ -448,16 +448,19 @@ fn apply_resolution(
         }
 
         let target_tree = build_tree(repo.store(), &target_flat)?;
+        let wc_rev_id = wc.view.working_copy(repo.workspace())?.clone();
         let resolved_change = Change {
             id: wc.change.id,
             parents: wc.change.parents.clone(),
-            predecessors: vec![wc.view.working_copy.clone()],
+            predecessors: vec![wc_rev_id],
             tree: target_tree.clone(),
             description: wc.change.description.clone(),
             time: SystemClock.now(),
         };
         let resolved_id = repo.store().put(&resolved_change.encode()?)?;
-        let next_view = View::new(resolved_id.clone(), wc.view.branches().to_vec())?;
+        let next_view = wc
+            .view
+            .with_workspace(repo.workspace().as_bytes().to_vec(), resolved_id.clone())?;
         Ok(PreparedResolution {
             resolved_paths,
             current: wc.change,
@@ -756,16 +759,19 @@ fn commit_tool_resolution(
     );
 
     let target_tree = build_tree(repo.store(), &target_flat)?;
+    let wc_rev_id = wc.view.working_copy(repo.workspace())?.clone();
     let resolved_change = Change {
         id: wc.change.id,
         parents: wc.change.parents.clone(),
-        predecessors: vec![wc.view.working_copy.clone()],
+        predecessors: vec![wc_rev_id],
         tree: target_tree.clone(),
         description: wc.change.description.clone(),
         time: SystemClock.now(),
     };
     let resolved_id = repo.store().put(&resolved_change.encode()?)?;
-    let next_view = View::new(resolved_id.clone(), wc.view.branches().to_vec())?;
+    let next_view = wc
+        .view
+        .with_workspace(repo.workspace().as_bytes().to_vec(), resolved_id.clone())?;
 
     checkout::begin(&repo, &wc.change.tree, &target_tree)?;
     let op = record(
@@ -811,8 +817,8 @@ fn load_working_copy(repo: &Repo, idx: &OpIndex) -> Result<WorkingCopy, CliError
             "resolve needs the init operation first",
         ))?;
     let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
-    let change =
-        Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
+    let change = Change::decode(&repo.store().get(view.working_copy(repo.workspace())?)?)
+        .map_err(KernelError::from)?;
     let root = Tree::decode(&repo.store().get(&change.tree)?).map_err(KernelError::from)?;
     let mut flat = BTreeMap::new();
     flatten(repo.store(), &root, &mut flat, None, EmptyDirs::Keep)?;

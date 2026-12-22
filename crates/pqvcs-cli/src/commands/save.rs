@@ -90,7 +90,8 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
             "save needs the init operation first",
         ))?;
     let view = load_view(&repo, &view_id)?;
-    let current = load_change(&repo, &view.working_copy)?;
+    let wc_rev_id = view.working_copy(repo.workspace())?.clone();
+    let current = load_change(&repo, &wc_rev_id)?;
     let parent_tree = match current.parents.first() {
         Some(parent) => Some(load_change(&repo, parent)?.tree),
         None => None,
@@ -109,7 +110,7 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
         &mut idx,
         &signer,
         &view,
-        &view.working_copy,
+        &wc_rev_id,
         &current,
         &description,
     )?;
@@ -327,7 +328,9 @@ pub(super) fn record_saved_revision(
         branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
         branches.push((branch, saved_revision.clone()));
     }
-    let next_view = View::new(next.clone(), branches)?;
+    let next_view = view
+        .with_workspace(repo.workspace().as_bytes().to_vec(), next.clone())?
+        .with_branches(branches)?;
     batch.put(&next_view.encode()?)?;
     batch.finish()?;
     let op = record(

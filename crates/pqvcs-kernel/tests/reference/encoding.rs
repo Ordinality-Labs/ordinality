@@ -35,7 +35,7 @@ pub const TAGS: [&str; 29] = [
     "pqvcs/secretkey/v1",
     "pqvcs/tree/v1",
     "pqvcs/change/v1",
-    "pqvcs/view/v1",
+    "pqvcs/view/v2",
     "pqvcs/conflict/v1",
     "pqvcs/storedrecord/v1",
     "pqvcs/publickey/v1",

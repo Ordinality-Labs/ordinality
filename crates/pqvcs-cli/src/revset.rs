@@ -52,7 +52,7 @@ pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliEr
     let mut remaining = expr;
     let mut steps: usize = 0;
     loop {
-        if let Some(base) = resolve_exact_base(view.as_ref(), remaining) {
+        if let Some(base) = resolve_exact_base(repo, view.as_ref(), remaining) {
             return walk_first_parents(repo, base, steps, expr);
         }
         if let Some(prefix) = remaining.strip_suffix('-') {
@@ -76,11 +76,18 @@ pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliEr
     }
 }
 
-/// Resolves `@` or an exact branch name in `view`.
-fn resolve_exact_base(view: Option<&View>, name: &str) -> Option<ObjectId> {
+/// Resolves `@`, `<workspace>@`, or an exact branch name in `view`.
+fn resolve_exact_base(repo: &Repo, view: Option<&View>, name: &str) -> Option<ObjectId> {
     let view = view?;
     if name == "@" {
-        return Some(view.working_copy.clone());
+        return view.workspace(repo.workspace().as_bytes()).cloned();
+    }
+    if let Some(ws) = name.strip_suffix('@') {
+        if !ws.is_empty() {
+            if let Some(id) = view.workspace(ws.as_bytes()) {
+                return Some(id.clone());
+            }
+        }
     }
     view.branch(name.as_bytes()).cloned()
 }
@@ -234,14 +241,20 @@ impl RevsetContext for NoAuthorContext {
     }
 }
 
-/// All Revisions reachable from `view.working_copy` and every branch in
-/// `View::branches`, following every parent in `Change.parents`.
+/// All Revisions reachable from every workspace in `View::workspaces` and every
+/// branch in `View::branches`, following every parent in `Change.parents`.
 pub fn all_reachable(repo: &Repo, idx: &OpIndex) -> Result<HashSet<ObjectId>, CliError> {
     let Some(view) = current_view(repo, idx)? else {
         return Ok(HashSet::new());
     };
-    let mut roots = Vec::with_capacity(view.branches().len().saturating_add(1));
-    roots.push(view.working_copy.clone());
+    let mut roots = Vec::with_capacity(
+        view.workspaces()
+            .len()
+            .saturating_add(view.branches().len()),
+    );
+    for (_, rev) in view.workspaces() {
+        roots.push(rev.clone());
+    }
     for (_, rev) in view.branches() {
         roots.push(rev.clone());
     }

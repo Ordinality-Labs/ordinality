@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use clap::Args;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -37,9 +38,33 @@ use crate::wc::tree::{flatten, EmptyDirs};
 const REVISION_PREFIX_CHARS: usize = 12;
 const CHANGE_PREFIX_CHARS: usize = 8;
 
+/// Arguments of `ord status`.
+#[derive(Debug, Default, Args)]
+pub struct StatusArgs {
+    /// Inspect working-copy status under a shared read lock without snapshotting or mutating the repository.
+    #[arg(long)]
+    pub read_only: bool,
+}
+
 /// Snapshots the working copy and shows what changed.
-pub fn status(ctx: &RunContext) -> Result<(), CliError> {
+pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.read_only {
+        return status_read_only(ctx);
+    }
+    if !super::agent::in_agent_shell() {
+        let read_repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        if let Some(run_id) = super::agent::active_run_in_workspace(&read_repo)? {
+            warn_active_agent_read_only(&read_repo, &run_id);
+            return render_and_print_read_only(&read_repo);
+        }
+    }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    if !super::agent::in_agent_shell() {
+        if let Some(run_id) = super::agent::active_run_in_workspace(&repo)? {
+            warn_active_agent_read_only(&repo, &run_id);
+            return render_and_print_read_only(&repo);
+        }
+    }
     let (mut idx, open_report) = OpIndex::open(&repo)?;
     if open_report.discarded_tail_bytes != 0 {
         write_warning("discarded an unacknowledged operation log tail into a sidecar file");
@@ -89,6 +114,27 @@ pub fn status(ctx: &RunContext) -> Result<(), CliError> {
     Ok(())
 }
 
+fn status_read_only(ctx: &RunContext) -> Result<(), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    render_and_print_read_only(&repo)
+}
+
+fn warn_active_agent_read_only(repo: &Repo, run_id: &str) {
+    let run_prefix = super::log::prefix(run_id, super::log::RUN_PREFIX);
+    write_warning(&format!(
+        "agent run {run_prefix} is active in workspace '{}'; showing read-only status without snapshotting (use `ord status --read-only` to suppress this warning)",
+        repo.workspace()
+    ));
+}
+
+fn render_and_print_read_only(repo: &Repo) -> Result<(), CliError> {
+    let idx = super::log::open_index(repo)?;
+    let state = WcState::load(repo)?;
+    let report = scan::SnapshotReport::default();
+    let text = render_status(repo, &idx, &report, &state)?;
+    write_stdout(&text)
+}
+
 fn render_status(
     repo: &Repo,
     idx: &OpIndex,
@@ -99,7 +145,7 @@ fn render_status(
         "status needs the init operation first",
     ))?;
     let view = load_view(repo, view_id)?;
-    let change = load_change(repo, &view.working_copy)?;
+    let change = load_change(repo, view.working_copy(repo.workspace())?)?;
     let current_tree = load_tree(repo, &change.tree)?;
     let (parent_revision, parent_tree) = match change.parents.first() {
         Some(parent) => {
@@ -147,6 +193,9 @@ fn render_status(
     let rescues = rescue_lines(repo, idx)?;
 
     let mut out = String::new();
+    if !repo.is_default_workspace() {
+        line(&mut out, &format!("workspace: {}", repo.workspace()));
+    }
     line(
         &mut out,
         &format!("working copy: {}", change_prefix(&change.id)),
@@ -639,7 +688,10 @@ fn rescue_lines(repo: &Repo, idx: &OpIndex) -> Result<Vec<String>, CliError> {
             let count = match &op.input_view {
                 Some(input_view) => {
                     let before_view = load_view(repo, input_view)?;
-                    let before_change = load_change(repo, &before_view.working_copy)?;
+                    let before_rev = before_view
+                        .working_copy(repo.workspace())
+                        .or_else(|e| before_view.default_working_copy().ok_or(e))?;
+                    let before_change = load_change(repo, before_rev)?;
                     let before_tree = load_tree(repo, &before_change.tree)?;
                     let rescue_tree = load_tree(repo, &change.tree)?;
                     let mut before = BTreeMap::new();

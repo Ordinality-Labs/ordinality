@@ -122,7 +122,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
-    let prepared = prepare(repo.store(), &idx, args, None)
+    let prepared = prepare(repo.store(), &idx, repo.workspace(), args, None)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
@@ -202,7 +202,7 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
 
-    let prepared = prepare(&overlay, &idx, args, simulated_view)?;
+    let prepared = prepare(&overlay, &idx, repo.workspace(), args, simulated_view)?;
     if prepared.plans.is_empty() {
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
         return write_stdout(&text);
@@ -226,6 +226,7 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn prepare(
     store: &dyn ObjectStore,
     idx: &OpIndex,
+    workspace: &str,
     args: &UndoArgs,
     simulated_view: Option<View>,
 ) -> Result<Prepared, CliError> {
@@ -244,8 +245,8 @@ fn prepare(
         .input_view
         .as_ref()
         .ok_or_else(|| corrupt(start.position))?;
-    let before_tree = view_root_tree(store, before_view)?;
-    let after_tree = view_root_tree(store, &end.output_view)?;
+    let before_tree = view_root_tree(store, before_view, workspace)?;
+    let after_tree = view_root_tree(store, &end.output_view, workspace)?;
     let current_view = match simulated_view {
         Some(view) => view,
         None => {
@@ -257,7 +258,7 @@ fn prepare(
             load_view(store, current_view_id)?
         }
     };
-    let current_change = load_change(store, &current_view.working_copy)?;
+    let current_change = load_change(store, current_view.working_copy(workspace)?)?;
 
     let mut plans = Vec::new();
     for path in &changed {
@@ -356,10 +357,18 @@ fn prepare(
     })
 }
 
-/// The root Tree Object_ID of a View.
-fn view_root_tree(store: &dyn ObjectStore, view_id: &ObjectId) -> Result<ObjectId, CliError> {
+/// The root Tree Object_ID of a View for `workspace` (falling back to default).
+fn view_root_tree(
+    store: &dyn ObjectStore,
+    view_id: &ObjectId,
+    workspace: &str,
+) -> Result<ObjectId, CliError> {
     let view = load_view(store, view_id)?;
-    let change = load_change(store, &view.working_copy)?;
+    let wc_id = view
+        .workspace(workspace.as_bytes())
+        .or_else(|| view.default_working_copy())
+        .ok_or(KernelError::InvalidParams("workspace not found in view"))?;
+    let change = load_change(store, wc_id)?;
     Ok(change.tree)
 }
 
@@ -747,16 +756,22 @@ fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
         }
     }
     let tree = build_tree(repo.store(), &target_flat)?;
+    let wc_rev_id = prepared
+        .current_view
+        .working_copy(repo.workspace())?
+        .clone();
     let revision_change = Change {
         id: prepared.current_change.id,
         parents: prepared.current_change.parents.clone(),
-        predecessors: vec![prepared.current_view.working_copy.clone()],
+        predecessors: vec![wc_rev_id],
         tree: tree.clone(),
         description: prepared.current_change.description.clone(),
         time: SystemClock.now(),
     };
     let revision = repo.store().put(&revision_change.encode()?)?;
-    let view = View::new(revision.clone(), prepared.current_view.branches().to_vec())?;
+    let view = prepared
+        .current_view
+        .with_workspace(repo.workspace().as_bytes().to_vec(), revision.clone())?;
     Ok(Target {
         tree,
         revision,
@@ -979,7 +994,8 @@ mod tests {
         crate::wc::scan::snapshot(&f.repo, &mut f.idx, &f.device).unwrap();
 
         let root_view = load_view(f.repo.store(), f.idx.current_view().unwrap()).unwrap();
-        let root_change = load_change(f.repo.store(), &root_view.working_copy).unwrap();
+        let root_change =
+            load_change(f.repo.store(), root_view.default_working_copy().unwrap()).unwrap();
         let root_tree = Tree::decode(&f.repo.store().get(&root_change.tree).unwrap()).unwrap();
         let untouched_a_id = root_tree.get(b"untouched_a").unwrap().target.clone();
         let untouched_b_id = root_tree.get(b"untouched_b").unwrap().target.clone();
@@ -1043,7 +1059,7 @@ mod tests {
             inner: f.repo.store(),
             gets: std::cell::RefCell::new(Vec::new()),
         };
-        let prepared = prepare(&counting, &f.idx, &args, None).unwrap();
+        let prepared = prepare(&counting, &f.idx, f.repo.workspace(), &args, None).unwrap();
         assert_eq!(prepared.plans.len(), 1);
         assert_eq!(prepared.plans[0].path, b"touched/item.txt");
         assert_eq!(prepared.plans[0].action, Action::Revert);

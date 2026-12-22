@@ -144,10 +144,10 @@ fn inject_rescue_and_run_closed(sor: &Sor) {
     with_write_repo(sor, |repo, idx, signer| {
         let view_id = idx.current_view().cloned().unwrap();
         let view = load_view(repo, &view_id);
-        let current = load_change(repo, &view.working_copy);
+        let current = load_change(repo, view.default_working_copy().unwrap());
         let rescue_change = Change {
             id: ChangeId::random().unwrap(),
-            parents: vec![view.working_copy.clone()],
+            parents: vec![view.default_working_copy().unwrap().clone()],
             predecessors: Vec::new(),
             tree: current.tree.clone(),
             description: b"rescued by the undo property".to_vec(),
@@ -233,7 +233,7 @@ fn collect_disk(dir: &Path, prefix: &[u8], out: &mut FileState) {
 
 fn files_in_view(repo: &Repo, view_id: &ObjectId) -> FileState {
     let view = load_view(repo, view_id);
-    let change = load_change(repo, &view.working_copy);
+    let change = load_change(repo, view.default_working_copy().unwrap());
     let mut out = FileState::new();
     flatten_tree(repo, &change.tree, b"", &mut out);
     out

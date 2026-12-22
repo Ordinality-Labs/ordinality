@@ -15,14 +15,24 @@ use std::time::{Duration, Instant};
 
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
-use pqvcs_kernel::history::ChangeId;
+use pqvcs_kernel::history::{ChangeId, View};
 use pqvcs_kernel::store::FsStore;
 
 use crate::error::CliError;
 use crate::wc::portable::{NameFolding, Normalization};
 
 /// The repository directory's name (`Repo_Dir`).
-const REPO_DIR: &str = ".sor";
+pub(crate) const REPO_DIR: &str = ".sor";
+/// Pointer file inside a secondary workspace's local `.sor` directory.
+pub(crate) const WORKSPACE_POINTER_FILE: &str = "workspace";
+/// Subdirectory inside the shared `.sor` directory holding per-workspace state.
+pub(crate) const WORKSPACES_DIR: &str = "workspaces";
+/// Per-workspace active-run lock file name inside `workspaces/<name>/`.
+pub(crate) const ACTIVE_RUN_FILE: &str = "active-run";
+/// Per-workspace recorded root path file inside `workspaces/<name>/`.
+pub(crate) const WORKSPACE_ROOT_FILE: &str = "root";
+/// Maximum length of a workspace pointer file.
+const MAX_WORKSPACE_POINTER_LEN: u64 = 4096;
 /// Prefix of the temporary directory `init` builds in.
 const INIT_PREFIX: &str = ".sor-init-";
 /// The only `format` value this build knows.
@@ -198,16 +208,219 @@ pub(crate) fn parse_size(s: &str) -> Option<u64> {
         .flatten()
 }
 
-/// An opened repository: its root, config, object store and lock.
+/// Validates a workspace name for CLI creation and pointer files.
+///
+/// Names must be 1..=64 ASCII bytes starting with an ASCII alphanumeric
+/// character and containing only `[A-Za-z0-9._-]`, must not end with `.`,
+/// and must not be a Windows reserved device name.
+pub fn validate_workspace_name(name: &str) -> Result<(), CliError> {
+    if name.is_empty() || name.len() > 64 {
+        return Err(CliError::Workspace(
+            "workspace name must be 1 to 64 ASCII characters".to_owned(),
+        ));
+    }
+    let bytes = name.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return Err(CliError::Workspace(
+            "workspace name cannot be empty".to_owned(),
+        ));
+    };
+    if !first.is_ascii_alphanumeric() {
+        return Err(CliError::Workspace(format!(
+            "invalid workspace name '{}': must start with an ASCII letter or digit",
+            crate::display::escape(bytes)
+        )));
+    }
+    if bytes.last() == Some(&b'.') {
+        return Err(CliError::Workspace(format!(
+            "invalid workspace name '{}': cannot end with '.'",
+            crate::display::escape(bytes)
+        )));
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(CliError::Workspace(format!(
+            "invalid workspace name '{}': allowed characters are ASCII letters, digits, '.', '-', and '_'",
+            crate::display::escape(bytes)
+        )));
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        return Err(CliError::Workspace(format!(
+            "invalid workspace name '{}': reserved device name",
+            crate::display::escape(bytes)
+        )));
+    }
+    Ok(())
+}
+
+/// Parsed pointer file (`<wt>/.sor/workspace`) linking a secondary workspace
+/// to the primary repository's shared metadata directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkspacePointer {
+    pub(crate) name: String,
+    pub(crate) repo: PathBuf,
+}
+
+impl WorkspacePointer {
+    pub(crate) fn render(&self) -> Result<String, CliError> {
+        validate_workspace_name(&self.name)?;
+        if self.name == View::DEFAULT_WORKSPACE {
+            return Err(CliError::Workspace(
+                "secondary workspace pointer cannot use the reserved name 'default'".to_owned(),
+            ));
+        }
+        let repo_str = self.repo.to_str().ok_or_else(|| {
+            CliError::Workspace(
+                "repository path must be valid UTF-8 for linked workspaces".to_owned(),
+            )
+        })?;
+        if repo_str.is_empty() || repo_str.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(CliError::Workspace(
+                "repository path contains unsupported control characters".to_owned(),
+            ));
+        }
+        Ok(format!(
+            "format = 1\nname = {}\nrepo = {}\n",
+            self.name, repo_str
+        ))
+    }
+
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, CliError> {
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return Err(CliError::Workspace(
+                "invalid workspace pointer: not UTF-8".to_owned(),
+            ));
+        };
+        let Some(body) = text.strip_suffix('\n') else {
+            return Err(CliError::Workspace(
+                "invalid workspace pointer: missing final newline".to_owned(),
+            ));
+        };
+        let mut format = None;
+        let mut name = None;
+        let mut repo = None;
+        for line in body.split('\n') {
+            let Some((key, value)) = line.split_once(" = ") else {
+                return Err(CliError::Workspace(
+                    "invalid workspace pointer entry".to_owned(),
+                ));
+            };
+            let repeated = match key {
+                "format" => {
+                    if value != "1" {
+                        return Err(CliError::Workspace(format!(
+                            "unsupported workspace pointer format '{}'",
+                            crate::display::escape(value.as_bytes())
+                        )));
+                    }
+                    format.replace(1u64).is_some()
+                }
+                "name" => {
+                    validate_workspace_name(value)?;
+                    if value == View::DEFAULT_WORKSPACE {
+                        return Err(CliError::Workspace(
+                            "secondary workspace pointer cannot use the reserved name 'default'"
+                                .to_owned(),
+                        ));
+                    }
+                    name.replace(value.to_owned()).is_some()
+                }
+                "repo" => {
+                    if value.is_empty() || value.bytes().any(|b| b < 0x20 || b == 0x7f) {
+                        return Err(CliError::Workspace(
+                            "invalid workspace pointer repository path".to_owned(),
+                        ));
+                    }
+                    repo.replace(PathBuf::from(value)).is_some()
+                }
+                _ => {
+                    return Err(CliError::Workspace(format!(
+                        "unknown workspace pointer key '{}'",
+                        crate::display::escape(key.as_bytes())
+                    )));
+                }
+            };
+            if repeated {
+                return Err(CliError::Workspace(format!(
+                    "duplicate workspace pointer key '{key}'"
+                )));
+            }
+        }
+        let _ = format.ok_or_else(|| {
+            CliError::Workspace("invalid workspace pointer: missing format".to_owned())
+        })?;
+        let name = name.ok_or_else(|| {
+            CliError::Workspace("invalid workspace pointer: missing name".to_owned())
+        })?;
+        let repo = repo.ok_or_else(|| {
+            CliError::Workspace("invalid workspace pointer: missing repo".to_owned())
+        })?;
+        if !repo.is_absolute() {
+            return Err(CliError::Workspace(
+                "invalid workspace pointer: repo path must be absolute".to_owned(),
+            ));
+        }
+        Ok(Self { name, repo })
+    }
+}
+
+pub(crate) fn read_workspace_pointer(path: &Path) -> Result<WorkspacePointer, CliError> {
+    let mut file = File::open(path).map_err(|e| io_err(path, e))?;
+    let mut bytes = Vec::new();
+    std::io::Read::by_ref(&mut file)
+        .take(MAX_WORKSPACE_POINTER_LEN.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| io_err(path, e))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_WORKSPACE_POINTER_LEN {
+        return Err(CliError::Workspace(
+            "workspace pointer file exceeds maximum allowed length".to_owned(),
+        ));
+    }
+    WorkspacePointer::parse(&bytes)
+}
+
+/// An opened repository: its root, shared metadata dir, local workspace dir,
+/// workspace name, config, object store and lock.
 #[derive(Debug)]
 pub struct Repo {
     root: PathBuf,
     dir: PathBuf,
+    local_dir: PathBuf,
+    workspace: String,
     config: Config,
     store: FsStore,
     mode: LockMode,
     /// Holds the lock until the `Repo` is dropped, or the process dies.
-    _lock: File,
+    /// `None` only for borrowed workspace views created via [`Self::for_workspace`]
+    /// while the caller already holds the repository lock.
+    _lock: Option<File>,
 }
 
 impl Repo {
@@ -258,7 +471,14 @@ impl Repo {
             let _ = fs::remove_dir_all(&temp);
             return Err(e);
         }
-        Self::open_dir(root, &target, LockMode::Write, lock_wait(None))
+        Self::open_dir(
+            root,
+            &target,
+            &target,
+            View::DEFAULT_WORKSPACE.to_owned(),
+            LockMode::Write,
+            lock_wait(None),
+        )
     }
 
     /// Opens the repository nearest to `cwd`, walking up through its parents,
@@ -304,35 +524,161 @@ impl Repo {
             {
                 continue;
             }
-            check_layout_owner(&dir, &metadata, check_owner)?;
-            return Self::open_dir(root, &dir, mode, wait);
+            let pointer_path = dir.join(WORKSPACE_POINTER_FILE);
+            match fs::symlink_metadata(&pointer_path) {
+                Ok(pointer_meta) => {
+                    check_owner(&dir, &metadata)?;
+                    if !pointer_meta.is_file() {
+                        return Err(io_err(
+                            &pointer_path,
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "expected a regular workspace pointer file",
+                            ),
+                        ));
+                    }
+                    check_owner(&pointer_path, &pointer_meta)?;
+                    let pointer = read_workspace_pointer(&pointer_path)?;
+                    let shared_meta = fs::symlink_metadata(&pointer.repo)
+                        .map_err(|e| io_err(&pointer.repo, e))?;
+                    if !shared_meta.is_dir() {
+                        return Err(io_err(
+                            &pointer.repo,
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "workspace pointer must target a real repository directory, not a symlink",
+                            ),
+                        ));
+                    }
+                    if fs::symlink_metadata(pointer.repo.join(WORKSPACE_POINTER_FILE)).is_ok() {
+                        return Err(CliError::Workspace(
+                            "chained workspace pointers are not allowed".to_owned(),
+                        ));
+                    }
+                    check_layout_owner(&pointer.repo, &shared_meta, &check_owner)?;
+                    return Self::open_dir(root, &dir, &pointer.repo, pointer.name, mode, wait);
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    check_layout_owner(&dir, &metadata, check_owner)?;
+                    return Self::open_dir(
+                        root,
+                        &dir,
+                        &dir,
+                        View::DEFAULT_WORKSPACE.to_owned(),
+                        mode,
+                        wait,
+                    );
+                }
+                Err(e) => return Err(io_err(&pointer_path, e)),
+            }
         }
         Err(CliError::NoRepository)
     }
 
-    fn open_dir(root: &Path, dir: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
+    fn open_dir(
+        root: &Path,
+        local_dir: &Path,
+        shared_dir: &Path,
+        workspace: String,
+        mode: LockMode,
+        wait: Duration,
+    ) -> Result<Self, CliError> {
         // Config first, so a repository that must not run is refused without
         // waiting for its lock.
-        let config = read_config(&dir.join("config"))?;
-        let lock = lock_file(&dir.join("lock"), mode, wait)?;
+        let config = read_config(&shared_dir.join("config"))?;
+        let lock = lock_file(&shared_dir.join("lock"), mode, wait)?;
         Ok(Self {
             root: root.to_path_buf(),
-            dir: dir.to_path_buf(),
-            store: FsStore::new(dir, config.hash),
+            dir: shared_dir.to_path_buf(),
+            local_dir: local_dir.to_path_buf(),
+            workspace,
+            store: FsStore::new(shared_dir, config.hash),
             config,
             mode,
-            _lock: lock,
+            _lock: Some(lock),
         })
     }
 
-    /// The directory that holds `.sor`: the Working_Copy root.
+    /// Creates a handle targeting another workspace in the same repository
+    /// without re-acquiring the repository lock (the caller must keep `self`
+    /// alive for the duration of the returned handle).
+    pub(crate) fn for_workspace(
+        &self,
+        workspace: String,
+        root: PathBuf,
+        local_dir: PathBuf,
+    ) -> Self {
+        Self {
+            root,
+            dir: self.dir.clone(),
+            local_dir,
+            workspace,
+            store: FsStore::new(&self.dir, self.config.hash),
+            config: self.config.clone(),
+            mode: self.mode,
+            _lock: None,
+        }
+    }
+
+    /// The directory that holds `.sor`: this workspace's Working_Copy root.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// The `.sor` directory.
+    /// The shared repository metadata directory (object store, oplog, config,
+    /// lock, signers, runs).
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// This workspace's local `.sor` directory (equals [`Self::dir`] for the
+    /// primary `"default"` workspace).
+    pub fn local_dir(&self) -> &Path {
+        &self.local_dir
+    }
+
+    /// This workspace's name (`"default"` for the primary workspace).
+    pub fn workspace(&self) -> &str {
+        &self.workspace
+    }
+
+    /// Whether this handle targets the primary `"default"` workspace.
+    pub fn is_default_workspace(&self) -> bool {
+        self.workspace == View::DEFAULT_WORKSPACE
+    }
+
+    /// The directory holding this workspace's `wc-state` cache and
+    /// `checkout-pending` marker.
+    ///
+    /// For `"default"`, this is [`Self::dir`] so existing single-workspace
+    /// layouts remain unchanged; for secondary workspaces, this is
+    /// `<shared_dir>/workspaces/<workspace>`.
+    pub fn workspace_state_dir(&self) -> PathBuf {
+        if self.is_default_workspace() {
+            self.dir.clone()
+        } else {
+            self.workspace_dir(&self.workspace)
+        }
+    }
+
+    /// The per-workspace metadata directory `<shared_dir>/workspaces/<name>`.
+    pub fn workspace_dir(&self, name: &str) -> PathBuf {
+        self.dir.join(WORKSPACES_DIR).join(name)
+    }
+
+    /// The per-workspace active-run lock file path for this workspace.
+    pub fn active_run_lock_path(&self) -> PathBuf {
+        self.active_run_lock_path_for(&self.workspace)
+    }
+
+    /// The per-workspace active-run lock file path for workspace `name`.
+    pub fn active_run_lock_path_for(&self, name: &str) -> PathBuf {
+        self.workspace_dir(name).join(ACTIVE_RUN_FILE)
+    }
+
+    /// The primary workspace's root directory (parent of [`Self::dir`]).
+    pub fn primary_root(&self) -> &Path {
+        self.dir.parent().unwrap_or(&self.root)
     }
 
     /// The parsed config.

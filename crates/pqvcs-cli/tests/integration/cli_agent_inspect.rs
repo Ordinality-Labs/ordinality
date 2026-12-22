@@ -413,11 +413,17 @@ fn agent_list_and_show_escape_untrusted_workload_and_paths() {
         }])
         .unwrap();
         let tree_id = repo.store().put(&tree.encode().unwrap()).unwrap();
-        let cur_change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        let cur_change = Change::decode(
+            &repo
+                .store()
+                .get(view.default_working_copy().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
         let next_change = Change {
             id: cur_change.id,
             parents: cur_change.parents,
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![view.default_working_copy().unwrap().clone()],
             tree: tree_id,
             description: vec![],
             time: SystemClock.now(),

@@ -23,7 +23,7 @@ const OBJECT_TAGS: [&str; 11] = [
     "pqvcs/manifest/v1",
     "pqvcs/tree/v1",
     "pqvcs/change/v1",
-    "pqvcs/view/v1",
+    "pqvcs/view/v2",
     "pqvcs/conflict/v1",
     "pqvcs/gitcommit/v1",
     "pqvcs/gitsync/v1",

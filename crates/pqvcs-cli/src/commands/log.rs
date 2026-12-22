@@ -167,6 +167,8 @@ pub(crate) fn type_name(t: u64) -> String {
         op_type::REBASE => "rebase",
         op_type::MERGE => "merge",
         op_type::DUPLICATE => "duplicate",
+        op_type::WORKSPACE_ADD => "workspace add",
+        op_type::WORKSPACE_FORGET => "workspace forget",
         other => return format!("type {other}"),
     }
     .to_owned()
@@ -373,7 +375,10 @@ impl<'a> Listing<'a> {
             revset::resolve_log_set(self.repo, self.idx, expr, self)?
         } else {
             match &view {
-                Some(view) => revset::ancestors_of(self.repo, [view.working_copy.clone()])?,
+                Some(view) => revset::ancestors_of(
+                    self.repo,
+                    [view.working_copy(self.repo.workspace())?.clone()],
+                )?,
                 None => return Ok(String::new()),
             }
         };
@@ -469,7 +474,9 @@ impl<'a> Listing<'a> {
             effective_parents.insert(id.clone(), parents);
         }
 
-        let working_copy = view.as_ref().map(|v| v.working_copy.clone());
+        let working_copy = view
+            .as_ref()
+            .and_then(|v| v.workspace(self.repo.workspace().as_bytes()).cloned());
         let mut ordered = topo_sort_revisions(
             &selected,
             &effective_parents,
@@ -498,6 +505,14 @@ impl<'a> Listing<'a> {
 
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         if let Some(view) = &view {
+            if view.workspaces().len() > 1 {
+                for (name, rev) in view.workspaces() {
+                    branch_map
+                        .entry(rev.clone())
+                        .or_default()
+                        .push(format!("{}@", escape(name)));
+                }
+            }
             for (name, rev) in view.branches() {
                 branch_map
                     .entry(rev.clone())

@@ -51,7 +51,7 @@ fn load_change(repo: &Repo, id: &ObjectId) -> Change {
 
 fn current(repo: &Repo, idx: &OpIndex) -> (View, Change) {
     let view = load_view(repo, idx.current_view().unwrap());
-    let change = load_change(repo, &view.working_copy);
+    let change = load_change(repo, view.default_working_copy().unwrap());
     (view, change)
 }
 
@@ -77,7 +77,7 @@ fn save_fixture(sor: &Sor) {
     let described = Change {
         id: change.id,
         parents: change.parents.clone(),
-        predecessors: vec![view.working_copy.clone()],
+        predecessors: vec![view.default_working_copy().unwrap().clone()],
         tree: change.tree.clone(),
         description: b"fixture save".to_vec(),
         time: SystemClock.now(),
@@ -126,7 +126,7 @@ fn rescue_fixture(sor: &Sor) {
     let rescue_tree_id = repo.store().put(&rescue_tree.encode().unwrap()).unwrap();
     let rescue_change = Change {
         id: ChangeId::random().unwrap(),
-        parents: vec![view.working_copy.clone()],
+        parents: vec![view.default_working_copy().unwrap().clone()],
         predecessors: Vec::new(),
         tree: rescue_tree_id,
         description: b"rescued by ord before checkout".to_vec(),
@@ -270,7 +270,7 @@ fn crlf_bytes_are_stored_exactly_and_a_crlf_only_change_is_labelled() {
     let repo = open_repo(&sor, LockMode::Read);
     let (idx, _) = OpIndex::open(&repo).unwrap();
     let (view, _) = current(&repo, &idx);
-    let change = load_change(&repo, &view.working_copy);
+    let change = load_change(&repo, view.default_working_copy().unwrap());
     let tree = Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap();
     let entry = tree.get(b"crlf.txt").unwrap();
     assert_eq!(
@@ -362,7 +362,13 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
     let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
     let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
-    let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+    let change = Change::decode(
+        &repo
+            .store()
+            .get(view.default_working_copy().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
     let tree = Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap();
     assert!(
         tree.entries().iter().all(|e| e.name != b".keys"),

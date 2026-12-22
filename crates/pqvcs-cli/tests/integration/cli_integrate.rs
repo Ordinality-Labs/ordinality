@@ -73,11 +73,17 @@ fn set_branch_and_wc(
         let wc_id = repo.store().put(&wc.encode().unwrap()).unwrap();
         (wc_id.clone(), vec![wc_id])
     } else {
-        let cur = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        let cur = Change::decode(
+            &repo
+                .store()
+                .get(view.default_working_copy().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
         let wc = Change {
             id: cur.id,
             parents: cur.parents,
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![view.default_working_copy().unwrap().clone()],
             tree: cur.tree,
             description: cur.description,
             time: SystemClock.now(),
@@ -96,7 +102,13 @@ fn set_branch_and_wc(
         None,
     )
     .unwrap();
-    let old_wc = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+    let old_wc = Change::decode(
+        &repo
+            .store()
+            .get(view.default_working_copy().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
     let new_wc = Change::decode(&repo.store().get(&wc_id).unwrap()).unwrap();
     if old_wc.tree != new_wc.tree {
         pqvcs_cli::wc::checkout::begin(&repo, &old_wc.tree, &new_wc.tree).unwrap();
@@ -549,7 +561,7 @@ fn duplicate_preserves_source_generates_fresh_change_id_and_undoes() {
     assert_eq!(after_view.branch(b"fix"), Some(&fix_id));
     assert_eq!(after_view.branch(b"main"), Some(&main_id));
 
-    let dup_change = load_change(&sor, &after_view.working_copy);
+    let dup_change = load_change(&sor, after_view.default_working_copy().unwrap());
     assert_ne!(dup_change.id, orig_fix.id);
     assert!(dup_change.predecessors.is_empty());
     assert_eq!(dup_change.parents, vec![main_id]);
@@ -616,7 +628,7 @@ fn conflicts_from_merge_rebase_and_duplicate_resolve_with_origin_labels_and_alia
     // Verify stored Conflict has ConflictOrigin::Merge.
     {
         let view = load_view(&sor);
-        let wc = load_change(&sor, &view.working_copy);
+        let wc = load_change(&sor, view.default_working_copy().unwrap());
         let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
         let tree = Tree::decode(&repo.store().get(&wc.tree).unwrap()).unwrap();
         let c_entry = tree.get(b"conflict.txt").unwrap();

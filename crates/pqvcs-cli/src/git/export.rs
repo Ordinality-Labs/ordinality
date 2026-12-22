@@ -102,7 +102,8 @@ pub(crate) fn export_with_config(
         return Ok(report);
     };
     let view: View = load(repo, view_id)?;
-    let wc: Change = load(repo, &view.working_copy)?;
+    let wc_rev_id = view.working_copy(repo.workspace())?.clone();
+    let wc: Change = load(repo, &wc_rev_id)?;
     let mut exporter = Exporter {
         objects: Objects {
             repo,
@@ -124,7 +125,7 @@ pub(crate) fn export_with_config(
         .iter()
         .chain(view.branches().iter().map(|(_, id)| id))
     {
-        exporter.resolve(revision, &view.working_copy)?;
+        exporter.resolve(revision, &wc_rev_id)?;
     }
     plan_refs(
         repo,

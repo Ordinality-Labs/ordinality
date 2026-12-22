@@ -32,7 +32,8 @@ pub struct BridgeConfig {
 /// (Requirement 4.8). It is written last, so a setup that stopped early
 /// leaves the Bridge off.
 pub fn is_colocated(repo: &Repo) -> bool {
-    fs::symlink_metadata(config_path(repo)).is_ok_and(|meta| meta.is_file())
+    repo.is_default_workspace()
+        && fs::symlink_metadata(config_path(repo)).is_ok_and(|meta| meta.is_file())
 }
 
 /// Reads `.sor/git/config`, or `None` when the Repository isn't colocated.

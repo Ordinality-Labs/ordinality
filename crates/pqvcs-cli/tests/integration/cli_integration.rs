@@ -20,6 +20,7 @@ mod cli_status;
 mod cli_undo;
 mod cli_usage;
 mod cli_verify;
+mod cli_workspace;
 #[path = "../common/mod.rs"]
 mod common;
 mod common_tests;

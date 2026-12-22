@@ -124,6 +124,17 @@ pub enum CliError {
     /// `ord agent` was given arguments it refuses.
     #[error("invalid agent arguments: {0}")]
     BadAgentArgs(&'static str),
+    /// A workspace operation failed (invalid name, nested path, unknown workspace, etc.).
+    #[error("{0}")]
+    Workspace(String),
+    /// Another `ord agent` run is already active in this workspace.
+    #[error("workspace '{workspace}' already has an active agent run ({run_id}); pass --isolated to run in a separate workspace")]
+    WorkspaceAgentActive {
+        /// The workspace name.
+        workspace: String,
+        /// The active run ID (hex prefix or full ID).
+        run_id: String,
+    },
     /// Standard input is not a terminal and `--yes` was not given.
     #[error("refusing to apply without confirmation: pass --yes")]
     NeedsYes,
@@ -247,6 +258,8 @@ impl CliError {
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
+            Self::Workspace(_) => "workspace_error",
+            Self::WorkspaceAgentActive { .. } => "workspace_agent_active",
             Self::NeedsYes => "confirmation_required",
             Self::Verify { .. } => "verification_failed",
             Self::ProofShowInvalid(_) => "invalid_proof_bundle",

@@ -115,7 +115,7 @@ fn path_report(
     let mut id = match revision {
         Some(expr) => revset::resolve(repo, &idx, expr)?,
         None => match listing.view()? {
-            Some(view) => view.working_copy,
+            Some(view) => view.working_copy(repo.workspace())?.clone(),
             None => return Ok(out),
         },
     };

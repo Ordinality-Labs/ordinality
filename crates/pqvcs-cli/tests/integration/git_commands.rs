@@ -119,7 +119,7 @@ fn add_attached_topic_sync_point(sor: &Sor, first_git: GitId) {
     let parent = view.branch(b"main").unwrap().clone();
     let mut branches = view.branches().to_vec();
     branches.push((b"topic".to_vec(), parent));
-    let imported = View::new(view.working_copy.clone(), branches).unwrap();
+    let imported = View::new(view.default_working_copy().unwrap().clone(), branches).unwrap();
     let sync = GitSyncRecord::new(
         ObjectFormat::Sha1,
         HeadState::Attached(b"refs/heads/topic".to_vec()),

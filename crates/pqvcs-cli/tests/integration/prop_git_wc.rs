@@ -226,7 +226,7 @@ fn flatten_into(repo: &Repo, tree: &ObjectId, prefix: &[u8], out: &mut BTreeMap<
 fn current_flat(repo: &Repo, idx: &OpIndex) -> BTreeMap<Vec<u8>, Entry> {
     let view_id = idx.current_view().unwrap().clone();
     let view: View = load(repo, &view_id);
-    let change: Change = load(repo, &view.working_copy);
+    let change: Change = load(repo, view.default_working_copy().unwrap());
     let mut out = BTreeMap::new();
     flatten_into(repo, &change.tree, b"", &mut out);
     out

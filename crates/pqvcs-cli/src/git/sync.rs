@@ -920,7 +920,7 @@ fn working_tree_for_comparison(
     target: &ResetTarget,
 ) -> Result<Option<GitId>, CliError> {
     let view = current_view(repo, idx)?;
-    let working: Change = load(repo, &view.working_copy)?;
+    let working: Change = load(repo, view.working_copy(repo.workspace())?)?;
     let Some(parent_id) = working.parents.first() else {
         return Ok(None);
     };
@@ -1049,7 +1049,11 @@ impl RescueTreeImporter<'_> {
     }
 }
 
-fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, CliError> {
+fn rescue_parent(
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    workspace: &str,
+) -> Result<ObjectId, CliError> {
     let op = idx
         .ops()
         .iter()
@@ -1058,10 +1062,13 @@ fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, Cli
         .ok_or(KernelError::InvalidParams(
             "Git index rescue needs an earlier operation",
         ))?;
-    let view = op.input_view.as_ref().unwrap_or(&op.output_view);
-    Ok(View::decode(&store.get(view)?)
-        .map_err(KernelError::from)?
-        .working_copy)
+    let view_id = op.input_view.as_ref().unwrap_or(&op.output_view);
+    let view = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
+    Ok(view
+        .workspace(workspace.as_bytes())
+        .or_else(|| view.default_working_copy())
+        .ok_or(KernelError::InvalidParams("workspace not found in view"))?
+        .clone())
 }
 
 fn record_rescue_operation(
@@ -1105,7 +1112,7 @@ fn ensure_rescue(
     }
 
     let view = current_view(repo, idx)?;
-    let working: Change = load(repo, &view.working_copy)?;
+    let working: Change = load(repo, view.working_copy(repo.workspace())?)?;
     let attrs = Attributes::from_tree(repo, &working.tree, cfg)?;
     let mut importer = RescueTreeImporter {
         repo,
@@ -1115,7 +1122,7 @@ fn ensure_rescue(
         reader: CatFile::start_without_replacements(git)?,
     };
     let tree = importer.tree(staged_tree, b"")?;
-    let parent = rescue_parent(repo.store(), idx)?;
+    let parent = rescue_parent(repo.store(), idx, repo.workspace())?;
     let change = Change {
         id: ChangeId::random()?,
         parents: vec![parent],
@@ -3306,7 +3313,7 @@ mod tests {
             scratch.fixture.idx.current_view().unwrap(),
         )
         .unwrap();
-        let before_working_copy = before_view.working_copy.clone();
+        let before_working_copy = before_view.default_working_copy().unwrap().clone();
 
         let root = scratch.fixture.repo.root().to_path_buf();
         let detached = Arc::new(Mutex::new(String::new()));
@@ -3332,7 +3339,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            after_view.working_copy, before_working_copy,
+            after_view.default_working_copy().unwrap().clone(),
+            before_working_copy,
             "the Repository's Working_Copy_Change must win the HEAD drift"
         );
         assert!(
@@ -4945,7 +4953,7 @@ mod tests {
             .expect("main branch")
             .1
             .clone();
-        let wc = old_view.working_copy.clone();
+        let wc = old_view.default_working_copy().unwrap().clone();
         let new_view = View::new(
             wc.clone(),
             vec![

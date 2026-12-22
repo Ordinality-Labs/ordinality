@@ -34,8 +34,8 @@ use super::hash::digest_by_name;
 pub const TAG_TREE: &str = "pqvcs/tree/v1";
 /// `pqvcs/change/v1`
 pub const TAG_CHANGE: &str = "pqvcs/change/v1";
-/// `pqvcs/view/v1`
-pub const TAG_VIEW: &str = "pqvcs/view/v1";
+/// `pqvcs/view/v2`
+pub const TAG_VIEW: &str = "pqvcs/view/v2";
 /// `pqvcs/conflict/v1`
 pub const TAG_CONFLICT: &str = "pqvcs/conflict/v1";
 /// `pqvcs/storedrecord/v1`
@@ -153,18 +153,25 @@ fn branch_item((name, id): &(Vec<u8>, Vec<Field>)) -> Vec<Field> {
     item
 }
 
-/// A View's encoding with the branches in the order given (for malformed cases).
-pub fn view_in_order(working_copy: &[Field], branches: &[(Vec<u8>, Vec<Field>)]) -> Vec<u8> {
-    let mut fields = working_copy.to_vec();
-    fields.push(Field::List(branches.iter().map(branch_item).collect()));
+/// A View's encoding with the workspaces and branches in the order given (for malformed cases).
+pub fn view_in_order(
+    workspaces: &[(Vec<u8>, Vec<Field>)],
+    branches: &[(Vec<u8>, Vec<Field>)],
+) -> Vec<u8> {
+    let fields = vec![
+        Field::List(workspaces.iter().map(branch_item).collect()),
+        Field::List(branches.iter().map(branch_item).collect()),
+    ];
     encode_record(TAG_VIEW, &fields)
 }
 
-/// A View's encoding: branches sorted by name bytes, as the format requires.
-pub fn view(working_copy: &[Field], branches: &[(Vec<u8>, Vec<Field>)]) -> Vec<u8> {
-    let mut sorted = branches.to_vec();
-    sorted.sort_by(|a, b| a.0.cmp(&b.0));
-    view_in_order(working_copy, &sorted)
+/// A View's encoding: workspaces and branches sorted by name bytes, as the format requires.
+pub fn view(workspaces: &[(Vec<u8>, Vec<Field>)], branches: &[(Vec<u8>, Vec<Field>)]) -> Vec<u8> {
+    let mut sorted_ws = workspaces.to_vec();
+    sorted_ws.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut sorted_br = branches.to_vec();
+    sorted_br.sort_by(|a, b| a.0.cmp(&b.0));
+    view_in_order(&sorted_ws, &sorted_br)
 }
 
 /// One Conflict side: a kind number and the target's fields ([`absent_id`]

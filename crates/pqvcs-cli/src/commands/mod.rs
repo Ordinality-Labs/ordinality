@@ -31,6 +31,7 @@ pub mod undo_run;
 pub mod verify;
 pub mod version;
 pub mod who;
+pub mod workspace;
 
 use std::collections::HashSet;
 use std::fs;
@@ -285,7 +286,7 @@ fn mapping_lacks_exportable_revision(
     mapping: &Mapping,
     view: &View,
 ) -> Result<bool, CliError> {
-    let working: Change = load_object(repo, &view.working_copy)?;
+    let working: Change = load_object(repo, view.working_copy(repo.workspace())?)?;
     let mut work: Vec<ObjectId> = working.parents.clone();
     work.extend(view.branches().iter().map(|(_, revision)| revision.clone()));
     let mut seen = HashSet::new();

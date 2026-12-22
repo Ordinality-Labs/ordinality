@@ -166,13 +166,13 @@ fn restore_defaults_to_parent_restores_everything_and_records_one_revision() {
     );
     inspect(&sor, |repo, _| {
         let input_view: View = get(repo, op.input_view.as_ref().unwrap());
-        let input_change: Change = get(repo, &input_view.working_copy);
+        let input_change: Change = get(repo, input_view.default_working_copy().unwrap());
         let restored: Change = get(repo, &op.created[0]);
         assert_eq!(restored.id, input_change.id);
         assert_eq!(restored.parents, input_change.parents);
         assert_eq!(
             restored.predecessors,
-            std::slice::from_ref(&input_view.working_copy)
+            std::slice::from_ref(input_view.default_working_copy().unwrap())
         );
         assert_eq!(restored.tree, target_tree);
     });
@@ -455,14 +455,18 @@ fn restore_resolves_non_main_branches_and_ancestor_offsets() {
         branches.push((b"topic".to_vec(), saved[2].0.clone()));
         branches.push((b"fix-auth".to_vec(), saved[1].0.clone()));
         branches.push((b"parked:HEAD:1".to_vec(), saved[0].0.clone()));
-        let next_view = View::new(current_view.working_copy.clone(), branches).unwrap();
+        let next_view = View::new(
+            current_view.default_working_copy().unwrap().clone(),
+            branches,
+        )
+        .unwrap();
         record(
             &repo,
             &mut idx,
             &signer,
             op_type::SNAPSHOT,
             &next_view,
-            std::slice::from_ref(&current_view.working_copy),
+            std::slice::from_ref(current_view.default_working_copy().unwrap()),
             None,
         )
         .unwrap();

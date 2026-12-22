@@ -221,9 +221,9 @@ mod fault {
 
 use fault::Point;
 
-/// The path of `.sor/checkout-pending`.
+/// The path of this workspace's `checkout-pending` marker.
 pub fn marker_path(repo: &Repo) -> PathBuf {
-    repo.dir().join(MARKER)
+    repo.workspace_state_dir().join(MARKER)
 }
 
 /// Which stage of checkout `.sor/checkout-pending` represents.
@@ -278,7 +278,10 @@ fn format_marker(marker: &Marker) -> String {
 
 fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     let text = format_marker(marker);
-    let dir = repo.dir();
+    let dir = repo.workspace_state_dir();
+    if !repo.is_default_workspace() {
+        fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
+    }
     let target = marker_path(repo);
     let temp = dir.join(format!(
         "{MARKER}.tmp-{}-{}",
@@ -296,7 +299,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
         let _ = fs::remove_file(&temp);
         return Err(io_err(&target, e));
     }
-    flush_dir(dir)
+    flush_dir(&dir)
 }
 
 /// Writes `.sor/checkout-pending` naming the source and target Trees, flushed,
@@ -397,7 +400,7 @@ fn parse_marker(bytes: &[u8]) -> Option<Marker> {
 fn remove_marker(repo: &Repo) -> Result<(), CliError> {
     let path = marker_path(repo);
     match fs::remove_file(&path) {
-        Ok(()) => flush_dir(repo.dir()),
+        Ok(()) => flush_dir(&repo.workspace_state_dir()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(io_err(&path, e)),
     }
@@ -447,7 +450,7 @@ pub fn resume_report(
     let recorded = match idx.current_view() {
         Some(view) => {
             let view = view.clone();
-            working_copy_tree(repo.store(), &view)? == marker.to
+            working_copy_tree(repo.store(), &view, repo.workspace())? == marker.to
         }
         None => false,
     };
@@ -496,8 +499,9 @@ pub fn retry_pending_report(
     let store = repo.store();
     let parent = View::decode(&store.get(&view)?)
         .map_err(KernelError::from)?
-        .working_copy;
-    let tree = working_copy_tree(store, &view)?;
+        .working_copy(repo.workspace())?
+        .clone();
+    let tree = working_copy_tree(store, &view, repo.workspace())?;
     let mut ctx = Ctx::new(repo, idx, signer, old, parent, &tree, false, None)?;
     let is_unmat = |p: &[u8]| {
         std::iter::once(p).chain(ancestors(p)).any(|a| {
@@ -594,10 +598,15 @@ pub fn retry_pending_report(
     Ok(ctx.report)
 }
 
-/// The Tree of the Working_Copy_Change in the View `view`.
-fn working_copy_tree(store: &dyn ObjectStore, view: &ObjectId) -> Result<ObjectId, CliError> {
+/// The Tree of `workspace`'s Working_Copy_Change in the View `view`.
+fn working_copy_tree(
+    store: &dyn ObjectStore,
+    view: &ObjectId,
+    workspace: &str,
+) -> Result<ObjectId, CliError> {
     let view = View::decode(&store.get(view)?).map_err(KernelError::from)?;
-    let change = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
+    let change =
+        Change::decode(&store.get(view.working_copy(workspace)?)?).map_err(KernelError::from)?;
     Ok(change.tree)
 }
 
@@ -2923,7 +2932,11 @@ fn sync_staged_files(mut pending: Vec<(usize, PathBuf, File)>) -> Result<(), Cli
 
 /// The Rescue_Revisions' parent: the Working_Copy_Change's Revision before
 /// the command's Operation (the last one that isn't a rescue).
-fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, CliError> {
+fn rescue_parent(
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    workspace: &str,
+) -> Result<ObjectId, CliError> {
     let op = idx
         .ops()
         .iter()
@@ -2932,10 +2945,13 @@ fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, Cli
         .ok_or(KernelError::InvalidParams(
             "checkout needs the init operation first",
         ))?;
-    let view = op.input_view.as_ref().unwrap_or(&op.output_view);
-    Ok(View::decode(&store.get(view)?)
-        .map_err(KernelError::from)?
-        .working_copy)
+    let view_id = op.input_view.as_ref().unwrap_or(&op.output_view);
+    let view = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
+    Ok(view
+        .workspace(workspace.as_bytes())
+        .or_else(|| view.default_working_copy())
+        .ok_or(KernelError::InvalidParams("workspace not found in view"))?
+        .clone())
 }
 
 fn is_surviving_real_dir(root: &Path, rel: &[u8]) -> Result<bool, CliError> {
@@ -3044,7 +3060,7 @@ fn run(
         .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
         .map(|(p, _)| p.clone())
         .collect();
-    let parent = rescue_parent(store, idx)?;
+    let parent = rescue_parent(store, idx, repo.workspace())?;
     let (to_root, to_all) = load_flat(store, to)?;
     let from_root = Tree::decode(&store.get(from)?).map_err(KernelError::from)?;
     let mut plan = Plan::default();
@@ -3410,7 +3426,12 @@ mod tests {
     }
 
     fn current_tree(f: &Fixture) -> ObjectId {
-        working_copy_tree(f.repo.store(), f.idx.current_view().unwrap()).unwrap()
+        working_copy_tree(
+            f.repo.store(),
+            f.idx.current_view().unwrap(),
+            f.repo.workspace(),
+        )
+        .unwrap()
     }
 
     fn current_flat(f: &Fixture) -> BTreeMap<Vec<u8>, Entry> {
@@ -3445,7 +3466,7 @@ mod tests {
         let change = Change {
             id: ChangeId::random().unwrap(),
             parents: vec![],
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![view.default_working_copy().unwrap().clone()],
             tree: to.clone(),
             description: vec![],
             time: 0,
@@ -4034,7 +4055,9 @@ mod tests {
         assert!(snap(&mut f));
         let wc_before = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap())
             .unwrap()
-            .working_copy;
+            .default_working_copy()
+            .unwrap()
+            .clone();
         write(&f, "a.txt", b"edited, never snapshotted");
         let to = tree_of(&f, &with(current_flat(&f), "a.txt", Some(file(&f, b"two"))));
         let r = go(&mut f, &to);
@@ -4645,7 +4668,7 @@ mod tests {
         assert!(snap(&mut f));
         let state = WcState::load(&f.repo).unwrap();
         let from = current_tree(&f);
-        let parent = rescue_parent(f.repo.store(), &f.idx).unwrap();
+        let parent = rescue_parent(f.repo.store(), &f.idx, f.repo.workspace()).unwrap();
         let entry = file(&f, b"local bytes");
         let mut ctx = Ctx::new(
             &f.repo, &mut f.idx, &f.device, state, parent, &from, true, None,
@@ -5004,7 +5027,9 @@ mod tests {
                 &f,
                 &View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap())
                     .unwrap()
-                    .working_copy,
+                    .default_working_copy()
+                    .unwrap()
+                    .clone(),
                 "b"
             )
             .unwrap(),
@@ -5686,7 +5711,9 @@ mod tests {
                 &f,
                 &View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap())
                     .unwrap()
-                    .working_copy,
+                    .default_working_copy()
+                    .unwrap()
+                    .clone(),
                 "config"
             )
             .unwrap(),
@@ -5829,7 +5856,9 @@ mod tests {
         assert!(snap(&mut f));
         let wc = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap())
             .unwrap()
-            .working_copy;
+            .default_working_copy()
+            .unwrap()
+            .clone();
         assert_eq!(content_in(&f, &wc, "CONFIG").unwrap(), b"user edit");
     }
 

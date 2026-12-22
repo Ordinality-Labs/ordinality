@@ -1639,7 +1639,8 @@ fn prepare_import(
         "Git import needs a current view",
     ))?;
     let old_view: View = load(repo, view_id)?;
-    let old_working: Change = load(repo, &old_view.working_copy)?;
+    let old_wc_id = old_view.working_copy(repo.workspace())?.clone();
+    let old_working: Change = load(repo, &old_wc_id)?;
     let tips_only = sync.is_none();
     let values = changed_values(state, sync);
     let roots: Vec<GitId> = values
@@ -1830,7 +1831,7 @@ fn prepare_import(
         &old_view,
         &mut numbering,
     )?;
-    let mut working_copy = old_view.working_copy.clone();
+    let mut working_copy = old_wc_id;
     let old_refs = sync.map(sync_refs).unwrap_or_default();
     let old_head = sync.and_then(|sync| head_commit(&sync.head, &old_refs));
     let new_head = head_commit(&state.head, &state.refs);
@@ -1904,10 +1905,9 @@ fn prepare_import(
         }
     }
 
-    let view = View::new(
-        working_copy,
-        branches.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
-    )?;
+    let view = old_view
+        .with_workspace(repo.workspace().as_bytes().to_vec(), working_copy)?
+        .with_branches(branches.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>())?;
     Ok(Prepared {
         view,
         commits,
@@ -2264,7 +2264,7 @@ mod tests {
             &f.device,
             op_type::SAVE,
             &view,
-            &[tip.clone(), view.working_copy.clone()],
+            &[tip.clone(), view.default_working_copy().unwrap().clone()],
             None,
         )
         .unwrap();
@@ -2324,7 +2324,7 @@ mod tests {
             &f.device,
             op_type::SAVE,
             &view,
-            &[tip.clone(), view.working_copy.clone()],
+            &[tip.clone(), view.default_working_copy().unwrap().clone()],
             None,
         )
         .unwrap();
@@ -2616,7 +2616,7 @@ mod tests {
         import_now(&mut f);
 
         let view = current_view(&f);
-        let working = change(&f, &view.working_copy);
+        let working = change(&f, view.default_working_copy().unwrap());
         let working_flat = flat(&f, &working.tree);
         let docs = working_flat
             .get(b"docs".as_slice())
@@ -2672,7 +2672,7 @@ mod tests {
         let main = branch_revision(&f, b"main");
         let target = change(&f, &main);
         let view = current_view(&f);
-        let working = change(&f, &view.working_copy);
+        let working = change(&f, view.default_working_copy().unwrap());
         assert_eq!(working.tree, target.tree);
     }
 
@@ -2854,7 +2854,7 @@ mod tests {
         commit_empty(&f, "base");
         super::super::colocate::colocate(&f.repo).unwrap();
         import_now(&mut f);
-        let wc_id = change(&f, &current_view(&f).working_copy).id;
+        let wc_id = change(&f, current_view(&f).default_working_copy().unwrap()).id;
 
         commit_empty(&f, "child");
         import_now(&mut f);
@@ -2892,7 +2892,7 @@ mod tests {
         commit_empty(&f, "base");
         super::super::colocate::colocate(&f.repo).unwrap();
         import_now(&mut f);
-        let working = change(&f, &current_view(&f).working_copy);
+        let working = change(&f, current_view(&f).default_working_copy().unwrap());
         let parent = change(&f, &working.parents[0]);
         let before = flat(&f, &parent.tree);
         let mut state = WcState::new(1);

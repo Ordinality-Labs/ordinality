@@ -1628,10 +1628,14 @@ fn capture_scan_with_store_actor(
         .cloned()
         .ok_or(ProofSnapshotError::NoCurrentView)?;
     let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
-    let previous_change = decode_change(store, &view.working_copy)?;
+    let wc_rev_id = view
+        .working_copy(repo.workspace())
+        .map_err(|_| ProofSnapshotError::NoCurrentView)?
+        .clone();
+    let previous_change = decode_change(store, &wc_rev_id)?;
     let (previous_revision, previous_tree) = match previous_change.parents.first() {
         Some(parent) => (parent.clone(), decode_change(store, parent)?.tree),
-        None => (view.working_copy.clone(), previous_change.tree),
+        None => (wc_rev_id, previous_change.tree),
     };
     let last = idx.ops().last().ok_or(ProofSnapshotError::NoCurrentView)?;
     let previous_log_position =
@@ -2066,7 +2070,7 @@ mod tests {
         assert_eq!(f.idx.ops().len(), 1);
         let bytes = f.repo.store().get(f.idx.current_view().unwrap()).unwrap();
         let view = View::decode(&bytes).unwrap();
-        assert_eq!(view.working_copy, initial);
+        assert_eq!(view.default_working_copy().unwrap().clone(), initial);
         assert!(captured.scan.changed.is_some());
     }
 
@@ -2204,7 +2208,7 @@ mod tests {
         let described_change = Change {
             id: current.id,
             parents: current.parents.clone(),
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![view.default_working_copy().unwrap().clone()],
             tree: current.tree.clone(),
             description: b"proof publication".to_vec(),
             time: now,

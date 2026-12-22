@@ -232,10 +232,8 @@ fn view_vectors() {
             .map(|n| n.to_vec())
             .zip(spec_ids(case, "branch"))
             .collect();
-        check_reference(
-            case,
-            &spec::view(&one_spec_id(case, "working_copy"), &spec_branches),
-        );
+        let spec_workspaces = vec![(b"default".to_vec(), one_spec_id(case, "working_copy"))];
+        check_reference(case, &spec::view(&spec_workspaces, &spec_branches));
         let view = View::new(
             one_id(case, "working_copy").unwrap(),
             names
@@ -779,10 +777,11 @@ Its Tree is tree.txt's every-kind case.",
 
     // ---- view.txt
     let mut out = Out::new(&format!(
-        "Golden vectors for View objects (pqvcs/view/v1). Part of the open file-format spec.
-Fields after the domain tag: working-copy Revision (Object_ID), branches (list of name bytes and
-Revision Object_ID, strictly ascending by name). Each branch is three keys: branch_name,
-branch_alg and branch_digest. The Revisions are change.txt's cases.
+        "Golden vectors for View objects (pqvcs/view/v2). Part of the open file-format spec.
+Fields after the domain tag: workspaces (non-empty list of name bytes and Revision Object_ID,
+strictly ascending by name), branches (list of name bytes and Revision Object_ID, strictly
+ascending by name). Each branch is three keys: branch_name, branch_alg and branch_digest. The
+Revisions are change.txt's cases.
 {FORMAT_NOTE}"
     ));
     out.case(
@@ -790,7 +789,10 @@ branch_alg and branch_digest. The Revisions are change.txt's cases.
         "Right after init: the working copy is root and main is unset.",
     );
     out.id("working_copy", &Some(id_of("sha384", &root)));
-    out.ids_of(&spec::view(&fields(&id_of("sha384", &root)), &[]));
+    out.ids_of(&spec::view(
+        &[(b"default".to_vec(), fields(&id_of("sha384", &root)))],
+        &[],
+    ));
     out.case(
         "with-main",
         "After a save: the working copy is with-parent and main points at root.",
@@ -799,7 +801,7 @@ branch_alg and branch_digest. The Revisions are change.txt's cases.
     out.kv("branch_name", b"main");
     out.id("branch", &Some(id_of("sha384", &root)));
     out.ids_of(&spec::view(
-        &fields(&id_of("sha384", &with_parent)),
+        &[(b"default".to_vec(), fields(&id_of("sha384", &with_parent)))],
         &[(b"main".to_vec(), fields(&id_of("sha384", &root)))],
     ));
     out.write("view.txt");

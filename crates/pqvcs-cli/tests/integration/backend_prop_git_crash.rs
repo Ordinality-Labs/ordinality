@@ -133,7 +133,7 @@ fn repository_payloads(repo: &Repo, idx: &OpIndex) -> BTreeSet<(Vec<u8>, Vec<u8>
     if let Some(view_id) = idx.current_view() {
         let view = View::decode(&repo.store().get(view_id).unwrap()).unwrap();
         revisions.extend(view.branches().iter().map(|(_, id)| id.clone()));
-        revisions.push(view.working_copy);
+        revisions.push(view.default_working_copy().unwrap().clone());
     }
 
     let mut out = BTreeSet::new();

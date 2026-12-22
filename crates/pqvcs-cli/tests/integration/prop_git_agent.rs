@@ -524,7 +524,7 @@ fn load_change(repo: &Repo, id: &ObjectId) -> Change {
 
 fn tree_in_view(repo: &Repo, view_id: &ObjectId) -> ResultTree {
     let view = load_view(repo, view_id);
-    let change = load_change(repo, &view.working_copy);
+    let change = load_change(repo, view.default_working_copy().unwrap());
     let mut out = ResultTree::default();
     flatten_tree(repo, &change.tree, b"", &mut out);
     out

@@ -153,7 +153,8 @@ fn compute_rebase(
     args: &RebaseArgs,
 ) -> Result<Option<RebasePlan>, CliError> {
     let view = load_current_view(repo, idx)?;
-    let old_wc_change = load_change(repo, &view.working_copy)?;
+    let wc_rev_id = view.working_copy(repo.workspace())?.clone();
+    let old_wc_change = load_change(repo, &wc_rev_id)?;
     let destinations = dedup_preserving_order(resolve_revisions(repo, idx, &args.destination)?);
     if destinations.is_empty() {
         return Err(CliError::Integrate(
@@ -308,10 +309,15 @@ fn compute_rebase(
         return Ok(None);
     }
 
-    let next_wc = rewritten
-        .get(&view.working_copy)
-        .cloned()
-        .unwrap_or_else(|| view.working_copy.clone());
+    let next_workspaces: Vec<(Vec<u8>, ObjectId)> = view
+        .workspaces()
+        .iter()
+        .map(|(name, tip)| {
+            let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
+            (name.clone(), updated)
+        })
+        .collect();
+    let next_wc = rewritten.get(&wc_rev_id).cloned().unwrap_or(wc_rev_id);
     let next_branches: Vec<(Vec<u8>, ObjectId)> = view
         .branches()
         .iter()
@@ -320,7 +326,7 @@ fn compute_rebase(
             (name.clone(), updated)
         })
         .collect();
-    let next_view = View::new(next_wc.clone(), next_branches)?;
+    let next_view = View::with_workspaces(next_workspaces, next_branches)?;
     let new_wc_change = load_change(repo, &next_wc)?;
 
     conflicted_paths.sort();

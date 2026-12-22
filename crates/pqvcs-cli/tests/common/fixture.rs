@@ -244,9 +244,9 @@ impl Hist {
     /// A new Revision of the Working_Copy_Change with a Tree of `items`.
     fn amend(&self, items: &[(Vec<u8>, Item)]) -> (View, ObjectId) {
         let view = self.view();
-        let current: Change = self.get(&view.working_copy);
+        let current: Change = self.get(view.default_working_copy().unwrap());
         let rev = self.put(&Change {
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![view.default_working_copy().unwrap().clone()],
             tree: self.tree(items),
             time: SystemClock.now(),
             ..current
@@ -272,10 +272,10 @@ impl Hist {
     /// A save: the described Revision and a new Working_Copy_Change.
     pub(crate) fn save(&mut self, message: &[u8]) -> ObjectId {
         let view = self.view();
-        let current: Change = self.get(&view.working_copy);
+        let current: Change = self.get(view.default_working_copy().unwrap());
         let tree = current.tree.clone();
         let described = self.put(&Change {
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![view.default_working_copy().unwrap().clone()],
             description: message.to_vec(),
             ..current
         });
@@ -318,7 +318,7 @@ impl Hist {
         let tree = self.tree(&[(b"rescued".to_vec(), Item::File(content.to_vec()))]);
         let rev = self.put(&Change {
             id: ChangeId::random().unwrap(),
-            parents: vec![view.working_copy.clone()],
+            parents: vec![view.default_working_copy().unwrap().clone()],
             predecessors: vec![],
             tree,
             description: b"rescued".to_vec(),

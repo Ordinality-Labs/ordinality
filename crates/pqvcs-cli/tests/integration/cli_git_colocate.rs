@@ -461,7 +461,13 @@ mod tests {
             assert!(change.parents.is_empty(), "boundary parent was imported");
         }
         let main = view.branch(b"main").unwrap();
-        let working = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        let working = Change::decode(
+            &repo
+                .store()
+                .get(view.default_working_copy().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(working.parents.as_slice(), std::slice::from_ref(main));
         let parent = Change::decode(&repo.store().get(main).unwrap()).unwrap();
         assert_eq!(working.tree, parent.tree);

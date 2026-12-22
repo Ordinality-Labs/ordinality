@@ -514,7 +514,7 @@ fn before_state(sor: &Sor) -> Before {
             latest.insert(change.id, revision.clone());
         }
         let view: View = load(repo, idx.current_view().unwrap());
-        let working: Change = load(repo, &view.working_copy);
+        let working: Change = load(repo, view.default_working_copy().unwrap());
         let wc_first_git = working
             .parents
             .first()
@@ -810,7 +810,7 @@ fn validate_import(
     let head_commit = git_text(sor, &["rev-parse", "--verify", "HEAD"]);
     let head_revision = by_git.get(&git_id(&head_commit)).unwrap();
     with_index(sor, |repo, _| {
-        let working: Change = load(repo, &evidence.view.working_copy);
+        let working: Change = load(repo, evidence.view.default_working_copy().unwrap());
         prop_assert_eq!(working.parents.first(), Some(head_revision));
         let parent: Change = load(repo, head_revision);
         prop_assert_eq!(working.tree, parent.tree);

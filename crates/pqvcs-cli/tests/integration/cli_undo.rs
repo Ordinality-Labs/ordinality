@@ -140,7 +140,7 @@ fn load_change(repo: &Repo, id: &ObjectId) -> Change {
 
 fn root_target(repo: &Repo, view_id: &ObjectId, name: &[u8]) -> Option<ObjectId> {
     let view = load_view(repo, view_id);
-    let change = load_change(repo, &view.working_copy);
+    let change = load_change(repo, view.default_working_copy().unwrap());
     let tree = Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap();
     tree.entries()
         .iter()
@@ -198,10 +198,10 @@ fn record_rescue_and_run_closed(sor: &Sor) {
     with_write_repo(sor, |repo, idx, signer| {
         let view_id = idx.current_view().cloned().unwrap();
         let view = load_view(repo, &view_id);
-        let current = load_change(repo, &view.working_copy);
+        let current = load_change(repo, view.default_working_copy().unwrap());
         let rescue_change = Change {
             id: ChangeId::random().unwrap(),
-            parents: vec![view.working_copy.clone()],
+            parents: vec![view.default_working_copy().unwrap().clone()],
             predecessors: Vec::new(),
             tree: current.tree.clone(),
             description: b"rescued by the undo test".to_vec(),

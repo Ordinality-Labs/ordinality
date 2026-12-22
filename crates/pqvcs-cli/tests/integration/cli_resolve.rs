@@ -64,7 +64,13 @@ fn with_write_repo<T>(sor: &Sor, f: impl FnOnce(&Repo, &mut OpIndex, &Signer) ->
 
 fn current_tree(repo: &Repo, idx: &OpIndex) -> Tree {
     let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
-    let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+    let change = Change::decode(
+        &repo
+            .store()
+            .get(view.default_working_copy().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
     Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap()
 }
 
@@ -134,7 +140,13 @@ fn op_count(sor: &Sor) -> usize {
 fn working_tree_id(sor: &Sor) -> ObjectId {
     inspect(sor, |repo, idx| {
         let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
-        let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        let change = Change::decode(
+            &repo
+                .store()
+                .get(view.default_working_copy().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
         change.tree
     })
 }

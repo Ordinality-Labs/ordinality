@@ -159,7 +159,7 @@ fn current_tree(f: &Fixture<'_>) -> ObjectId {
     let store = f.repo.store();
     let view_id = f.idx.current_view().unwrap();
     let view = View::decode(&store.get(view_id).unwrap()).unwrap();
-    Change::decode(&store.get(&view.working_copy).unwrap())
+    Change::decode(&store.get(view.default_working_copy().unwrap()).unwrap())
         .unwrap()
         .tree
 }
@@ -193,7 +193,7 @@ fn record_restore_after_begin(f: &mut Fixture<'_>, to: &ObjectId) {
     let change = Change {
         id: ChangeId::random().unwrap(),
         parents: vec![],
-        predecessors: vec![view.working_copy.clone()],
+        predecessors: vec![view.default_working_copy().unwrap().clone()],
         tree: to.clone(),
         description: vec![],
         time: 0,

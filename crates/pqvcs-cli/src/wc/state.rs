@@ -181,9 +181,9 @@ pub fn mtime_ns(meta: &Metadata) -> u64 {
         .unwrap_or(0)
 }
 
-/// The path of `.sor/wc-state`.
+/// The path of this workspace's `wc-state` cache file.
 pub fn path(repo: &Repo) -> PathBuf {
-    repo.dir().join(FILE_NAME)
+    repo.workspace_state_dir().join(FILE_NAME)
 }
 
 impl WcState {
@@ -217,11 +217,16 @@ impl WcState {
         })
     }
 
-    /// Writes `.sor/wc-state` atomically: a new temporary file in `.sor`,
-    /// written and flushed, renamed over the old file, then the directory
-    /// flushed. A crash leaves the old file or the new one, never a mix.
+    /// Writes this workspace's `wc-state` atomically: a new temporary file in
+    /// the workspace metadata directory, written and flushed, renamed over the
+    /// old file, then the directory flushed. A crash leaves the old file or
+    /// the new one, never a mix.
     pub fn save(&self, repo: &Repo) -> Result<(), CliError> {
-        self.save_to(repo.dir())
+        let dir = repo.workspace_state_dir();
+        if !repo.is_default_workspace() {
+            fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
+        }
+        self.save_to(&dir)
     }
 
     /// [`save`](Self::save) into the directory `dir`.

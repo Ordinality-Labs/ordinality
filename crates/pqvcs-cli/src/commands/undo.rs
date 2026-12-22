@@ -111,8 +111,8 @@ pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let view = load_view(repo.store(), &before)?;
         let current = idx.current_view().cloned().ok_or(CliError::NothingToUndo)?;
         let current_view = load_view(repo.store(), &current)?;
-        let from = working_copy_tree(repo.store(), &current_view)?;
-        let to = working_copy_tree(repo.store(), &view)?;
+        let from = working_copy_tree(repo.store(), &current_view, repo.workspace())?;
+        let to = working_copy_tree(repo.store(), &view, repo.workspace())?;
         checkout::begin(&repo, &from, &to)?;
         Ok((target, view, from, to))
     })()
@@ -204,8 +204,8 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
 
-    let from = working_copy_tree(&overlay, &from_view)?;
-    let to = working_copy_tree(&overlay, &to_view)?;
+    let from = working_copy_tree(&overlay, &from_view, repo.workspace())?;
+    let to = working_copy_tree(&overlay, &to_view, repo.workspace())?;
     let out = render_undo_dry_run(&overlay, &header, &from, &to)?;
     super::log::print(&out)
 }
@@ -300,8 +300,16 @@ fn load_view(store: &dyn ObjectStore, id: &ObjectId) -> Result<View, CliError> {
         .map_err(CliError::from)
 }
 
-fn working_copy_tree(store: &dyn ObjectStore, view: &View) -> Result<ObjectId, CliError> {
-    let bytes = store.get(&view.working_copy)?;
+fn working_copy_tree(
+    store: &dyn ObjectStore,
+    view: &View,
+    workspace: &str,
+) -> Result<ObjectId, CliError> {
+    let wc_id = view
+        .workspace(workspace.as_bytes())
+        .or_else(|| view.default_working_copy())
+        .ok_or(KernelError::InvalidParams("workspace not found in view"))?;
+    let bytes = store.get(wc_id)?;
     let change = Change::decode(&bytes).map_err(KernelError::from)?;
     Ok(change.tree)
 }

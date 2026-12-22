@@ -186,7 +186,7 @@ fn operations(sor: &Sor) -> Vec<IndexedOp> {
 fn root_entry(sor: &Sor, name: &[u8]) -> Option<(EntryKind, ObjectId)> {
     inspect(sor, |repo, idx| {
         let view = current_view(repo, idx);
-        let change = load_change(repo, &view.working_copy);
+        let change = load_change(repo, view.default_working_copy().unwrap());
         let tree = Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap();
         tree.get(name)
             .map(|entry| (entry.kind, entry.target.clone()))

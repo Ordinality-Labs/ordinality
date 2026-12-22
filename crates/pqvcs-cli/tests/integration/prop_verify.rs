@@ -78,7 +78,7 @@ fn reach(store: &FsStore, roots: &[ObjectId], seen: &mut HashSet<ObjectId>) -> V
             .unwrap_or_else(|e| panic!("{} not stored: {e}", id.render()));
         new.push(id);
         if let Ok(v) = View::decode(&bytes) {
-            stack.push(v.working_copy.clone());
+            stack.push(v.default_working_copy().unwrap().clone());
             stack.extend(v.branches().iter().map(|(_, r)| r.clone()));
         } else if let Ok(c) = Change::decode(&bytes) {
             stack.extend(c.parents);

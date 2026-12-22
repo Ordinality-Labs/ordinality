@@ -146,7 +146,7 @@ fn seed_history(sor: &Sor, writer: &LooseWriter) -> Observed {
     let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
     let (mut index, _) = OpIndex::open(&repo).unwrap();
     let view: View = load(&repo, index.current_view().unwrap());
-    let initial: Change = load(&repo, &view.working_copy);
+    let initial: Change = load(&repo, view.default_working_copy().unwrap());
     let first = fixture_revision(1, initial.tree.clone());
     let revision = put(&repo, &first);
     let second = put(&repo, &fixture_revision(2, initial.tree.clone()));
@@ -678,7 +678,7 @@ impl Oracle<'_> {
         let repo = Repo::open(&self.sor.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         let view: View = load(&repo, index.current_view().unwrap());
-        let working: Change = load(&repo, &view.working_copy);
+        let working: Change = load(&repo, view.default_working_copy().unwrap());
         let exportable = exportable(&repo, &view, &working);
 
         let mut recorded = HashSet::new();
@@ -696,7 +696,8 @@ impl Oracle<'_> {
                     "commit used by multiple revisions",
                 );
                 assert_ne!(
-                    commit.revision, view.working_copy,
+                    commit.revision,
+                    view.default_working_copy().unwrap().clone(),
                     "working-copy revision exported",
                 );
                 if let Some(previous) = self.verified.get(&commit.revision) {
@@ -763,11 +764,11 @@ fn move_branches(sor: &Sor, anchor: &ObjectId, remove_main: bool) {
     let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
     let (mut index, _) = OpIndex::open(&repo).unwrap();
     let view: View = load(&repo, index.current_view().unwrap());
-    let working: Change = load(&repo, &view.working_copy);
+    let working: Change = load(&repo, view.default_working_copy().unwrap());
     let revision = put(
         &repo,
         &Change {
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![view.default_working_copy().unwrap().clone()],
             ..working
         },
     );

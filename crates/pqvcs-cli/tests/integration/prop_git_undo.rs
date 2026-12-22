@@ -108,7 +108,7 @@ fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
 
 fn files_in_view(repo: &Repo, view_id: &ObjectId) -> FileState {
     let view: View = load(repo, view_id);
-    let change: Change = load(repo, &view.working_copy);
+    let change: Change = load(repo, view.default_working_copy().unwrap());
     let mut out = FileState::new();
     flatten_tree(repo, &change.tree, b"", &mut out);
     out
@@ -392,7 +392,7 @@ enum HeadOracle {
 fn oracle_data(sor: &Sor) -> GitOracle {
     inspect_read_only_clean(sor, |repo, idx| {
         let view: View = load(repo, idx.current_view().unwrap());
-        let working: Change = load(repo, &view.working_copy);
+        let working: Change = load(repo, view.default_working_copy().unwrap());
         let mapping = mapping::load(repo, idx).unwrap();
         let mut refs = BTreeMap::new();
         for (branch, revision) in view.branches() {

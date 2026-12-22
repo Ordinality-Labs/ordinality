@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::Path;
 use std::process::{Child, Command};
 
@@ -115,9 +115,22 @@ pub struct AgentArgs {
     /// How long the agent's delegation lasts, 1 to 168 hours.
     #[arg(long, default_value_t = 8)]
     pub hours: u64,
+    /// Run the agent in a temporary isolated linked workspace outside this repository.
+    #[arg(long)]
+    pub isolated: bool,
+    /// Keep the temporary isolated workspace after the agent exits (requires `--isolated`).
+    #[arg(long, requires = "isolated")]
+    pub keep_workspace: bool,
     /// The command to run, after `--`.
     #[arg(last = true, required = true)]
     pub command: Vec<OsString>,
+}
+
+/// Returns true when the current process environment indicates an active agent shell.
+pub(crate) fn in_agent_shell() -> bool {
+    [AGENT_RUN_VAR, AGENT_KEY_VAR]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
@@ -145,10 +158,7 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// The implementation, returning the child's exit status.
 fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     check_args(args)?;
-    if [AGENT_RUN_VAR, AGENT_KEY_VAR]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
-    {
+    if in_agent_shell() {
         return Err(CliError::BadAgentArgs(
             "ord agent cannot start inside an agent run",
         ));
@@ -162,16 +172,51 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         return Err(KernelError::InvalidParams("device_signer returned an agent").into());
     };
 
-    // Step 1 of the design: the automatic Device_Key Snapshot. Recovery work
-    // is invoked whenever its state is present; when there is none, skipping
-    // those two no-op calls keeps the required order and result.
-    prepare_start(&repo, &mut idx, &device, &key_store)?;
+    let run = ChangeId::random()?.0;
+
+    // For non-isolated runs, acquire the per-workspace active-run lock BEFORE
+    // snapshotting so a conflicting run fails immediately without touching
+    // the active agent's working-copy files.
+    let (ws_repo_owned, isolated_workspace, workspace_lock) = if args.isolated {
+        // Prepare the current workspace only if no other agent owns it.
+        if active_run_in_workspace(&repo)?.is_none() {
+            prepare_start(&repo, &mut idx, &device, &key_store)?;
+        } else {
+            close_dead_runs(&repo, &mut idx, &key_store, &device)?;
+        }
+        let iso_name = format!("agent-{}", super::log::hex_prefix(&run, 12));
+        let iso_base = std::env::temp_dir().join("ord-workspaces");
+        fs::create_dir_all(&iso_base).map_err(|e| io_err(&iso_base, e))?;
+        let iso_path = iso_base.join(&iso_name);
+        let added = super::workspace::add_workspace_internal(
+            &repo,
+            &mut idx,
+            &device,
+            &iso_path,
+            Some(&iso_name),
+            None,
+        )?;
+        let ws_repo = repo.for_workspace(
+            added.name.clone(),
+            added.root.clone(),
+            added.root.join(crate::repo::REPO_DIR),
+        );
+        let ws_lock = acquire_workspace_active_lock(&ws_repo, &run)?;
+        (Some(ws_repo), Some(added), ws_lock)
+    } else {
+        let ws_lock = acquire_workspace_active_lock(&repo, &run)?;
+        // Step 1 of the design: the automatic Device_Key Snapshot. Recovery work
+        // is invoked whenever its state is present; when there is none, skipping
+        // those two no-op calls keeps the required order and result.
+        prepare_start(&repo, &mut idx, &device, &key_store)?;
+        (None, None, ws_lock)
+    };
+    let active_repo: &Repo = ws_repo_owned.as_ref().unwrap_or(&repo);
 
     // Step 2: the Agent_Key exists in memory only. `secret` is exportable so
     // it can be passed to the child; both it and the text are zeroizing types.
-    let profile = repo.config().profile;
+    let profile = active_repo.config().profile;
     let (agent_key, secret) = pqvcs_kernel::crypto::KeyPair::generate_exportable(profile)?;
-    let run = ChangeId::random()?.0;
 
     // Step 3: the Delegation, its durable file, and the run's active lock.
     let now = SystemClock.now();
@@ -191,7 +236,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         workload,
         agent_run: run.to_vec(),
         scopes: vec![DelegationScope {
-            repository: repo.config().repository.to_vec(),
+            repository: active_repo.config().repository.to_vec(),
             patterns: vec![b"**".to_vec()],
             actions: vec![ActionType::Land],
         }],
@@ -199,19 +244,20 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         expiry,
     };
     let signed = SignedRecord::sign(&delegation, device_key, profile)?;
-    publish_delegation(&repo, &run, &signed, device_key.public())?;
-    let active = create_locked_active(&repo, &run)?;
+    publish_delegation(active_repo, &run, &signed, device_key.public())?;
+    let active = create_locked_active(active_repo, &run)?;
+    write_run_workspace(active_repo, &run, active_repo.workspace())?;
 
     // Step 4: the start Operation, signed by the Agent_Key.
     let agent = Signer::Agent {
         key: agent_key,
-        delegation_id: signed.entry_id(repo.config().hash),
+        delegation_id: signed.entry_id(active_repo.config().hash),
         delegation: signed,
         run,
     };
-    let view = current_view(&repo, &idx)?;
+    let view = current_view(active_repo, &idx)?;
     record(
-        &repo,
+        active_repo,
         &mut idx,
         &agent,
         op_type::RUN_START,
@@ -222,20 +268,24 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
 
     // Step 5. The repository lock is held through the spawn attempt, so a
     // command that never started can end its run before any other writer
-    // sees it open, and is dropped while the child runs; `active` and the
-    // Agent_Key stay held here.
+    // sees it open, and is dropped while the child runs; `active`,
+    // `workspace_lock`, and the Agent_Key stay held here.
     let (program, operands) = args
         .command
         .split_first()
         .ok_or(CliError::BadAgentArgs("the command is empty"))?;
-    drop(device);
+
+    let spawn_dir = isolated_workspace
+        .as_ref()
+        .map(|ws| ws.root.as_path())
+        .or_else(|| ctx.child_dir());
 
     // shortcut: the Agent_Key sits in the environment of every process the agent starts, readable by the same OS user; upgrade to a local signing socket if agents start sharing machines with other users.
-    let mut child = match spawn_child(program, operands, &run, secret, ctx.child_dir()) {
+    let mut child = match spawn_child(program, operands, &run, secret, spawn_dir) {
         Ok(child) => child,
         Err(launch) => {
             if SystemClock.now() < expiry {
-                match end_unlaunched_run(&repo, &mut idx, &agent) {
+                match end_unlaunched_run(active_repo, &mut idx, &agent) {
                     Ok(()) => {}
                     Err(CliError::AgentWindow) => delegation_expired(),
                     Err(e) => eprintln!("ord: warning: could not end the agent run: {e}"),
@@ -245,18 +295,36 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
             }
             drop(agent);
             drop(active);
+            drop(workspace_lock);
+            if let Some(added) = &isolated_workspace {
+                if !args.keep_workspace {
+                    let _ = super::workspace::forget_workspace_internal(
+                        &repo,
+                        &mut idx,
+                        &device,
+                        &added.name,
+                    );
+                    let _ = fs::remove_dir_all(&added.root);
+                }
+            }
+            drop(device);
             return Err(launch);
         }
     };
+    drop(device);
+    drop(ws_repo_owned);
     drop(idx);
     drop(repo);
     let status = child.wait().map_err(|e| io_err(Path::new(program), e))?;
 
-    // Step 6: reopen the repository, take the end Snapshot and record the
-    // end Operation, both as the Agent_Key. When the Delegation expired while
-    // the child ran, nothing more is recorded and the next writing command
-    // closes the run as dead.
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    // Step 6: reopen the repository (or isolated workspace), take the end
+    // Snapshot and record the end Operation, both as the Agent_Key. When the
+    // Delegation expired while the child ran, nothing more is recorded and
+    // the next writing command closes the run as dead.
+    let reopen_dir = isolated_workspace
+        .as_ref()
+        .map_or_else(|| ctx.repo_dir(), |ws| ws.root.as_path());
+    let repo = Repo::open(reopen_dir, LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     if SystemClock.now() < expiry {
         end_run(&repo, &mut idx, &agent)?;
@@ -264,12 +332,40 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         delegation_expired();
     }
 
-    // The key is dropped before the lock is released and before a nonzero
+    // The key and active locks are dropped before cleanup and before a nonzero
     // status exits the process.
     drop(agent);
     drop(active);
-    drop(idx);
-    drop(repo);
+    drop(workspace_lock);
+
+    if let Some(added) = isolated_workspace {
+        if args.keep_workspace {
+            eprintln!(
+                "ord: kept isolated workspace '{}' at {}",
+                added.name,
+                escape(added.root.to_string_lossy().as_bytes())
+            );
+            drop(idx);
+            drop(repo);
+        } else {
+            let mut cleanup_stderr = io::stderr();
+            let cleanup_device = device_signer(&repo, &key_store, &mut cleanup_stderr)?;
+            let forget_result = super::workspace::forget_workspace_internal(
+                &repo,
+                &mut idx,
+                &cleanup_device,
+                &added.name,
+            );
+            drop(idx);
+            drop(repo);
+            let _ = fs::remove_dir_all(&added.root);
+            forget_result?;
+        }
+    } else {
+        drop(idx);
+        drop(repo);
+    }
+
     Ok(status.code().unwrap_or(1))
 }
 
@@ -316,7 +412,7 @@ fn prepare_start(
 /// no-op test only: the real recovery stays in `wc::checkout` and is reached
 /// through `commands::prepare`.
 fn recovery_needed(repo: &Repo) -> Result<bool, CliError> {
-    let marker = repo.dir().join("checkout-pending");
+    let marker = wc::checkout::marker_path(repo);
     match fs::symlink_metadata(&marker) {
         Ok(_) => return Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -403,6 +499,118 @@ fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
     }
 }
 
+/// Acquires the per-workspace active-run lock at
+/// `<shared_dir>/workspaces/<workspace>/active-run`.
+///
+/// Rejects overlapping runs in the same workspace with
+/// [`CliError::WorkspaceAgentActive`] while allowing concurrent runs in
+/// distinct workspaces.
+fn acquire_workspace_active_lock(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
+    let path = repo.active_run_lock_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+    }
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| io_err(&path, e))?;
+    match file.try_lock() {
+        Ok(()) => {
+            file.set_len(0).map_err(|e| io_err(&path, e))?;
+            file.seek(io::SeekFrom::Start(0))
+                .map_err(|e| io_err(&path, e))?;
+            let line = format!("{}\n", hex::encode(run));
+            file.write_all(line.as_bytes())
+                .map_err(|e| io_err(&path, e))?;
+            file.sync_all().map_err(|e| io_err(&path, e))?;
+            flush_dir_for_file(&path).map_err(|e| io_err(&path, e))?;
+            Ok(file)
+        }
+        Err(TryLockError::WouldBlock) => {
+            let run_id = read_locked_run_id(&mut file);
+            Err(CliError::WorkspaceAgentActive {
+                workspace: repo.workspace().to_owned(),
+                run_id,
+            })
+        }
+        Err(TryLockError::Error(source)) => Err(io_err(&path, source)),
+    }
+}
+
+/// Returns the active run ID hex string if an agent run currently holds the
+/// active-run lock for `repo.workspace()`.
+pub(crate) fn active_run_in_workspace(repo: &Repo) -> Result<Option<String>, CliError> {
+    active_run_in_workspace_name(repo, repo.workspace())
+}
+
+/// Returns the active run ID hex string if an agent run currently holds the
+/// active-run lock for workspace `name`.
+pub(crate) fn active_run_in_workspace_name(
+    repo: &Repo,
+    name: &str,
+) -> Result<Option<String>, CliError> {
+    let path = repo.active_run_lock_path_for(name);
+    let mut file = match File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(io_err(&path, source)),
+    };
+    match file.try_lock_shared() {
+        Ok(()) => {
+            drop(file);
+            Ok(None)
+        }
+        Err(TryLockError::WouldBlock) => Ok(Some(read_locked_run_id(&mut file))),
+        Err(TryLockError::Error(source)) => Err(io_err(&path, source)),
+    }
+}
+
+fn read_locked_run_id(file: &mut File) -> String {
+    let _ = file.seek(io::SeekFrom::Start(0));
+    let mut content = String::new();
+    let _ = file.read_to_string(&mut content);
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        "active".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Persists the workspace name associated with `run` in `.sor/runs/<run>/workspace`.
+fn write_run_workspace(repo: &Repo, run: &[u8; 16], workspace: &str) -> Result<(), CliError> {
+    let path = repo
+        .dir()
+        .join("runs")
+        .join(hex::encode(run))
+        .join("workspace");
+    let mut file = File::create(&path).map_err(|e| io_err(&path, e))?;
+    file.write_all(format!("{workspace}\n").as_bytes())
+        .map_err(|e| io_err(&path, e))?;
+    file.sync_all().map_err(|e| io_err(&path, e))?;
+    flush_dir_for_file(&path).map_err(|e| io_err(&path, e))?;
+    Ok(())
+}
+
+/// Reads the workspace name recorded for `run`, if present.
+fn read_run_workspace(repo: &Repo, run: &[u8]) -> Option<String> {
+    let path = repo
+        .dir()
+        .join("runs")
+        .join(hex::encode(run))
+        .join("workspace");
+    let text = fs::read_to_string(path).ok()?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
 /// Flushes the parent directory of a file just created in it.
 fn flush_dir_for_file(path: &Path) -> io::Result<()> {
     match path.parent() {
@@ -483,6 +691,7 @@ pub fn close_dead_runs(
     // shortcut: std can't catch Ctrl-C; if a signal-handling crate is ever pinned, the wrapper can close its own runs instead.
     struct OpenRun {
         start: ObjectId,
+        run_bytes: [u8; 16],
         _active: File,
     }
 
@@ -507,6 +716,7 @@ pub fn close_dead_runs(
         match file.try_lock() {
             Ok(()) => open.push(OpenRun {
                 start: op.op_id.clone(),
+                run_bytes: run,
                 _active: file,
             }),
             Err(TryLockError::WouldBlock) => {}
@@ -536,26 +746,41 @@ pub fn close_dead_runs(
         }
     };
     for run in open {
-        let scan = wc::scan::scan_revision(repo, idx, &[])?;
-        for warning in &scan.report.warnings {
-            eprintln!("ord: warning: {warning}");
+        let run_workspace = read_run_workspace(repo, &run.run_bytes)
+            .unwrap_or_else(|| View::DEFAULT_WORKSPACE.to_owned());
+        if run_workspace == repo.workspace() {
+            let scan = wc::scan::scan_revision(repo, idx, &[])?;
+            for warning in &scan.report.warnings {
+                eprintln!("ord: warning: {warning}");
+            }
+            let (view, created) = match scan.changed {
+                Some((view, rev)) => (view, vec![rev]),
+                None => (current_view(repo, idx)?, Vec::new()),
+            };
+            record(
+                repo,
+                idx,
+                device,
+                op_type::RUN_CLOSED,
+                &view,
+                &created,
+                Some(&run.start),
+            )?;
+            // WC_State describes the Operation_Log only once the run closed
+            // Operation naming its Revision is durable.
+            scan.state.save(repo)?;
+        } else {
+            let view = current_view(repo, idx)?;
+            record(
+                repo,
+                idx,
+                device,
+                op_type::RUN_CLOSED,
+                &view,
+                &[],
+                Some(&run.start),
+            )?;
         }
-        let (view, created) = match scan.changed {
-            Some((view, rev)) => (view, vec![rev]),
-            None => (current_view(repo, idx)?, Vec::new()),
-        };
-        record(
-            repo,
-            idx,
-            device,
-            op_type::RUN_CLOSED,
-            &view,
-            &created,
-            Some(&run.start),
-        )?;
-        // WC_State describes the Operation_Log only once the run closed
-        // Operation naming its Revision is durable.
-        scan.state.save(repo)?;
     }
     Ok(())
 }
@@ -565,6 +790,7 @@ pub fn close_dead_runs(
 struct RunSummary {
     run_id: String,
     workload: Option<Vec<u8>>,
+    workspace: Option<String>,
     status: RunStatus,
     started_at: u64,
     ended_at: Option<u64>,
@@ -773,12 +999,26 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
             .ended_at
             .map_or_else(|| "-".to_owned(), super::log::format_time);
         let ops_word = if run.operations == 1 { "op" } else { "ops" };
-        let _ = writeln!(
-            out,
-            "{prefix}  {:<6}  {started}  {ended:<20}  {} {ops_word}  {workload}",
-            run.status.as_str(),
-            run.operations,
-        );
+        if let Some(ws) = run
+            .workspace
+            .as_deref()
+            .filter(|w| *w != View::DEFAULT_WORKSPACE)
+        {
+            let _ = writeln!(
+                out,
+                "{prefix}  {:<6}  {started}  {ended:<20}  {} {ops_word}  {workload}  [{}]",
+                run.status.as_str(),
+                run.operations,
+                escape(ws.as_bytes()),
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "{prefix}  {:<6}  {started}  {ended:<20}  {} {ops_word}  {workload}",
+                run.status.as_str(),
+                run.operations,
+            );
+        }
     }
     super::log::print(&out)
 }
@@ -810,6 +1050,9 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map_or_else(|| "(workload unknown)".to_owned(), escape);
     let _ = writeln!(out, "run:        {}", summary.run_id);
     let _ = writeln!(out, "workload:   {workload}");
+    if let Some(ws) = summary.workspace.as_deref() {
+        let _ = writeln!(out, "workspace:  {}", escape(ws.as_bytes()));
+    }
     let _ = writeln!(out, "status:     {}", summary.status.as_str());
     let _ = writeln!(
         out,
@@ -846,6 +1089,13 @@ fn run_summary_fields(summary: &RunSummary) -> Vec<(&'static str, Json)> {
                 .workload
                 .as_deref()
                 .map_or(Json::Null, |w| Json::text(escape(w))),
+        ),
+        (
+            "workspace",
+            summary
+                .workspace
+                .as_deref()
+                .map_or(Json::Null, |w| Json::text(escape(w.as_bytes()))),
         ),
         ("status", Json::text(summary.status.as_str())),
         (
@@ -918,9 +1168,11 @@ fn summarize_run_with_precomputed(
         None
     };
     let end_op = closed.then(|| end.op_id.clone());
+    let workspace = read_run_workspace(repo, run);
     Ok(RunSummary {
         run_id: hex::encode(run),
         workload,
+        workspace,
         status,
         started_at: start_record.client_time,
         ended_at,
@@ -1070,7 +1322,8 @@ pub(crate) fn changed_by_run_with_cache(
     end: &IndexedOp,
     tree_cache: &mut TreeCache<'_>,
 ) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let mut view_trees: HashMap<ObjectId, ObjectId> = HashMap::new();
+    let mut views: HashMap<ObjectId, View> = HashMap::new();
+    let mut change_trees: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut paths = BTreeSet::new();
     for op in idx
         .ops()
@@ -1084,24 +1337,46 @@ pub(crate) fn changed_by_run_with_cache(
             continue;
         }
         let input = op.input_view.as_ref().ok_or_else(|| corrupt(op.position))?;
-        let before_tree = view_root_tree_cached(store, input, &mut view_trees)?;
-        let after_tree = view_root_tree_cached(store, &op.output_view, &mut view_trees)?;
-        tree_cache.diff_paths_into(&before_tree, &after_tree, &mut paths)?;
+        let before_view = view_cached(store, input, &mut views)?;
+        let after_view = view_cached(store, &op.output_view, &mut views)?;
+        for (ws_name, after_rev) in after_view.workspaces() {
+            let Some(before_rev) = before_view.workspace(ws_name) else {
+                continue;
+            };
+            if before_rev == after_rev {
+                continue;
+            }
+            let before_tree = change_tree_cached(store, before_rev, &mut change_trees)?;
+            let after_tree = change_tree_cached(store, after_rev, &mut change_trees)?;
+            tree_cache.diff_paths_into(&before_tree, &after_tree, &mut paths)?;
+        }
     }
     Ok(paths)
 }
 
-fn view_root_tree_cached(
+fn view_cached(
     store: &dyn ObjectStore,
     view_id: &ObjectId,
-    cache: &mut HashMap<ObjectId, ObjectId>,
-) -> Result<ObjectId, CliError> {
-    if let Some(tree_id) = cache.get(view_id) {
-        return Ok(tree_id.clone());
+    cache: &mut HashMap<ObjectId, View>,
+) -> Result<View, CliError> {
+    if let Some(view) = cache.get(view_id) {
+        return Ok(view.clone());
     }
     let view = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
-    let change = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
-    cache.insert(view_id.clone(), change.tree.clone());
+    cache.insert(view_id.clone(), view.clone());
+    Ok(view)
+}
+
+fn change_tree_cached(
+    store: &dyn ObjectStore,
+    change_id: &ObjectId,
+    cache: &mut HashMap<ObjectId, ObjectId>,
+) -> Result<ObjectId, CliError> {
+    if let Some(tree_id) = cache.get(change_id) {
+        return Ok(tree_id.clone());
+    }
+    let change = Change::decode(&store.get(change_id)?).map_err(KernelError::from)?;
+    cache.insert(change_id.clone(), change.tree.clone());
     Ok(change.tree)
 }
 
@@ -1373,8 +1648,13 @@ mod backend_tests {
 
         let root_view =
             View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
-        let root_change =
-            Change::decode(&f.repo.store().get(&root_view.working_copy).unwrap()).unwrap();
+        let root_change = Change::decode(
+            &f.repo
+                .store()
+                .get(root_view.default_working_copy().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
         let root_tree =
             pqvcs_kernel::history::Tree::decode(&f.repo.store().get(&root_change.tree).unwrap())
                 .unwrap();

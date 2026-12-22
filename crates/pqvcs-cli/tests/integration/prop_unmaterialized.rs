@@ -204,7 +204,7 @@ fn flatten(
 fn current_tree(f: &Fixture<'_>) -> ObjectId {
     let store = f.repo.store();
     let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
-    Change::decode(&store.get(&view.working_copy).unwrap())
+    Change::decode(&store.get(view.default_working_copy().unwrap()).unwrap())
         .unwrap()
         .tree
 }
@@ -227,7 +227,7 @@ fn checkout_tree(f: &mut Fixture<'_>, to: &ObjectId) -> CheckoutReport {
     let change = Change {
         id: ChangeId::random().unwrap(),
         parents: vec![],
-        predecessors: vec![view.working_copy.clone()],
+        predecessors: vec![view.default_working_copy().unwrap().clone()],
         tree: to.clone(),
         description: b"property 11 target".to_vec(),
         time: 0,

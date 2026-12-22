@@ -342,14 +342,33 @@ impl Canonical for Change {
     }
 }
 
-/// The Repository's state after an Operation (`pqvcs/view/v1`): the
-/// Working_Copy_Change's Revision and the named branches, sorted by name
-/// with no repeats.
+/// The Repository's state after an Operation (`pqvcs/view/v2`, draft): a
+/// non-empty list of named workspaces to their Working_Copy_Change Revisions
+/// (with `"default"` as the primary workspace), sorted strictly ascending by
+/// workspace name bytes with no empty or repeated names, followed by the named
+/// branches, sorted strictly ascending by name bytes with no repeats.
+///
+/// Unknown View tags (including legacy `pqvcs/view/v1`) fail closed with
+/// [`DecodeError::UnknownRecord`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct View {
-    /// The Working_Copy_Change's Revision.
-    pub working_copy: ObjectId,
+    workspaces: Vec<(Vec<u8>, ObjectId)>,
     branches: Vec<(Vec<u8>, ObjectId)>,
+}
+
+fn check_workspaces(workspaces: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
+    if workspaces.is_empty() || workspaces.iter().any(|(name, _)| name.is_empty()) {
+        return Err(invalid("view workspaces"));
+    }
+    if workspaces
+        .iter()
+        .zip(workspaces.iter().skip(1))
+        .all(|(a, b)| a.0 < b.0)
+    {
+        Ok(())
+    } else {
+        Err(invalid("view workspace order"))
+    }
 }
 
 fn check_branches(branches: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
@@ -365,16 +384,112 @@ fn check_branches(branches: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
 }
 
 impl View {
-    /// A View with `branches` in any order. They are sorted by name bytes; a
-    /// repeated name is [`DecodeError::InvalidValue`].
+    /// The primary workspace's name.
+    pub const DEFAULT_WORKSPACE: &'static str = "default";
+
+    /// A single-workspace View for the `"default"` workspace, with `branches`
+    /// in any order. Branches are sorted by name bytes; a repeated name is
+    /// [`DecodeError::InvalidValue`].
     pub fn new(
         working_copy: ObjectId,
+        branches: Vec<(Vec<u8>, ObjectId)>,
+    ) -> Result<Self, KernelError> {
+        Self::with_workspaces(
+            vec![(Self::DEFAULT_WORKSPACE.as_bytes().to_vec(), working_copy)],
+            branches,
+        )
+    }
+
+    /// A View with `workspaces` and `branches` in any order. Both are sorted by
+    /// name bytes; an empty workspace list, an empty workspace name, or a
+    /// repeated workspace or branch name is [`DecodeError::InvalidValue`].
+    pub fn with_workspaces(
+        mut workspaces: Vec<(Vec<u8>, ObjectId)>,
+        mut branches: Vec<(Vec<u8>, ObjectId)>,
+    ) -> Result<Self, KernelError> {
+        workspaces.sort_by(|a, b| a.0.cmp(&b.0));
+        check_workspaces(&workspaces)?;
+        branches.sort_by(|a, b| a.0.cmp(&b.0));
+        check_branches(&branches)?;
+        Ok(Self {
+            workspaces,
+            branches,
+        })
+    }
+
+    /// The workspaces, sorted strictly ascending by name bytes.
+    pub fn workspaces(&self) -> &[(Vec<u8>, ObjectId)] {
+        &self.workspaces
+    }
+
+    /// The working-copy Revision of workspace `name`, if it is present.
+    pub fn workspace(&self, name: &[u8]) -> Option<&ObjectId> {
+        self.workspaces
+            .binary_search_by(|(n, _)| n.as_slice().cmp(name))
+            .ok()
+            .and_then(|i| self.workspaces.get(i))
+            .map(|(_, id)| id)
+    }
+
+    /// The working-copy Revision of `workspace`, or [`KernelError::InvalidParams`]
+    /// if the workspace is not present in this View.
+    pub fn working_copy(&self, workspace: &str) -> Result<&ObjectId, KernelError> {
+        self.workspace(workspace.as_bytes())
+            .ok_or(KernelError::InvalidParams("workspace not found in view"))
+    }
+
+    /// The `"default"` workspace's working-copy Revision, if present.
+    pub fn default_working_copy(&self) -> Option<&ObjectId> {
+        self.workspace(Self::DEFAULT_WORKSPACE.as_bytes())
+    }
+
+    /// Returns a new View with `workspace` set (inserted or updated) to
+    /// `revision`, preserving all other workspaces and branches.
+    pub fn with_workspace(
+        &self,
+        workspace: Vec<u8>,
+        revision: ObjectId,
+    ) -> Result<Self, KernelError> {
+        let mut workspaces = self.workspaces.clone();
+        match workspaces.binary_search_by(|(n, _)| n.as_slice().cmp(workspace.as_slice())) {
+            Ok(i) => {
+                if let Some(slot) = workspaces.get_mut(i) {
+                    slot.1 = revision;
+                }
+            }
+            Err(i) => workspaces.insert(i, (workspace, revision)),
+        }
+        check_workspaces(&workspaces)?;
+        Ok(Self {
+            workspaces,
+            branches: self.branches.clone(),
+        })
+    }
+
+    /// Returns a new View with `workspace` removed. Refuses removing the last
+    /// remaining workspace.
+    pub fn without_workspace(&self, workspace: &[u8]) -> Result<Self, KernelError> {
+        let mut workspaces = self.workspaces.clone();
+        let Ok(i) = workspaces.binary_search_by(|(n, _)| n.as_slice().cmp(workspace)) else {
+            return Err(KernelError::InvalidParams("workspace not found in view"));
+        };
+        workspaces.remove(i);
+        check_workspaces(&workspaces)?;
+        Ok(Self {
+            workspaces,
+            branches: self.branches.clone(),
+        })
+    }
+
+    /// Returns a new View with `branches` replaced, preserving all workspaces.
+    pub fn with_branches(
+        &self,
         mut branches: Vec<(Vec<u8>, ObjectId)>,
     ) -> Result<Self, KernelError> {
         branches.sort_by(|a, b| a.0.cmp(&b.0));
         check_branches(&branches)?;
         Ok(Self {
-            working_copy,
+            workspaces: self.workspaces.clone(),
             branches,
         })
     }
@@ -399,7 +514,10 @@ impl Canonical for View {
 
     fn encode(&self) -> Result<Vec<u8>, KernelError> {
         let mut e = Encoder::new(Self::TAG);
-        self.working_copy.encode_into(&mut e);
+        e.list(&self.workspaces, |e, (name, id)| {
+            e.bytes(name);
+            id.encode_into(e);
+        });
         e.list(&self.branches, |e, (name, id)| {
             e.bytes(name);
             id.encode_into(e);
@@ -407,18 +525,22 @@ impl Canonical for View {
         e.finish()
     }
 
-    /// [`DecodeError::InvalidValue`] if branch names aren't strictly ascending.
+    /// [`DecodeError::InvalidValue`] if workspaces are empty, contain an empty
+    /// name, or workspace/branch names aren't strictly ascending.
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Decoder::new(bytes, Self::TAG)?;
-        let working_copy = ObjectId::decode_from(&mut d)?;
         let item_len = Decoder::MIN_BYTES_LEN.saturating_add(ObjectId::MIN_ENCODED_LEN);
+        let workspaces = d.list(item_len, |d| {
+            Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
+        })?;
         let branches = d.list(item_len, |d| {
             Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
         })?;
         d.finish()?;
+        check_workspaces(&workspaces)?;
         check_branches(&branches)?;
         Ok(Self {
-            working_copy,
+            workspaces,
             branches,
         })
     }
@@ -781,11 +903,33 @@ mod tests {
             vec![(b"main".to_vec(), id(2)), (b"a".to_vec(), id(3))],
         )
         .unwrap();
+        assert_eq!(v.working_copy(View::DEFAULT_WORKSPACE).unwrap(), &id(1));
         assert_eq!(v.branches()[0].0, b"a");
         assert_eq!(v.branch(b"main"), Some(&id(2)));
         assert_eq!(v.branch(b"x"), None);
         assert_eq!(View::decode(&v.encode().unwrap()).unwrap(), v);
         assert!(View::new(id(1), vec![(b"m".to_vec(), id(2)), (b"m".to_vec(), id(2))]).is_err());
+
+        let multi = v.with_workspace(b"agent-a".to_vec(), id(4)).unwrap();
+        assert_eq!(multi.workspaces().len(), 2);
+        assert_eq!(multi.workspaces()[0].0, b"agent-a");
+        assert_eq!(multi.workspaces()[1].0, b"default");
+        assert_eq!(View::decode(&multi.encode().unwrap()).unwrap(), multi);
+        let removed = multi.without_workspace(b"agent-a").unwrap();
+        assert_eq!(removed, v);
+        assert!(v.without_workspace(b"default").is_err());
+        assert!(View::with_workspaces(vec![], vec![]).is_err());
+        assert!(View::with_workspaces(vec![(vec![], id(1))], vec![]).is_err());
+        assert!(View::with_workspaces(
+            vec![(b"a".to_vec(), id(1)), (b"a".to_vec(), id(2))],
+            vec![]
+        )
+        .is_err());
+        // Legacy v1 tag fails closed.
+        assert!(matches!(
+            View::decode(b"pqvcs/view/v1\0"),
+            Err(DecodeError::UnknownRecord { .. })
+        ));
     }
 
     #[test]

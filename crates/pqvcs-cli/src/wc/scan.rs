@@ -347,7 +347,8 @@ fn scan_revision_with_store_and_preserved(
             "snapshot needs the init operation first",
         ))?;
     let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
-    let old_rev = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
+    let wc_rev_id = view.working_copy(repo.workspace())?.clone();
+    let old_rev = Change::decode(&store.get(&wc_rev_id)?).map_err(KernelError::from)?;
     let old_root = Tree::decode(&store.get(&old_rev.tree)?).map_err(KernelError::from)?;
     let mut old = BTreeMap::new();
     let mut opaque = Vec::new();
@@ -425,13 +426,13 @@ fn scan_revision_with_store_and_preserved(
         let change = Change {
             id: old_rev.id,
             parents: old_rev.parents.clone(),
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![wc_rev_id],
             tree: root,
             description: old_rev.description.clone(),
             time: change_time.unwrap_or_else(|| SystemClock.now()),
         };
         let rev = scan_store.put(&change.encode()?)?;
-        let new_view = View::new(rev.clone(), view.branches().to_vec())?;
+        let new_view = view.with_workspace(repo.workspace().as_bytes().to_vec(), rev.clone())?;
         scan_store.put(&new_view.encode()?)?;
         Some((new_view, rev))
     } else {
@@ -1336,8 +1337,9 @@ mod tests {
     fn current_change(f: &Fixture) -> (ObjectId, Change) {
         let store = f.repo.store();
         let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
-        let change = Change::decode(&store.get(&view.working_copy).unwrap()).unwrap();
-        (view.working_copy, change)
+        let change =
+            Change::decode(&store.get(view.default_working_copy().unwrap()).unwrap()).unwrap();
+        (view.default_working_copy().unwrap().clone(), change)
     }
 
     /// The Working_Copy_Change's Tree: path to kind and content (the target's
@@ -2351,7 +2353,7 @@ mod tests {
         let n = f.idx.ops().len();
         let scan = scan_revision(&f.repo, &f.idx, &[]).unwrap();
         let (view, rev) = scan.changed.clone().unwrap();
-        assert_eq!(view.working_copy, rev);
+        assert_eq!(view.default_working_copy().unwrap().clone(), rev);
         assert!(f.repo.store().contains(&rev).unwrap());
         assert!(f
             .repo

@@ -415,6 +415,8 @@ fn shape(t: u64) -> Option<Shape> {
         op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => {
             s(OutputCount::AtLeast(1), false, false, None)
         }
+        op_type::WORKSPACE_ADD => s(OutputCount::Exact(&[1]), false, false, None),
+        op_type::WORKSPACE_FORGET => s(OutputCount::Exact(&[0]), false, false, None),
         _ => return None,
     })
 }
@@ -485,7 +487,10 @@ pub fn record(
         return Err(bad("this operation type keeps the view unchanged"));
     }
     let view_id = store.put(&encoded_view)?;
-    let named = std::iter::once(&view.working_copy)
+    let named = view
+        .workspaces()
+        .iter()
+        .map(|(_, id)| id)
         .chain(view.branches().iter().map(|(_, id)| id))
         .chain(created);
     for id in named {

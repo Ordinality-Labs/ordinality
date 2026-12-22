@@ -132,7 +132,7 @@ fn compute_duplicate(
     args: &DuplicateArgs,
 ) -> Result<DuplicatePlan, CliError> {
     let view = load_current_view(repo, idx)?;
-    let old_wc_change = load_change(repo, &view.working_copy)?;
+    let old_wc_change = load_change(repo, view.working_copy(repo.workspace())?)?;
     let targets = dedup_preserving_order(resolve_revisions(repo, idx, &args.revisions)?);
     if targets.is_empty() {
         return Err(CliError::Integrate(
@@ -234,7 +234,7 @@ fn compute_duplicate(
     // Leave all existing branches untouched; point working_copy at the last
     // duplicated revision so conflicts appear in `ord resolve --list` and
     // `ord undo` restores the prior working copy and View in one step.
-    let next_view = View::new(last_created, view.branches().to_vec())?;
+    let next_view = view.with_workspace(repo.workspace().as_bytes().to_vec(), last_created)?;
     conflicted_paths.sort();
     conflicted_paths.dedup();
 

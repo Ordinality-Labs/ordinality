@@ -122,6 +122,10 @@ pub mod op_type {
     pub const MERGE: u64 = 14;
     /// 15: `ord duplicate`.
     pub const DUPLICATE: u64 = 15;
+    /// 16: `ord workspace add`.
+    pub const WORKSPACE_ADD: u64 = 16;
+    /// 17: `ord workspace forget`.
+    pub const WORKSPACE_FORGET: u64 = 17;
 }
 
 /// The Op_ID of `op`: `alg` applied to its signed payload only, written as an

@@ -138,7 +138,8 @@ fn compute_merge(
     args: &MergeArgs,
 ) -> Result<MergeOutcomePlan, CliError> {
     let view = load_current_view(repo, idx)?;
-    let wc_change = load_change(repo, &view.working_copy)?;
+    let wc_rev_id = view.working_copy(repo.workspace())?.clone();
+    let wc_change = load_change(repo, &wc_rev_id)?;
     let resolved = dedup_preserving_order(resolve_revisions(repo, idx, &args.revisions)?);
     if resolved.is_empty() {
         return Err(CliError::Integrate(
@@ -171,9 +172,9 @@ fn compute_merge(
                 .parents
                 .first()
                 .cloned()
-                .unwrap_or_else(|| view.working_copy.clone())
+                .unwrap_or_else(|| wc_rev_id.clone())
         } else {
-            view.working_copy.clone()
+            wc_rev_id.clone()
         };
         (vec![ours, theirs], true)
     } else {
@@ -209,7 +210,9 @@ fn compute_merge(
                         branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
                         branches.push((branch, theirs.clone()));
                     }
-                    let next_view = View::new(next_wc_id.clone(), branches)?;
+                    let next_view = view
+                        .with_workspace(repo.workspace().as_bytes().to_vec(), next_wc_id.clone())?
+                        .with_branches(branches)?;
                     return Ok(MergeOutcomePlan::Apply {
                         old_wc_tree: wc_change.tree,
                         new_wc_tree: theirs_change.tree,
@@ -288,7 +291,9 @@ fn compute_merge(
         branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
         branches.push((branch, merge_id.clone()));
     }
-    let next_view = View::new(next_wc_id.clone(), branches)?;
+    let next_view = view
+        .with_workspace(repo.workspace().as_bytes().to_vec(), next_wc_id.clone())?
+        .with_branches(branches)?;
 
     let mut summary = format!(
         "merged {} parents into {} ({})",

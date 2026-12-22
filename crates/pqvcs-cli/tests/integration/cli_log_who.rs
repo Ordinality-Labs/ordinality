@@ -319,7 +319,7 @@ fn history() -> History {
     );
     // An agent run: start, snapshot with a hostile description, end.
     let run_a = b.agent([0xa1; 16], WORKLOAD);
-    let wc = b.same_view().working_copy;
+    let wc = b.same_view().default_working_copy().unwrap().clone();
     let start_a = b.record(run_a, op_type::RUN_START, &wc, &[], None);
     let a1 = b.change(ids[3], Some(&o1), &empty, HOSTILE, T0 + 180_000);
     let agent = b.record(

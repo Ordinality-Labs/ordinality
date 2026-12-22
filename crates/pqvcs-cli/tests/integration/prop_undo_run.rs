@@ -197,7 +197,7 @@ fn collect_disk(dir: &Path, prefix: &[u8], out: &mut FileState) {
 
 fn tree_in_view(repo: &Repo, view_id: &ObjectId) -> ResultTree {
     let view = load_view(repo, view_id);
-    let change = load_change(repo, &view.working_copy);
+    let change = load_change(repo, view.default_working_copy().unwrap());
     let mut out = ResultTree::default();
     flatten_tree(repo, &change.tree, b"", &mut out);
     out
@@ -646,7 +646,7 @@ fn run_case(case: u64) {
         let view = load_view(repo, &undo.output_view);
         assert_eq!(
             undo.created.as_slice(),
-            std::slice::from_ref(&view.working_copy)
+            std::slice::from_ref(view.default_working_copy().unwrap())
         );
         assert_eq!(view.branches(), main.as_slice(), "undo moved a branch");
         assert_eq!(

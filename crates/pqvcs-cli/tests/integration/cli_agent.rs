@@ -811,9 +811,28 @@ fn a_live_run_is_left_alone_and_a_dead_run_is_closed_device_signed() {
             .any(|op| op.operation_type == op_type::RUN_START)
     });
 
-    // While the wrapper holds `active`, another writing command leaves the
-    // run alone.
-    let second = agent_command(&sor, "idle").output().unwrap();
+    // While the wrapper holds `active`, another writing command (an isolated
+    // agent run in a separate workspace) leaves the live run alone.
+    let mut second_cmd = Command::new(binary());
+    let helper = std::env::current_exe().unwrap();
+    second_cmd
+        .current_dir(&work)
+        .env("PQVCS_KEY_DIR", sor.key_dir())
+        .env("ORD_AGENT_CHILD_MODE", "idle")
+        .env_remove(AGENT_RUN_VAR)
+        .env_remove(AGENT_KEY_VAR)
+        .args([
+            "agent",
+            "--isolated",
+            "--name",
+            "tester",
+            "--hours",
+            "1",
+            "--",
+        ])
+        .arg(&helper)
+        .args(["--exact", "backend_agent::child_helper", "--ignored"]);
+    let second = second_cmd.output().unwrap();
     assert_eq!(
         second.status.code(),
         Some(0),
