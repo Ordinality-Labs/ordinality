@@ -2294,3 +2294,209 @@ fn stage_link_fallback_queues_pending_sync_and_commits_in_batch() {
     assert_eq!(read(&f, "link_a").unwrap(), b"target_a");
     assert_eq!(read(&f, "link_b").unwrap(), b"target_b");
 }
+
+#[test]
+fn ancestor_lookups_scale_with_unique_directories() {
+    let mut f = setup();
+    let mut paths = Vec::new();
+    // 40 depth-3 files across 8 unique ancestor directories:
+    // d0, d0/s0, d0/s0/t0, d0/s0/t1, d1, d1/s0, d1/s0/t0, d1/s0/t1.
+    for d in 0..2 {
+        for t in 0..2 {
+            for i in 0..10 {
+                let p = format!("d{d}/s0/t{t}/file_{i}.txt");
+                write(&f, &p, format!("v1-{p}").as_bytes());
+                paths.push(p);
+            }
+        }
+    }
+    assert!(snap(&mut f));
+
+    let mut map = current_flat(&f);
+    for p in &paths {
+        map = with(map, p, Some(file(&f, format!("v2-{p}").as_bytes())));
+    }
+    let to = tree_of(&f, &map);
+
+    checkout_probe::reset();
+    let r = go(&mut f, &to);
+    let counts = checkout_probe::counts();
+
+    assert_eq!(r.written.len(), 40);
+    // Uncached checkout walks 4 * W * d = 4 * 40 * 3 = 480 ancestors.
+    // With DirFdCache / DirCache, each of the 8 unique ancestor directories
+    // is verified once.
+    assert_eq!(
+        counts.ancestor_lookups, 8,
+        "expected 1 lookup per unique ancestor dir (8), got {counts:?}"
+    );
+    for p in &paths {
+        assert_eq!(read(&f, p).unwrap(), format!("v2-{p}").as_bytes());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn non_racy_recheck_reuses_step3_read_while_racy_and_edited_files_reread() {
+    let mut f = setup();
+    let paths = [
+        "a/b/c/f0.txt",
+        "a/b/c/f1.txt",
+        "a/b/c/f2.txt",
+        "a/b/c/f3.txt",
+    ];
+    for p in paths {
+        write(&f, p, b"v1-data");
+    }
+    assert!(snap(&mut f));
+
+    // Part 1: files just created are inside the racy-clean window, so Step 4
+    // must re-read every file instead of reusing Step 3.
+    let mut map_v2 = current_flat(&f);
+    for p in paths {
+        map_v2 = with(map_v2, p, Some(file(&f, b"v2-data")));
+    }
+    let to_v2 = tree_of(&f, &map_v2);
+    checkout_probe::reset();
+    let r1 = go(&mut f, &to_v2);
+    let c1 = checkout_probe::counts();
+    assert_eq!(r1.written.len(), 4);
+    assert_eq!(
+        c1.recheck_hits, 0,
+        "racy files must not skip Step 4 re-read: {c1:?}"
+    );
+    assert_eq!(
+        c1.file_reads, 8,
+        "racy files must be read in both Step 3 and Step 4: {c1:?}"
+    );
+
+    // Part 2: once ctime is strictly older than FAST_PATH_MARGIN_NS (2s),
+    // Step 4 verifies the fstat fingerprint via statat and reuses Step 3.
+    std::thread::sleep(Duration::from_millis(2200));
+    let mut map_v3 = current_flat(&f);
+    for p in paths {
+        map_v3 = with(map_v3, p, Some(file(&f, b"v3-data")));
+    }
+    let to_v3 = tree_of(&f, &map_v3);
+    checkout_probe::reset();
+    let r2 = go(&mut f, &to_v3);
+    let c2 = checkout_probe::counts();
+    assert_eq!(r2.written.len(), 4);
+    assert_eq!(
+        c2.recheck_hits, 4,
+        "non-racy files should reuse Step 3 reads: {c2:?}"
+    );
+    assert_eq!(
+        c2.file_reads, 4,
+        "non-racy files should be read only once (Step 3): {c2:?}"
+    );
+
+    // Part 3: even outside the racy-clean window, a same-size same-mtime
+    // rewrite at BeforeReplace updates ctime, forcing a re-read and rescue.
+    std::thread::sleep(Duration::from_millis(2200));
+    let mut map_v4 = current_flat(&f);
+    for p in paths {
+        map_v4 = with(map_v4, p, Some(file(&f, b"v4-data")));
+    }
+    let to_v4 = tree_of(&f, &map_v4);
+    let target = root(&f).join("a/b/c/f1.txt");
+    fault::set(move |p| {
+        if *p == Point::BeforeReplace(b"a/b/c/f1.txt".to_vec()) {
+            let time = fs::metadata(&target).unwrap().modified().unwrap();
+            fs::write(&target, b"late-ed").unwrap();
+            File::options()
+                .write(true)
+                .open(&target)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+        false
+    });
+    checkout_probe::reset();
+    let r3 = go(&mut f, &to_v4);
+    fault::clear();
+    let c3 = checkout_probe::counts();
+    assert_eq!(r3.written.len(), 4);
+    assert_eq!(r3.rescues.len(), 1, "late edit must be rescued: {r3:?}");
+    assert_eq!(
+        content_in(&f, &r3.rescues[0].revision, "a/b/c/f1.txt").unwrap(),
+        b"late-ed"
+    );
+    assert_eq!(
+        c3.recheck_hits, 3,
+        "unchanged siblings reuse Step 3 while edited file forces re-read: {c3:?}"
+    );
+    assert_eq!(
+        c3.file_reads, 5,
+        "4 Step 3 reads + 1 forced Step 4 re-read for the edited file: {c3:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_fd_cache_eviction_and_invalidation_preserve_safety_and_symlink_rejection() {
+    struct CapReset;
+    impl Drop for CapReset {
+        fn drop(&mut self) {
+            checkout_probe::set_dir_fd_cache_cap(None);
+        }
+    }
+    let _reset = CapReset;
+    checkout_probe::set_dir_fd_cache_cap(Some(2));
+
+    let mut f = setup();
+    let mut map = BTreeMap::new();
+    for i in 0..6 {
+        let p = format!("a{i}/b{i}/c{i}/file.txt");
+        map = with(map, &p, Some(file(&f, format!("v1-{i}").as_bytes())));
+    }
+    let to_v1 = tree_of(&f, &map);
+
+    checkout_probe::reset();
+    let r1 = go(&mut f, &to_v1);
+    let c1 = checkout_probe::counts();
+    assert_eq!(r1.written.len(), 6);
+    assert!(
+        c1.dir_fd_evictions > 0,
+        "cap=2 across 6 depth-3 trees must trigger LRU evictions: {c1:?}"
+    );
+    for i in 0..6 {
+        assert_eq!(
+            read(&f, &format!("a{i}/b{i}/c{i}/file.txt")).unwrap(),
+            format!("v1-{i}").as_bytes()
+        );
+    }
+
+    // Remove `a0/b0/c0/file.txt` so empty-dir pruning deletes `a0/b0/c0`,
+    // `a0/b0`, and `a0`, invalidating cached FDs for that subtree.
+    let map_removed = with(current_flat(&f), "a0/b0/c0/file.txt", None);
+    let to_removed = tree_of(&f, &map_removed);
+    let r2 = go(&mut f, &to_removed);
+    assert_eq!(r2.removed, vec![b"a0/b0/c0/file.txt".to_vec()]);
+    assert!(!root(&f).join("a0").exists());
+
+    // Plant a symlink at `a0` pointing outside the working copy, then check
+    // out `a0/b0/c0/new.txt`. The symlink must be replaced, never followed.
+    let outside = f._dir.0.join("outside-eviction-target");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, root(&f).join("a0")).unwrap();
+
+    let map_recreated = with(
+        current_flat(&f),
+        "a0/b0/c0/new.txt",
+        Some(file(&f, b"safe-inside")),
+    );
+    let to_recreated = tree_of(&f, &map_recreated);
+    let r3 = go(&mut f, &to_recreated);
+    assert_eq!(r3.written, vec![b"a0/b0/c0/new.txt".to_vec()]);
+    assert!(!fs::symlink_metadata(root(&f).join("a0"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(read(&f, "a0/b0/c0/new.txt").unwrap(), b"safe-inside");
+    assert!(
+        fs::read_dir(&outside).unwrap().next().is_none(),
+        "checkout must never write through a symlinked ancestor"
+    );
+}

@@ -10,7 +10,7 @@
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
-use std::mem::size_of;
+use std::mem::{size_of, size_of_val};
 use std::os::windows::io::AsRawHandle;
 use std::ptr::{self, NonNull};
 
@@ -174,10 +174,58 @@ impl PartialEq for Sid {
 
 impl Eq for Sid {}
 
+/// Extracts the user SID from a `TokenUser` buffer populated by
+/// `GetTokenInformation`.
+fn token_user_sid_from_buf(buf: &[u64]) -> io::Result<Sid> {
+    let buf_bytes_usize = buf.len().checked_mul(size_of::<u64>()).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "token buffer length overflow")
+    })?;
+    if buf_bytes_usize < size_of::<TOKEN_USER>() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "GetTokenInformation returned a buffer smaller than TOKEN_USER",
+        ));
+    }
+    // SAFETY: `GetTokenInformation` succeeded with `TokenUser`, initializing a
+    // `TOKEN_USER` at the start of `buf`. `buf` is 8-byte aligned
+    // (`>= align_of::<TOKEN_USER>()`) and at least `size_of::<TOKEN_USER>()`
+    // bytes long, and stays alive while `Sid::copy_from_raw` copies out
+    // `user.User.Sid`.
+    let user = unsafe { &*buf.as_ptr().cast::<TOKEN_USER>() };
+    Sid::copy_from_raw(user.User.Sid)
+}
+
 /// Returns the user SID of the current process access token.
 pub(crate) fn current_process_sid() -> io::Result<Sid> {
     let token = OwnedHandle::open_current_process_token(TOKEN_QUERY)?;
+    // `TOKEN_USER` plus a max-size SID fits well inside 128 bytes, so trying
+    // an 8-byte-aligned stack buffer first completes in one Win32 call on the
+    // common path without heap allocation.
+    let mut stack_buf = [0u64; 16];
+    let stack_bytes = u32::try_from(size_of_val(&stack_buf))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "token buffer length overflow"))?;
     let mut needed: u32 = 0;
+
+    // SAFETY: `token.as_raw()` is an open token handle with `TOKEN_QUERY`.
+    // `stack_buf` is 8-byte aligned and holds `stack_bytes` writable bytes.
+    // `needed` is a valid writable `u32` out-parameter.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw(),
+            TokenUser,
+            stack_buf.as_mut_ptr().cast(),
+            stack_bytes,
+            &mut needed,
+        )
+    };
+    if ok != 0 {
+        return token_user_sid_from_buf(&stack_buf);
+    }
+
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) || needed <= stack_bytes {
+        return Err(err);
+    }
 
     loop {
         let needed_usize = usize::try_from(needed).map_err(|_| {
@@ -193,33 +241,21 @@ pub(crate) fn current_process_sid() -> io::Result<Sid> {
         let buf_bytes = u32::try_from(buf_bytes_usize).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidData, "token buffer length overflow")
         })?;
-        let buf_ptr = if buf_bytes == 0 {
-            ptr::null_mut()
-        } else {
-            buf.as_mut_ptr().cast()
-        };
 
         // SAFETY: `token.as_raw()` is an open token handle with `TOKEN_QUERY`.
-        // `buf_ptr` is either null with `buf_bytes == 0` (to query the required
-        // size) or points to `buf_bytes` writable bytes in `buf`. `needed` is a
-        // valid writable `u32` out-parameter.
+        // `buf` holds `buf_bytes` writable bytes (`buf_bytes >= needed > 0`).
+        // `needed` is a valid writable `u32` out-parameter.
         let ok = unsafe {
-            GetTokenInformation(token.as_raw(), TokenUser, buf_ptr, buf_bytes, &mut needed)
+            GetTokenInformation(
+                token.as_raw(),
+                TokenUser,
+                buf.as_mut_ptr().cast(),
+                buf_bytes,
+                &mut needed,
+            )
         };
         if ok != 0 {
-            if buf_bytes_usize < size_of::<TOKEN_USER>() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "GetTokenInformation returned a buffer smaller than TOKEN_USER",
-                ));
-            }
-            // SAFETY: `GetTokenInformation` succeeded with `TokenUser`,
-            // initializing a `TOKEN_USER` at the start of `buf`. `buf` is
-            // 8-byte aligned (>= `align_of::<TOKEN_USER>()`) and at least
-            // `size_of::<TOKEN_USER>()` bytes long, and stays alive while
-            // `Sid::copy_from_raw` copies out `user.User.Sid`.
-            let user = unsafe { &*buf.as_ptr().cast::<TOKEN_USER>() };
-            return Sid::copy_from_raw(user.User.Sid);
+            return token_user_sid_from_buf(&buf);
         }
 
         let err = io::Error::last_os_error();
