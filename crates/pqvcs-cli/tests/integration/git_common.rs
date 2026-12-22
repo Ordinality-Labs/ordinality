@@ -30,7 +30,7 @@ mod tests {
 
     #[test]
     fn git_helpers_leave_m2_commands_working() {
-        let sor = Sor::new("git-scaffold");
+        let sor = Sor::shared("git-scaffold");
         init_git(&sor, "true");
         assert!(sor.work().join(".git").is_dir());
         let config = git(&sor, ["config", "--local", "--get", "core.autocrlf"]);
@@ -71,7 +71,7 @@ mod tests {
 
     #[test]
     fn git_colocate_records_the_first_sync_and_a_second_one_is_a_noop() {
-        let sor = Sor::new("git-colocate-live");
+        let sor = Sor::shared("git-colocate-live");
         let init = run_sor(&sor, &["init", "--no-git"]);
         assert!(init.status.success(), "{init:?}");
         assert!(!sor.work().join(".git").exists());
@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn git_sync_prepares_the_working_copy_and_reports() {
-        let sor = Sor::new("git-sync-live");
+        let sor = Sor::shared("git-sync-live");
         let init = run_sor(&sor, &["init"]);
         assert!(init.status.success(), "{init:?}");
         assert!(sor.work().join(".sor/git/config").is_file());
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn log_who_and_verify_do_not_run_the_bridge() {
-        let sor = Sor::new("git-readonly-commands");
+        let sor = Sor::shared("git-readonly-commands");
         let init = run_sor(&sor, &["init"]);
         assert!(init.status.success(), "{init:?}");
         assert!(sor.work().join(".sor/git/config").is_file());
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn two_sor_saves_do_not_drop_a_git_only_commit_from_main() {
-        let sor = Sor::new("git-commit-preserved");
+        let sor = Sor::shared("git-commit-preserved");
         let run_sor = |args: &[&str]| {
             let mut command = sor.command(args);
             isolate_git(&mut command, &sor);
@@ -263,7 +263,7 @@ mod tests {
 
     #[test]
     fn a_save_editing_a_reused_directory_keeps_its_git_only_paths() {
-        let sor = Sor::new("git-reused-foreign");
+        let sor = Sor::shared("git-reused-foreign");
         let init = run_sor(&sor, &["init"]);
         assert!(init.status.success(), "{init:?}");
         let ok = |out: Output| {
