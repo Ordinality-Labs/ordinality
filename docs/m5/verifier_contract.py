@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import socket
 import struct
 import sys
@@ -45,6 +46,16 @@ MAX_PATH_BYTES = 4_096
 MAX_PATH_SEGMENT_BYTES = 255
 MAX_NESTING = 32
 MAX_PROOF_PATH_NODES = 64
+
+_MAX_UINT64 = 18_446_744_073_709_551_615
+_JSON_NESTING_TOKEN_RE = re.compile(
+    rb'"(?:\\.|[^"\\])*(?:"|\\?$)|([\[\]{}])',
+    re.DOTALL,
+)
+_W3_WIRE_PATH_RE = re.compile(
+    rf"\A[A-Za-z0-9._-]{{1,{MAX_PATH_SEGMENT_BYTES}}}(?:/[A-Za-z0-9._-]{{1,{MAX_PATH_SEGMENT_BYTES}}})*\Z",
+    re.ASCII,
+)
 
 STRUCTURAL_EXCEPTIONS = (
     fixture_reader.FixtureError,
@@ -337,27 +348,33 @@ def json_nesting_depth(raw: bytes) -> int:
 
     depth = 0
     maximum = 0
-    in_string = False
-    escaped = False
-    for byte in raw:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif byte == 0x5C:
-                escaped = True
-            elif byte == 0x22:
-                in_string = False
+    for match in _JSON_NESTING_TOKEN_RE.finditer(raw):
+        token = match.group(1)
+        if token is None:
             continue
-        if byte == 0x22:
-            in_string = True
-        elif byte in (0x5B, 0x7B):
+        if token in (b"[", b"{"):
             depth += 1
-            maximum = max(maximum, depth)
-            if maximum > MAX_NESTING:
-                return maximum
-        elif byte in (0x5D, 0x7D) and depth:
+            if depth > maximum:
+                maximum = depth
+                if maximum > MAX_NESTING:
+                    return maximum
+        elif depth:
             depth -= 1
     return maximum
+
+
+def _has_lone_surrogate_str(value: str) -> bool:
+    return not value.isascii() and any(0xD800 <= ord(char) <= 0xDFFF for char in value)
+
+
+def _format_json_path(root: str, segments: list[str | int]) -> str:
+    parts = [root]
+    for segment in segments:
+        if isinstance(segment, int):
+            parts.append(f"[{segment}]")
+        else:
+            parts.append(f".{segment}")
+    return "".join(parts)
 
 
 def json_node_count(value: Any) -> int:
@@ -368,9 +385,10 @@ def json_node_count(value: Any) -> int:
         count += 1
         if count > MAX_FRAMED_ITEMS:
             return count
-        if isinstance(current, Mapping):
+        current_type = type(current)
+        if current_type is dict:
             stack.extend(current.values())
-        elif isinstance(current, list):
+        elif current_type is list:
             stack.extend(current)
     return count
 
@@ -379,32 +397,109 @@ def contains_lone_surrogate(value: Any) -> bool:
     stack = [value]
     while stack:
         current = stack.pop()
-        if isinstance(current, str):
-            if any(0xD800 <= ord(char) <= 0xDFFF for char in current):
+        current_type = type(current)
+        if current_type is str:
+            if not current.isascii() and _has_lone_surrogate_str(current):
                 return True
-        elif isinstance(current, Mapping):
-            stack.extend(current.keys())
+        elif current_type is dict:
+            for key in current:
+                if not key.isascii() and _has_lone_surrogate_str(key):
+                    return True
             stack.extend(current.values())
-        elif isinstance(current, list):
+        elif current_type is list:
             stack.extend(current)
     return False
 
 
 def validate_uint64_width(value: Any, path: str = "fixture") -> None:
-    if isinstance(value, bool):
-        return
-    if isinstance(value, int):
-        if value < 0 or value > 18_446_744_073_709_551_615:
-            raise fixture_reader.FixtureError(f"{path}: integer outside unsigned 64-bit width")
-        return
-    if isinstance(value, float):
-        raise fixture_reader.FixtureError(f"{path}: non-integer JSON number is not canonical")
-    if isinstance(value, Mapping):
-        for key, child in value.items():
-            validate_uint64_width(child, f"{path}.{key}")
-    elif isinstance(value, list):
-        for index, child in enumerate(value):
-            validate_uint64_width(child, f"{path}[{index}]")
+    segments: list[str | int] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, bool):
+            return
+        if isinstance(node, int):
+            if node < 0 or node > _MAX_UINT64:
+                raise fixture_reader.FixtureError(
+                    f"{_format_json_path(path, segments)}: integer outside unsigned 64-bit width"
+                )
+            return
+        if isinstance(node, float):
+            raise fixture_reader.FixtureError(
+                f"{_format_json_path(path, segments)}: non-integer JSON number is not canonical"
+            )
+        if isinstance(node, dict):
+            for key, child in node.items():
+                segments.append(key)
+                walk(child)
+                segments.pop()
+        elif isinstance(node, list):
+            for index, child in enumerate(node):
+                segments.append(index)
+                walk(child)
+                segments.pop()
+
+    walk(value)
+
+
+def _validate_json_tree(value: Any) -> None:
+    count = 1
+    has_number_error = False
+    stack: list[Any] = []
+    value_type = type(value)
+    if value_type is dict or value_type is list:
+        stack.append(value)
+    elif value_type is str:
+        if not value.isascii() and _has_lone_surrogate_str(value):
+            raise fixture_reader.FixtureError("fixture: string is not valid Unicode scalar data")
+    elif value_type is int:
+        if value < 0 or value > _MAX_UINT64:
+            has_number_error = True
+    elif value_type is float:
+        has_number_error = True
+
+    while stack:
+        current = stack.pop()
+        if type(current) is dict:
+            for key, child in current.items():
+                if not key.isascii() and _has_lone_surrogate_str(key):
+                    raise fixture_reader.FixtureError("fixture: string is not valid Unicode scalar data")
+                count += 1
+                if count > MAX_FRAMED_ITEMS:
+                    if contains_lone_surrogate(value):
+                        raise fixture_reader.FixtureError("fixture: string is not valid Unicode scalar data")
+                    raise fixture_reader.FixtureError("fixture: JSON item count exceeds M4 framed-item bound")
+                child_type = type(child)
+                if child_type is str:
+                    if not child.isascii() and _has_lone_surrogate_str(child):
+                        raise fixture_reader.FixtureError("fixture: string is not valid Unicode scalar data")
+                elif child_type is int:
+                    if not has_number_error and (child < 0 or child > _MAX_UINT64):
+                        has_number_error = True
+                elif child_type is dict or child_type is list:
+                    stack.append(child)
+                elif child_type is float:
+                    has_number_error = True
+        else:
+            count += len(current)
+            if count > MAX_FRAMED_ITEMS:
+                if contains_lone_surrogate(value):
+                    raise fixture_reader.FixtureError("fixture: string is not valid Unicode scalar data")
+                raise fixture_reader.FixtureError("fixture: JSON item count exceeds M4 framed-item bound")
+            for child in current:
+                child_type = type(child)
+                if child_type is str:
+                    if not child.isascii() and _has_lone_surrogate_str(child):
+                        raise fixture_reader.FixtureError("fixture: string is not valid Unicode scalar data")
+                elif child_type is int:
+                    if not has_number_error and (child < 0 or child > _MAX_UINT64):
+                        has_number_error = True
+                elif child_type is dict or child_type is list:
+                    stack.append(child)
+                elif child_type is float:
+                    has_number_error = True
+
+    if has_number_error:
+        validate_uint64_width(value)
 
 
 def load_fixture_bytes(raw: bytes) -> dict[str, Any]:
@@ -432,13 +527,9 @@ def load_fixture_bytes(raw: bytes) -> dict[str, Any]:
         raise
     if raw != fixture_reader.canonical_json(data):
         raise fixture_reader.FixtureError("fixture: fixture bytes are not deterministic canonical JSON")
-    if contains_lone_surrogate(data):
-        raise fixture_reader.FixtureError("fixture: string is not valid Unicode scalar data")
-    if json_node_count(data) > MAX_FRAMED_ITEMS:
-        raise fixture_reader.FixtureError("fixture: JSON item count exceeds M4 framed-item bound")
-    validate_uint64_width(data)
+    _validate_json_tree(data)
     bundle = data.get("bundle")
-    if isinstance(bundle, Mapping):
+    if isinstance(bundle, dict):
         try:
             over_budget = validate_adapter_budgets(bundle)
         except (AttributeError, KeyError, TypeError):
@@ -462,23 +553,21 @@ def require_hex_list(values: Any, path: str, byte_len: int) -> None:
         fixture_reader.require_hex(item, f"{path}[]", byte_len)
 
 
-def validate_wire_paths(values: Any, path: str) -> None:
-    fixture_reader.validate_paths(values, path)
+def validate_wire_paths(
+    values: Any,
+    path: str,
+    *,
+    already_validated_paths: bool = False,
+) -> None:
+    if not already_validated_paths:
+        fixture_reader.validate_paths(values, path)
+    wire_match = _W3_WIRE_PATH_RE.match
     for index, item in enumerate(values):
-        encoded = item.encode("utf-8")
-        valid = bool(encoded) and len(encoded) <= MAX_PATH_BYTES
-        if valid:
-            valid = all(
-                segment
-                and len(segment) <= MAX_PATH_SEGMENT_BYTES
-                and segment not in (b".", b"..")
-                and all(
-                    48 <= byte <= 57 or 65 <= byte <= 90 or 97 <= byte <= 122 or byte in b"._-"
-                    for byte in segment
-                )
-                for segment in encoded.split(b"/")
-            )
-        if not valid:
+        if (
+            len(item) > MAX_PATH_BYTES
+            or wire_match(item) is None
+            or ("." in item and any(segment in (".", "..") for segment in item.split("/")))
+        ):
             raise fixture_reader.FixtureError(f"{path}[{index}]: not a canonical W3 wire path")
 
 
@@ -493,8 +582,16 @@ def validate_fixture_details(bundle: Mapping[str, Any]) -> None:
     warrant = bundle["warrant"]
     fixture_reader.require_text(warrant["branchOrTarget"], "fixture.warrant.branchOrTarget")
     fixture_reader.require_text(warrant["action"], "fixture.warrant.action")
-    validate_wire_paths(bundle["proposal"]["paths"], "fixture.proposal.paths")
-    validate_wire_paths(warrant["paths"], "fixture.warrant.paths")
+    validate_wire_paths(
+        bundle["proposal"]["paths"],
+        "fixture.proposal.paths",
+        already_validated_paths=True,
+    )
+    validate_wire_paths(
+        warrant["paths"],
+        "fixture.warrant.paths",
+        already_validated_paths=True,
+    )
 
     fixture_reader.require_text(bundle["authorization"]["decision"], "fixture.authorization.decision")
     if not isinstance(bundle["authorization"]["reasonSet"], list):

@@ -22,13 +22,25 @@ AUTOMATION_DIR = Path(__file__).resolve().parent
 
 EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".mergify.yml": ("test_required_checks",),
-    ".github/workflows/gitleaks.yml": ("test_required_checks",),
-    ".github/workflows/privacy-guard.yml": ("test_required_checks",),
+    ".github/workflows/gitleaks.yml": (
+        "test_required_checks",
+        "test_workflow_concurrency",
+    ),
+    ".github/workflows/privacy-guard.yml": (
+        "test_required_checks",
+        "test_workflow_concurrency",
+    ),
     ".github/workflows/ruleset-drift.yml": ("test_required_checks",),
+    ".github/workflows/repro.yml": ("test_workflow_concurrency",),
+    ".github/workflows/bencher.yml": ("test_workflow_concurrency",),
     "scripts/automation/ruleset_sync.py": ("test_required_checks",),
     ".github/workflows/codeql.yml": ("test_ci_scope",),
     ".github/codeql/codeql-config.yml": ("test_ci_scope",),
-    ".github/workflows/check.yml": ("test_ci_scope", "test_required_checks"),
+    ".github/workflows/check.yml": (
+        "test_ci_scope",
+        "test_required_checks",
+        "test_workflow_concurrency",
+    ),
     "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks"),
     "scripts/cargo-env.sh": ("test_githooks",),
     "scripts/check-action-pins.py": ("test_githooks",),
@@ -46,6 +58,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (".githooks/", ("test_githooks",)),
+    ("scripts/ci-runner/", ("test_ci_runner",)),
 )
 
 

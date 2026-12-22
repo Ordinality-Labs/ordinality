@@ -1,0 +1,42 @@
+name: Feature request
+description: Suggest an improvement or capability for Ordinality
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Early developer preview:** Ordinality is a local-first early developer
+        preview with no server, daemon, or multi-user landing service. File
+        formats are drafts and are not frozen, and no FIPS validation, CNSA 2.0
+        compliance, hardware-backed keys, or cryptographic certification is
+        claimed.
+
+        For general questions or open-ended preview feedback, please use
+        [GitHub Discussions](https://github.com/danielrwhitaker/ordinality/discussions).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or evaluation gap does this request address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the behavior, CLI surface, or documentation change you would like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative designs you considered.
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Preview scope acknowledgement
+      options:
+        - label: I understand Ordinality is a local-first early developer preview with draft (unfrozen) file formats.
+          required: true
