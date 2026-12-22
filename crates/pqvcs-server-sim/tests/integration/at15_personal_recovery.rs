@@ -35,14 +35,7 @@ const LOST: [u8; 16] = [0x11; 16];
 const SAFE: [u8; 16] = [0x22; 16];
 const CLEAN: [u8; 16] = [0x33; 16];
 
-fn typed(key: &KeyPair) -> Vec<u8> {
-    let mut out = Vec::new();
-    for bytes in [key.alg().id(), key.public().encode().as_slice()] {
-        out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-        out.extend_from_slice(bytes);
-    }
-    out
-}
+use crate::common::encoding::typed_keypair as typed;
 
 fn id(key: &KeyPair) -> [u8; 48] {
     *key.key_id().as_bytes()
