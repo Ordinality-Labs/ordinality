@@ -21,6 +21,7 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+mod cli;
 pub mod commands;
 pub mod display;
 pub(crate) mod env;
@@ -47,4 +48,5 @@ pub mod wc;
 #[cfg(windows)]
 mod windows_owner;
 
+pub use cli::run_binary;
 pub use error::CliError;
