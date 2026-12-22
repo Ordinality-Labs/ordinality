@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 
 use pqvcs_server_core::change_proof::canonical_policy_digest;
 use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    LocalEnrollmentPin, RetentionTerms, TransferChoices, TransferKind,
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, LocalEnrollmentPin, RetentionTerms,
+    TransferChoices, TransferKind,
 };
 use pqvcs_server_core::hosted_scope::{
     ExportSelection, HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
@@ -28,26 +28,7 @@ fn digest(fill: u8) -> [u8; 48] {
     [fill; 48]
 }
 
-fn repository(repo: u8) -> HostedRepositoryIdentity {
-    HostedRepositoryIdentity::new(
-        [repo; 16],
-        1,
-        b"sha384".to_vec(),
-        b"pqvcs-profile-strict-v1".to_vec(),
-    )
-    .unwrap()
-}
-
-fn scope(team: u8, repo: u8) -> HostedScope {
-    HostedScope::new(
-        [team; 16],
-        repository(repo),
-        [team.wrapping_add(30); 16],
-        [repo.wrapping_add(60); 16],
-        b"refs/heads/main".to_vec(),
-    )
-    .unwrap()
-}
+use crate::common::hosted::{admin_grants, scope};
 
 fn preview(scope: &HostedScope) -> EnrollmentPreview {
     EnrollmentPreview::new(
@@ -103,14 +84,6 @@ fn client_grants(publisher: bool) -> BTreeSet<HostedGrant> {
         grants.insert(HostedGrant::PolicyPublisher);
     }
     grants
-}
-
-fn admin_grants() -> BTreeSet<HostedGrant> {
-    BTreeSet::from([
-        HostedGrant::EnrolledReader,
-        HostedGrant::RetentionAdministrator,
-        HostedGrant::AuditReader,
-    ])
 }
 
 fn enroll(
