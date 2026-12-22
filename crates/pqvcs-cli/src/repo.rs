@@ -974,7 +974,7 @@ impl<S: PartialEq> LazyAdminCache<S> {
         owner: &S,
         user: &S,
         get_administrators: impl FnOnce() -> io::Result<S>,
-        get_admin_member: impl FnOnce() -> io::Result<bool>,
+        get_admin_member: impl FnOnce(&S) -> io::Result<bool>,
     ) -> io::Result<bool> {
         if owner == user {
             return Ok(true);
@@ -989,7 +989,7 @@ impl<S: PartialEq> LazyAdminCache<S> {
         }
         let mut queried = None;
         let trusted = owner_is_trusted(false, is_admin, || {
-            let member = get_admin_member()?;
+            let member = get_admin_member(administrators)?;
             queried = Some(member);
             Ok(member)
         })?;
@@ -1005,7 +1005,7 @@ fn builtin_administrators_sid() -> io::Result<crate::windows_owner::Sid> {
     crate::windows_owner::builtin_administrators_sid()
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn current_token_is_admin_member() -> io::Result<bool> {
     crate::windows_owner::current_token_is_admin_member()
 }
@@ -1054,7 +1054,7 @@ impl WindowsOwnerChecker {
                 &owner,
                 &self.user,
                 builtin_administrators_sid,
-                current_token_is_admin_member,
+                crate::windows_owner::current_token_is_member_of,
             )
             .map_err(|e| io_err(path, e))?;
         if !trusted {

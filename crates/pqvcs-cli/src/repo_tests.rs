@@ -96,6 +96,87 @@ fn windows_owner_rule_accepts_exact_user_or_enabled_admin_only() {
     assert_eq!(error.kind(), io::ErrorKind::Other);
 }
 
+#[test]
+fn cached_owner_check_evaluates_admin_membership_at_most_once() {
+    use std::cell::Cell;
+
+    let calls = Cell::new(0);
+    let mut cache = LazyAdminCache::new();
+
+    // User-owned and untrusted entries never query token membership.
+    assert!(cache
+        .is_trusted(&"user", &"user", || Ok("admins"), |_| unreachable!())
+        .unwrap());
+    assert!(!cache
+        .is_trusted(&"other", &"user", || Ok("admins"), |_| unreachable!())
+        .unwrap());
+    assert_eq!(calls.get(), 0);
+
+    // Multiple Administrators-owned entries (e.g. .ord, config, lock, oplog)
+    // evaluate admin membership only once per checker instance and reuse the
+    // cached Administrators SID.
+    for _ in 0..4 {
+        assert!(cache
+            .is_trusted(
+                &"admins",
+                &"user",
+                || unreachable!("administrators SID already cached"),
+                |sid| {
+                    assert_eq!(*sid, "admins");
+                    calls.set(calls.get() + 1);
+                    Ok(true)
+                },
+            )
+            .unwrap());
+    }
+    assert_eq!(calls.get(), 1);
+    assert!(!cache
+        .is_trusted(&"other", &"user", || unreachable!(), |_| unreachable!())
+        .unwrap());
+    assert_eq!(calls.get(), 1);
+
+    // Negative membership result is also cached per checker instance.
+    let non_admin_calls = Cell::new(0);
+    let mut non_admin = LazyAdminCache::new();
+    for _ in 0..4 {
+        assert!(!non_admin
+            .is_trusted(
+                &"admins",
+                &"user",
+                || Ok("admins"),
+                |sid| {
+                    assert_eq!(*sid, "admins");
+                    non_admin_calls.set(non_admin_calls.get() + 1);
+                    Ok(false)
+                },
+            )
+            .unwrap());
+    }
+    assert_eq!(non_admin_calls.get(), 1);
+
+    // Token probe errors are propagated and not cached.
+    let err_calls = Cell::new(0);
+    let mut failing = LazyAdminCache::new();
+    for _ in 0..2 {
+        assert_eq!(
+            failing
+                .is_trusted(
+                    &"admins",
+                    &"user",
+                    || Ok("admins"),
+                    |_| {
+                        err_calls.set(err_calls.get() + 1);
+                        Err(io::Error::other("token query failed"))
+                    },
+                )
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Other
+        );
+    }
+    assert_eq!(err_calls.get(), 2);
+}
+
 #[cfg(unix)]
 #[test]
 fn discovery_refuses_a_parent_repository_owned_by_another_user() {
@@ -415,7 +496,7 @@ fn lazy_admin_cache_skips_admin_sid_for_user_and_reuses_it_across_paths() {
                     admin_sid_calls.set(admin_sid_calls.get() + 1);
                     Ok("admins")
                 },
-                || {
+                |_| {
                     member_calls.set(member_calls.get() + 1);
                     Ok(true)
                 },
@@ -438,7 +519,8 @@ fn lazy_admin_cache_skips_admin_sid_for_user_and_reuses_it_across_paths() {
                     admin_sid_calls.set(admin_sid_calls.get() + 1);
                     Ok("admins")
                 },
-                || {
+                |sid| {
+                    assert_eq!(*sid, "admins");
                     member_calls.set(member_calls.get() + 1);
                     Ok(true)
                 },
@@ -464,7 +546,7 @@ fn lazy_admin_cache_skips_admin_sid_for_user_and_reuses_it_across_paths() {
                 admin_sid_calls.set(admin_sid_calls.get() + 1);
                 Ok("admins")
             },
-            || {
+            |_| {
                 member_calls.set(member_calls.get() + 1);
                 Ok(true)
             },

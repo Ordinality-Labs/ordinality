@@ -240,7 +240,7 @@ class CiRunnerShellSyntaxTest(unittest.TestCase):
         for script in (RUN_SH, ENTRYPOINT_SH, WARM_CACHE_SH):
             with self.subTest(script=script.name):
                 proc = subprocess.run(
-                    ["bash", "-n", str(script)],
+                    [shutil.which("bash"), "-n", script.as_posix()],
                     capture_output=True,
                     text=True,
                 )
