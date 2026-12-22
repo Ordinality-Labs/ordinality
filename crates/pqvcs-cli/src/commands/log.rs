@@ -1674,7 +1674,9 @@ fn civil(ms: u64) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "log_tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[path = "log_git_tests.rs"]
 mod git_tests;
