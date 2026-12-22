@@ -1,5 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use pqvcs_hosted_net::{
     CancellationToken, Deadline, HostedRequest, HostedResponse, HostedTransport,
@@ -28,31 +28,17 @@ use pqvcs_server_core::rec_codec::put_b;
 use serde_json::{json, Value};
 
 use super::common::{
-    array, case_wire_scope, digest_text, endpoint_for_logical, endpoint_socket, error,
-    perform_channel_probe, probe_postgres, profile_identity_digest, sha384, string, tls_client,
-    topology_refs, validate_binding_endpoint_pin, validate_positive_endpoint_record, CaseExecution,
-    ChannelObservation, PostgresObservation, RuntimeConfig, TlsClientBinding,
+    build_assertion_details, build_case_execution, case_wire_scope, digest_text,
+    endpoint_for_logical, endpoint_socket, error, find_binding, now_ms, probe_postgres,
+    probe_topology_channels, require_live_runtime, sha384, string, tls_client, topology_refs,
+    validate_backup_custody_separation, validate_binding_endpoint_pin,
+    validate_positive_endpoint_record, CaseExecution, RuntimeConfig,
 };
 use super::unsupported;
 
-const BACKUP_CUSTODY_LOGICAL_ID: &str = "BACKUP-CUSTODY-01";
 const TELEMETRY_LOGICAL_ID: &str = "TELEMETRY-01";
 const SEV1_BUDGET: Duration = Duration::from_secs(5 * 60);
 const SEV2_BUDGET: Duration = Duration::from_secs(15 * 60);
-
-fn require_live_runtime(runtime: &RuntimeConfig) -> Result<(), String> {
-    if runtime.postgres.is_none()
-        || runtime.scope.is_none()
-        || runtime.core_scope.is_none()
-        || runtime.client_bindings.is_empty()
-    {
-        return error(
-            "ERR_M8_ADAPTER_PREREQUISITE",
-            "live incident execution requires postgres, hosted scope, core scope, and TLS client bindings",
-        );
-    }
-    Ok(())
-}
 
 fn ensure_within_budget(
     deadline: Instant,
@@ -66,91 +52,6 @@ fn ensure_within_budget(
         );
     }
     Ok(())
-}
-
-fn validate_distinct_endpoint_identities(request: &Value, refs: &[String]) -> Result<(), String> {
-    let mut endpoint_identities = BTreeSet::new();
-    for logical in refs {
-        if !endpoint_identities.insert(profile_identity_digest(request, logical)?) {
-            return error(
-                "ERR_M8_ADAPTER_CASE",
-                "endpoint identities are not distinct across the pinned topology",
-            );
-        }
-    }
-    Ok(())
-}
-
-fn validate_backup_custody_separation(request: &Value, refs: &[String]) -> Result<(), String> {
-    if !refs
-        .iter()
-        .any(|logical| logical == BACKUP_CUSTODY_LOGICAL_ID)
-    {
-        return error(
-            "ERR_M8_ADAPTER_CASE",
-            "incident case must include BACKUP-CUSTODY-01 in topologyRefs",
-        );
-    }
-    validate_distinct_endpoint_identities(request, refs)?;
-    let custody_digest = profile_identity_digest(request, BACKUP_CUSTODY_LOGICAL_ID)?;
-    for logical in refs {
-        if logical == BACKUP_CUSTODY_LOGICAL_ID {
-            continue;
-        }
-        if profile_identity_digest(request, logical)? == custody_digest {
-            return error(
-                "ERR_M8_ADAPTER_CASE",
-                format!(
-                    "{BACKUP_CUSTODY_LOGICAL_ID} endpoint identity is not separate from {logical}"
-                ),
-            );
-        }
-    }
-    Ok(())
-}
-
-fn find_binding<'a>(
-    runtime: &'a RuntimeConfig,
-    logical_id: &str,
-) -> Result<&'a TlsClientBinding, String> {
-    runtime
-        .client_bindings
-        .iter()
-        .find(|binding| binding.logical_id == logical_id && !binding.negative_control)
-        .ok_or_else(|| {
-            format!("ERR_M8_ADAPTER_PREREQUISITE: no pinned client TLS binding for {logical_id}")
-        })
-}
-
-fn probe_topology_channels(
-    runtime: &RuntimeConfig,
-    request: &Value,
-    case_id: &str,
-    refs: &[String],
-) -> Result<Vec<ChannelObservation>, String> {
-    let mut channels = Vec::new();
-    for logical in refs {
-        if logical == "STORE-PG-01" {
-            continue;
-        }
-        let binding = find_binding(runtime, logical)?;
-        channels.push(perform_channel_probe(runtime, request, case_id, binding)?);
-    }
-    if channels.is_empty() {
-        return error(
-            "ERR_M8_ADAPTER_CASE",
-            "incident case selected no TLS channel",
-        );
-    }
-    Ok(channels)
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(1_700_000_000_000)
-        .max(1)
 }
 
 fn send_telemetry_action(
@@ -315,77 +216,6 @@ fn synthetic_on_call_schedule() -> Result<OnCallSchedule, String> {
         .map_err(|err| format!("ERR_M8_ADAPTER_CASE: on-call schedule failed: {err}"))
 }
 
-fn unsupported_assertion(id: &str) -> Result<BTreeMap<String, String>, String> {
-    error(
-        "ERR_M8_ADAPTER_UNSUPPORTED",
-        format!("no real incident execution is registered for assertion {id}"),
-    )
-}
-
-fn build_assertion_details(
-    case: &Value,
-    known: &BTreeMap<&'static str, String>,
-) -> Result<BTreeMap<String, String>, String> {
-    let mut details = BTreeMap::new();
-    for assertion in array(case, "assertions", "$.cases")? {
-        let id = string(assertion, "id", "$.cases.assertions[]")?;
-        let Some(detail) = known.get(id.as_str()) else {
-            return unsupported_assertion(&id);
-        };
-        details.insert(id, detail.clone());
-    }
-    Ok(details)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_case_execution(
-    before_pg: &PostgresObservation,
-    after_pg: &PostgresObservation,
-    channels: &[ChannelObservation],
-    durable_effect_count: u64,
-    assertion_details: BTreeMap<String, String>,
-    extra_evidence: Vec<Value>,
-    custody_sequences: Vec<String>,
-    faults_injected: Vec<String>,
-) -> CaseExecution {
-    let mut evidence_refs = vec![
-        json!({"kind": "postgresql-authoritative-reread", "digest": before_pg.resolution_digest}),
-        json!({"kind": "postgresql-authoritative-reread", "digest": after_pg.resolution_digest}),
-        json!({"kind": "postgresql-tls-endpoint-record", "digest": before_pg.tls_endpoint_digest}),
-        json!({"kind": "postgresql-tls-session-record", "digest": before_pg.tls_session_digest}),
-    ];
-    evidence_refs.extend(extra_evidence);
-    let mut authoritative_rereads = vec![
-        json!({"subjectDigest": before_pg.resolution_digest, "freshConnection": true}),
-        json!({"subjectDigest": after_pg.resolution_digest, "freshConnection": true}),
-    ];
-    for ch in channels {
-        evidence_refs
-            .push(json!({"kind": "tls-endpoint-record", "digest": ch.endpoint_record_digest}));
-        evidence_refs.push(json!({"kind": "application-reread", "digest": ch.response_digest}));
-        authoritative_rereads
-            .push(json!({"subjectDigest": ch.response_digest, "freshConnection": true}));
-    }
-    CaseExecution {
-        before_state_digest: before_pg.state_digest.clone(),
-        after_state_digest: after_pg.state_digest.clone(),
-        durable_effect_count,
-        assertion_details,
-        evidence_refs,
-        authoritative_rereads,
-        database_sequences: vec![
-            format!("pg-before:{}", before_pg.resolution_digest),
-            format!("pg-after:{}", after_pg.resolution_digest),
-        ],
-        custody_sequences,
-        state_before_after: vec![
-            before_pg.state_digest.clone(),
-            after_pg.state_digest.clone(),
-        ],
-        faults_injected,
-    }
-}
-
 fn execute_inc_001(
     case: &Value,
     request: &Value,
@@ -393,14 +223,14 @@ fn execute_inc_001(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let run_id = string(request, "runId", "$")?;
-    require_live_runtime(runtime)?;
+    require_live_runtime(runtime, "incident")?;
     let start = Instant::now();
     let deadline = start + SEV1_BUDGET;
     let refs = topology_refs(case)?;
-    validate_backup_custody_separation(request, &refs)?;
+    validate_backup_custody_separation(request, &refs, "incident")?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
     ensure_within_budget(deadline, "SEV1 (5m)", &case_id)?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "incident")?;
     ensure_within_budget(deadline, "SEV1 (5m)", &case_id)?;
 
     let scope = sha384(format!("m8-inc-001\0{run_id}").as_bytes());
@@ -489,7 +319,7 @@ fn execute_inc_001(
         "effect-accounting",
         "exactly one SEV1 containment and zero unsafe effects".to_owned(),
     );
-    let assertion_details = build_assertion_details(case, &known)?;
+    let assertion_details = build_assertion_details(case, &known, "incident")?;
 
     Ok(build_case_execution(
         &before_pg,
@@ -502,6 +332,7 @@ fn execute_inc_001(
             json!({"kind": "telemetry-audit", "digest": audit_d}),
             json!({"kind": "telemetry-checkpoint", "digest": cp_d}),
         ],
+        Vec::new(),
         vec![format!("sev1-containment:{audit_d}")],
         vec![
             "sev1-late-acknowledgement".to_owned(),
@@ -517,14 +348,14 @@ fn execute_inc_002(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let run_id = string(request, "runId", "$")?;
-    require_live_runtime(runtime)?;
+    require_live_runtime(runtime, "incident")?;
     let start = Instant::now();
     let deadline = start + SEV2_BUDGET;
     let refs = topology_refs(case)?;
-    validate_backup_custody_separation(request, &refs)?;
+    validate_backup_custody_separation(request, &refs, "incident")?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
     ensure_within_budget(deadline, "SEV2 (15m)", &case_id)?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "incident")?;
     ensure_within_budget(deadline, "SEV2 (15m)", &case_id)?;
 
     let scope = sha384(format!("m8-inc-002\0{run_id}").as_bytes());
@@ -591,7 +422,7 @@ fn execute_inc_002(
         "effect-accounting",
         "exactly one SEV2 containment and one safe-exit control".to_owned(),
     );
-    let assertion_details = build_assertion_details(case, &known)?;
+    let assertion_details = build_assertion_details(case, &known, "incident")?;
 
     Ok(build_case_execution(
         &before_pg,
@@ -604,6 +435,7 @@ fn execute_inc_002(
             json!({"kind": "telemetry-audit", "digest": audit_d}),
             json!({"kind": "telemetry-checkpoint", "digest": cp_d}),
         ],
+        Vec::new(),
         vec![format!("sev2-containment:{audit_d}")],
         vec![
             "sev2-exit-blocked".to_owned(),
@@ -619,11 +451,11 @@ fn execute_inc_003(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let run_id = string(request, "runId", "$")?;
-    require_live_runtime(runtime)?;
+    require_live_runtime(runtime, "incident")?;
     let refs = topology_refs(case)?;
-    validate_backup_custody_separation(request, &refs)?;
+    validate_backup_custody_separation(request, &refs, "incident")?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "incident")?;
 
     let scope = sha384(format!("m8-inc-003\0{run_id}").as_bytes());
     let readiness_audit_loss = evaluate_readiness(ReadinessProbe {
@@ -700,7 +532,7 @@ fn execute_inc_003(
         "effect-accounting",
         "zero acknowledged mutations during audit loss".to_owned(),
     );
-    let assertion_details = build_assertion_details(case, &known)?;
+    let assertion_details = build_assertion_details(case, &known, "incident")?;
 
     Ok(build_case_execution(
         &before_pg,
@@ -714,6 +546,7 @@ fn execute_inc_003(
             json!({"kind": "telemetry-audit", "digest": audit_d}),
             json!({"kind": "telemetry-checkpoint", "digest": cp_d}),
         ],
+        Vec::new(),
         vec![format!("audit-telemetry-split:{audit_d}")],
         vec![
             "audit-loss-write".to_owned(),
@@ -729,11 +562,11 @@ fn execute_inc_004(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let run_id = string(request, "runId", "$")?;
-    require_live_runtime(runtime)?;
+    require_live_runtime(runtime, "incident")?;
     let refs = topology_refs(case)?;
-    validate_backup_custody_separation(request, &refs)?;
+    validate_backup_custody_separation(request, &refs, "incident")?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "incident")?;
 
     let scope = sha384(format!("m8-inc-004\0{run_id}").as_bytes());
     let inc_digest = sha384(b"m8-inc-004-disclosure");
@@ -800,7 +633,7 @@ fn execute_inc_004(
         "effect-accounting",
         "exactly one contained incident and zero secret canary matches".to_owned(),
     );
-    let assertion_details = build_assertion_details(case, &known)?;
+    let assertion_details = build_assertion_details(case, &known, "incident")?;
 
     Ok(build_case_execution(
         &before_pg,
@@ -813,6 +646,7 @@ fn execute_inc_004(
             json!({"kind": "telemetry-audit", "digest": audit_d}),
             json!({"kind": "telemetry-checkpoint", "digest": cp_d}),
         ],
+        Vec::new(),
         vec![format!("disclosure-checkpoint:{cp_d}")],
         vec![
             "secret-canary-in-sink".to_owned(),
@@ -828,11 +662,11 @@ fn execute_inc_005(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let run_id = string(request, "runId", "$")?;
-    require_live_runtime(runtime)?;
+    require_live_runtime(runtime, "incident")?;
     let refs = topology_refs(case)?;
-    validate_backup_custody_separation(request, &refs)?;
+    validate_backup_custody_separation(request, &refs, "incident")?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "incident")?;
 
     let scope = sha384(format!("m8-inc-005\0{run_id}").as_bytes());
     let inc_digest = sha384(b"m8-inc-005-halt");
@@ -906,7 +740,7 @@ fn execute_inc_005(
         "effect-accounting",
         "zero promotion effects until dual approval".to_owned(),
     );
-    let assertion_details = build_assertion_details(case, &known)?;
+    let assertion_details = build_assertion_details(case, &known, "incident")?;
 
     Ok(build_case_execution(
         &before_pg,
@@ -919,6 +753,7 @@ fn execute_inc_005(
             json!({"kind": "telemetry-audit", "digest": audit_d}),
             json!({"kind": "telemetry-checkpoint", "digest": cp_d}),
         ],
+        Vec::new(),
         vec![format!("halt-promotion:{audit_d}")],
         vec![
             "single-approval-promotion".to_owned(),
@@ -948,18 +783,11 @@ pub(crate) fn execute(
 mod tests {
     use serde_json::json;
 
+    use super::super::common::unsupported_assertion;
+    use super::super::test_support::{
+        digest, empty_runtime, request_with_four_pins as request_with_pins,
+    };
     use super::*;
-
-    fn empty_runtime() -> RuntimeConfig {
-        RuntimeConfig {
-            services: Vec::new(),
-            scope: None,
-            core_scope: None,
-            postgres: None,
-            client_bindings: Vec::new(),
-            revoked_worker_binding_id: None,
-        }
-    }
 
     fn test_case(case_id: &str) -> Value {
         json!({
@@ -969,27 +797,6 @@ mod tests {
             "assertions": [
                 {"id": "positive-exact-effect", "expect": "exact positive effect"}
             ]
-        })
-    }
-
-    fn digest(byte: char) -> String {
-        format!(
-            "sha384:{}",
-            std::iter::repeat_n(byte, 96).collect::<String>()
-        )
-    }
-
-    fn request_with_pins(hosted: &str, pg: &str, custody: &str, telemetry: &str) -> Value {
-        json!({
-            "runId": "test-run-1",
-            "profile": {
-                "endpointPins": [
-                    {"logicalId": "SVC-HOSTED-01", "identityDigest": hosted},
-                    {"logicalId": "STORE-PG-01", "identityDigest": pg},
-                    {"logicalId": "BACKUP-CUSTODY-01", "identityDigest": custody},
-                    {"logicalId": "TELEMETRY-01", "identityDigest": telemetry}
-                ]
-            }
         })
     }
 
@@ -1023,7 +830,7 @@ mod tests {
         assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
         assert!(err.contains("M8Q-INC-999"));
 
-        let err = unsupported_assertion("unknown-assertion-id")
+        let err = unsupported_assertion("incident", "unknown-assertion-id")
             .expect_err("unknown assertion must fail closed");
         assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
     }
@@ -1054,17 +861,17 @@ mod tests {
             "TELEMETRY-01".to_owned(),
         ];
         let distinct = request_with_pins(&digest('a'), &digest('b'), &digest('c'), &digest('d'));
-        validate_backup_custody_separation(&distinct, &refs)
+        validate_backup_custody_separation(&distinct, &refs, "incident")
             .expect("distinct BACKUP-CUSTODY-01 identity must pass");
 
         let shared_with_telemetry =
             request_with_pins(&digest('a'), &digest('b'), &digest('c'), &digest('c'));
-        let err = validate_backup_custody_separation(&shared_with_telemetry, &refs)
+        let err = validate_backup_custody_separation(&shared_with_telemetry, &refs, "incident")
             .expect_err("shared BACKUP-CUSTODY-01 identity must fail");
         assert!(err.starts_with("ERR_M8_ADAPTER_CASE"));
 
         let missing_custody_refs = vec!["SVC-HOSTED-01".to_owned(), "STORE-PG-01".to_owned()];
-        let err = validate_backup_custody_separation(&distinct, &missing_custody_refs)
+        let err = validate_backup_custody_separation(&distinct, &missing_custody_refs, "incident")
             .expect_err("missing BACKUP-CUSTODY-01 must fail");
         assert!(err.starts_with("ERR_M8_ADAPTER_CASE"));
         assert!(err.contains("BACKUP-CUSTODY-01"));

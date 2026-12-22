@@ -3,179 +3,16 @@
 use std::fs;
 use std::process::Output;
 
-use pqvcs_cli::keys::{delegation_path, Signer};
-use pqvcs_cli::ops::{record, OpIndex};
+use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-use pqvcs_kernel::crypto::{default_composite_algorithm, KeyPair, Profile};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
-use pqvcs_kernel::object::Blob;
-use pqvcs_kernel::record::{
-    op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord, StoredRecord,
-};
-use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::{device_entry_name, KeyStore};
+use pqvcs_kernel::history::{ChangeId, EntryKind};
+use pqvcs_kernel::record::op_type;
 
-use crate::common::Sor;
+use crate::common::fixture::{Built, By};
 
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
-
-#[derive(Clone, Copy)]
-enum By {
-    You,
-    Other,
-    Agent(usize),
-}
-
-struct Built {
-    sor: Sor,
-    repo: Repo,
-    idx: OpIndex,
-    you: Signer,
-    other: Signer,
-    agents: Vec<Signer>,
-}
-
-impl Built {
-    fn new(name: &str) -> Self {
-        let sor = Sor::new(name);
-        let repo = Repo::init(&sor.work(), ALG, Profile::Default).unwrap();
-        let (idx, _) = OpIndex::open(&repo).unwrap();
-        let key_dir = sor.key_dir();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let alg = default_composite_algorithm();
-        let (secret, _) = KeyStore::file(key_dir)
-            .load_or_create(device_entry_name(alg), Profile::Default)
-            .unwrap();
-        let you = Signer::Device(secret.key_pair().unwrap());
-        let other = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
-        Self {
-            sor,
-            repo,
-            idx,
-            you,
-            other,
-            agents: Vec::new(),
-        }
-    }
-
-    fn agent(&mut self, run: [u8; 16], workload: &[u8]) -> By {
-        let key = KeyPair::generate(self.repo.config().profile).unwrap();
-        let delegation = SignedRecord::sign(
-            &DelegationRecord {
-                delegator: self.you.key().key_id(),
-                agent_public_key: key.public().clone(),
-                workload: workload.to_vec(),
-                agent_run: run.to_vec(),
-                scopes: vec![DelegationScope {
-                    repository: self.repo.config().repository.to_vec(),
-                    patterns: vec![b"**".to_vec()],
-                    actions: vec![ActionType::Land],
-                }],
-                not_before: 0,
-                expiry: u64::MAX,
-            },
-            self.you.key(),
-            self.repo.config().profile,
-        )
-        .unwrap();
-        let path = delegation_path(&self.repo, &run);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(
-            &path,
-            StoredRecord::from_signed(&delegation).encode().unwrap(),
-        )
-        .unwrap();
-        let delegation_id = delegation.entry_id(ALG);
-        self.agents.push(Signer::Agent {
-            key,
-            delegation,
-            delegation_id,
-            run,
-        });
-        By::Agent(self.agents.len() - 1)
-    }
-
-    fn put<T: Canonical>(&self, object: &T) -> ObjectId {
-        self.repo.store().put(&object.encode().unwrap()).unwrap()
-    }
-
-    fn blob(&self, bytes: &[u8]) -> ObjectId {
-        self.put(&Blob {
-            content: bytes.to_vec(),
-        })
-    }
-
-    fn tree(&self, entries: &[(&[u8], EntryKind, &ObjectId)]) -> ObjectId {
-        let entries = entries
-            .iter()
-            .map(|(name, kind, target)| TreeEntry {
-                name: name.to_vec(),
-                kind: *kind,
-                target: (*target).clone(),
-            })
-            .collect();
-        self.put(&Tree::new(entries).unwrap())
-    }
-
-    fn change(
-        &self,
-        id: ChangeId,
-        parents: &[&ObjectId],
-        tree: &ObjectId,
-        description: &[u8],
-        time: u64,
-    ) -> ObjectId {
-        self.put(&Change {
-            id,
-            parents: parents.iter().map(|p| (*p).clone()).collect(),
-            predecessors: vec![],
-            tree: tree.clone(),
-            description: description.to_vec(),
-            time,
-        })
-    }
-
-    fn record(&mut self, by: By, kind: u64, wc: &ObjectId) -> ObjectId {
-        let view = View::new(wc.clone(), vec![]).unwrap();
-        let signer = match by {
-            By::You => &self.you,
-            By::Other => &self.other,
-            By::Agent(i) => &self.agents[i],
-        };
-        record(
-            &self.repo,
-            &mut self.idx,
-            signer,
-            kind,
-            &view,
-            std::slice::from_ref(wc),
-            None,
-        )
-        .unwrap()
-    }
-
-    fn you_prefix(&self) -> String {
-        hex::encode(self.you.key().key_id().as_bytes())[..12].to_owned()
-    }
-
-    fn other_prefix(&self) -> String {
-        hex::encode(self.other.key().key_id().as_bytes())[..12].to_owned()
-    }
-
-    fn finish(self) -> Sor {
-        let Self { sor, repo, idx, .. } = self;
-        drop(idx);
-        drop(repo);
-        sor
-    }
-}
 
 fn stdout(out: &Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
@@ -191,7 +28,7 @@ fn rev_prefix(id: &ObjectId) -> String {
 
 #[test]
 fn annotate_and_blame_attribute_device_other_and_agent_lines() {
-    let mut b = Built::new("file-annotate-signers");
+    let mut b = Built::new_default("file-annotate-signers");
     let run = [0xab; 16];
     let agent = b.agent(run, b"coder-bot");
     let you_key = b.you_prefix();
@@ -199,30 +36,30 @@ fn annotate_and_blame_attribute_device_other_and_agent_lines() {
 
     let b1 = b.blob(b"line one\nline two\n");
     let t1 = b.tree(&[(b"app.rs", EntryKind::File, &b1)]);
-    let r1 = b.change(ChangeId([1; 16]), &[], &t1, b"init", 1_700_000_000_000);
-    b.record(By::You, op_type::INIT, &r1);
+    let r1 = b.change_with_parents(ChangeId([1; 16]), &[], &t1, b"init", 1_700_000_000_000);
+    b.record_wc(By::You, op_type::INIT, &r1);
 
     let b2 = b.blob(b"line one\nagent line\nline two\n");
     let t2 = b.tree(&[(b"app.rs", EntryKind::File, &b2)]);
-    let r2 = b.change(
+    let r2 = b.change_with_parents(
         ChangeId([2; 16]),
         &[&r1],
         &t2,
         b"agent edit",
         1_700_000_060_000,
     );
-    b.record(agent, op_type::SNAPSHOT, &r2);
+    b.record_wc(agent, op_type::SNAPSHOT, &r2);
 
     let b3 = b.blob(b"line one\nagent line\nline two\nother\x1b[31m line\n");
     let t3 = b.tree(&[(b"app.rs", EntryKind::File, &b3)]);
-    let r3 = b.change(
+    let r3 = b.change_with_parents(
         ChangeId([3; 16]),
         &[&r2],
         &t3,
         b"other edit",
         1_700_000_120_000,
     );
-    b.record(By::Other, op_type::SNAPSHOT, &r3);
+    b.record_wc(By::Other, op_type::SNAPSHOT, &r3);
 
     let sor = b.finish();
 
@@ -292,7 +129,7 @@ fn annotate_and_blame_attribute_device_other_and_agent_lines() {
 
 #[test]
 fn annotate_across_merge_attributes_each_branch_line_to_its_origin() {
-    let mut b = Built::new("file-annotate-merge");
+    let mut b = Built::new_default("file-annotate-merge");
     let run = [0xcd; 16];
     let agent = b.agent(run, b"merge-agent");
     let you_key = b.you_prefix();
@@ -300,47 +137,47 @@ fn annotate_across_merge_attributes_each_branch_line_to_its_origin() {
 
     let base_blob = b.blob(b"shared header\n");
     let base_tree = b.tree(&[(b"merged.txt", EntryKind::File, &base_blob)]);
-    let r_base = b.change(
+    let r_base = b.change_with_parents(
         ChangeId([10; 16]),
         &[],
         &base_tree,
         b"base",
         1_700_000_000_000,
     );
-    b.record(By::You, op_type::INIT, &r_base);
+    b.record_wc(By::You, op_type::INIT, &r_base);
 
     let a_blob = b.blob(b"shared header\nfrom branch A\n");
     let a_tree = b.tree(&[(b"merged.txt", EntryKind::File, &a_blob)]);
-    let r_a = b.change(
+    let r_a = b.change_with_parents(
         ChangeId([11; 16]),
         &[&r_base],
         &a_tree,
         b"branch a",
         1_700_000_010_000,
     );
-    b.record(By::You, op_type::SNAPSHOT, &r_a);
+    b.record_wc(By::You, op_type::SNAPSHOT, &r_a);
 
     let b_blob = b.blob(b"shared header\nfrom branch B\n");
     let b_tree = b.tree(&[(b"merged.txt", EntryKind::File, &b_blob)]);
-    let r_b = b.change(
+    let r_b = b.change_with_parents(
         ChangeId([12; 16]),
         &[&r_base],
         &b_tree,
         b"branch b",
         1_700_000_020_000,
     );
-    b.record(agent, op_type::SNAPSHOT, &r_b);
+    b.record_wc(agent, op_type::SNAPSHOT, &r_b);
 
     let m_blob = b.blob(b"shared header\nfrom branch A\nfrom branch B\nmerge resolution\n");
     let m_tree = b.tree(&[(b"merged.txt", EntryKind::File, &m_blob)]);
-    let r_merge = b.change(
+    let r_merge = b.change_with_parents(
         ChangeId([13; 16]),
         &[&r_a, &r_b],
         &m_tree,
         b"merge",
         1_700_000_030_000,
     );
-    b.record(By::Other, op_type::SNAPSHOT, &r_merge);
+    b.record_wc(By::Other, op_type::SNAPSHOT, &r_merge);
 
     let sor = b.finish();
     let out = sor.run(["file", "annotate", "merged.txt"]);
@@ -376,7 +213,7 @@ fn annotate_across_merge_attributes_each_branch_line_to_its_origin() {
 
 #[test]
 fn show_outputs_exact_blob_and_chunked_manifest_bytes_without_mutating_wc_or_ops() {
-    let mut b = Built::new("file-show-readonly");
+    let mut b = Built::new_default("file-show-readonly");
 
     let raw_small = b"\x00\x01\x1b[31mraw\r\n\xffbytes";
     let small_id = b.blob(raw_small);
@@ -393,13 +230,13 @@ fn show_outputs_exact_blob_and_chunked_manifest_bytes_without_mutating_wc_or_ops
         (b"big.bin", EntryKind::File, &chunked_id),
         (b"small.bin", EntryKind::File, &small_id),
     ]);
-    let r1 = b.change(ChangeId([20; 16]), &[], &t1, b"v1", 1_700_000_000_000);
-    b.record(By::You, op_type::INIT, &r1);
+    let r1 = b.change_with_parents(ChangeId([20; 16]), &[], &t1, b"v1", 1_700_000_000_000);
+    b.record_wc(By::You, op_type::INIT, &r1);
 
     let updated = b.blob(b"v2 working copy content\n");
     let t2 = b.tree(&[(b"small.bin", EntryKind::File, &updated)]);
-    let r2 = b.change(ChangeId([21; 16]), &[&r1], &t2, b"v2", 1_700_000_010_000);
-    b.record(By::You, op_type::SNAPSHOT, &r2);
+    let r2 = b.change_with_parents(ChangeId([21; 16]), &[&r1], &t2, b"v2", 1_700_000_010_000);
+    b.record_wc(By::You, op_type::SNAPSHOT, &r2);
 
     let op_count_before = b.idx.ops().len();
     let sor = b.finish();
@@ -430,7 +267,7 @@ fn show_outputs_exact_blob_and_chunked_manifest_bytes_without_mutating_wc_or_ops
 
 #[test]
 fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
-    let mut b = Built::new("file-list-search");
+    let mut b = Built::new_default("file-list-search");
 
     let a_v1 = b.blob(b"alpha target\nSecond LINE\n");
     let bin_v1 = b.blob(b"\x89PNG\x00\x00target inside binary\n");
@@ -442,8 +279,8 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
         (b"README.md", EntryKind::File, &a_v1),
         (b"src", EntryKind::Directory, &sub_tree_v1),
     ]);
-    let r1 = b.change(ChangeId([30; 16]), &[], &root_v1, b"v1", 1_700_000_000_000);
-    b.record(By::You, op_type::INIT, &r1);
+    let r1 = b.change_with_parents(ChangeId([30; 16]), &[], &root_v1, b"v1", 1_700_000_000_000);
+    b.record_wc(By::You, op_type::INIT, &r1);
 
     let a_v2 = b.blob(b"no match here\nother.value\n");
     let sub_tree_v2 = b.tree(&[
@@ -451,14 +288,14 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
         (b"lib.rs", EntryKind::File, &a_v2),
     ]);
     let root_v2 = b.tree(&[(b"src", EntryKind::Directory, &sub_tree_v2)]);
-    let r2 = b.change(
+    let r2 = b.change_with_parents(
         ChangeId([31; 16]),
         &[&r1],
         &root_v2,
         b"v2",
         1_700_000_010_000,
     );
-    b.record(By::You, op_type::SNAPSHOT, &r2);
+    b.record_wc(By::You, op_type::SNAPSHOT, &r2);
 
     let sor = b.finish();
     fs::create_dir_all(sor.work().join("src")).unwrap();
@@ -575,4 +412,153 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
     let out_r = cmd_r.output().unwrap();
     assert_eq!(out_r.status.code(), Some(0), "{}", stderr(&out_r));
     assert_eq!(stdout(&out_r), "src/note.txt:1:alpha target\n");
+}
+
+#[test]
+fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
+    use pqvcs_cli::display::escape;
+    use pqvcs_cli::json::{self, Json};
+
+    let mut b = Built::new_default("file-json-parity");
+    let you_key = b.you_prefix();
+    let signer = format!("you {you_key}");
+    let change_id = ChangeId([42; 16]);
+    let ts_ms = 1_700_000_000_000u64;
+
+    let utf8_bytes = "match \"quoted\" \\path\t\x1b[31m☃日本語\nsecond line\n".as_bytes();
+    let non_utf8_bytes = b"match \xff\xfe invalid\n";
+    let utf8_blob = b.blob(utf8_bytes);
+    let non_utf8_blob = b.blob(non_utf8_bytes);
+
+    let root = b.tree(&[
+        (b"bad-\xff.txt", EntryKind::File, &non_utf8_blob),
+        (b"non_utf8.txt", EntryKind::File, &non_utf8_blob),
+        (b"utf8.txt", EntryKind::File, &utf8_blob),
+    ]);
+    let rev = b.change_with_parents(change_id, &[], &root, b"parity", ts_ms);
+    b.record_wc(By::You, op_type::INIT, &rev);
+    let rev_hex = hex::encode(rev.digest());
+
+    let sor = b.finish();
+
+    // 1. `ord file list --json` matches exact DOM output for UTF-8 and non-UTF-8 paths.
+    let list_out = sor.run(["file", "list", "--json"]);
+    assert_eq!(list_out.status.code(), Some(0), "{}", stderr(&list_out));
+    let expected_list = json::success(
+        "file list",
+        Json::Object(vec![
+            ("revision", Json::text(&rev_hex)),
+            (
+                "files",
+                Json::Array(vec![
+                    Json::text(escape(b"bad-\xff.txt")),
+                    Json::text("non_utf8.txt"),
+                    Json::text("utf8.txt"),
+                ]),
+            ),
+        ]),
+    );
+    assert_eq!(stdout(&list_out), expected_list);
+
+    // 2. `ord file annotate --json` on UTF-8 file with quotes, escapes, control chars, and multi-byte UTF-8.
+    let ann_utf8 = sor.run(["file", "annotate", "--json", "utf8.txt"]);
+    assert_eq!(ann_utf8.status.code(), Some(0), "{}", stderr(&ann_utf8));
+    let expected_ann_utf8 = json::success(
+        "file annotate",
+        Json::Object(vec![
+            ("revision", Json::text(&rev_hex)),
+            ("path", Json::text("utf8.txt")),
+            (
+                "lines",
+                Json::Array(vec![
+                    Json::Object(vec![
+                        ("line_number", Json::Number(1)),
+                        ("change_id", Json::text(change_id.render())),
+                        ("revision", Json::text(&rev_hex)),
+                        ("time", Json::Number(ts_ms)),
+                        ("timestamp", Json::text("2023-11-14T22:13:20Z")),
+                        ("signer", Json::text(&signer)),
+                        (
+                            "content",
+                            Json::text("match \"quoted\" \\path\t\x1b[31m☃日本語"),
+                        ),
+                    ]),
+                    Json::Object(vec![
+                        ("line_number", Json::Number(2)),
+                        ("change_id", Json::text(change_id.render())),
+                        ("revision", Json::text(&rev_hex)),
+                        ("time", Json::Number(ts_ms)),
+                        ("timestamp", Json::text("2023-11-14T22:13:20Z")),
+                        ("signer", Json::text(&signer)),
+                        ("content", Json::text("second line")),
+                    ]),
+                ]),
+            ),
+        ]),
+    );
+    assert_eq!(stdout(&ann_utf8), expected_ann_utf8);
+
+    // 3. `ord file annotate --json` on non-UTF-8 content.
+    let ann_non_utf8 = sor.run(["file", "annotate", "--json", "non_utf8.txt"]);
+    assert_eq!(
+        ann_non_utf8.status.code(),
+        Some(0),
+        "{}",
+        stderr(&ann_non_utf8)
+    );
+    let expected_ann_non_utf8 = json::success(
+        "file annotate",
+        Json::Object(vec![
+            ("revision", Json::text(&rev_hex)),
+            ("path", Json::text("non_utf8.txt")),
+            (
+                "lines",
+                Json::Array(vec![Json::Object(vec![
+                    ("line_number", Json::Number(1)),
+                    ("change_id", Json::text(change_id.render())),
+                    ("revision", Json::text(&rev_hex)),
+                    ("time", Json::Number(ts_ms)),
+                    ("timestamp", Json::text("2023-11-14T22:13:20Z")),
+                    ("signer", Json::text(&signer)),
+                    ("content", Json::text(escape(b"match \xff\xfe invalid"))),
+                ])]),
+            ),
+        ]),
+    );
+    assert_eq!(stdout(&ann_non_utf8), expected_ann_non_utf8);
+
+    // 4. `ord file search --json` on both UTF-8 and non-UTF-8 paths and lines.
+    let search_out = sor.run(["file", "search", "-F", "--json", "match"]);
+    assert_eq!(search_out.status.code(), Some(0), "{}", stderr(&search_out));
+    let expected_search = json::success(
+        "file search",
+        Json::Object(vec![
+            ("revision", Json::text(&rev_hex)),
+            ("pattern", Json::text("match")),
+            (
+                "matches",
+                Json::Array(vec![
+                    Json::Object(vec![
+                        ("path", Json::text(escape(b"bad-\xff.txt"))),
+                        ("line_number", Json::Number(1)),
+                        ("line", Json::text(escape(b"match \xff\xfe invalid"))),
+                    ]),
+                    Json::Object(vec![
+                        ("path", Json::text("non_utf8.txt")),
+                        ("line_number", Json::Number(1)),
+                        ("line", Json::text(escape(b"match \xff\xfe invalid"))),
+                    ]),
+                    Json::Object(vec![
+                        ("path", Json::text("utf8.txt")),
+                        ("line_number", Json::Number(1)),
+                        (
+                            "line",
+                            Json::text("match \"quoted\" \\path\t\x1b[31m☃日本語"),
+                        ),
+                    ]),
+                ]),
+            ),
+        ]),
+    );
+    assert_eq!(stdout(&search_out), expected_search);
 }

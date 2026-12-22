@@ -68,7 +68,7 @@ struct TempIndex {
 impl TempIndex {
     fn new(git_dir: &Path) -> Self {
         let seq = TEMP_INDEX_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = git_dir.join(format!("sor-index.{}.{seq}.tmp", std::process::id()));
+        let path = git_dir.join(format!("ord-index.{}.{seq}.tmp", std::process::id()));
         Self { path }
     }
 }
@@ -115,7 +115,7 @@ impl OwnedIndexLock {
     fn acquire(git_dir: &Path) -> Result<Option<Self>, CliError> {
         let lock = lock_path(git_dir);
         let seq = TEMP_INDEX_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp = git_dir.join(format!("sor-index-lock.{}.{seq}.tmp", std::process::id()));
+        let temp = git_dir.join(format!("ord-index-lock.{}.{seq}.tmp", std::process::id()));
         let text = format!(
             "{}pid = {}\nsequence = {seq}\n",
             String::from_utf8_lossy(INDEX_LOCK_OWNER_MAGIC),
@@ -206,8 +206,10 @@ fn is_owned_index_lock(path: &Path) -> Result<bool, CliError> {
     }
 }
 
-/// Whether a `.git` entry is a temporary file name this module creates:
-/// exactly `sor-index.<pid>.<seq>.tmp`, Git's `<that>.lock` beside it, or
+/// Whether a `.git` entry is a temporary file name this module creates (or a
+/// leftover legacy `sor-index*` temporary file from an earlier preview binary):
+/// exactly `ord-index.<pid>.<seq>.tmp` / `sor-index.<pid>.<seq>.tmp`, Git's
+/// `<that>.lock` beside it, or `ord-index-lock.<pid>.<seq>.tmp` /
 /// `sor-index-lock.<pid>.<seq>.tmp`, where `<pid>` and `<seq>` are decimal.
 /// Anything else, such as a user's alternate `GIT_INDEX_FILE` that merely
 /// shares the prefix and suffix, is not Bridge-owned and is left alone.
@@ -222,10 +224,16 @@ fn is_index_temp_name(name: &str) -> bool {
         let mut parts = core.split('.');
         is_decimal(parts.next()) && is_decimal(parts.next()) && parts.next().is_none()
     }
-    if let Some(rest) = name.strip_prefix("sor-index.") {
+    if let Some(rest) = name
+        .strip_prefix("ord-index.")
+        .or_else(|| name.strip_prefix("sor-index."))
+    {
         return pid_seq_tmp(rest.strip_suffix(".lock").unwrap_or(rest));
     }
-    if let Some(rest) = name.strip_prefix("sor-index-lock.") {
+    if let Some(rest) = name
+        .strip_prefix("ord-index-lock.")
+        .or_else(|| name.strip_prefix("sor-index-lock."))
+    {
         return pid_seq_tmp(rest);
     }
     false
@@ -816,18 +824,24 @@ fn mark_with(
         .collect();
 
     let state_file = state_path(repo);
-    let mut remembered = read_marked(&state_file)?;
+    let remembered = read_marked(&state_file)?;
+    let mut before_update = remembered.clone();
+    for path in &mark {
+        before_update.insert(path.clone());
+    }
+    let mut after_update = remembered;
     for path in &unmark {
-        remembered.remove(path);
+        after_update.remove(path);
     }
     for path in &mark {
-        remembered.insert(path.clone());
+        after_update.insert(path.clone());
     }
 
     let outcome = retry_loop(git.git_dir(), schedule, || {
-        // The file first: overstating the marks is the safe direction, and
-        // both writes are idempotent when the attempt is retried.
-        write_marked(&state_file, &remembered)?;
+        // Record `mark` paths before touching the index while keeping `unmark`
+        // paths tracked until `--no-skip-worktree` succeeds: overstating marks
+        // is the safe crash-time state, and every step is idempotent on retry.
+        write_marked(&state_file, &before_update)?;
         if !unmark.is_empty() {
             let input = nul_join(&unmark);
             git.run(
@@ -856,6 +870,9 @@ fn mark_with(
     })?;
     if outcome.is_none() {
         return Ok(MarkOutcome::Pending);
+    }
+    if after_update != before_update {
+        write_marked(&state_file, &after_update)?;
     }
     Ok(MarkOutcome::Applied)
 }

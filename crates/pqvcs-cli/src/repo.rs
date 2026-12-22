@@ -67,16 +67,22 @@ pub struct Config {
     pub normalization: Normalization,
     /// The size above which new untracked files are skipped; 0 means no limit.
     pub max_new_file_size: u64,
+    /// Optional shell command executed before `ord save` snapshots and records.
+    pub pre_save_hook: Option<String>,
+    /// Whether colocated repositories also execute their Git `pre-commit` hook
+    /// before `ord save` (opt-in, default `false`).
+    pub git_pre_commit_hook: bool,
 }
 
 impl Config {
-    /// The config text: the keys of Requirement 6.2 in order, LF endings.
+    /// The config text: the keys of Requirement 6.2 in order, LF endings,
+    /// followed by any non-default optional hook settings.
     pub fn render(&self) -> String {
         let profile = match self.profile {
             Profile::Default => "default",
             Profile::Strict => "strict",
         };
-        format!(
+        let mut rendered = format!(
             "format = {}\nrepository = {}\nhash = {}\nprofile = {}\ncase_insensitive = {}\nnormalization = {}\nmax_new_file_size = {}\n",
             self.format,
             hex::encode(self.repository),
@@ -85,7 +91,16 @@ impl Config {
             self.case_insensitive,
             self.normalization.as_str(),
             self.max_new_file_size,
-        )
+        );
+        if let Some(command) = &self.pre_save_hook {
+            rendered.push_str("pre_save_hook = ");
+            rendered.push_str(command);
+            rendered.push('\n');
+        }
+        if self.git_pre_commit_hook {
+            rendered.push_str("git_pre_commit_hook = true\n");
+        }
+        rendered
     }
 
     /// How names compare on the Working_Copy's disk.
@@ -115,6 +130,8 @@ impl Config {
         let mut case_insensitive = None;
         let mut normalization = None;
         let mut max_new_file_size = None;
+        let mut pre_save_hook = None;
+        let mut git_pre_commit_hook = None;
         for line in body.split('\n') {
             let Some((key, value)) = line.split_once(" = ") else {
                 return Err(bad(line, ""));
@@ -138,11 +155,7 @@ impl Config {
                     })
                     .is_some(),
                 "case_insensitive" => case_insensitive
-                    .replace(match value {
-                        "true" => true,
-                        "false" => false,
-                        _ => return Err(invalid()),
-                    })
+                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
                     .is_some(),
                 "normalization" => normalization
                     .replace(match value {
@@ -154,6 +167,12 @@ impl Config {
                     .is_some(),
                 "max_new_file_size" => max_new_file_size
                     .replace(parse_size(value).ok_or_else(invalid)?)
+                    .is_some(),
+                "pre_save_hook" => pre_save_hook
+                    .replace(parse_hook_command(value).ok_or_else(invalid)?)
+                    .is_some(),
+                "git_pre_commit_hook" => git_pre_commit_hook
+                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
                     .is_some(),
                 _ => return Err(invalid()),
             };
@@ -170,6 +189,8 @@ impl Config {
             case_insensitive: case_insensitive.ok_or_else(|| missing("case_insensitive"))?,
             normalization: normalization.unwrap_or_default(),
             max_new_file_size: max_new_file_size.ok_or_else(|| missing("max_new_file_size"))?,
+            pre_save_hook,
+            git_pre_commit_hook: git_pre_commit_hook.unwrap_or(false),
         })
     }
 }
@@ -196,6 +217,23 @@ pub(crate) fn parse_size(s: &str) -> Option<u64> {
     (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
         .then(|| s.parse().ok())
         .flatten()
+}
+
+/// Strict lowercase boolean (`"true"` or `"false"`).
+pub(crate) fn parse_bool_setting(s: &str) -> Option<bool> {
+    match s {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// A single-line non-empty pre-save hook command without line breaks or NUL bytes.
+pub(crate) fn parse_hook_command(s: &str) -> Option<String> {
+    if s.trim().is_empty() || s.bytes().any(|b| matches!(b, b'\n' | b'\r' | 0)) {
+        return None;
+    }
+    Some(s.to_owned())
 }
 
 /// An opened repository: its root, config, object store and lock.
@@ -384,6 +422,9 @@ impl Repo {
         }
         let rendered = config.render();
         let bytes = rendered.as_bytes();
+        if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_CONFIG_LEN) {
+            return Err(bad("config", "too long"));
+        }
         Config::parse(bytes)?;
 
         let (temp, mut file) = make_config_temp(&self.dir)?;
@@ -778,6 +819,8 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
         case_insensitive: case_probe(temp)?,
         normalization: normalization_probe(temp)?,
         max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+        pre_save_hook: None,
+        git_pre_commit_hook: false,
     };
     create_flushed(&temp.join("config"), config.render().as_bytes())?;
     // An empty file is an empty Operation_Log.
@@ -903,6 +946,8 @@ mod tests {
             case_insensitive: false,
             normalization: Normalization::None,
             max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+            pre_save_hook: None,
+            git_pre_commit_hook: false,
         }
     }
 
@@ -1083,6 +1128,55 @@ mod tests {
             Config::parse(both.as_bytes()),
             "normalization",
             "hfs"
+        ));
+    }
+
+    #[test]
+    fn config_hook_settings_round_trip_and_reject_invalid_values() {
+        let with_hooks = Config {
+            pre_save_hook: Some("cargo fmt --all -- --check".to_owned()),
+            git_pre_commit_hook: true,
+            ..sample()
+        };
+        let rendered = with_hooks.render();
+        assert!(rendered.contains("pre_save_hook = cargo fmt --all -- --check\n"));
+        assert!(rendered.contains("git_pre_commit_hook = true\n"));
+        assert_eq!(Config::parse(rendered.as_bytes()).unwrap(), with_hooks);
+
+        // Explicit git_pre_commit_hook = false parses and normalizes to default.
+        let explicit_false = format!("{}git_pre_commit_hook = false\n", sample().render());
+        assert_eq!(Config::parse(explicit_false.as_bytes()).unwrap(), sample());
+
+        // Invalid boolean value for git_pre_commit_hook is rejected.
+        let bad_bool = format!("{}git_pre_commit_hook = yes\n", sample().render());
+        assert!(is_config_error(
+            Config::parse(bad_bool.as_bytes()),
+            "git_pre_commit_hook",
+            "yes"
+        ));
+
+        // Empty or whitespace-only pre_save_hook is rejected.
+        for bad_cmd in ["", "   "] {
+            let text = format!("{}pre_save_hook = {bad_cmd}\n", sample().render());
+            assert!(is_config_error(
+                Config::parse(text.as_bytes()),
+                "pre_save_hook",
+                bad_cmd
+            ));
+        }
+
+        // Duplicate hook keys are rejected.
+        let dup = format!("{rendered}pre_save_hook = true\n");
+        assert!(is_config_error(
+            Config::parse(dup.as_bytes()),
+            "pre_save_hook",
+            "true"
+        ));
+        let dup_git = format!("{rendered}git_pre_commit_hook = false\n");
+        assert!(is_config_error(
+            Config::parse(dup_git.as_bytes()),
+            "git_pre_commit_hook",
+            "false"
         ));
     }
 
