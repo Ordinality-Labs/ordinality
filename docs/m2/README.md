@@ -1,6 +1,6 @@
 # Local CLI user guide
 
-`ord` is Ordinality's local command-line tool. It keeps a signed, append-only repository on one computer. This early developer preview is local-first with no server, no background daemon, no network sync, and no multi-user landing service. File formats are drafts, no FIPS or CNSA 2.0 compliance claim is made, and Git author/committer identities remain unverified claims.
+`ord` is Ordinality's local command-line tool. It keeps a signed, append-only repository on one computer. This early developer preview is local-first with no server, no background daemon, no network sync, and no multi-user landing service. File formats are drafts, no FIPS-validated build is shipped, no CNSA 2.0 compliance claim is made, and Git author/committer identities remain unverified claims.
 
 The model is simple:
 
@@ -770,7 +770,7 @@ Device keys are separate from the signing on-ramp's keys. `ord` never reads or s
 - Ordinality is a local-first early developer preview with no server, no background daemon, no network sync, and no multi-user landing service.
 - `sync`, `park`, and `land` are not commands in this preview.
 - File formats are drafts and not frozen; do not assume forward or backward compatibility.
-- No FIPS-validated build or CNSA 2.0 compliance claim is offered.
+- No FIPS-validated build is shipped, and no CNSA 2.0 compliance claim is offered.
 - Git author and committer identities are unverified claims inside Git commit bytes.
 - Agent attribution is cooperative. A same-user agent can read the device key file.
 - After Ctrl-C kills `ord agent`, the next device-mode writing command records a Device-signed `run closed` snapshot. An agent-mode writer can recover only when its own delegating Device_Key is already available. That snapshot is part of the dead run for undo by run; other agent-mode commands fail closed until recovery happens.
