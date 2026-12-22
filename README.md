@@ -26,13 +26,19 @@ has no daemon and no server component.
 
 ## Implemented in this preview
 
-- `ord`: local repository initialization, status, save, restore, undo,
-  undo-by-run, agent-scoped attribution, history inspection, signer inspection,
-  verification, version identification, and stable JSON output for selected
-  commands.
-- Git colocation: `ord git colocate`, import/export synchronization, drift
-  handling, parked revisions, Git commit-to-Revision mapping, and verification
-  of the signed bridge records.
+- `ord`: 20 top-level commands covering local repository initialization (`init`),
+  working-copy status and saving (`status`, `save`), conflict-preserving history
+  integration and conflict resolution (`rebase`, `merge`, `duplicate`,
+  `resolve`), file restoration and undo (`restore`, `undo`, including
+  `undo --run`), DAG history and attribution (`log`, `who`, `file`, `blame`),
+  offline repository verification (`verify`), repository configuration
+  (`config`), local proof bundles (`proof`), binary identification (`version`),
+  agent-scoped runs and inspection (`agent`), strictly local offline hosted
+  enrollment and policy/sync controls (`hosted`), and colocated Git bridge
+  operations (`git`).
+- Git colocation: `ord init --git`, `ord git colocate`, `ord git sync`,
+  `ord git mapping [--json]`, import/export synchronization, drift handling,
+  parked revisions, and verification of the signed bridge records.
 - `pqvcs-sign`: generation and use of software signing keys, artifact signing,
   signature inspection, pinned-key verification, CI secret setup, and a
   source-available composite GitHub Action under `actions/sign`.
@@ -260,6 +266,8 @@ installer script does not apply.
 
 - [Local CLI user guide](docs/m2/README.md)
 - [Git colocation user guide](docs/m3/README.md)
+- [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md)
+- [Local proof bundles and offline hosted controls guide](docs/guides/proofs-and-hosted.md)
 - [Signing CLI user guide](docs/onramp/README.md)
 - [Core file-format specification](docs/format-spec/README.md)
 - [Local history formats](docs/m2/format.md)
