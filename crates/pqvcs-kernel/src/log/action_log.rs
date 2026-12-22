@@ -59,11 +59,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io;
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use super::authorize::{
-    authorize_repo_entry, check_profile, record_type, IdentityChangeToApply, IdentityState,
-    RecordType,
+    authorize_decoded_repo_entry, authorize_repo_entry, check_profile, decode_repo_entry,
+    record_type, DecodedRepoEntry, IdentityChangeToApply, IdentityState,
 };
 use super::checkpoint::Checkpoint;
 use super::{LogStorage, ServerEnvelope, StoredEntry};
@@ -74,7 +74,7 @@ use crate::error::KernelError;
 use crate::hash::HashAlgorithm;
 use crate::identity::{KeyState, KeyStateModel, RecoveryPolicy};
 use crate::merkle::MerkleTree;
-use crate::record::{ActionRecord, Payload, SignedRecord};
+use crate::record::SignedRecord;
 
 /// Where an action log finds signing keys and their state.
 pub trait KeyResolver {
@@ -467,28 +467,214 @@ struct VerifiedAppend {
     identity_position: u64,
 }
 
-type CompletedAppend = (Option<u64>, Result<ServerEnvelope, KernelError>);
+type CompletedAppend = (Option<FollowerHandle>, Result<ServerEnvelope, KernelError>);
+
+enum WaiterState {
+    Waiting,
+    PromoteToLeader,
+    Completed(Result<ServerEnvelope, KernelError>),
+    Poisoned,
+}
+
+enum WaiterOutcome {
+    PromoteToLeader,
+    Completed(Result<ServerEnvelope, KernelError>),
+    Poisoned,
+}
+
+struct Waiter {
+    state: Mutex<WaiterState>,
+    cv: Condvar,
+}
+
+impl Waiter {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(WaiterState::Waiting),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn wait(&self) -> WaiterOutcome {
+        let mut state = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        loop {
+            match std::mem::replace(&mut *state, WaiterState::Waiting) {
+                WaiterState::Waiting => {
+                    state = match self.cv.wait(state) {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                }
+                WaiterState::PromoteToLeader => return WaiterOutcome::PromoteToLeader,
+                WaiterState::Completed(res) => return WaiterOutcome::Completed(res),
+                WaiterState::Poisoned => return WaiterOutcome::Poisoned,
+            }
+        }
+    }
+
+    fn promote(&self) {
+        let mut state = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if matches!(*state, WaiterState::Waiting) {
+            *state = WaiterState::PromoteToLeader;
+            self.cv.notify_one();
+        }
+    }
+
+    fn complete(&self, res: Result<ServerEnvelope, KernelError>) {
+        let mut state = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *state = WaiterState::Completed(res);
+        self.cv.notify_one();
+    }
+
+    fn poison(&self) {
+        let mut state = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if matches!(*state, WaiterState::Waiting | WaiterState::PromoteToLeader) {
+            *state = WaiterState::Poisoned;
+            self.cv.notify_one();
+        }
+    }
+}
+
+/// Owns a follower's completion handle while its entry is in-flight in a
+/// leader's batch. If dropped without [`complete`](Self::complete) (for
+/// example due to a panic or poisoned log lock), it poisons the follower's
+/// waiter so the follower never hangs.
+struct FollowerHandle(Option<Arc<Waiter>>);
+
+impl FollowerHandle {
+    fn new(waiter: Arc<Waiter>) -> Self {
+        Self(Some(waiter))
+    }
+
+    fn complete(mut self, res: Result<ServerEnvelope, KernelError>) {
+        if let Some(waiter) = self.0.take() {
+            waiter.complete(res);
+        }
+    }
+}
+
+impl Drop for FollowerHandle {
+    fn drop(&mut self) {
+        if let Some(waiter) = self.0.take() {
+            waiter.poison();
+        }
+    }
+}
+
+enum ExclusiveState {
+    Waiting,
+    Granted,
+    Poisoned,
+}
+
+enum ExclusiveOutcome {
+    Granted,
+    Poisoned,
+}
+
+struct ExclusiveWaiter {
+    state: Mutex<ExclusiveState>,
+    cv: Condvar,
+}
+
+impl ExclusiveWaiter {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(ExclusiveState::Waiting),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn wait(&self) -> ExclusiveOutcome {
+        let mut state = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        loop {
+            match std::mem::replace(&mut *state, ExclusiveState::Waiting) {
+                ExclusiveState::Waiting => {
+                    state = match self.cv.wait(state) {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                }
+                ExclusiveState::Granted => return ExclusiveOutcome::Granted,
+                ExclusiveState::Poisoned => return ExclusiveOutcome::Poisoned,
+            }
+        }
+    }
+
+    fn grant(&self) {
+        let mut state = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if matches!(*state, ExclusiveState::Waiting) {
+            *state = ExclusiveState::Granted;
+            self.cv.notify_one();
+        }
+    }
+
+    fn poison(&self) {
+        let mut state = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if matches!(*state, ExclusiveState::Waiting | ExclusiveState::Granted) {
+            *state = ExclusiveState::Poisoned;
+            self.cv.notify_one();
+        }
+    }
+}
+
+enum NextLeader {
+    None,
+    Batch(Arc<Waiter>),
+    Exclusive(Arc<ExclusiveWaiter>),
+}
+
+fn notify_next_leader(next: NextLeader) {
+    match next {
+        NextLeader::None => {}
+        NextLeader::Batch(waiter) => waiter.promote(),
+        NextLeader::Exclusive(waiter) => waiter.grant(),
+    }
+}
+
+struct PendingAppend {
+    waiter: Arc<Waiter>,
+    item: VerifiedAppend,
+}
 
 #[derive(Default)]
 struct QueueState {
     leader_active: bool,
     poisoned: bool,
-    next_id: u64,
-    pending: VecDeque<(u64, VerifiedAppend)>,
-    results: HashMap<u64, Result<ServerEnvelope, KernelError>>,
+    pending: VecDeque<PendingAppend>,
+    exclusive_waiters: VecDeque<Arc<ExclusiveWaiter>>,
 }
 
 struct LeaderGuard<'a> {
     queue: &'a Mutex<QueueState>,
-    cv: &'a Condvar,
     active: bool,
 }
 
 impl<'a> LeaderGuard<'a> {
-    fn new(queue: &'a Mutex<QueueState>, cv: &'a Condvar) -> Self {
+    fn new(queue: &'a Mutex<QueueState>) -> Self {
         Self {
             queue,
-            cv,
             active: true,
         }
     }
@@ -507,7 +693,15 @@ impl Drop for LeaderGuard<'_> {
             };
             q.leader_active = false;
             q.poisoned = true;
-            self.cv.notify_all();
+            let pending: Vec<_> = q.pending.drain(..).collect();
+            let exclusive: Vec<_> = q.exclusive_waiters.drain(..).collect();
+            drop(q);
+            for entry in pending {
+                entry.waiter.poison();
+            }
+            for ex in exclusive {
+                ex.poison();
+            }
         }
     }
 }
@@ -545,7 +739,6 @@ pub struct ConcurrentActionLog<S: LogStorage> {
     max_batch_size: usize,
     log: Mutex<ActionLog<S>>,
     queue: Mutex<QueueState>,
-    queue_cv: Condvar,
 }
 
 impl<S: LogStorage> fmt::Debug for ConcurrentActionLog<S> {
@@ -571,7 +764,6 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             max_batch_size: DEFAULT_MAX_BATCH_SIZE,
             log: Mutex::new(log),
             queue: Mutex::new(QueueState::default()),
-            queue_cv: Condvar::new(),
         }
     }
 
@@ -592,26 +784,26 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                 .with_exclusive_log(|log| log.append(payload, sig, keys, identity_position));
         }
 
-        // 1. Record type and profile outside the commit lock.
-        let (kind, tag) = record_type(false, payload)?;
-        check_profile(payload, tag, self.profile)?;
+        // 1. Decode record type, profile, header, and record in a single pass
+        //    outside the commit lock.
+        let decoded = decode_repo_entry(self.profile, payload)?;
 
         // 2. Delegation-referencing actions must observe exact prior log state
         //    and server time, so they run in the sequential commit phase.
-        if kind == RecordType::Action {
-            let action = Payload::<ActionRecord>::decode(payload)?.record;
-            if action.delegation.is_some() {
-                return self
-                    .with_exclusive_log(|log| log.append(payload, sig, keys, identity_position));
-            }
+        if matches!(
+            &decoded,
+            DecodedRepoEntry::Action { record, .. } if record.delegation.is_some()
+        ) {
+            return self
+                .with_exclusive_log(|log| log.append(payload, sig, keys, identity_position));
         }
 
         // 3. Entry_ID hashing, signature hashing, and repo authorization outside
         //    the commit lock.
         let entry_id = self.alg.digest(payload);
         let no_delegation = |_: &[u8]| Ok(None);
-        authorize_repo_entry(
-            kind,
+        authorize_decoded_repo_entry(
+            &decoded,
             self.profile,
             payload,
             sig,
@@ -631,10 +823,20 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         })
     }
 
-    /// Closes a batch over the current durable prefix, serialized cleanly with
-    /// in-flight group commits.
+    /// Closes a batch over the current durable prefix, signing the checkpoint
+    /// outside the log lock so concurrent writers are not stalled during signing.
     pub fn close_batch(&self, log_key: &KeyPair) -> Result<SignedRecord<Checkpoint>, KernelError> {
-        self.with_exclusive_log(|log| log.close_batch(log_key))
+        if log_key.profile() != self.profile {
+            return Err(KernelError::ProfileMismatch {
+                expected: self.profile,
+                found: log_key.profile().id().to_vec(),
+            });
+        }
+        let checkpoint = {
+            let log = self.lock_log()?;
+            log.snapshot_checkpoint(log_key)?
+        };
+        SignedRecord::sign(&checkpoint, log_key, self.profile)
     }
 
     /// Unwraps and returns the inner [`ActionLog`].
@@ -700,114 +902,156 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         self.log.lock().map_err(|_| lock_poisoned())
     }
 
+    fn finish_leadership(
+        &self,
+        guard: &mut LeaderGuard<'_>,
+        prefer_exclusive: bool,
+    ) -> Result<NextLeader, KernelError> {
+        let mut q = self.lock_queue()?;
+        let next = if prefer_exclusive {
+            if let Some(ex) = q.exclusive_waiters.pop_front() {
+                NextLeader::Exclusive(ex)
+            } else if let Some(front) = q.pending.front() {
+                NextLeader::Batch(Arc::clone(&front.waiter))
+            } else {
+                q.leader_active = false;
+                NextLeader::None
+            }
+        } else if let Some(front) = q.pending.front() {
+            NextLeader::Batch(Arc::clone(&front.waiter))
+        } else if let Some(ex) = q.exclusive_waiters.pop_front() {
+            NextLeader::Exclusive(ex)
+        } else {
+            q.leader_active = false;
+            NextLeader::None
+        };
+        guard.disarm();
+        drop(q);
+        Ok(next)
+    }
+
     fn with_exclusive_log<R>(
         &self,
         f: impl FnOnce(&mut ActionLog<S>) -> Result<R, KernelError>,
     ) -> Result<R, KernelError> {
-        let mut q = self.lock_queue()?;
-        while q.leader_active {
+        let waiter = {
+            let mut q = self.lock_queue()?;
             if q.poisoned {
                 return Err(lock_poisoned());
             }
-            q = self.queue_cv.wait(q).map_err(|_| lock_poisoned())?;
-        }
-        if q.poisoned {
-            return Err(lock_poisoned());
-        }
-        q.leader_active = true;
-        drop(q);
+            if !q.leader_active && q.pending.is_empty() && q.exclusive_waiters.is_empty() {
+                q.leader_active = true;
+                None
+            } else {
+                let w = Arc::new(ExclusiveWaiter::new());
+                q.exclusive_waiters.push_back(Arc::clone(&w));
+                Some(w)
+            }
+        };
 
-        let mut guard = LeaderGuard::new(&self.queue, &self.queue_cv);
+        if let Some(w) = waiter {
+            match w.wait() {
+                ExclusiveOutcome::Granted => {}
+                ExclusiveOutcome::Poisoned => return Err(lock_poisoned()),
+            }
+        }
+
+        let mut guard = LeaderGuard::new(&self.queue);
         let result = {
             let mut log = self.lock_log()?;
             f(&mut log)
         };
 
-        let mut q = self.lock_queue()?;
-        q.leader_active = false;
-        guard.disarm();
-        self.queue_cv.notify_all();
-        drop(q);
+        let next = self.finish_leadership(&mut guard, false)?;
+        notify_next_leader(next);
         result
     }
 
     fn submit_verified(&self, item: VerifiedAppend) -> Result<ServerEnvelope, KernelError> {
-        let mut q = self.lock_queue()?;
-        if q.poisoned {
-            return Err(lock_poisoned());
-        }
-
-        // Fast path: uncontended caller becomes leader immediately without
-        // waiting on a condvar or waking another thread.
-        if !q.leader_active && q.pending.is_empty() {
-            q.leader_active = true;
-            drop(q);
-
-            let mut guard = LeaderGuard::new(&self.queue, &self.queue_cv);
-            let completed = self.commit_batch(vec![(None, item)])?;
-
+        let queued = {
             let mut q = self.lock_queue()?;
-            q.leader_active = false;
-            guard.disarm();
-            self.queue_cv.notify_all();
-            drop(q);
-
-            return completed.into_iter().next().map_or_else(
-                || Err(KernelError::InvalidParams("missing leader commit result")),
-                |(_, res)| res,
-            );
-        }
-
-        let my_id = q.next_id;
-        q.next_id = q.next_id.wrapping_add(1);
-        q.pending.push_back((my_id, item));
-
-        loop {
-            if let Some(res) = q.results.remove(&my_id) {
-                return res;
-            }
             if q.poisoned {
                 return Err(lock_poisoned());
             }
-            if !q.leader_active {
+
+            // Fast path: uncontended caller becomes leader immediately without
+            // allocating a waiter or waking another thread.
+            if !q.leader_active && q.pending.is_empty() && q.exclusive_waiters.is_empty() {
                 q.leader_active = true;
-                let count = q.pending.len().min(self.max_batch_size);
-                let mut batch = Vec::with_capacity(count);
-                for _ in 0..count {
-                    if let Some((id, pending)) = q.pending.pop_front() {
-                        batch.push((Some(id), pending));
-                    }
-                }
-                drop(q);
-
-                let mut guard = LeaderGuard::new(&self.queue, &self.queue_cv);
-                let completed = self.commit_batch(batch)?;
-
-                q = self.lock_queue()?;
-                let mut my_result = None;
-                for (id, res) in completed {
-                    if id == Some(my_id) {
-                        my_result = Some(res);
-                    } else if let Some(follower_id) = id {
-                        q.results.insert(follower_id, res);
-                    }
-                }
-                q.leader_active = false;
-                guard.disarm();
-                self.queue_cv.notify_all();
-
-                if let Some(res) = my_result {
-                    return res;
-                }
-                continue;
+                Err(item)
+            } else {
+                let w = Arc::new(Waiter::new());
+                q.pending.push_back(PendingAppend {
+                    waiter: Arc::clone(&w),
+                    item,
+                });
+                Ok(w)
             }
-            q = self.queue_cv.wait(q).map_err(|_| lock_poisoned())?;
+        };
+
+        let item = match queued {
+            Ok(w) => return self.await_queued_append(w),
+            Err(item) => item,
+        };
+
+        let mut guard = LeaderGuard::new(&self.queue);
+        let completed = self.commit_batch(vec![(None, item)])?;
+
+        let next = self.finish_leadership(&mut guard, true)?;
+        notify_next_leader(next);
+
+        completed.into_iter().next().map_or_else(
+            || Err(KernelError::InvalidParams("missing leader commit result")),
+            |(_, res)| res,
+        )
+    }
+
+    fn await_queued_append(&self, my_waiter: Arc<Waiter>) -> Result<ServerEnvelope, KernelError> {
+        match my_waiter.wait() {
+            WaiterOutcome::Completed(res) => res,
+            WaiterOutcome::Poisoned => Err(lock_poisoned()),
+            WaiterOutcome::PromoteToLeader => {
+                let mut guard = LeaderGuard::new(&self.queue);
+                let batch = {
+                    let mut q = self.lock_queue()?;
+                    if q.poisoned {
+                        return Err(lock_poisoned());
+                    }
+                    let count = q.pending.len().min(self.max_batch_size);
+                    let mut batch = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        if let Some(entry) = q.pending.pop_front() {
+                            if Arc::ptr_eq(&entry.waiter, &my_waiter) {
+                                batch.push((None, entry.item));
+                            } else {
+                                batch.push((Some(FollowerHandle::new(entry.waiter)), entry.item));
+                            }
+                        }
+                    }
+                    batch
+                };
+
+                let completed = self.commit_batch(batch)?;
+                let next = self.finish_leadership(&mut guard, true)?;
+                notify_next_leader(next);
+
+                let mut my_result = None;
+                for (follower, res) in completed {
+                    match follower {
+                        None => my_result = Some(res),
+                        Some(handle) => handle.complete(res),
+                    }
+                }
+                my_result.unwrap_or(Err(KernelError::InvalidParams(
+                    "missing leader commit result",
+                )))
+            }
         }
     }
 
     fn commit_batch(
         &self,
-        batch: Vec<(Option<u64>, VerifiedAppend)>,
+        batch: Vec<(Option<FollowerHandle>, VerifiedAppend)>,
     ) -> Result<Vec<CompletedAppend>, KernelError> {
         let mut log = self.lock_log()?;
         let mut next_index = log.storage.len();
@@ -815,7 +1059,8 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         let mut batch_envelopes: HashMap<Vec<u8>, ServerEnvelope> =
             HashMap::with_capacity(batch.len());
         let mut to_persist: Vec<StoredEntry> = Vec::with_capacity(batch.len());
-        let mut outcomes: Vec<(Option<u64>, BatchItemOutcome)> = Vec::with_capacity(batch.len());
+        let mut outcomes: Vec<(Option<FollowerHandle>, BatchItemOutcome)> =
+            Vec::with_capacity(batch.len());
 
         for (id, item) in batch {
             if let Some(&existing_index) = log.state.entry_ids.get(&item.entry_id) {
@@ -1707,6 +1952,7 @@ mod backend_tests {
         max_batch_seen: Arc<std::sync::atomic::AtomicUsize>,
         delay: std::time::Duration,
         fail_on_batch: Option<usize>,
+        panic_on_batch: Option<usize>,
         block_batch: Option<BatchBlock>,
     }
 
@@ -1719,6 +1965,7 @@ mod backend_tests {
                 max_batch_seen: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 delay,
                 fail_on_batch: None,
+                panic_on_batch: None,
                 block_batch: None,
             }
         }
@@ -1746,6 +1993,9 @@ mod backend_tests {
             }
             if !self.delay.is_zero() {
                 std::thread::sleep(self.delay);
+            }
+            if self.panic_on_batch == Some(call_num) {
+                panic!("simulated storage panic on batch {call_num}");
             }
             if self.fail_on_batch == Some(call_num) {
                 return Err(KernelError::AppendRollbackUncertain {
@@ -2066,5 +2316,463 @@ mod backend_tests {
             .unwrap();
         assert_eq!(env.index, 1);
         assert_eq!(id_concurrent.len().unwrap(), 2);
+    }
+
+    #[test]
+    fn concurrent_append_and_close_batch_stress_linearizable() {
+        let w = world();
+        let spy = CountingStorage::new(std::time::Duration::from_millis(1));
+        let inner = ActionLog::open(spy, config(LogKind::Repo), clock().1).unwrap();
+        let log = ConcurrentActionLog::new(inner);
+        let log_key = key();
+        let agent = key();
+
+        // Append a delegation first so an exclusive writer can submit
+        // delegation-referencing actions concurrently with group commits.
+        let del = signed(&delegation(&w.alice, &agent, MAX_DELEGATION_MS), &w.alice);
+        let del_env = log
+            .append(&del.payload, &del.signature, w.keys(), w.position())
+            .unwrap();
+
+        let direct_writers = 8usize;
+        let per_writer = 8usize;
+        let delegated_count = 6usize;
+        let total = 1 + direct_writers * per_writer + delegated_count;
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let barrier = std::sync::Barrier::new(direct_writers + 3);
+
+        let (envelopes, checkpoints) = std::thread::scope(|scope| {
+            let mut writer_handles = Vec::new();
+            for t in 0..direct_writers {
+                let log = &log;
+                let w = &w;
+                let barrier = &barrier;
+                writer_handles.push(scope.spawn(move || {
+                    let records: Vec<_> = (0..per_writer)
+                        .map(|i| {
+                            let mut rec = action(w.alice.key_id(), None, &[b"src/a"]);
+                            rec.client_time = (t * 100 + i + 10) as u64;
+                            signed(&rec, &w.alice)
+                        })
+                        .collect();
+                    barrier.wait();
+                    records
+                        .iter()
+                        .map(|s| {
+                            log.append(&s.payload, &s.signature, w.keys(), w.position())
+                                .unwrap()
+                        })
+                        .collect::<Vec<_>>()
+                }));
+            }
+
+            // Exclusive-path writer submitting delegation-referencing actions.
+            let del_handle = {
+                let log = &log;
+                let w = &w;
+                let agent = &agent;
+                let del_id = del_env.entry_id.clone();
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let records: Vec<_> = (0..delegated_count)
+                        .map(|i| {
+                            let mut rec = action(agent.key_id(), Some(del_id.clone()), &[b"src/a"]);
+                            rec.client_time = (10_000 + i) as u64;
+                            signed(&rec, agent)
+                        })
+                        .collect();
+                    barrier.wait();
+                    records
+                        .iter()
+                        .map(|s| {
+                            log.append(&s.payload, &s.signature, w.keys(), w.position())
+                                .unwrap()
+                        })
+                        .collect::<Vec<_>>()
+                })
+            };
+
+            // Two concurrent checkpoint closers.
+            let cp_handles: Vec<_> = (0..2)
+                .map(|_| {
+                    let log = &log;
+                    let log_key = &log_key;
+                    let done = &done;
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        let mut cps = Vec::new();
+                        while !done.load(std::sync::atomic::Ordering::Acquire) {
+                            cps.push(log.close_batch(log_key).unwrap());
+                            std::thread::yield_now();
+                        }
+                        cps.push(log.close_batch(log_key).unwrap());
+                        cps
+                    })
+                })
+                .collect();
+
+            let mut all_envelopes = vec![del_env];
+            for h in writer_handles {
+                all_envelopes.extend(h.join().unwrap());
+            }
+            all_envelopes.extend(del_handle.join().unwrap());
+            done.store(true, std::sync::atomic::Ordering::Release);
+
+            let mut all_cps = Vec::new();
+            for h in cp_handles {
+                all_cps.extend(h.join().unwrap());
+            }
+            (all_envelopes, all_cps)
+        });
+
+        assert_eq!(envelopes.len(), total);
+        let mut by_index = envelopes;
+        by_index.sort_by_key(|e| e.index);
+        let mut expected_prev = ALG.zero();
+        for (i, env) in by_index.iter().enumerate() {
+            assert_eq!(env.index, i as u64);
+            assert_eq!(env.prev_entry_hash, expected_prev);
+            expected_prev = ALG.digest(&env.encode().unwrap());
+        }
+
+        let inner = log.into_inner().unwrap();
+        assert_eq!(inner.len(), total as u64);
+        assert!(!checkpoints.is_empty());
+        for cp in &checkpoints {
+            cp.verify(P, log_key.public()).unwrap();
+            let decoded = cp.decode_record().unwrap();
+            assert!(decoded.tree_size <= total as u64);
+            assert_eq!(
+                decoded.root_hash,
+                inner.tree().root(decoded.tree_size).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn close_batch_rejects_wrong_profile_without_locking_log() {
+        let (repo_log, _) = repo();
+        let concurrent = ConcurrentActionLog::new(repo_log);
+        let wrong_key = KeyPair::generate(Profile::Strict).unwrap();
+
+        // Even while `self.log` is held, profile validation fails immediately
+        // without blocking on `self.log` or `self.queue`.
+        let _log_guard = concurrent.log.lock().unwrap();
+        match concurrent.close_batch(&wrong_key) {
+            Err(KernelError::ProfileMismatch { expected, found }) => {
+                assert_eq!(expected, Profile::Default);
+                assert_eq!(found, Profile::Strict.id());
+            }
+            other => panic!("expected ProfileMismatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn leader_panic_during_commit_batch_wakes_all_waiters_with_poisoned() {
+        let w = world();
+        let mut spy = CountingStorage::new(std::time::Duration::from_millis(0));
+        spy.panic_on_batch = Some(2);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        spy.block_batch = Some(BatchBlock {
+            batch: 1,
+            started: started_tx,
+            release: release_rx,
+        });
+        let inner = ActionLog::open(spy, config(LogKind::Repo), clock().1).unwrap();
+        let mut log = ConcurrentActionLog::new(inner);
+        // Cap batch size at 2 so Batch 2 has 1 leader + 1 in-flight follower,
+        // leaving 2 additional followers still queued in `q.pending`.
+        log.max_batch_size = 2;
+
+        let mut first_rec = action(w.alice.key_id(), None, &[b"src/0"]);
+        first_rec.client_time = 1;
+        let first_signed = signed(&first_rec, &w.alice);
+
+        let queued_records: Vec<_> = (0..4)
+            .map(|i| {
+                let mut rec = action(w.alice.key_id(), None, &[b"src/q"]);
+                rec.client_time = 10 + i;
+                signed(&rec, &w.alice)
+            })
+            .collect();
+
+        let (writer_outcomes, ex_outcome) = std::thread::scope(|scope| {
+            let log = &log;
+            let w = &w;
+            let first = &first_signed;
+            let release_guard = ReleaseOnDrop(release_tx.clone());
+
+            let lead = scope.spawn(move || {
+                log.append(&first.payload, &first.signature, w.keys(), w.position())
+            });
+            started_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("batch 1 did not reach storage");
+
+            let writer_handles: Vec<_> = queued_records
+                .iter()
+                .map(|s| {
+                    scope.spawn(move || {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            log.append(&s.payload, &s.signature, w.keys(), w.position())
+                        }))
+                    })
+                })
+                .collect();
+
+            // Wait until all 4 writers are queued in `q.pending`.
+            let start = std::time::Instant::now();
+            loop {
+                let pending = log.queue.lock().unwrap().pending.len();
+                if pending == queued_records.len() {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(5),
+                    "timed out waiting for pending writers: {pending}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+
+            // Also queue an exclusive waiter so we verify it wakes with poisoned.
+            let ex_handle = scope.spawn(move || log.with_exclusive_log(|inner| Ok(inner.len())));
+            loop {
+                let ex_len = log.queue.lock().unwrap().exclusive_waiters.len();
+                if ex_len == 1 {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(5),
+                    "timed out waiting for exclusive waiter"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+
+            drop(release_guard);
+            lead.join().unwrap().unwrap();
+            let outcomes: Vec<_> = writer_handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect();
+            let ex = ex_handle.join().unwrap();
+            (outcomes, ex)
+        });
+
+        // Note: Batch 1 prefers exclusive_waiters next, so the exclusive waiter
+        // runs cleanly first (returning Ok(1)), then hands off to Batch 2 which
+        // panics. Wait: let's check both possibilities (exclusive ran before
+        // panic or got poisoned). All non-panicking writers must get poisoned!
+        let panicked = writer_outcomes.iter().filter(|r| r.is_err()).count();
+        assert_eq!(panicked, 1, "exactly one batch leader must panic");
+        let poisoned = writer_outcomes
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    Ok(Err(KernelError::InvalidParams(
+                        "concurrent action log lock poisoned"
+                    )))
+                )
+            })
+            .count();
+        assert_eq!(
+            poisoned,
+            queued_records.len() - 1,
+            "every in-flight and queued follower must wake with lock_poisoned"
+        );
+        assert!(
+            matches!(
+                ex_outcome,
+                Ok(1)
+                    | Err(KernelError::InvalidParams(
+                        "concurrent action log lock poisoned"
+                    ))
+            ),
+            "unexpected exclusive outcome: {ex_outcome:?}"
+        );
+
+        // Subsequent appends must also immediately report lock_poisoned.
+        let mut after_rec = action(w.alice.key_id(), None, &[b"src/after"]);
+        after_rec.client_time = 999;
+        let after_signed = signed(&after_rec, &w.alice);
+        assert!(matches!(
+            log.append(
+                &after_signed.payload,
+                &after_signed.signature,
+                w.keys(),
+                w.position()
+            ),
+            Err(KernelError::InvalidParams(
+                "concurrent action log lock poisoned"
+            ))
+        ));
+    }
+
+    #[test]
+    fn leader_panic_during_exclusive_log_wakes_all_waiters_with_poisoned() {
+        let w = world();
+        let (repo_log, _) = repo();
+        let log = ConcurrentActionLog::new(repo_log);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (panic_tx, panic_rx) = mpsc::channel();
+
+        let follower_recs: Vec<_> = (0..3)
+            .map(|i| {
+                let mut rec = action(w.alice.key_id(), None, &[b"src/f"]);
+                rec.client_time = 50 + i;
+                signed(&rec, &w.alice)
+            })
+            .collect();
+
+        let (ex_panic, follower_results, queued_ex_result) = std::thread::scope(|scope| {
+            let log = &log;
+            let w = &w;
+
+            let panicker = scope.spawn(move || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = log.with_exclusive_log(|_inner| -> Result<(), KernelError> {
+                        let _ = entered_tx.send(());
+                        let _ = panic_rx.recv();
+                        panic!("simulated panic in with_exclusive_log");
+                    });
+                }))
+            });
+
+            entered_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("exclusive leader did not enter");
+
+            let f_handles: Vec<_> = follower_recs
+                .iter()
+                .map(|s| {
+                    scope
+                        .spawn(move || log.append(&s.payload, &s.signature, w.keys(), w.position()))
+                })
+                .collect();
+
+            let ex2 = scope.spawn(move || log.with_exclusive_log(|inner| Ok(inner.len())));
+
+            let start = std::time::Instant::now();
+            loop {
+                let (p, e) = {
+                    let q = log.queue.lock().unwrap();
+                    (q.pending.len(), q.exclusive_waiters.len())
+                };
+                if p == follower_recs.len() && e == 1 {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(5),
+                    "timed out waiting for waiters: pending={p}, exclusive={e}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+
+            let _ = panic_tx.send(());
+            let ex_panic = panicker.join().unwrap();
+            let f_res: Vec<_> = f_handles.into_iter().map(|h| h.join().unwrap()).collect();
+            let ex2_res = ex2.join().unwrap();
+            (ex_panic, f_res, ex2_res)
+        });
+
+        assert!(ex_panic.is_err());
+        for res in follower_results {
+            assert!(
+                matches!(
+                    res,
+                    Err(KernelError::InvalidParams(
+                        "concurrent action log lock poisoned"
+                    ))
+                ),
+                "expected lock_poisoned for follower, got {res:?}"
+            );
+        }
+        assert!(
+            matches!(
+                queued_ex_result,
+                Err(KernelError::InvalidParams(
+                    "concurrent action log lock poisoned"
+                ))
+            ),
+            "expected lock_poisoned for exclusive waiter, got {queued_ex_result:?}"
+        );
+    }
+
+    #[test]
+    fn concurrent_append_preserves_error_precedence() {
+        let w = world();
+        let (repo_log, _) = repo();
+        let log = ConcurrentActionLog::new(repo_log);
+
+        // 1. Unknown record tag (identity record sent to repo log).
+        let enroll = signed(&enrollment(&w.alice), &w.alice);
+        assert!(matches!(
+            log.append(&enroll.payload, &enroll.signature, w.keys(), w.position()),
+            Err(KernelError::Decode(DecodeError::UnknownRecord { .. }))
+        ));
+
+        // 2. Profile mismatch (Strict action sent to Default repo log).
+        let strict_key = KeyPair::generate(Profile::Strict).unwrap();
+        let strict_rec = action(strict_key.key_id(), None, &[b"src/s"]);
+        let strict_signed = SignedRecord::sign(&strict_rec, &strict_key, Profile::Strict).unwrap();
+        assert!(matches!(
+            log.append(
+                &strict_signed.payload,
+                &strict_signed.signature,
+                w.keys(),
+                w.position()
+            ),
+            Err(KernelError::ProfileMismatch {
+                expected: Profile::Default,
+                ..
+            })
+        ));
+
+        // 3. Algorithm mismatch (Default payload with Strict signature alg).
+        let good = signed(&action(w.alice.key_id(), None, &[b"src/a"]), &w.alice);
+        let wrong_alg_sig = Signature::new(
+            crate::crypto::SigAlgorithm::MlDsa87,
+            good.signature.bytes().to_vec(),
+        );
+        assert!(matches!(
+            log.append(&good.payload, &wrong_alg_sig, w.keys(), w.position()),
+            Err(KernelError::Signature(SigError::AlgorithmMismatch))
+        ));
+
+        // 4. Delegation exceeding MAX_DELEGATION_MS.
+        let agent = key();
+        let too_long = signed(
+            &delegation(&w.alice, &agent, MAX_DELEGATION_MS + 1),
+            &w.alice,
+        );
+        assert!(matches!(
+            log.append(
+                &too_long.payload,
+                &too_long.signature,
+                w.keys(),
+                w.position()
+            ),
+            Err(KernelError::Delegation(DelegationError::TooLong))
+        ));
+
+        // 5. Unknown actor key.
+        let stranger = key();
+        let stranger_act = signed(&action(stranger.key_id(), None, &[b"src/x"]), &stranger);
+        assert!(matches!(
+            log.append(
+                &stranger_act.payload,
+                &stranger_act.signature,
+                w.keys(),
+                w.position()
+            ),
+            Err(KernelError::KeyState {
+                state: KeyState::NotYetAdded,
+                ..
+            })
+        ));
+
+        assert_eq!(log.len().unwrap(), 0);
     }
 }

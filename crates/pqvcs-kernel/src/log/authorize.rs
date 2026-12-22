@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use super::KeyResolver;
 use crate::crypto::sign::ParsedVerifyKey;
-use crate::crypto::{KeyId, Profile, PublicKey, Signature};
+use crate::crypto::{verify_signature, KeyId, Profile, PublicKey, Signature};
 use crate::encoding::{Canonical, Decoder, DomainTag};
 use crate::error::{DecodeError, DelegationError, KernelError, SigError};
 use crate::identity::{
@@ -338,6 +338,87 @@ fn require_valid(
 /// signed delegation. `None` if no earlier entry has it.
 pub(crate) type DelegationLookup<'a> =
     dyn Fn(&[u8]) -> Result<Option<SignedRecord<DelegationRecord>>, KernelError> + 'a;
+
+/// Verifies an already-decoded signed header's algorithm and component Key_ID
+/// binding against `pk` and `sig`, then verifies `sig` over `payload`.
+///
+/// Matches steps 3-5 of [`verify_payload`] without re-decoding the payload;
+/// callers must already have checked the domain tag and profile (for example
+/// via [`decode_repo_entry`]).
+fn verify_decoded_payload(
+    header: &SignedHeader,
+    profile: Profile,
+    pk: &PublicKey,
+    payload: &[u8],
+    sig: &Signature,
+) -> Result<(), KernelError> {
+    if header.alg != sig.alg() || sig.alg().profile() != profile {
+        return Err(SigError::AlgorithmMismatch.into());
+    }
+    let expected_ids = pk.component_key_ids();
+    if header.component_key_ids.len() != expected_ids.len()
+        || header
+            .component_key_ids
+            .iter()
+            .zip(&expected_ids)
+            .any(|(declared, (_, id))| declared != id)
+    {
+        return Err(SigError::KeyIdMismatch.into());
+    }
+    verify_signature(pk, payload, sig)?;
+    Ok(())
+}
+
+/// Authorizes an already-decoded repository-log entry (direct action,
+/// agent action, or delegation) without re-decoding `payload`.
+///
+/// Preserves the exact error precedence of [`authorize_repo_entry`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn authorize_decoded_repo_entry(
+    decoded: &DecodedRepoEntry,
+    profile: Profile,
+    payload: &[u8],
+    sig: &Signature,
+    keys: &dyn KeyResolver,
+    identity_position: u64,
+    server_time: u64,
+    delegation: &DelegationLookup<'_>,
+) -> Result<KeyId, KernelError> {
+    match decoded {
+        DecodedRepoEntry::Action { header, record } => match &record.delegation {
+            None => {
+                let pk = resolve(keys, &record.actor, identity_position)?;
+                verify_decoded_payload(header, profile, &pk, payload, sig)?;
+                require_valid(keys, &record.actor, identity_position)?;
+                Ok(record.actor)
+            }
+            Some(delegation_id) => {
+                let signed = delegation(delegation_id)?
+                    .ok_or(KernelError::from(DelegationError::Missing))?;
+                authorize_agent_action(
+                    record,
+                    &signed,
+                    profile,
+                    payload,
+                    sig,
+                    keys,
+                    identity_position,
+                    server_time,
+                )?;
+                Ok(record.actor)
+            }
+        },
+        DecodedRepoEntry::Delegation { header, record } => {
+            let pk = resolve(keys, &record.delegator, identity_position)?;
+            verify_decoded_payload(header, profile, &pk, payload, sig)?;
+            require_valid(keys, &record.delegator, identity_position)?;
+            if record.expiry.saturating_sub(record.not_before) > MAX_DELEGATION_MS {
+                return Err(DelegationError::TooLong.into());
+            }
+            Ok(record.delegator)
+        }
+    }
+}
 
 /// Append step 3 for repository logs: resolves the signer of an action or
 /// delegation record and authorizes it, at `identity_position` and
