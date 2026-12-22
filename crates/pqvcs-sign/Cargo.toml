@@ -39,8 +39,6 @@ zeroize.workspace = true
 pqvcs-dev-feature-unify.workspace = true
 proptest.workspace = true
 rand.workspace = true
-# Integration and unit tests inject directory-sync faults through these hooks.
-pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false, features = ["test-hooks"] }
 # Activates `test-utils` only for test builds without turning the default
 # signature backend back on in `--no-default-features` runs.
 pqvcs-sign = { path = ".", default-features = false, features = ["test-utils"] }

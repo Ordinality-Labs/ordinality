@@ -1,0 +1,20 @@
+//! Git bridge, resolution, and proof integration tests for `pqvcs-cli`.
+
+mod cli_git_colocate;
+mod cli_git_export;
+mod cli_git_import;
+mod cli_git_status_log;
+mod cli_git_verify;
+mod cli_integrate;
+mod cli_resolve;
+mod cli_tag;
+#[allow(dead_code)]
+mod common;
+mod git_commands;
+#[allow(dead_code)]
+mod git_common;
+#[cfg(windows)]
+mod git_windows;
+mod m8_evidence;
+mod m8_protected;
+mod proof_verify;

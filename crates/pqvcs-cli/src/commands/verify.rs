@@ -34,19 +34,16 @@ use clap::Args;
 
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{GitCommitRecord, GitId, GitLink, GitSyncRecord};
+use pqvcs_kernel::git::GitId;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Conflict, Tree, View};
 use pqvcs_kernel::identity::verify_delegation;
 use pqvcs_kernel::log::{OpLogFile, ReadReport};
-use pqvcs_kernel::object::{check_object, Chunk, FileManifest, ObjectKind};
 use pqvcs_kernel::record::{
     op_id, op_type, DelegationRecord, LocalOperationRecord, PublicKeyFile, SignedRecord,
     StoredRecord,
 };
-use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::verify::Verifier;
-use pqvcs_kernel::{DecodeError, KernelError};
+use pqvcs_kernel::KernelError;
 
 use super::RunContext;
 use crate::display::escape;
@@ -789,7 +786,6 @@ impl<'a> Verify<'a> {
     /// Operation_Log order, with each sync record's commits parents first, so
     /// a commit is checked against exactly the mappings held when it was added.
     fn check_bridge(&mut self, ops: &[Op], walk: &Walk) -> Result<(), CliError> {
-        let store = self.repo.store();
         let mut expected_format = match colocate::read_config(self.repo) {
             Ok(Some(bridge)) => Some(bridge.object_format),
             Ok(None) => None,
@@ -801,33 +797,27 @@ impl<'a> Verify<'a> {
         };
         let mut mapping = Mapping::empty();
         let mut claims: HashMap<GitId, ObjectId> = HashMap::new();
-        let mut reachable_commits: HashMap<usize, Vec<ObjectId>> = HashMap::new();
+        let mut reachable_commits: HashMap<usize, Vec<&ObjectId>> = HashMap::new();
         for (position, commit_id) in &walk.git_commits {
             reachable_commits
                 .entry(*position)
                 .or_default()
-                .push(commit_id.clone());
+                .push(commit_id);
         }
-        let mut reachable_links: HashMap<usize, Vec<ObjectId>> = HashMap::new();
+        let mut reachable_links: HashMap<usize, Vec<&ObjectId>> = HashMap::new();
         for (position, link_id) in &walk.git_links {
-            reachable_links
-                .entry(*position)
-                .or_default()
-                .push(link_id.clone());
+            reachable_links.entry(*position).or_default().push(link_id);
         }
         for (k, op) in ops.iter().enumerate().take(self.limit(ops.len())) {
-            let mut in_sync = HashSet::new();
+            let mut in_sync: HashSet<&ObjectId> = HashSet::new();
             if matches!(
                 op.rec.operation_type,
                 op_type::GIT_IMPORT | op_type::GIT_EXPORT
             ) {
                 if let Some(sync_id) = op.rec.outputs.get(1) {
-                    let sync = match decode_stored::<GitSyncRecord>(store, sync_id)? {
-                        Ok(sync) => sync,
-                        Err(reason) => {
-                            self.fail(k, reason);
-                            return Ok(());
-                        }
+                    let Some(sync) = walk.git_syncs.get(sync_id) else {
+                        self.fail(k, format!("missing object {}", sync_id.render()));
+                        return Ok(());
                     };
                     if let Err(violation) = validate::check_object_format(
                         &mut expected_format,
@@ -837,23 +827,20 @@ impl<'a> Verify<'a> {
                         self.fail(k, violation.to_string());
                         return Ok(());
                     }
-                    let mut sync_git_ids = HashSet::new();
+                    let mut sync_git_ids = HashSet::with_capacity(sync.commits.len());
                     let mut decoded_commits = Vec::with_capacity(sync.commits.len());
                     for commit_id in &sync.commits {
-                        let commit = match decode_stored::<GitCommitRecord>(store, commit_id)? {
-                            Ok(commit) => commit,
-                            Err(reason) => {
-                                self.fail(k, reason);
-                                return Ok(());
-                            }
+                        let Some(commit) = walk.git_commit_records.get(commit_id) else {
+                            self.fail(k, format!("missing object {}", commit_id.render()));
+                            return Ok(());
                         };
                         sync_git_ids.insert(commit.id.clone());
-                        in_sync.insert(commit_id.clone());
-                        decoded_commits.push(commit);
+                        in_sync.insert(commit_id);
+                        decoded_commits.push(commit.clone());
                     }
                     if let Err(violation) = validate::validate_sync_revisions(
                         op.rec.operation_type,
-                        &sync,
+                        sync,
                         &decoded_commits,
                     ) {
                         self.fail(k, violation.to_string());
@@ -861,19 +848,16 @@ impl<'a> Verify<'a> {
                     }
                     let expected_origin = validate::expected_origin(op.rec.operation_type);
                     for (commit_id, commit) in sync.commits.iter().zip(&decoded_commits) {
-                        let change = match decode_stored::<Change>(store, &commit.revision)? {
-                            Ok(change) => change,
-                            Err(reason) => {
-                                self.fail(k, reason);
-                                return Ok(());
-                            }
+                        let Some(change) = walk.changes.get(&commit.revision) else {
+                            self.fail(k, format!("missing object {}", commit.revision.render()));
+                            return Ok(());
                         };
                         let validated = match validate::validate_commit_record(
                             commit_id,
                             commit,
                             &mut expected_format,
                             expected_origin,
-                            &change,
+                            change,
                             &mapping,
                             &claims,
                         ) {
@@ -901,26 +885,20 @@ impl<'a> Verify<'a> {
                     if in_sync.contains(commit_id) {
                         continue;
                     }
-                    let commit = match decode_stored::<GitCommitRecord>(store, commit_id)? {
-                        Ok(commit) => commit,
-                        Err(reason) => {
-                            self.fail(k, reason);
-                            return Ok(());
-                        }
+                    let Some(commit) = walk.git_commit_records.get(*commit_id) else {
+                        self.fail(k, format!("missing object {}", commit_id.render()));
+                        return Ok(());
                     };
-                    let change = match decode_stored::<Change>(store, &commit.revision)? {
-                        Ok(change) => change,
-                        Err(reason) => {
-                            self.fail(k, reason);
-                            return Ok(());
-                        }
+                    let Some(change) = walk.changes.get(&commit.revision) else {
+                        self.fail(k, format!("missing object {}", commit.revision.render()));
+                        return Ok(());
                     };
                     if let Err(violation) = validate::validate_commit_record(
                         commit_id,
-                        &commit,
+                        commit,
                         &mut expected_format,
                         None,
-                        &change,
+                        change,
                         &mapping,
                         &claims,
                     ) {
@@ -932,15 +910,12 @@ impl<'a> Verify<'a> {
             }
             if let Some(links) = reachable_links.get(&k) {
                 for link_id in links {
-                    let link = match decode_stored::<GitLink>(store, link_id)? {
-                        Ok(link) => link,
-                        Err(reason) => {
-                            self.fail(k, reason);
-                            return Ok(());
-                        }
+                    let Some(link) = walk.git_link_records.get(*link_id) else {
+                        self.fail(k, format!("missing object {}", link_id.render()));
+                        return Ok(());
                     };
                     if let Err(violation) =
-                        validate::validate_git_link(link_id, &link, &mut expected_format)
+                        validate::validate_git_link(link_id, link, &mut expected_format)
                     {
                         self.fail(k, violation.to_string());
                         return Ok(());
@@ -950,25 +925,6 @@ impl<'a> Verify<'a> {
         }
         Ok(())
     }
-}
-
-/// Decodes one stored object, turning content or decode failures into verify
-/// reasons and only filesystem failures into I/O errors.
-fn decode_stored<T: Canonical>(
-    store: &FsStore,
-    id: &ObjectId,
-) -> Result<Result<T, String>, CliError> {
-    let shown = id.render();
-    let bytes = match store.get(id) {
-        Ok(bytes) => bytes,
-        Err(KernelError::NotFound(_)) => return Ok(Err(format!("missing object {shown}"))),
-        Err(KernelError::Integrity(_)) => {
-            return Ok(Err(format!("object {shown} doesn't hash to its ID")))
-        }
-        Err(KernelError::Io(e)) => return Err(io_err(&store.object_path(id), e)),
-        Err(e) => return Err(e.into()),
-    };
-    Ok(T::decode(&bytes).map_err(|e| format!("object {shown} doesn't decode: {e}")))
 }
 
 /// The type's inputs, outputs and signer kind (design.md, Data Models,
@@ -1037,241 +993,8 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// What a reference must point at. Tree entries and Conflict sides may
-/// point at any kind, unknown ones included (Requirement 3.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Expect {
-    View,
-    Change,
-    Tree,
-    Chunk { len: u64 },
-    GitSync,
-    GitCommit,
-    Any,
-}
-
-impl Expect {
-    fn allows(self, kind: Option<ObjectKind>) -> bool {
-        match self {
-            Self::View => kind == Some(ObjectKind::View),
-            Self::Change => kind == Some(ObjectKind::Change),
-            Self::Tree => kind == Some(ObjectKind::Tree),
-            Self::Chunk { .. } => kind == Some(ObjectKind::Chunk),
-            Self::GitSync => kind == Some(ObjectKind::GitSync),
-            Self::GitCommit => kind == Some(ObjectKind::GitCommit),
-            Self::Any => true,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::View => "a view",
-            Self::Change => "a revision",
-            Self::Tree => "a tree",
-            Self::Chunk { .. } => "a chunk",
-            Self::GitSync => "a git sync record",
-            Self::GitCommit => "a git commit record",
-            Self::Any => "an object",
-        }
-    }
-
-    fn chunk_len(self) -> Option<u64> {
-        match self {
-            Self::Chunk { len } => Some(len),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct SeenObject {
-    kind: Option<ObjectKind>,
-    chunk_len: Option<u64>,
-}
-
-/// The reachability walk's memory: every object checked, with its kind
-/// (`None` for an unknown kind) and decoded chunk length.
-struct Walk<'a> {
-    repo: &'a Repo,
-    seen: HashMap<ObjectId, SeenObject>,
-    not_decoded: u64,
-    git_commits: Vec<(usize, ObjectId)>,
-    git_links: Vec<(usize, ObjectId)>,
-}
-
-impl<'a> Walk<'a> {
-    fn new(repo: &'a Repo) -> Self {
-        Self {
-            repo,
-            seen: HashMap::new(),
-            not_decoded: 0,
-            git_commits: Vec::new(),
-            git_links: Vec::new(),
-        }
-    }
-
-    /// Checks `root` and everything it reaches that wasn't checked before.
-    /// The inner error is the failure reason; the outer one an I/O failure.
-    fn walk(
-        &mut self,
-        root: &ObjectId,
-        expect: Expect,
-        position: usize,
-    ) -> Result<Result<(), String>, CliError> {
-        let alg = self.repo.config().hash;
-        let store = self.repo.store();
-        // An explicit stack: a hostile repository can nest Trees deeply.
-        let mut stack = vec![(root.clone(), expect)];
-        while let Some((id, expect)) = stack.pop() {
-            let shown = id.render();
-            if id.alg() != alg {
-                return Ok(Err(format!("object {shown} uses another hash algorithm")));
-            }
-            if let Some(seen) = self.seen.get(&id).copied() {
-                if !expect.allows(seen.kind) {
-                    return Ok(Err(format!("object {shown} is not {}", expect.name())));
-                }
-                if expect
-                    .chunk_len()
-                    .is_some_and(|len| seen.chunk_len != Some(len))
-                {
-                    return Ok(Err(format!(
-                        "object {shown} does not have the chunk length its manifest entry declares"
-                    )));
-                }
-                continue;
-            }
-            let bytes = match store.get(&id) {
-                Ok(bytes) => bytes,
-                Err(KernelError::NotFound(_)) => return Ok(Err(format!("missing object {shown}"))),
-                Err(KernelError::Integrity(_)) => {
-                    return Ok(Err(format!("object {shown} doesn't hash to its ID")))
-                }
-                Err(KernelError::Io(e)) => {
-                    return Err(io_err(&store.object_path(&id), e));
-                }
-                Err(e) => return Err(e.into()),
-            };
-            let kind = match check_object(&bytes) {
-                Ok(kind) => Some(kind),
-                Err(DecodeError::UnknownRecord { .. }) => None,
-                Err(e) => return Ok(Err(format!("object {shown} doesn't decode: {e}"))),
-            };
-            let chunk_len = if kind == Some(ObjectKind::Chunk) {
-                match Chunk::decode(&bytes) {
-                    Ok(chunk) => u64::try_from(chunk.content.len()).ok(),
-                    Err(e) => return Ok(Err(format!("object {shown} doesn't decode: {e}"))),
-                }
-            } else {
-                None
-            };
-            if !expect.allows(kind) {
-                return Ok(Err(format!("object {shown} is not {}", expect.name())));
-            }
-            if expect.chunk_len().is_some_and(|len| chunk_len != Some(len)) {
-                return Ok(Err(format!(
-                    "object {shown} does not have the chunk length its manifest entry declares"
-                )));
-            }
-            let children = match children(kind, &bytes) {
-                Ok(children) => children,
-                Err(reason) => return Ok(Err(format!("object {shown} {reason}"))),
-            };
-            if kind.is_none() {
-                self.not_decoded = self.not_decoded.saturating_add(1);
-            }
-            if kind == Some(ObjectKind::GitCommit) {
-                self.git_commits.push((position, id.clone()));
-            }
-            if kind == Some(ObjectKind::GitLink) {
-                self.git_links.push((position, id.clone()));
-            }
-            self.seen.insert(id, SeenObject { kind, chunk_len });
-            // Every reference is pushed, so each one's expected kind is
-            // compared; an object is read and expanded only once.
-            stack.extend(children);
-        }
-        Ok(Ok(()))
-    }
-}
-
-fn decode_failed(e: DecodeError) -> String {
-    format!("doesn't decode: {e}")
-}
-
-/// The references inside an object of `kind`, with what each must be.
-fn children(kind: Option<ObjectKind>, bytes: &[u8]) -> Result<Vec<(ObjectId, Expect)>, String> {
-    Ok(match kind {
-        Some(ObjectKind::View) => {
-            let view = View::decode(bytes).map_err(decode_failed)?;
-            std::iter::once(view.working_copy.clone())
-                .chain(view.branches().iter().map(|(_, id)| id.clone()))
-                .chain(view.tags().iter().map(|(_, id)| id.clone()))
-                .map(|id| (id, Expect::Change))
-                .collect()
-        }
-        Some(ObjectKind::Change) => {
-            let change = Change::decode(bytes).map_err(decode_failed)?;
-            change
-                .parents
-                .into_iter()
-                .chain(change.predecessors)
-                .map(|id| (id, Expect::Change))
-                .chain(std::iter::once((change.tree, Expect::Tree)))
-                .collect()
-        }
-        Some(ObjectKind::Tree) => Tree::decode(bytes)
-            .map_err(decode_failed)?
-            .entries()
-            .iter()
-            .map(|e| (e.target.clone(), Expect::Any))
-            .collect(),
-        Some(ObjectKind::Conflict) => {
-            let c = Conflict::decode(bytes).map_err(decode_failed)?;
-            [c.base, c.current, c.other]
-                .into_iter()
-                .filter_map(|side| side.target)
-                .map(|id| (id, Expect::Any))
-                .collect()
-        }
-        Some(ObjectKind::FileManifest) => {
-            let manifest = FileManifest::decode(bytes).map_err(decode_failed)?;
-            let total = manifest
-                .chunks
-                .iter()
-                .try_fold(0u64, |sum, (_, len)| sum.checked_add(*len));
-            if total != Some(manifest.total_length) {
-                return Err(
-                    "has a manifest whose chunk lengths don't add up to its total length".into(),
-                );
-            }
-            manifest
-                .chunks
-                .into_iter()
-                .map(|(id, len)| (id, Expect::Chunk { len }))
-                .collect()
-        }
-        Some(ObjectKind::GitSync) => {
-            let sync = GitSyncRecord::decode(bytes).map_err(decode_failed)?;
-            sync.commits
-                .into_iter()
-                .map(|id| (id, Expect::GitCommit))
-                .chain(sync.revisions.into_iter().map(|id| (id, Expect::Change)))
-                .collect()
-        }
-        Some(ObjectKind::GitCommit) => {
-            let commit = GitCommitRecord::decode(bytes).map_err(decode_failed)?;
-            vec![(commit.revision, Expect::Change)]
-        }
-        Some(
-            ObjectKind::Blob
-            | ObjectKind::Chunk
-            | ObjectKind::GitLink
-            | ObjectKind::AgentChangeWarrant,
-        )
-        | None => Vec::new(),
-    })
-}
+mod walk;
+use walk::{Expect, Walk};
 
 fn to_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
@@ -1292,136 +1015,4 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use pqvcs_kernel::crypto::{KeyPair, Profile};
-    use pqvcs_kernel::hash::HashAlgorithm;
-
-    fn object(n: u8) -> ObjectId {
-        ObjectId::of_encoded(HashAlgorithm::Sha384, &[n])
-    }
-
-    fn operation(
-        operation_type: u64,
-        inputs: Vec<ObjectId>,
-        outputs: Vec<ObjectId>,
-        delegation: Option<Vec<u8>>,
-        agent_run: Option<Vec<u8>>,
-    ) -> Op {
-        let key = KeyPair::generate(Profile::Default).unwrap();
-        let rec = LocalOperationRecord {
-            operation_type,
-            repository: vec![1; 16],
-            signer: key.key_id(),
-            delegation,
-            agent_run,
-            previous: vec![],
-            inputs,
-            outputs,
-            client_time: 0,
-        };
-        let signed = if rec.delegation.is_some() == rec.agent_run.is_some() {
-            SignedRecord::sign(&rec, &key, Profile::Default).unwrap()
-        } else {
-            // Half-present agent fields are now refused at encode time; sign a
-            // placeholder so `shape` can still be tested directly on `rec`.
-            let valid = LocalOperationRecord {
-                delegation: None,
-                agent_run: None,
-                ..rec.clone()
-            };
-            SignedRecord::sign(&valid, &key, Profile::Default).unwrap()
-        };
-        let id = op_id(&signed, HashAlgorithm::Sha384);
-        Op { signed, rec, id }
-    }
-
-    fn ids(range: std::ops::RangeInclusive<u8>) -> Vec<ObjectId> {
-        range.map(object).collect()
-    }
-
-    #[test]
-    fn operation_shape_rejects_each_malformed_operation_class() {
-        let agent = || (Some(vec![2; 48]), Some(vec![3; 16]));
-        let cases: Vec<(Op, usize, &str)> = vec![
-            (
-                operation(op_type::INIT, vec![], ids(1..=2), None, None),
-                1,
-                "init must be the first operation, and only the first",
-            ),
-            (
-                operation(op_type::SNAPSHOT, ids(1..=1), ids(2..=3), None, None),
-                0,
-                "init must be the first operation, and only the first",
-            ),
-            (
-                operation(op_type::SNAPSHOT, vec![], ids(2..=3), None, None),
-                1,
-                "wrong number of inputs",
-            ),
-            (
-                operation(op_type::SNAPSHOT, ids(1..=2), ids(3..=4), None, None),
-                1,
-                "wrong number of inputs",
-            ),
-            (
-                operation(op_type::UNDO, ids(1..=1), ids(2..=2), None, None),
-                1,
-                "wrong number of inputs",
-            ),
-            (
-                operation(
-                    op_type::SNAPSHOT,
-                    ids(1..=1),
-                    ids(2..=3),
-                    Some(vec![2; 48]),
-                    None,
-                ),
-                1,
-                "but not both",
-            ),
-            (
-                operation(
-                    op_type::SNAPSHOT,
-                    ids(1..=1),
-                    ids(2..=3),
-                    None,
-                    Some(vec![3; 16]),
-                ),
-                1,
-                "but not both",
-            ),
-            (
-                operation(op_type::RUN_START, ids(1..=1), ids(1..=1), None, None),
-                1,
-                "can't be signed by this kind of key",
-            ),
-            (
-                {
-                    let (delegation, agent_run) = agent();
-                    operation(op_type::INIT, vec![], ids(1..=2), delegation, agent_run)
-                },
-                0,
-                "can't be signed by this kind of key",
-            ),
-            (
-                {
-                    let (delegation, agent_run) = agent();
-                    operation(
-                        op_type::RUN_CLOSED,
-                        ids(1..=2),
-                        ids(3..=3),
-                        delegation,
-                        agent_run,
-                    )
-                },
-                2,
-                "can't be signed by this kind of key",
-            ),
-        ];
-        for (op, position, expected) in cases {
-            let err = shape(&op, position).unwrap_err();
-            assert!(err.contains(expected), "{err}");
-        }
-    }
-}
+mod tests;
