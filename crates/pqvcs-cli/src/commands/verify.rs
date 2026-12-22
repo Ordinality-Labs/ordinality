@@ -49,6 +49,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::verify::Verifier;
 use pqvcs_kernel::{DecodeError, KernelError};
+use pqvcs_keystore::KeyStore;
 
 use super::RunContext;
 use crate::display::escape;
@@ -57,6 +58,7 @@ use crate::git::mapping::Mapping;
 use crate::helpers::read_bounded;
 use crate::json::{self, Json};
 use crate::repo::{LockMode, Repo};
+use crate::trust::TrustStore;
 
 /// Largest signer file read. A composite public key file is about 2.7 KB.
 const MAX_SIGNER_FILE_LEN: u64 = 16 * 1024;
@@ -82,6 +84,12 @@ pub struct VerifiedSigner {
     pub key_id: KeyId,
     /// Device or agent run.
     pub kind: SignerKind,
+    /// For agent signers, the delegating device key's Key_ID.
+    pub delegator: Option<KeyId>,
+    /// Local human-readable label, if assigned.
+    pub label: Option<String>,
+    /// Whether this device signer (or, for an agent, its delegator) is locally trusted.
+    pub trusted: bool,
 }
 
 /// What a passing `ord verify` checked (Requirement 16.7).
@@ -106,6 +114,9 @@ pub struct VerifyArgs {
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
+    /// Fail with exit code 1 if any verified device signer or agent delegator is not locally trusted.
+    #[arg(long = "trusted-only")]
+    pub trusted_only: bool,
 }
 
 /// Checks the repository around the resolved context directory under the read
@@ -116,10 +127,34 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Some(warning) = tail_warning(&summary.report) {
         eprintln!("ord: warning: {warning}");
     }
+    if args.trusted_only {
+        enforce_trusted_only(&summary)?;
+    }
     if args.json {
         print!("{}", json::success("verify", summary_json(&summary)));
     } else {
         print!("{}", render(&summary));
+    }
+    Ok(())
+}
+
+fn enforce_trusted_only(summary: &Summary) -> Result<(), CliError> {
+    let mut seen = HashSet::new();
+    let mut untrusted = Vec::new();
+    for signer in &summary.signers {
+        if signer.trusted {
+            continue;
+        }
+        let id = match signer.kind {
+            SignerKind::Device => signer.key_id,
+            SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
+        };
+        if seen.insert(id) {
+            untrusted.push(hex::encode(id.as_bytes()));
+        }
+    }
+    if !untrusted.is_empty() {
+        return Err(CliError::UntrustedSigner { key_ids: untrusted });
     }
     Ok(())
 }
@@ -135,12 +170,22 @@ pub fn summary_json(summary: &Summary) -> Json {
                 SignerKind::Device => Json::Object(vec![
                     ("key_id", Json::text(key_id)),
                     ("kind", Json::text("device")),
+                    ("label", Json::opt_text(signer.label.as_deref())),
+                    ("trusted", Json::Bool(signer.trusted)),
                 ]),
-                SignerKind::Agent { run } => Json::Object(vec![
-                    ("key_id", Json::text(key_id)),
-                    ("kind", Json::text("agent")),
-                    ("run", Json::text(hex::encode(run))),
-                ]),
+                SignerKind::Agent { run } => {
+                    let mut fields = vec![
+                        ("key_id", Json::text(key_id)),
+                        ("kind", Json::text("agent")),
+                        ("run", Json::text(hex::encode(run))),
+                    ];
+                    if let Some(delegator) = &signer.delegator {
+                        fields.push(("delegator", Json::text(hex::encode(delegator.as_bytes()))));
+                    }
+                    fields.push(("label", Json::opt_text(signer.label.as_deref())));
+                    fields.push(("trusted", Json::Bool(signer.trusted)));
+                    Json::Object(fields)
+                }
             }
         })
         .collect();
@@ -191,14 +236,24 @@ pub fn render(summary: &Summary) -> String {
     }
     for s in &summary.signers {
         let id = hex::encode(s.key_id.as_bytes());
+        let suffix = format_signer_trust_suffix(s);
         match &s.kind {
-            SignerKind::Device => out.push_str(&format!("  {id} device\n")),
+            SignerKind::Device => out.push_str(&format!("  {id} device{suffix}\n")),
             SignerKind::Agent { run } => {
-                out.push_str(&format!("  {id} agent run {}\n", hex::encode(run)));
+                out.push_str(&format!("  {id} agent run {}{suffix}\n", hex::encode(run)));
             }
         }
     }
     out
+}
+
+fn format_signer_trust_suffix(signer: &VerifiedSigner) -> String {
+    match (&signer.label, signer.trusted) {
+        (None, false) => String::new(),
+        (None, true) => " (trusted)".to_owned(),
+        (Some(label), true) => format!(" ({}, trusted)", escape(label.as_bytes())),
+        (Some(label), false) => format!(" ({}, untrusted)", escape(label.as_bytes())),
+    }
 }
 
 /// Runs the seven checks on `repo`. [`CliError::Verify`] names the first
@@ -211,7 +266,7 @@ pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
     // Step 2.
     let keys = v.load_signers(&ops, corrupted)?;
     // Steps 3 and 4.
-    let signers = v.check_signatures(&ops, &keys)?;
+    let mut signers = v.check_signatures(&ops, &keys)?;
     // Step 5.
     v.check_chain(&ops);
     // Step 6.
@@ -224,6 +279,19 @@ pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
             position: to_u64(position),
             reason,
         });
+    }
+    let global_store = KeyStore::device_default().ok();
+    let trust = TrustStore::load_merged(Some(repo), global_store.as_ref())?;
+    for signer in &mut signers {
+        let trust_key = match signer.kind {
+            SignerKind::Device => signer.key_id,
+            SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
+        };
+        signer.trusted = trust.is_trusted(&trust_key);
+        signer.label = trust
+            .label(&signer.key_id)
+            .or_else(|| signer.delegator.and_then(|d| trust.label(&d)))
+            .map(str::to_owned);
     }
     Ok(Summary {
         operations: to_u64(ops.len()),
@@ -458,9 +526,11 @@ impl<'a> Verify<'a> {
                 continue;
             };
             let shown = hex::encode(signer.as_bytes());
-            let (key, kind) = if first_op.is_agent() {
+            let (key, kind, delegator) = if first_op.is_agent() {
                 match self.agent_key(ops, group, keys, &agent_signers)? {
-                    Some((key, run)) => (key, SignerKind::Agent { run }),
+                    Some((key, run, delegator)) => {
+                        (key, SignerKind::Agent { run }, Some(delegator))
+                    }
                     None => continue,
                 }
             } else {
@@ -475,7 +545,7 @@ impl<'a> Verify<'a> {
                     }
                 }
                 match keys.keys.get(&signer) {
-                    Some(key) => (key.clone(), SignerKind::Device),
+                    Some(key) => (key.clone(), SignerKind::Device, None),
                     None => {
                         self.fail(first, format!("no signer file for key {shown}"));
                         continue;
@@ -486,6 +556,9 @@ impl<'a> Verify<'a> {
             signers.push(VerifiedSigner {
                 key_id: signer,
                 kind,
+                delegator,
+                label: None,
+                trusted: false,
             });
         }
         Ok(signers)
@@ -536,15 +609,16 @@ impl<'a> Verify<'a> {
     }
 
     /// Step 4 for one agent signer: its Delegation, checked, and the checks
-    /// of each Operation against it. Returns the agent key and the Run_ID,
-    /// or `None` when the signer already failed.
+    /// of each Operation against it. Returns the agent key, the Run_ID, and
+    /// the delegating device key's Key_ID, or `None` when the signer already
+    /// failed.
     fn agent_key(
         &mut self,
         ops: &[Op],
         group: &[usize],
         keys: &SignerKeys,
         agent_signers: &HashSet<KeyId>,
-    ) -> Result<Option<(PublicKey, Vec<u8>)>, CliError> {
+    ) -> Result<Option<(PublicKey, Vec<u8>, KeyId)>, CliError> {
         let Some((first, first_op)) = group.first().and_then(|&p| ops.get(p).map(|op| (p, op)))
         else {
             return Ok(None);
@@ -662,7 +736,7 @@ impl<'a> Verify<'a> {
                 break;
             }
         }
-        Ok(Some((key, run)))
+        Ok(Some((key, run, record.delegator)))
     }
 
     /// Step 5: the View chain, second inputs and agent runs (Requirement

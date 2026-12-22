@@ -29,6 +29,7 @@ use crate::error::CliError;
 use crate::keys::AGENT_RUN_VAR;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
+use crate::trust::TrustStore;
 
 /// Arguments of `ord who`.
 #[derive(Debug, Args)]
@@ -60,11 +61,16 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn key_report(repo: &Repo) -> Result<String, CliError> {
     let store = KeyStore::device_default()?;
     let config = repo.config();
-    let (key_id, alg) = match device_key(repo, &store)? {
-        Some((id, alg)) => (hex::encode(id.as_bytes()), alg),
+    let (key_id, alg, label) = match device_key(repo, &store)? {
+        Some((id, alg)) => {
+            let trust = TrustStore::load_merged(Some(repo), Some(&store))?;
+            let label = trust.label(&id).map(str::to_owned);
+            (hex::encode(id.as_bytes()), alg, label)
+        }
         None => (
             "none yet (ord creates it when it first records a change)".to_owned(),
             device_algorithm(config.profile),
+            None,
         ),
     };
     let profile = match config.profile {
@@ -73,6 +79,9 @@ fn key_report(repo: &Repo) -> Result<String, CliError> {
     };
     let mut out = String::new();
     let _ = writeln!(out, "Key_ID:    {key_id}");
+    if let Some(label) = label {
+        let _ = writeln!(out, "Label:     {}", escape(label.as_bytes()));
+    }
     let _ = writeln!(out, "Profile:   {profile}");
     let _ = writeln!(out, "Algorithm: {}", escape(alg.id()));
     let _ = writeln!(out, "Key store: {}", store.describe());

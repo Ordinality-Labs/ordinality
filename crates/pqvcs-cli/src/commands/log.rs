@@ -48,6 +48,7 @@ use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset::{self, RevsetContext};
+use crate::trust::TrustStore;
 
 /// Hex digits of a Revision, Op_ID or Key_ID prefix. Longer than the shortest
 /// prefix `ord` accepts (Requirements 11.6, 12.3), so a shown prefix resolves.
@@ -218,6 +219,19 @@ pub(crate) fn warn_unreadable_key(repo: &Repo) -> Option<KeyId> {
     }
 }
 
+/// Loads the merged local trust store for listing labels, warning and falling
+/// back to an empty store if it cannot be read.
+fn load_trust_for_listing(repo: &Repo) -> TrustStore {
+    let global_store = KeyStore::device_default().ok();
+    match TrustStore::load_merged(Some(repo), global_store.as_ref()) {
+        Ok(store) => store,
+        Err(e) => {
+            eprintln!("ord: warning: can't read the local trust store, so signer labels are not shown: {e}");
+            TrustStore::default()
+        }
+    }
+}
+
 /// Writes `text` to standard output. A closed pipe (`ord log | head`) ends
 /// the output quietly.
 pub(crate) fn print(text: &str) -> Result<(), CliError> {
@@ -260,6 +274,8 @@ pub(crate) struct Listing<'a> {
     idx: &'a OpIndex,
     /// This computer's Device_Key, when it has one.
     you: Option<KeyId>,
+    /// Merged user-global and repo-local signer labels and trust state.
+    trust: TrustStore,
     /// Per Operation position: its client time, Delegation's Entry_ID and outputs.
     details: Vec<OperationDetails>,
     /// Workload IDs by Run_ID, `None` when the run's Delegation can't vouch
@@ -346,10 +362,12 @@ impl<'a> Listing<'a> {
             );
             previous = Some(sync);
         }
+        let trust = load_trust_for_listing(repo);
         Ok(Self {
             repo,
             idx,
             you: find_you(repo),
+            trust,
             details,
             workloads: HashMap::new(),
             mapping,
@@ -651,7 +669,15 @@ impl<'a> Listing<'a> {
             };
         }
         let key = hex_prefix(op.signer.as_bytes(), HEX_PREFIX);
-        if self.you.as_ref() == Some(&op.signer) {
+        let is_you = self.you.as_ref() == Some(&op.signer);
+        if let Some(label) = self.trust.label(&op.signer) {
+            let escaped = escape(label.as_bytes());
+            if is_you {
+                format!("you ({escaped}) {key}")
+            } else {
+                format!("{escaped} {key}")
+            }
+        } else if is_you {
             format!("you {key}")
         } else {
             format!("other device {key}")

@@ -12,6 +12,7 @@ mod cli_hosted;
 mod cli_init;
 mod cli_integrate;
 mod cli_json;
+mod cli_key;
 mod cli_log_who;
 mod cli_resolve;
 mod cli_restore;

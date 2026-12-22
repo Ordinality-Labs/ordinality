@@ -115,6 +115,15 @@ pub enum CliError {
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord key` or local trust store handling failed.
+    #[error("{0}")]
+    Key(String),
+    /// `ord verify --trusted-only` found one or more untrusted signers or delegators.
+    #[error("untrusted signer key(s): {}", .key_ids.join(", "))]
+    UntrustedSigner {
+        /// Hex-encoded `Key_ID` values of the untrusted device signers or delegators.
+        key_ids: Vec<String>,
+    },
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
@@ -247,6 +256,8 @@ impl CliError {
             Self::Resolve(_) => "resolve_error",
             Self::Integrate(_) => "integration_error",
             Self::Tag(_) => "tag_error",
+            Self::Key(_) => "key_error",
+            Self::UntrustedSigner { .. } => "untrusted_signer",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
