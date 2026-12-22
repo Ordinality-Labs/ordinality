@@ -27,6 +27,11 @@ fn opt(b: &[u8]) -> Option<Vec<u8>> {
     (!b.is_empty()).then(|| b.to_vec())
 }
 
+fn object_id(case: &Case, prefix: &str) -> ObjectId {
+    let alg = HashAlgorithm::from_name(case.one(&format!("{prefix}_alg"))).unwrap();
+    ObjectId::from_digest(alg, case.one(&format!("{prefix}_digest"))).unwrap()
+}
+
 fn object_ids(case: &Case, prefix: &str) -> Vec<ObjectId> {
     let algs = case.all(&format!("{prefix}_alg"));
     let digests = case.all(&format!("{prefix}_digest"));
@@ -264,12 +269,6 @@ fn local_operation_vectors() {
     assert_eq!(cases[1].one("previous"), cases[0].one("sha384"));
 }
 
-fn one_object_id(case: &Case, prefix: &str) -> ObjectId {
-    let mut ids = object_ids(case, prefix);
-    assert_eq!(ids.len(), 1, "{}: {prefix}", case.id);
-    ids.remove(0)
-}
-
 #[test]
 fn agent_change_warrant_vectors() {
     let cases = parse(include_str!(
@@ -277,17 +276,6 @@ fn agent_change_warrant_vectors() {
     ));
     assert_eq!(cases.len(), 2);
     for case in &cases {
-        let proposal = one_object_id(case, "proposal");
-        let use_key = one_object_id(case, "use_key");
-        let expected_use_key = compute_use_key(
-            use_key.alg(),
-            case.one("repository"),
-            case.one("warrant_id"),
-            &proposal,
-        )
-        .unwrap();
-        assert_eq!(use_key, expected_use_key, "{}: use_key", case.id);
-
         let record = AgentChangeWarrant {
             warrant_id: case.one("warrant_id").to_vec(),
             nonce: case.one("nonce").to_vec(),
@@ -295,20 +283,32 @@ fn agent_change_warrant_vectors() {
             branch_or_target: case.one("branch_or_target").to_vec(),
             run: case.one("run").to_vec(),
             delegation: case.one("delegation").to_vec(),
-            agent_key: key_id(case, "agent_key"),
-            delegator_key: key_id(case, "delegator_key"),
+            agent_key: key_id(case, "agent"),
+            delegator_key: key_id(case, "delegator"),
             action: ActionType::from_code(case.u64("action")).unwrap(),
             paths: case.all("path").into_iter().map(<[u8]>::to_vec).collect(),
-            previous_revision: one_object_id(case, "previous_revision"),
-            previous_tree: one_object_id(case, "previous_tree"),
-            proposal,
-            policy_digest: one_object_id(case, "policy_digest"),
+            previous_revision: object_id(case, "previous_revision"),
+            previous_tree: object_id(case, "previous_tree"),
+            proposal: object_id(case, "proposal"),
+            policy_digest: object_id(case, "policy_digest"),
             policy_epoch: case.u64("policy_epoch"),
             not_before: case.u64("not_before"),
             expiry: case.u64("expiry"),
             maximum_one_use_window: case.u64("maximum_one_use_window"),
-            use_key,
+            use_key: object_id(case, "use_id"),
         };
+        assert_eq!(
+            compute_use_key(
+                record.use_key.alg(),
+                &record.repository,
+                &record.warrant_id,
+                &record.proposal,
+            )
+            .unwrap(),
+            record.use_key,
+            "{}: use_key",
+            case.id
+        );
         check(
             case,
             Payload {
