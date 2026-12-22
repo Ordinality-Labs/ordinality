@@ -96,6 +96,32 @@ impl HostedArchiveStore for TestStore {
         }
         self.archive.delete_package(scope, id)
     }
+
+    fn publish_export_no_replace(
+        &mut self,
+        scope: &HostedScope,
+        export_digest: &[u8; 48],
+        bytes: &[u8],
+    ) -> Result<bool, StorageFailure> {
+        self.archive
+            .publish_export_no_replace(scope, export_digest, bytes)
+    }
+
+    fn read_export_package(
+        &mut self,
+        scope: &HostedScope,
+        export_digest: &[u8; 48],
+    ) -> Result<Vec<u8>, StorageFailure> {
+        self.archive.read_export_package(scope, export_digest)
+    }
+
+    fn delete_export_package(
+        &mut self,
+        scope: &HostedScope,
+        export_digest: &[u8; 48],
+    ) -> Result<(), StorageFailure> {
+        self.archive.delete_export_package(scope, export_digest)
+    }
 }
 
 impl HostedStateStore for TestStore {

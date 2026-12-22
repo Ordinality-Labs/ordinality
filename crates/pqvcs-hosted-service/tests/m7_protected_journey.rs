@@ -426,6 +426,53 @@ impl HostedArchiveStore for FileStore {
         }
         Ok(())
     }
+
+    fn publish_export_no_replace(
+        &mut self,
+        _scope: &HostedScope,
+        export_digest: &[u8; 48],
+        bytes: &[u8],
+    ) -> Result<bool, StorageFailure> {
+        let path = self
+            .path
+            .join(format!("archive-export-{}", hex(export_digest)));
+        if path.exists() {
+            let existing = fs::read(&path).map_err(|_| unavailable())?;
+            return Ok(existing == bytes);
+        }
+        let temp = path.with_extension("tmp");
+        fs::write(&temp, bytes).map_err(|_| unavailable())?;
+        fs::rename(&temp, &path).map_err(|_| unavailable())?;
+        Ok(true)
+    }
+
+    fn read_export_package(
+        &mut self,
+        _scope: &HostedScope,
+        export_digest: &[u8; 48],
+    ) -> Result<Vec<u8>, StorageFailure> {
+        let path = self
+            .path
+            .join(format!("archive-export-{}", hex(export_digest)));
+        if !path.exists() {
+            return Err(StorageFailure::NotFound);
+        }
+        fs::read(path).map_err(|_| unavailable())
+    }
+
+    fn delete_export_package(
+        &mut self,
+        _scope: &HostedScope,
+        export_digest: &[u8; 48],
+    ) -> Result<(), StorageFailure> {
+        let path = self
+            .path
+            .join(format!("archive-export-{}", hex(export_digest)));
+        if path.exists() {
+            fs::remove_file(path).map_err(|_| unavailable())?;
+        }
+        Ok(())
+    }
 }
 
 struct Server {

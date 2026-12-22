@@ -224,7 +224,14 @@ fn m7_foreign_archive_beta_copy_denies_before_intake_effects() {
     assert_eq!(outcome.token(), "host-deny-scope");
     assert_no_intake_effects(&archive, &store, &beta);
     assert_eq!(
-        archive.read_proof_set(b1, &beta, sha384(positive_proof_bytes()), NOW_MS, &scopes),
+        archive.read_proof_set(
+            b1,
+            &beta,
+            sha384(positive_proof_bytes()),
+            NOW_MS,
+            &scopes,
+            &mut store
+        ),
         HostOutcome::Incomplete
     );
 }

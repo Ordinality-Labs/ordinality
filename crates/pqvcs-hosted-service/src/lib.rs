@@ -2721,6 +2721,60 @@ fn decode_export_artifact(bytes: &[u8]) -> Result<ExportArtifact, LifecycleError
     })
 }
 
+fn encode_export_receipt(
+    receipt: &pqvcs_server_core::hosted_archive::ExportReceipt,
+) -> Result<Vec<u8>, LifecycleError> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"pqvcs/export-receipt-result/v1\0");
+    put_u64(&mut out, receipt.export_revision);
+    put_n(&mut out, receipt.proof_ids.len()).map_err(|_| malformed("export receipt"))?;
+    for proof_id in &receipt.proof_ids {
+        put_b(&mut out, proof_id).map_err(|_| malformed("export receipt"))?;
+    }
+    put_u64(&mut out, receipt.aggregate_bytes);
+    put_u64(
+        &mut out,
+        u64::try_from(receipt.object_count).map_err(|_| malformed("export receipt"))?,
+    );
+    put_b(&mut out, &receipt.export_digest).map_err(|_| malformed("export receipt"))?;
+    Ok(out)
+}
+
+fn decode_export_receipt(
+    bytes: &[u8],
+) -> Result<pqvcs_server_core::hosted_archive::ExportReceipt, LifecycleError> {
+    if bytes.starts_with(b"pqvcs/export-artifact-result/v1\0") {
+        return Ok(decode_export_artifact(bytes)?.receipt);
+    }
+    let mut reader = Reader::new(bytes);
+    reader
+        .tag(b"pqvcs/export-receipt-result/v1\0")
+        .map_err(|_| malformed("export receipt tag"))?;
+    let export_revision = reader.u64().map_err(|_| malformed("export revision"))?;
+    let proof_count = usize::try_from(reader.n().map_err(|_| malformed("export proof count"))?)
+        .map_err(|_| malformed("export proof count"))?;
+    let mut proof_ids = Vec::with_capacity(proof_count);
+    for _ in 0..proof_count {
+        proof_ids.push(reader.k().map_err(|_| malformed("export proof id"))?);
+    }
+    let aggregate_bytes = reader
+        .u64()
+        .map_err(|_| malformed("export aggregate bytes"))?;
+    let object_count = usize::try_from(reader.u64().map_err(|_| malformed("export object count"))?)
+        .map_err(|_| malformed("export object count"))?;
+    let export_digest = reader.k().map_err(|_| malformed("export digest"))?;
+    reader
+        .finish()
+        .map_err(|_| malformed("export receipt trailing bytes"))?;
+    Ok(pqvcs_server_core::hosted_archive::ExportReceipt {
+        export_revision,
+        proof_ids,
+        aggregate_bytes,
+        object_count,
+        export_digest,
+    })
+}
+
 pub fn encode_cancel_receipt(receipt: &CancellationReceipt) -> Result<Vec<u8>, LifecycleError> {
     let mut out = Vec::new();
     out.extend_from_slice(b"pqvcs/cancel-receipt/v1\0");
@@ -3152,10 +3206,11 @@ where
         LifecycleError,
     > {
         match self.store.load(&self.subject)? {
-            Some(snapshot) => Ok((
-                HostedArchiveService::decode_state_snapshot(&snapshot.bytes)?,
-                Some(snapshot),
-            )),
+            Some(snapshot) => {
+                let mut service = HostedArchiveService::decode_state_snapshot(&snapshot.bytes)?;
+                service.migrate_legacy_exports(&mut self.store)?;
+                Ok((service, Some(snapshot)))
+            }
             None => Ok((HostedArchiveService::new(), None)),
         }
     }
@@ -3304,7 +3359,7 @@ where
                 if stored != intent {
                     return Ok(HostOutcome::Conflict);
                 }
-                let (_, snapshot) = self.load_service()?;
+                let snapshot = self.store.load(&self.subject)?;
                 let (expected_revision, expected_fence) = snapshot
                     .as_ref()
                     .map_or((0, FenceToken::new(0)), |s| (s.revision, s.fence));
@@ -3525,10 +3580,24 @@ where
 
         for _ in 0..MAX_COMMIT_ROUNDS {
             let (mut service, snapshot) = self.load_service()?;
-            let before = service.encode_state_snapshot()?;
+            let snapshot_is_v2 = snapshot.as_ref().is_some_and(|s| {
+                s.bytes
+                    .starts_with(pqvcs_server_core::hosted_archive::STATE_SNAPSHOT_V2_TAG)
+            });
+            let before_audit_len = service.audit_operations().len();
             let outcome = work(&mut service, &mut self.store)?;
             let after = service.encode_state_snapshot()?;
-            let changed = after != before;
+            let changed = if snapshot_is_v2 {
+                after.as_slice() != snapshot.as_ref().unwrap().bytes.as_slice()
+            } else if snapshot.is_none() {
+                !service.is_empty_state()
+            } else {
+                service.audit_operations().len() != before_audit_len
+                    || matches!(
+                        outcome,
+                        HostOutcome::Accepted(_) | HostOutcome::Indeterminate
+                    )
+            };
             if changed {
                 let (revision, fence) =
                     snapshot.as_ref().map_or((0, FenceToken::new(0)), |state| {
@@ -3709,22 +3778,91 @@ where
             return Ok(HostOutcome::DenyScope);
         }
         let logical = canonical_export_input(scope, proof_ids)?;
-        self.mutation(
+        let created_bytes: std::cell::RefCell<Option<([u8; 48], Vec<u8>)>> =
+            std::cell::RefCell::new(None);
+        let outcome = self.mutation(
             b"export",
             request_id,
             &logical,
-            &|service, _store| {
+            &|service, store| {
                 let selected = proof_ids
                     .iter()
                     .copied()
                     .collect::<std::collections::BTreeSet<_>>();
-                service
-                    .create_export(caller, request_id, scope, &selected, now_ms, scope_service)
-                    .map_err(LifecycleError::from)
+                let result = service
+                    .create_export(
+                        caller,
+                        request_id,
+                        scope,
+                        &selected,
+                        now_ms,
+                        scope_service,
+                        store,
+                    )
+                    .map_err(LifecycleError::from)?;
+                Ok(match result {
+                    HostOutcome::Accepted(artifact) => {
+                        *created_bytes.borrow_mut() =
+                            Some((artifact.receipt.export_digest, artifact.bytes));
+                        HostOutcome::Accepted(artifact.receipt)
+                    }
+                    HostOutcome::InertRetry(artifact) => {
+                        *created_bytes.borrow_mut() =
+                            Some((artifact.receipt.export_digest, artifact.bytes));
+                        HostOutcome::InertRetry(artifact.receipt)
+                    }
+                    HostOutcome::Conflict => HostOutcome::Conflict,
+                    HostOutcome::DenyScope => HostOutcome::DenyScope,
+                    HostOutcome::Incomplete => HostOutcome::Incomplete,
+                    HostOutcome::Indeterminate => HostOutcome::Indeterminate,
+                    HostOutcome::Unavailable => HostOutcome::Unavailable,
+                    HostOutcome::RetentionExpired => HostOutcome::RetentionExpired,
+                })
             },
-            &encode_export_artifact,
-            &decode_export_artifact,
-        )
+            &encode_export_receipt,
+            &decode_export_receipt,
+        )?;
+        let mut stashed = created_bytes.into_inner();
+        match outcome {
+            HostOutcome::Accepted(receipt) => {
+                let bytes = match stashed.take() {
+                    Some((digest, bytes)) if digest == receipt.export_digest => bytes,
+                    _ => match self
+                        .store
+                        .read_export_package(scope, &receipt.export_digest)
+                    {
+                        Ok(bytes) if sha384(&bytes) == receipt.export_digest => bytes,
+                        Ok(_) | Err(StorageFailure::NotFound) | Err(StorageFailure::Corrupted) => {
+                            return Ok(HostOutcome::Incomplete)
+                        }
+                        Err(err) => return Err(LifecycleError::Store(err)),
+                    },
+                };
+                Ok(HostOutcome::Accepted(ExportArtifact { receipt, bytes }))
+            }
+            HostOutcome::InertRetry(receipt) => {
+                let bytes = match stashed.take() {
+                    Some((digest, bytes)) if digest == receipt.export_digest => bytes,
+                    _ => match self
+                        .store
+                        .read_export_package(scope, &receipt.export_digest)
+                    {
+                        Ok(bytes) if sha384(&bytes) == receipt.export_digest => bytes,
+                        Ok(_) | Err(StorageFailure::NotFound) | Err(StorageFailure::Corrupted) => {
+                            return Ok(HostOutcome::Incomplete)
+                        }
+                        Err(err) => return Err(LifecycleError::Store(err)),
+                    },
+                };
+                Ok(HostOutcome::InertRetry(ExportArtifact { receipt, bytes }))
+            }
+            HostOutcome::Conflict => Ok(HostOutcome::Conflict),
+            HostOutcome::DenyScope => Ok(HostOutcome::DenyScope),
+            HostOutcome::Incomplete => Ok(HostOutcome::Incomplete),
+            HostOutcome::Indeterminate => Ok(HostOutcome::Indeterminate),
+            HostOutcome::Unavailable => Ok(HostOutcome::Unavailable),
+            HostOutcome::RetentionExpired => Ok(HostOutcome::RetentionExpired),
+        }
     }
 
     /// Creates a frozen export only when the complete trusted service-time
@@ -3762,7 +3900,14 @@ where
         scope_service: &HostedScopeService,
     ) -> Result<HostOutcome<ExportArtifact>, LifecycleError> {
         let (service, _) = self.load_service()?;
-        Ok(service.download_export(caller, scope, export_request_id, now_ms, scope_service))
+        Ok(service.download_export(
+            caller,
+            scope,
+            export_request_id,
+            now_ms,
+            scope_service,
+            &mut self.store,
+        ))
     }
 
     /// Downloads a frozen export only when the complete trusted service-time
