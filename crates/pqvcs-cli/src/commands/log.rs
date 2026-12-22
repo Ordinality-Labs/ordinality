@@ -24,10 +24,11 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::PathBuf;
 
 use clap::Args;
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitSyncRecord, Origin};
@@ -48,14 +49,12 @@ use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset::{self, RevsetContext};
+use crate::term::{
+    format_timestamp, format_utc_time, print_direct, print_paged as term_print_paged,
+    shortest_unique_prefixes, Presentation, Style, MIN_UNIQUE_PREFIX,
+};
 
-/// Hex digits of a Revision, Op_ID or Key_ID prefix. Longer than the shortest
-/// prefix `ord` accepts (Requirements 11.6, 12.3), so a shown prefix resolves.
-pub(crate) const HEX_PREFIX: usize = 12;
-/// Letters of a Change_ID prefix (at least 4 are accepted; Requirement 11.6).
-pub(crate) const CHANGE_PREFIX: usize = 8;
-/// Hex digits of a Run_ID prefix.
-pub(crate) const RUN_PREFIX: usize = 8;
+pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 /// Largest Delegation file read. A composite Delegation is about 6 KB.
 const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 
@@ -102,7 +101,8 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map(|path| tree_path::repo_names(repo.root(), ctx.work_dir(), path))
         .collect::<Result<_, _>>()?;
     let idx = open_index(&repo)?;
-    let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
+    let mut listing =
+        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -120,7 +120,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         };
         listing.revisions(&query)?
     };
-    print(&text)
+    print_paged(&text, ctx)
 }
 
 struct RevisionQuery<'a> {
@@ -217,16 +217,16 @@ pub(crate) fn warn_unreadable_key(repo: &Repo) -> Option<KeyId> {
     }
 }
 
-/// Writes `text` to standard output. A closed pipe (`ord log | head`) ends
-/// the output quietly.
+/// Writes `text` directly to standard output. A closed pipe (`ord log | head`)
+/// ends the output quietly.
 pub(crate) fn print(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
-            Err(io_err(PathBuf::from("standard output"), e))
-        }
-        _ => Ok(()),
-    }
+    print_direct(text)
+}
+
+/// Writes `text` through a pager when enabled by `ctx.presentation()`, falling
+/// back cleanly to direct standard output.
+pub(crate) fn print_paged(text: &str, ctx: &RunContext) -> Result<(), CliError> {
+    term_print_paged(text, ctx.presentation())
 }
 
 pub(crate) fn io_err(path: PathBuf, source: io::Error) -> CliError {
@@ -270,15 +270,30 @@ pub(crate) struct Listing<'a> {
     observed: HashMap<ObjectId, ObservedIdentity>,
     /// Import/export information by Operation position.
     git_operations: HashMap<usize, GitOperationInfo>,
+    /// Terminal presentation settings (color, pager, timestamp format).
+    presentation: Presentation,
+    /// Reference timestamp in milliseconds since Unix epoch for relative times.
+    now_ms: u64,
 }
 
 impl<'a> Listing<'a> {
     /// Reads each Operation's time and Delegation from the index's replay;
-    /// `find_you` supplies the Device_Key's Key_ID.
+    /// `find_you` supplies the Device_Key's Key_ID. Uses plain UTC presentation.
     pub(crate) fn open(
         repo: &'a Repo,
         idx: &'a OpIndex,
         find_you: impl FnOnce(&Repo) -> Option<KeyId>,
+    ) -> Result<Self, CliError> {
+        Self::open_with_presentation(repo, idx, find_you, Presentation::plain())
+    }
+
+    /// Reads each Operation's time and Delegation from the index's replay with
+    /// explicit terminal presentation settings.
+    pub(crate) fn open_with_presentation(
+        repo: &'a Repo,
+        idx: &'a OpIndex,
+        find_you: impl FnOnce(&Repo) -> Option<KeyId>,
+        presentation: Presentation,
     ) -> Result<Self, CliError> {
         let mut details = Vec::with_capacity(idx.records().len());
         for (position, stored) in idx.records().iter().enumerate() {
@@ -354,6 +369,8 @@ impl<'a> Listing<'a> {
             mapping,
             observed,
             git_operations,
+            presentation,
+            now_ms: SystemClock.now(),
         })
     }
 
@@ -479,6 +496,24 @@ impl<'a> Listing<'a> {
         );
         ordered.truncate(query.limit);
 
+        let change_id_strings: HashMap<&ObjectId, String> = ordered
+            .iter()
+            .filter_map(|id| changes.get(id).map(|c| (id, c.id.render())))
+            .collect();
+        let rev_hex_strings: HashMap<&ObjectId, String> = ordered
+            .iter()
+            .map(|id| (id, hex::encode(id.digest())))
+            .collect();
+        let change_unique = shortest_unique_prefixes(
+            change_id_strings.values().map(String::as_str),
+            MIN_UNIQUE_PREFIX,
+        );
+        let rev_unique = shortest_unique_prefixes(
+            rev_hex_strings.values().map(String::as_str),
+            MIN_UNIQUE_PREFIX,
+        );
+        let style = self.presentation.style();
+
         if query.no_graph {
             let mut out = String::new();
             for id in &ordered {
@@ -486,11 +521,21 @@ impl<'a> Listing<'a> {
                     continue;
                 };
                 let marker = if working_copy.as_ref() == Some(id) {
-                    '@'
+                    style.working_copy("@")
                 } else {
-                    ' '
+                    " ".to_owned()
                 };
-                let row = self.revision_row(id, change);
+                let change_u = change_id_strings
+                    .get(id)
+                    .and_then(|s| change_unique.get(s))
+                    .copied()
+                    .unwrap_or(MIN_UNIQUE_PREFIX);
+                let rev_u = rev_hex_strings
+                    .get(id)
+                    .and_then(|s| rev_unique.get(s))
+                    .copied()
+                    .unwrap_or(MIN_UNIQUE_PREFIX);
+                let row = self.revision_row_with_prefixes(id, change, &[], change_u, rev_u);
                 let _ = writeln!(out, "{marker} {row}");
             }
             return Ok(out);
@@ -513,7 +558,17 @@ impl<'a> Listing<'a> {
                 continue;
             };
             let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
-            let row = self.revision_row_with_branches(id, change, branches);
+            let change_u = change_id_strings
+                .get(id)
+                .and_then(|s| change_unique.get(s))
+                .copied()
+                .unwrap_or(MIN_UNIQUE_PREFIX);
+            let rev_u = rev_hex_strings
+                .get(id)
+                .and_then(|s| rev_unique.get(s))
+                .copied()
+                .unwrap_or(MIN_UNIQUE_PREFIX);
+            let row = self.revision_row_with_prefixes(id, change, branches, change_u, rev_u);
             let parents = effective_parents.get(id).map_or_else(Vec::new, |ps| {
                 ps.iter()
                     .filter(|p| displayed_set.contains(*p))
@@ -527,13 +582,24 @@ impl<'a> Listing<'a> {
                 row,
             });
         }
-        Ok(log_graph::render(&nodes))
+        Ok(log_graph::render_with_style(&nodes, style))
     }
 
     /// Every Operation, newest first, at most `limit`.
     fn operations(&mut self, limit: usize) -> String {
+        let ops: Vec<&IndexedOp> = self.idx.ops().iter().rev().take(limit).collect();
+        let op_hexes: Vec<String> = ops
+            .iter()
+            .map(|op| hex::encode(op.op_id.digest()))
+            .collect();
+        let op_unique =
+            shortest_unique_prefixes(op_hexes.iter().map(String::as_str), MIN_UNIQUE_PREFIX);
+        let style = self.presentation.style();
+        let time_mode = self.presentation.time;
+        let now_ms = self.now_ms;
+
         let mut out = String::new();
-        for op in self.idx.ops().iter().rev().take(limit) {
+        for (op, op_hex) in ops.into_iter().zip(&op_hexes) {
             let time = self.time(op);
             let signer = self.signer(op);
             let git = self
@@ -542,16 +608,24 @@ impl<'a> Listing<'a> {
                 .map_or_else(String::new, |info| {
                     format!("  {}", render_git_operation(op.op_type, info))
                 });
-            let undone = if op.undone { "  (undone)" } else { "" };
+            let undone = if op.undone {
+                style.dim("  (undone)")
+            } else {
+                String::new()
+            };
+            let unique_len = op_unique.get(op_hex).copied().unwrap_or(MIN_UNIQUE_PREFIX);
+            let op_id_styled = style.format_unique_prefix(
+                prefix(op_hex, HEX_PREFIX),
+                unique_len,
+                Style::revision_id_unique,
+            );
+            let time_styled = style.timestamp(&format_timestamp(time, time_mode, now_ms));
+            let kind_padded = format!("{:<10}", type_name(op.op_type));
+            let kind_styled = style.header(&kind_padded);
+            let signer_styled = style.signer(&signer);
             let _ = writeln!(
                 out,
-                "{}  {}  {:<10}  {}{}{}",
-                hex_prefix(op.op_id.digest(), HEX_PREFIX),
-                format_time(time),
-                type_name(op.op_type),
-                signer,
-                git,
-                undone
+                "{op_id_styled}  {time_styled}  {kind_styled}  {signer_styled}{git}{undone}"
             );
         }
         out
@@ -559,39 +633,62 @@ impl<'a> Listing<'a> {
 
     /// `<Change_ID prefix> <Revision prefix> <time> <signer>[ [tag]]  <description>`
     /// for a Revision.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn revision_row(&mut self, id: &ObjectId, change: &Change) -> String {
-        self.revision_row_with_branches(id, change, &[])
+        self.revision_row_with_prefixes(id, change, &[], MIN_UNIQUE_PREFIX, MIN_UNIQUE_PREFIX)
     }
 
     /// Formats a revision row with optional escaped branch decorations from
-    /// `View::branches`.
-    fn revision_row_with_branches(
+    /// `View::branches` and precomputed shortest-unique prefix lengths.
+    pub(crate) fn revision_row_with_prefixes(
         &mut self,
         id: &ObjectId,
         change: &Change,
         branches: &[String],
+        change_unique_len: usize,
+        rev_unique_len: usize,
     ) -> String {
         let (time, signer, tag) = self.revision_origin(id, change);
+        let style = self.presentation.style();
+        let change_full = change.id.render();
+        let change_styled = style.format_unique_prefix(
+            prefix(&change_full, CHANGE_PREFIX),
+            change_unique_len,
+            Style::change_id_unique,
+        );
+        let rev_full = hex::encode(id.digest());
+        let rev_styled = style.format_unique_prefix(
+            prefix(&rev_full, HEX_PREFIX),
+            rev_unique_len,
+            Style::revision_id_unique,
+        );
         let git = self
             .mapping
             .git_for_revision(id)
             .map_or_else(String::new, |git| {
-                format!(" git:{}", hex_prefix(git.bytes(), HEX_PREFIX))
+                format!(
+                    " {}",
+                    style.dim(&format!("git:{}", hex_prefix(git.bytes(), HEX_PREFIX)))
+                )
             });
+        let time_styled =
+            style.timestamp(&format_timestamp(time, self.presentation.time, self.now_ms));
+        let signer_styled = style.signer(&signer);
+        let tag_styled = if tag.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", style.warning(tag.trim_start()))
+        };
         let branch_badge = if branches.is_empty() {
             String::new()
         } else {
-            format!(" [{}]", branches.join(", "))
+            format!(
+                " {}",
+                style.branch_badge(&format!("[{}]", branches.join(", ")))
+            )
         };
         let mut row = format!(
-            "{} {}{} {} {}{}{}",
-            prefix(&change.id.render(), CHANGE_PREFIX),
-            hex_prefix(id.digest(), HEX_PREFIX),
-            git,
-            format_time(time),
-            signer,
-            tag,
-            branch_badge,
+            "{change_styled} {rev_styled}{git} {time_styled} {signer_styled}{tag_styled}{branch_badge}",
         );
         if let Some(identity) = self.observed.get(id) {
             row.push_str("  git author ");
@@ -930,56 +1027,7 @@ pub(crate) fn read_workload(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Vec
 /// A time in milliseconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SSZ`
 /// (UTC), or `ms:<n>` when it is past the year 9999.
 pub(crate) fn format_time(ms: u64) -> String {
-    civil(ms).unwrap_or_else(|| format!("ms:{ms}"))
-}
-
-/// The proleptic Gregorian date and time of `ms`, by Howard Hinnant's
-/// days-to-civil algorithm, with checked arithmetic throughout.
-fn civil(ms: u64) -> Option<String> {
-    let secs = ms.checked_div(1000)?;
-    let days = secs.checked_div(86_400)?;
-    let in_day = secs.checked_rem(86_400)?;
-    let hour = in_day.checked_div(3600)?;
-    let minute = in_day.checked_rem(3600)?.checked_div(60)?;
-    let second = in_day.checked_rem(60)?;
-
-    // Days from 0000-03-01.
-    let z = days.checked_add(719_468)?;
-    let era = z.checked_div(146_097)?;
-    let day_of_era = z.checked_rem(146_097)?;
-    let year_of_era = day_of_era
-        .checked_sub(day_of_era.checked_div(1460)?)?
-        .checked_add(day_of_era.checked_div(36_524)?)?
-        .checked_sub(day_of_era.checked_div(146_096)?)?
-        .checked_div(365)?;
-    let day_of_year = day_of_era.checked_sub(
-        year_of_era
-            .checked_mul(365)?
-            .checked_add(year_of_era.checked_div(4)?)?
-            .checked_sub(year_of_era.checked_div(100)?)?,
-    )?;
-    let mp = day_of_year
-        .checked_mul(5)?
-        .checked_add(2)?
-        .checked_div(153)?;
-    let day = day_of_year
-        .checked_sub(mp.checked_mul(153)?.checked_add(2)?.checked_div(5)?)?
-        .checked_add(1)?;
-    let month = if mp < 10 {
-        mp.checked_add(3)?
-    } else {
-        mp.checked_sub(9)?
-    };
-    let mut year = year_of_era.checked_add(era.checked_mul(400)?)?;
-    if month <= 2 {
-        year = year.checked_add(1)?;
-    }
-    if year > 9999 {
-        return None;
-    }
-    Some(format!(
-        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
-    ))
+    format_utc_time(ms)
 }
 
 #[cfg(test)]

@@ -21,7 +21,9 @@ use clap::Args;
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_keystore::KeyStore;
 
-use super::log::{device_algorithm, device_key, open_index, print, warn_unreadable_key, Listing};
+use super::log::{
+    device_algorithm, device_key, open_index, print_paged, warn_unreadable_key, Listing,
+};
 use super::tree_path::{self, TreeEntry};
 use super::RunContext;
 use crate::display::escape;
@@ -29,6 +31,7 @@ use crate::error::CliError;
 use crate::keys::AGENT_RUN_VAR;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
+use crate::term::{shortest_unique_prefixes, Presentation, Style, MIN_UNIQUE_PREFIX};
 
 /// Arguments of `ord who`.
 #[derive(Debug, Args)]
@@ -49,21 +52,29 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+    let presentation = ctx.presentation();
     let text = match &args.path {
-        None => key_report(&repo)?,
-        Some(path) => path_report(&repo, ctx.work_dir(), path, args.revision.as_deref(), limit)?,
+        None => key_report(&repo, presentation.style())?,
+        Some(path) => path_report(
+            &repo,
+            ctx.work_dir(),
+            path,
+            args.revision.as_deref(),
+            limit,
+            presentation,
+        )?,
     };
-    print(&text)
+    print_paged(&text, ctx)
 }
 
 /// The Device_Key, one `name: value` line each.
-fn key_report(repo: &Repo) -> Result<String, CliError> {
+fn key_report(repo: &Repo, style: Style) -> Result<String, CliError> {
     let store = KeyStore::device_default()?;
     let config = repo.config();
     let (key_id, alg) = match device_key(repo, &store)? {
-        Some((id, alg)) => (hex::encode(id.as_bytes()), alg),
+        Some((id, alg)) => (style.revision_id_unique(&hex::encode(id.as_bytes())), alg),
         None => (
-            "none yet (ord creates it when it first records a change)".to_owned(),
+            style.dim("none yet (ord creates it when it first records a change)"),
             device_algorithm(config.profile),
         ),
     };
@@ -72,12 +83,17 @@ fn key_report(repo: &Repo) -> Result<String, CliError> {
         Profile::Strict => "strict",
     };
     let mut out = String::new();
-    let _ = writeln!(out, "Key_ID:    {key_id}");
-    let _ = writeln!(out, "Profile:   {profile}");
-    let _ = writeln!(out, "Algorithm: {}", escape(alg.id()));
-    let _ = writeln!(out, "Key store: {}", store.describe());
+    let _ = writeln!(out, "{}    {key_id}", style.header("Key_ID:"));
+    let _ = writeln!(out, "{}   {profile}", style.header("Profile:"));
+    let _ = writeln!(out, "{} {}", style.header("Algorithm:"), escape(alg.id()));
+    let _ = writeln!(out, "{} {}", style.header("Key store:"), store.describe());
     if let Some(run) = agent_run() {
-        let _ = writeln!(out, "Run_ID:    {run}");
+        let _ = writeln!(
+            out,
+            "{}    {}",
+            style.header("Run_ID:"),
+            style.change_id_unique(&run)
+        );
     }
     Ok(out)
 }
@@ -85,18 +101,18 @@ fn key_report(repo: &Repo) -> Result<String, CliError> {
 /// The Run_ID of the Agent_Run this process runs in: the 32 hex digits of
 /// `ORD_AGENT_RUN`, lowercase. A value that isn't one is not shown.
 fn agent_run() -> Option<String> {
-    let value = std::env::var_os(AGENT_RUN_VAR)?;
+    let value = crate::env::var_os(AGENT_RUN_VAR)?;
     let text = value.to_str()?;
     let valid = text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit());
     valid.then(|| text.to_ascii_lowercase())
 }
 
 /// How a Revision changed the path against its first parent.
-fn change_name(here: &TreeEntry, before: &TreeEntry) -> &'static str {
+fn change_name(here: &TreeEntry, before: &TreeEntry, style: Style) -> String {
     match (here, before) {
-        (Some(_), None) => "added",
-        (None, _) => "deleted",
-        (Some(_), Some(_)) => "changed",
+        (Some(_), None) => style.added("added"),
+        (None, _) => style.deleted("deleted"),
+        (Some(_), Some(_)) => style.modified("changed"),
     }
 }
 
@@ -107,10 +123,12 @@ fn path_report(
     path: &Path,
     revision: Option<&str>,
     limit: usize,
+    presentation: Presentation,
 ) -> Result<String, CliError> {
     let names = tree_path::repo_names(repo.root(), cwd, path)?;
     let idx = open_index(repo)?;
-    let mut listing = Listing::open(repo, &idx, warn_unreadable_key)?;
+    let mut listing =
+        Listing::open_with_presentation(repo, &idx, warn_unreadable_key, presentation)?;
     let mut out = String::new();
     let mut id = match revision {
         Some(expr) => revset::resolve(repo, &idx, expr)?,
@@ -123,9 +141,10 @@ fn path_report(
         return Ok(out);
     }
 
+    let style = presentation.style();
     let mut change = listing.change(&id)?;
     let mut here = tree_path::lookup(repo, &change.tree, &names)?;
-    let mut matched = 0usize;
+    let mut matched = Vec::new();
     loop {
         let parent = match change.parents.first() {
             Some(parent_id) => {
@@ -137,10 +156,9 @@ fn path_report(
         };
         let before = parent.as_ref().and_then(|(_, _, entry)| entry.clone());
         if here != before {
-            let row = listing.revision_row(&id, &change);
-            let _ = writeln!(out, "{} {row}", change_name(&here, &before));
-            matched = matched.saturating_add(1);
-            if matched >= limit {
+            let label = change_name(&here, &before, style);
+            matched.push((label, id.clone(), change.clone()));
+            if matched.len() >= limit {
                 break;
             }
         }
@@ -152,6 +170,37 @@ fn path_report(
             }
             None => break,
         }
+    }
+
+    let change_id_strings: Vec<String> = matched.iter().map(|(_, _, c)| c.id.render()).collect();
+    let rev_hex_strings: Vec<String> = matched
+        .iter()
+        .map(|(_, rev_id, _)| hex::encode(rev_id.digest()))
+        .collect();
+    let change_unique = shortest_unique_prefixes(
+        change_id_strings.iter().map(String::as_str),
+        MIN_UNIQUE_PREFIX,
+    );
+    let rev_unique = shortest_unique_prefixes(
+        rev_hex_strings.iter().map(String::as_str),
+        MIN_UNIQUE_PREFIX,
+    );
+
+    for (((label, rev_id, rev_change), change_str), rev_hex) in matched
+        .into_iter()
+        .zip(&change_id_strings)
+        .zip(&rev_hex_strings)
+    {
+        let change_u = change_unique
+            .get(change_str)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let rev_u = rev_unique
+            .get(rev_hex)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let row = listing.revision_row_with_prefixes(&rev_id, &rev_change, &[], change_u, rev_u);
+        let _ = writeln!(out, "{label} {row}");
     }
     if out.is_empty() {
         let shown = names

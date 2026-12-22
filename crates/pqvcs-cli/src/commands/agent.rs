@@ -761,26 +761,75 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
         ));
     }
 
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
+    let run_unique = crate::term::shortest_unique_prefixes(
+        runs.iter().map(|r| r.run_id.as_str()),
+        crate::term::MIN_UNIQUE_PREFIX,
+    );
+    let started_strings: Vec<String> = runs
+        .iter()
+        .map(|run| crate::term::format_timestamp(run.started_at, presentation.time, now_ms))
+        .collect();
+    let ended_strings: Vec<String> = runs
+        .iter()
+        .map(|run| {
+            run.ended_at.map_or_else(
+                || "-".to_owned(),
+                |t| crate::term::format_timestamp(t, presentation.time, now_ms),
+            )
+        })
+        .collect();
+    let started_w = started_strings.iter().map(String::len).max().unwrap_or(0);
+    let ended_w = ended_strings
+        .iter()
+        .map(String::len)
+        .max()
+        .unwrap_or(0)
+        .max(20);
+
     let mut out = String::new();
-    for run in &runs {
-        let prefix = super::log::prefix(&run.run_id, super::log::RUN_PREFIX);
+    for ((run, started_plain), ended_plain) in runs.iter().zip(&started_strings).zip(&ended_strings)
+    {
+        let displayed = super::log::prefix(&run.run_id, super::log::RUN_PREFIX);
+        let unique_len = run_unique
+            .get(&run.run_id)
+            .copied()
+            .unwrap_or(crate::term::MIN_UNIQUE_PREFIX);
+        let prefix_styled =
+            style.format_unique_prefix(displayed, unique_len, crate::term::Style::change_id_unique);
+        let status_padded = format!("{:<6}", run.status.as_str());
+        let status_styled = style_run_status(run.status, &status_padded, style);
+        let started_padded = format!("{started_plain:<started_w$}");
+        let started_styled = style.timestamp(&started_padded);
+        let ended_padded = format!("{ended_plain:<ended_w$}");
+        let ended_styled = if run.ended_at.is_some() {
+            style.timestamp(&ended_padded)
+        } else {
+            style.dim(&ended_padded)
+        };
         let workload = run
             .workload
             .as_deref()
-            .map_or_else(|| "(workload unknown)".to_owned(), escape);
-        let started = super::log::format_time(run.started_at);
-        let ended = run
-            .ended_at
-            .map_or_else(|| "-".to_owned(), super::log::format_time);
+            .map_or_else(|| style.dim("(workload unknown)"), escape);
         let ops_word = if run.operations == 1 { "op" } else { "ops" };
         let _ = writeln!(
             out,
-            "{prefix}  {:<6}  {started}  {ended:<20}  {} {ops_word}  {workload}",
-            run.status.as_str(),
+            "{prefix_styled}  {status_styled}  {started_styled}  {ended_styled}  {} {ops_word}  {workload}",
             run.operations,
         );
     }
-    super::log::print(&out)
+    super::log::print_paged(&out, ctx)
+}
+
+fn style_run_status(status: RunStatus, text: &str, style: crate::term::Style) -> String {
+    match status {
+        RunStatus::Active => style.branch_badge(text),
+        RunStatus::Ended => style.ok(text),
+        RunStatus::Closed => style.warning(text),
+        RunStatus::Dead => style.conflict(text),
+    }
 }
 
 /// Shows metadata and changed files for one agent run under a shared read lock.
@@ -803,33 +852,77 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         return super::log::print(&json::success("agent show", Json::Object(members)));
     }
 
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
+
     let mut out = String::new();
     let workload = summary
         .workload
         .as_deref()
-        .map_or_else(|| "(workload unknown)".to_owned(), escape);
-    let _ = writeln!(out, "run:        {}", summary.run_id);
-    let _ = writeln!(out, "workload:   {workload}");
-    let _ = writeln!(out, "status:     {}", summary.status.as_str());
+        .map_or_else(|| style.dim("(workload unknown)"), escape);
     let _ = writeln!(
         out,
-        "started:    {}  {}",
-        super::log::format_time(summary.started_at),
-        super::log::hex_prefix(summary.start_op.digest(), super::log::HEX_PREFIX),
+        "{}        {}",
+        style.header("run:"),
+        style.change_id_unique(&summary.run_id)
+    );
+    let _ = writeln!(out, "{}   {workload}", style.header("workload:"));
+    let _ = writeln!(
+        out,
+        "{}     {}",
+        style.header("status:"),
+        style_run_status(summary.status, summary.status.as_str(), style)
+    );
+    let _ = writeln!(
+        out,
+        "{}    {}  {}",
+        style.header("started:"),
+        style.timestamp(&crate::term::format_timestamp(
+            summary.started_at,
+            presentation.time,
+            now_ms,
+        )),
+        style.revision_id_unique(&super::log::hex_prefix(
+            summary.start_op.digest(),
+            super::log::HEX_PREFIX,
+        )),
     );
     if let (Some(ended_at), Some(end_op)) = (summary.ended_at, summary.end_op.as_ref()) {
         let _ = writeln!(
             out,
-            "ended:      {}  {}",
-            super::log::format_time(ended_at),
-            super::log::hex_prefix(end_op.digest(), super::log::HEX_PREFIX),
+            "{}      {}  {}",
+            style.header("ended:"),
+            style.timestamp(&crate::term::format_timestamp(
+                ended_at,
+                presentation.time,
+                now_ms,
+            )),
+            style.revision_id_unique(&super::log::hex_prefix(
+                end_op.digest(),
+                super::log::HEX_PREFIX,
+            )),
         );
     }
-    let _ = writeln!(out, "operations: {}", summary.operations);
+    let _ = writeln!(
+        out,
+        "{} {}",
+        style.header("operations:"),
+        summary.operations
+    );
     if changed.is_empty() {
-        let _ = writeln!(out, "changed:    (none)");
+        let _ = writeln!(
+            out,
+            "{}    {}",
+            style.header("changed:"),
+            style.dim("(none)")
+        );
     } else {
-        let _ = writeln!(out, "changed ({}):", changed.len());
+        let _ = writeln!(
+            out,
+            "{}",
+            style.header(&format!("changed ({}):", changed.len()))
+        );
         for path in &changed {
             let _ = writeln!(out, "  {}", escape(path));
         }

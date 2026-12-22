@@ -50,12 +50,14 @@ use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::verify::Verifier;
 use pqvcs_kernel::{DecodeError, KernelError};
 
+use super::log::print as print_stdout;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::mapping::Mapping;
 use crate::json::{self, Json};
 use crate::repo::{LockMode, Repo};
+use crate::term::Style;
 
 /// Largest signer file read. A composite public key file is about 2.7 KB.
 const MAX_SIGNER_FILE_LEN: u64 = 16 * 1024;
@@ -116,9 +118,9 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
         eprintln!("ord: warning: {warning}");
     }
     if args.json {
-        print!("{}", json::success("verify", summary_json(&summary)));
+        print_stdout(&json::success("verify", summary_json(&summary)))?;
     } else {
-        print!("{}", render(&summary));
+        print_stdout(&render_styled(&summary, ctx.presentation().style()))?;
     }
     Ok(())
 }
@@ -176,24 +178,41 @@ pub fn tail_warning(report: &ReadReport) -> Option<String> {
 
 /// The success output: the counts line, then one line per signer.
 pub fn render(summary: &Summary) -> String {
+    render_styled(summary, Style::plain())
+}
+
+/// The success output with optional semantic ANSI styling.
+pub fn render_styled(summary: &Summary, style: Style) -> String {
     let mut out = format!(
-        "verified {} operations by {} signers; {} objects\n",
+        "{} {} operations by {} signers; {} objects\n",
+        style.ok("verified"),
         summary.operations,
         summary.signers.len(),
         summary.objects
     );
     if summary.not_decoded > 0 {
         out.push_str(&format!(
-            "{} objects of unknown kinds checked for their hash only\n",
-            summary.not_decoded
+            "{}\n",
+            style.warning(&format!(
+                "{} objects of unknown kinds checked for their hash only",
+                summary.not_decoded
+            ))
         ));
     }
     for s in &summary.signers {
         let id = hex::encode(s.key_id.as_bytes());
         match &s.kind {
-            SignerKind::Device => out.push_str(&format!("  {id} device\n")),
+            SignerKind::Device => out.push_str(&format!(
+                "  {} {}\n",
+                style.revision_id_unique(&id),
+                style.signer_you("device")
+            )),
             SignerKind::Agent { run } => {
-                out.push_str(&format!("  {id} agent run {}\n", hex::encode(run)));
+                out.push_str(&format!(
+                    "  {} {}\n",
+                    style.revision_id_unique(&id),
+                    style.signer_agent(&format!("agent run {}", hex::encode(run)))
+                ));
             }
         }
     }

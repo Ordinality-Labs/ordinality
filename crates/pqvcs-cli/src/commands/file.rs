@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree};
@@ -29,8 +30,8 @@ use pqvcs_kernel::KernelError;
 use super::file_diff::match_lines;
 use super::file_search::{is_binary_content, PatternMatcher};
 use super::log::{
-    format_time, hex_prefix, io_err, open_index, prefix, print, warn_unreadable_key, Listing,
-    CHANGE_PREFIX, HEX_PREFIX,
+    format_time, hex_prefix, io_err, open_index, prefix, print, print_paged, warn_unreadable_key,
+    Listing, CHANGE_PREFIX, HEX_PREFIX,
 };
 use super::tree_path;
 use super::RunContext;
@@ -39,6 +40,7 @@ use crate::error::CliError;
 use crate::json::{self, Json};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
+use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 use crate::wc::state::Entry;
 use crate::wc::tree::{flatten, EmptyDirs};
 
@@ -226,6 +228,26 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         return print(&json::success("file annotate", data));
     }
 
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
+    let change_unique = shortest_unique_prefixes(
+        rev_meta.values().map(|m| m.change_id.as_str()),
+        MIN_UNIQUE_PREFIX,
+    );
+    let rev_unique = shortest_unique_prefixes(
+        rev_meta.values().map(|m| m.revision_hex.as_str()),
+        MIN_UNIQUE_PREFIX,
+    );
+    let formatted_times: HashMap<&ObjectId, String> = rev_meta
+        .iter()
+        .map(|(id, meta)| (id, format_timestamp(meta.time, presentation.time, now_ms)))
+        .collect();
+    let max_time_width = rows
+        .iter()
+        .filter_map(|(_, origin_id, _)| formatted_times.get(origin_id).map(String::len))
+        .max()
+        .unwrap_or(0);
     let max_signer_width = rows
         .iter()
         .filter_map(|(_, origin_id, _)| rev_meta.get(origin_id).map(|m| m.signer.len()))
@@ -238,20 +260,37 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         let Some(meta) = rev_meta.get(origin_id) else {
             continue;
         };
+        let change_u = change_unique
+            .get(&meta.change_id)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let rev_u = rev_unique
+            .get(&meta.revision_hex)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let change_styled = style.format_unique_prefix(
+            prefix(&meta.change_id, CHANGE_PREFIX),
+            change_u,
+            Style::change_id_unique,
+        );
+        let rev_styled =
+            style.format_unique_prefix(&meta.revision_prefix, rev_u, Style::revision_id_unique);
+        let time_plain = formatted_times
+            .get(origin_id)
+            .map_or(meta.timestamp.as_str(), String::as_str);
+        let time_padded = format!("{time_plain:<max_time_width$}");
+        let time_styled = style.timestamp(&time_padded);
+        let signer_padded = format!("{:<max_signer_width$}", meta.signer);
+        let signer_styled = style.signer(&signer_padded);
+        let line_no_padded = format!("{line_no:>line_no_width$}");
+        let line_no_styled = style.line_number(&line_no_padded);
         let _ = writeln!(
             out,
-            "{} {} {} {:<signer_w$} {:>line_w$}: {}",
-            prefix(&meta.change_id, CHANGE_PREFIX),
-            meta.revision_prefix,
-            meta.timestamp,
-            meta.signer,
-            line_no,
+            "{change_styled} {rev_styled} {time_styled} {signer_styled} {line_no_styled}: {}",
             escape(line_bytes),
-            signer_w = max_signer_width,
-            line_w = line_no_width,
         );
     }
-    print(&out)
+    print_paged(&out, ctx)
 }
 
 /// Prints the verified raw bytes of a file at a revision to stdout.
@@ -361,11 +400,18 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         return print(&json::success("file search", data));
     }
 
+    let style = ctx.presentation().style();
     let mut out = String::new();
     for (path, line_no, line) in &matches {
-        let _ = writeln!(out, "{}:{}:{}", escape(path), line_no, escape(line));
+        let _ = writeln!(
+            out,
+            "{}:{}:{}",
+            style.path(&escape(path)),
+            style.line_number(&line_no.to_string()),
+            escape(line)
+        );
     }
-    print(&out)
+    print_paged(&out, ctx)
 }
 
 struct RevisionMeta {

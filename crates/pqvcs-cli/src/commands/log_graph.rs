@@ -9,6 +9,8 @@ use std::fmt::Write as _;
 
 use pqvcs_kernel::hash::ObjectId;
 
+use crate::term::Style;
+
 /// One revision row to place in the ASCII DAG graph.
 #[derive(Debug, Clone)]
 pub(crate) struct GraphNode {
@@ -24,7 +26,14 @@ pub(crate) struct GraphNode {
 
 /// Renders `nodes` (in topological order, children before parents) with an
 /// ASCII DAG graph prefix.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn render(nodes: &[GraphNode]) -> String {
+    render_with_style(nodes, Style::plain())
+}
+
+/// Renders `nodes` (in topological order, children before parents) with an
+/// ASCII DAG graph prefix, styling `@` when `style` is enabled.
+pub(crate) fn render_with_style(nodes: &[GraphNode], style: Style) -> String {
     let mut out = String::new();
     let mut lanes: Vec<ObjectId> = Vec::new();
     let total = nodes.len();
@@ -41,11 +50,15 @@ pub(crate) fn render(nodes: &[GraphNode]) -> String {
         };
 
         // Render the revision line itself.
-        let symbol = if node.is_working_copy { '@' } else { 'o' };
+        let symbol = if node.is_working_copy {
+            style.working_copy("@")
+        } else {
+            "o".to_owned()
+        };
         let mut prefix = String::with_capacity(lanes.len().saturating_mul(2));
         for c in 0..lanes.len() {
             if c == col {
-                prefix.push(symbol);
+                prefix.push_str(&symbol);
                 prefix.push(' ');
             } else {
                 prefix.push_str("| ");

@@ -40,6 +40,7 @@ use pqvcs_cli::commands::verify::VerifyArgs;
 use pqvcs_cli::commands::version::{self, VersionArgs};
 use pqvcs_cli::commands::who::{self, WhoArgs};
 use pqvcs_cli::commands::{status, undo_run, verify, RunContext};
+use pqvcs_cli::term::{ColorChoice, Presentation, TimeChoice};
 use pqvcs_cli::CliError;
 
 /// Signed, undoable version control for one computer. Every change is
@@ -66,6 +67,21 @@ struct Cli {
         conflicts_with = "change_dir"
     )]
     repository: Option<PathBuf>,
+    /// When to emit ANSI color in human-readable output.
+    #[arg(
+        long = "color",
+        value_enum,
+        default_value_t = ColorChoice::Auto,
+        value_name = "WHEN",
+        global = true
+    )]
+    color: ColorChoice,
+    /// Write output directly to standard output without spawning a pager.
+    #[arg(long = "no-pager", global = true)]
+    no_pager: bool,
+    /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
+    #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
+    time: Option<TimeChoice>,
     #[command(subcommand)]
     command: Command,
 }
@@ -120,7 +136,14 @@ enum Command {
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
-    let ctx = RunContext::resolve(&cli.change_dir, cli.repository.as_deref())?;
+    let presentation = Presentation::resolve(
+        cli.color,
+        cli.no_pager,
+        cli.time,
+        json_command(&cli.command).is_some(),
+    );
+    let ctx = RunContext::resolve(&cli.change_dir, cli.repository.as_deref())?
+        .with_presentation(presentation);
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status => status::status(&ctx),
