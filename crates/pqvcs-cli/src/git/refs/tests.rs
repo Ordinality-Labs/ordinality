@@ -242,9 +242,10 @@ fn packed_refs_parser_skips_comments_and_peels_tags() {
     let tag_obj = fixed_id(2);
     let commit = fixed_id(3);
     let packed = format!(
-        "# pack-refs with: peeled fully-peeled sorted\n{} refs/heads/topic\n{} refs/tags/tag\n^{}\n{} refs/remotes/origin/main\n",
+        "# pack-refs with: peeled fully-peeled sorted\n{} refs/heads/topic\n{} refs/tags/tag\n^{}\n{} refs/remotes/origin/main\n{} refs/notes/commits\n",
         hex::encode(branch.bytes()),
         hex::encode(tag_obj.bytes()),
+        hex::encode(commit.bytes()),
         hex::encode(commit.bytes()),
         hex::encode(commit.bytes()),
     );
@@ -252,8 +253,9 @@ fn packed_refs_parser_skips_comments_and_peels_tags() {
     assert_eq!(ref_get(&refs, b"refs/heads/topic"), Some(&branch));
     assert_eq!(ref_get(&refs, b"refs/tags/tag"), Some(&commit));
     assert_eq!(ref_get(&raw_tag_oids, b"refs/tags/tag"), Some(&tag_obj));
-    assert_eq!(ref_get(&refs, b"refs/remotes/origin/main"), None);
-    assert_eq!(refs.len(), 2);
+    assert_eq!(ref_get(&refs, b"refs/remotes/origin/main"), Some(&commit));
+    assert_eq!(ref_get(&refs, b"refs/notes/commits"), None);
+    assert_eq!(refs.len(), 3);
 }
 
 #[test]
