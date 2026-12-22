@@ -27,6 +27,7 @@ pub(crate) mod env;
 pub mod error;
 pub mod git;
 pub(crate) mod helpers;
+pub mod hooks;
 pub mod json;
 pub mod keys;
 pub mod ops;
