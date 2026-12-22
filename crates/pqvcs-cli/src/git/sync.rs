@@ -52,7 +52,7 @@ pub const MARKER: &str = "export-pending";
 #[path = "sync_retry.rs"]
 mod retry;
 use retry::wait_for_index_retry;
-#[cfg(any(debug_assertions, feature = "test-utils"))]
+#[cfg(debug_assertions)]
 pub use retry::INDEX_RETRY_DELAY_ENV;
 #[cfg(test)]
 use retry::{index_retry_delay_ms, INDEX_RETRY_WAIT_HOOK};
