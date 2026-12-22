@@ -263,6 +263,7 @@ pub(crate) fn type_name(t: u64) -> String {
         op_type::REBASE => "rebase",
         op_type::MERGE => "merge",
         op_type::DUPLICATE => "duplicate",
+        op_type::TAG => "tag",
         other => return format!("type {other}"),
     }
     .to_owned()
@@ -593,12 +594,16 @@ impl<'a> Listing<'a> {
         }
 
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         if let Some(view) = &view {
             for (name, rev) in view.branches() {
                 branch_map
                     .entry(rev.clone())
                     .or_default()
                     .push(escape(name));
+            }
+            for (name, rev) in view.tags() {
+                tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
 
@@ -651,7 +656,7 @@ impl<'a> Listing<'a> {
                 } else {
                     ' '
                 };
-                let row = self.revision_row_with_branches(id, change, &[], has_conflict);
+                let row = self.revision_row_with_branches(id, change, &[], &[], has_conflict);
                 let _ = writeln!(out, "{marker} {row}");
             }
             return Ok(out);
@@ -667,7 +672,8 @@ impl<'a> Listing<'a> {
             let is_agent = self.idx.creator(id).is_some_and(|op| op.run.is_some());
             let kind = classify_node(is_wc, has_conflict, is_agent);
             let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
-            let row = self.revision_row_with_branches(id, change, branches, has_conflict);
+            let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
+            let row = self.revision_row_with_branches(id, change, branches, tags, has_conflict);
             let parents = effective_parents.get(id).map_or_else(Vec::new, |ps| {
                 ps.iter()
                     .filter(|p| displayed_set.contains(*p))
@@ -724,16 +730,17 @@ impl<'a> Listing<'a> {
     /// `<Change_ID prefix> <Revision prefix> <time> <signer>[ [tag]]  <description>`
     /// for a Revision.
     pub(crate) fn revision_row(&mut self, id: &ObjectId, change: &Change) -> String {
-        self.revision_row_with_branches(id, change, &[], false)
+        self.revision_row_with_branches(id, change, &[], &[], false)
     }
 
-    /// Formats a revision row with optional escaped branch decorations from
-    /// `View::branches` and optional conflict badge.
+    /// Formats a revision row with optional escaped branch and tag decorations
+    /// from `View::branches` and `View::tags`, plus an optional conflict badge.
     fn revision_row_with_branches(
         &mut self,
         id: &ObjectId,
         change: &Change,
         branches: &[String],
+        tags: &[String],
         has_conflict: bool,
     ) -> String {
         let (time, signer, tag) = self.revision_origin(id, change);
@@ -749,8 +756,13 @@ impl<'a> Listing<'a> {
         } else {
             format!(" [{}]", branches.join(", "))
         };
+        let tag_badge = if tags.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", tags.join(", "))
+        };
         let mut row = format!(
-            "{} {}{} {} {}{}{}{}",
+            "{} {}{} {} {}{}{}{}{}",
             prefix(&change.id.render(), CHANGE_PREFIX),
             hex_prefix(id.digest(), HEX_PREFIX),
             git,
@@ -759,6 +771,7 @@ impl<'a> Listing<'a> {
             tag,
             conflict_badge,
             branch_badge,
+            tag_badge,
         );
         if let Some(identity) = self.observed.get(id) {
             row.push_str("  git author ");

@@ -1,6 +1,15 @@
 name: Ruleset Drift Audit
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/automation/ruleset_sync.py'
+      - '.github/workflows/ruleset-drift.yml'
+      - '.mergify.yml'
+      - '.github/workflows/check.yml'
+      - '.github/workflows/gitleaks.yml'
+      - '.github/workflows/privacy-guard.yml'
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
