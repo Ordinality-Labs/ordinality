@@ -1,0 +1,725 @@
+//! Structural three-way directory diff for Git HEAD moves.
+
+use super::*;
+use crate::git::objects::GitTreeEntry;
+
+pub(super) struct CheckoutMove<'a> {
+    pub(super) old_commit: Option<&'a GitId>,
+    pub(super) new_commit: &'a GitId,
+    pub(super) old_working_tree: &'a ObjectId,
+    pub(super) fallback_tree: &'a ObjectId,
+}
+
+enum MoveOutcome {
+    Tree(ObjectId),
+    MissingOldTree,
+}
+
+struct PendingMoveEntry {
+    name: Vec<u8>,
+    old_git: Option<GitTreeEntry>,
+    new_git: Option<GitTreeEntry>,
+    old_wc: Option<TreeEntry>,
+}
+
+struct MoveFrame {
+    parent_name: Option<Vec<u8>>,
+    prefix: Vec<u8>,
+    depth: usize,
+    old_wc_id: Option<ObjectId>,
+    old_wc_entries: Option<Vec<TreeEntry>>,
+    /// If the parent had a local-only non-directory entry at `parent_name`,
+    /// keep it here until we know whether this directory contains any updated
+    /// target leaf. If `!has_updated_target`, the local entry wins.
+    old_wc_leaf_on_conflict: Option<TreeEntry>,
+    new_git_present: bool,
+    new_git_has_representable: bool,
+    has_updated_target: bool,
+    need_updated_target: bool,
+    pending: std::vec::IntoIter<PendingMoveEntry>,
+    out_entries: Vec<TreeEntry>,
+}
+
+struct ChildMoveStep {
+    name: Vec<u8>,
+    path: Vec<u8>,
+    depth: usize,
+    old_git: Option<GitId>,
+    new_git: Option<GitId>,
+    old_wc: Option<ObjectId>,
+    old_wc_leaf_on_conflict: Option<TreeEntry>,
+    need_updated_target: bool,
+}
+
+struct MoveCheckout<'a> {
+    repo: &'a Repo,
+    store: &'a dyn ObjectStore,
+    git: &'a Git,
+    cfg: &'a GitConfig,
+    attrs: &'a Attributes,
+    reader: &'a mut CatFile,
+    budget_cache: &'a mut TreeBudgetCache,
+    empty_tree: &'a ObjectId,
+    new_commit: &'a GitId,
+    scratch: AttributeScratch,
+    old_budget: TreeBudget,
+    new_budget: TreeBudget,
+    wc_budget: TreeBudget,
+    warnings: Vec<String>,
+}
+
+impl MoveCheckout<'_> {
+    fn maybe_warn_foreign(&mut self, path: &[u8]) {
+        if let Some(warning) = foreign_warning(path, self.new_commit) {
+            self.warnings.push(warning);
+        }
+    }
+
+    /// Checks whether a foreign (invalid-name) Git directory contains at least
+    /// one leaf that differs from `old_dir`. Only called when an ancestor in
+    /// `old_working_tree` is a local-only non-directory entry whose conflict
+    /// decision depends on whether `new_dir` has any updated target leaf.
+    fn foreign_dir_has_updated_leaf(
+        &mut self,
+        old_dir: Option<GitId>,
+        new_dir: GitId,
+        depth: usize,
+        prefix_len: usize,
+    ) -> Result<Option<bool>, CliError> {
+        let mut work = vec![(old_dir, new_dir, depth, prefix_len)];
+        while let Some((old_id, new_id, d, p_len)) = work.pop() {
+            if old_id.as_ref() == Some(&new_id) {
+                continue;
+            }
+            self.new_budget.check_depth(d)?;
+            #[cfg(test)]
+            record_checkout_move_git_tree_read();
+            let new_body = object(self.reader, &new_id, GitObjectType::Tree)?;
+            let new_entries = parse_tree(self.cfg.object_format, &new_body)?;
+            self.new_budget
+                .enter_raw(d, p_len, new_entries.iter().map(|e| e.name.len()))?;
+
+            let old_map: HashMap<Vec<u8>, (u64, GitId)> = if let Some(oid) = old_id {
+                self.old_budget.check_depth(d)?;
+                #[cfg(test)]
+                record_checkout_move_git_tree_read();
+                match read_optional_git_tree(self.reader, self.cfg.object_format, &oid)? {
+                    OptionalTree::Missing => return Ok(None),
+                    OptionalTree::Present(old_entries) => {
+                        self.old_budget.enter_raw(
+                            d,
+                            p_len,
+                            old_entries.iter().map(|e| e.name.len()),
+                        )?;
+                        old_entries
+                            .into_iter()
+                            .map(|e| (e.name, (e.mode, e.id)))
+                            .collect()
+                    }
+                }
+            } else {
+                HashMap::new()
+            };
+
+            let child_depth = d.saturating_add(1);
+            let sep_len = p_len.saturating_add(usize::from(p_len > 0));
+            for entry in new_entries {
+                let old_entry = old_map.get(&entry.name);
+                if entry.mode == 0o040000 {
+                    let child_old = old_entry
+                        .filter(|(m, _)| *m == 0o040000)
+                        .map(|(_, id)| id.clone());
+                    if child_old.as_ref() != Some(&entry.id) {
+                        work.push((
+                            child_old,
+                            entry.id,
+                            child_depth,
+                            sep_len.saturating_add(entry.name.len()),
+                        ));
+                    }
+                } else if old_entry != Some(&(entry.mode, entry.id)) {
+                    return Ok(Some(true));
+                }
+            }
+        }
+        Ok(Some(false))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enter_dir(
+        &mut self,
+        parent_name: Option<Vec<u8>>,
+        prefix: Vec<u8>,
+        depth: usize,
+        old_git: Option<GitId>,
+        new_git: Option<GitId>,
+        old_wc: Option<ObjectId>,
+        old_wc_leaf_on_conflict: Option<TreeEntry>,
+        need_updated_target: bool,
+    ) -> Result<Option<MoveFrame>, CliError> {
+        let new_git_present = new_git.is_some();
+        let new_entries = if let Some(ref new_id) = new_git {
+            if old_git.is_none() {
+                validate_git_tree_budget(
+                    self.reader,
+                    self.cfg.object_format,
+                    new_id,
+                    &prefix,
+                    true,
+                    self.budget_cache,
+                )?;
+            }
+            self.new_budget.check_depth(depth)?;
+            #[cfg(test)]
+            record_checkout_move_git_tree_read();
+            let body = object(self.reader, new_id, GitObjectType::Tree)?;
+            let entries = parse_tree(self.cfg.object_format, &body)?;
+            self.new_budget
+                .enter_raw(depth, prefix.len(), entries.iter().map(|e| e.name.len()))?;
+            entries
+        } else {
+            Vec::new()
+        };
+
+        let new_git_has_representable = new_entries
+            .iter()
+            .any(|e| check_entry_name(&e.name).is_ok() && is_supported_git_mode(e.mode));
+
+        let old_entries = match (&old_git, &new_git) {
+            (Some(old_id), Some(new_id)) if old_id == new_id => new_entries
+                .iter()
+                .map(|e| GitTreeEntry {
+                    mode: e.mode,
+                    name: e.name.clone(),
+                    id: e.id.clone(),
+                })
+                .collect(),
+            (Some(old_id), _) => {
+                self.old_budget.check_depth(depth)?;
+                #[cfg(test)]
+                record_checkout_move_git_tree_read();
+                match read_optional_git_tree(self.reader, self.cfg.object_format, old_id)? {
+                    OptionalTree::Missing => return Ok(None),
+                    OptionalTree::Present(entries) => {
+                        self.old_budget.enter_raw(
+                            depth,
+                            prefix.len(),
+                            entries.iter().map(|e| e.name.len()),
+                        )?;
+                        entries
+                    }
+                }
+            }
+            (None, _) => Vec::new(),
+        };
+
+        let old_wc_entries = if let Some(ref wc_id) = old_wc {
+            #[cfg(test)]
+            record_checkout_move_ord_tree_load();
+            let wc_tree: Tree = load(self.store, wc_id)?;
+            self.wc_budget.enter(&wc_tree, &prefix)?;
+            Some(wc_tree.entries().to_vec())
+        } else {
+            None
+        };
+
+        #[derive(Default)]
+        struct MergedMoveEntry {
+            old_git: Option<GitTreeEntry>,
+            new_git: Option<GitTreeEntry>,
+            old_wc: Option<TreeEntry>,
+        }
+
+        let mut merged: BTreeMap<Vec<u8>, MergedMoveEntry> = BTreeMap::new();
+        for entry in old_entries {
+            let name = entry.name.clone();
+            merged.entry(name).or_default().old_git = Some(entry);
+        }
+        for entry in new_entries {
+            let name = entry.name.clone();
+            merged.entry(name).or_default().new_git = Some(entry);
+        }
+        if let Some(ref wc_list) = old_wc_entries {
+            for entry in wc_list {
+                merged.entry(entry.name.clone()).or_default().old_wc = Some(entry.clone());
+            }
+        }
+
+        let pending: Vec<PendingMoveEntry> = merged
+            .into_iter()
+            .map(|(name, slot)| PendingMoveEntry {
+                name,
+                old_git: slot.old_git,
+                new_git: slot.new_git,
+                old_wc: slot.old_wc,
+            })
+            .collect();
+
+        Ok(Some(MoveFrame {
+            parent_name,
+            prefix,
+            depth,
+            old_wc_id: old_wc,
+            old_wc_entries,
+            old_wc_leaf_on_conflict,
+            new_git_present,
+            new_git_has_representable,
+            has_updated_target: false,
+            need_updated_target,
+            pending: pending.into_iter(),
+            out_entries: Vec::new(),
+        }))
+    }
+
+    fn run(
+        &mut self,
+        old_git_tree: Option<GitId>,
+        new_git_tree: GitId,
+        old_working_tree: ObjectId,
+    ) -> Result<MoveOutcome, CliError> {
+        let Some(root) = self.enter_dir(
+            None,
+            Vec::new(),
+            0,
+            old_git_tree,
+            Some(new_git_tree),
+            Some(old_working_tree),
+            None,
+            false,
+        )?
+        else {
+            return Ok(MoveOutcome::MissingOldTree);
+        };
+        let mut stack = vec![root];
+
+        loop {
+            let mut next_child: Option<ChildMoveStep> = None;
+            let mut missing_old_tree = false;
+
+            {
+                let Some(frame) = stack.last_mut() else {
+                    return Err(CliError::GitData("empty move checkout stack"));
+                };
+                for item in frame.pending.by_ref() {
+                    let path = join(&frame.prefix, &item.name);
+                    let valid_name = check_entry_name(&item.name).is_ok();
+
+                    if !valid_name {
+                        if let Some(new_e) = item.new_git {
+                            self.maybe_warn_foreign(&path);
+                            if frame.need_updated_target && !frame.has_updated_target {
+                                let same = item
+                                    .old_git
+                                    .as_ref()
+                                    .is_some_and(|o| o.mode == new_e.mode && o.id == new_e.id);
+                                if !same {
+                                    if new_e.mode == 0o040000 {
+                                        let old_dir = item
+                                            .old_git
+                                            .filter(|o| o.mode == 0o040000)
+                                            .map(|o| o.id);
+                                        match self.foreign_dir_has_updated_leaf(
+                                            old_dir,
+                                            new_e.id,
+                                            frame.depth.saturating_add(1),
+                                            path.len(),
+                                        )? {
+                                            None => {
+                                                missing_old_tree = true;
+                                                break;
+                                            }
+                                            Some(true) => frame.has_updated_target = true,
+                                            Some(false) => {}
+                                        }
+                                    } else {
+                                        frame.has_updated_target = true;
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    let old_is_dir = item.old_git.as_ref().is_some_and(|e| e.mode == 0o040000);
+                    let new_is_dir = item.new_git.as_ref().is_some_and(|e| e.mode == 0o040000);
+
+                    match (item.old_git, item.new_git) {
+                        // Case 1: local-only entry in old_working_tree.
+                        (None, None) => {
+                            if let Some(wc_e) = item.old_wc {
+                                if wc_e.kind != EntryKind::Directory
+                                    || wc_e.target != *self.empty_tree
+                                {
+                                    frame.out_entries.push(wc_e);
+                                }
+                            }
+                        }
+
+                        // Case 2: new Git leaf added.
+                        (None, Some(new_e)) if !new_is_dir => {
+                            frame.has_updated_target = true;
+                            if is_supported_git_mode(new_e.mode) {
+                                let converted = convert_git_leaf(
+                                    self.repo,
+                                    self.store,
+                                    self.git,
+                                    self.cfg,
+                                    self.attrs,
+                                    self.reader,
+                                    &mut self.scratch,
+                                    &path,
+                                    &new_e,
+                                )?;
+                                frame.out_entries.push(converted);
+                            } else {
+                                self.maybe_warn_foreign(&path);
+                            }
+                        }
+
+                        // Case 3: new Git directory added.
+                        (None, Some(new_e)) => {
+                            let (wc_dir, wc_leaf) = match item.old_wc {
+                                Some(wc_e) if wc_e.kind == EntryKind::Directory => {
+                                    (Some(wc_e.target), None)
+                                }
+                                Some(wc_e) => (None, Some(wc_e)),
+                                None => (None, None),
+                            };
+                            let need = frame.need_updated_target || wc_leaf.is_some();
+                            next_child = Some(ChildMoveStep {
+                                name: item.name,
+                                path,
+                                depth: frame.depth.saturating_add(1),
+                                old_git: None,
+                                new_git: Some(new_e.id),
+                                old_wc: wc_dir,
+                                old_wc_leaf_on_conflict: wc_leaf,
+                                need_updated_target: need,
+                            });
+                            break;
+                        }
+
+                        // Case 4: Git leaf deleted.
+                        (Some(_), None) if !old_is_dir => {
+                            // Keep a local directory that replaced the deleted Git file.
+                            if let Some(wc_e) = item.old_wc {
+                                if wc_e.kind == EntryKind::Directory
+                                    && wc_e.target != *self.empty_tree
+                                {
+                                    frame.out_entries.push(wc_e);
+                                }
+                            }
+                        }
+
+                        // Case 5: Git leaf -> Git leaf.
+                        (Some(old_e), Some(new_e)) if !old_is_dir && !new_is_dir => {
+                            if old_e.mode == new_e.mode && old_e.id == new_e.id {
+                                // Unchanged leaf: preserve old_working_tree entry as-is.
+                                if let Some(wc_e) = item.old_wc {
+                                    if wc_e.kind != EntryKind::Directory
+                                        || wc_e.target != *self.empty_tree
+                                    {
+                                        frame.out_entries.push(wc_e);
+                                    }
+                                }
+                            } else {
+                                // Changed leaf: replace any old_working_tree entry.
+                                frame.has_updated_target = true;
+                                if is_supported_git_mode(new_e.mode) {
+                                    let converted = convert_git_leaf(
+                                        self.repo,
+                                        self.store,
+                                        self.git,
+                                        self.cfg,
+                                        self.attrs,
+                                        self.reader,
+                                        &mut self.scratch,
+                                        &path,
+                                        &new_e,
+                                    )?;
+                                    frame.out_entries.push(converted);
+                                } else {
+                                    self.maybe_warn_foreign(&path);
+                                }
+                            }
+                        }
+
+                        // Case 6: Git leaf -> Git directory.
+                        (Some(_), Some(new_e)) if !old_is_dir && new_is_dir => {
+                            // Old Git leaf was removed, so any old_wc leaf at `path` is removed.
+                            let wc_dir = item
+                                .old_wc
+                                .filter(|e| e.kind == EntryKind::Directory)
+                                .map(|e| e.target);
+                            next_child = Some(ChildMoveStep {
+                                name: item.name,
+                                path,
+                                depth: frame.depth.saturating_add(1),
+                                old_git: None,
+                                new_git: Some(new_e.id),
+                                old_wc: wc_dir,
+                                old_wc_leaf_on_conflict: None,
+                                need_updated_target: frame.need_updated_target,
+                            });
+                            break;
+                        }
+
+                        // Case 7: Git directory deleted.
+                        (Some(old_e), None) => match item.old_wc {
+                            Some(wc_e) if wc_e.kind == EntryKind::Directory => {
+                                next_child = Some(ChildMoveStep {
+                                    name: item.name,
+                                    path,
+                                    depth: frame.depth.saturating_add(1),
+                                    old_git: Some(old_e.id),
+                                    new_git: None,
+                                    old_wc: Some(wc_e.target),
+                                    old_wc_leaf_on_conflict: None,
+                                    need_updated_target: false,
+                                });
+                                break;
+                            }
+                            Some(wc_e) => {
+                                // Local-only non-directory at a deleted Git directory path: keep.
+                                frame.out_entries.push(wc_e);
+                            }
+                            None => {}
+                        },
+
+                        // Case 8: Git directory -> Git leaf.
+                        (Some(_), Some(new_e)) if old_is_dir && !new_is_dir => {
+                            frame.has_updated_target = true;
+                            if is_supported_git_mode(new_e.mode) {
+                                let converted = convert_git_leaf(
+                                    self.repo,
+                                    self.store,
+                                    self.git,
+                                    self.cfg,
+                                    self.attrs,
+                                    self.reader,
+                                    &mut self.scratch,
+                                    &path,
+                                    &new_e,
+                                )?;
+                                frame.out_entries.push(converted);
+                            } else {
+                                self.maybe_warn_foreign(&path);
+                            }
+                        }
+
+                        // Case 9: Git directory -> Git directory.
+                        (Some(old_e), Some(new_e)) => {
+                            if old_e.id == new_e.id {
+                                if let Some(wc_e) = item.old_wc {
+                                    // Unchanged Git subtree with an existing working-copy entry:
+                                    // reuse directly with zero Git reads and zero Ord tree loads.
+                                    frame.out_entries.push(wc_e);
+                                    continue;
+                                }
+                                // Working copy lacks this directory; descend only to preserve
+                                // any empty-directory markers for all-foreign subtrees.
+                                next_child = Some(ChildMoveStep {
+                                    name: item.name,
+                                    path,
+                                    depth: frame.depth.saturating_add(1),
+                                    old_git: Some(old_e.id),
+                                    new_git: Some(new_e.id),
+                                    old_wc: None,
+                                    old_wc_leaf_on_conflict: None,
+                                    need_updated_target: false,
+                                });
+                                break;
+                            }
+                            let (wc_dir, wc_leaf) = match item.old_wc {
+                                Some(wc_e) if wc_e.kind == EntryKind::Directory => {
+                                    (Some(wc_e.target), None)
+                                }
+                                Some(wc_e) => (None, Some(wc_e)),
+                                None => (None, None),
+                            };
+                            let need = frame.need_updated_target || wc_leaf.is_some();
+                            next_child = Some(ChildMoveStep {
+                                name: item.name,
+                                path,
+                                depth: frame.depth.saturating_add(1),
+                                old_git: Some(old_e.id),
+                                new_git: Some(new_e.id),
+                                old_wc: wc_dir,
+                                old_wc_leaf_on_conflict: wc_leaf,
+                                need_updated_target: need,
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if missing_old_tree {
+                return Ok(MoveOutcome::MissingOldTree);
+            }
+
+            if let Some(child) = next_child {
+                let Some(child_frame) = self.enter_dir(
+                    Some(child.name),
+                    child.path,
+                    child.depth,
+                    child.old_git,
+                    child.new_git,
+                    child.old_wc,
+                    child.old_wc_leaf_on_conflict,
+                    child.need_updated_target,
+                )?
+                else {
+                    return Ok(MoveOutcome::MissingOldTree);
+                };
+                stack.push(child_frame);
+                continue;
+            }
+
+            let Some(mut frame) = stack.pop() else {
+                return Err(CliError::GitData("empty move checkout stack"));
+            };
+            frame.out_entries.sort_by(|a, b| a.name.cmp(&b.name));
+
+            if let Some(parent) = stack.last_mut() {
+                let name = frame
+                    .parent_name
+                    .ok_or(CliError::GitData("missing directory entry name"))?;
+                let child_tree = if !frame.out_entries.is_empty() {
+                    if let (Some(wc_id), Some(wc_entries)) =
+                        (frame.old_wc_id.as_ref(), frame.old_wc_entries.as_ref())
+                    {
+                        if *wc_entries == frame.out_entries {
+                            Some(wc_id.clone())
+                        } else {
+                            Some(store(self.store, &Tree::new(frame.out_entries)?)?)
+                        }
+                    } else {
+                        Some(store(self.store, &Tree::new(frame.out_entries)?)?)
+                    }
+                } else if frame.new_git_present && !frame.new_git_has_representable {
+                    Some(self.empty_tree.clone())
+                } else {
+                    None
+                };
+
+                if let Some(wc_leaf) = frame.old_wc_leaf_on_conflict {
+                    if frame.has_updated_target {
+                        parent.has_updated_target = true;
+                        if let Some(target) = child_tree {
+                            parent.out_entries.push(TreeEntry {
+                                name,
+                                kind: EntryKind::Directory,
+                                target,
+                            });
+                        }
+                    } else {
+                        parent.out_entries.push(wc_leaf);
+                    }
+                } else {
+                    parent.has_updated_target |= frame.has_updated_target;
+                    if let Some(target) = child_tree {
+                        parent.out_entries.push(TreeEntry {
+                            name,
+                            kind: EntryKind::Directory,
+                            target,
+                        });
+                    }
+                }
+            } else {
+                let root_target = if let (Some(wc_id), Some(wc_entries)) =
+                    (frame.old_wc_id.as_ref(), frame.old_wc_entries.as_ref())
+                {
+                    if *wc_entries == frame.out_entries {
+                        wc_id.clone()
+                    } else {
+                        store(self.store, &Tree::new(frame.out_entries)?)?
+                    }
+                } else {
+                    store(self.store, &Tree::new(frame.out_entries)?)?
+                };
+                return Ok(MoveOutcome::Tree(root_target));
+            }
+        }
+    }
+}
+
+/// Builds the exact tree a Git checkout from `old_commit` to `new_commit`
+/// leaves behind via a structural three-way directory diff over
+/// `(old_git_tree, new_git_tree, old_working_tree)`. Unchanged subtrees reuse
+/// their existing Ordinality `ObjectId` directly without reading Git or
+/// Ordinality child trees; only changed or newly added entries are converted.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn checkout_tree_for_move(
+    repo: &Repo,
+    object_store: &dyn ObjectStore,
+    git: &Git,
+    cfg: &GitConfig,
+    reader: &mut CatFile,
+    empty_tree: &ObjectId,
+    checkout: CheckoutMove<'_>,
+    probe_cache: &mut ProbeCache,
+    budget_cache: &mut TreeBudgetCache,
+) -> Result<ObjectId, CliError> {
+    #[cfg(test)]
+    let _scope = CheckoutMoveScope::enter();
+
+    let old_git_tree = match checkout.old_commit {
+        None => None,
+        Some(commit) => {
+            let Some(tree) = available_commit_root_tree(reader, commit)? else {
+                // Exact reconstruction needs the displaced tip's raw Git tree.
+                // Git may have pruned it before ord first saw the move. Keep
+                // the pre-overlay behavior for that degraded case rather than
+                // blocking every later sync; the following snapshot reconciles
+                // any line-ending differences it can observe.
+                return Ok(checkout.fallback_tree.clone());
+            };
+            Some(tree)
+        }
+    };
+    let body = object(reader, checkout.new_commit, GitObjectType::Commit)?;
+    let parsed =
+        parse_commit_body(checkout.new_commit.format(), &body).map_err(KernelError::from)?;
+    let probe = match attribute_probe_tree_inner(
+        repo,
+        object_store,
+        reader,
+        cfg.object_format,
+        &parsed.tree,
+        old_git_tree.as_ref(),
+        Some(checkout.old_working_tree),
+        probe_cache,
+        true,
+    )? {
+        ProbeOutcome::Tree(probe) => probe,
+        ProbeOutcome::MissingParentTree => return Ok(checkout.fallback_tree.clone()),
+    };
+    let attr_tree = probe.unwrap_or_else(|| empty_tree.clone());
+    let attrs = Attributes::from_tree_in(repo, object_store, &attr_tree, cfg)?;
+    let mut mover = MoveCheckout {
+        repo,
+        store: object_store,
+        git,
+        cfg,
+        attrs: &attrs,
+        reader,
+        budget_cache,
+        empty_tree,
+        new_commit: checkout.new_commit,
+        scratch: AttributeScratch::new(repo, cfg),
+        old_budget: TreeBudget::default(),
+        new_budget: TreeBudget::default(),
+        wc_budget: TreeBudget::default(),
+        warnings: Vec::new(),
+    };
+    match mover.run(old_git_tree, parsed.tree, checkout.old_working_tree.clone())? {
+        MoveOutcome::Tree(tree) => {
+            for warning in &mover.warnings {
+                print_warning(warning);
+            }
+            Ok(tree)
+        }
+        MoveOutcome::MissingOldTree => Ok(checkout.fallback_tree.clone()),
+    }
+}
