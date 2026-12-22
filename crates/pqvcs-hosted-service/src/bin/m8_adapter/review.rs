@@ -226,6 +226,8 @@ fn execute_rev_001(
                     audit: b"rev-001-3-transitions".to_vec(),
                     outbox: Vec::new(),
                     quota: Vec::new(),
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: pg persist failed: {err}"))?
@@ -365,6 +367,8 @@ fn execute_rev_002(
                     audit: b"rev-002-refusal".to_vec(),
                     outbox: Vec::new(),
                     quota: Vec::new(),
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: pg refusal persist failed: {err}"))?
@@ -510,6 +514,8 @@ fn execute_rev_003(
                     audit: b"rev-003-lineage".to_vec(),
                     outbox: Vec::new(),
                     quota: Vec::new(),
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: pg lineage persist failed: {err}"))?
@@ -642,6 +648,8 @@ fn execute_rev_004(
                     audit: b"rev-004-grouped".to_vec(),
                     outbox: Vec::new(),
                     quota: Vec::new(),
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: pg grouped persist failed: {err}"))?

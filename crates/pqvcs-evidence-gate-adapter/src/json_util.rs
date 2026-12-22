@@ -14,6 +14,8 @@ use crate::AdapterError;
 
 /// Maximum accepted JSON packet or artifact file size (16 MiB).
 pub(crate) const MAX_JSON_PACKET_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum accepted JSON nesting depth for packet and artifact files.
+pub(crate) const MAX_JSON_PACKET_DEPTH: usize = 64;
 
 pub(crate) fn input(path: &Path, error: impl fmt::Display) -> AdapterError {
     AdapterError::Input(format!("{}: {error}", path.display()))
@@ -191,7 +193,10 @@ pub(crate) fn read_json_file(path: &Path) -> Result<Value, AdapterError> {
             format!("file exceeds maximum size of {MAX_JSON_PACKET_BYTES} bytes"),
         ));
     }
-    serde_json::from_slice(&bytes).map_err(|error| input(path, error))
+    let value: Value = serde_json::from_slice(&bytes).map_err(|error| input(path, error))?;
+    crate::strict_json::reject_duplicate_keys(&bytes, MAX_JSON_PACKET_DEPTH)
+        .map_err(|error| input(path, error))?;
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -574,5 +579,82 @@ mod tests {
         assert!(err.to_string().contains("expected a regular file"));
 
         let _ = fs::remove_file(&fifo_path);
+    }
+
+    #[test]
+    fn read_json_file_rejects_duplicate_keys_in_root_and_nested_objects() {
+        let base = std::env::temp_dir().join(format!(
+            "pqvcs-json-util-test-dup-keys-{}",
+            std::process::id()
+        ));
+        let cases = [
+            ("root", br#"{"a":1,"a":2}"#.as_slice()),
+            ("nested", br#"{"outer":{"k":true,"k":false}}"#.as_slice()),
+            ("array", br#"{"items":[{"x":1,"x":2}]}"#.as_slice()),
+            ("escaped", br#"{"a":1,"\u0061":2}"#.as_slice()),
+        ];
+
+        for (label, payload) in cases {
+            let path = base.with_extension(format!("{label}.json"));
+            fs::write(&path, payload).unwrap();
+            let err = read_json_file(&path).unwrap_err();
+            assert!(
+                matches!(err, AdapterError::Input(_)),
+                "{label} should fail as Input error, got {err:?}"
+            );
+            assert!(
+                err.to_string().contains("duplicate object key"),
+                "{label} error should mention duplicate object key, got: {err}"
+            );
+            let _ = fs::remove_file(&path);
+        }
+    }
+
+    #[test]
+    fn read_json_file_enforces_nesting_depth_limit() {
+        let base =
+            std::env::temp_dir().join(format!("pqvcs-json-util-test-depth-{}", std::process::id()));
+        let make_nested = |depth: usize| {
+            let mut s = String::new();
+            for _ in 0..depth {
+                s.push_str(r#"{"a":"#);
+            }
+            s.push_str("{}");
+            for _ in 0..depth {
+                s.push('}');
+            }
+            s
+        };
+
+        let at_limit_path = base.with_extension("at-limit.json");
+        fs::write(&at_limit_path, make_nested(MAX_JSON_PACKET_DEPTH)).unwrap();
+        assert!(read_json_file(&at_limit_path).is_ok());
+        let _ = fs::remove_file(&at_limit_path);
+
+        let over_limit_path = base.with_extension("over-limit.json");
+        fs::write(&over_limit_path, make_nested(MAX_JSON_PACKET_DEPTH + 1)).unwrap();
+        let err = read_json_file(&over_limit_path).unwrap_err();
+        assert!(matches!(err, AdapterError::Input(_)));
+        assert!(
+            err.to_string()
+                .contains("nesting depth exceeds adapter limit"),
+            "unexpected depth error: {err}"
+        );
+        let _ = fs::remove_file(&over_limit_path);
+    }
+
+    #[test]
+    fn read_json_file_rejects_trailing_bytes() {
+        let path = std::env::temp_dir().join(format!(
+            "pqvcs-json-util-test-trailing-{}.json",
+            std::process::id()
+        ));
+        fs::write(&path, br#"{"ok":true} {"trailing":1}"#).unwrap();
+        let err = read_json_file(&path).unwrap_err();
+        assert!(matches!(err, AdapterError::Input(_)));
+        assert!(err
+            .to_string()
+            .starts_with(&format!("{}: ", path.display())));
+        let _ = fs::remove_file(&path);
     }
 }

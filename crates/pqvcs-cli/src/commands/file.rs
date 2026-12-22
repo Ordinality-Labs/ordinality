@@ -13,6 +13,7 @@
 //! - `ord file search`: searches tracked text files at a revision, skipping
 //!   binary blobs cleanly.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{self, Write};
@@ -37,7 +38,7 @@ use super::tree_path;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::state::Entry;
@@ -196,35 +197,44 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
             );
         }
         let line_bytes = target_lines.get(idx_0).copied().unwrap_or(&[]);
-        rows.push((idx_0.saturating_add(1), origin_id.clone(), line_bytes));
+        rows.push((idx_0.saturating_add(1), origin_id, line_bytes));
     }
 
     let path_bytes = join_names(&names);
     if args.json {
-        let json_lines: Vec<Json> = rows
+        let rev_hex = hex::encode(rev_id.digest());
+        let path_str = bytes_to_json_str(&path_bytes);
+        let content_bytes: usize = rows
             .iter()
-            .filter_map(|(line_no, origin_id, line_bytes)| {
-                let meta = rev_meta.get(origin_id)?;
-                Some(Json::Object(vec![
-                    (
-                        "line_number",
-                        Json::Number(u64::try_from(*line_no).unwrap_or(0)),
-                    ),
-                    ("change_id", Json::text(meta.change_id.clone())),
-                    ("revision", Json::text(meta.revision_hex.clone())),
-                    ("time", Json::Number(meta.time)),
-                    ("timestamp", Json::text(meta.timestamp.clone())),
-                    ("signer", Json::text(meta.signer.clone())),
-                    ("content", Json::text(bytes_to_json_string(line_bytes))),
-                ]))
-            })
-            .collect();
-        let data = Json::Object(vec![
-            ("revision", Json::text(hex::encode(rev_id.digest()))),
-            ("path", Json::text(bytes_to_json_string(&path_bytes))),
-            ("lines", Json::Array(json_lines)),
-        ]);
-        return print(&json::success("file annotate", data));
+            .fold(0usize, |acc, (_, _, line)| acc.saturating_add(line.len()));
+        let capacity = 256usize
+            .saturating_add(path_str.len())
+            .saturating_add(rows.len().saturating_mul(280))
+            .saturating_add(content_bytes);
+        let out = json::success_stream("file annotate", capacity, |w| {
+            w.object(|data| {
+                data.field_str("revision", &rev_hex);
+                data.field_str("path", &path_str);
+                data.field_array("lines", |arr| {
+                    for &(line_no, origin_id, line_bytes) in &rows {
+                        let Some(meta) = rev_meta.get(origin_id) else {
+                            continue;
+                        };
+                        let content = bytes_to_json_str(line_bytes);
+                        arr.object(|line| {
+                            line.field_u64("line_number", u64::try_from(line_no).unwrap_or(0));
+                            line.field_str("change_id", &meta.change_id);
+                            line.field_str("revision", &meta.revision_hex);
+                            line.field_u64("time", meta.time);
+                            line.field_str("timestamp", &meta.timestamp);
+                            line.field_str("signer", &meta.signer);
+                            line.field_str("content", &content);
+                        });
+                    }
+                });
+            });
+        });
+        return print(&out);
     }
 
     let max_signer_width = rows
@@ -301,15 +311,23 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
         .collect();
 
     if args.json {
-        let files = matched_paths
-            .iter()
-            .map(|p| Json::text(bytes_to_json_string(p)))
-            .collect();
-        let data = Json::Object(vec![
-            ("revision", Json::text(hex::encode(rev_id.digest()))),
-            ("files", Json::Array(files)),
-        ]);
-        return print(&json::success("file list", data));
+        let rev_hex = hex::encode(rev_id.digest());
+        let paths_bytes: usize = matched_paths.iter().fold(0usize, |acc, p| {
+            acc.saturating_add(p.len()).saturating_add(3)
+        });
+        let capacity = 256usize.saturating_add(paths_bytes);
+        let out = json::success_stream("file list", capacity, |w| {
+            w.object(|data| {
+                data.field_str("revision", &rev_hex);
+                data.field_array("files", |arr| {
+                    for path in &matched_paths {
+                        let path_str = bytes_to_json_str(path);
+                        arr.str(&path_str);
+                    }
+                });
+            });
+        });
+        return print(&out);
     }
 
     let mut out = String::new();
@@ -329,7 +347,45 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let change = load_change(&repo, &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
 
-    let mut matches: Vec<(Vec<u8>, usize, Vec<u8>)> = Vec::new();
+    if args.json {
+        let rev_hex = hex::encode(rev_id.digest());
+        let capacity = 4096usize.saturating_add(args.pattern.len());
+        let out = json::try_success_stream("file search", capacity, |w| {
+            w.object(|data| {
+                data.field_str("revision", &rev_hex);
+                data.field_str("pattern", &args.pattern);
+                data.field_array("matches", |arr| -> Result<(), CliError> {
+                    for (path, entry) in &entries {
+                        if !matches_any_filter(path, &filters) {
+                            continue;
+                        }
+                        if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
+                            continue;
+                        }
+                        let path_str = bytes_to_json_str(path);
+                        search_file_streaming(
+                            repo.store(),
+                            &entry.target,
+                            &matcher,
+                            |line_no, line| {
+                                let line_no = u64::try_from(line_no).unwrap_or(0);
+                                let line_str = bytes_to_json_str(line);
+                                arr.object(|m| {
+                                    m.field_str("path", &path_str);
+                                    m.field_u64("line_number", line_no);
+                                    m.field_str("line", &line_str);
+                                });
+                            },
+                        )?;
+                    }
+                    Ok(())
+                })
+            })
+        })?;
+        return print(&out);
+    }
+
+    let mut out = String::new();
     for (path, entry) in &entries {
         if !matches_any_filter(path, &filters) {
             continue;
@@ -337,34 +393,10 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
             continue;
         }
-        search_file_streaming(repo.store(), &entry.target, path, &matcher, &mut matches)?;
-    }
-
-    if args.json {
-        let json_matches = matches
-            .iter()
-            .map(|(path, line_no, line)| {
-                Json::Object(vec![
-                    ("path", Json::text(bytes_to_json_string(path))),
-                    (
-                        "line_number",
-                        Json::Number(u64::try_from(*line_no).unwrap_or(0)),
-                    ),
-                    ("line", Json::text(bytes_to_json_string(line))),
-                ])
-            })
-            .collect();
-        let data = Json::Object(vec![
-            ("revision", Json::text(hex::encode(rev_id.digest()))),
-            ("pattern", Json::text(args.pattern.clone())),
-            ("matches", Json::Array(json_matches)),
-        ]);
-        return print(&json::success("file search", data));
-    }
-
-    let mut out = String::new();
-    for (path, line_no, line) in &matches {
-        let _ = writeln!(out, "{}:{}:{}", escape(path), line_no, escape(line));
+        let escaped_path = escape(path);
+        search_file_streaming(repo.store(), &entry.target, &matcher, |line_no, line| {
+            let _ = writeln!(out, "{}:{}:{}", escaped_path, line_no, escape(line));
+        })?;
     }
     print(&out)
 }
@@ -639,9 +671,8 @@ fn parse_line_range(spec: &str) -> Result<(usize, usize), CliError> {
 fn search_file_streaming(
     store: &dyn ObjectStore,
     target: &ObjectId,
-    path: &[u8],
     matcher: &PatternMatcher,
-    matches: &mut Vec<(Vec<u8>, usize, Vec<u8>)>,
+    mut on_match: impl FnMut(usize, &[u8]),
 ) -> Result<(), CliError> {
     let mut reader = open_file(store, target)?;
     let Some(first) = reader.next_chunk()? else {
@@ -655,7 +686,7 @@ fn search_file_streaming(
         if is_binary_content(first) {
             return Ok(());
         }
-        feed_search_chunk(first, path, matcher, &mut line_buf, &mut line_no, matches);
+        feed_search_chunk(first, matcher, &mut line_buf, &mut line_no, &mut on_match);
     } else {
         let mut prefix = first.to_vec();
         while prefix.len() < BINARY_SNIFF_LEN {
@@ -667,18 +698,18 @@ fn search_file_streaming(
         if is_binary_content(&prefix) {
             return Ok(());
         }
-        feed_search_chunk(&prefix, path, matcher, &mut line_buf, &mut line_no, matches);
+        feed_search_chunk(&prefix, matcher, &mut line_buf, &mut line_no, &mut on_match);
     }
 
     while let Some(chunk) = reader.next_chunk()? {
-        feed_search_chunk(chunk, path, matcher, &mut line_buf, &mut line_no, matches);
+        feed_search_chunk(chunk, matcher, &mut line_buf, &mut line_no, &mut on_match);
     }
 
     if !line_buf.is_empty() {
         let line = line_buf.strip_suffix(b"\r").unwrap_or(&line_buf);
         line_no = line_no.saturating_add(1);
         if matcher.is_match(line) {
-            matches.push((path.to_vec(), line_no, line.to_vec()));
+            on_match(line_no, line);
         }
     }
     Ok(())
@@ -686,11 +717,10 @@ fn search_file_streaming(
 
 fn feed_search_chunk(
     chunk: &[u8],
-    path: &[u8],
     matcher: &PatternMatcher,
     line_buf: &mut Vec<u8>,
     line_no: &mut usize,
-    matches: &mut Vec<(Vec<u8>, usize, Vec<u8>)>,
+    on_match: &mut impl FnMut(usize, &[u8]),
 ) {
     let mut rest = chunk;
     while let Some(pos) = rest.iter().position(|&b| b == b'\n') {
@@ -702,13 +732,13 @@ fn feed_search_chunk(
         if line_buf.is_empty() {
             let line = head.strip_suffix(b"\r").unwrap_or(head);
             if matcher.is_match(line) {
-                matches.push((path.to_vec(), *line_no, line.to_vec()));
+                on_match(*line_no, line);
             }
         } else {
             line_buf.extend_from_slice(head);
             let line = line_buf.strip_suffix(b"\r").unwrap_or(line_buf);
             if matcher.is_match(line) {
-                matches.push((path.to_vec(), *line_no, line.to_vec()));
+                on_match(*line_no, line);
             }
             line_buf.clear();
         }
@@ -719,10 +749,10 @@ fn feed_search_chunk(
     }
 }
 
-fn bytes_to_json_string(bytes: &[u8]) -> String {
+fn bytes_to_json_str(bytes: &[u8]) -> Cow<'_, str> {
     match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_owned(),
-        Err(_) => escape(bytes),
+        Ok(text) => Cow::Borrowed(text),
+        Err(_) => Cow::Owned(escape(bytes)),
     }
 }
 
@@ -796,7 +826,10 @@ mod tests {
         let bin_id = store_file(&store, HashAlgorithm::Sha384, &bin, &params).unwrap();
         let matcher = PatternMatcher::compile("a", true, false).unwrap();
         let mut matches = Vec::new();
-        search_file_streaming(&store, &bin_id, b"bin.dat", &matcher, &mut matches).unwrap();
+        search_file_streaming(&store, &bin_id, &matcher, |line_no, line| {
+            matches.push((line_no, line.to_vec()));
+        })
+        .unwrap();
         assert!(matches.is_empty());
         assert_eq!(
             store.gets.get(),
@@ -814,10 +847,12 @@ mod tests {
         let text_id = store_file(&store, HashAlgorithm::Sha384, &text, &params).unwrap();
         let needle = PatternMatcher::compile("line-050000", true, false).unwrap();
         let mut text_matches = Vec::new();
-        search_file_streaming(&store, &text_id, b"big.txt", &needle, &mut text_matches).unwrap();
+        search_file_streaming(&store, &text_id, &needle, |line_no, line| {
+            text_matches.push((line_no, line.to_vec()));
+        })
+        .unwrap();
         assert_eq!(text_matches.len(), 1);
-        assert_eq!(text_matches[0].0, b"big.txt");
-        assert_eq!(text_matches[0].1, 50_001);
-        assert_eq!(text_matches[0].2, b"line-050000-payload");
+        assert_eq!(text_matches[0].0, 50_001);
+        assert_eq!(text_matches[0].1, b"line-050000-payload");
     }
 }
