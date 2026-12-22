@@ -14,10 +14,9 @@ pub(super) fn fast_files_state_with_mapping(
     format: pqvcs_kernel::git::ObjectFormat,
     mapping: Option<&Mapping>,
 ) -> FastFilesRead {
-    let git_dir = repo.root().join(".git");
-    if !git_dir.is_dir() {
+    let Ok(git_dir) = crate::git::colocate::validate_dot_git(repo.root()) else {
         return FastFilesRead::Skipped;
-    }
+    };
     let Ok(BoundedFile::Bytes(config)) =
         read_bounded(&git_dir.join("config"), MAX_GIT_CONFIG_BYTES)
     else {
