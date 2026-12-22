@@ -28,6 +28,7 @@ mod git_commands;
 mod git_common;
 #[cfg(windows)]
 mod git_windows;
+mod golden_wc_state;
 mod m8_protected;
 mod proof_verify;
 mod prop_display;

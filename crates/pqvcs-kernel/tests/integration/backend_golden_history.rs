@@ -38,6 +38,7 @@ use vector_file::{parse, Case};
 const TREE: &str = include_str!("../../vectors/history/tree.txt");
 const CHANGE: &str = include_str!("../../vectors/history/change.txt");
 const VIEW: &str = include_str!("../../vectors/history/view.txt");
+const VIEW_V2: &str = include_str!("../../vectors/history/view-v2.txt");
 const CONFLICT: &str = include_str!("../../vectors/history/conflict.txt");
 const STORED_RECORD: &str = include_str!("../../vectors/history/stored-record.txt");
 const PUBLIC_KEY: &str = include_str!("../../vectors/history/public-key.txt");
@@ -191,6 +192,31 @@ fn view_vectors() {
                 .iter()
                 .map(|n| n.to_vec())
                 .zip(present_ids(case, "branch"))
+                .collect(),
+        )
+        .unwrap();
+        check_object(case, &view);
+    }
+}
+
+#[test]
+fn view_v2_vectors() {
+    let cases = parse(VIEW_V2);
+    assert_eq!(cases.len(), 2);
+    for case in &cases {
+        let branch_names = case.all("branch_name");
+        let tag_names = case.all("tag_name");
+        let view = View::new_with_tags(
+            one_id(case, "working_copy").unwrap(),
+            branch_names
+                .iter()
+                .map(|n| n.to_vec())
+                .zip(present_ids(case, "branch"))
+                .collect(),
+            tag_names
+                .iter()
+                .map(|n| n.to_vec())
+                .zip(present_ids(case, "tag"))
                 .collect(),
         )
         .unwrap();
