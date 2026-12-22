@@ -31,6 +31,7 @@ queue_rules:
 # old pull_request_rules `queue` action; see
 # https://docs.mergify.com/changelog/2026-10-21-the-autoqueue-queue-rule-option-has-been-removed/
 merge_protections_settings:
+  post_comment: false
   auto_merge_conditions:
     - base = main
     - -draft
