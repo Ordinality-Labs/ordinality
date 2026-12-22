@@ -9,20 +9,25 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "prune-target-cache.py"
+_PRUNE_MODULE = None
 
 
 def _load_prune_module():
+    global _PRUNE_MODULE
+    if _PRUNE_MODULE is not None:
+        return _PRUNE_MODULE
     spec = importlib.util.spec_from_file_location("prune_target_cache_mod", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
+    _PRUNE_MODULE = module
     return module
 
 
@@ -49,13 +54,50 @@ class PruneTargetCacheTest(unittest.TestCase):
         cwd: Path | None = None,
         env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
-            cwd=cwd,
-            env=env,
+        mod = _load_prune_module()
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        prev_cwd = os.getcwd() if cwd is not None else None
+        env_patch = mock.patch.dict(os.environ, env, clear=True) if env is not None else None
+        if env_patch is not None:
+            env_patch.start()
+        try:
+            if cwd is not None:
+                os.chdir(cwd)
+            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                try:
+                    rc = int(mod.main(list(args)))
+                except SystemExit as exc:
+                    rc = exc.code if isinstance(exc.code, int) else (1 if exc.code else 0)
+        finally:
+            if prev_cwd is not None:
+                os.chdir(prev_cwd)
+            if env_patch is not None:
+                env_patch.stop()
+        return subprocess.CompletedProcess(
+            args=[str(SCRIPT), *args],
+            returncode=rc,
+            stdout=stdout_buf.getvalue(),
+            stderr=stderr_buf.getvalue(),
+        )
+
+    def test_cli_subprocess_smoke(self) -> None:
+        missing = self.tmp_root / "missing-cli-target"
+        ok = subprocess.run(
+            [sys.executable, str(SCRIPT), "--target", str(missing)],
             capture_output=True,
             text=True,
         )
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn("does not exist", ok.stdout)
+
+        bad = subprocess.run(
+            [sys.executable, str(SCRIPT), "--prepare", "--restore-mtimes"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
+        self.assertIn("cannot be combined", bad.stderr)
 
     def test_missing_target_dir_exits_zero(self) -> None:
         missing = self.tmp_root / "does-not-exist"
@@ -985,6 +1027,113 @@ class PruneTargetCacheTest(unittest.TestCase):
         )
         self.assertNotIn("Checking sample_bs", warm_after.stderr)
         self.assertNotIn("Compiling sample_bs", warm_after.stderr)
+
+    def test_prunes_stale_and_retains_active_rcgu_dwo_in_modern_and_classic_layouts(self) -> None:
+        now = time.time()
+        old = now - 3600.0
+        build_start = now - 60.0
+        recent = now - 10.0
+
+        for mode in ("atime", "cargo-units"):
+            with self.subTest(mode=mode):
+                target = self.tmp_root / f"target-dwo-{mode}"
+                marker = self.tmp_root / f"marker-dwo-{mode}.json"
+
+                # Modern Cargo 1.100+ layout: <profile>/build/<pkg>/<16hex>/out/*.rcgu.dwo
+                modern_active = target / "debug" / "build" / "pqvcs_cli" / "0123456789abcdef"
+                modern_stale = target / "debug" / "build" / "pqvcs_cli" / "fedcba9876543210"
+                for unit in (modern_active, modern_stale):
+                    (unit / "fingerprint").mkdir(parents=True)
+                    (unit / "out").mkdir(parents=True)
+
+                m_fp_active = modern_active / "fingerprint" / "bin-ord"
+                m_dwo_active = (
+                    modern_active
+                    / "out"
+                    / "pqvcs_cli-0123456789abcdef.3a1b2c3d4e5f6a7b.rcgu.dwo"
+                )
+                m_fp_stale = modern_stale / "fingerprint" / "bin-ord"
+                m_dwo_stale = (
+                    modern_stale
+                    / "out"
+                    / "pqvcs_cli-fedcba9876543210.7f6e5d4c3b2a1908.rcgu.dwo"
+                )
+                for f in (m_fp_active, m_dwo_active, m_fp_stale, m_dwo_stale):
+                    f.write_bytes(b"dwo-modern")
+                    os.utime(f, (old, old))
+
+                # Classic layout: <profile>/.fingerprint/<pkg>-<16hex>/ + <profile>/deps/*.rcgu.dwo
+                classic_fp_active = target / "debug" / ".fingerprint" / "pqvcs_cli-1111222233334444"
+                classic_fp_stale = target / "debug" / ".fingerprint" / "pqvcs_cli-5555666677778888"
+                classic_deps = target / "debug" / "deps"
+                for d in (classic_fp_active, classic_fp_stale, classic_deps):
+                    d.mkdir(parents=True)
+
+                c_fp_active = classic_fp_active / "bin-ord"
+                c_fp_stale = classic_fp_stale / "bin-ord"
+                c_dwo_active = (
+                    classic_deps / "pqvcs_cli-1111222233334444.a1b2c3d4e5f60718.rcgu.dwo"
+                )
+                c_dwo_stale = (
+                    classic_deps / "pqvcs_cli-5555666677778888.81706f5e4d3c2b1a.rcgu.dwo"
+                )
+                for f in (c_fp_active, c_fp_stale, c_dwo_active, c_dwo_stale):
+                    f.write_bytes(b"dwo-classic")
+                    os.utime(f, (old, old))
+
+                args = ["--target", str(target), "--marker", str(marker)]
+                if mode == "atime":
+                    os.utime(m_fp_active, (recent, old))
+                    os.utime(c_fp_active, (recent, old))
+                    marker.write_text(
+                        json.dumps({"build_start": build_start, "atime_supported": True}),
+                        encoding="utf-8",
+                    )
+                else:
+                    marker.write_text(
+                        json.dumps({"build_start": build_start, "atime_supported": False}),
+                        encoding="utf-8",
+                    )
+                    active_units = self.tmp_root / f"active-units-dwo-{mode}.jsonl"
+                    active_units.write_text(
+                        "\n".join(
+                            [
+                                json.dumps(
+                                    {
+                                        "reason": "compiler-artifact",
+                                        "fresh": True,
+                                        "filenames": [
+                                            "target/debug/build/pqvcs_cli/0123456789abcdef/out/ord"
+                                        ],
+                                    }
+                                ),
+                                json.dumps(
+                                    {
+                                        "reason": "compiler-artifact",
+                                        "fresh": True,
+                                        "filenames": [
+                                            "target/debug/deps/pqvcs_cli-1111222233334444"
+                                        ],
+                                    }
+                                ),
+                            ]
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    args.extend(["--active-units", str(active_units)])
+
+                proc = self.run_script(*args)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+                # Active .rcgu.dwo files must be retained in both layouts.
+                self.assertTrue(m_dwo_active.exists())
+                self.assertTrue(c_dwo_active.exists())
+                # Stale .rcgu.dwo files must be removed in both layouts.
+                self.assertFalse(m_dwo_stale.exists())
+                self.assertFalse(modern_stale.exists())
+                self.assertFalse(c_dwo_stale.exists())
+                self.assertFalse(classic_fp_stale.exists())
 
 
 if __name__ == "__main__":

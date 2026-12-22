@@ -89,12 +89,7 @@ fn flip_id(mut id: [u8; 16]) -> [u8; 16] {
 }
 
 fn beta_scope() -> HostedScope {
-    let mut scope = proof_scope([3; 16]);
-    scope.repository.repository_id = flip_id(scope.repository.repository_id);
-    scope.authority_journal_id = flip_id(scope.authority_journal_id);
-    scope.target_log_id = flip_id(scope.target_log_id);
-    scope.target = b"refs/heads/beta".to_vec();
-    scope
+    crate::common::hosted::beta_scope(crate::common::m6_signed_proof::POSITIVE_PROOF)
 }
 
 fn preview(scope: &HostedScope) -> EnrollmentPreview {
@@ -224,7 +219,14 @@ fn m7_foreign_archive_beta_copy_denies_before_intake_effects() {
     assert_eq!(outcome.token(), "host-deny-scope");
     assert_no_intake_effects(&archive, &store, &beta);
     assert_eq!(
-        archive.read_proof_set(b1, &beta, sha384(positive_proof_bytes()), NOW_MS, &scopes),
+        archive.read_proof_set(
+            b1,
+            &beta,
+            sha384(positive_proof_bytes()),
+            NOW_MS,
+            &scopes,
+            &mut store
+        ),
         HostOutcome::Incomplete
     );
 }
