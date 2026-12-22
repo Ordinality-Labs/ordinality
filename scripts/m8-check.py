@@ -1708,6 +1708,9 @@ def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary
     else:
         helper_command += ["--object-source", work / ".ord" / "objects" / "sha384"]
     _run_replay_process(helper_command, case, "replay protected-evidence generation", timeout=120, env=env)
+    trust_anchors = artifact / "trust-anchors.bin"
+    if not trust_anchors.is_file():
+        fail(ERR_PREREQUISITE, "replay protected evidence lacks trust-anchors.bin", "$.commands.replay.exports.trustAnchors")
     protected = case / "protected.ocp"
     protect_command = [
         binary,
@@ -1718,6 +1721,10 @@ def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary
         artifact / "descriptor.bin",
         "--reconciliation",
         artifact / "reconciliation.bin",
+        "--repo",
+        work,
+        "--witness-trust-anchors",
+        trust_anchors,
         "--evaluation-time",
         str(REPLAY_EVALUATION_TIME_MS),
         "--output",
@@ -1728,6 +1735,7 @@ def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary
     _run_replay_process(protect_command, case, "replay protected proof composition", timeout=120, env=env)
     export.mkdir()
     shutil.copy2(protected, export / "change.ocp")
+    shutil.copy2(trust_anchors, export / "trust-anchors.bin")
     if not self_contained:
         object_target = export / "objects"
         object_target.mkdir()
