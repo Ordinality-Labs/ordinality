@@ -6,8 +6,8 @@ use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::SignedHeader;
 use pqvcs_server_proofs::intake_fence::IntakeLeaf;
 use pqvcs_server_proofs::witness_intake_reconciliation::ReconciliationClockStatus;
-use pqvcs_wire::rec_codec::testenc as e;
 use pqvcs_wire::signer_roster::{Operator, Roster};
+use pqvcs_wire_test_support::rec_codec as e;
 use std::collections::BTreeSet;
 
 const ALG_MLDSA87: &[u8] = b"ML-DSA-87";

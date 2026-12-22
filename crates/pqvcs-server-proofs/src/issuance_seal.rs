@@ -131,7 +131,7 @@ mod tests {
     use pqvcs_server_foundation::config::ProfileSet;
     use pqvcs_server_foundation::wire::SignedHeader;
     use pqvcs_server_identity::authority_event::{self, TAG as EVENT_TAG};
-    use pqvcs_wire::wire::testenc as e;
+    use pqvcs_wire_test_support::wire as e;
 
     const LAND_HASH: [u8; 48] = [0x22; 48];
     const PAYLOAD_HASH: [u8; 48] = [0x50; 48];

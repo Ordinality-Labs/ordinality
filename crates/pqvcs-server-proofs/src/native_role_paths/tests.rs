@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use super::*;
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_wire::capsule;
-use pqvcs_wire::wire::testenc as e;
+use pqvcs_wire_test_support::wire as e;
 
 const DOMAIN: [u8; 16] = [0xd0; 16];
 const REPO: [u8; 16] = [0xa0; 16];

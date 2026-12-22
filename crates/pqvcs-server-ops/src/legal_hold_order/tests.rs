@@ -2,7 +2,7 @@ use super::*;
 use crate::legal_hold::TAG as HOLD_TAG;
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::rec_codec::{Ctx, HashAlg, SignedHeader};
-use pqvcs_wire::rec_codec::testenc as e;
+use pqvcs_wire_test_support::rec_codec as e;
 
 // Feature: m4-server-core, Property V-RED-01..07/AT-C03: legal-hold/purge ordering
 

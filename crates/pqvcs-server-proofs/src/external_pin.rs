@@ -431,7 +431,7 @@ fn proof_items(proof: &[u8]) -> Option<[&[u8]; 4]> {
 pub(crate) mod tests {
     use super::*;
     use crate::genesis_container::tests::{fixture, hasher, Fx};
-    use pqvcs_wire::wire::testenc as e;
+    use pqvcs_wire_test_support::wire as e;
 
     // Feature: m4-server-core, Property AT-A-GEN: external pin positive and single-field negatives
 

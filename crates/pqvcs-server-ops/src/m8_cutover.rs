@@ -2334,9 +2334,10 @@ pub fn evaluate_restore(
 mod tests {
     use super::*;
     use pqvcs_server_foundation::config::Profile;
-    use pqvcs_server_foundation::rec_codec::{put_b, testenc as e, Ctx, SignedHeader, TypedId};
+    use pqvcs_server_foundation::rec_codec::{put_b, Ctx, SignedHeader, TypedId};
     use pqvcs_wire::roster_transition::RosterTransition;
     use pqvcs_wire::signer_roster::Operator;
+    use pqvcs_wire_test_support::rec_codec as e;
 
     const DOMAIN: [u8; 16] = [1; 16];
     const JOURNAL: [u8; 16] = [2; 16];

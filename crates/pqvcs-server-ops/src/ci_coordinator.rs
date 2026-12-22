@@ -140,7 +140,7 @@ mod tests {
     use super::*;
     use crate::check_stmt::TAG;
     use pqvcs_server_foundation::rec_codec::RecordErrorKind;
-    use pqvcs_wire::rec_codec::testenc as e;
+    use pqvcs_wire_test_support::rec_codec as e;
 
     // Feature: m4-server-core, Property AT-C03/AT-08: CI evidence is bound to run, toolchain and inputs
 

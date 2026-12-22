@@ -1,10 +1,11 @@
 use super::*;
 use pqvcs_kernel::crypto::{KeyPair, Profile as KernelProfile};
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_foundation::rec_codec::{put_b, put_id, put_u64, testenc as e, Ctx, SignedHeader};
+use pqvcs_server_foundation::rec_codec::{put_b, put_id, put_u64, Ctx, SignedHeader};
 use pqvcs_server_identity::action_v2::ActionV2;
 use pqvcs_server_identity::authority_event;
 use pqvcs_server_ops::redaction::CopyRow;
+use pqvcs_wire_test_support::rec_codec as e;
 
 const DOMAIN: [u8; 16] = [0x11; 16];
 const JOURNAL_LOG: [u8; 16] = [0x22; 16];

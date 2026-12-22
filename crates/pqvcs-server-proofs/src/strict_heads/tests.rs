@@ -4,11 +4,12 @@ use super::*;
 use crate::note_time::{ParsedPublicationNote, PublicationNoteRole, VerifiedPublicationNote};
 use aws_lc_rs::digest;
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_foundation::wire::{testenc as e, SignedHeader, ALG_STRICT, PROFILE_STRICT_ID};
+use pqvcs_server_foundation::wire::{SignedHeader, ALG_STRICT, PROFILE_STRICT_ID};
 use pqvcs_server_identity::checkpoint_v2::CheckpointKind;
 use pqvcs_server_identity::verify::{FreshnessStatus, TimeTier, WitnessQuorumStatus};
 use pqvcs_wire::capsule::{Capsule, Manifest, Section, SubjectKind};
 use pqvcs_wire::signer_roster::{Operator, Roster};
+use pqvcs_wire_test_support::wire as e;
 
 const DOMAIN: [u8; 16] = [9; 16];
 const ORIGIN: &[u8] = b"log.example/publication";

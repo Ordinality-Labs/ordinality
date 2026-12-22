@@ -703,7 +703,8 @@ mod tests {
     use super::*;
     use aws_lc_rs::digest::{digest, SHA384, SHA512};
     use pqvcs_server_foundation::config::Profile;
-    use pqvcs_server_foundation::rec_codec::{testenc as e, Ctx, SignedHeader};
+    use pqvcs_server_foundation::rec_codec::{Ctx, SignedHeader};
+    use pqvcs_wire_test_support::rec_codec as e;
 
     const DOMAIN: [u8; 16] = [1; 16];
     const JOURNAL_LOG: [u8; 16] = [2; 16];

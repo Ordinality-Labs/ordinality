@@ -503,7 +503,7 @@ pub(crate) mod tests {
     use pqvcs_server_foundation::id::Digest48;
     use pqvcs_server_identity::logkeycert_v2::{TAG as CERT_TAG, USAGE_CHECKPOINT};
     use pqvcs_wire::policy::{Policy, Rule, Voter};
-    use pqvcs_wire::wire::testenc as e;
+    use pqvcs_wire_test_support::wire as e;
 
     // Feature: m4-server-core, Property AT-A-GEN: genesis container positive and single-field negatives
 

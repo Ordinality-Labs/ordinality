@@ -11,10 +11,11 @@ doctest = false
 
 [dependencies]
 aws-lc-rs.workspace = true
+crc32c.workspace = true
 pqvcs-server-error.workspace = true
 pqvcs-server-foundation.workspace = true
 pqvcs-wire.workspace = true
 
 [dev-dependencies]
-pqvcs-wire = { path = "../pqvcs-wire", features = ["test-utils"] }
+pqvcs-wire-test-support.workspace = true
 serde_json.workspace = true

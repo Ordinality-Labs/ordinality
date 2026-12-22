@@ -629,7 +629,8 @@ mod tests {
         LMOTS_SHA256_N32_W8_TYPE, LMS_SHA256_M32_H15_TYPE,
     };
     use pqvcs_server_foundation::config::Profile;
-    use pqvcs_server_foundation::wire::{testenc, WireErrorKind};
+    use pqvcs_server_foundation::wire::WireErrorKind;
+    use pqvcs_wire_test_support::wire as testenc;
 
     fn enabled() -> ProfileSet {
         ProfileSet::singleton(Profile::Strict)

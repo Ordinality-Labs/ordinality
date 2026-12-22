@@ -780,6 +780,26 @@ pub trait HostedArchiveStore: std::fmt::Debug {
         scope: &pqvcs_wire::hosted_enrollment::HostedScope,
         proof_id: &[u8; 48],
     ) -> Result<(), StorageFailure>;
+    /// Publishes an immutable export package only when absent (or identical).
+    /// Returns `false` on a lost no-replace race with different bytes.
+    fn publish_export_no_replace(
+        &mut self,
+        scope: &pqvcs_wire::hosted_enrollment::HostedScope,
+        export_digest: &[u8; 48],
+        bytes: &[u8],
+    ) -> Result<bool, StorageFailure>;
+    /// Independently reads the complete published export package by its digest.
+    fn read_export_package(
+        &mut self,
+        scope: &pqvcs_wire::hosted_enrollment::HostedScope,
+        export_digest: &[u8; 48],
+    ) -> Result<Vec<u8>, StorageFailure>;
+    /// Purges a published export package for an approved expiry deletion job.
+    fn delete_export_package(
+        &mut self,
+        scope: &pqvcs_wire::hosted_enrollment::HostedScope,
+        export_digest: &[u8; 48],
+    ) -> Result<(), StorageFailure>;
 }
 
 #[cfg(test)]

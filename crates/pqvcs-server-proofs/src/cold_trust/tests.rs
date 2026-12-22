@@ -9,9 +9,7 @@ use aws_lc_rs::digest;
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::id::Digest48;
 use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_foundation::wire::{
-    testenc as e, ALG_COMPOSITE_RFC, ALG_STRICT, PROFILE_DEFAULT_ID,
-};
+use pqvcs_server_foundation::wire::{ALG_COMPOSITE_RFC, ALG_STRICT, PROFILE_DEFAULT_ID};
 use pqvcs_server_identity::certificate_lifecycle::{
     typed_key_ids, CompositeCertificateVerifier, ExternalVerificationRefusal,
     LifecycleSignatureVerifier, SignatureVerificationRefusal, SignerDirectory, SignerRecord,
@@ -24,6 +22,7 @@ use pqvcs_server_identity::logkeycert_v2::{
 use pqvcs_server_identity::repo_binding::{
     Ctx, Expect as BindingExpect, HashAlgorithm, PayloadId, RepoBinding,
 };
+use pqvcs_wire_test_support::wire as e;
 
 fn sha(bytes: &[u8]) -> [u8; 48] {
     digest::digest(&digest::SHA384, bytes)

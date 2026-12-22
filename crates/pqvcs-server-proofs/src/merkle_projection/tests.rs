@@ -3,7 +3,7 @@ use aws_lc_rs::digest;
 use super::*;
 use crate::bounded_proof_harness::{merkle_root_oracle, HarnessLimits};
 use pqvcs_server_foundation::rec_codec::RecordErrorKind;
-use pqvcs_wire::wire::testenc as e;
+use pqvcs_wire_test_support::wire as e;
 
 struct TestHasher;
 

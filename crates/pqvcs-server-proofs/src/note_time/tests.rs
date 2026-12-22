@@ -4,9 +4,10 @@ use super::*;
 use aws_lc_rs::digest;
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::rec_codec::{SignedHeader, TypedId};
-use pqvcs_server_foundation::wire::{testenc as e, PROFILE_DEFAULT_ID};
+use pqvcs_server_foundation::wire::PROFILE_DEFAULT_ID;
 use pqvcs_wire::capsule;
 use pqvcs_wire::signer_roster::Operator;
+use pqvcs_wire_test_support::wire as e;
 
 const ORIGIN: &[u8] = b"log.example/publication";
 const PUBLISHER: &[u8] = b"pub+zzzz";

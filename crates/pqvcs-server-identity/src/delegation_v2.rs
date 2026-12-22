@@ -682,7 +682,7 @@ mod tests {
     use crate::field_wire::test_b;
     use pqvcs_server_foundation::config::{Profile, ProfileSet};
     use pqvcs_server_foundation::rec_codec::MAX_LIST_ITEMS;
-    use pqvcs_wire::rec_codec::testenc::Parts;
+    use pqvcs_wire_test_support::rec_codec::Parts;
 
     const TAG_LEN: usize = 20;
     const TOTAL_LEN: usize = 474;

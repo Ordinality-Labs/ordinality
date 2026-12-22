@@ -6,7 +6,7 @@ use pqvcs_server_foundation::id::Digest48;
 use pqvcs_server_foundation::rec_codec::HashAlg;
 use pqvcs_server_identity::endorsement::Role;
 use pqvcs_wire::capsule;
-use pqvcs_wire::wire::testenc as e;
+use pqvcs_wire_test_support::wire as e;
 
 const DOMAIN: [u8; 16] = [0xd0; 16];
 const REPO: [u8; 16] = [0xa0; 16];

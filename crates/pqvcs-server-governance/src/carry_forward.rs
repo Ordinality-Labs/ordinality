@@ -350,8 +350,8 @@ mod tests {
 
     fn voter(seed: u8) -> Voter {
         let typed_public = [
-            pqvcs_wire::rec_codec::testenc::b(b"ML-DSA-87"),
-            pqvcs_wire::rec_codec::testenc::b(&vec![seed; 2592]),
+            pqvcs_wire_test_support::rec_codec::b(b"ML-DSA-87"),
+            pqvcs_wire_test_support::rec_codec::b(&vec![seed; 2592]),
         ]
         .concat();
         Voter {

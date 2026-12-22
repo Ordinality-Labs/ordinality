@@ -14,4 +14,4 @@ pqvcs-server-error.workspace = true
 pqvcs-wire.workspace = true
 
 [dev-dependencies]
-pqvcs-wire = { path = "../pqvcs-wire", features = ["test-utils"] }
+pqvcs-wire-test-support.workspace = true

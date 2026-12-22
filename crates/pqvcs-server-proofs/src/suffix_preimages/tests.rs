@@ -9,7 +9,7 @@ use pqvcs_server_foundation::rec_codec::HashAlg;
 use pqvcs_server_identity::endorsement::Package;
 use pqvcs_wire::capsule;
 use pqvcs_wire::policy::{Rule, Voter};
-use pqvcs_wire::wire::testenc as e;
+use pqvcs_wire_test_support::wire as e;
 
 const DOMAIN: [u8; 16] = [0xd0; 16];
 const JOURNAL: [u8; 16] = [0x01; 16];
@@ -1480,7 +1480,7 @@ fn at14_primary_signature_binds_actor_raw_signature_and_promotion_signer() {
 
 #[test]
 fn at02_review_verdict_requires_its_exact_candidate_occurrence() {
-    use pqvcs_wire::rec_codec::testenc as rec_e;
+    use pqvcs_wire_test_support::rec_codec as rec_e;
     let payload = [
         pqvcs_server_ops::review_verdict::TAG.to_vec(),
         rec_e::sh_strict(),

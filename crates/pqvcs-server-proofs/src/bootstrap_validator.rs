@@ -413,7 +413,7 @@ mod tests {
     use crate::external_pin::tests::pin_for;
     use crate::genesis_container::tests::{composite, fixture, hasher, Fx};
     use pqvcs_server_identity::repo_binding::{Ctx, HashAlgorithm, PayloadId};
-    use pqvcs_wire::wire::testenc as e;
+    use pqvcs_wire_test_support::wire as e;
 
     // Feature: m4-server-core, Property AT-A-GEN: bootstrap admission and single-field negatives
 

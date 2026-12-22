@@ -566,6 +566,67 @@ pub fn cover_journal_entry_before_ack<
     separation: &CustodyOperatorSeparation,
     entry: &SealedJournalEntry,
 ) -> Result<CustodyCoverageReceipt, CustodyCoverageError> {
+    cover_journal_entry_before_ack_inner(
+        store,
+        custodian,
+        floor_authenticator,
+        keys,
+        receipt_verifier,
+        separation,
+        entry,
+        None,
+    )
+}
+
+/// Same as [`cover_journal_entry_before_ack`], additionally recording
+/// `coverage_digest` in the store's durable digest index atomically with the
+/// local journal append.
+#[allow(clippy::too_many_arguments)]
+pub fn cover_journal_entry_before_ack_with_digest<
+    S: RecoveryStore + ?Sized,
+    C: CoverageCustodian + ?Sized,
+    F: SafetyFloorAuthenticator + ?Sized,
+    K: RecoveryKeyCustody + ?Sized,
+    V: CoverageReceiptVerifier + ?Sized,
+>(
+    store: &mut S,
+    custodian: &C,
+    floor_authenticator: &F,
+    keys: &K,
+    receipt_verifier: &V,
+    separation: &CustodyOperatorSeparation,
+    entry: &SealedJournalEntry,
+    coverage_digest: &[u8; 48],
+) -> Result<CustodyCoverageReceipt, CustodyCoverageError> {
+    cover_journal_entry_before_ack_inner(
+        store,
+        custodian,
+        floor_authenticator,
+        keys,
+        receipt_verifier,
+        separation,
+        entry,
+        Some(coverage_digest),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cover_journal_entry_before_ack_inner<
+    S: RecoveryStore + ?Sized,
+    C: CoverageCustodian + ?Sized,
+    F: SafetyFloorAuthenticator + ?Sized,
+    K: RecoveryKeyCustody + ?Sized,
+    V: CoverageReceiptVerifier + ?Sized,
+>(
+    store: &mut S,
+    custodian: &C,
+    floor_authenticator: &F,
+    keys: &K,
+    receipt_verifier: &V,
+    separation: &CustodyOperatorSeparation,
+    entry: &SealedJournalEntry,
+    coverage_digest: Option<&[u8; 48]>,
+) -> Result<CustodyCoverageReceipt, CustodyCoverageError> {
     separation.check()?;
     check_journal_entry(entry)?;
     check_key_available(keys, &entry.scope, entry.key_version)?;
@@ -606,7 +667,12 @@ pub fn cover_journal_entry_before_ack<
         // The durable local copy records the verified coverage attestation. This
         // also gives crash reconciliation a nonempty receipt without requiring a
         // second write to immutable independent custody.
-        let appended = store.append_recovery_journal(entry, &coverage.attestation)?;
+        let appended = match coverage_digest {
+            Some(digest) => {
+                store.append_recovery_journal_with_digest(entry, &coverage.attestation, digest)?
+            }
+            None => store.append_recovery_journal(entry, &coverage.attestation)?,
+        };
         if appended.sequence != entry.sequence || appended.hash != entry.entry_hash {
             return Err(CustodyCoverageError::IncompleteCoverage("journal-append"));
         }

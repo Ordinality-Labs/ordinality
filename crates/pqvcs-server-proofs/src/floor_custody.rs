@@ -36,7 +36,7 @@ use pqvcs_server_foundation::storage::{
 };
 use pqvcs_server_identity::identity_replay::NativeDigest;
 use pqvcs_server_ops::envelope_v2::NativeHash;
-use pqvcs_server_ops::group_boundary::{Hwm, StorageRole, Tuple};
+use pqvcs_server_ops::group_boundary::{StorageRole, Tuple};
 
 /// Maximum entries in one recovery chain. This is the wire-list bound W4.
 pub const MAX_FLOOR_CHAIN_ENTRIES: usize = MAX_LIST_ITEMS;
@@ -329,14 +329,14 @@ pub fn deny_entry_digest<D: NativeDigest + ?Sized>(
 }
 
 fn tuple_shape(entry: &DenyEntry, quorum: &FloorQuorum) -> bool {
-    let tuple = Tuple {
-        count: entry.old_count,
-        end: entry.old_end,
-        root: entry.old_root.clone(),
-    };
-    Hwm { tuple }
-        .encode(quorum.storage_role, native(quorum.native_hash))
-        .is_ok()
+    Tuple::validate_shape_parts(
+        entry.old_count,
+        entry.old_end,
+        &entry.old_root,
+        quorum.storage_role,
+        native(quorum.native_hash),
+    )
+    .is_ok()
 }
 
 /// Validates `entries` as the exact zero-based floor prefix.

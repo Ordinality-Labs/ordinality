@@ -1,8 +1,9 @@
 use super::*;
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::storage::FenceToken;
-use pqvcs_server_foundation::wire::{testenc as e, WireError, WireErrorKind};
+use pqvcs_server_foundation::wire::{WireError, WireErrorKind};
 use pqvcs_wire::capsule::{self, SubjectKind, TAG};
+use pqvcs_wire_test_support::wire as e;
 
 fn id(alg: &[u8], fill: u8) -> Vec<u8> {
     let mut out = e::b(alg);

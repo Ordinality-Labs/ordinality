@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 use crate::identity_v2::{decode, IdentityPin, TAG};
 use pqvcs_server_foundation::config::ProfileSet;
-use pqvcs_wire::wire::testenc as e;
+use pqvcs_wire_test_support::wire as e;
 
 const DOMAIN: [u8; 16] = [0xd0; 16];
 const JOURNAL: [u8; 16] = [0x10; 16];

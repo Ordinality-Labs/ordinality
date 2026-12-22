@@ -1608,7 +1608,7 @@ impl<S: StorageFs> IndependentMonitorF3<S> {
 mod tests {
     use super::*;
     use pqvcs_server_foundation::config::Profile;
-    use pqvcs_wire::rec_codec::testenc as e;
+    use pqvcs_wire_test_support::rec_codec as e;
 
     fn header(fill: u8) -> SignedHeader {
         SignedHeader {

@@ -201,17 +201,9 @@ fn fail<T>(
     Err(LegacyFenceError::new(kind, 0, position, field))
 }
 
-/// CRC32C (Castagnoli) of a frame body, implemented here so the crate gains no dependency.
+/// CRC32C (Castagnoli) of a frame body, delegated to the workspace `crc32c` crate.
 pub fn crc32c(bytes: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for byte in bytes {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0x82f6_3b78u32 & mask);
-        }
-    }
-    !crc
+    pqvcs_server_ops::group_boundary::crc32c(bytes)
 }
 
 /// One good v1 frame.
@@ -1813,7 +1805,7 @@ mod tests {
     use pqvcs_server_identity::verify::{
         AuthorizationStatus, LegacyUnbound, TimeTier, VerifierFlag,
     };
-    use pqvcs_wire::rec_codec::testenc as e;
+    use pqvcs_wire_test_support::rec_codec as e;
 
     // Feature: m4-server-core, Property AT-04/AT-15: legacy v1 verification is historical-only
 

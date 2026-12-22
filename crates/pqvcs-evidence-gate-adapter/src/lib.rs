@@ -27,7 +27,10 @@ pub mod public_release;
 mod strict_json;
 pub mod verifier_admission;
 
-use crate::json_util::{array, boolean, count, parse_host_platform, read_json_file, shape, text};
+use crate::json_util::{
+    array, boolean, count, object, parse_freeze, parse_host_platform, read_json_file, require_keys,
+    shape, text,
+};
 
 /// Adapter failure.
 #[derive(Debug)]
@@ -125,11 +128,36 @@ impl<'a> EvidenceParts<'a> {
 }
 
 fn parse_parts(value: &Value) -> Result<EvidenceParts<'_>, AdapterError> {
-    let freeze_value = value
-        .get("freeze")
-        .ok_or_else(|| shape("freeze", "missing object"))?;
+    require_keys(
+        value,
+        "packet",
+        &[
+            "schema_version",
+            "platform",
+            "freeze",
+            "lanes",
+            "fault_feature_lint",
+            "production_negative_capability",
+            "fuzz_targets",
+            "mutation_archive",
+        ],
+    )?;
+    let freeze_value = object(value, "packet", "freeze")?;
+    let freeze = parse_freeze(freeze_value, "freeze")?;
     let mut lanes_out = Vec::new();
     for row in array(value, "lanes", "lanes")? {
+        require_keys(
+            row,
+            "lanes[]",
+            &[
+                "lane",
+                "listed",
+                "executed",
+                "passed",
+                "comparison",
+                "artifact_sha256",
+            ],
+        )?;
         lanes_out.push(LaneFact {
             lane: lane(row)?,
             listed: count(row, "lanes[]", "listed")?,
@@ -139,17 +167,23 @@ fn parse_parts(value: &Value) -> Result<EvidenceParts<'_>, AdapterError> {
             artifact_sha256: text(row, "lanes[]", "artifact_sha256")?,
         });
     }
-    let lint_value = value
-        .get("fault_feature_lint")
-        .ok_or_else(|| shape("fault_feature_lint", "missing object"))?;
+    let lint_value = object(value, "packet", "fault_feature_lint")?;
+    require_keys(
+        lint_value,
+        "fault_feature_lint",
+        &["command", "exit_code", "artifact_sha256"],
+    )?;
     let exit_code = lint_value
         .get("exit_code")
         .and_then(Value::as_i64)
         .and_then(|n| i32::try_from(n).ok())
         .ok_or_else(|| shape("fault_feature_lint", "missing integer field exit_code"))?;
-    let negative_value = value
-        .get("production_negative_capability")
-        .ok_or_else(|| shape("production_negative_capability", "missing object"))?;
+    let negative_value = object(value, "packet", "production_negative_capability")?;
+    require_keys(
+        negative_value,
+        "production_negative_capability",
+        &["feature_refusals", "startup_refusals", "artifact_sha256"],
+    )?;
     let negative_capability = NegativeCapabilityFact {
         feature_refusals: count(
             negative_value,
@@ -169,6 +203,11 @@ fn parse_parts(value: &Value) -> Result<EvidenceParts<'_>, AdapterError> {
     };
     let mut fuzz_out = Vec::new();
     for row in array(value, "fuzz_targets", "fuzz_targets")? {
+        require_keys(
+            row,
+            "fuzz_targets[]",
+            &["target", "compiled", "smoke_cases", "artifact_sha256"],
+        )?;
         fuzz_out.push(FuzzFact {
             fuzz_target: text(row, "fuzz_targets[]", "target")?,
             compiled: boolean(row, "fuzz_targets[]", "compiled")?,
@@ -176,11 +215,19 @@ fn parse_parts(value: &Value) -> Result<EvidenceParts<'_>, AdapterError> {
             artifact_sha256: text(row, "fuzz_targets[]", "artifact_sha256")?,
         });
     }
-    let archive = value
-        .get("mutation_archive")
-        .ok_or_else(|| shape("mutation_archive", "missing object"))?;
+    let archive = object(value, "packet", "mutation_archive")?;
+    require_keys(
+        archive,
+        "mutation_archive",
+        &["schema_version", "archive_sha256", "outcomes"],
+    )?;
     let mut mutations_out = Vec::new();
     for row in array(archive, "mutation_archive", "outcomes")? {
+        require_keys(
+            row,
+            "mutation_archive.outcomes[]",
+            &["case_id", "detected", "artifact_sha256"],
+        )?;
         mutations_out.push(MutationOutcome {
             case_id: text(row, "mutation_archive.outcomes[]", "case_id")?,
             detected: boolean(row, "mutation_archive.outcomes[]", "detected")?,
@@ -190,10 +237,7 @@ fn parse_parts(value: &Value) -> Result<EvidenceParts<'_>, AdapterError> {
     Ok(EvidenceParts {
         schema_version: text(value, "schema_version", "schema_version")?,
         platform: parse_host_platform(value, "platform")?,
-        freeze: FreezeTree {
-            commit: text(freeze_value, "freeze", "commit")?,
-            tree: text(freeze_value, "freeze", "tree")?,
-        },
+        freeze,
         lanes: lanes_out,
         lint: LintFact {
             command: text(lint_value, "fault_feature_lint", "command")?,
@@ -313,6 +357,109 @@ mod tests {
     fn malformed_shape_is_an_input_refusal_before_gate_evaluation() {
         let bad = json!({"schema_version":"m4-evidence-gate-platform/v1"});
         assert!(matches!(parse_parts(&bad), Err(AdapterError::Shape(_))));
+    }
+
+    #[test]
+    fn parse_parts_rejects_unexpected_fields_at_all_eight_object_levels() {
+        type Mutator = fn(&mut Value);
+        let cases: [(&str, &str, Mutator); 8] = [
+            ("root", "packet: unexpected field unexpected", |v| {
+                v["unexpected"] = json!(true);
+            }),
+            ("freeze", "freeze: unexpected field unexpected", |v| {
+                v["freeze"]["unexpected"] = json!(true);
+            }),
+            ("lanes[]", "lanes[]: unexpected field unexpected", |v| {
+                v["lanes"][0]["unexpected"] = json!(true);
+            }),
+            (
+                "fault_feature_lint",
+                "fault_feature_lint: unexpected field unexpected",
+                |v| {
+                    v["fault_feature_lint"]["unexpected"] = json!(true);
+                },
+            ),
+            (
+                "production_negative_capability",
+                "production_negative_capability: unexpected field unexpected",
+                |v| {
+                    v["production_negative_capability"]["unexpected"] = json!(true);
+                },
+            ),
+            (
+                "fuzz_targets[]",
+                "fuzz_targets[]: unexpected field unexpected",
+                |v| {
+                    v["fuzz_targets"][0]["unexpected"] = json!(true);
+                },
+            ),
+            (
+                "mutation_archive",
+                "mutation_archive: unexpected field unexpected",
+                |v| {
+                    v["mutation_archive"]["unexpected"] = json!(true);
+                },
+            ),
+            (
+                "mutation_archive.outcomes[]",
+                "mutation_archive.outcomes[]: unexpected field unexpected",
+                |v| {
+                    v["mutation_archive"]["outcomes"][0]["unexpected"] = json!(true);
+                },
+            ),
+        ];
+
+        for (level, expected_msg, mutate) in cases {
+            let mut packet = host_json("linux");
+            mutate(&mut packet);
+            let err = match parse_parts(&packet) {
+                Ok(_) => panic!("level {level} should have rejected unexpected field"),
+                Err(err) => err,
+            };
+            assert!(
+                matches!(err, AdapterError::Shape(_)),
+                "level {level} should return Shape error, got {err:?}"
+            );
+            assert_eq!(
+                err.to_string(),
+                expected_msg,
+                "level {level} returned unexpected error message"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_artifact_dir_rejects_duplicate_json_keys() {
+        let dir = std::env::temp_dir().join(format!(
+            "pqvcs-evidence-gate-dup-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut linux_raw = serde_json::to_string(&host_json("linux")).unwrap();
+        let inserted = linux_raw.replacen(
+            r#""platform":"linux""#,
+            r#""platform":"windows","platform":"linux""#,
+            1,
+        );
+        assert_ne!(linux_raw, inserted);
+        linux_raw = inserted;
+        std::fs::write(dir.join("linux.json"), linux_raw).unwrap();
+        std::fs::write(
+            dir.join("windows.json"),
+            serde_json::to_vec_pretty(&host_json("windows")).unwrap(),
+        )
+        .unwrap();
+
+        let err = verify_artifact_dir(&dir, SHA40A, SHA40B).unwrap_err();
+        assert!(matches!(err, AdapterError::Input(_)));
+        assert!(
+            err.to_string().contains("duplicate object key"),
+            "unexpected error: {err}"
+        );
+
+        let _ = std::fs::remove_file(dir.join("linux.json"));
+        let _ = std::fs::remove_file(dir.join("windows.json"));
+        let _ = std::fs::remove_dir(&dir);
     }
 
     #[test]

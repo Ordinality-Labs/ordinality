@@ -1722,7 +1722,7 @@ mod tests {
     use aws_lc_rs::signature::{KeyPair, PqdsaKeyPair, ML_DSA_87_SIGNING};
     use pqvcs_server_foundation::config::Profile;
     use pqvcs_server_foundation::id::Digest48;
-    use pqvcs_wire::wire::testenc as e;
+    use pqvcs_wire_test_support::wire as e;
 
     const DOMAIN: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
     const JOURNAL: [u8; 16] = [0xaa; 16];

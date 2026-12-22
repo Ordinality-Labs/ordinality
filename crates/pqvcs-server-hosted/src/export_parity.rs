@@ -895,7 +895,7 @@ mod tests {
     use pqvcs_server_proofs::offline_bundle::{
         stream_encode_capsule, OfflineBundleInput, OfflineBundleSectionInput, SliceBundleBytes,
     };
-    use pqvcs_wire::wire::testenc as e;
+    use pqvcs_wire_test_support::wire as e;
 
     #[derive(Debug)]
     struct VecSink(Vec<u8>);

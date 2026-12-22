@@ -147,7 +147,7 @@ pub fn encode(purpose: RootPurpose, payload: &[u8]) -> Result<Vec<u8>, WireError
 mod tests {
     // Feature: m4-server-core, Property AT-13/AT-C11: rootdigest/v2 strict grammar
     use super::*;
-    use pqvcs_wire::wire::testenc as e;
+    use pqvcs_wire_test_support::wire as e;
 
     fn record(purpose: u64, payload: &[u8]) -> Vec<u8> {
         let mut v = b"pqvcs/rootdigest/v2\0".to_vec();

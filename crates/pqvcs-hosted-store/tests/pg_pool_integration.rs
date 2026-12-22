@@ -233,6 +233,8 @@ fn steady_state_hosted_state_fenced_tx_and_recovery_reuse_pooled_connections() {
             amount: 1,
             limit: 100,
         }],
+        journal_entry: None,
+        journal_backfill: Vec::new(),
     };
     store
         .reserve_operation(&intent, &tx_commit)
@@ -378,6 +380,8 @@ fn batched_fenced_transaction_preserves_ordering_digests_and_conflict_errors() {
         audit: b"batch-audit-v1".to_vec(),
         outbox: outbox.clone(),
         quota: quota.clone(),
+        journal_entry: None,
+        journal_backfill: Vec::new(),
     };
 
     store
@@ -444,6 +448,8 @@ fn batched_fenced_transaction_preserves_ordering_digests_and_conflict_errors() {
         audit: b"batch-audit-v2".to_vec(),
         outbox: vec![b"should-not-persist".to_vec()],
         quota: over_quota,
+        journal_entry: None,
+        journal_backfill: Vec::new(),
     };
     let quota_err = store
         .reserve_operation(&intent_quota, &commit_over)
@@ -472,6 +478,8 @@ fn batched_fenced_transaction_preserves_ordering_digests_and_conflict_errors() {
         audit: b"stale".to_vec(),
         outbox: Vec::new(),
         quota: Vec::new(),
+        journal_entry: None,
+        journal_backfill: Vec::new(),
     };
     assert_eq!(
         store.reserve_operation(&intent_stale, &commit_stale),
@@ -658,6 +666,8 @@ fn benchmark_pooled_control_plane_and_fenced_transaction() {
             audit: b"tx-audit".to_vec(),
             outbox,
             quota,
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         };
         store
             .reserve_operation(&intent, &commit)
@@ -690,5 +700,147 @@ fn benchmark_pooled_control_plane_and_fenced_transaction() {
         tx_new_conns_total,
         pg_conns_tx,
         tx_sql_total as f64 / tx_iters as f64,
+    );
+}
+
+#[test]
+#[ignore = "requires live TLS PostgreSQL HA cluster via PQVCS_TEST_PG_URL"]
+fn recovery_journal_digest_index_o1_lookup_and_legacy_backfill() {
+    let url = pg_url();
+    let pem = ca_pem();
+    let scope = unique_scope(55);
+    let mut store = build_store(&url, pem, scope.clone(), 4);
+    store.install_schema().expect("install schema");
+
+    let mut scope_preimage = b"pqvcs/hosted-store/scope/v1\0".to_vec();
+    scope_preimage.extend_from_slice(&scope.encode_vec().expect("encode scope"));
+    let scope_key = sha384(&scope_preimage);
+
+    let mk_floor = |seed: u8| SafetyFloor {
+        revision: 1,
+        digest: sha384(&[seed]),
+    };
+    let floors = SafetyFloors {
+        policy: mk_floor(1),
+        roster: mk_floor(2),
+        publication: mk_floor(3),
+        writer_fence: mk_floor(4),
+        deletion: mk_floor(5),
+        revocation: mk_floor(6),
+        cancellation: mk_floor(7),
+    };
+    let mk_entry = |seq: u64, prev: [u8; 48]| {
+        let mut entry = SealedJournalEntry {
+            scope: scope_key,
+            sequence: seq,
+            key_version: 1,
+            previous_hash: prev,
+            floors,
+            ciphertext: format!("sealed-entry-{seq}").into_bytes(),
+            entry_hash: [0u8; 48],
+        };
+        entry.entry_hash = sha384(&entry.canonical_bytes());
+        entry
+    };
+
+    // 1. Insert 4 legacy unindexed rows using append_recovery_journal.
+    let mut prev_hash = recovery_genesis(&scope_key);
+    let mut legacy_digests = Vec::new();
+    for seq in 1..=4u64 {
+        let entry = mk_entry(seq, prev_hash);
+        let receipt = CustodyReceipt::new(format!("rcpt-{seq}").into_bytes()).expect("receipt");
+        let head = store
+            .append_recovery_journal(&entry, &receipt)
+            .expect("legacy append");
+        prev_hash = head.hash;
+        legacy_digests.push((sha384(format!("digest-{seq}").as_bytes()), seq));
+    }
+
+    // Lookup before backfill: no match, lowest_indexed_sequence == None, 1 SQL round-trip.
+    let before = store.pool_stats();
+    let lookup0 = store
+        .lookup_recovery_journal_digest(&legacy_digests[0].0)
+        .expect("lookup0");
+    let after = store.pool_stats();
+    assert_eq!(lookup0.matched_sequence, None);
+    assert_eq!(lookup0.lowest_indexed_sequence, None);
+    assert_eq!(after.sql_round_trips - before.sql_round_trips, 1);
+
+    // 2. Backfill sequences 3..=4, verify lowest_indexed_sequence == Some(3).
+    store
+        .record_recovery_journal_digests(&legacy_digests[2..4])
+        .expect("backfill 3..=4");
+    let lookup_mid = store
+        .lookup_recovery_journal_digest(&legacy_digests[2].0)
+        .expect("lookup_mid");
+    assert_eq!(lookup_mid.matched_sequence, Some(3));
+    assert_eq!(lookup_mid.lowest_indexed_sequence, Some(3));
+
+    // Backfill remaining 1..=2, verify lowest_indexed_sequence == Some(1).
+    store
+        .record_recovery_journal_digests(&legacy_digests[0..2])
+        .expect("backfill 1..=2");
+    let lookup_full = store
+        .lookup_recovery_journal_digest(&legacy_digests[0].0)
+        .expect("lookup_full");
+    assert_eq!(lookup_full.matched_sequence, Some(1));
+    assert_eq!(lookup_full.lowest_indexed_sequence, Some(1));
+
+    // 3. Populate up to N = 512 entries using atomic append_recovery_journal_with_digest.
+    for seq in 5..=512u64 {
+        let entry = mk_entry(seq, prev_hash);
+        let digest = sha384(format!("digest-{seq}").as_bytes());
+        let receipt = CustodyReceipt::new(format!("rcpt-{seq}").into_bytes()).expect("receipt");
+        let head = store
+            .append_recovery_journal_with_digest(&entry, &receipt, &digest)
+            .expect("indexed append");
+        prev_hash = head.hash;
+    }
+
+    // 4. Measure 100 consecutive indexed lookups + appends starting at N = 512.
+    let mut lookup_sql_total = 0u64;
+    let mut latencies = Vec::with_capacity(100);
+    for seq in 513..=612u64 {
+        let digest = sha384(format!("digest-{seq}").as_bytes());
+        let entry = mk_entry(seq, prev_hash);
+        let receipt = CustodyReceipt::new(format!("rcpt-{seq}").into_bytes()).expect("receipt");
+
+        let start = Instant::now();
+        let before_lookup = store.pool_stats();
+        let lookup = store
+            .lookup_recovery_journal_digest(&digest)
+            .expect("fresh lookup");
+        let after_lookup = store.pool_stats();
+        assert_eq!(lookup.matched_sequence, None);
+        assert_eq!(lookup.lowest_indexed_sequence, Some(1));
+        lookup_sql_total += after_lookup.sql_round_trips - before_lookup.sql_round_trips;
+
+        let head = store
+            .append_recovery_journal_with_digest(&entry, &receipt, &digest)
+            .expect("indexed append");
+        latencies.push(start.elapsed());
+        prev_hash = head.hash;
+    }
+    assert_eq!(lookup_sql_total, 100);
+
+    // Interleaved retry lookup of sequence 1 takes 1 SQL round-trip + 2 single-entry reads.
+    let before_retry = store.pool_stats();
+    let retry_lookup = store
+        .lookup_recovery_journal_digest(&legacy_digests[0].0)
+        .expect("retry lookup");
+    assert_eq!(retry_lookup.matched_sequence, Some(1));
+    let _matched = store.read_recovery_journal(1, 1).expect("read seq 1");
+    let _head = store.read_recovery_journal(612, 612).expect("read head");
+    let after_retry = store.pool_stats();
+    assert_eq!(
+        after_retry.sql_round_trips - before_retry.sql_round_trips,
+        3
+    );
+
+    println!(
+        "BENCH_AFTER recovery_digest_index(N=512..612): iters=100 p50_ms={:.2} p95_ms={:.2} lookup_sql_per_commit={:.1}",
+        percentile_ms(&latencies, 50),
+        percentile_ms(&latencies, 95),
+        lookup_sql_total as f64 / 100.0,
     );
 }

@@ -1,12 +1,12 @@
 // Feature: m4-server-core, Property AT-13/AT-C11: authority-event/v1 strict grammar
 //
 // The encoder here builds bytes field by field straight from the wire table
-// (pqvcs_wire::wire::testenc), never through `Reader`. Each negative starts from a
+// (pqvcs_wire_test_support::wire), never through `Reader`. Each negative starts from a
 // valid record and changes exactly one field, then asserts the exact error
 // kind and byte offset.
 
 use super::*;
-use pqvcs_wire::wire::testenc as e;
+use pqvcs_wire_test_support::wire as e;
 
 /// An ordered list of named encoded fields.
 #[derive(Clone)]

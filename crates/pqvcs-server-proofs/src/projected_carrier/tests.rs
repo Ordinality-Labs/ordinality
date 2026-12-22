@@ -2,7 +2,7 @@ use super::*;
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_identity::authority_event::{self, Body};
 use pqvcs_server_ops::hold_subject;
-use pqvcs_wire::wire::testenc as e;
+use pqvcs_wire_test_support::wire as e;
 
 const HASH: u8 = 0xe5;
 

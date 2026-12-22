@@ -5,7 +5,7 @@ use super::*;
 use crate::identity_v2::{decode, Clear, IdentityPin, RecoveryRow, TAG};
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::wire::{WireError, WireErrorKind};
-use pqvcs_wire::wire::testenc as e;
+use pqvcs_wire_test_support::wire as e;
 use std::collections::{BTreeMap, BTreeSet};
 
 const A: [u8; 16] = [0x0a; 16];

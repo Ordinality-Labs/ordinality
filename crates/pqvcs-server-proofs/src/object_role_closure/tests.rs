@@ -4,7 +4,7 @@ use crate::native_role_paths::HistoricalInclusionNeed;
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_ops::redacted::{CapsuleItem, CapsuleVariant};
 use pqvcs_wire::capsule::{Manifest, Section, SubjectKind};
-use pqvcs_wire::rec_codec::testenc as e;
+use pqvcs_wire_test_support::rec_codec as e;
 
 const DOMAIN: [u8; 16] = [1; 16];
 const JOURNAL_LOG: [u8; 16] = [2; 16];

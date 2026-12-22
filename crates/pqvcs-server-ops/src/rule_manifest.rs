@@ -183,7 +183,7 @@ impl RuleManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pqvcs_wire::rec_codec::testenc::{self as e, Parts};
+    use pqvcs_wire_test_support::rec_codec::{self as e, Parts};
 
     // Feature: m4-server-core, Property AT-13/AT-C11: rulemanifest/v1 positive and single-field negatives
 

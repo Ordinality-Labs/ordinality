@@ -40,7 +40,7 @@ use pqvcs_server_identity::lineage_stop::{
     LineageStops, StopEdgeId, StopError, StopLineage, StopRequest,
 };
 use pqvcs_server_ops::envelope_v2::NativeHash;
-use pqvcs_server_ops::group_boundary::{Hwm, Tuple};
+use pqvcs_server_ops::group_boundary::Tuple;
 use pqvcs_server_proofs::floor_custody::{
     deny_entry_digest, validate_exact_prefix, verify_empty_floor_read, verify_signed_floor,
     FloorCustodyError, FloorQuorum, FloorRecovery, FloorRecoveryInput, FloorRecoveryOutcome,
@@ -61,11 +61,9 @@ fn native(hash: HashAlg) -> NativeHash {
 }
 
 fn tuple_shape(tuple: &Tuple, quorum: &FloorQuorum) -> bool {
-    Hwm {
-        tuple: tuple.clone(),
-    }
-    .encode(quorum.storage_role, native(quorum.native_hash))
-    .is_ok()
+    tuple
+        .validate_shape(quorum.storage_role, native(quorum.native_hash))
+        .is_ok()
 }
 
 fn tuple_advances(old: &Tuple, new: &Tuple) -> bool {

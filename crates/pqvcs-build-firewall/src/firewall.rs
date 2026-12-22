@@ -17,6 +17,7 @@ use crate::toml_input::{
 use crate::{FirewallError, QualificationReport};
 
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
+const DEV_ONLY_SUPPORT_CRATES: [&str; 2] = ["pqvcs-wire-test-support", "pqvcs-dev-feature-unify"];
 const TEST_DOUBLE_FEATURES: [&str; 6] = [
     "test-utils",
     "test-hooks",
@@ -105,6 +106,13 @@ pub enum Violation {
         /// Workspace crate whose graph reaches the simulator.
         dependent: String,
     },
+    /// A dev-only support crate is reachable through a production normal/build edge.
+    DevOnlyCrateInProduction {
+        /// Workspace crate whose graph reaches the dev-only crate.
+        dependent: String,
+        /// Dev-only workspace crate reached via normal/build edges.
+        dependency: String,
+    },
     /// A test-double feature is reachable from a production default/build edge.
     TestDoubleFeatureInRelease {
         /// Package with the offending activation.
@@ -161,6 +169,7 @@ impl Violation {
             | Self::DuplicateCryptoProvider { .. } => "ERR_CRYPTO_PROVIDER",
             Self::SecondaryCrypto { .. } => "ERR_SECONDARY_CRYPTO",
             Self::ServerSimInProduction { .. } => "ERR_SERVER_SIM_IN_PRODUCTION",
+            Self::DevOnlyCrateInProduction { .. } => "ERR_DEV_ONLY_CRATE_IN_PRODUCTION",
             Self::TestDoubleFeatureInRelease { .. }
             | Self::UngatedTestDouble { .. }
             | Self::MissingReleaseRefusal { .. } => "ERR_TEST_DOUBLE_IN_RELEASE",
@@ -295,7 +304,9 @@ fn read_string(path: &Path, max_bytes: u64) -> Result<String, FirewallError> {
 }
 
 fn is_source_scan_target(name: &str) -> bool {
-    is_production_scan_target(name) || name == "pqvcs-server-sim"
+    is_production_scan_target(name)
+        || name == "pqvcs-server-sim"
+        || DEV_ONLY_SUPPORT_CRATES.contains(&name)
 }
 
 fn load_sources(metadata: &Metadata) -> Result<Vec<SourceFile>, FirewallError> {
@@ -369,6 +380,7 @@ fn analyze_metadata(
     violations.extend(check_trust_boundaries(metadata));
     violations.extend(check_server_core(metadata, sources));
     violations.extend(check_server_sim(metadata, sources));
+    violations.extend(check_dev_only_support_crates(metadata, sources));
     violations.extend(check_test_doubles(metadata, sources));
     AnalysisReport {
         violations,
@@ -1242,6 +1254,36 @@ fn check_server_sim(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violatio
     out
 }
 
+fn check_dev_only_support_crates(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for dev_crate_name in DEV_ONLY_SUPPORT_CRATES {
+        let Some(dev_crate) = workspace_package(metadata, dev_crate_name) else {
+            continue;
+        };
+        for package in workspace_packages(metadata) {
+            if package.name == dev_crate_name {
+                continue;
+            }
+            if reachable_normal_build(metadata, &package.id).contains(&dev_crate.id) {
+                out.push(Violation::DevOnlyCrateInProduction {
+                    dependent: package.name.clone(),
+                    dependency: dev_crate_name.to_owned(),
+                });
+            }
+        }
+        let has_release_refusal = crate_source_files(dev_crate, sources).iter().any(|source| {
+            source.text.contains("not(debug_assertions)") && source.text.contains("compile_error!")
+        });
+        if !has_release_refusal {
+            out.push(Violation::MissingReleaseRefusal {
+                package: dev_crate.name.clone(),
+                double: dev_crate_name.to_owned(),
+            });
+        }
+    }
+    out
+}
+
 fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
     let mut out = Vec::new();
     for crate_name in [
@@ -1848,6 +1890,53 @@ mod tests {
                     Violation::MissingReleaseRefusal {
                         package: "pqvcs-server-sim".to_owned(),
                         double: "pqvcs-server-sim".to_owned(),
+                    },
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn at_c20_dev_only_support_crates_refuse_normal_build_edges_and_allow_dev_edges() {
+        for crate_name in DEV_ONLY_SUPPORT_CRATES {
+            for (kind, expect_violation) in
+                [(KIND_NORMAL, true), (KIND_BUILD, true), (KIND_DEV, false)]
+            {
+                let mut metadata = fixture();
+                let support_id = add_workspace(&mut metadata, crate_name);
+                add_edge(&mut metadata, "pqvcs-sign", &support_id, kind);
+                let guard_source = SourceFile {
+                    path: PathBuf::from(format!("/workspace/crates/{crate_name}/src/lib.rs")),
+                    text: "#[cfg(not(debug_assertions))]\ncompile_error!(\"dev-only\");\n"
+                        .to_owned(),
+                };
+                let violations = analyze(&metadata, std::slice::from_ref(&guard_source));
+                assert_eq!(
+                    violations
+                        .iter()
+                        .any(|v| matches!(v, Violation::DevOnlyCrateInProduction { .. })),
+                    expect_violation
+                );
+                if expect_violation {
+                    assert_has(
+                        &violations,
+                        Violation::DevOnlyCrateInProduction {
+                            dependent: "pqvcs-sign".to_owned(),
+                            dependency: crate_name.to_owned(),
+                        },
+                    );
+                } else {
+                    assert!(
+                        violations.is_empty(),
+                        "unexpected violations for dev edge to {crate_name}: {violations:?}"
+                    );
+                }
+                let missing_guard_violations = analyze(&metadata, &[]);
+                assert_has(
+                    &missing_guard_violations,
+                    Violation::MissingReleaseRefusal {
+                        package: crate_name.to_owned(),
+                        double: crate_name.to_owned(),
                     },
                 );
             }

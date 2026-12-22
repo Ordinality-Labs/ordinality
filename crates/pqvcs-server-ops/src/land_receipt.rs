@@ -208,7 +208,7 @@ pub fn check_land(
 mod tests {
     // Feature: m4-server-core, Property AT-08/AT-13: land-receipt/v1 strict grammar
     use super::*;
-    use pqvcs_wire::wire::testenc as e;
+    use pqvcs_wire_test_support::wire as e;
 
     #[derive(Clone)]
     struct Rec(Vec<(&'static str, Vec<u8>)>);

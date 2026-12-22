@@ -315,7 +315,7 @@ mod tests {
     use crate::field_wire::test_b;
     use pqvcs_server_error::error::{DomainError, RefusalReason};
     use pqvcs_server_foundation::config::Profile;
-    use pqvcs_wire::rec_codec::testenc::Parts;
+    use pqvcs_wire_test_support::rec_codec::Parts;
 
     const TAG_LEN: usize = 22;
     const TOTAL_LEN: usize = 279;

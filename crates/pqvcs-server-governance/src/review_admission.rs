@@ -815,7 +815,7 @@ mod tests {
     use pqvcs_server_identity::identity_v2;
     use pqvcs_server_ops::review_verdict::{Carry, Relation};
     use pqvcs_wire::policy::Rule;
-    use pqvcs_wire::wire::testenc as e;
+    use pqvcs_wire_test_support::wire as e;
 
     fn revocation_prestate() -> Prestate {
         let mut fixture = roster_fixture();

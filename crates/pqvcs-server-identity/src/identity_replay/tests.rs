@@ -1,7 +1,7 @@
 // Feature: m4-server-core, Property AT-01/AT-02/AT-21: identity pre-state replay
 //
 // The byte encoders below are independent field-by-field fixtures built with
-// pqvcs_wire::wire::testenc. Each negative changes one structural fact and asserts
+// pqvcs_wire_test_support::wire. Each negative changes one structural fact and asserts
 // the exact existing record-error kind and logical position.
 
 use super::*;
@@ -10,7 +10,7 @@ use crate::rootdigest_v2::{self, RootPurpose};
 use pqvcs_server_error::error::RefusalReason;
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::id::AuthorityDomainId;
-use pqvcs_wire::wire::testenc as e;
+use pqvcs_wire_test_support::wire as e;
 
 const DOMAIN: [u8; 16] = [0xd0; 16];
 const JLOG: [u8; 16] = [0x10; 16];

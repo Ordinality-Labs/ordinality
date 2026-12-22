@@ -7,7 +7,7 @@
 use super::*;
 use crate::authority_event::{Body, EventType, RootActivated, TAG as EVENT_TAG};
 use crate::rootdigest_v2::TAG as ROOTDIGEST_TAG;
-use pqvcs_wire::wire::testenc as e;
+use pqvcs_wire_test_support::wire as e;
 
 struct XorHasher;
 

@@ -409,7 +409,7 @@ mod tests {
     // Feature: m4-server-core, Property AT-13/AT-C11: merge-record/v1 wire codec and admission
     use super::*;
     use pqvcs_server_foundation::config::Profile;
-    use pqvcs_wire::rec_codec::testenc::Parts;
+    use pqvcs_wire_test_support::rec_codec::Parts;
 
     const TAG_LEN: usize = 22;
     const TOTAL_LEN: usize = 470;

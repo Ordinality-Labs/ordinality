@@ -1045,7 +1045,7 @@ mod tests {
     // positive vectors, single-field negatives, empty-vs-unset encoding and census.
     use super::*;
     use pqvcs_wire::capsule::{Manifest, Section, SubjectKind};
-    use pqvcs_wire::rec_codec::testenc as e;
+    use pqvcs_wire_test_support::rec_codec as e;
 
     fn fake_hash(alg: HashAlg, bytes: &[u8]) -> Option<Vec<u8>> {
         let width = alg.width();

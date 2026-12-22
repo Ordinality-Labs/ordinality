@@ -286,10 +286,8 @@ impl Redaction {
 mod tests {
     use super::*;
     use pqvcs_server_foundation::config::Profile;
-    use pqvcs_server_foundation::rec_codec::{
-        testenc::{self as e, Parts},
-        HashAlg,
-    };
+    use pqvcs_server_foundation::rec_codec::HashAlg;
+    use pqvcs_wire_test_support::rec_codec::{self as e, Parts};
 
     // Feature: m4-server-core, Property AT-13/AT-C11: redaction/v1 positive and single-field negatives
 

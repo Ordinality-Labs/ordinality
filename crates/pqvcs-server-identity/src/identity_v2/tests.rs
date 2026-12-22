@@ -1,11 +1,11 @@
 // Feature: m4-server-core, Property AT-13/AT-C11: identity/v2 strict grammar
 //
-// Independent field-by-field encoder (pqvcs_wire::wire::testenc); every negative
+// Independent field-by-field encoder (pqvcs_wire_test_support::wire); every negative
 // changes exactly one field of a valid record and asserts kind and offset.
 
 use super::*;
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_wire::wire::testenc as e;
+use pqvcs_wire_test_support::wire as e;
 
 #[derive(Clone)]
 struct Rec(Vec<(&'static str, Vec<u8>)>);

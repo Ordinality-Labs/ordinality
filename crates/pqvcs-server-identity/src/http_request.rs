@@ -552,7 +552,7 @@ mod tests {
     use super::*;
     use crate::field_wire::{test_b, MIN_KEY_ID_ITEM_LEN};
     use pqvcs_server_foundation::config::Profile;
-    use pqvcs_wire::rec_codec::testenc::Parts;
+    use pqvcs_wire_test_support::rec_codec::Parts;
 
     fn test_n(value: usize) -> Vec<u8> {
         u32::try_from(value).unwrap().to_be_bytes().to_vec()

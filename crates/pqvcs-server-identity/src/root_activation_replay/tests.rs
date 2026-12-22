@@ -3,7 +3,8 @@ use super::*;
 use crate::authority_event::{RootActivated, RootPackage, TAG as EVENT_TAG};
 use crate::root_transition::{encode_type11, RootSigCheck};
 use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_foundation::wire::{testenc as e, ALG_COMPOSITE_RFC};
+use pqvcs_server_foundation::wire::ALG_COMPOSITE_RFC;
+use pqvcs_wire_test_support::wire as e;
 
 struct Sha384;
 impl AuthDigest for Sha384 {
