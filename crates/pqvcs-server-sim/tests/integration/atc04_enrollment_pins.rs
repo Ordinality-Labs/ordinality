@@ -281,7 +281,8 @@ fn fixture(
         acceptance_upper_ms: 999,
     };
     let input = enrollment_pop_input(&scope, &typed).expect("pop input");
-    assert!(input.starts_with(POP_CONTEXT));
+    assert_eq!(POP_CONTEXT, b"ord/enroll-pop/1\0");
+    assert!(input.starts_with(b"ord/enroll-pop/1\0"));
     let signature = mac(ALG_STRICT, &public, &input);
     let facts = EnrollmentKeyFacts {
         account: [30; 16],
@@ -307,6 +308,47 @@ fn atc04_positive_committed_enrollment_and_pop_are_required_before_first_land() 
     let facts = evaluate_first_land(&pins, &roster, &proof, &TestVerifier).expect("admit");
     assert_eq!(facts.key, key);
     assert_eq!(facts.status, LineageStatus::Active);
+}
+
+#[test]
+fn atc04_mutant_legacy_sor_pop_context_is_refused_before_first_land() {
+    let (typed, public, key) = typed_key();
+    let scope = FirstLandScope {
+        domain: [20; 16],
+        repo_log: [1; 16],
+        account: [30; 16],
+        lineage: [31; 16],
+        policy_epoch: 0,
+        nonce: [32; 16],
+        acceptance_upper_ms: 999,
+    };
+    let canonical_input = enrollment_pop_input(&scope, &typed).expect("pop input");
+    assert!(canonical_input.starts_with(b"ord/enroll-pop/1\0"));
+
+    let mut legacy_input = b"sor/enroll-pop/1\0".to_vec();
+    legacy_input.extend_from_slice(&canonical_input[POP_CONTEXT.len()..]);
+    let legacy_signature = mac(ALG_STRICT, &public, &legacy_input);
+
+    let facts = EnrollmentKeyFacts {
+        account: [30; 16],
+        lineage: [31; 16],
+        key,
+        status: LineageStatus::Active,
+        purposes: PURPOSE_LAND,
+        not_after_ms: 1_000,
+    };
+    let mut roster = TestRoster::default();
+    roster.keys.insert(key, facts);
+
+    let legacy_proof = FirstLandProof {
+        scope,
+        lookup_typed_pk: &typed,
+        pop_signature: &legacy_signature,
+    };
+    assert_eq!(
+        evaluate_first_land(&state(), &roster, &legacy_proof, &TestVerifier),
+        Err(EnrollmentPinError::PopInvalid { key })
+    );
 }
 
 #[test]

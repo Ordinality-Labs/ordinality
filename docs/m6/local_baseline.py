@@ -11,12 +11,15 @@ a disposable PQVCS_KEY_DIR. There is no enrollment or hosted configuration.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -310,41 +313,52 @@ class BaselineDriver:
         self.env = env
         self.offline_runner = offline_runner
         self.offline_isolation = "unavailable"
+        self._offline_lock = threading.Lock()
+        self._offline_prefix: list[str] | None = None
 
-    def run_ord(self, args: list[str], cwd: Path) -> CommandResult:
-        return harness_common.run_ord(self.ord_bin, args, cwd, self.env, run=run_process)
+    def scenario_env(self, scenario_name: str) -> dict[str, str]:
+        env = dict(self.env)
+        keys = self.root / scenario_name / "keys"
+        keys.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            keys.chmod(stat.S_IRWXU)
+        env["PQVCS_KEY_DIR"] = str(keys)
+        return env
 
-    def run_git(self, args: list[str], cwd: Path) -> CommandResult:
-        return harness_common.run_git(args, cwd, self.env, run=run_process)
+    def run_ord(self, args: list[str], cwd: Path, env: dict[str, str] | None = None) -> CommandResult:
+        return harness_common.run_ord(self.ord_bin, args, cwd, self.env if env is None else env, run=run_process)
 
-    def setup_repo(self, scenario: dict[str, str]) -> tuple[Path, Path, str]:
+    def run_git(self, args: list[str], cwd: Path, env: dict[str, str] | None = None) -> CommandResult:
+        return harness_common.run_git(args, cwd, self.env if env is None else env, run=run_process)
+
+    def setup_repo(self, scenario: dict[str, str], env: dict[str, str]) -> tuple[Path, Path, str]:
         base = self.root / scenario["name"]
         repo = base / "repo"
         work = base / "work"
         repo.mkdir(parents=True)
         work.mkdir(parents=True)
         if scenario["repository"] == "colocated":
-            require_success(self.run_git(["init", "--quiet", "--template=", "-b", "main"], repo), f"{scenario['name']}.git.init")
-            require_success(self.run_git(["config", "user.name", "Ordinality M6 Baseline"], repo), f"{scenario['name']}.git.config")
-            require_success(self.run_git(["config", "user.email", "m6-baseline@ord.invalid"], repo), f"{scenario['name']}.git.config")
+            require_success(self.run_git(["init", "--quiet", "--template=", "-b", "main"], repo, env), f"{scenario['name']}.git.init")
+            require_success(self.run_git(["config", "user.name", "Ordinality M6 Baseline"], repo, env), f"{scenario['name']}.git.config")
+            require_success(self.run_git(["config", "user.email", "m6-baseline@ord.invalid"], repo, env), f"{scenario['name']}.git.config")
             init_args = ["init", "--git"]
         else:
             init_args = ["init", "--no-git"]
-        require_success(self.run_ord(init_args, repo), f"{scenario['name']}.ord.init")
+        require_success(self.run_ord(init_args, repo, env), f"{scenario['name']}.ord.init")
         config = (repo / ".ord" / "config").read_text(encoding="utf-8")
         match = re.search(r"^repository\s*=\s*([0-9a-f]{32})\s*$", config, re.MULTILINE)
         if not match:
             fail("ERR_M6_REPOSITORY_ID", f"{scenario['name']}.repository", "could not read the fresh repository ID")
         return repo, work, match.group(1)
 
-    def positive_create(self, scenario: dict[str, str], repo: Path, work: Path) -> dict[str, Any]:
+    def positive_create(self, scenario: dict[str, str], repo: Path, work: Path, env: dict[str, str]) -> dict[str, Any]:
         relative = scenario["path"]
         field = f"{scenario['name']}.create"
         if scenario["actor"] == "human":
             target = repo / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(f"M6-0.1 local baseline change: {relative}\n", encoding="utf-8", newline="\n")
-            result = require_success(self.run_ord(["proof", "create", "--json"], repo), field)
+            result = require_success(self.run_ord(["proof", "create", "--json"], repo, env), field)
             return parse_json_document(result.stdout, field)
 
         helper = work / "agent_action.py"
@@ -362,32 +376,37 @@ class BaselineDriver:
             str(capture),
             relative,
         ]
-        result = run_process(argv, repo, self.env, timeout=150)
+        result = run_process(argv, repo, env, timeout=150)
         require_success(result, f"{scenario['name']}.agent")
         if not capture.is_file():
             fail("ERR_M6_OUTPUT_MISSING", field, "agent proof-create output file is missing")
         return parse_json_document(capture.read_text(encoding="utf-8"), field)
 
     def offline_command(self, command: list[str]) -> list[str]:
-        resolved, self.offline_isolation = harness_common.resolve_offline_command(
-            command,
-            offline_runner=self.offline_runner,
-            probe_cwd=self.root,
-            env=self.env,
-            split_prefix=split_command_prefix,
-            run_probe=lambda argv, cwd, env: run_process(argv, cwd, env, timeout=10),
-            empty_code="ERR_M6_OFFLINE_RUNNER_EMPTY",
-            empty_detail="offline runner did not contain an executable command",
-            unavailable_code="ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE",
-        )
-        return resolved
+        with self._offline_lock:
+            if self._offline_prefix is None:
+                resolved, isolation = harness_common.resolve_offline_command(
+                    command,
+                    offline_runner=self.offline_runner,
+                    probe_cwd=self.root,
+                    env=self.env,
+                    split_prefix=split_command_prefix,
+                    run_probe=lambda argv, cwd, env: run_process(argv, cwd, env, timeout=10),
+                    empty_code="ERR_M6_OFFLINE_RUNNER_EMPTY",
+                    empty_detail="offline runner did not contain an executable command",
+                    unavailable_code="ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE",
+                )
+                self._offline_prefix = resolved[: len(resolved) - len(command)]
+                self.offline_isolation = isolation
+                return resolved
+            return [*self._offline_prefix, *command]
 
-    def verify_proof(self, proof: Path, cwd: Path, offline: bool) -> dict[str, Any]:
+    def verify_proof(self, proof: Path, cwd: Path, offline: bool, env: dict[str, str] | None = None) -> dict[str, Any]:
         return harness_common.verify_proof_command(
             self.ord_bin,
             proof,
             cwd,
-            self.env,
+            self.env if env is None else env,
             offline,
             offline_command=self.offline_command,
             run=run_process,
@@ -397,9 +416,10 @@ class BaselineDriver:
         )
 
     def run_scenario(self, scenario: dict[str, str]) -> dict[str, Any]:
-        repo, work, repository_id = self.setup_repo(scenario)
+        env = self.scenario_env(scenario["name"])
+        repo, work, repository_id = self.setup_repo(scenario, env)
         assert_no_hosted_configuration(repo)
-        create = self.positive_create(scenario, repo, work)
+        create = self.positive_create(scenario, repo, work, env)
         validate_create(create, scenario, f"{scenario['name']}.create")
         hosted = assert_no_hosted_configuration(repo)
         if create["evidence"]["repository"]["repository_id"] != repository_id:
@@ -409,12 +429,12 @@ class BaselineDriver:
                 "proof evidence does not match the fresh repository ID recorded at initialization",
             )
         proof = relative_output_path(repo, create["proof_path"], f"{scenario['name']}.proof_path")
-        online = self.verify_proof(proof, repo.parent / "verify-fresh", offline=False)
+        online = self.verify_proof(proof, repo.parent / "verify-fresh", offline=False, env=env)
         verifier_only = repo.parent / "verifier-only"
         verifier_only.mkdir(parents=True, exist_ok=True)
         copied = verifier_only / "copied-proof.ocp"
         shutil.copyfile(proof, copied)
-        copied_verify = self.verify_proof(copied, verifier_only, offline=True)
+        copied_verify = self.verify_proof(copied, verifier_only, offline=True, env=env)
         if online != copied_verify:
             fail(
                 "ERR_M6_OFFLINE_RESULT_DIFFERS",
@@ -619,8 +639,11 @@ def run_baseline(ord_bin: str, offline_runner: str) -> tuple[dict[str, Any], str
                 "the selected ord binary does not expose the M5/M6 proof create contract",
             )
         driver = BaselineDriver(root, ord_path, env, offline_runner)
-        scenarios = [driver.run_scenario(dict(scenario)) for scenario in SCENARIOS]
-        refusal, refusal_artifacts = run_refusal_contract(root, ord_path, env, offline_runner)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(SCENARIOS) + 1) as executor:
+            scenario_futures = [executor.submit(driver.run_scenario, dict(scenario)) for scenario in SCENARIOS]
+            refusal_future = executor.submit(run_refusal_contract, root, ord_path, env, offline_runner)
+            scenarios = [future.result() for future in scenario_futures]
+            refusal, refusal_artifacts = refusal_future.result()
         copied = next(scenario["copied_proof_json"] for scenario in scenarios if scenario["name"] == "colocated-agent")
         elapsed = time.monotonic() - started
         if elapsed > TIME_BUDGET_SECONDS:

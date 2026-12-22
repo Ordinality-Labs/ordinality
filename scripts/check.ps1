@@ -454,6 +454,7 @@ try {
         M8Lab = "static"
         ArtifactSchemas = "static"
         CheckFmtTests = "static"
+        DocHonesty = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
         CargoDeny = "static"
@@ -872,6 +873,10 @@ try {
     if (Test-StepEnabled "CheckFmtTests") {
         $pythonCommand = Resolve-PythonCommand "the parallel rustfmt helper unit tests"
         Step "parallel rustfmt helper unit tests" { & $pythonCommand -m unittest scripts/test_check_fmt.py }
+    }
+    if (Test-StepEnabled "DocHonesty") {
+        $pythonCommand = Resolve-PythonCommand "the documentation honesty checks"
+        Step "documentation honesty check" { & $pythonCommand -m unittest discover -s scripts -p 'test_doc_honesty.py' }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a

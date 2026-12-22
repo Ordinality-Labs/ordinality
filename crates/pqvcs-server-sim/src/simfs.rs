@@ -27,6 +27,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 
 use pqvcs_server_core::{
     AdapterKind, BackendError, BackendErrorKind, FenceToken, FloorStorageFs, PhysicalDisposalFs,
@@ -154,6 +155,40 @@ pub struct SimFsFileState {
     pub data_durable: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SimFsFileEntry {
+    bytes: Arc<[u8]>,
+    generation: u64,
+    fence: FenceToken,
+    data_durable: bool,
+}
+
+impl SimFsFileEntry {
+    fn new(bytes: &[u8], generation: u64, fence: FenceToken, data_durable: bool) -> Self {
+        Self {
+            bytes: Arc::from(bytes),
+            generation,
+            fence,
+            data_durable,
+        }
+    }
+
+    fn to_public(&self) -> SimFsFileState {
+        SimFsFileState {
+            bytes: self.bytes.to_vec(),
+            generation: self.generation,
+            fence: self.fence,
+            data_durable: self.data_durable,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CrashEnumerationCapture {
+    base_operation: u64,
+    runs: Vec<CrashRun>,
+}
+
 /// One enumerated crash execution and its post-crash filesystem.
 #[derive(Debug, Clone)]
 pub struct CrashRun {
@@ -187,8 +222,8 @@ impl CrashRun {
 /// enumeration are stable across platforms.
 #[derive(Debug, Clone, Default)]
 pub struct SimFs {
-    volatile: BTreeMap<StoragePath, SimFsFileState>,
-    durable: BTreeMap<StoragePath, SimFsFileState>,
+    volatile: BTreeMap<StoragePath, SimFsFileEntry>,
+    durable: BTreeMap<StoragePath, SimFsFileEntry>,
     synced_dirs: BTreeSet<StoragePath>,
     faults: BTreeMap<SimStorageOperation, StorageFailure>,
     faults_after: BTreeMap<SimStorageOperation, (u64, StorageFailure)>,
@@ -201,6 +236,7 @@ pub struct SimFs {
     crash_plan: Option<CrashPlan>,
     crash_plan_base: u64,
     crash_capture: Option<Box<SimFs>>,
+    crash_enumeration: Option<CrashEnumerationCapture>,
     next_create_fences: BTreeMap<StoragePath, u64>,
 }
 
@@ -310,7 +346,7 @@ impl SimFs {
 
     /// The volatile file state, or absent when readers cannot see the path.
     pub fn volatile_file(&self, path: &StoragePath) -> Option<SimFsFileState> {
-        self.volatile.get(path).cloned()
+        self.volatile.get(path).map(SimFsFileEntry::to_public)
     }
 
     /// The durable file state projected through the active crash mode.
@@ -325,7 +361,7 @@ impl SimFs {
 
     /// Bytes visible to readers now.
     pub fn volatile_bytes(&self, path: &StoragePath) -> Option<&[u8]> {
-        self.volatile.get(path).map(|file| file.bytes.as_slice())
+        self.volatile.get(path).map(|file| file.bytes.as_ref())
     }
 
     /// Bytes that would survive a crash under the active crash mode.
@@ -351,7 +387,7 @@ impl SimFs {
     pub fn volatile_snapshot(&self) -> BTreeMap<StoragePath, SimFsFileState> {
         self.volatile
             .iter()
-            .map(|(path, file)| (path.clone(), file.clone()))
+            .map(|(path, file)| (path.clone(), file.to_public()))
             .collect()
     }
 
@@ -378,16 +414,21 @@ impl SimFs {
     /// definition durable in both views.
     pub fn crash(&mut self) {
         let crash_mode = self.crash_mode;
-        let durable = std::mem::take(&mut self.durable);
-        for (path, mut file) in durable {
+        for file in self.durable.values_mut() {
             if !file.data_durable {
-                match crash_mode {
-                    CrashMode::DropUnsynced => file.bytes.clear(),
-                    CrashMode::KeepTornPrefix(len) => file.bytes.truncate(len),
-                }
+                file.bytes = match crash_mode {
+                    CrashMode::DropUnsynced => Arc::from(b"".as_slice()),
+                    CrashMode::KeepTornPrefix(len) => {
+                        if len < file.bytes.len() {
+                            let prefix = file.bytes.get(..len).unwrap_or_default();
+                            Arc::from(prefix)
+                        } else {
+                            Arc::clone(&file.bytes)
+                        }
+                    }
+                };
                 file.data_durable = true;
             }
-            self.durable.insert(path, file);
         }
         self.volatile = self.durable.clone();
     }
@@ -409,9 +450,7 @@ impl SimFs {
         if plan.operation() == 0 {
             return Err(CrashPlanError::ZeroOperation);
         }
-        let mut runner = seed.clone();
-        runner.clear_crash_plan();
-        let _stale_capture = runner.take_crash_capture();
+        let mut runner = seed.clone_without_crash_recording();
         runner.set_crash_plan(plan);
         operations(&mut runner);
         let operations_run = runner
@@ -436,8 +475,8 @@ impl SimFs {
     /// by the deterministic `operations` closure.
     ///
     /// The result order is `before 1`, `after 1`, `before 2`, `after 2`, and so
-    /// on. The closure is first run once to count operations, then replayed
-    /// from the same seed for each crash point.
+    /// on. The closure is run once on a clean clone of `seed`, capturing an
+    /// independent post-crash simulator before and after each storage operation.
     pub fn enumerate_crash_plans<F>(
         seed: &SimFs,
         mut operations: F,
@@ -445,21 +484,17 @@ impl SimFs {
     where
         F: FnMut(&mut SimFs),
     {
-        let mut probe = seed.clone();
-        let operation_base = probe.operation_count();
-        operations(&mut probe);
-        let operation_count = probe.operation_count().saturating_sub(operation_base);
-        let mut runs = Vec::new();
-        for operation in 1..=operation_count {
-            for position in [CrashPosition::Before, CrashPosition::After] {
-                let plan = CrashPlan {
-                    operation,
-                    position,
-                };
-                let fs = Self::run_crash_plan(seed, plan, &mut operations)?;
-                runs.push(CrashRun::new(plan, fs));
-            }
-        }
+        let mut runner = seed.clone_without_crash_recording();
+        runner.crash_enumeration = Some(CrashEnumerationCapture {
+            base_operation: runner.operation_ordinal,
+            runs: Vec::new(),
+        });
+        operations(&mut runner);
+        let runs = runner
+            .crash_enumeration
+            .take()
+            .map(|capture| capture.runs)
+            .unwrap_or_default();
         Ok(runs)
     }
 
@@ -472,15 +507,24 @@ impl SimFs {
         Self::enumerate_crash_plans(self, operations)
     }
 
-    fn project_durable_file(&self, file: &SimFsFileState) -> SimFsFileState {
-        let mut projected = file.clone();
-        if !projected.data_durable {
+    fn project_durable_file(&self, file: &SimFsFileEntry) -> SimFsFileState {
+        let bytes = if file.data_durable {
+            file.bytes.to_vec()
+        } else {
             match self.crash_mode {
-                CrashMode::DropUnsynced => projected.bytes.clear(),
-                CrashMode::KeepTornPrefix(len) => projected.bytes.truncate(len),
+                CrashMode::DropUnsynced => Vec::new(),
+                CrashMode::KeepTornPrefix(len) => {
+                    let keep = file.bytes.len().min(len);
+                    file.bytes.get(..keep).unwrap_or_default().to_vec()
+                }
             }
+        };
+        SimFsFileState {
+            bytes,
+            generation: file.generation,
+            fence: file.fence,
+            data_durable: file.data_durable,
         }
-        projected
     }
 
     fn clone_without_crash_recording(&self) -> Self {
@@ -499,24 +543,40 @@ impl SimFs {
             crash_plan: None,
             crash_plan_base: 0,
             crash_capture: None,
+            crash_enumeration: None,
             next_create_fences: self.next_create_fences.clone(),
         }
     }
 
     fn capture_crash_if_planned(&mut self, operation: u64, position: CrashPosition) {
-        if self.crash_capture.is_some() {
-            return;
+        if self.crash_capture.is_none() {
+            if let Some(plan) = self.crash_plan {
+                let relative_operation = operation.saturating_sub(self.crash_plan_base);
+                if plan.operation() == relative_operation && plan.position() == position {
+                    let mut captured = self.clone_without_crash_recording();
+                    captured.crash();
+                    self.crash_capture = Some(Box::new(captured));
+                }
+            }
         }
-        let Some(plan) = self.crash_plan else {
-            return;
-        };
-        let relative_operation = operation.saturating_sub(self.crash_plan_base);
-        if plan.operation() != relative_operation || plan.position() != position {
-            return;
+        if let Some(base_operation) = self
+            .crash_enumeration
+            .as_ref()
+            .map(|capture| capture.base_operation)
+        {
+            let relative_operation = operation.saturating_sub(base_operation);
+            let mut captured = self.clone_without_crash_recording();
+            captured.crash();
+            if let Some(capture) = self.crash_enumeration.as_mut() {
+                capture.runs.push(CrashRun::new(
+                    CrashPlan {
+                        operation: relative_operation,
+                        position,
+                    },
+                    captured,
+                ));
+            }
         }
-        let mut captured = self.clone_without_crash_recording();
-        captured.crash();
-        self.crash_capture = Some(Box::new(captured));
     }
 
     fn begin_operation(&mut self) {
@@ -627,15 +687,8 @@ impl SimFs {
             return Err(StorageFailure::AlreadyExists);
         }
         let fence = self.fresh_create_fence(path)?;
-        self.volatile.insert(
-            path.clone(),
-            SimFsFileState {
-                bytes: bytes.to_vec(),
-                generation: 0,
-                fence,
-                data_durable: true,
-            },
-        );
+        self.volatile
+            .insert(path.clone(), SimFsFileEntry::new(bytes, 0, fence, true));
         self.bytes_written = self
             .bytes_written
             .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
@@ -662,12 +715,7 @@ impl SimFs {
                 };
                 self.volatile.insert(
                     path.clone(),
-                    SimFsFileState {
-                        bytes: bytes.to_vec(),
-                        generation: receipt.generation,
-                        fence: receipt.fence,
-                        data_durable: true,
-                    },
+                    SimFsFileEntry::new(bytes, receipt.generation, receipt.fence, true),
                 );
                 self.bytes_written = self
                     .bytes_written
@@ -703,12 +751,7 @@ impl SimFs {
                 };
                 self.volatile.insert(
                     path.clone(),
-                    SimFsFileState {
-                        bytes: bytes.to_vec(),
-                        generation: receipt.generation,
-                        fence: receipt.fence,
-                        data_durable: true,
-                    },
+                    SimFsFileEntry::new(bytes, receipt.generation, receipt.fence, true),
                 );
                 self.bytes_written = self
                     .bytes_written
@@ -721,34 +764,29 @@ impl SimFs {
     fn sync_dir_impl(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.fault(SimStorageOperation::SyncDir)?;
         Self::increment(&mut self.counts.sync_dir);
-        let entries = self
-            .volatile
-            .iter()
-            .filter(|(file_path, _)| file_path.parent() == *path)
-            .map(|(file_path, file)| (file_path.clone(), file.clone()))
-            .collect::<Vec<_>>();
-        for (file_path, mut file) in entries {
-            if let Some(existing) = self.durable.get(&file_path) {
-                let same_version = existing.bytes == file.bytes
-                    && existing.generation == file.generation
-                    && existing.fence == file.fence;
-                if same_version && existing.data_durable {
-                    file.data_durable = true;
-                }
+        for (file_path, file) in &self.volatile {
+            if file_path.parent() != *path {
+                continue;
             }
-            self.durable.insert(file_path, file);
+            if let Some(existing) = self.durable.get_mut(file_path) {
+                let same_version = existing.generation == file.generation
+                    && existing.fence == file.fence
+                    && (Arc::ptr_eq(&existing.bytes, &file.bytes)
+                        || existing.bytes.as_ref() == file.bytes.as_ref());
+                if same_version {
+                    if !existing.data_durable && file.data_durable {
+                        existing.data_durable = true;
+                    }
+                    continue;
+                }
+                *existing = file.clone();
+            } else {
+                self.durable.insert(file_path.clone(), file.clone());
+            }
         }
-        let removed_entries = self
-            .durable
-            .keys()
-            .filter(|file_path| {
-                file_path.parent() == *path && !self.volatile.contains_key(*file_path)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        for file_path in removed_entries {
-            self.durable.remove(&file_path);
-        }
+        self.durable.retain(|file_path, _| {
+            file_path.parent() != *path || self.volatile.contains_key(file_path)
+        });
         self.synced_dirs.insert(path.clone());
         Ok(())
     }
@@ -893,5 +931,44 @@ impl FloorStorageFs for SimFs {
         self.metadata_reads
             .set(self.metadata_reads.get().saturating_add(1));
         self.volatile_metadata(path).ok_or(StorageFailure::NotFound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_path(text: &str) -> StoragePath {
+        StoragePath::parse(text.as_bytes()).expect("valid test path")
+    }
+
+    #[test]
+    fn captured_enumeration_clones_clear_recording_buffers_and_share_bytes() {
+        let dir = test_path("objects");
+        let file = test_path("objects/shared");
+        let mut seed = SimFs::new();
+        seed.create_exclusive(&file, b"shared-payload")
+            .expect("create");
+        seed.sync_dir(&dir).expect("sync");
+
+        let seed_ptr = Arc::as_ptr(&seed.durable.get(&file).expect("durable").bytes);
+
+        let runs = SimFs::enumerate_crash_plans(&seed, |fs| {
+            let mut buf = [0u8; 6];
+            let _ = fs.read_at(&file, 0, &mut buf).expect("read");
+            fs.sync_dir(&dir).expect("resync unchanged");
+        })
+        .expect("enumerate");
+
+        assert_eq!(runs.len(), 4);
+        for run in &runs {
+            assert!(run.fs().crash_enumeration.is_none());
+            assert!(run.fs().crash_plan.is_none());
+            assert!(run.fs().crash_capture.is_none());
+            let run_durable = run.fs().durable.get(&file).expect("durable in run");
+            let run_volatile = run.fs().volatile.get(&file).expect("volatile in run");
+            assert_eq!(Arc::as_ptr(&run_durable.bytes), seed_ptr);
+            assert!(Arc::ptr_eq(&run_durable.bytes, &run_volatile.bytes));
+        }
     }
 }

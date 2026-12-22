@@ -557,6 +557,9 @@ fn crashed_bridge_lock_and_temp_files_are_recovered_before_reset() {
         .unwrap();
     std::mem::forget(crashed);
     let temps = [
+        "ord-index.999999.0.tmp",
+        "ord-index.999999.0.tmp.lock",
+        "ord-index-lock.999999.0.tmp",
         "sor-index.999999.0.tmp",
         "sor-index.999999.0.tmp.lock",
         "sor-index-lock.999999.0.tmp",
@@ -564,16 +567,25 @@ fn crashed_bridge_lock_and_temp_files_are_recovered_before_reset() {
     for name in temps {
         fs::write(scratch.git_dir().join(name), b"interrupted").unwrap();
     }
-    let decoy = scratch.git_dir().join("sor-index-notes");
-    fs::write(&decoy, b"not a temporary index").unwrap();
-    // Alternate GIT_INDEX_FILE indexes that share the old prefix and suffix
-    // but not the exact generated pid.seq grammar are user-owned.
+    let decoys = ["ord-index-notes", "sor-index-notes"];
+    for name in decoys {
+        fs::write(scratch.git_dir().join(name), b"not a temporary index").unwrap();
+    }
+    // Alternate GIT_INDEX_FILE indexes that share either the current or legacy
+    // prefix and suffix but not the exact generated pid.seq grammar are user-owned.
     let alternates = [
+        "ord-index.backup.tmp",
+        "ord-index.backup.tmp.lock",
+        "ord-index.1.tmp",
+        "ord-index.1.2.3.tmp",
+        "ord-index-lock.mine.tmp",
+        "ord-index-lock.999999.0.tmp.lock",
         "sor-index.backup.tmp",
         "sor-index.backup.tmp.lock",
         "sor-index.1.tmp",
         "sor-index.1.2.3.tmp",
         "sor-index-lock.mine.tmp",
+        "sor-index-lock.999999.0.tmp.lock",
     ];
     for name in alternates {
         fs::write(scratch.git_dir().join(name), b"user staging").unwrap();
@@ -592,7 +604,13 @@ fn crashed_bridge_lock_and_temp_files_are_recovered_before_reset() {
             "interrupted temporary file {name} was not removed"
         );
     }
-    assert_eq!(fs::read(&decoy).unwrap(), b"not a temporary index");
+    for name in decoys {
+        assert_eq!(
+            fs::read(scratch.git_dir().join(name)).unwrap(),
+            b"not a temporary index",
+            "decoy {name} was modified or deleted"
+        );
+    }
     for name in alternates {
         assert_eq!(
             fs::read(scratch.git_dir().join(name)).unwrap(),
@@ -601,6 +619,45 @@ fn crashed_bridge_lock_and_temp_files_are_recovered_before_reset() {
         );
     }
     assert_eq!(status_porcelain(&scratch), "");
+}
+
+#[test]
+fn temp_index_uses_ord_prefix_and_matcher_accepts_only_strict_ord_and_legacy_sor_names() {
+    let scratch = Scratch::new("temp-index-name");
+    let temp = TempIndex::new(&scratch.git_dir());
+    let name = temp.path.file_name().unwrap().to_str().unwrap();
+    assert!(
+        name.starts_with(&format!("ord-index.{}.", std::process::id())),
+        "expected ord-index.<pid>.<seq>.tmp, got {name}"
+    );
+    assert!(name.ends_with(".tmp"));
+    assert!(is_index_temp_name(name));
+
+    for valid in [
+        "ord-index.123.0.tmp",
+        "ord-index.123.0.tmp.lock",
+        "ord-index-lock.123.0.tmp",
+        "sor-index.123.0.tmp",
+        "sor-index.123.0.tmp.lock",
+        "sor-index-lock.123.0.tmp",
+    ] {
+        assert!(is_index_temp_name(valid), "{valid} should match");
+    }
+    for invalid in [
+        "ord-index-notes",
+        "sor-index-notes",
+        "ord-index.backup.tmp",
+        "ord-index.1.tmp",
+        "ord-index.1.2.3.tmp",
+        "ord-index-lock.123.0.tmp.lock",
+        "sor-index.backup.tmp",
+        "sor-index.1.tmp",
+        "sor-index.1.2.3.tmp",
+        "sor-index-lock.123.0.tmp.lock",
+        "index.lock",
+    ] {
+        assert!(!is_index_temp_name(invalid), "{invalid} should not match");
+    }
 }
 
 #[test]
