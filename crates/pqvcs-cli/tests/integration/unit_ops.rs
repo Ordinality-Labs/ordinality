@@ -11,6 +11,7 @@ mod git_tests {
     use pqvcs_kernel::encoding::Canonical;
     use pqvcs_kernel::git::GitSyncRecord;
     use pqvcs_kernel::hash::ObjectId;
+    use pqvcs_kernel::history::View;
     use pqvcs_kernel::record::{op_type, LocalOperationRecord};
     use pqvcs_kernel::store::ObjectStore;
     use pqvcs_kernel::KernelError;
@@ -209,8 +210,57 @@ mod git_tests {
         let (replayed, _) = OpIndex::open_read_only(&f.repo).unwrap();
         assert_eq!(replayed.creator(&export_revision).unwrap().op_id, exported);
         assert_eq!(replayed.undo_target().unwrap().op_id, imported);
-        undo(&mut f, &imported);
+        let undo_op = undo(&mut f, &imported);
         assert_eq!(f.idx.undo_target().unwrap().op_id, snapshot_op);
+        assert_eq!(f.idx.redo_target().unwrap().op_id, undo_op);
+
+        // A colocated Git export after undo must not supersede redo.
+        let post_undo_view =
+            View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+        let post_sync = sync_record(&f, vec![]);
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::GIT_EXPORT,
+            &post_undo_view,
+            &[post_sync],
+            None,
+        )
+        .unwrap();
+        assert_eq!(f.idx.redo_target().unwrap().op_id, undo_op);
+    }
+
+    #[test]
+    fn redo_target_tracks_undo_stack_and_stops_at_new_work() {
+        let mut f = fixture();
+        init(&mut f);
+        assert!(f.idx.redo_target().is_none());
+
+        let change = ChangeId([7; 16]);
+        let (s1, _) = snapshot(&mut f, change, b"one");
+        let (s2, _) = snapshot(&mut f, change, b"two");
+        assert!(f.idx.redo_target().is_none());
+
+        // Two consecutive undos build a redo stack: u2 then u1.
+        let u1 = undo(&mut f, &s2);
+        assert_eq!(f.idx.redo_target().unwrap().op_id, u1);
+        let u2 = undo(&mut f, &s1);
+        assert_eq!(f.idx.redo_target().unwrap().op_id, u2);
+
+        // Redo u2 -> next redo target is u1.
+        undo(&mut f, &u2);
+        assert_eq!(f.idx.redo_target().unwrap().op_id, u1);
+
+        // Redo u1 -> stack empty.
+        undo(&mut f, &u1);
+        assert!(f.idx.redo_target().is_none());
+
+        // Undo again, then record new work -> redo is superseded.
+        let u3 = undo(&mut f, &s2);
+        assert_eq!(f.idx.redo_target().unwrap().op_id, u3);
+        let _s3 = snapshot(&mut f, change, b"three");
+        assert!(f.idx.redo_target().is_none());
     }
 
     #[test]
