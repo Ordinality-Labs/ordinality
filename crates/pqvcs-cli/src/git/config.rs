@@ -90,6 +90,16 @@ pub(crate) enum FoundGitConfig {
 /// Finds a supported Git binary and reads the repository's effective Git
 /// configuration while validating `config-cache` at most once.
 pub(crate) fn find_and_read(repo: &Repo) -> Result<FoundGitConfig, CliError> {
+    find_and_read_inner(repo, true)
+}
+
+/// Like [`find_and_read`], but strictly read-only: reuses a valid `config-cache`
+/// without writing to `.sor/` on cache miss.
+pub(crate) fn find_and_read_read_only(repo: &Repo) -> Result<FoundGitConfig, CliError> {
+    find_and_read_inner(repo, false)
+}
+
+fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGitConfig, CliError> {
     let Ok(root) = std::path::absolute(repo.root()) else {
         return Ok(FoundGitConfig::Unavailable(Unavailable(
             "repository root unavailable",
@@ -99,9 +109,13 @@ pub(crate) fn find_and_read(repo: &Repo) -> Result<FoundGitConfig, CliError> {
         return Ok(FoundGitConfig::Unavailable(Unavailable("git not found")));
     };
     let cache_path = repo.dir().join("git").join("config-cache");
-    let binary = stat_key(&exe).map_err(|e| io_err(&exe, e))?;
-    if let Some(cache) = read_cache(&cache_path) {
-        if cache_key_matches(&cache, &binary) {
+    let binary = if write_cache_on_miss {
+        Some(stat_key(&exe).map_err(|e| io_err(&exe, e))?)
+    } else {
+        stat_key(&exe).ok()
+    };
+    if let (Some(cache), Some(binary)) = (read_cache(&cache_path), binary.as_ref()) {
+        if cache_key_matches(&cache, binary) {
             if let Some(git) = Git::from_cached_version(root.clone(), exe.clone(), cache.version) {
                 return Ok(FoundGitConfig::Ready(git, cache.config));
             }
@@ -111,7 +125,10 @@ pub(crate) fn find_and_read(repo: &Repo) -> Result<FoundGitConfig, CliError> {
         Ok(git) => git,
         Err(unavailable) => return Ok(FoundGitConfig::Unavailable(unavailable)),
     };
-    let config = read_fresh(&git, repo, &cache_path, binary)?;
+    let config = match binary {
+        Some(binary) if write_cache_on_miss => read_fresh(&git, repo, &cache_path, binary)?,
+        _ => read_uncached(&git)?,
+    };
     Ok(FoundGitConfig::Ready(git, config))
 }
 

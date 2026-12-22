@@ -252,6 +252,24 @@ pub struct RevisionScan {
     pub report: SnapshotReport,
 }
 
+#[cfg(any(test, feature = "test-utils"))]
+impl RevisionScan {
+    /// Constructs a synthetic [`RevisionScan`] for tests without widening
+    /// `save_state` visibility in production builds.
+    pub fn synthetic(
+        changed: Option<(View, ObjectId)>,
+        state: WcState,
+        report: SnapshotReport,
+    ) -> Self {
+        Self {
+            changed,
+            state,
+            save_state: true,
+            report,
+        }
+    }
+}
+
 /// Git's working-copy rules for one Snapshot (Requirements 11.1, 11.3).
 struct GitWcRules {
     /// Read a plain file whose bytes equal a symlink's target back as that
