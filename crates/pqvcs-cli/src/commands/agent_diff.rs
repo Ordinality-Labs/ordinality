@@ -4,7 +4,7 @@ use crate::commands::log;
 /// Shows unified diffs or file stats for one agent run under a shared read lock.
 pub(super) fn agent_diff(args: &AgentDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let idx = log::open_index(&repo)?;
+    let idx = crate::commands::open_index_read_only(&repo)?;
 
     let start = resolve_run(&idx, &args.run)?;
     let end = run_end(&idx, start);

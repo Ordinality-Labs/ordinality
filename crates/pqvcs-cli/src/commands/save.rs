@@ -103,7 +103,7 @@ fn save_with_terminal(
     let message = if args.message.is_none() && is_terminal {
         let template = {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-            let (mut idx, _) = OpIndex::open(&repo)?;
+            let mut idx = super::open_index_write(&repo)?;
             let signer = current_signer(&repo, key_store, SystemClock.now())?;
             let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
             let (report, _) = super::prepare(&repo, &mut idx, &signer, key_store, &include)?;
@@ -138,7 +138,7 @@ fn save_with_terminal(
     };
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let signer = current_signer(&repo, key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
     let (proof_path, report, mut bridge) = match &signer {
