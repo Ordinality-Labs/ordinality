@@ -28,6 +28,17 @@ case "$_cargo_env_os" in
             && _cargo_env_mold_link_works; then
             export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
         fi
+        # Keep DWARF line tables in sidecar .dwo files on Linux so the linker skips
+        # merging .debug_* sections into binaries while RUST_BACKTRACE=1 still
+        # resolves file:line:col frames. Set CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=off
+        # or CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=off (or CARGO_PROFILE_DEV_DEBUG=2)
+        # in the shell to override for a local debugger session.
+        if [ -z "${CARGO_PROFILE_DEV_SPLIT_DEBUGINFO:-}" ]; then
+            export CARGO_PROFILE_DEV_SPLIT_DEBUGINFO="unpacked"
+        fi
+        if [ -z "${CARGO_PROFILE_TEST_SPLIT_DEBUGINFO:-}" ]; then
+            export CARGO_PROFILE_TEST_SPLIT_DEBUGINFO="unpacked"
+        fi
         ;;
     MINGW*|MSYS*|CYGWIN*|Windows_NT)
         if [ -z "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER:-}" ]; then

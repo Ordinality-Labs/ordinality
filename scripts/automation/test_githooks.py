@@ -1083,6 +1083,46 @@ class GitHooksTest(unittest.TestCase):
                     self.assertIn("skipping remaining checks", pp_res.stdout)
                 prev_sha = new_sha
 
+    def test_cargo_env_exports_linux_split_debuginfo_defaults_and_respects_overrides(self):
+        cargo_env = ROOT / "scripts" / "cargo-env.sh"
+        probe_dir = self.tmp_root / "cargo_env_bin"
+        probe_dir.mkdir()
+        write_executable(
+            probe_dir / "uname",
+            "#!/bin/sh\nif [ \"$1\" = \"-m\" ]; then echo x86_64; else echo Linux; fi\n",
+        )
+        base_env = os.environ.copy()
+        base_env["PATH"] = str(probe_dir) + os.pathsep + base_env.get("PATH", "")
+        base_env.pop("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO", None)
+        base_env.pop("CARGO_PROFILE_TEST_SPLIT_DEBUGINFO", None)
+
+        cmd = (
+            f'. "{shell_path(cargo_env)}" && '
+            'printf "DEV=%s\\nTEST=%s\\n" '
+            '"${CARGO_PROFILE_DEV_SPLIT_DEBUGINFO:-}" '
+            '"${CARGO_PROFILE_TEST_SPLIT_DEBUGINFO:-}"'
+        )
+        default_res = subprocess.run(
+            [self.sh, "-c", cmd],
+            env=base_env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(default_res.returncode, 0, default_res.stdout + default_res.stderr)
+        self.assertEqual(default_res.stdout, "DEV=unpacked\nTEST=unpacked\n")
+
+        override_env = base_env.copy()
+        override_env["CARGO_PROFILE_DEV_SPLIT_DEBUGINFO"] = "off"
+        override_env["CARGO_PROFILE_TEST_SPLIT_DEBUGINFO"] = "packed"
+        override_res = subprocess.run(
+            [self.sh, "-c", cmd],
+            env=override_env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(override_res.returncode, 0, override_res.stdout + override_res.stderr)
+        self.assertEqual(override_res.stdout, "DEV=off\nTEST=packed\n")
+
 
 class PrePushLauncherTest(unittest.TestCase):
     def extract_python_snippet(self, function_name, hook_name="pre-push"):
