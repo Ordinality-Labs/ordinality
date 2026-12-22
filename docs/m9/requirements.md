@@ -282,35 +282,43 @@ means a recorded observation on the candidate, not a planned command.
 
 These need Daniel's decision; engineering cannot settle them.
 
-- [ ] **D1. Scope cuts.** M9 holds 17 tasks in three epics. Recommendation:
+- [x] **D1. Scope cuts.** M9 holds 17 tasks in three epics. Recommendation:
   keep M9a and M9b whole; in M9c keep SCRUM-349 to SCRUM-352; ship
   SCRUM-354 with the TUI and a VS Code bridge only, moving JetBrains and
   Neovim to a follow-up; keep SCRUM-353 as measurement only.
-- [ ] **D2. The 30% repair-time hypothesis.** Approve the measurement
+  Decision (Dan, 2026-12-22): approved as recommended.
+- [x] **D2. The 30% repair-time hypothesis.** Approve the measurement
   protocol in [design section 8](design.md#8-qualification-and-measurement),
   and decide whether the number is a gate or a reported outcome.
   Recommendation: reported outcome; M9 passes on AC-01 to AC-19.
-- [ ] **D3. Close SCRUM-349.** Main already has native pre-save hooks and
+  Decision (Dan, 2026-12-22): approved as recommended.
+- [x] **D3. Close SCRUM-349.** Main already has native pre-save hooks and
   the opt-in `pre-commit` bridge (PR #716). Recommendation: close it after
   AC-14's gap list; open one small follow-up only if you want `post-save`,
   `commit-msg` or a hook timeout.
-- [ ] **D4. SCRUM-350 tree-format risk.** Submodule pointers already fit
+  Decision (Dan, 2026-12-22): approved as recommended.
+- [x] **D4. SCRUM-350 tree-format risk.** Submodule pointers already fit
   the frozen format (`pqvcs/gitlink/v1`, Entry_Kind 6). Recommendation:
   approve "no Tree change in M9"; anything that needs one stops for a
   separate wire review.
-- [ ] **D5. Naming.** M9 formats and paths should land after the `.sor` to
+  Decision (Dan, 2026-12-22): approved as recommended.
+- [x] **D5. Naming.** M9 formats and paths should land after the `.sor` to
   `.ord` rename decision. Decide that rename, the schema prefix for new
   local formats (`pqvcs/...` as today, or a new prefix) and the command
   names (`rehearse`, `workspace`).
-- [ ] **D6. Workspace placement.** Choose local-only workspace state with
+  Decision: rename .sor -> .ord before M9 formats land; schema prefix and command names follow the recommendation.
+- [x] **D6. Workspace placement.** Choose local-only workspace state with
   existing ops (recommended), or a new View version and op codes as PR
   #664 tried, which needs M8 change control and new numbers because
   `pqvcs/view/v2` and op 16 are taken.
-- [ ] **D7. PR #690 (`pqvcs/conflict/v2`).** Decide whether multi-sided
+  Decision (Dan, 2026-12-22): approved as recommended.
+- [x] **D7. PR #690 (`pqvcs/conflict/v2`).** Decide whether multi-sided
   conflicts go through M8 change control at all. Recommendation: not an M9
   dependency; M9 uses `pqvcs/conflict/v1`.
-- [ ] **D8. Local formats added after the freeze.** PRs #521 and #544
+  Decision (Dan, 2026-12-22): approved as recommended.
+- [x] **D8. Local formats added after the freeze.** PRs #521 and #544
   merged after the freeze PR #528 and added op codes 13 to 16 and
   `pqvcs/view/v2`. Confirm whether such additive local versions sit inside
   or outside the frozen unit, so M9's "no new op code" rule is the right
   line.
+  Decision: additive local versions added after the freeze count as inside the frozen unit; M9 adds no new op codes.
