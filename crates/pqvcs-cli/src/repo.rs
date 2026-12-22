@@ -8,9 +8,12 @@
 //! The init Operation, the signer file and the device key belong to later
 //! tasks (6.2, 6.3, 9.1): this module builds the empty layout only.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::borrow::Cow;
+#[cfg(not(unix))]
+use std::fs::OpenOptions;
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use pqvcs_kernel::crypto::keys::Profile;
@@ -31,6 +34,9 @@ const FORMAT: u64 = 1;
 pub const DEFAULT_MAX_NEW_FILE_SIZE: u64 = 1_048_576;
 /// A config longer than this is refused unread: the real one is under 200 bytes.
 const MAX_CONFIG_LEN: u64 = 4096;
+/// Pre-sized buffer capacity for reading `config` (`MAX_CONFIG_LEN + 1`).
+const CONFIG_READ_CAP: usize = 4097;
+const _: () = assert!(CONFIG_READ_CAP as u64 == MAX_CONFIG_LEN.saturating_add(1));
 /// How long a command waits for the lock (Requirement 6.8).
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 /// How often a waiting command retries the lock.
@@ -272,13 +278,15 @@ impl Repo {
 
     fn open_with(cwd: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
         #[cfg(unix)]
-        let check_owner = |path: &Path, metadata: &fs::Metadata| {
-            require_owner(path, metadata, rustix::process::geteuid().as_raw())
-        };
+        let uid = rustix::process::geteuid().as_raw();
+        #[cfg(unix)]
+        let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
         #[cfg(windows)]
         let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(cwd, e))?;
         #[cfg(windows)]
-        let check_owner = |path: &Path, _: &fs::Metadata| require_owner(path, &user);
+        let mut checker = WindowsOwnerChecker::new(user);
+        #[cfg(windows)]
+        let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
         #[cfg(not(any(unix, windows)))]
         let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
         Self::open_checked(cwd, mode, wait, check_owner)
@@ -288,33 +296,99 @@ impl Repo {
         cwd: &Path,
         mode: LockMode,
         wait: Duration,
-        check_owner: impl Fn(&Path, &fs::Metadata) -> Result<(), CliError>,
+        mut check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
     ) -> Result<Self, CliError> {
-        let cwd = std::path::absolute(cwd).map_err(|e| io_err(cwd, e))?;
+        let cwd = normalize_cwd(cwd)?;
+        let lock_access = match mode {
+            LockMode::Write => FileAccess::ReadWrite,
+            LockMode::Read => FileAccess::Read,
+        };
         for root in cwd.ancestors() {
             let dir = root.join(REPO_DIR);
             // Only a real directory with something in it counts: a file or a link
             // named `.sor` is not a repository, an empty `.sor` is not either,
             // and `.sor-init-*` never matches this name.
-            let Ok(metadata) = fs::symlink_metadata(&dir) else {
+            let Some(dir_subject) = probe_repo_dir(&dir) else {
                 continue;
             };
-            if !metadata.is_dir()
-                || fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none())
-            {
-                continue;
-            }
-            check_layout_owner(&dir, &metadata, check_owner)?;
-            return Self::open_dir(root, &dir, mode, wait);
+            let config_path = dir.join("config");
+            let (config_file, config_meta) =
+                match open_file_nofollow(&config_path, FileAccess::Read) {
+                    Ok(opened) => opened,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
+                            continue;
+                        }
+                        check_owner(&dir, &dir_subject)?;
+                        return Err(io_err(&config_path, e));
+                    }
+                    Err(e) => {
+                        check_owner(&dir, &dir_subject)?;
+                        return Err(io_err(&config_path, e));
+                    }
+                };
+            check_owner(&dir, &dir_subject)?;
+            check_file_owner(&config_path, &config_file, &config_meta, &mut check_owner)?;
+
+            let lock_path = dir.join("lock");
+            let (lock_file, lock_meta) =
+                open_file_nofollow(&lock_path, lock_access).map_err(|e| io_err(&lock_path, e))?;
+            check_file_owner(&lock_path, &lock_file, &lock_meta, &mut check_owner)?;
+
+            check_oplog_owner(&dir.join("oplog"), &mut check_owner)?;
+
+            return Self::finish_open(
+                root,
+                &dir,
+                OpenedRepoFiles {
+                    config_path,
+                    config_file,
+                    lock_path,
+                    lock_file,
+                },
+                mode,
+                wait,
+            );
         }
         Err(CliError::NoRepository)
     }
 
     fn open_dir(root: &Path, dir: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
+        let config_path = dir.join("config");
+        let (config_file, _) = open_file_nofollow(&config_path, FileAccess::Read)
+            .map_err(|e| io_err(&config_path, e))?;
+        let lock_path = dir.join("lock");
+        let lock_access = match mode {
+            LockMode::Write => FileAccess::ReadWrite,
+            LockMode::Read => FileAccess::Read,
+        };
+        let (lock_file, _) =
+            open_file_nofollow(&lock_path, lock_access).map_err(|e| io_err(&lock_path, e))?;
+        Self::finish_open(
+            root,
+            dir,
+            OpenedRepoFiles {
+                config_path,
+                config_file,
+                lock_path,
+                lock_file,
+            },
+            mode,
+            wait,
+        )
+    }
+
+    fn finish_open(
+        root: &Path,
+        dir: &Path,
+        files: OpenedRepoFiles,
+        mode: LockMode,
+        wait: Duration,
+    ) -> Result<Self, CliError> {
         // Config first, so a repository that must not run is refused without
         // waiting for its lock.
-        let config = read_config(&dir.join("config"))?;
-        let lock = lock_file(&dir.join("lock"), mode, wait)?;
+        let config = read_config_from_file(&files.config_path, files.config_file)?;
+        let lock = lock_open_file(&files.lock_path, files.lock_file, mode, wait)?;
         Ok(Self {
             root: root.to_path_buf(),
             dir: dir.to_path_buf(),
@@ -400,25 +474,251 @@ fn make_config_temp(repo_dir: &Path) -> Result<(PathBuf, File), CliError> {
     ))
 }
 
-fn check_layout_owner(
-    dir: &Path,
+struct OpenedRepoFiles {
+    config_path: PathBuf,
+    config_file: File,
+    lock_path: PathBuf,
+    lock_file: File,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileAccess {
+    Read,
+    ReadWrite,
+    #[cfg(windows)]
+    SecurityOnly,
+}
+
+#[cfg(not(windows))]
+type OwnerCheckSubject = fs::Metadata;
+#[cfg(windows)]
+type OwnerCheckSubject = File;
+
+/// Normalizes `cwd` to an absolute path, skipping `std::path::absolute` when
+/// `cwd` is already absolute and contains no `.` or `..` path segments.
+fn normalize_cwd(cwd: &Path) -> Result<Cow<'_, Path>, CliError> {
+    if cwd.is_absolute()
+        && !cwd
+            .components()
+            .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+        && !cwd
+            .as_os_str()
+            .as_encoded_bytes()
+            .split(|&b| b == b'/' || (cfg!(windows) && b == b'\\'))
+            .any(|segment| segment == b".")
+    {
+        return Ok(Cow::Borrowed(cwd));
+    }
+    std::path::absolute(cwd)
+        .map(Cow::Owned)
+        .map_err(|e| io_err(cwd, e))
+}
+
+fn not_regular_file_error() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "expected a regular repository file",
+    )
+}
+
+fn not_repo_dir_error(path: &Path) -> CliError {
+    io_err(
+        path,
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a repository directory",
+        ),
+    )
+}
+
+#[cfg(any(unix, windows))]
+fn owner_denied(path: &Path) -> CliError {
+    io_err(
+        path,
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "repository metadata is not owned by the current user; use a repository you own",
+        ),
+    )
+}
+
+#[cfg(not(windows))]
+fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
+    let metadata = fs::symlink_metadata(dir).ok()?;
+    metadata.is_dir().then_some(metadata)
+}
+
+#[cfg(windows)]
+fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
+    let (handle, metadata) = open_dir_handle(dir).ok()?;
+    is_real_dir(&metadata).then_some(handle)
+}
+
+#[cfg(not(windows))]
+fn check_file_owner(
+    path: &Path,
+    _file: &File,
     metadata: &fs::Metadata,
-    check_owner: impl Fn(&Path, &fs::Metadata) -> Result<(), CliError>,
+    check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
-    check_owner(dir, metadata)?;
+    check_owner(path, metadata)
+}
+
+#[cfg(windows)]
+fn check_file_owner(
+    path: &Path,
+    file: &File,
+    _metadata: &fs::Metadata,
+    check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    check_owner(path, file)
+}
+
+#[cfg(not(windows))]
+fn check_oplog_owner(
+    path: &Path,
+    check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => check_owner(path, &m),
+        Ok(_) => Err(io_err(path, not_regular_file_error())),
+        // Log readers and writers already distinguish a missing oplog; leave
+        // that decision to them.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_err(path, e)),
+    }
+}
+
+#[cfg(windows)]
+fn check_oplog_owner(
+    path: &Path,
+    check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    match open_file_nofollow(path, FileAccess::SecurityOnly) {
+        Ok((file, _)) => check_owner(path, &file),
+        // Log readers and writers already distinguish a missing oplog; leave
+        // that decision to them.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_err(path, e)),
+    }
+}
+
+#[cfg(unix)]
+fn open_file_nofollow(path: &Path, access: FileAccess) -> io::Result<(File, fs::Metadata)> {
+    use rustix::fs::{open, Mode, OFlags};
+    use rustix::io::Errno;
+
+    let mode_flags = match access {
+        FileAccess::Read => OFlags::RDONLY,
+        FileAccess::ReadWrite => OFlags::RDWR,
+    };
+    let fd = open(
+        path,
+        mode_flags | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| {
+        if err == Errno::LOOP || err == Errno::ISDIR {
+            not_regular_file_error()
+        } else {
+            io::Error::from(err)
+        }
+    })?;
+    let file = File::from(fd);
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(not_regular_file_error());
+    }
+    Ok((file, metadata))
+}
+
+#[cfg(windows)]
+fn open_file_nofollow(path: &Path, access: FileAccess) -> io::Result<(File, fs::Metadata)> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+        FILE_GENERIC_WRITE, READ_CONTROL,
+    };
+
+    let access_mode = match access {
+        FileAccess::Read => READ_CONTROL | FILE_GENERIC_READ,
+        FileAccess::ReadWrite => READ_CONTROL | FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+        FileAccess::SecurityOnly => READ_CONTROL,
+    };
+    let mut options = OpenOptions::new();
+    options.access_mode(access_mode);
+    options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(err)
+            if err.kind() == io::ErrorKind::PermissionDenied
+                && fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file()) =>
+        {
+            return Err(not_regular_file_error());
+        }
+        Err(err) => return Err(err),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+        return Err(not_regular_file_error());
+    }
+    Ok((file, metadata))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_file_nofollow(path: &Path, access: FileAccess) -> io::Result<(File, fs::Metadata)> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() {
+        return Err(not_regular_file_error());
+    }
+    let file = match access {
+        FileAccess::Read => File::open(path)?,
+        FileAccess::ReadWrite => OpenOptions::new().read(true).write(true).open(path)?,
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(not_regular_file_error());
+    }
+    Ok((file, metadata))
+}
+
+#[cfg(windows)]
+fn open_dir_handle(path: &Path) -> io::Result<(File, fs::Metadata)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL,
+    };
+
+    let mut options = OpenOptions::new();
+    options.access_mode(READ_CONTROL);
+    options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    let handle = options.open(path)?;
+    let metadata = handle.metadata()?;
+    Ok((handle, metadata))
+}
+
+#[cfg(windows)]
+fn is_real_dir(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    metadata.is_dir() && (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+}
+
+/// Checks the ownership trust rule for the metadata a repository open relies on.
+#[cfg(unix)]
+pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
+    let metadata = fs::symlink_metadata(dir).map_err(|e| io_err(dir, e))?;
+    if !metadata.is_dir() {
+        return Err(not_repo_dir_error(dir));
+    }
+    let uid = rustix::process::geteuid().as_raw();
+    require_owner(dir, &metadata, uid)?;
     for name in ["config", "lock", "oplog"] {
         let path = dir.join(name);
         match fs::symlink_metadata(&path) {
-            Ok(m) if m.is_file() => check_owner(&path, &m)?,
-            Ok(_) => {
-                return Err(io_err(
-                    &path,
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "expected a regular repository file",
-                    ),
-                ))
-            }
+            Ok(m) if m.is_file() => require_owner(&path, &m, uid)?,
+            Ok(_) => return Err(io_err(&path, not_regular_file_error())),
             // Log readers and writers already distinguish a missing oplog; leave
             // that decision to them.
             Err(e) if name == "oplog" && e.kind() == io::ErrorKind::NotFound => {}
@@ -429,28 +729,45 @@ fn check_layout_owner(
 }
 
 /// Checks the ownership trust rule for the metadata a repository open relies on.
+#[cfg(windows)]
+pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
+    let (dir_handle, dir_meta) = open_dir_handle(dir).map_err(|e| io_err(dir, e))?;
+    if !is_real_dir(&dir_meta) {
+        return Err(not_repo_dir_error(dir));
+    }
+    let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(dir, e))?;
+    let mut checker = WindowsOwnerChecker::new(user);
+    checker.check_handle(dir, &dir_handle)?;
+    for name in ["config", "lock", "oplog"] {
+        let path = dir.join(name);
+        match open_file_nofollow(&path, FileAccess::SecurityOnly) {
+            Ok((file, _)) => checker.check_handle(&path, &file)?,
+            // Log readers and writers already distinguish a missing oplog; leave
+            // that decision to them.
+            Err(e) if name == "oplog" && e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_err(&path, e)),
+        }
+    }
+    Ok(())
+}
+
+/// Checks the ownership trust rule for the metadata a repository open relies on.
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
     let metadata = fs::symlink_metadata(dir).map_err(|e| io_err(dir, e))?;
     if !metadata.is_dir() {
-        return Err(io_err(
-            dir,
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "expected a repository directory",
-            ),
-        ));
+        return Err(not_repo_dir_error(dir));
     }
-    #[cfg(unix)]
-    let check_owner = |path: &Path, metadata: &fs::Metadata| {
-        require_owner(path, metadata, rustix::process::geteuid().as_raw())
-    };
-    #[cfg(windows)]
-    let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(dir, e))?;
-    #[cfg(windows)]
-    let check_owner = |path: &Path, _: &fs::Metadata| require_owner(path, &user);
-    #[cfg(not(any(unix, windows)))]
-    let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
-    check_layout_owner(dir, &metadata, check_owner)
+    for name in ["config", "lock", "oplog"] {
+        let path = dir.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(m) if m.is_file() => {}
+            Ok(_) => return Err(io_err(&path, not_regular_file_error())),
+            Err(e) if name == "oplog" && e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_err(&path, e)),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -481,13 +798,7 @@ fn require_owner(path: &Path, metadata: &fs::Metadata, uid: u32) -> Result<(), C
     use std::os::unix::fs::MetadataExt;
 
     if metadata.uid() != uid {
-        return Err(io_err(
-            path,
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "repository metadata is not owned by the current user; use a repository you own",
-            ),
-        ));
+        return Err(owner_denied(path));
     }
     Ok(())
 }
@@ -522,6 +833,52 @@ fn owner_is_trusted(
     Ok(false)
 }
 
+#[cfg(any(windows, test))]
+struct LazyAdminCache<S> {
+    administrators: Option<S>,
+    is_admin_member: Option<bool>,
+}
+
+#[cfg(any(windows, test))]
+impl<S: PartialEq> LazyAdminCache<S> {
+    fn new() -> Self {
+        Self {
+            administrators: None,
+            is_admin_member: None,
+        }
+    }
+
+    fn is_trusted(
+        &mut self,
+        owner: &S,
+        user: &S,
+        get_administrators: impl FnOnce() -> io::Result<S>,
+        get_admin_member: impl FnOnce() -> io::Result<bool>,
+    ) -> io::Result<bool> {
+        if owner == user {
+            return Ok(true);
+        }
+        let administrators = match &self.administrators {
+            Some(sid) => sid,
+            None => self.administrators.insert(get_administrators()?),
+        };
+        let is_admin = owner == administrators;
+        if let Some(cached) = self.is_admin_member {
+            return owner_is_trusted(false, is_admin, || Ok(cached));
+        }
+        let mut queried = None;
+        let trusted = owner_is_trusted(false, is_admin, || {
+            let member = get_admin_member()?;
+            queried = Some(member);
+            Ok(member)
+        })?;
+        if let Some(member) = queried {
+            self.is_admin_member = Some(member);
+        }
+        Ok(trusted)
+    }
+}
+
 #[cfg(windows)]
 fn builtin_administrators_sid() -> io::Result<crate::windows_owner::Sid> {
     crate::windows_owner::builtin_administrators_sid()
@@ -545,36 +902,45 @@ fn owner_sid_is(path: &Path, user: &crate::windows_owner::Sid) -> Result<bool, C
     Ok(read_owner(path)?.is_some_and(|owner| owner == *user))
 }
 
-#[cfg(windows)]
-fn owner_matches(path: &Path, user: &crate::windows_owner::Sid) -> Result<bool, CliError> {
-    let Some(owner) = read_owner(path)? else {
-        return Ok(false);
-    };
-    let administrators = builtin_administrators_sid().map_err(|e| io_err(path, e))?;
-    owner_is_trusted(
-        owner == *user,
-        owner == administrators,
-        current_token_is_admin_member,
-    )
-    .map_err(|e| io_err(path, e))
-}
-
 /// The Windows owner check follows Git's narrow rule: the security
 /// descriptor's owner SID must be the current process token's user SID, or
 /// BUILTIN\Administrators only when CheckTokenMembership says the current
 /// process token is a member of that group. There are no broader exceptions.
 #[cfg(windows)]
-fn require_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliError> {
-    if !owner_matches(path, user)? {
-        return Err(io_err(
-            path,
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "repository metadata is not owned by the current user; use a repository you own",
-            ),
-        ));
+struct WindowsOwnerChecker {
+    user: crate::windows_owner::Sid,
+    admin_cache: LazyAdminCache<crate::windows_owner::Sid>,
+}
+
+#[cfg(windows)]
+impl WindowsOwnerChecker {
+    fn new(user: crate::windows_owner::Sid) -> Self {
+        Self {
+            user,
+            admin_cache: LazyAdminCache::new(),
+        }
     }
-    Ok(())
+
+    fn check_handle(&mut self, path: &Path, file: &File) -> Result<(), CliError> {
+        let Some(owner) =
+            crate::windows_owner::file_owner_sid(file).map_err(|e| io_err(path, e))?
+        else {
+            return Err(owner_denied(path));
+        };
+        let trusted = self
+            .admin_cache
+            .is_trusted(
+                &owner,
+                &self.user,
+                builtin_administrators_sid,
+                current_token_is_admin_member,
+            )
+            .map_err(|e| io_err(path, e))?;
+        if !trusted {
+            return Err(owner_denied(path));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
@@ -774,14 +1140,12 @@ fn create_flushed(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
         .map_err(|e| io_err(path, e))
 }
 
-/// Reads and parses a config file, refusing one over [`MAX_CONFIG_LEN`].
-fn read_config(path: &Path) -> Result<Config, CliError> {
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|f| {
-            f.take(MAX_CONFIG_LEN.saturating_add(1))
-                .read_to_end(&mut bytes)
-        })
+/// Reads and parses an already-opened config file, refusing one over
+/// [`MAX_CONFIG_LEN`].
+fn read_config_from_file(path: &Path, file: File) -> Result<Config, CliError> {
+    let mut bytes = Vec::with_capacity(CONFIG_READ_CAP);
+    file.take(MAX_CONFIG_LEN.saturating_add(1))
+        .read_to_end(&mut bytes)
         .map_err(|e| io_err(path, e))?;
     if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_CONFIG_LEN) {
         return Err(bad("config", "too long"));
@@ -789,13 +1153,20 @@ fn read_config(path: &Path) -> Result<Config, CliError> {
     Config::parse(&bytes)
 }
 
-/// Opens `path` and takes the lock, retrying every 100 ms until `wait` is up.
-fn lock_file(path: &Path, mode: LockMode, wait: Duration) -> Result<File, CliError> {
-    let file = match mode {
-        LockMode::Write => OpenOptions::new().read(true).write(true).open(path),
-        LockMode::Read => File::open(path),
-    }
-    .map_err(|e| io_err(path, e))?;
+#[cfg(test)]
+fn read_config(path: &Path) -> Result<Config, CliError> {
+    let (file, _) = open_file_nofollow(path, FileAccess::Read).map_err(|e| io_err(path, e))?;
+    read_config_from_file(path, file)
+}
+
+/// Takes the lock on an already-opened lock file, retrying every 100 ms until
+/// `wait` is up.
+fn lock_open_file(
+    path: &Path,
+    file: File,
+    mode: LockMode,
+    wait: Duration,
+) -> Result<File, CliError> {
     let started = Instant::now();
     loop {
         let tried = match mode {
@@ -1290,8 +1661,9 @@ mod tests {
         let inner = dir.0.join("inner");
         fs::create_dir(&inner).unwrap();
         let wrong_user = wrong_user_sid();
-        let result = Repo::open_checked(&inner, LockMode::Write, Duration::ZERO, |path, _| {
-            require_owner(path, &wrong_user)
+        let mut checker = WindowsOwnerChecker::new(wrong_user);
+        let result = Repo::open_checked(&inner, LockMode::Write, Duration::ZERO, |path, file| {
+            checker.check_handle(path, file)
         });
         assert!(matches!(
             result,
@@ -1569,5 +1941,185 @@ mod tests {
         updated.max_new_file_size = 42;
         assert!(reader.write_config(updated).is_err());
         assert_eq!(reader.config().max_new_file_size, DEFAULT_MAX_NEW_FILE_SIZE);
+    }
+
+    #[test]
+    fn normalize_cwd_borrows_clean_absolute_paths_and_normalizes_dot_and_relative_paths() {
+        let dir = TestDir::new();
+        let clean = std::path::absolute(&dir.0).unwrap().join("a").join("b");
+        let normalized = normalize_cwd(&clean).unwrap();
+        assert!(
+            matches!(normalized, Cow::Borrowed(_)),
+            "clean absolute path should borrow without calling std::path::absolute"
+        );
+        assert_eq!(normalized.as_ref(), clean.as_path());
+
+        let with_parent = clean.join("..");
+        let normalized_parent = normalize_cwd(&with_parent).unwrap();
+        assert!(matches!(normalized_parent, Cow::Owned(_)));
+        assert_eq!(
+            normalized_parent.as_ref(),
+            std::path::absolute(&with_parent).unwrap()
+        );
+
+        let with_interior_dot = clean.join(".").join("c");
+        let normalized_interior_dot = normalize_cwd(&with_interior_dot).unwrap();
+        assert!(matches!(normalized_interior_dot, Cow::Owned(_)));
+        assert_eq!(
+            normalized_interior_dot.as_ref(),
+            std::path::absolute(&with_interior_dot).unwrap()
+        );
+
+        let with_trailing_dot = clean.join(".");
+        let normalized_trailing_dot = normalize_cwd(&with_trailing_dot).unwrap();
+        assert!(matches!(normalized_trailing_dot, Cow::Owned(_)));
+        assert_eq!(
+            normalized_trailing_dot.as_ref(),
+            std::path::absolute(&with_trailing_dot).unwrap()
+        );
+
+        let relative = Path::new("relative/subdir");
+        let normalized_rel = normalize_cwd(relative).unwrap();
+        assert!(matches!(normalized_rel, Cow::Owned(_)));
+        assert!(normalized_rel.is_absolute());
+        assert_eq!(
+            normalized_rel.as_ref(),
+            std::path::absolute(relative).unwrap()
+        );
+    }
+
+    #[test]
+    fn lazy_admin_cache_skips_admin_sid_for_user_and_reuses_it_across_paths() {
+        use std::cell::Cell;
+
+        let admin_sid_calls = Cell::new(0);
+        let member_calls = Cell::new(0);
+        let mut cache = LazyAdminCache::new();
+
+        for _ in 0..4 {
+            assert!(cache
+                .is_trusted(
+                    &"user",
+                    &"user",
+                    || {
+                        admin_sid_calls.set(admin_sid_calls.get() + 1);
+                        Ok("admins")
+                    },
+                    || {
+                        member_calls.set(member_calls.get() + 1);
+                        Ok(true)
+                    },
+                )
+                .unwrap());
+        }
+        assert_eq!(
+            admin_sid_calls.get(),
+            0,
+            "exact-user owner must not fetch BUILTIN\\Administrators"
+        );
+        assert_eq!(member_calls.get(), 0);
+
+        for _ in 0..4 {
+            assert!(cache
+                .is_trusted(
+                    &"admins",
+                    &"user",
+                    || {
+                        admin_sid_calls.set(admin_sid_calls.get() + 1);
+                        Ok("admins")
+                    },
+                    || {
+                        member_calls.set(member_calls.get() + 1);
+                        Ok(true)
+                    },
+                )
+                .unwrap());
+        }
+        assert_eq!(
+            admin_sid_calls.get(),
+            1,
+            "BUILTIN\\Administrators SID must be fetched once and reused"
+        );
+        assert_eq!(
+            member_calls.get(),
+            1,
+            "admin membership must be queried once and reused"
+        );
+
+        assert!(!cache
+            .is_trusted(
+                &"other",
+                &"user",
+                || {
+                    admin_sid_calls.set(admin_sid_calls.get() + 1);
+                    Ok("admins")
+                },
+                || {
+                    member_calls.set(member_calls.get() + 1);
+                    Ok(true)
+                },
+            )
+            .unwrap());
+        assert_eq!(admin_sid_calls.get(), 1);
+        assert_eq!(member_calls.get(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_succeeds_from_a_relative_path() {
+        let dir = TestDir::new();
+        drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+        let nested = dir.0.join("nested/dir");
+        fs::create_dir_all(&nested).unwrap();
+
+        let cwd = std::env::current_dir().unwrap();
+        let depth = cwd
+            .components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .count();
+        let mut relative = PathBuf::new();
+        for _ in 0..depth {
+            relative.push("..");
+        }
+        for comp in nested.components() {
+            if let Component::Normal(part) = comp {
+                relative.push(part);
+            }
+        }
+        assert!(!relative.is_absolute());
+
+        let repo = Repo::open(&relative, LockMode::Read).unwrap();
+        assert_eq!(
+            fs::canonicalize(repo.root()).unwrap(),
+            fs::canonicalize(&dir.0).unwrap()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_rejects_symlinked_config_lock_and_oplog() {
+        use std::os::unix::fs::symlink;
+
+        for name in ["config", "lock", "oplog"] {
+            let dir = TestDir::new();
+            drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+            let sor = dir.0.join(".sor");
+            let entry = sor.join(name);
+            let target = dir.0.join(format!("real-{name}"));
+            fs::rename(&entry, &target).unwrap();
+            symlink(&target, &entry).unwrap();
+
+            for mode in [LockMode::Read, LockMode::Write] {
+                let result = Repo::open(&dir.0, mode);
+                assert!(
+                    matches!(
+                        &result,
+                        Err(CliError::Io { path, source })
+                            if path == &entry && source.kind() == io::ErrorKind::InvalidData
+                    ),
+                    "expected InvalidData for symlinked {name} ({mode:?}), got {result:?}"
+                );
+            }
+        }
     }
 }
