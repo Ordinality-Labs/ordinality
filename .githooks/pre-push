@@ -293,7 +293,7 @@ done | sort -u)"
 set --
 if [ "$rust_fail_open" = "false" ] && [ -n "$changed_crates" ]; then
     for crate in $changed_crates; do
-        set -- "$@" -p "$crate"
+        set -- "$@" --package "$crate"
     done
 else
     set -- --workspace

@@ -1,0 +1,212 @@
+use super::*;
+use crate::ops::test_support::{fixture, init, Fixture};
+use pqvcs_kernel::chunk::read_file;
+use std::path::PathBuf;
+fn setup() -> Fixture {
+    let mut f = fixture();
+    init(&mut f);
+    f
+}
+
+fn root(f: &Fixture) -> PathBuf {
+    f.repo.root().to_path_buf()
+}
+
+fn write(f: &Fixture, path: &str, bytes: &[u8]) {
+    let p = root(f).join(path);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, bytes).unwrap();
+}
+
+fn snap(f: &mut Fixture) -> SnapshotReport {
+    snap_with(f, &[])
+}
+
+fn snap_with(f: &mut Fixture, include: &[&str]) -> SnapshotReport {
+    let include: Vec<Vec<u8>> = include.iter().map(|p| p.as_bytes().to_vec()).collect();
+    snapshot_with(&f.repo, &mut f.idx, &f.device, &include).unwrap()
+}
+
+fn state(f: &Fixture) -> WcState {
+    WcState::load(&f.repo).unwrap()
+}
+
+/// The Working_Copy_Change's Tree: path to kind and content (the target's
+/// rendered ID for directories and conflicts).
+fn tree(f: &Fixture) -> BTreeMap<String, (EntryKind, Vec<u8>)> {
+    let store = f.repo.store();
+    let (_, change) = current_change(f);
+    let root = Tree::decode(&store.get(&change.tree).unwrap()).unwrap();
+    let mut flat = BTreeMap::new();
+    flatten(
+        store,
+        &root,
+        &mut flat,
+        Some(&mut Vec::new()),
+        EmptyDirs::Omit,
+    )
+    .unwrap();
+    flat.into_iter()
+        .map(|(p, e)| {
+            let content = match e.kind {
+                EntryKind::Directory | EntryKind::Conflict | EntryKind::Submodule => {
+                    e.target.render().into_bytes()
+                }
+                _ => read_file(store, &e.target).unwrap(),
+            };
+            (String::from_utf8(p).unwrap(), (e.kind, content))
+        })
+        .collect()
+}
+
+const DEFAULT_CAP: u64 = crate::repo::DEFAULT_MAX_NEW_FILE_SIZE;
+
+fn current_change(f: &Fixture) -> (ObjectId, Change) {
+    let store = f.repo.store();
+    let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+    let change = Change::decode(&store.get(&view.working_copy).unwrap()).unwrap();
+    (view.working_copy, change)
+}
+
+#[test]
+fn exact_include_does_not_pull_in_case_clash_sibling() {
+    let f = setup();
+    let big = vec![7u8; (DEFAULT_CAP + 1) as usize];
+    write(&f, "Big.bin", &big);
+    write(&f, "big.bin", &big);
+    // Only case-sensitive filesystems hold both files at once.
+    let entries = list_dir(&root(&f)).unwrap();
+    let has_both = entries
+        .iter()
+        .any(|(n, _)| n.as_deref() == Some(b"Big.bin"))
+        && entries
+            .iter()
+            .any(|(n, _)| n.as_deref() == Some(b"big.bin"));
+    if !has_both {
+        return;
+    }
+    let Fixture {
+        _dir,
+        repo,
+        idx,
+        device,
+    } = f;
+    let root_path = repo.root().to_path_buf();
+    drop(repo);
+    let config_path = root_path.join(".sor/config");
+    let text = fs::read_to_string(&config_path).unwrap();
+    fs::write(
+        &config_path,
+        text.replace("case_insensitive = false", "case_insensitive = true"),
+    )
+    .unwrap();
+    let repo = Repo::open(&root_path, crate::repo::LockMode::Write).unwrap();
+    let mut f = Fixture {
+        _dir,
+        repo,
+        idx,
+        device,
+    };
+
+    let r = snap_with(&mut f, &["Big.bin"]);
+    assert_eq!(r.too_large, [(b"big.bin".to_vec(), DEFAULT_CAP + 1)]);
+    let t = tree(&f);
+    assert!(t.contains_key("Big.bin"));
+    assert!(!t.contains_key("big.bin"));
+}
+
+#[test]
+fn resolve_include_path_does_not_traverse_directory_symlinks() {
+    let f = setup();
+    let target = root(&f).join("Target");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("Secret.bin"), b"x").unwrap();
+    let link = root(&f).join("Link");
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&target, &link).is_ok();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_dir(&target, &link).is_ok();
+    if !linked {
+        return;
+    }
+    // Must not follow `Link` to discover `Secret.bin`.
+    assert_eq!(
+        resolve_include_path(&root(&f), b"link/secret.bin"),
+        b"link/secret.bin"
+    );
+}
+
+#[test]
+fn helpers() {
+    assert!(under(b"a/b", b"a"));
+    assert!(under(b"a", b"a"));
+    assert!(!under(b"ab", b"a"));
+    assert!(under(b"x", b""));
+    assert_eq!(ancestors(b"a/b/c").collect::<Vec<_>>(), [&b"a"[..], b"a/b"]);
+    let mut m = BTreeMap::new();
+    for k in ["a", "a.b", "a/x", "a/y/z", "a0", "b"] {
+        m.insert(k.as_bytes().to_vec(), ());
+    }
+    let mut got = keys_under(&m, b"a");
+    got.sort();
+    assert_eq!(got, [b"a".to_vec(), b"a/x".to_vec(), b"a/y/z".to_vec()]);
+}
+
+#[test]
+fn clean_snapshot_skips_noop_wc_state_save_and_upgrades_freshness() {
+    let mut f = setup();
+    write(&f, "a.txt", b"hello");
+    // Set mtime 10s in the past so SystemClock.now() is past FAST_PATH_MARGIN_NS.
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(root(&f).join("a.txt"))
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+
+    // First snapshot: creates wc-state and records the file.
+    let report = snap(&mut f);
+    assert!(report.op.is_some());
+    let saved = state(&f);
+    let rec = saved.records.get(&b"a.txt"[..]).unwrap().clone();
+    assert!(saved.is_fresh(&rec, rec.size, rec.mtime_ns));
+
+    // Clean second snapshot: wc-state exists, records match, already fresh -> skip save.
+    let _ = crate::repo::dir_flush_log::take();
+    let report = snap(&mut f);
+    assert!(report.op.is_none());
+    let flushes = crate::repo::dir_flush_log::take();
+    assert!(
+        flushes.is_empty(),
+        "expected no dir flushes on clean no-op snapshot, got {flushes:?}"
+    );
+    assert_eq!(state(&f), saved);
+
+    // Simulate a wc-state written right at the file's mtime (not yet fresh).
+    let mut stale_written = saved.clone();
+    stale_written.written_ms = rec.mtime_ns / 1_000_000;
+    assert!(!stale_written.is_fresh(&rec, rec.size, rec.mtime_ns));
+    stale_written.save(&f.repo).unwrap();
+
+    // Snapshot now sees the record newly satisfy WcState::is_fresh -> saves wc-state.
+    let _ = crate::repo::dir_flush_log::take();
+    let report = snap(&mut f);
+    assert!(report.op.is_none());
+    let flushes = crate::repo::dir_flush_log::take();
+    assert!(
+        !flushes.is_empty(),
+        "expected wc-state save when record gains fast-path freshness"
+    );
+    let upgraded = state(&f);
+    assert!(upgraded.written_ms > stale_written.written_ms);
+    assert!(upgraded.is_fresh(&rec, rec.size, rec.mtime_ns));
+
+    // Missing wc-state on disk must still be written even with no tree change.
+    fs::remove_file(crate::wc::state::path(&f.repo)).unwrap();
+    let _ = crate::repo::dir_flush_log::take();
+    let report = snap(&mut f);
+    assert!(report.op.is_none());
+    assert!(crate::wc::state::path(&f.repo).exists());
+    assert!(!crate::repo::dir_flush_log::take().is_empty());
+}
