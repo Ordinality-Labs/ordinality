@@ -23,8 +23,7 @@
 //! frames and roots match the files is the verifier's job; this module checks
 //! shape, CRC and the cross-tuple rules. It reads no file and holds no state.
 //!
-//! The CRC is CRC-32C (Castagnoli), computed bit by bit here because the core
-//! takes no dependency for it.
+//! The CRC is CRC-32C (Castagnoli), delegated to the workspace `crc32c` crate.
 
 use crate::envelope_v2::NativeHash;
 use crate::wire::{Reader, WireError, WireErrorKind};
@@ -58,17 +57,9 @@ impl StorageRole {
 }
 
 /// CRC-32C (Castagnoli): reflected polynomial 0x82F63B78, initial value and
-/// final XOR 0xFFFFFFFF.
+/// final XOR 0xFFFFFFFF, delegated to the workspace `crc32c` crate.
 pub fn crc32c(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for byte in data {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            let mask = 0u32.wrapping_sub(crc & 1);
-            crc = (crc >> 1) ^ (0x82F6_3B78 & mask);
-        }
-    }
-    !crc
+    ::crc32c::crc32c(data)
 }
 
 /// A durable prefix: frame count, exclusive end offset and the raw native
@@ -413,6 +404,47 @@ mod tests {
     fn crc32c_known_answer() {
         assert_eq!(crc32c(b"123456789"), 0xE306_9283);
         assert_eq!(crc32c(b""), 0);
+    }
+
+    #[test]
+    fn crc32c_helpers_match_reference_and_known_vectors() {
+        fn reference_crc32c(data: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for byte in data {
+                crc ^= u32::from(*byte);
+                for _ in 0..8 {
+                    let mask = 0u32.wrapping_sub(crc & 1);
+                    crc = (crc >> 1) ^ (0x82F6_3B78 & mask);
+                }
+            }
+            !crc
+        }
+
+        let assert_both = |payload: &[u8], expected: u32| {
+            assert_eq!(crc32c(payload), expected);
+            assert_eq!(crate::legacy_fence::crc32c(payload), expected);
+            assert_eq!(crate::crc32c(payload), expected);
+        };
+
+        assert_both(b"123456789", 0xE306_9283);
+        assert_both(b"", 0);
+        assert_both(&crate::log_bootstrap::NATIVE_A_HEADER[..12], 0xcb02_7352);
+        assert_both(&crate::log_bootstrap::NATIVE_B_HEADER[..13], 0x09eb_ef87);
+
+        let buf: Vec<u8> = (0..4096usize)
+            .map(|i| ((i.wrapping_mul(131)).wrapping_add(i >> 3) & 0xFF) as u8)
+            .collect();
+        for len in (0..=129).chain([255, 256, 257, 511, 512, 1023, 1024, 4096]) {
+            let slice = &buf[..len];
+            assert_both(slice, reference_crc32c(slice));
+        }
+        // Unaligned offsets and non-word lengths.
+        for offset in 1..=7 {
+            for len in [0, 1, 3, 7, 8, 9, 15, 16, 31, 63, 64, 65, 257, 1025] {
+                let slice = &buf[offset..offset + len];
+                assert_both(slice, reference_crc32c(slice));
+            }
+        }
     }
 
     #[test]
