@@ -36,6 +36,16 @@ priority = 92
 filter = 'package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/)'
 priority = 90
 
+# Schedule slow pqvcs-server-sim M6 offline integration and tail fault/history
+# modules early so local runs match CI tail scheduling.
+[[profile.default.overrides]]
+filter = 'package(=pqvcs-server-sim) & test(/^(m6_journey|m6_export|m6_pilot)::m6_(journey|export|pilot)_/)'
+priority = 95
+
+[[profile.default.overrides]]
+filter = 'package(=pqvcs-server-sim) & test(/^(at09_group_hwm|at15_floor_custody|atc12_at09_real_os_fault_runner|atc12_at09_windows_history_matrix)::/)'
+priority = 90
+
 # Property tests in pqvcs-cli spawn hundreds of `ord` and `git` subprocesses,
 # which legitimately take several minutes on Windows. Warn every 60s and allow
 # up to 20m before terminating so valid Windows checks are never cut short.
@@ -78,11 +88,16 @@ priority = 92
 filter = 'package(=pqvcs-cli) & test(/^(backend_)?prop_.*::/)'
 priority = 90
 
-# Schedule M6 offline integration tests and slow kernel durability/recovery
-# property tests early so they never clump at the tail of a shard.
+# Schedule M6 offline integration tests, slow pqvcs-server-sim tail modules,
+# and slow kernel durability/recovery property tests early so they never clump
+# at the tail of a shard.
 [[profile.ci.overrides]]
 filter = 'package(=pqvcs-server-sim) & test(/^(m6_journey|m6_export|m6_pilot)::m6_(journey|export|pilot)_/)'
 priority = 95
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-server-sim) & test(/^(at09_group_hwm|at15_floor_custody|atc12_at09_real_os_fault_runner|atc12_at09_windows_history_matrix)::/)'
+priority = 90
 
 [[profile.ci.overrides]]
 filter = 'package(=pqvcs-kernel) & test(/^(backend_prop_oplog|backend_prop_log|backend_prop_verify|backend_prop_identity)::/)'
@@ -129,12 +144,17 @@ windows-ord-property = { max-threads = 2 }
 [profile.ci-windows-shard]
 inherits = "ci"
 
-# Start M6 offline integration tests and slow kernel durability/recovery
-# property tests at the beginning of each Windows shard so they backfill
-# non-property slots instead of landing in the shard tail.
+# Start M6 offline integration tests, slow pqvcs-server-sim tail modules, and
+# slow kernel durability/recovery property tests at the beginning of each
+# Windows shard so they backfill non-property slots instead of landing in the
+# shard tail.
 [[profile.ci-windows-shard.overrides]]
 filter = 'package(=pqvcs-server-sim) & test(/^(m6_journey|m6_export|m6_pilot)::m6_(journey|export|pilot)_/)'
 priority = 95
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-server-sim) & test(/^(at09_group_hwm|at15_floor_custody|atc12_at09_real_os_fault_runner|atc12_at09_windows_history_matrix)::/)'
+priority = 90
 
 [[profile.ci-windows-shard.overrides]]
 filter = 'package(=pqvcs-kernel) & test(/^(backend_prop_oplog|backend_prop_log|backend_prop_verify|backend_prop_identity)::/)'
