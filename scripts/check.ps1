@@ -754,9 +754,39 @@ try {
         Step "cargo fmt --check" { cargo fmt --all -- --check }
     }
     if (Test-StepEnabled "BuildFirewall") {
-        Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
         if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-            Record-CargoJsonUnits "record active Cargo units (build firewall)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-build-firewall --no-default-features }
+            $activeUnitsParent = Split-Path -Parent $ActiveUnitsFile
+            if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) {
+                New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null
+            }
+            Write-Host "==> build and record active Cargo units (build firewall)" -ForegroundColor Cyan
+            $firewallExe = $null
+            $writer = [IO.StreamWriter]::new($ActiveUnitsFile, $true, [Text.UTF8Encoding]::new($false))
+            try {
+                cargo build @cargoWrapperArgs --locked --message-format=json-render-diagnostics -p pqvcs-build-firewall --no-default-features | ForEach-Object {
+                    $line = [string]$_
+                    $writer.WriteLine($line)
+                    if ($line.StartsWith("{")) {
+                        $msg = $line | ConvertFrom-Json -ErrorAction SilentlyContinue
+                        if ($null -ne $msg -and $msg.reason -eq "compiler-artifact" -and $msg.target.name -eq "pqvcs-build-firewall" -and -not [string]::IsNullOrEmpty($msg.executable)) {
+                            $firewallExe = [string]$msg.executable
+                        }
+                    }
+                }
+            } finally {
+                $writer.Dispose()
+            }
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "FAILED: build and record active Cargo units (build firewall)" -ForegroundColor Red
+                exit $LASTEXITCODE
+            }
+            if ([string]::IsNullOrEmpty($firewallExe)) {
+                Write-Host "FAILED: build firewall binary path missing from cargo build JSON output" -ForegroundColor Red
+                exit 1
+            }
+            Step "locked dependency qualification and build firewall" { & $firewallExe . }
+        } else {
+            Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
         }
     } elseif ($CiShard -ne 0 -and $CiLane -eq "" -and -not $isDeferred8WayArchiveShard) {
         Ensure-OfflineCargoMetadata

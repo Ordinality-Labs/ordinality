@@ -74,6 +74,9 @@ opt-level = 1
 [profile.dev.package.pqvcs-sign]
 opt-level = 1
 
+[profile.dev.package.pqvcs-build-firewall]
+opt-level = 2
+
 # Test and check builds skip debuginfo for external crates and optimize only the
 # hot crypto, chunking, and checksum dependencies, including AWS-LC's C code.
 # Property tests sign and verify thousands of times, and an unoptimized AWS-LC
