@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Playwright 1280x800 verification for the coupled Home file-diff workbench & scrubbable action graph."""
+
+from __future__ import annotations
+
+import argparse
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import threading
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parent
+
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+def run_verification(screenshots_dir: Path | None) -> None:
+    handler = partial(QuietHandler, directory=str(ROOT))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            page.goto(f"http://127.0.0.1:{port}/Home.html", wait_until="load")
+
+            # 1. Verify zero horizontal overflow at 1280x800 and two-tier geometry
+            overflow = page.evaluate(
+                "document.documentElement.scrollWidth > document.documentElement.clientWidth"
+            )
+            assert not overflow, "Home.html has horizontal overflow at 1280x800"
+
+            widths = page.evaluate(
+                """() => ({
+                    shell: document.querySelector('.workspace-shell').getBoundingClientRect().width,
+                    left: document.querySelector('.file-tree-panel').getBoundingClientRect().width,
+                    right: document.querySelector('.diff-command-pane').getBoundingClientRect().width,
+                    graph: document.querySelector('.action-graph-timeline').getBoundingClientRect().width
+                })"""
+            )
+            assert abs(widths["left"] - 300) <= 1, f"Expected 300px Working Copy panel, got {widths['left']}"
+            assert abs(widths["right"] - 940) <= 4, f"Expected ~940px Diff panel, got {widths['right']}"
+            assert abs(widths["graph"] - widths["shell"]) <= 1, (
+                f"Expected full-width Action Graph ({widths['shell']}px), got {widths['graph']}"
+            )
+
+            # Initial state checks (#4091 selected, 1/3 staged, src/auth/token.rs active)
+            assert page.locator("#staged-counter").text_content() == "1/3 staged"
+            assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
+            assert "#4091 Agent Run #8f2a" in (page.locator("#selected-revision-summary").text_content() or "")
+            assert page.locator("#scrubber-readout").text_content() == "Rev 3 / 4 (#4091)"
+            initial_json = json.loads(page.locator("#command-output-pre").text_content() or "{}")
+            assert initial_json["head"] == "#4091"
+            assert initial_json["staged"] == ["src/auth/token.rs"]
+            assert initial_json["modified"] == ["src/auth/session.rs"]
+
+            if screenshots_dir is not None:
+                screenshots_dir.mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(screenshots_dir / "home-workbench-default.png"), full_page=False)
+
+            # 2. Checking a file checkbox updates staged count and JSON output
+            session_cb = page.locator("input[data-stage-checkbox='src/auth/session.rs']")
+            session_cb.check()
+            assert page.locator("#staged-counter").text_content() == "2/3 staged"
+            staged_json = json.loads(page.locator("#command-output-pre").text_content() or "{}")
+            assert staged_json["staged"] == ["src/auth/token.rs", "src/auth/session.rs"]
+            assert staged_json["modified"] == []
+
+            # Uncheck back to verify toggle works both directions
+            session_cb.uncheck()
+            assert page.locator("#staged-counter").text_content() == "1/3 staged"
+            unstaged_json = json.loads(page.locator("#command-output-pre").text_content() or "{}")
+            assert unstaged_json["staged"] == ["src/auth/token.rs"]
+            assert unstaged_json["modified"] == ["src/auth/session.rs"]
+
+            # 3. Clicking Stage Hunk updates hunk status and output
+            assert page.locator("#hunk-status-badge").text_content() == "UNSTAGED"
+            page.locator("#btn-stage-hunk").click()
+            assert page.locator("#hunk-status-badge").text_content() == "STAGED"
+            assert page.locator("#btn-stage-hunk").text_content() == "Unstage Hunk"
+            assert "Staged hunk" in (page.locator("#command-output-pre").text_content() or "")
+
+            # Select src/auth/session.rs and verify diff switches & Stage Hunk updates staged counter
+            page.locator(".file-row[data-file='src/auth/session.rs']").click()
+            assert page.locator("#active-file-label").text_content() == "src/auth/session.rs"
+            assert "Duration::hours(12)" in (page.locator("#diff-lines").text_content() or "")
+            page.locator("#btn-stage-hunk").click()
+            assert page.locator("#hunk-status-badge").text_content() == "STAGED"
+            assert page.locator("#staged-counter").text_content() == "2/3 staged"
+
+            # Clicking Revert Hunk marks hunk reverted and updates file status
+            page.locator("#btn-revert-hunk").click()
+            assert page.locator("#hunk-status-badge").text_content() == "REVERTED"
+            assert page.locator("#staged-counter").text_content() == "1/3 staged"
+            # Restore hunk so state is clean for subsequent checks
+            page.locator("#btn-revert-hunk").click()
+            assert page.locator("#hunk-status-badge").text_content() == "UNSTAGED"
+
+            # 4. Clicking DAG nodes and scrubbing timeline synchronizes revision, file tree, and diff
+            page.locator(".dag-node[data-id='#4092']").click()
+            assert "#4092 Human Checkpoint" in (page.locator("#selected-revision-summary").text_content() or "")
+            assert page.locator("#scrubber-readout").text_content() == "Rev 4 / 4 (#4092)"
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #4092"
+            assert page.locator("#active-file-label").text_content() == "src/auth/session.rs"
+            assert "require_same_site_strict" in (page.locator("#diff-lines").text_content() or "")
+
+            # Scrub back to #4090 via timeline range input
+            page.locator("#timeline-scrubber").fill("1")
+            page.locator("#timeline-scrubber").dispatch_event("input")
+            assert "#4090 .git Sync" in (page.locator("#selected-revision-summary").text_content() or "")
+            assert page.locator("#scrubber-readout").text_content() == "Rev 2 / 4 (#4090)"
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #4090"
+
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "home-workbench-scrubbed-4090.png"), full_page=False)
+
+            # Click #4091 node to return to Agent Run #8f2a
+            page.locator(".dag-node[data-id='#4091']").click()
+            assert "#4091 Agent Run #8f2a" in (page.locator("#selected-revision-summary").text_content() or "")
+            assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
+            assert "Duration::seconds(15)" in (page.locator("#diff-lines").text_content() or "")
+
+            # 5. Live ord verb buttons & command input
+            page.locator(".ord-verb-btn[data-ord-cmd='ord log']").click()
+            log_out = page.locator("#command-output-pre").text_content() or ""
+            assert "@ #4091 Agent Run #8f2a" in log_out
+            assert "o #4090 .git Sync" in log_out
+
+            page.locator(".ord-verb-btn[data-ord-cmd='ord proof verify']").click()
+            proof_out = page.locator("#command-output-pre").text_content() or ""
+            assert "Proof OK (offline)" in proof_out
+            assert "Ed25519" in proof_out
+
+            page.locator(".ord-verb-btn[data-ord-cmd='ord save']").click()
+            save_out = page.locator("#command-output-pre").text_content() or ""
+            assert "Saved local snapshot #4093" in save_out
+
+            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run']").click()
+            undo_out = page.locator("#command-output-pre").text_content() or ""
+            assert "Reverted Agent Run #8f2a" in undo_out
+            assert page.locator("#wc-head-label").text_content() == "HEAD: #4090"
+
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "home-workbench-after-undo.png"), full_page=False)
+
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert not console_errors, f"Console errors encountered: {console_errors}"
+    assert not page_errors, f"Page errors encountered: {page_errors}"
+    print("PASS: all Playwright 1280x800 Home workbench assertions succeeded.")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify Home workbench in Playwright at 1280x800.")
+    parser.add_argument(
+        "--screenshots-dir",
+        type=Path,
+        default=None,
+        help="Optional directory to write 1280x800 verification PNG screenshots.",
+    )
+    args = parser.parse_args()
+    run_verification(args.screenshots_dir)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
