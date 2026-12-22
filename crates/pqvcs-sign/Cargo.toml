@@ -32,4 +32,6 @@ thiserror.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+pqvcs-dev-feature-unify.workspace = true
 proptest.workspace = true
+rand.workspace = true

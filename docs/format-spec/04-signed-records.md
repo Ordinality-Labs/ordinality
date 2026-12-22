@@ -54,7 +54,7 @@ under each algorithm.
 Neither profile gives one signature per payload. Anyone can turn an ECDSA
 signature `(r, s)` into `(r, n − s)`; halves of two honest composite
 signatures of the same payload combine into a third valid one; and ML-DSA is
-randomized. So (Req. 8.6, analysis in `docs/e1-euf-cma-analysis.md`):
+randomized. So (Req. 8.6):
 
 - Identifiers, references, duplicate detection and chain links MUST use
   payload hashes only. These are: Entry_IDs; the delegation Entry_ID in action
@@ -373,7 +373,7 @@ one by payload hash. Fields after the header:
 
 | # | Field | Encoding | Decoder checks |
 | --- | --- | --- | --- |
-| 1 | operation type | `u64` | none. M1 fixes the field; M2 defines the codes. |
+| 1 | operation type | `u64` | none. M1 fixes the field; M2 and M3 define the operation codes in [docs/m2/format.md](../m2/format.md) and `crates/pqvcs-kernel/src/record/localop.rs`. |
 | 2 | repository ID | `bytes` | none |
 | 3 | signer Key_ID | `bytes` | exactly 48. A device key, or an agent key for an agent run. |
 | 4 | delegation Entry_ID | `bytes`, empty = absent | Absent for people. |
