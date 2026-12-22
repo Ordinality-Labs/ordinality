@@ -17,7 +17,8 @@ use super::dry_run::{render_wc_diff, run_dry_run};
 use super::editor;
 use super::integrate::{
     after_snapshot, dedup_preserving_order, empty_tree_id, ensure_no_existing_conflicts,
-    load_change, load_current_view, merge_base_tree, resolve_revisions, rev_prefix,
+    format_conflict_summary, format_dry_run_conflicts, load_change, load_current_view,
+    merge_base_tree, resolve_revisions, rev_prefix,
 };
 use super::save::{
     attached_sync_point_branch, branch_to_move, id_prefix, print_snapshot_warnings, write_stdout,
@@ -63,7 +64,7 @@ enum MergeOutcomePlan {
         next_view: Box<View>,
         created: Vec<ObjectId>,
         summary: String,
-        conflicted_paths: Vec<Vec<u8>>,
+        conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
     },
 }
 
@@ -79,7 +80,7 @@ pub fn merge(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
 /// prompting deterministically without allocating a platform PTY.
-#[cfg(any(test, feature = "test-utils"))]
+#[cfg(any(test, debug_assertions))]
 pub fn merge_with_terminal_for_test(
     args: &MergeArgs,
     ctx: &RunContext,
@@ -174,7 +175,7 @@ fn apply_merge_locked(
         next_view,
         created,
         summary,
-        conflicted_paths,
+        conflicted_revs,
     } = plan
     else {
         return write_stdout("already up to date\n").map_err(|e| after_snapshot(snapshot_op, e));
@@ -207,14 +208,11 @@ fn apply_merge_locked(
     }
 
     let mut out = summary;
-    if !conflicted_paths.is_empty() {
-        out.push_str("conflicts:\n");
-        for path in &conflicted_paths {
-            out.push_str(&format!("  {}\n", escape(path)));
-        }
-        out.push_str(
-            "hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve\n",
-        );
+    if !conflicted_revs.is_empty() {
+        out.push_str(&format_conflict_summary(
+            &conflicted_revs,
+            &next_view.working_copy,
+        ));
     }
 
     write_stdout(&out)
@@ -244,7 +242,7 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
             old_wc_tree,
             new_wc_tree,
             summary,
-            conflicted_paths,
+            conflicted_revs,
             ..
         } = plan
         else {
@@ -252,12 +250,7 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         };
 
         let mut out = summary;
-        if !conflicted_paths.is_empty() {
-            out.push_str("conflicts:\n");
-            for path in &conflicted_paths {
-                out.push_str(&format!("  {}\n", escape(path)));
-            }
-        }
+        out.push_str(&format_dry_run_conflicts(&conflicted_revs));
         out.push_str(&render_wc_diff(state.overlay, &old_wc_tree, &new_wc_tree)?);
         write_stdout(&out)
     })
@@ -328,6 +321,7 @@ fn prepare_merge_prompt(
                 &mut clean_trees,
                 parent_id,
                 &change,
+                &view.working_copy,
                 "merge",
             )?;
         }
@@ -476,6 +470,7 @@ fn compute_merge(
                         &mut clean_trees,
                         theirs,
                         &theirs_change,
+                        &view.working_copy,
                         "merge",
                     )?;
                     let next_wc_change = Change {
@@ -505,7 +500,7 @@ fn compute_merge(
                         next_view: Box::new(next_view),
                         created: vec![next_wc_id],
                         summary,
-                        conflicted_paths: Vec::new(),
+                        conflicted_revs: Vec::new(),
                     });
                 }
             }
@@ -521,7 +516,14 @@ fn compute_merge(
 
     for parent_id in &parents {
         let change = load_change(store, parent_id)?;
-        ensure_no_existing_conflicts(&mut cache, &mut clean_trees, parent_id, &change, "merge")?;
+        ensure_no_existing_conflicts(
+            &mut cache,
+            &mut clean_trees,
+            parent_id,
+            &change,
+            &view.working_copy,
+            "merge",
+        )?;
     }
 
     // Sequentially 3-way merge all parents.
@@ -573,12 +575,18 @@ fn compute_merge(
     }
     summary.push('\n');
 
+    let conflicted_revs = if conflicted_paths.is_empty() {
+        Vec::new()
+    } else {
+        vec![(merge_id.clone(), conflicted_paths)]
+    };
+
     Ok(MergeOutcomePlan::Apply {
         old_wc_tree: wc_change.tree,
         new_wc_tree: acc_tree,
         next_view: Box::new(next_view),
         created: vec![merge_id, next_wc_id],
         summary,
-        conflicted_paths,
+        conflicted_revs,
     })
 }

@@ -28,10 +28,10 @@
 //! The decoder rebuilds the log key with the binding its algorithm ID names,
 //! never another one, and rejects the certificate unless that key has the
 //! stated log Key_ID and belongs to the stated profile (Requirements 5.9, 5.10).
-#[cfg(all(debug_assertions, any(test, feature = "test-utils")))]
+#[cfg(all(debug_assertions, test))]
 use std::fmt;
 
-#[cfg(all(debug_assertions, any(test, feature = "test-utils")))]
+#[cfg(all(debug_assertions, test))]
 use crate::crypto::KeyPair;
 use crate::crypto::{KeyId, Profile, PublicKey, Signature};
 use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};
@@ -84,12 +84,12 @@ pub trait RootSigner {
 
 /// A software root signer for tests only: a Default_Profile composite key held
 /// in memory (Requirements 13.3 to 13.5).
-#[cfg(all(debug_assertions, any(test, feature = "test-utils")))]
+#[cfg(all(debug_assertions, test))]
 pub struct TestRootSigner {
     key: KeyPair,
 }
 
-#[cfg(all(debug_assertions, any(test, feature = "test-utils")))]
+#[cfg(all(debug_assertions, test))]
 impl fmt::Debug for TestRootSigner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // `KeyPair`'s Debug prints its Key_ID only (Requirement 14.3).
@@ -99,7 +99,7 @@ impl fmt::Debug for TestRootSigner {
     }
 }
 
-#[cfg(all(debug_assertions, any(test, feature = "test-utils")))]
+#[cfg(all(debug_assertions, test))]
 impl TestRootSigner {
     /// A signer with a fresh Default_Profile composite key.
     ///
@@ -115,7 +115,7 @@ impl TestRootSigner {
     }
 }
 
-#[cfg(all(debug_assertions, any(test, feature = "test-utils")))]
+#[cfg(all(debug_assertions, test))]
 impl RootSigner for TestRootSigner {
     fn public_key(&self) -> &PublicKey {
         self.key.public()
