@@ -4,19 +4,20 @@
 # in step. Usage (from anywhere):
 #   scripts/check.sh [--compile-only] [features]
 #   scripts/check.sh --worker <nextest args...>
-#   scripts/check.sh --ci-build --archive-file <path> [features]
+#   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [features]
 #   scripts/check.sh --ci-static [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|E5> [--evidence-dir <dir>] [features]
-#   scripts/check.sh --ci-shard <1-4> [--archive-file <path>] [--evidence-dir <dir>] [features]
+#   scripts/check.sh --ci-shard <1-4> [--archive-file <path>] [--test-list-json <path>] [--evidence-dir <dir>] [features]
 #
-#   features        extra Cargo features for pqvcs-kernel (for example "mldsa-context")
-#   --worker        local static checks plus targeted tests, not full CI
-#   --ci-build      build the full workspace nextest archive at --archive-file and the qualification adapter
-#   --ci-static     run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
-#   --ci-lane       run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, or E5)
-#   --ci-shard      run a Linux CI shard (1-4) of DefaultWorkspace (plus ProductionRefusals and optional EvidenceGate on shard 1)
-#   --archive-file  path to the nextest .tar.zst archive for --ci-build or --ci-shard
-#   --evidence-dir  directory for serialized qualification lane evidence JSON files
+#   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
+#   --worker         local static checks plus targeted tests, not full CI
+#   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, and the qualification adapter
+#   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
+#   --ci-lane        run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, or E5)
+#   --ci-shard       run a Linux CI shard (1-4) of DefaultWorkspace (plus ProductionRefusals and optional EvidenceGate on shard 1)
+#   --archive-file   path to the nextest .tar.zst archive for --ci-build or --ci-shard
+#   --test-list-json path to the precomputed nextest list JSON for --ci-build or --ci-shard
+#   --evidence-dir   directory for serialized qualification lane evidence JSON files
 
 set -euo pipefail
 
@@ -36,6 +37,7 @@ ci_static=
 ci_lane=
 ci_shard=
 archive_file=
+test_list_json=
 evidence_dir=
 positional=()
 
@@ -107,6 +109,23 @@ else
                 archive_file="$(resolve_path "$val")"
                 shift
                 ;;
+            --test-list-json)
+                if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                    echo "--test-list-json requires a path." >&2
+                    exit 2
+                fi
+                test_list_json="$(resolve_path "$2")"
+                shift 2
+                ;;
+            --test-list-json=*)
+                val="${1#--test-list-json=}"
+                if [[ -z "$val" ]]; then
+                    echo "--test-list-json requires a path." >&2
+                    exit 2
+                fi
+                test_list_json="$(resolve_path "$val")"
+                shift
+                ;;
             --evidence-dir)
                 if [[ $# -lt 2 || -z "${2:-}" ]]; then
                     echo "--evidence-dir requires a directory path." >&2
@@ -169,6 +188,10 @@ if [[ -n "$ci_shard" ]]; then
 fi
 if [[ -n "$archive_file" && -z "$ci_build" && -z "$ci_shard" ]]; then
     echo "--archive-file requires --ci-build or --ci-shard <1-4>." >&2
+    exit 2
+fi
+if [[ -n "$test_list_json" && -z "$ci_build" && -z "$ci_shard" ]]; then
+    echo "--test-list-json requires --ci-build or --ci-shard <1-4>." >&2
     exit 2
 fi
 if [[ -n "$ci_build" && -z "$archive_file" ]]; then
@@ -408,6 +431,18 @@ if [[ -n "${CI:-}" ]]; then
     fi
 fi
 
+generate_precomputed_test_list() {
+    local out_path="$1"
+    local tmp_path="${out_path}.tmp.$$"
+    mkdir -p "$(dirname "$out_path")"
+    if cargo nextest list --locked --workspace ${feature_args[@]+"${feature_args[@]}"} --run-ignored all -E 'default()' --message-format json > "$tmp_path"; then
+        mv "$tmp_path" "$out_path"
+    else
+        rm -f "$tmp_path"
+        return 1
+    fi
+}
+
 if [[ -n "$ci_build" ]]; then
     if ! command -v cargo-nextest >/dev/null 2>&1; then
         echo "cargo-nextest is required for --ci-build." >&2
@@ -415,6 +450,9 @@ if [[ -n "$ci_build" ]]; then
     fi
     mkdir -p "$(dirname "$archive_file")"
     step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+    if [[ -n "$test_list_json" ]]; then
+        step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
+    fi
     step "cargo build (pqvcs-feature-qualification-adapter)" cargo build --locked -p pqvcs-feature-qualification-adapter
     printf '\033[32mLinux CI build checks passed.\033[0m\n'
     exit 0
@@ -632,19 +670,27 @@ sys.exit(1)
     else
         step "fetch locked dependencies for offline tests" cargo fetch --locked
     fi
+    test_list_args=()
+    if [[ -n "$test_list_json" ]]; then
+        if [[ ! -f "$test_list_json" ]]; then
+            echo "Precomputed nextest list not found: $test_list_json" >&2
+            exit 1
+        fi
+        test_list_args=(--test-list-json "$test_list_json")
+    fi
     if [[ -n "$archive_file" ]]; then
         if [[ -n "$archive_extracted" ]]; then
-            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --extracted-archive-dir "$extract_dir" --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --extracted-archive-dir "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         else
-            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         fi
         if [[ "$ci_shard" == "1" ]]; then
-            step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals --extracted-archive-dir "$extract_dir" --write-evidence "$target_evidence_dir"
+            step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals --extracted-archive-dir "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
         fi
     else
-        step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+        step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace ${test_list_args[@]+"${test_list_args[@]}"} --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         if [[ "$ci_shard" == "1" ]]; then
-            step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals --write-evidence "$target_evidence_dir"
+            step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
         fi
     fi
     if [[ "$ci_shard" == "1" && -n "${EVIDENCE_GATE_ARTIFACTS:-}" ]]; then

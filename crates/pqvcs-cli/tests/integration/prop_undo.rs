@@ -18,7 +18,7 @@ use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
@@ -91,12 +91,12 @@ fn load_change(repo: &Repo, id: &ObjectId) -> Change {
     Change::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
-fn agent_for(repo: &Repo, device: &Signer, run: [u8; 16]) -> Signer {
+fn agent_for(repo: &Repo, device: &Signer, agent_secret: &SecretKey, run: [u8; 16]) -> Signer {
     let device_key = match device {
         Signer::Device(key) => key,
         Signer::Agent { .. } => panic!("the fixture signer is the device key"),
     };
-    let key = KeyPair::generate(repo.config().profile).unwrap();
+    let key = agent_secret.key_pair().unwrap();
     let now = SystemClock.now();
     let delegation = DelegationRecord {
         delegator: device_key.key_id(),
@@ -124,7 +124,7 @@ fn agent_for(repo: &Repo, device: &Signer, run: [u8; 16]) -> Signer {
 /// Adds rescue and run closed Operations that do not change the View. The
 /// reference model has the same three records, so a later plain undo must skip
 /// all of them when it chooses a target.
-fn inject_rescue_and_run_closed(ord: &OrdHarness) {
+fn inject_rescue_and_run_closed(ord: &OrdHarness, agent_secret: &SecretKey) {
     with_write_repo(ord, |repo, idx, signer| {
         let view_id = idx.current_view().cloned().unwrap();
         let view = load_view(repo, &view_id);
@@ -149,7 +149,7 @@ fn inject_rescue_and_run_closed(ord: &OrdHarness) {
         )
         .unwrap();
 
-        let agent = agent_for(repo, signer, [15; 16]);
+        let agent = agent_for(repo, signer, agent_secret, [15; 16]);
         let start = record(repo, idx, &agent, op_type::RUN_START, &view, &[], None).unwrap();
         record(
             repo,
@@ -514,6 +514,7 @@ fn do_op_undo(
 
 fn do_inject(
     ord: &OrdHarness,
+    agent_secret: &SecretKey,
     model: &mut UndoModel,
     op_ids: &mut Vec<ObjectId>,
     view_ids: &mut Vec<ObjectId>,
@@ -521,7 +522,7 @@ fn do_inject(
     step: usize,
 ) {
     let positions = model.inject_rescue_and_run_closed();
-    inject_rescue_and_run_closed(ord);
+    inject_rescue_and_run_closed(ord, agent_secret);
     let context = format!("rescue/run closed injection at case {case} step {step}");
     sync_model(ord, model, op_ids, view_ids, &positions, &context);
 }
@@ -554,10 +555,10 @@ fn choose_action(
     unreachable!("weighted action choice fell through")
 }
 
-fn run_case(case: u64) -> bool {
+fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey) -> bool {
     let mut rng = Rng::new(case);
     let name = format!("prop-undo-{case}");
-    let ord = OrdHarness::new(&name);
+    let ord = OrdHarness::sharing_keys(&name, holder);
     let fixture = init_repo(&ord);
     let mut model = UndoModel::new();
     let mut op_ids = vec![fixture.op];
@@ -619,7 +620,15 @@ fn run_case(case: u64) -> bool {
                 );
             }
             5 => {
-                do_inject(&ord, &mut model, &mut op_ids, &mut view_ids, case, step);
+                do_inject(
+                    &ord,
+                    agent_secret,
+                    &mut model,
+                    &mut op_ids,
+                    &mut view_ids,
+                    case,
+                    step,
+                );
                 injected = true;
             }
             other => unreachable!("unknown undo property action {other}"),
@@ -633,12 +642,17 @@ const UNDO_SHARD_OFFSET: usize = 0;
 fn undo_restores_the_state_before_the_undone_operation_shard(shard: usize) {
     let total = common::cases(100);
     let cases = common::shard_indices_with_offset(total, shard, 8, UNDO_SHARD_OFFSET);
+    if cases.is_empty() {
+        return;
+    }
+    let holder = OrdHarness::key_holder(&format!("prop-undo-keys-s{shard}"));
+    let (_, agent_secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
     let cases_with_redo = std::sync::atomic::AtomicUsize::new(0);
     common::run_parallel(
         &cases,
         |case| format!("undo property case seed {case} failed"),
         |&case| {
-            if run_case(case) {
+            if run_case(case, &holder, &agent_secret) {
                 cases_with_redo.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             Ok(())
