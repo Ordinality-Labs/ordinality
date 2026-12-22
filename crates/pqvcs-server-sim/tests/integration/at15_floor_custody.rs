@@ -4,7 +4,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use pqvcs_server_core::group_boundary::StorageRole;
@@ -14,8 +13,7 @@ use pqvcs_server_core::{
     BoundedStorageFs, DenyEntry, DenyPackage, FenceToken, FloorChallenge, FloorCustodian,
     FloorCustodyError, FloorOperatorPin, FloorQuorum, FloorReadResponse, FloorRecovery,
     FloorRecoveryInput, FloorRecoveryOutcome, FloorStatement, FloorStorageFs, Profile, ProfileSet,
-    PublishMode, PublishReceipt, Signed, StorageBounds, StorageFailure, StorageFs, StoragePath,
-    MAX_FLOOR_CHAIN_ENTRIES,
+    Signed, StorageBounds, StorageFailure, StorageFs, StoragePath, MAX_FLOOR_CHAIN_ENTRIES,
 };
 use pqvcs_server_core::{FLOOR_CONTEXT, FLOOR_READ_CONTEXT};
 use pqvcs_server_sim::{SimFs, SimStorageFs};
@@ -76,14 +74,7 @@ impl StorageFs for SharedStorage {
         self.inner.borrow_mut().create_exclusive(path, bytes)
     }
 
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        self.inner.borrow_mut().publish(path, bytes, mode)
-    }
+    crate::common::storage::delegate_storage_fs!(publish => self.inner.borrow_mut());
 
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.inner.borrow_mut().sync_dir(path)
@@ -118,14 +109,7 @@ impl FailOneSync {
 }
 
 impl StorageFs for FailOneSync {
-    fn read_at(
-        &mut self,
-        path: &StoragePath,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        self.inner.read_at(path, offset, buf)
-    }
+    crate::common::storage::delegate_storage_fs!(read_at => self.inner);
 
     fn stat(
         &mut self,
@@ -138,14 +122,7 @@ impl StorageFs for FailOneSync {
         self.inner.create_exclusive(path, bytes)
     }
 
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        self.inner.publish(path, bytes, mode)
-    }
+    crate::common::storage::delegate_storage_fs!(publish => self.inner);
 
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.syncs = self.syncs.saturating_add(1);
@@ -162,28 +139,8 @@ impl FloorStorageFs for FailOneSync {
     }
 }
 
-fn hash64(seed: u64, bytes: &[u8]) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    seed.hash(&mut hasher);
-    bytes.hash(&mut hasher);
-    hasher.finish()
-}
-
-fn native_digest(algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
-    let width = match algorithm {
-        b"sha384" => 48,
-        b"sha512" => 64,
-        _ => return None,
-    };
-    let mut out = Vec::with_capacity(width);
-    let mut round = 0u64;
-    while out.len() < width {
-        out.extend_from_slice(&hash64(round, bytes).to_be_bytes());
-        round = round.wrapping_add(1);
-    }
-    out.truncate(width);
-    Some(out)
-}
+pub(crate) use crate::common::encoding::deterministic_native_digest as native_digest;
+use crate::common::operations::floor_operator as operator;
 
 fn signature(payload: &[u8]) -> Vec<u8> {
     let digest = native_digest(b"sha384", payload).expect("sha384 test digest");
@@ -192,15 +149,6 @@ fn signature(payload: &[u8]) -> Vec<u8> {
 
 fn verify(payload: &[u8], _algorithm: &[u8], signature_bytes: &[u8]) -> bool {
     signature_bytes == signature(payload)
-}
-
-fn operator(number: u8) -> FloorOperatorPin {
-    FloorOperatorPin {
-        operator: [number; 16],
-        profile: Profile::Strict,
-        algorithm: b"ML-DSA-87".to_vec(),
-        key_ids: vec![[number; 48]],
-    }
 }
 
 fn default_operator(number: u8) -> FloorOperatorPin {
