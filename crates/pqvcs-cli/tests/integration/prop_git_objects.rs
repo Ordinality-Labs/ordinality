@@ -22,7 +22,7 @@ use proptest::test_runner::RngSeed;
 use std::io::Write;
 
 use crate::common::Sor;
-use crate::git_common::{git, isolate_git};
+use crate::git_common::{git, git_executable, isolate_git, verify_git_version};
 
 struct ScratchRepo {
     sor: Sor,
@@ -36,19 +36,7 @@ impl ScratchRepo {
             ObjectFormat::Sha1 => "git-objects-sha1",
             ObjectFormat::Sha256 => "git-objects-sha256",
         });
-        let version = git(&sor, ["version"]);
-        assert!(version.status.success(), "git version: {version:?}");
-        let version_text = String::from_utf8_lossy(&version.stdout);
-        let mut parts = version_text
-            .strip_prefix("git version ")
-            .expect("Git version prefix")
-            .split('.');
-        let major: u32 = parts.next().expect("Git major version").parse().unwrap();
-        let minor: u32 = parts.next().expect("Git minor version").parse().unwrap();
-        assert!(
-            (major, minor) >= (2, 34),
-            "Git 2.34 required: {version_text}"
-        );
+        verify_git_version();
 
         let format_arg = match format {
             ObjectFormat::Sha1 => "--object-format=sha1",
@@ -136,7 +124,7 @@ fn output_summary(output: &Output) -> String {
 }
 
 fn git_with_stdin(repo: &ScratchRepo, args: &[&str], input: &[u8]) -> Result<Output, String> {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     command
         .current_dir(repo.sor.work())
         .args(args)
@@ -635,10 +623,17 @@ const OBJECT_SHARD_SEEDS: [u64; 8] = [
     0x96b1_04f7_5e2c_d830,
 ];
 
+const OBJECT_SHARD_OFFSET: usize = 4;
+
 fn shard_case_count(shard: usize) -> u32 {
     u32::try_from(
-        crate::common::shard_indices(crate::common::cases(100), shard, OBJECT_SHARD_SEEDS.len())
-            .len(),
+        crate::common::shard_indices_with_offset(
+            crate::common::cases(100),
+            shard,
+            OBJECT_SHARD_SEEDS.len(),
+            OBJECT_SHARD_OFFSET,
+        )
+        .len(),
     )
     .expect("shard case count fits in u32")
 }

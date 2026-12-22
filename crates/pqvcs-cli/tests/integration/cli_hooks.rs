@@ -1,0 +1,378 @@
+//! Integration tests for native pre-save hooks, `--no-verify`, `ord agent`
+//! fail-closed enforcement, and the opt-in colocated Git `pre-commit` bridge.
+
+use std::fs;
+use std::path::Path;
+use std::process::Output;
+
+use pqvcs_kernel::record::op_type;
+
+use crate::common::git::{git, init_git, isolate_git};
+use crate::common::{
+    binary, init_repo_with_snapshot as init_repo, inspect, ok_output as ok, write_work as write,
+    Sor, TestDir,
+};
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn op_types(sor: &Sor) -> Vec<u64> {
+    inspect(sor, |_, idx| {
+        idx.ops().iter().map(|op| op.op_type).collect()
+    })
+}
+
+fn write_executable_hook(path: &Path, unix: &str, windows: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let _ = unix;
+        fs::write(path, windows).unwrap();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = windows;
+        fs::write(path, unix).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+fn native_hook_path(root: &Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        root.join(".ord").join("hooks").join("pre-save.cmd")
+    }
+    #[cfg(not(windows))]
+    {
+        root.join(".ord").join("hooks").join("pre-save")
+    }
+}
+
+fn git_hook_path(dir: &Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        dir.join("pre-commit.cmd")
+    }
+    #[cfg(not(windows))]
+    {
+        dir.join("pre-commit")
+    }
+}
+
+fn run_colocated(sor: &Sor, args: &[&str]) -> Output {
+    let mut cmd = sor.command(args);
+    isolate_git(&mut cmd, sor);
+    cmd.output().unwrap()
+}
+
+fn init_colocated_repo(sor: &Sor) {
+    init_git(sor, "false");
+    ok(run_colocated(sor, &["init"]));
+}
+
+#[test]
+fn native_pre_save_hook_runs_before_write_lock_and_formats_before_snapshot() {
+    let sor = Sor::new("hook-native-format");
+    init_repo(&sor);
+    write(&sor, "code.txt", b"unformatted\n");
+
+    let ord_bin = binary();
+    let hook = native_hook_path(&sor.work());
+    #[cfg(not(windows))]
+    let unix_script = format!(
+        "#!/bin/sh\nset -e\n'{}' status >/dev/null\nprintf 'formatted\\n' > code.txt\necho 'hook-ran-ok'\n",
+        ord_bin.display()
+    );
+    #[cfg(windows)]
+    let unix_script = String::new();
+    let windows_script = format!(
+        "@echo off\r\n\"{}\" status >nul || exit /b 1\r\necho formatted> code.txt\r\necho hook-ran-ok\r\n",
+        ord_bin.display()
+    );
+    write_executable_hook(&hook, &unix_script, &windows_script);
+
+    let out = ok(sor.run(["save", "-m", "formatted save"]));
+    assert!(stdout(&out).contains("hook-ran-ok"), "{}", stdout(&out));
+    assert!(stdout(&out).contains("saved "), "{}", stdout(&out));
+
+    // The formatter's edit must be captured in the saved working copy.
+    let content = fs::read_to_string(sor.work().join("code.txt")).unwrap();
+    assert_eq!(content.trim(), "formatted");
+    assert!(op_types(&sor).contains(&op_type::SAVE));
+}
+
+#[test]
+fn failing_pre_save_hook_aborts_save_and_leaves_oplog_unchanged() {
+    let sor = Sor::new("hook-native-fail");
+    init_repo(&sor);
+    write(&sor, "a.txt", b"hello\n");
+    let ops_before = op_types(&sor);
+
+    let hook = native_hook_path(&sor.work());
+    write_executable_hook(
+        &hook,
+        "#!/bin/sh\necho 'lint failed on a.txt' >&2\nexit 1\n",
+        "@echo off\r\necho lint failed on a.txt 1>&2\r\nexit /b 1\r\n",
+    );
+
+    let out = sor.run(["save", "-m", "should fail"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("lint failed on a.txt"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(op_types(&sor), ops_before);
+}
+
+#[test]
+fn configured_pre_save_hook_runs_and_can_be_unset() {
+    let sor = Sor::new("hook-config-cmd");
+    init_repo(&sor);
+    write(&sor, "a.txt", b"hello\n");
+
+    #[cfg(not(windows))]
+    let fail_cmd = "echo config-check-failed >&2 && exit 1";
+    #[cfg(windows)]
+    let fail_cmd = "echo config-check-failed 1>&2 & exit /b 1";
+    ok(sor.run(["config", "set", "pre_save_hook", fail_cmd]));
+
+    let ops_before = op_types(&sor);
+    let out = sor.run(["save", "-m", "blocked by config"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("config-check-failed"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(op_types(&sor), ops_before);
+
+    // Unsetting the configured hook allows save to succeed.
+    ok(sor.run(["config", "unset", "pre_save_hook"]));
+    let saved = ok(sor.run(["save", "-m", "allowed after unset"]));
+    assert!(stdout(&saved).contains("saved "));
+}
+
+#[test]
+fn human_no_verify_skips_hooks_with_warning() {
+    let sor = Sor::new("hook-human-no-verify");
+    init_repo(&sor);
+    write(&sor, "a.txt", b"wip\n");
+
+    let hook = native_hook_path(&sor.work());
+    write_executable_hook(
+        &hook,
+        "#!/bin/sh\necho should-not-run > skipped-check.txt\nexit 1\n",
+        "@echo off\r\necho should-not-run> skipped-check.txt\r\nexit /b 1\r\n",
+    );
+
+    let out = ok(sor.run(["save", "--no-verify", "-m", "emergency wip"]));
+    assert!(stdout(&out).contains("saved "), "{}", stdout(&out));
+    assert!(
+        stderr(&out).contains("--no-verify"),
+        "expected warning on stderr: {}",
+        stderr(&out)
+    );
+    assert!(!sor.work().join("skipped-check.txt").exists());
+}
+
+#[test]
+fn agent_runs_hooks_with_scrubbed_key_and_refuses_no_verify() {
+    let sor = Sor::new("hook-agent-enforce");
+    init_repo(&sor);
+    write(&sor, "a.txt", b"v1\n");
+    ok(sor.run(["save", "-m", "baseline"]));
+
+    let hook = native_hook_path(&sor.work());
+    write_executable_hook(
+        &hook,
+        "#!/bin/sh\nprintf 'key=%s\\nsigner=%s\\n' \"${ORD_AGENT_KEY:-absent}\" \"$ORD_SIGNER_KIND\" > hook-env.txt\nexit 0\n",
+        "@echo off\r\nif defined ORD_AGENT_KEY (echo key=present> hook-env.txt) else (echo key=absent> hook-env.txt)\r\necho signer=%ORD_SIGNER_KIND%>> hook-env.txt\r\n",
+    );
+
+    let ord_bin = binary();
+    // 1. Agent save WITH --no-verify must fail closed and record no save op.
+    write(&sor, "a.txt", b"agent-bypass-attempt\n");
+    let saves_before = op_types(&sor)
+        .into_iter()
+        .filter(|&t| t == op_type::SAVE)
+        .count();
+    let out = sor.run([
+        "agent",
+        "--name",
+        "bot",
+        "--",
+        ord_bin.to_str().unwrap(),
+        "save",
+        "--no-verify",
+        "-m",
+        "bypass",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).contains("--no-verify"),
+        "expected actionable --no-verify error: {}",
+        stderr(&out)
+    );
+    let saves_after = op_types(&sor)
+        .into_iter()
+        .filter(|&t| t == op_type::SAVE)
+        .count();
+    assert_eq!(saves_before, saves_after, "no save op should be recorded");
+
+    // 2. Agent save WITHOUT --no-verify runs the hook with ORD_AGENT_KEY scrubbed
+    //    and ORD_SIGNER_KIND=agent.
+    write(&sor, "a.txt", b"agent-valid-edit\n");
+    let out = ok(sor.run([
+        "agent",
+        "--name",
+        "bot",
+        "--",
+        ord_bin.to_str().unwrap(),
+        "save",
+        "-m",
+        "agent verified save",
+    ]));
+    assert!(stdout(&out).contains("saved "), "{}", stdout(&out));
+    let env_text = fs::read_to_string(sor.work().join("hook-env.txt")).unwrap();
+    assert!(env_text.contains("key=absent"), "{env_text}");
+    assert!(env_text.contains("signer=agent"), "{env_text}");
+}
+
+#[test]
+fn hooks_run_at_repo_root_under_c_and_r_invocations() {
+    let sor = Sor::new("hook-c-and-r");
+    let caller = TestDir::new("hook-caller");
+    init_repo(&sor);
+
+    let hook = native_hook_path(&sor.work());
+    write_executable_hook(
+        &hook,
+        "#!/bin/sh\nprintf 'root=%s\\ncwd=%s\\n' \"$ORD_REPO_ROOT\" \"$(pwd)\" > where.txt\n",
+        "@echo off\r\n(echo root=%ORD_REPO_ROOT%& echo cwd=%CD%) > where.txt\r\n",
+    );
+
+    let repo_dir = sor.work();
+    let repo_str = repo_dir.to_str().unwrap();
+    for flag in ["-C", "-R"] {
+        write(&sor, "a.txt", format!("edit-{flag}\n").as_bytes());
+        let mut cmd = sor.command([flag, repo_str, "save", "-m", &format!("via {flag}")]);
+        cmd.current_dir(caller.path());
+        let out = ok(cmd.output().unwrap());
+        assert!(stdout(&out).contains("saved "), "{}", stdout(&out));
+        let where_text = fs::read_to_string(sor.work().join("where.txt")).unwrap();
+        let expected_root = fs::canonicalize(sor.work()).unwrap();
+        let expected_str = expected_root.to_string_lossy();
+        assert!(
+            where_text.contains(expected_str.as_ref())
+                || where_text.contains(&sor.work().display().to_string()),
+            "{flag}: {where_text}"
+        );
+    }
+}
+
+#[test]
+fn colocated_git_pre_commit_bridge_is_opt_in_and_respects_core_hooks_path() {
+    let sor = Sor::new("hook-git-bridge");
+    init_colocated_repo(&sor);
+
+    // Install a failing default .git/hooks/pre-commit and a post-commit sentinel.
+    let default_hooks = sor.work().join(".git").join("hooks");
+    write_executable_hook(
+        &git_hook_path(&default_hooks),
+        "#!/bin/sh\necho default-pre-commit-failed >&2\nexit 1\n",
+        "@echo off\r\necho default-pre-commit-failed 1>&2\r\nexit /b 1\r\n",
+    );
+    let post_commit = default_hooks.join("post-commit");
+    write_executable_hook(
+        &post_commit,
+        "#!/bin/sh\necho ran > post-commit-ran.txt\n",
+        "@echo off\r\necho ran> post-commit-ran.txt\r\n",
+    );
+
+    // 1. Default (opt-out): git_pre_commit_hook is false, so save succeeds.
+    write(&sor, "a.txt", b"v1\n");
+    ok(run_colocated(&sor, &["save", "-m", "bridge off"]));
+    assert!(
+        !sor.work().join("post-commit-ran.txt").exists(),
+        "internal Git export must keep HOOKS_OVERRIDE active"
+    );
+
+    // 2. Enable opt-in bridge: default .git/hooks/pre-commit now blocks save.
+    ok(run_colocated(
+        &sor,
+        &["config", "set", "git_pre_commit_hook", "true"],
+    ));
+    write(&sor, "a.txt", b"v2\n");
+    let blocked = run_colocated(&sor, &["save", "-m", "blocked by default pre-commit"]);
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(
+        stderr(&blocked).contains("default-pre-commit-failed"),
+        "{}",
+        stderr(&blocked)
+    );
+
+    // 3. Configure custom core.hooksPath = .githooks; bridge runs that instead.
+    let custom_hooks = sor.work().join(".githooks");
+    write_executable_hook(
+        &git_hook_path(&custom_hooks),
+        "#!/bin/sh\necho custom-pre-commit > custom-hook-ran.txt\nexit 0\n",
+        "@echo off\r\necho custom-pre-commit> custom-hook-ran.txt\r\nexit /b 0\r\n",
+    );
+    let cfg = git(&sor, ["config", "core.hooksPath", ".githooks"]);
+    assert!(cfg.status.success(), "{cfg:?}");
+
+    ok(run_colocated(
+        &sor,
+        &["save", "-m", "allowed by custom hooksPath"],
+    ));
+    assert!(sor.work().join("custom-hook-ran.txt").is_file());
+
+    // Internal git sync still keeps HOOKS_OVERRIDE active.
+    ok(run_colocated(&sor, &["git", "sync"]));
+    assert!(!sor.work().join("post-commit-ran.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
+    use pqvcs_cli::ops::OpIndex;
+    use pqvcs_cli::repo::{LockMode, Repo};
+    use rustix::fs::{mkfifoat, Mode, CWD};
+    use std::os::unix::fs::symlink;
+
+    let sor = Sor::new("hook-non-regular-cli");
+    init_repo(&sor);
+    write(&sor, "a.txt", b"data\n");
+
+    let hooks_dir = sor.work().join(".ord").join("hooks");
+    fs::create_dir_all(&hooks_dir).unwrap();
+    let hook = hooks_dir.join("pre-save");
+
+    // Broken symlink is refused.
+    symlink(sor.work().join("missing-target"), &hook).unwrap();
+    let out = sor.run(["save", "-m", "broken symlink"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("pre-save hook"), "{}", stderr(&out));
+    fs::remove_file(&hook).unwrap();
+
+    // FIFO is refused without hanging.
+    mkfifoat(CWD, &hook, Mode::RUSR | Mode::WUSR | Mode::XUSR).unwrap();
+    let out = sor.run(["save", "-m", "fifo hook"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("non-regular"), "{}", stderr(&out));
+    fs::remove_file(&hook).unwrap();
+
+    // Verify repo is still clean and openable with no save recorded.
+    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open(&repo).unwrap();
+    assert!(!idx.ops().iter().any(|op| op.op_type == op_type::SAVE));
+}
