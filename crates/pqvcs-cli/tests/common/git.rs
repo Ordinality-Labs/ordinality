@@ -3,12 +3,18 @@
 
 #![allow(dead_code)]
 
+use std::env;
 use std::ffi::OsStr;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::LazyLock;
 
-use super::Sor;
+use pqvcs_cli::ops::OpIndex;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::record::{op_type, LocalOperationRecord};
+
+use super::{Sor, TestDir};
 
 /// Isolates Git configuration for a Git command or a ord command that runs Git.
 pub fn isolate_git(command: &mut Command, sor: &Sor) {
@@ -121,3 +127,195 @@ pub fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
     assert!(out.status.success(), "git {args:?}: {out:?}");
     out.stdout
 }
+
+pub fn git_sync_ids(index: &OpIndex) -> Vec<ObjectId> {
+    index
+        .ops()
+        .iter()
+        .zip(index.records())
+        .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+        .map(|(_, stored)| {
+            stored
+                .to_signed::<LocalOperationRecord>()
+                .unwrap()
+                .decode_record()
+                .unwrap()
+                .outputs
+                .into_iter()
+                .nth(1)
+                .unwrap()
+        })
+        .collect()
+}
+
+pub struct GitProbe {
+    pub exe: PathBuf,
+    real_git: PathBuf,
+    trace: PathBuf,
+    _exe_dir: TestDir,
+}
+
+impl GitProbe {
+    pub fn new(sor: &Sor) -> Self {
+        #[cfg(windows)]
+        let git_name = "git.exe";
+        #[cfg(not(windows))]
+        let git_name = "git";
+        let real_git = env::split_paths(&env::var_os("PATH").unwrap())
+            .map(|dir| dir.join(git_name))
+            .find(|path| path.is_file())
+            .expect("Git on PATH");
+        let real_git = std::path::absolute(real_git).unwrap();
+        let exe_dir = TestDir::new_executable("git-probe");
+        let bin = exe_dir.path().join("probe bin");
+        fs::create_dir(&bin).unwrap();
+        #[cfg(windows)]
+        let exe = bin.join("git.bat");
+        #[cfg(not(windows))]
+        let exe = bin.join("git");
+        #[cfg(windows)]
+        fs::write(&exe, PROBE.replace('\n', "\r\n")).unwrap();
+        #[cfg(not(windows))]
+        fs::write(&exe, PROBE).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let trace = sor.dir().join("git-starts");
+        fs::write(&trace, "").unwrap();
+        Self {
+            exe,
+            real_git,
+            trace,
+            _exe_dir: exe_dir,
+        }
+    }
+
+    pub fn command(&self, sor: &Sor, args: &[&str]) -> Command {
+        let mut command = sor_command(sor, args);
+        let path = env::var_os("PATH").unwrap();
+        let path = env::join_paths(
+            [self.exe.parent().unwrap().to_path_buf()]
+                .into_iter()
+                .chain(env::split_paths(&path)),
+        )
+        .unwrap();
+        command
+            .env("PATH", path)
+            .env("ORD_GIT", &self.exe)
+            .env("TEST_REAL_GIT", &self.real_git)
+            .env("TEST_GIT_STARTS", &self.trace)
+            .env_remove("TEST_GIT_MODE")
+            .env_remove("TEST_GIT_READY")
+            .env_remove("TEST_GIT_RELEASE");
+        command
+    }
+
+    pub fn starts(&self) -> String {
+        fs::read_to_string(&self.trace).unwrap()
+    }
+
+    pub fn clear(&self) {
+        fs::write(&self.trace, "").unwrap();
+    }
+}
+
+#[cfg(not(windows))]
+const PROBE: &str = r#"#!/bin/sh
+verb=other
+for arg in "$@"; do
+    case "$arg" in
+        version|config|rev-parse|rev-list|update-ref|write-tree|cat-file|read-tree|update-index|ls-files) verb=$arg; break ;;
+    esac
+done
+printf '%s\n' "$verb" >> "$TEST_GIT_STARTS"
+case "$TEST_GIT_MODE" in
+    old) printf 'git version 2.33.0\n'; exit 0 ;;
+    env)
+        if [ "${GIT_DIR+x}${GIT_INDEX_FILE+x}${ORD_AGENT_KEY+x}" != '' ]; then
+            echo 'caller environment leaked to Git' >> "$TEST_GIT_STARTS"
+            exit 43
+        fi ;;
+    unsafe)
+        if [ "$verb" = rev-parse ] && [ "$1" = rev-parse ]; then
+            echo 'fatal: detected dubious ownership' >&2
+            exit 128
+        fi ;;
+    fail)
+        if [ "$verb" = update-ref ]; then
+            printf 'test ref transaction failed\n' >&2
+            exit 42
+        fi ;;
+    pause)
+        if [ "$verb" = update-ref ]; then
+            : > "$TEST_GIT_READY"
+            attempts=0
+            while [ ! -f "$TEST_GIT_RELEASE" ]; do
+                [ "$attempts" -lt 400 ] || exit 44
+                attempts=$((attempts + 1))
+                sleep 0.05
+            done
+            "$TEST_REAL_GIT" "$@"
+            code=$?
+            : > "$TEST_GIT_RELEASE.done"
+            exit "$code"
+        fi ;;
+esac
+exec "$TEST_REAL_GIT" "$@"
+"#;
+
+#[cfg(windows)]
+const PROBE: &str = r#"@echo off
+setlocal
+set "verb=other"
+set "first=%~1"
+:scan
+if "%~1"=="" goto dispatch
+for %%v in (version config rev-parse rev-list update-ref write-tree cat-file read-tree update-index ls-files) do if "%~1"=="%%v" (
+    set "verb=%%v"
+    goto dispatch
+)
+shift
+goto scan
+:dispatch
+>>"%TEST_GIT_STARTS%" echo %verb%
+if "%TEST_GIT_MODE%"=="old" (
+    echo git version 2.33.0
+    exit /b 0
+)
+if "%TEST_GIT_MODE%"=="env" (
+    if defined GIT_DIR goto leak
+    if defined GIT_INDEX_FILE goto leak
+    if defined ORD_AGENT_KEY goto leak
+)
+if "%TEST_GIT_MODE%"=="unsafe" if "%first%"=="rev-parse" (
+    >&2 echo fatal: detected dubious ownership
+    exit /b 128
+)
+if "%verb%"=="update-ref" (
+    if "%TEST_GIT_MODE%"=="fail" (
+        >&2 echo test ref transaction failed
+        exit /b 42
+    )
+    if "%TEST_GIT_MODE%"=="pause" goto pause
+)
+:run
+"%TEST_REAL_GIT%" %*
+exit /b %errorlevel%
+:leak
+>>"%TEST_GIT_STARTS%" echo caller environment leaked to Git
+exit /b 43
+:pause
+type nul >"%TEST_GIT_READY%"
+for /l %%n in (1,1,20) do (
+    if exist "%TEST_GIT_RELEASE%" goto paused_run
+    ping -n 2 127.0.0.1 >nul
+)
+exit /b 44
+:paused_run
+"%TEST_REAL_GIT%" %*
+set code=%errorlevel%
+type nul >"%TEST_GIT_RELEASE%.done"
+exit /b %code%
+"#;

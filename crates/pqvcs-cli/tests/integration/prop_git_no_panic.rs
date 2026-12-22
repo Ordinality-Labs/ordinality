@@ -33,7 +33,7 @@ use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload, SignedHeader, StoredRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::cli_verify::fixture;
+use crate::common::fixture;
 use crate::common::{checked_args, Rng, Sor};
 use crate::git_common::{git, init_git, isolate_git};
 

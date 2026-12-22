@@ -1,6 +1,6 @@
 //! Unit tests for the shared `tests/common` helpers.
 //!
-//! Kept in `cli_integration` so they run once in default workspace runs rather
+//! Kept in `cli_core_integration` so they run once in default workspace runs rather
 //! than being duplicated across `backend_integration` and `fault_integration`.
 
 mod test_dir_tests {

@@ -10,8 +10,8 @@ use pqvcs_kernel::history::{Change, Tree};
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 
+use crate::common::git::{git, init_git, isolate_git};
 use crate::common::Sor;
-use crate::git_common::{git, init_git, isolate_git};
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()

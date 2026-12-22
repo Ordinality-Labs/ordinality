@@ -8,8 +8,10 @@
 
 pub mod fixture;
 pub mod git;
+pub mod lib_fixture;
 pub mod rng;
 
+#[allow(unused_imports)]
 pub use rng::Rng;
 
 use std::ffi::OsStr;
