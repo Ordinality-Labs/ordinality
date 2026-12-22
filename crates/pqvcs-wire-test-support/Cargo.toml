@@ -1,0 +1,10 @@
+[package]
+name = "pqvcs-wire-test-support"
+description = "Dev-only independent byte encoders for pqvcs-wire and pqvcs-server-core tests"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
