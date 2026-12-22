@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use pqvcs_kernel::crypto::Profile;
+use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use super::log::{
@@ -137,9 +138,20 @@ fn path_report(
     crate::git::import::warn_if_git_stale(repo, &idx);
     let mut listing =
         Listing::open_with_presentation(repo, &idx, warn_unreadable_key, presentation)?;
+    path_report_with_listing(repo, &idx, &mut listing, &names, revision, limit)
+}
+
+pub(crate) fn path_report_with_listing<S: ObjectStore>(
+    repo: &Repo,
+    idx: &crate::ops::OpIndex,
+    listing: &mut Listing<'_, S>,
+    names: &[Vec<u8>],
+    revision: Option<&str>,
+    limit: usize,
+) -> Result<String, CliError> {
     let mut out = String::new();
     let mut id = match revision {
-        Some(expr) => revset::resolve(repo, &idx, expr)?,
+        Some(expr) => revset::resolve(repo, idx, expr)?,
         None => match listing.view()? {
             Some(view) => view.working_copy,
             None => return Ok(out),
@@ -149,15 +161,15 @@ fn path_report(
         return Ok(out);
     }
 
-    let style = presentation.style();
+    let style = listing.presentation().style();
     let mut change = listing.change(&id)?;
-    let mut here = tree_path::lookup(repo, &change.tree, &names)?;
+    let mut here = tree_path::lookup(repo, &change.tree, names)?;
     let mut matched = Vec::new();
     loop {
         let parent = match change.parents.first() {
             Some(parent_id) => {
                 let parent = listing.change(parent_id)?;
-                let entry = tree_path::lookup(repo, &parent.tree, &names)?;
+                let entry = tree_path::lookup(repo, &parent.tree, names)?;
                 Some((parent_id.clone(), parent, entry))
             }
             None => None,
@@ -213,7 +225,7 @@ fn path_report(
             super::log::RowDecorations::default(),
             change_u,
             rev_u,
-        );
+        )?;
         let _ = writeln!(out, "{label} {row}");
     }
     if out.is_empty() {

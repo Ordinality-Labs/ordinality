@@ -1,4 +1,7 @@
 use super::*;
+use crate::keys::device_signer;
+use pqvcs_kernel::history::ChangeId;
+use std::io::{BufRead, Cursor};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_kernel::crypto::Profile;
@@ -245,4 +248,501 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let nonce = ChangeId::random().unwrap().render();
+        let path = std::env::temp_dir().join(format!("ord-resolve-unit-{label}-{nonce}"));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn setup_repo_with_conflicts(
+    label: &str,
+    conflicts: Vec<(&[u8], Conflict)>,
+) -> (TempDir, TempDir, crate::test_env::EnvGuard, RunContext) {
+    let work = TempDir::new(label);
+    let keys_dir = TempDir::new(&format!("{label}-keys"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&keys_dir.path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut env = crate::test_env::EnvGuard::new();
+    env.set("PQVCS_KEY_DIR", &keys_dir.path);
+
+    let repo = Repo::init(&work.path, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let key_store = KeyStore::file(keys_dir.path.clone());
+    let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
+
+    let mut flat = BTreeMap::new();
+    for (path, conflict) in conflicts {
+        let cid = repo.store().put(&conflict.encode().unwrap()).unwrap();
+        flat.insert(
+            path.to_vec(),
+            Entry {
+                kind: EntryKind::Conflict,
+                target: cid,
+            },
+        );
+        if let Some(bytes) = conflict::render(repo.store(), &conflict).unwrap() {
+            let full = disk_path(repo.root(), path).unwrap();
+            if let Some(parent) = full.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(full, bytes).unwrap();
+        }
+    }
+    let tree = build_tree(repo.store(), &flat).unwrap();
+    let change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![],
+        predecessors: vec![],
+        tree,
+        description: vec![],
+        time: SystemClock.now(),
+    };
+    let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+    let view = View::new(rev.clone(), vec![]).unwrap();
+    record(&repo, &mut idx, &signer, op_type::INIT, &view, &[rev], None).unwrap();
+    let ctx = RunContext::resolve_from(&work.path, &[], None).unwrap();
+    (work, keys_dir, env, ctx)
+}
+
+fn make_text_conflict(
+    repo: &Repo,
+    origin: ConflictOrigin,
+    cur: &[u8],
+    base: &[u8],
+    oth: &[u8],
+) -> Conflict {
+    let alg = repo.config().hash;
+    let put = |b: &[u8]| store_file(repo.store(), alg, b, &ChunkerParams::default()).unwrap();
+    Conflict {
+        origin,
+        current: ConflictSide::entry(EntryKind::File, put(cur)),
+        base: ConflictSide::entry(EntryKind::File, put(base)),
+        other: ConflictSide::entry(EntryKind::File, put(oth)),
+    }
+}
+
+#[test]
+fn non_tty_fallback_prints_conflict_list_without_reading_stdin() {
+    let work = TempDir::new("non-tty");
+    let keys_dir = TempDir::new("non-tty-keys");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&keys_dir.path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut env = crate::test_env::EnvGuard::new();
+    env.set("PQVCS_KEY_DIR", &keys_dir.path);
+
+    let repo = Repo::init(&work.path, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let c = make_text_conflict(
+        &repo,
+        ConflictOrigin::Merge,
+        b"ours\n",
+        b"base\n",
+        b"theirs\n",
+    );
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let key_store = KeyStore::file(keys_dir.path.clone());
+    let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
+    let cid = repo.store().put(&c.encode().unwrap()).unwrap();
+    let mut flat = BTreeMap::new();
+    flat.insert(
+        b"a.txt".to_vec(),
+        Entry {
+            kind: EntryKind::Conflict,
+            target: cid,
+        },
+    );
+    let tree = build_tree(repo.store(), &flat).unwrap();
+    let change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![],
+        predecessors: vec![],
+        tree,
+        description: vec![],
+        time: SystemClock.now(),
+    };
+    let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+    let view = View::new(rev.clone(), vec![]).unwrap();
+    record(&repo, &mut idx, &signer, op_type::INIT, &view, &[rev], None).unwrap();
+    drop(repo);
+
+    let ctx = RunContext::resolve_from(&work.path, &[], None).unwrap();
+    let mut input = Cursor::new(b"" as &[u8]);
+    let mut output = Vec::new();
+    resolve_interactive_in(&ctx, false, &[], &mut input, &mut output, false).unwrap();
+
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.contains("a.txt [text, merge]"), "{text}");
+    assert!(text.contains("hunks:   1 conflicting hunk"), "{text}");
+    assert!(text.contains("ours:"), "{text}");
+}
+
+#[test]
+fn wizard_tty_handles_preview_take_skip_quit_and_origin_labels() {
+    let (work, _keys, _env, ctx) = setup_repo_with_conflicts("wizard-flow", vec![]);
+    let repo = Repo::open(&work.path, LockMode::Write).unwrap();
+    let c_merge = make_text_conflict(
+        &repo,
+        ConflictOrigin::Merge,
+        b"ours_a\n",
+        b"base_a\n",
+        b"theirs_a\n",
+    );
+    let c_undo = make_text_conflict(
+        &repo,
+        ConflictOrigin::UndoRun,
+        b"cur_b\n",
+        b"after_b\n",
+        b"before_b\n",
+    );
+    let c_skip = make_text_conflict(
+        &repo,
+        ConflictOrigin::Rebase,
+        b"ours_c\n",
+        b"base_c\n",
+        b"theirs_c\n",
+    );
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let key_store = KeyStore::device_default().unwrap();
+    let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
+    let mut flat = BTreeMap::new();
+    for (name, c) in [
+        (b"a.txt".as_slice(), c_merge),
+        (b"b.txt".as_slice(), c_undo),
+        (b"c.txt".as_slice(), c_skip),
+    ] {
+        let cid = repo.store().put(&c.encode().unwrap()).unwrap();
+        flat.insert(
+            name.to_vec(),
+            Entry {
+                kind: EntryKind::Conflict,
+                target: cid,
+            },
+        );
+        let bytes = conflict::render(repo.store(), &c).unwrap().unwrap();
+        fs::write(work.path.join(std::str::from_utf8(name).unwrap()), bytes).unwrap();
+    }
+    let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
+    let tree = build_tree(repo.store(), &flat).unwrap();
+    let change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![],
+        predecessors: vec![],
+        tree: tree.clone(),
+        description: vec![],
+        time: SystemClock.now(),
+    };
+    let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+    let view = View::new(rev.clone(), vec![]).unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::RESTORE,
+        &view,
+        &[rev],
+        None,
+    )
+    .unwrap();
+    checkout::checkout(&repo, &mut idx, &signer, &empty_tree, &tree).unwrap();
+    drop(repo);
+
+    // On a.txt: preview ('p'), then take ours ('o').
+    // On b.txt: take current ('c').
+    // On c.txt: skip ('s').
+    let mut input = Cursor::new(b"p\no\nc\ns\n" as &[u8]);
+    let mut output = Vec::new();
+    resolve_interactive_in(&ctx, false, &[], &mut input, &mut output, true).unwrap();
+
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.contains("<<<<<<< ours\n"), "{text}");
+    assert!(text.contains("resolved a.txt (took ours)"), "{text}");
+    assert!(text.contains("o=ours, b=base, t=theirs"), "{text}");
+    assert!(text.contains("c=current, a=after, t=before"), "{text}");
+    assert!(text.contains("resolved b.txt (took current)"), "{text}");
+    assert!(text.contains("skipped c.txt"), "{text}");
+
+    assert_eq!(fs::read(work.path.join("a.txt")).unwrap(), b"ours_a\n");
+    assert_eq!(fs::read(work.path.join("b.txt")).unwrap(), b"cur_b\n");
+}
+
+/// Custom `BufRead` that invokes a callback right when the wizard prompts
+/// for input, proving the repository lock is NOT held while prompting.
+struct HookedReader<F> {
+    inner: Cursor<Vec<u8>>,
+    on_read: Option<F>,
+}
+
+impl<F: FnOnce()> io::Read for HookedReader<F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl<F: FnOnce()> BufRead for HookedReader<F> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if let Some(cb) = self.on_read.take() {
+            cb();
+        }
+        self.inner.fill_buf()
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.inner.consume(amt);
+    }
+}
+
+#[test]
+fn wizard_releases_lock_during_prompt_and_detects_concurrent_conflict_change() {
+    let (work, _keys, _env, ctx) = setup_repo_with_conflicts("wizard-lock", vec![]);
+    let repo = Repo::open(&work.path, LockMode::Write).unwrap();
+    let c1 = make_text_conflict(
+        &repo,
+        ConflictOrigin::Merge,
+        b"ours1\n",
+        b"base1\n",
+        b"theirs1\n",
+    );
+    let c2 = make_text_conflict(
+        &repo,
+        ConflictOrigin::Merge,
+        b"ours2\n",
+        b"base2\n",
+        b"theirs2\n",
+    );
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let key_store = KeyStore::device_default().unwrap();
+    let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
+    let cid1 = repo.store().put(&c1.encode().unwrap()).unwrap();
+    let cid2 = repo.store().put(&c2.encode().unwrap()).unwrap();
+
+    let mut flat = BTreeMap::new();
+    flat.insert(
+        b"race.txt".to_vec(),
+        Entry {
+            kind: EntryKind::Conflict,
+            target: cid1,
+        },
+    );
+    let tree = build_tree(repo.store(), &flat).unwrap();
+    let change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![],
+        predecessors: vec![],
+        tree,
+        description: vec![],
+        time: SystemClock.now(),
+    };
+    let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+    let view = View::new(rev.clone(), vec![]).unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::RESTORE,
+        &view,
+        &[rev],
+        None,
+    )
+    .unwrap();
+    drop(repo);
+
+    // While blocked at the wizard prompt, acquire LockMode::Write (proving
+    // no lock is held) and replace `race.txt` with a different conflict ID.
+    let repo_path = work.path.clone();
+    let mut reader = HookedReader {
+        inner: Cursor::new(b"o\n".to_vec()),
+        on_read: Some(move || {
+            let repo = Repo::open(&repo_path, LockMode::Write)
+                .expect("LockMode::Write must succeed while wizard is prompting");
+            let (mut idx, _) = OpIndex::open(&repo).unwrap();
+            let ks = KeyStore::device_default().unwrap();
+            let signer = current_signer(&repo, &ks, SystemClock.now()).unwrap();
+            let mut flat = BTreeMap::new();
+            flat.insert(
+                b"race.txt".to_vec(),
+                Entry {
+                    kind: EntryKind::Conflict,
+                    target: cid2,
+                },
+            );
+            let tree = build_tree(repo.store(), &flat).unwrap();
+            let change = Change {
+                id: ChangeId::random().unwrap(),
+                parents: vec![],
+                predecessors: vec![],
+                tree,
+                description: vec![],
+                time: SystemClock.now(),
+            };
+            let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+            let view = View::new(rev.clone(), vec![]).unwrap();
+            record(
+                &repo,
+                &mut idx,
+                &signer,
+                op_type::RESTORE,
+                &view,
+                &[rev],
+                None,
+            )
+            .unwrap();
+        }),
+    };
+
+    let mut output = Vec::new();
+    let err = resolve_interactive_in(&ctx, false, &[], &mut reader, &mut output, true).unwrap_err();
+    assert!(
+        err.to_string().contains("conflict changed"),
+        "expected concurrent conflict change error, got: {err}"
+    );
+}
+
+#[test]
+fn disambiguate_tool_arg_handles_implicit_and_explicit_forms() {
+    let (t, p) = disambiguate_tool_arg("", false, &[PathBuf::from("a.txt")]);
+    assert_eq!(t, None);
+    assert_eq!(p, vec![PathBuf::from("a.txt")]);
+
+    let (t, p) = disambiguate_tool_arg("a.txt", false, &[]);
+    assert_eq!(t, None);
+    assert_eq!(p, vec![PathBuf::from("a.txt")]);
+
+    let (t, p) = disambiguate_tool_arg("meld", false, &[PathBuf::from("a.txt")]);
+    assert_eq!(t, Some("meld"));
+    assert_eq!(p, vec![PathBuf::from("a.txt")]);
+
+    let (t, p) = disambiguate_tool_arg("unknown_name", false, &[PathBuf::from("a.txt")]);
+    assert_eq!(t, Some("unknown_name"));
+    assert_eq!(p, vec![PathBuf::from("a.txt")]);
+
+    let (t, p) = disambiguate_tool_arg("", true, &[]);
+    assert_eq!(t, None);
+    assert!(p.is_empty());
+}
+
+#[test]
+fn wizard_tty_handles_base_theirs_mark_resolved_and_quit() {
+    let (work, _keys, _env, ctx) = setup_repo_with_conflicts("wizard-all-actions", vec![]);
+    let repo = Repo::open(&work.path, LockMode::Write).unwrap();
+    let c_a = make_text_conflict(
+        &repo,
+        ConflictOrigin::Merge,
+        b"ours_a\n",
+        b"base_a\n",
+        b"theirs_a\n",
+    );
+    let c_b = make_text_conflict(
+        &repo,
+        ConflictOrigin::Merge,
+        b"ours_b\n",
+        b"base_b\n",
+        b"theirs_b\n",
+    );
+    let c_c = make_text_conflict(
+        &repo,
+        ConflictOrigin::Merge,
+        b"ours_c\n",
+        b"base_c\n",
+        b"theirs_c\n",
+    );
+    let c_d = make_text_conflict(
+        &repo,
+        ConflictOrigin::Merge,
+        b"ours_d\n",
+        b"base_d\n",
+        b"theirs_d\n",
+    );
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let key_store = KeyStore::device_default().unwrap();
+    let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
+    let mut flat = BTreeMap::new();
+    for (name, c) in [
+        (b"a.txt".as_slice(), c_a),
+        (b"b.txt".as_slice(), c_b),
+        (b"c.txt".as_slice(), c_c),
+        (b"d.txt".as_slice(), c_d),
+    ] {
+        let cid = repo.store().put(&c.encode().unwrap()).unwrap();
+        flat.insert(
+            name.to_vec(),
+            Entry {
+                kind: EntryKind::Conflict,
+                target: cid,
+            },
+        );
+    }
+    let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
+    let tree = build_tree(repo.store(), &flat).unwrap();
+    let change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![],
+        predecessors: vec![],
+        tree: tree.clone(),
+        description: vec![],
+        time: SystemClock.now(),
+    };
+    let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+    let view = View::new(rev.clone(), vec![]).unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::RESTORE,
+        &view,
+        &[rev],
+        None,
+    )
+    .unwrap();
+    checkout::checkout(&repo, &mut idx, &signer, &empty_tree, &tree).unwrap();
+    drop(repo);
+
+    // Cleanly edit c.txt on disk so `r` (mark-resolved) succeeds on it.
+    fs::write(work.path.join("c.txt"), b"manual_c\n").unwrap();
+
+    // a.txt -> 'b' (base)
+    // b.txt -> 't' (theirs)
+    // c.txt -> 'r' (mark-resolved)
+    // d.txt -> 'q' (quit safely)
+    let mut input = Cursor::new(b"b\nt\nr\nq\n" as &[u8]);
+    let mut output = Vec::new();
+    resolve_interactive_in(&ctx, false, &[], &mut input, &mut output, true).unwrap();
+
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.contains("resolved a.txt (took base)"), "{text}");
+    assert!(text.contains("resolved b.txt (took theirs)"), "{text}");
+    assert!(text.contains("resolved c.txt (marked resolved)"), "{text}");
+    assert!(text.contains("quit: 3 resolved, 0 skipped"), "{text}");
+
+    assert_eq!(fs::read(work.path.join("a.txt")).unwrap(), b"base_a\n");
+    assert_eq!(fs::read(work.path.join("b.txt")).unwrap(), b"theirs_b\n");
+    assert_eq!(fs::read(work.path.join("c.txt")).unwrap(), b"manual_c\n");
+
+    // d.txt must still be conflicted after quitting safely.
+    let repo = Repo::open(&work.path, LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let wc = load_working_copy(&repo, &idx).unwrap();
+    assert_eq!(
+        wc.flat.get(b"d.txt".as_slice()).map(|e| e.kind),
+        Some(EntryKind::Conflict)
+    );
 }
