@@ -200,6 +200,14 @@ impl Attributes {
         &self.tree_files
     }
 
+    /// Reports whether subtrees exported/imported under `other` can be reused
+    /// unchanged under `self`.
+    pub fn reusable_with(&self, other: &Self) -> bool {
+        other.tree_files() == self.tree_files()
+            && !self.has_delegated_rules()
+            && !other.has_delegated_rules()
+    }
+
     /// Reports whether any loaded rule or macro can activate a delegated Git
     /// conversion attribute (`filter`, `ident`, or `working-tree-encoding`).
     pub fn has_delegated_rules(&self) -> bool {
