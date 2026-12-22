@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::ChangeId;
@@ -347,6 +348,10 @@ pub struct NewCommit {
     pub change_id: ChangeId,
     /// The Change description, copied verbatim as the commit message.
     pub message: Vec<u8>,
+    /// Optional signer Key_ID to append as an advisory `Ord-Signer` Git trailer.
+    pub ord_signer: Option<KeyId>,
+    /// Optional agent run ID to append as an advisory `Ord-Agent-Run` Git trailer.
+    pub ord_agent_run: Option<Vec<u8>>,
 }
 
 impl GitTreeEntry {
@@ -451,8 +456,111 @@ pub fn commit_body(commit: &NewCommit) -> Result<Vec<u8>, CliError> {
         body.extend_from_slice(date.as_bytes());
     }
     body.extend_from_slice(format!("sor-change {}\n\n", commit.change_id.render()).as_bytes());
-    body.extend_from_slice(&commit.message);
+    append_message_with_trailers(
+        &mut body,
+        &commit.message,
+        commit.ord_signer,
+        commit.ord_agent_run.as_deref(),
+    );
     Ok(body)
+}
+
+/// Returns whether `line` (without trailing newline) has the syntax of a Git
+/// trailer (`Token: value`, where `Token` is ASCII alphanumeric or `-`).
+fn is_git_trailer_line(line: &[u8]) -> bool {
+    let Some(colon) = line.iter().position(|&b| b == b':') else {
+        return false;
+    };
+    let Some(token) = line.get(..colon) else {
+        return false;
+    };
+    let Some(rest) = line.get(colon.saturating_add(1)..) else {
+        return false;
+    };
+    !token.is_empty()
+        && token
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'-')
+        && rest.starts_with(b" ")
+}
+
+/// Appends `message` to `body`, adding advisory `Ord-Signer` and
+/// `Ord-Agent-Run` Git trailers when present using standard Git trailer
+/// spacing without duplicating trailers already present in a trailing block.
+///
+/// When both `ord_signer` and `ord_agent_run` are `None`, `message` is copied
+/// byte-for-byte unchanged.
+fn append_message_with_trailers(
+    body: &mut Vec<u8>,
+    message: &[u8],
+    ord_signer: Option<KeyId>,
+    ord_agent_run: Option<&[u8]>,
+) {
+    let mut wanted: Vec<Vec<u8>> = Vec::new();
+    if let Some(signer) = ord_signer {
+        wanted.push(format!("Ord-Signer: {}", hex::encode(signer.as_bytes())).into_bytes());
+    }
+    if let Some(run) = ord_agent_run {
+        wanted.push(format!("Ord-Agent-Run: {}", hex::encode(run)).into_bytes());
+    }
+    if wanted.is_empty() {
+        body.extend_from_slice(message);
+        return;
+    }
+
+    // Strip trailing LF/CR bytes only to inspect the final paragraph.
+    let trimmed_end = message
+        .iter()
+        .rposition(|&b| b != b'\n' && b != b'\r')
+        .map_or(0, |idx| idx.saturating_add(1));
+    let trimmed = message.get(..trimmed_end).unwrap_or(&[]);
+
+    if trimmed.is_empty() {
+        for trailer in &wanted {
+            body.extend_from_slice(trailer);
+            body.push(b'\n');
+        }
+        return;
+    }
+
+    // Find the last paragraph (lines after the last blank line).
+    let last_para_start = trimmed
+        .windows(2)
+        .rposition(|w| w == b"\n\n")
+        .map_or(0, |pos| pos.saturating_add(2));
+    let last_para = trimmed.get(last_para_start..).unwrap_or(trimmed);
+    let para_lines: Vec<&[u8]> = last_para
+        .split(|&b| b == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .collect();
+    let ends_with_trailers =
+        !para_lines.is_empty() && para_lines.iter().all(|line| is_git_trailer_line(line));
+
+    let missing: Vec<&[u8]> = if ends_with_trailers {
+        wanted
+            .iter()
+            .map(Vec::as_slice)
+            .filter(|trailer| !para_lines.contains(trailer))
+            .collect()
+    } else {
+        wanted.iter().map(Vec::as_slice).collect()
+    };
+
+    if missing.is_empty() {
+        body.extend_from_slice(message);
+        return;
+    }
+
+    body.extend_from_slice(trimmed);
+    if ends_with_trailers {
+        body.push(b'\n');
+    } else {
+        body.extend_from_slice(b"\n\n");
+    }
+    for trailer in missing {
+        body.extend_from_slice(trailer);
+        body.push(b'\n');
+    }
 }
 
 #[cfg(test)]
