@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-ActiveUnitsFile <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-ActiveUnitsFile <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -9,6 +9,8 @@
 #                 tests on every check; checkpoint tasks use the full run.
 #                 Also runs at most 16 cases per property test (PROPTEST_CASES),
 #                 since Linux CI runs the full counts on every PR.
+#   -Worker       local static checks plus targeted nextest runs with
+#                 PROPTEST_CASES=16, not full CI (counterpart of check.sh --worker).
 #   -CiBuild      build the workspace nextest archive at -ArchiveFile for
 #                 Windows CI shards (or the FaultTests archive when combined
 #                 with -CiLane FaultTests).
@@ -34,6 +36,7 @@
 param(
     [string]$Features = "",
     [switch]$Quick,
+    [switch]$Worker,
     [switch]$CiBuild,
     [switch]$CiStatic,
     [ValidateSet("", "FaultTests", "NoDefaultTests", "E5")]
@@ -43,7 +46,9 @@ param(
     [ValidateRange(1, [int]::MaxValue)]
     [int]$CiShardCount = 4,
     [string]$ArchiveFile = "",
-    [string]$ActiveUnitsFile = ""
+    [string]$ActiveUnitsFile = "",
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$WorkerArgs = @()
 )
 
 $isFaultBuild = ($CiBuild -and $CiLane -eq "FaultTests")
@@ -64,6 +69,13 @@ if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
 }
 if ($Quick -and ($CiBuild -or $CiStatic -or $CiLane -ne "")) {
     throw "-Quick cannot be used with -CiBuild, -CiStatic, or -CiLane."
+}
+if ($Worker -and ($Quick -or $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0)) {
+    throw "-Worker cannot be combined with other mode flags."
+}
+if ($Worker -and ($WorkerArgs.Count -eq 0 -or -not (Get-Command cargo-nextest -ErrorAction SilentlyContinue))) {
+    [Console]::Error.WriteLine("Worker checks require cargo-nextest and explicit test arguments (e.g. -p pqvcs-cli -E 'test(prop_verify)').")
+    exit 2
 }
 if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
     throw "-ArchiveFile requires -CiBuild (optionally with -CiLane FaultTests) or -CiShard <1-N> (optionally with -CiLane FaultTests and -CiShardCount <N>)."
@@ -251,7 +263,7 @@ function Test-SccacheLive([string]$ExePath) {
 }
 
 try {
-    if ($Quick -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "16" }
+    if (($Quick -or $Worker) -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "16" }
     if ($env:CI -and $null -eq $originalIncremental) { $env:CARGO_INCREMENTAL = "0" }
 
     # Put Git's real binary first on PATH. The Git\cmd launcher starts a second
@@ -449,6 +461,9 @@ try {
     }
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
+        if ($Worker) {
+            return ($name -in @("Format", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
+        }
         if (-not $isCiMode) {
             if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab")) {
                 return $false
@@ -815,6 +830,18 @@ try {
     if (Test-StepEnabled "ClippyNoDefault") {
         Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings }
     }
+    if ($Worker) {
+        Step-TestRun "worker: targeted nextest" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @WorkerArgs }
+        $pythonCommand = Resolve-PythonCommand "scripts/automation/review_check.py"
+        $review = (& $pythonCommand scripts/automation/review_check.py | Out-String).Trim()
+        if ($review) {
+            Write-Host $review
+            Step-TestRun "worker: M4 binding, retry and durability regressions" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-server-core -p pqvcs-server-sim --lib --test integration -E 'test(/^proof_composition::tests::(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)' }
+        }
+        Write-Host "Worker checks passed (targeted tests only; full CI still required)." -ForegroundColor Green
+        exit 0
+    }
+
     function Invoke-BinaryConformanceSuites {
         $pythonCommand = Resolve-PythonCommand "the binary-dependent M8 conformance tests"
         $hadReplayBin = Test-Path Env:ORD_M8_REPLAY_BIN
