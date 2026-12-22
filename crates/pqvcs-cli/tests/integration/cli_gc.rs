@@ -12,7 +12,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::Sor;
+use crate::common::OrdHarness;
 
 fn dir_usage(root: &Path) -> (u64, u64) {
     let mut bytes = 0u64;
@@ -64,7 +64,7 @@ fn assert_ok(out: &std::process::Output, label: &str) {
 
 #[test]
 fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
-    let sor = Sor::new("gc-baseline-21-saves");
+    let sor = OrdHarness::new("gc-baseline-21-saves");
     assert_ok(&sor.run(["init"]), "init");
 
     // Create a ~400 KiB working tree across 20 source-like files (~20 KiB each).
@@ -140,7 +140,7 @@ fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
 
 #[test]
 fn gc_handles_files_below_and_above_chunk_threshold() {
-    let sor = Sor::new("gc-chunk-threshold");
+    let sor = OrdHarness::new("gc-chunk-threshold");
     assert_ok(&sor.run(["init"]), "init");
     // Allow untracked files larger than 1 MiB to be snapshotted.
     assert_ok(
@@ -177,7 +177,7 @@ fn gc_handles_files_below_and_above_chunk_threshold() {
 
 #[test]
 fn gc_dry_run_uses_read_lock_and_modifies_zero_files() {
-    let sor = Sor::new("gc-dry-run");
+    let sor = OrdHarness::new("gc-dry-run");
     assert_ok(&sor.run(["init"]), "init");
     fs::write(sor.work().join("a.txt"), b"hello dry run\n".repeat(128)).unwrap();
     assert_ok(&sor.run(["save", "-m", "initial"]), "save");
@@ -219,7 +219,7 @@ fn gc_dry_run_uses_read_lock_and_modifies_zero_files() {
 
 #[test]
 fn gc_cleans_stale_temps_unreachable_objects_and_aged_discarded_sidecars() {
-    let sor = Sor::new("gc-cleanup");
+    let sor = OrdHarness::new("gc-cleanup");
     assert_ok(&sor.run(["init"]), "init");
     fs::write(sor.work().join("keep.txt"), b"keep me\n".repeat(64)).unwrap();
     assert_ok(&sor.run(["save", "-m", "keep"]), "save");
@@ -270,7 +270,7 @@ fn gc_cleans_stale_temps_unreachable_objects_and_aged_discarded_sidecars() {
 
 #[test]
 fn status_on_clean_working_copy_does_not_rewrite_wc_state() {
-    let sor = Sor::new("status-clean-wc-state");
+    let sor = OrdHarness::new("status-clean-wc-state");
     assert_ok(&sor.run(["init"]), "init");
     fs::write(sor.work().join("hello.txt"), b"hello world\n").unwrap();
     assert_ok(&sor.run(["save", "-m", "initial"]), "save");
