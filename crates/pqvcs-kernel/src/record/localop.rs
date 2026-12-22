@@ -122,6 +122,8 @@ pub mod op_type {
     pub const MERGE: u64 = 14;
     /// 15: `ord duplicate`.
     pub const DUPLICATE: u64 = 15;
+    /// 16: `ord tag`.
+    pub const TAG: u64 = 16;
 }
 
 /// The Op_ID of `op`: `alg` applied to its signed payload only, written as an
