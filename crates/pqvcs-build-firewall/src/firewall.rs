@@ -294,8 +294,10 @@ fn read_string(path: &Path, max_bytes: u64) -> Result<String, FirewallError> {
     })
 }
 
+const DEV_ONLY_CRATES: [&str; 2] = ["pqvcs-server-sim", "pqvcs-wire-test-utils"];
+
 fn is_source_scan_target(name: &str) -> bool {
-    is_production_scan_target(name) || name == "pqvcs-server-sim"
+    is_production_scan_target(name) || DEV_ONLY_CRATES.contains(&name)
 }
 
 fn load_sources(metadata: &Metadata) -> Result<Vec<SourceFile>, FirewallError> {
@@ -1209,7 +1211,7 @@ fn check_test_doubles(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violat
 
 fn check_server_sim(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
     let mut out = Vec::new();
-    for dev_only_name in ["pqvcs-server-sim", "pqvcs-wire-test-utils"] {
+    for dev_only_name in DEV_ONLY_CRATES {
         let Some(dev_only) = workspace_package(metadata, dev_only_name) else {
             continue;
         };
