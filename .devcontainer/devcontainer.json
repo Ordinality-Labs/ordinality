@@ -1,0 +1,9 @@
+{
+  "name": "Ordinality Evaluation (Early Developer Preview)",
+  "build": {
+    "dockerfile": "../Dockerfile",
+    "context": ".."
+  },
+  "remoteUser": "dev",
+  "postCreateCommand": "ord version --json"
+}

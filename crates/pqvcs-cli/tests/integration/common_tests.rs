@@ -5,6 +5,7 @@
 
 mod test_dir_tests {
     use std::ffi::OsStr;
+    use std::num::NonZeroUsize;
     #[cfg(target_os = "linux")]
     use std::path::Path;
 
@@ -12,8 +13,49 @@ mod test_dir_tests {
     use crate::common::disk_tmp_requested;
     use crate::common::{
         disk_tmp_disabled, shard_indices, shard_indices_with_offset, shard_offset, shard_range,
-        shard_range_with_offset, Sor, TestDir, SHARDED_PROPERTY_SCHEDULE,
+        shard_range_with_offset, workers_from, Sor, TestDir, SHARDED_PROPERTY_SCHEDULE,
     };
+
+    #[test]
+    fn workers_from_defaults_to_one_under_nextest_and_respects_overrides() {
+        let four = NonZeroUsize::new(4);
+        let sixteen = NonZeroUsize::new(16);
+
+        // Under NEXTEST with no valid ORD_TEST_WORKERS override, use 1 worker.
+        assert_eq!(workers_from(None, Some(OsStr::new("1")), four), 1);
+        assert_eq!(workers_from(None, Some(OsStr::new("1")), sixteen), 1);
+        assert_eq!(workers_from(None, Some(OsStr::new("1")), None), 1);
+        assert_eq!(
+            workers_from(Some(OsStr::new("")), Some(OsStr::new("1")), four),
+            1
+        );
+        assert_eq!(
+            workers_from(Some(OsStr::new("0")), Some(OsStr::new("1")), four),
+            1
+        );
+        assert_eq!(
+            workers_from(Some(OsStr::new("invalid")), Some(OsStr::new("1")), four),
+            1
+        );
+
+        // ORD_TEST_WORKERS overrides both nextest and non-nextest defaults.
+        assert_eq!(
+            workers_from(Some(OsStr::new("3")), Some(OsStr::new("1")), four),
+            3
+        );
+        assert_eq!(
+            workers_from(Some(OsStr::new(" 6 ")), Some(OsStr::new("1")), four),
+            6
+        );
+        assert_eq!(workers_from(Some(OsStr::new("12")), None, four), 12);
+
+        // Outside nextest (unset or empty NEXTEST), cap available parallelism at 8.
+        assert_eq!(workers_from(None, None, four), 4);
+        assert_eq!(workers_from(None, Some(OsStr::new("")), four), 4);
+        assert_eq!(workers_from(None, None, sixteen), 8);
+        assert_eq!(workers_from(None, None, NonZeroUsize::new(1)), 1);
+        assert_eq!(workers_from(None, None, None), 4);
+    }
 
     #[test]
     fn disk_tmp_override_parses_truthy_and_falsy_values() {
@@ -188,16 +230,22 @@ mod test_dir_tests {
     }
 
     #[test]
-    fn shard_range_with_offset_rotates_remainder_without_drops_or_duplicates() {
+    fn shard_range_with_offset_rotates_remainder_and_preserves_contiguous_seed_modes() {
         for shards in [4usize, 8] {
-            for offset in [0usize, 1, 2, 4, 5, 7, 11] {
+            for offset in [0usize, 1, 2, 4, 5, 6, 7, 11] {
                 for total in [0u32, 1, 3, 4, 8, 10, 100, 256] {
                     let mut combined = Vec::new();
-                    for shard in 0..shards {
+                    let mut prev_end = 0u64;
+                    for step in 0..shards {
+                        let shard = (offset + step) % shards;
                         let range = shard_range_with_offset(total, shard, shards, offset);
+                        assert_eq!(
+                            range.start, prev_end,
+                            "non-contiguous shard {shard} (step {step}) for shards={shards}, offset={offset}, total={total}"
+                        );
+                        prev_end = range.end;
                         combined.extend(range);
                     }
-                    combined.sort_unstable();
                     let expected: Vec<u64> = (0..u64::from(total)).collect();
                     assert_eq!(
                         combined, expected,
@@ -206,20 +254,32 @@ mod test_dir_tests {
                 }
             }
         }
-        // Rotating by offset 2 puts the 13-case remainder on shards 2..5 and
-        // preserves every seed % 8 and seed % 2 mode inside every shard.
-        for shard in 0..8 {
-            let range = shard_range_with_offset(100, shard, 8, 2);
-            let expected_len = if (2..6).contains(&shard) { 13 } else { 12 };
-            assert_eq!(range.clone().count(), expected_len, "shard={shard}");
-            let mut seen_mod8 = [false; 8];
-            let mut seen_mod2 = [false; 2];
-            for seed in range {
-                seen_mod8[(seed % 8) as usize] = true;
-                seen_mod2[(seed % 2) as usize] = true;
+        // Verify remainder rotation and contiguous seed residues for 100 cases across 8 shards.
+        for offset in [0usize, 2, 4, 6] {
+            for shard in 0..8 {
+                let range = shard_range_with_offset(100, shard, 8, offset);
+                let rotated = (shard + 8 - (offset % 8)) % 8;
+                let expected_len = if rotated < 4 { 13 } else { 12 };
+                assert_eq!(
+                    range.clone().count(),
+                    expected_len,
+                    "offset={offset}, shard={shard}"
+                );
+                let mut seen_mod8 = [false; 8];
+                let mut seen_mod2 = [false; 2];
+                for seed in range {
+                    seen_mod8[(seed % 8) as usize] = true;
+                    seen_mod2[(seed % 2) as usize] = true;
+                }
+                assert!(
+                    seen_mod8.into_iter().all(|seen| seen),
+                    "offset={offset}, shard={shard} missed a seed % 8 mutation mode"
+                );
+                assert!(
+                    seen_mod2.into_iter().all(|seen| seen),
+                    "offset={offset}, shard={shard} missed a seed % 2 mode"
+                );
             }
-            assert!(seen_mod8.into_iter().all(|seen| seen));
-            assert!(seen_mod2.into_iter().all(|seen| seen));
         }
     }
 

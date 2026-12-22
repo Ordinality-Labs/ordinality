@@ -202,6 +202,73 @@ class WindowsShardPartitionTest(unittest.TestCase):
                 self.assertNotIn("skipped::not_matched", f)
                 self.assertNotIn("ignored::case", f)
 
+    def test_cli_preflight_json_is_scoped_to_selected_shard_tests(self) -> None:
+        list_payload = {
+            "rust-suites": {
+                "pqvcs-build-firewall::pqvcs-build-firewall": {
+                    "status": "listed",
+                    "package-name": "pqvcs-build-firewall",
+                    "binary-id": "pqvcs-build-firewall",
+                    "testcases": {
+                        "tests::firewall_case": {"filter-match": {"status": "matches"}},
+                    },
+                },
+                "pqvcs-server-sim::integration": {
+                    "status": "listed",
+                    "package-name": "pqvcs-server-sim",
+                    "binary-id": "pqvcs-server-sim::integration",
+                    "testcases": {
+                        "m6_journey::flow_a": {"filter-match": {"status": "matches"}},
+                        "other::unrelated": {"filter-match": {"status": "matches"}},
+                    },
+                },
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            list_path = tmp_dir / "list.json"
+            list_path.write_text(json.dumps(list_payload), encoding="utf-8")
+
+            offline_metadata_shards = 0
+            m7_probe_shards = 0
+            for shard in range(1, 9):
+                out_path = tmp_dir / f"shard-{shard}.toml"
+                preflight_path = tmp_dir / f"preflight-{shard}.json"
+                subprocess.run(
+                    [
+                        sys.executable,
+                        "-S",
+                        str(SCRIPT),
+                        "--list-json",
+                        str(list_path),
+                        "--weights",
+                        str(WEIGHTS),
+                        "--shard",
+                        str(shard),
+                        "--shard-count",
+                        "8",
+                        "--sharded-property-filter",
+                        f"test(/_shard_{shard - 1}$/)",
+                        "--base-config",
+                        str(NEXTEST_CONFIG),
+                        "--output",
+                        str(out_path),
+                        "--preflight-json",
+                        str(preflight_path),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                preflight = json.loads(preflight_path.read_text(encoding="utf-8"))
+                if preflight["needs_offline_metadata"]:
+                    offline_metadata_shards += 1
+                if preflight["needs_m7_offline_probe"]:
+                    m7_probe_shards += 1
+
+            self.assertEqual(offline_metadata_shards, 1)
+            self.assertEqual(m7_probe_shards, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

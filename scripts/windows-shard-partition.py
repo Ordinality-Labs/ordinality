@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -217,6 +218,47 @@ def render_combined_nextest_config(
     return base_config_text + profile_block
 
 
+M7_OFFLINE_TEST_RE = re.compile(r"(^|::)(m6_export|m6_journey|m6_pilot)(::|_|$)")
+
+
+def compute_shard_preflight_requirements(
+    list_data: dict[str, Any],
+    shard_tests: list[tuple[str, str]],
+) -> dict[str, bool]:
+    """Computes archive-shard preflight flags from the tests assigned to this shard."""
+    binary_to_package: dict[str, str] = {}
+    rust_suites = list_data.get("rust-suites")
+    if isinstance(rust_suites, dict):
+        for suite_name, suite in rust_suites.items():
+            if not isinstance(suite, dict):
+                continue
+            binary_id = str(suite.get("binary-id") or suite_name)
+            package_name = str(suite.get("package-name") or "")
+            binary_to_package[binary_id] = package_name
+
+    needs_offline_metadata = False
+    needs_m7_offline_probe = False
+    for binary_id, test_name in shard_tests:
+        package_name = binary_to_package.get(binary_id, "")
+        if (
+            package_name == "pqvcs-build-firewall"
+            or binary_id == "pqvcs-build-firewall"
+            or binary_id.startswith("pqvcs-build-firewall::")
+        ):
+            needs_offline_metadata = True
+        if (
+            package_name == "pqvcs-server-sim"
+            or binary_id == "pqvcs-server-sim"
+            or binary_id.startswith("pqvcs-server-sim::")
+        ) and M7_OFFLINE_TEST_RE.search(test_name):
+            needs_m7_offline_probe = True
+
+    return {
+        "needs_offline_metadata": needs_offline_metadata,
+        "needs_m7_offline_probe": needs_m7_offline_probe,
+    }
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Generate a deterministic LPT-balanced Windows CI nextest shard config."
@@ -262,6 +304,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         type=Path,
         help="Output path for the generated combined nextest TOML config.",
     )
+    parser.add_argument(
+        "--preflight-json",
+        required=False,
+        type=Path,
+        help="Optional output path for JSON shard preflight requirements.",
+    )
     return parser.parse_args(argv)
 
 
@@ -284,6 +332,11 @@ def main(argv: list[str] | None = None) -> int:
         base_config_text, args.sharded_property_filter, selected_tests
     )
     args.output.write_text(rendered, encoding="utf-8", newline="\n")
+    if args.preflight_json is not None:
+        preflight = compute_shard_preflight_requirements(list_data, selected_tests)
+        args.preflight_json.write_text(
+            json.dumps(preflight, indent=2) + "\n", encoding="utf-8", newline="\n"
+        )
 
     min_load = min(loads) if loads else 0.0
     max_load = max(loads) if loads else 0.0

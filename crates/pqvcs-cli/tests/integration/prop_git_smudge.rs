@@ -22,7 +22,7 @@ use proptest::prelude::*;
 
 use crate::common::git::{sync_records, AutoCrlfSpec, EolSpec};
 use crate::common::{self, checked_action, join, Sor};
-use crate::git_common::{init_git, isolate_git};
+use crate::git_common::{git_executable, init_git, isolate_git};
 
 const CASES: u32 = 100;
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
@@ -313,7 +313,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     command.current_dir(dir).args(args);
     isolate_git(&mut command, sor);
     command.output().expect("run Git in the scratch repository")

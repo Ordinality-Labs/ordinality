@@ -449,7 +449,7 @@ fn rescue_order_child() {
             "-t",
             "-z",
         ];
-        let output = std::process::Command::new("git")
+        let output = std::process::Command::new(crate::git_common::git_executable())
             .args(args)
             .output()
             .unwrap();
@@ -486,6 +486,7 @@ fn rescue_order_child() {
             message: Some(SAVE_ADVANCE[2].to_owned()),
             include: vec![],
             allow_empty: false,
+            no_verify: false,
         },
         &ctx,
     );

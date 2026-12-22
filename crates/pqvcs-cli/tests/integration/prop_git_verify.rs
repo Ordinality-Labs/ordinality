@@ -46,7 +46,7 @@ use proptest::test_runner::{RngSeed, TestRunner};
 
 use crate::cli_verify::fixture::{copy_dir, frames, verify_at, write_frames};
 use crate::common::{Sor, TestDir};
-use crate::git_common::{git, isolate_git};
+use crate::git_common::{git, git_executable, isolate_git};
 
 const CASES: u32 = 100;
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
@@ -145,7 +145,7 @@ fn parents_of(case: &CaseInput, i: usize) -> Vec<usize> {
 
 /// Git in the scratch work tree with `input` on standard input.
 fn git_stdin(sor: &Sor, args: &[&str], input: &[u8]) -> Output {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     command
         .current_dir(sor.work())
         .args(args)
@@ -168,16 +168,26 @@ fn git_ok(output: Output, what: &str) -> Vec<u8> {
 }
 
 /// A commit body with fixed identity and timestamps, well-formed per
-/// `parse_commit_body`: tree, parents, author, committer, empty line, message.
-fn commit_body(tree: &GitId, parents: &[GitId], message: &[u8]) -> Vec<u8> {
+/// `parse_commit_body`: tree, parents, author, committer, optional change header,
+/// empty line, message.
+fn commit_body(
+    tree: &GitId,
+    parents: &[GitId],
+    change_id: Option<ChangeId>,
+    message: &[u8],
+) -> Vec<u8> {
     let mut body = format!("tree {}\n", hex::encode(tree.bytes())).into_bytes();
     for parent in parents {
         body.extend_from_slice(format!("parent {}\n", hex::encode(parent.bytes())).as_bytes());
     }
     body.extend_from_slice(
         b"author Sor Test Author <author@ord.invalid> 1700000000 +0000\n\
-          committer Sor Test Committer <committer@ord.invalid> 1700000000 +0000\n\n",
+          committer Sor Test Committer <committer@ord.invalid> 1700000000 +0000\n",
     );
+    if let Some(change_id) = change_id {
+        body.extend_from_slice(format!("sor-change {}\n", change_id.render()).as_bytes());
+    }
+    body.push(b'\n');
     body.extend_from_slice(message);
     body.push(b'\n');
     body
@@ -396,6 +406,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
     // Commit bodies and Git_IDs, computed in dependency order and then
     // written into the real object store in one `git hash-object` run; the
     // kernel's ids must match real Git's exactly.
+    let initial_change_id = ChangeId::random().unwrap();
     let mut git_ids: Vec<GitId> = Vec::new();
     let mut bodies = Vec::new();
     for i in 0..case.commits {
@@ -404,7 +415,8 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
             .map(|&p| git_ids[p].clone())
             .collect();
         let message = format!("case {:x} commit {i}\n", case.pick);
-        let body = commit_body(&tree_id, &parents, message.as_bytes());
+        let change_header = (i == 0).then_some(initial_change_id);
+        let body = commit_body(&tree_id, &parents, change_header, message.as_bytes());
         git_ids.push(git_object_id(case.format, GitObjectType::Commit, &body));
         bodies.push(body);
     }
@@ -465,7 +477,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
     let initial = put(
         &sor_dir,
         &Change {
-            id: ChangeId::random().unwrap(),
+            id: initial_change_id,
             parents: vec![],
             predecessors: vec![],
             tree: tree_object.clone(),
@@ -646,6 +658,7 @@ fn tamper(
             let body = commit_body(
                 &built.tree_id,
                 std::slice::from_ref(&built.git_ids[0]),
+                None,
                 b"parent mismatch\n",
             );
             let id = git_object_id(case.format, GitObjectType::Commit, &body);

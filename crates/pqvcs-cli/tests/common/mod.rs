@@ -519,9 +519,10 @@ pub fn shard_range(total: u32, shard: usize, shards: usize) -> std::ops::Range<u
     shard_range_with_offset(total, shard, shards, 0)
 }
 
-/// Like [`shard_range`], but rotates which shards receive the extra remainder
-/// case by `offset` (modulo `shards`) while keeping every shard a disjoint
-/// contiguous range covering `0..total` without drops or duplicates.
+/// Like [`shard_range`], but rotates the remainder start shard by `offset`
+/// (modulo `shards`) so contiguous-range modules with `total % shards != 0`
+/// can stagger which shards receive the extra case while keeping contiguous
+/// seed residues (`seed % 8`, `seed % 2`, etc.) inside every shard.
 pub fn shard_range_with_offset(
     total: u32,
     shard: usize,
@@ -544,22 +545,35 @@ pub fn shard_range_with_offset(
     start..(start + len)
 }
 
-/// Threads [`run_parallel`] and property test worker pools use:
-/// `ORD_TEST_WORKERS` when set, else at most 2 under `cargo-nextest` (matching
-/// `threads-required = 2` in `.config/nextest.toml` so sharded tests do not
-/// oversubscribe host cores), else the machine's parallelism capped at 8.
-pub fn workers() -> usize {
-    if let Some(override_count) = std::env::var("ORD_TEST_WORKERS")
-        .ok()
+pub fn workers_from(
+    override_var: Option<&OsStr>,
+    nextest_var: Option<&OsStr>,
+    available_parallelism: Option<std::num::NonZeroUsize>,
+) -> usize {
+    if let Some(override_count) = override_var
+        .and_then(|raw| raw.to_str())
         .and_then(|text| text.trim().parse::<usize>().ok())
         .filter(|&count| count > 0)
     {
         return override_count;
     }
-    if std::env::var_os("NEXTEST").is_some_and(|value| !value.is_empty()) {
-        return std::thread::available_parallelism().map_or(2, |n| n.get().min(2));
+    if nextest_var.is_some_and(|value| !value.is_empty()) {
+        return 1;
     }
-    std::thread::available_parallelism().map_or(4, |n| n.get().min(8))
+    available_parallelism.map_or(4, |n| n.get().min(8))
+}
+
+/// Threads [`run_parallel`] and property test worker pools use:
+/// `ORD_TEST_WORKERS` when set, else 1 under `cargo-nextest` (matching
+/// `threads-required = 1` in `.config/nextest.toml` so nextest schedules one
+/// shard per CPU slot without internal thread oversubscription), else the
+/// machine's parallelism capped at 8.
+pub fn workers() -> usize {
+    workers_from(
+        std::env::var_os("ORD_TEST_WORKERS").as_deref(),
+        std::env::var_os("NEXTEST").as_deref(),
+        std::thread::available_parallelism().ok(),
+    )
 }
 
 /// The text of a caught panic.
