@@ -16,6 +16,7 @@
 ## Prerequisites
 
 - Pinned Rust toolchain from `rust-toolchain.toml` (`rustup toolchain install`)
+- Python 3 (`python3` or `python`) for validation scripts, unittest suites, and tracked Git hooks
 - `cargo-deny` (required): `cargo install --locked cargo-deny --version 0.22.3`
 - `cargo-nextest` (optional; scripts fall back to `cargo test`): `cargo install --locked cargo-nextest --version 0.9.152`
 
@@ -25,9 +26,8 @@
 cargo fmt --all -- --check
 cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
-cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
-cargo clippy --locked -p pqvcs-cli --lib --features hosted-client -- -D warnings
+cargo clippy --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection,hosted-client -- -D warnings
+cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
 cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
 cargo deny --locked --all-features check
 python3 scripts/privacy-guard.py
@@ -46,4 +46,4 @@ Tracked hooks (`.githooks/pre-commit` and `.githooks/pre-push`) run `scripts/pri
 
 Doctests: pass doctest-enabled packages explicitly (`cargo test --locked --doc -p <pkg>...`); avoid bare `--workspace` (runs rustdoc on `doctest = false` crates). Full suites: `scripts/check.sh` / `pwsh scripts/check.ps1`. Worker loop: `bash scripts/check.sh --worker -p <pkg> -E '<nextest filter>'`.
 
-Reproducible build check (Windows, PowerShell 7): run `pwsh scripts/repro-record.ps1 -EnvId local-a -Work C:\repro-a\tree -Out record-a.txt` and `pwsh scripts/repro-record.ps1 -EnvId local-b -Work D:\repro-b\src -Out record-b.txt` (two separate worktree paths), then verify bit-identity with `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- compare-builds record-a.txt record-b.txt` (on mismatch, inspect PE summaries with `python3 scripts/diff-pe-summary.py record-a.pe.txt record-b.pe.txt`).
+Reproducible build check (Windows, PowerShell 7): run `pwsh scripts/repro-record.ps1 -EnvId local-a -Work C:\repro-a\tree -Out record-a.txt` and `pwsh scripts/repro-record.ps1 -EnvId local-b -Work D:\repro-b\src -Out record-b.txt` (two separate worktree paths) to build both `ord.exe` and `pqvcs-sign.exe` and emit per-binary PE summaries (`<Out-stem>.pe.txt` and `<Out-stem>.pqvcs-sign.pe.txt`, overridable via `-PeSummaryOut` and `-SignPeSummaryOut`), then verify bit-identity with `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- compare-builds [--checksums-out repro-sha256sums.txt] record-a.txt record-b.txt` (on mismatch, inspect both PE summaries with `python3 scripts/diff-pe-summary.py record-a.pe.txt record-b.pe.txt` and `python3 scripts/diff-pe-summary.py record-a.pqvcs-sign.pe.txt record-b.pqvcs-sign.pe.txt`).

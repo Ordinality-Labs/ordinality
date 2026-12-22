@@ -21,16 +21,19 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
+use crate::prefs::{LayeredPreferences, PrefKey};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutReport};
 use crate::wc::conflict;
+use crate::wc::file_kind::{self, ConflictSideKinds};
 use crate::wc::portable::fold_key;
 use crate::wc::scan;
 use crate::wc::state::{mtime_ns, Entry, PathState, WcState};
 use crate::wc::tree::{build_tree, flatten, join, EmptyDirs};
 
+use super::integrate::after_snapshot;
 use super::mergetool;
-use super::save::{paths_for_repo, print_snapshot_warnings, write_stdout};
+use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
 use super::RunContext;
 
 /// Which side of a conflict to inspect or apply.
@@ -61,7 +64,6 @@ impl ConflictSideArg {
 #[derive(Debug, Args)]
 #[command(group(
     ArgGroup::new("mode")
-        .required(true)
         .args(["list", "extract", "take", "mark_resolved", "tool"])
 ))]
 pub struct ResolveArgs {
@@ -142,11 +144,54 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             },
         );
     }
+    let repo_dir = Repo::discover_dir(ctx.repo_dir())?;
+    let prefs = LayeredPreferences::load(repo_dir.as_deref())?;
+    let configured_cmd = prefs
+        .configured_get(&PrefKey::MergeToolCmd)
+        .map(|(v, _)| v.to_owned());
+
     if let Some(tool) = args.tool.as_deref() {
-        return apply_tool_workflow(ctx, args.force, args.all, &args.paths, tool);
+        return apply_tool_workflow(
+            ctx,
+            args.force,
+            args.all,
+            &args.paths,
+            tool,
+            configured_cmd.as_deref(),
+        );
     }
+
+    // Precedence when no explicit mode flag is passed:
+    // $ORD_MERGETOOL > merge.tool (local > global) > merge.tool_cmd (local > global).
+    let env_template = crate::env::var(mergetool::MERGETOOL_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    if env_template.is_some() {
+        return apply_tool_workflow(
+            ctx,
+            args.force,
+            args.all,
+            &args.paths,
+            "env",
+            configured_cmd.as_deref(),
+        );
+    }
+    if let Some((tool, _)) = prefs.configured_get(&PrefKey::MergeTool) {
+        return apply_tool_workflow(
+            ctx,
+            args.force,
+            args.all,
+            &args.paths,
+            tool,
+            configured_cmd.as_deref(),
+        );
+    }
+    if let Some(cmd) = configured_cmd.as_deref() {
+        return apply_tool_workflow(ctx, args.force, args.all, &args.paths, "custom", Some(cmd));
+    }
+
     Err(CliError::Resolve(
-        "choose one of --list, --extract, --take, --mark-resolved, or --tool".to_owned(),
+        "choose one of --list, --extract, --take, --mark-resolved, or --tool (or configure merge.tool / merge.tool_cmd)".to_owned(),
     ))
 }
 
@@ -429,6 +474,10 @@ fn apply_resolution(
     let result = (|| -> Result<PreparedResolution, CliError> {
         let wc = load_working_copy(&repo, &idx)?;
         let conflicts = conflict_entries(&wc.flat);
+        let wc_state = match mode {
+            ResolutionMode::MarkResolved { .. } => WcState::load(&repo)?,
+            ResolutionMode::Take(_) => WcState::default(),
+        };
 
         let mut target_flat = wc.flat;
         for path in &resolved_paths {
@@ -442,7 +491,15 @@ fn apply_resolution(
                     apply_conflict_side(repo.store(), &mut target_flat, path, side)?;
                 }
                 ResolutionMode::MarkResolved { allow_markers } => {
-                    apply_disk_state(&repo, &mut target_flat, path, allow_markers)?;
+                    let conflict = load_conflict(&repo, &entry.target)?;
+                    apply_disk_state(
+                        &repo,
+                        &mut target_flat,
+                        path,
+                        &conflict,
+                        &wc_state,
+                        allow_markers,
+                    )?;
                 }
             }
         }
@@ -457,7 +514,11 @@ fn apply_resolution(
             time: SystemClock.now(),
         };
         let resolved_id = repo.store().put(&resolved_change.encode()?)?;
-        let next_view = View::new(resolved_id.clone(), wc.view.branches().to_vec())?;
+        let next_view = View::new_with_tags(
+            resolved_id.clone(),
+            wc.view.branches().to_vec(),
+            wc.view.tags().to_vec(),
+        )?;
         Ok(PreparedResolution {
             resolved_paths,
             current: wc.change,
@@ -515,6 +576,7 @@ fn apply_tool_workflow(
     all: bool,
     raw_paths: &[PathBuf],
     tool: &str,
+    configured_cmd: Option<&str>,
 ) -> Result<(), CliError> {
     if all && !raw_paths.is_empty() {
         return Err(CliError::Resolve(
@@ -527,9 +589,9 @@ fn apply_tool_workflow(
         ));
     }
 
-    // Validate tool selection and $ORD_MERGETOOL before opening or snapshotting
-    // the repository so mistyped tool names fail fast with zero history mutations.
-    mergetool::validate_tool(tool)?;
+    // Validate tool selection and $ORD_MERGETOOL / merge.tool_cmd before opening or
+    // snapshotting the repository so mistyped tool names fail fast with zero history mutations.
+    mergetool::validate_tool(tool, configured_cmd)?;
 
     let key_store = KeyStore::device_default()?;
     let (resolved_paths, snapshot_op) = {
@@ -603,6 +665,7 @@ fn apply_tool_workflow(
 
             let merged_bytes = mergetool::run_merge_tool(
                 tool,
+                configured_cmd,
                 path,
                 &prepared.base_bytes,
                 &prepared.current_bytes,
@@ -662,16 +725,11 @@ fn prepare_tool_file(ctx: &RunContext, path: &[u8]) -> Result<PreparedToolFile, 
     let other_bytes = load_tool_side_bytes(repo.store(), &conflict.other)?;
     let wc_state = WcState::load(&repo)?;
     let initial_output = load_tool_initial_output(&repo, &wc_state, path, &conflict)?;
-    let resolved_kind = match (
-        conflict.current.kind,
-        conflict.other.kind,
-        conflict.base.kind,
-    ) {
-        (Some(EntryKind::Executable), _, _)
-        | (None, Some(EntryKind::Executable), _)
-        | (None, None, Some(EntryKind::Executable)) => EntryKind::Executable,
-        _ => EntryKind::File,
-    };
+    let resolved_kind = file_kind::classify_regular_file_for_platform(
+        false,
+        false,
+        ConflictSideKinds::from_conflict(&conflict).preferred_kind(),
+    );
 
     Ok(PreparedToolFile {
         conflict_id,
@@ -765,7 +823,11 @@ fn commit_tool_resolution(
         time: SystemClock.now(),
     };
     let resolved_id = repo.store().put(&resolved_change.encode()?)?;
-    let next_view = View::new(resolved_id.clone(), wc.view.branches().to_vec())?;
+    let next_view = View::new_with_tags(
+        resolved_id.clone(),
+        wc.view.branches().to_vec(),
+        wc.view.tags().to_vec(),
+    )?;
 
     checkout::begin(&repo, &wc.change.tree, &target_tree)?;
     let op = record(
@@ -987,11 +1049,79 @@ fn check_disk_markers(repo: &Repo, path: &[u8]) -> Result<(), CliError> {
     Ok(())
 }
 
+#[derive(Default)]
+struct ConflictDirSides {
+    current: BTreeMap<Vec<u8>, Entry>,
+    other: BTreeMap<Vec<u8>, Entry>,
+    base: BTreeMap<Vec<u8>, Entry>,
+}
+
+impl ConflictDirSides {
+    fn side_kinds(&self, path: &[u8]) -> ConflictSideKinds {
+        ConflictSideKinds {
+            current: self.current.get(path).map(|e| e.kind),
+            other: self.other.get(path).map(|e| e.kind),
+            base: self.base.get(path).map(|e| e.kind),
+        }
+    }
+}
+
+fn flatten_conflict_dir_side(
+    store: &dyn ObjectStore,
+    prefix: &[u8],
+    side: &pqvcs_kernel::history::ConflictSide,
+) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
+    let mut out = BTreeMap::new();
+    if let (Some(EntryKind::Directory), Some(tree_id)) = (side.kind, &side.target) {
+        let tree = Tree::decode(&store.get(tree_id)?).map_err(KernelError::from)?;
+        let mut rel_map = BTreeMap::new();
+        flatten(store, &tree, &mut rel_map, None, EmptyDirs::Omit)?;
+        for (rel, entry) in rel_map {
+            out.insert(join(prefix, &rel), entry);
+        }
+    }
+    Ok(out)
+}
+
+fn flatten_conflict_dir_sides(
+    store: &dyn ObjectStore,
+    prefix: &[u8],
+    conflict: &Conflict,
+) -> Result<ConflictDirSides, CliError> {
+    Ok(ConflictDirSides {
+        current: flatten_conflict_dir_side(store, prefix, &conflict.current)?,
+        other: flatten_conflict_dir_side(store, prefix, &conflict.other)?,
+        base: flatten_conflict_dir_side(store, prefix, &conflict.base)?,
+    })
+}
+
 fn apply_disk_state(
     repo: &Repo,
     target_flat: &mut BTreeMap<Vec<u8>, Entry>,
     path: &[u8],
+    conflict: &Conflict,
+    wc_state: &WcState,
     allow_markers: bool,
+) -> Result<(), CliError> {
+    apply_disk_state_for_platform(
+        repo,
+        target_flat,
+        path,
+        conflict,
+        wc_state,
+        allow_markers,
+        cfg!(unix),
+    )
+}
+
+fn apply_disk_state_for_platform(
+    repo: &Repo,
+    target_flat: &mut BTreeMap<Vec<u8>, Entry>,
+    path: &[u8],
+    conflict: &Conflict,
+    wc_state: &WcState,
+    allow_markers: bool,
+    is_unix: bool,
 ) -> Result<(), CliError> {
     target_flat.remove(path);
     let abs = disk_path(repo.root(), path)?;
@@ -1039,11 +1169,13 @@ fn apply_disk_state(
         if !allow_markers && conflict::contains_markers(&bytes) {
             return Err(conflict_markers_error(path));
         }
-        let kind = if is_executable(&meta) {
-            EntryKind::Executable
-        } else {
-            EntryKind::File
-        };
+        let kind = file_kind::classify_resolved_file_for_platform(
+            is_unix,
+            file_kind::owner_exec_bit(&meta),
+            path,
+            ConflictSideKinds::from_conflict(conflict),
+            wc_state.records.get(path).map(|r| &r.state),
+        )?;
         let target = store_file(
             repo.store(),
             repo.config().hash,
@@ -1054,7 +1186,8 @@ fn apply_disk_state(
         return Ok(());
     }
     if ft.is_dir() {
-        scan_dir_into_flat(repo, &abs, path, target_flat)?;
+        let dir_sides = flatten_conflict_dir_sides(repo.store(), path, conflict)?;
+        scan_dir_into_flat(repo, &abs, path, wc_state, &dir_sides, is_unix, target_flat)?;
         return Ok(());
     }
     Err(CliError::Resolve(format!(
@@ -1067,6 +1200,9 @@ fn scan_dir_into_flat(
     repo: &Repo,
     dir: &Path,
     prefix: &[u8],
+    wc_state: &WcState,
+    dir_sides: &ConflictDirSides,
+    is_unix: bool,
     out: &mut BTreeMap<Vec<u8>, Entry>,
 ) -> Result<(), CliError> {
     let entries = fs::read_dir(dir).map_err(|source| CliError::Io {
@@ -1128,11 +1264,13 @@ fn scan_dir_into_flat(
                 path: child_abs.clone(),
                 source,
             })?;
-            let kind = if is_executable(&meta) {
-                EntryKind::Executable
-            } else {
-                EntryKind::File
-            };
+            let kind = file_kind::classify_resolved_file_for_platform(
+                is_unix,
+                file_kind::owner_exec_bit(&meta),
+                &child_rel,
+                dir_sides.side_kinds(&child_rel),
+                wc_state.records.get(&child_rel).map(|r| &r.state),
+            )?;
             let target = store_file(
                 repo.store(),
                 repo.config().hash,
@@ -1141,7 +1279,9 @@ fn scan_dir_into_flat(
             )?;
             out.insert(child_rel, Entry { kind, target });
         } else if ft.is_dir() {
-            scan_dir_into_flat(repo, &child_abs, &child_rel, out)?;
+            scan_dir_into_flat(
+                repo, &child_abs, &child_rel, wc_state, dir_sides, is_unix, out,
+            )?;
         }
     }
     Ok(())
@@ -1529,17 +1669,6 @@ fn disk_path(root: &Path, rel: &[u8]) -> Result<PathBuf, CliError> {
 }
 
 #[cfg(unix)]
-fn is_executable(meta: &fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    meta.permissions().mode() & 0o111 != 0
-}
-
-#[cfg(not(unix))]
-fn is_executable(_meta: &fs::Metadata) -> bool {
-    false
-}
-
-#[cfg(unix)]
 fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
     use std::os::unix::ffi::OsStrExt;
     Some(s.as_bytes().to_vec())
@@ -1588,18 +1717,6 @@ fn render_resolved(paths: &[Vec<u8>], how: &str, report: Option<&CheckoutReport>
     out
 }
 
-fn id_prefix(id: &ObjectId) -> String {
-    let hex = hex::encode(id.digest());
-    let prefix: String = hex.chars().take(12).collect();
-    format!("{}:{prefix}", id.alg().name())
-}
-
-fn after_snapshot(snapshot: Option<&ObjectId>, error: CliError) -> CliError {
-    match snapshot {
-        Some(op) => CliError::RecordedThenFailed {
-            op: id_prefix(op),
-            source: Box::new(error),
-        },
-        None => error,
-    }
-}
+#[cfg(test)]
+#[path = "resolve_tests.rs"]
+mod tests;

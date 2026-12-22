@@ -9,17 +9,16 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::{HostedRequest, HostedResponse, PeerRole, ServiceHandler, TransportError};
 use pqvcs_kernel::crypto::{KeyPair, SecretKey, SigAlgorithm};
-use pqvcs_server_core::rec_codec::{put_b, put_n, put_u64, Reader};
+use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
 
 use crate::daemon_config::{
-    hex_array, hex_encode, load_text_config, read_bounded, write_immutable, write_private_atomic,
-    DaemonError, TextConfig,
+    create_private_dir_all, hex_array, hex_encode, load_text_config, read_bounded, write_immutable,
+    write_private_atomic, DaemonError, TextConfig,
 };
 use crate::operators::{
     OperatorNoteComponent, OperatorNoteSignature, OperatorWitnessChallenge,
@@ -372,7 +371,7 @@ fn load_keypair(path: &Path) -> Result<KeyPair, DaemonError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let metadata = fs::metadata(path).map_err(|error| {
+        let metadata = std::fs::metadata(path).map_err(|error| {
             DaemonError::new(
                 "ERR_M8_DAEMON_IO",
                 format!("{}: {}", path.display(), error.kind()),
@@ -487,12 +486,7 @@ impl WitnessOperatorDaemon {
         for epoch in 0..=2u64 {
             epochs.insert(epoch, parse_epoch_keys(&config, &root, epoch)?);
         }
-        fs::create_dir_all(&storage_dir).map_err(|error| {
-            DaemonError::new(
-                "ERR_M8_DAEMON_IO",
-                format!("{}: {}", storage_dir.display(), error.kind()),
-            )
-        })?;
+        create_private_dir_all(&storage_dir)?;
         let state_path = storage_dir.join(STATE_FILE);
         let state = match read_bounded(&state_path, MAX_STATE_BYTES) {
             Ok(bytes) => {
@@ -800,9 +794,11 @@ impl ServiceHandler for WitnessOperatorService {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use pqvcs_kernel::crypto::{KeyPair, Profile};
-    use pqvcs_server_core::time::TimeIntervalMs;
+    use pqvcs_server_foundation::time::TimeIntervalMs;
 
     fn write_key(path: &Path, profile: Profile) -> (Vec<u8>, [u8; 48]) {
         let (pair, secret) = KeyPair::generate_exportable(profile).unwrap();
@@ -845,7 +841,7 @@ mod tests {
         let (pair, _secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
         let bytes = encode_strict_statement(&input, &challenge, [7; 16], &pair).unwrap();
         assert!(bytes.starts_with(b"pqvcs/strict-witness/v1\0"));
-        let pin = pqvcs_server_core::strict_witness::WitnessPin {
+        let pin = pqvcs_server_ops::strict_witness::WitnessPin {
             domain: input.domain,
             log: input.log,
             kind: input.kind,
@@ -853,9 +849,9 @@ mod tests {
             roster_epoch: 0,
             operators: &[([7; 16], *pair.key_id().as_bytes())],
         };
-        let decoded = pqvcs_server_core::strict_witness::decode(
+        let decoded = pqvcs_server_ops::strict_witness::decode(
             &bytes,
-            &pqvcs_server_core::config::ProfileSet::all(),
+            &pqvcs_server_foundation::config::ProfileSet::all(),
             &pin,
         )
         .unwrap();

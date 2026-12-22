@@ -131,6 +131,7 @@ class ProtectedJourneyEvidenceTests(unittest.TestCase):
                 "--substitute",
                 "--v1-proof", V1_PROOF,
                 "--base-descriptor", base / "descriptor.bin",
+                "--base-reconciliation", base / "reconciliation.bin",
                 "--donor-request", donor / "request.bin",
                 "--donor-receipt", donor / "receipt.bin",
                 "--source-objects", base / "objects",
@@ -147,6 +148,34 @@ class ProtectedJourneyEvidenceTests(unittest.TestCase):
             self.assertEqual(donor_receipt["digest"], descriptor["receiptDigest"])
             self.assertTrue((output / "objects" / donor_request["digest"].hex()).is_file())
             self.assertTrue((output / "objects" / donor_receipt["digest"].hex()).is_file())
+
+    def test_substitute_mode_requires_base_reconciliation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = make_epoch(root, "base", 0, 1)
+            donor = make_epoch(
+                root,
+                "donor",
+                1,
+                2,
+                prior=[base / "receipt.bin"],
+                cuts=[1],
+            )
+            result = run_helper(
+                "--substitute",
+                "--v1-proof", V1_PROOF,
+                "--base-descriptor", base / "descriptor.bin",
+                "--donor-request", donor / "request.bin",
+                "--donor-receipt", donor / "receipt.bin",
+                "--source-objects", base / "objects",
+                "--output-dir", root / "substituted",
+                "--git-evidence", root / "base-git-evidence.bin",
+                "--epoch", 0,
+                "--tree-size", 1,
+                check=False,
+            )
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn(b"base reconciliation", result.stderr)
 
 
 if __name__ == "__main__":

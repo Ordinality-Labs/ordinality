@@ -22,7 +22,7 @@ use pqvcs_kernel::record::{
 };
 
 pub(crate) use crate::common::fixture;
-use crate::common::{Sor, TestDir};
+use crate::common::{OrdHarness, TestDir};
 use fixture::{frames, verify_at, write_frames, Hist, Item};
 
 /// The failure position and reason, or a panic if verify passed or failed otherwise.
@@ -48,9 +48,9 @@ fn small_history(root: &Path) -> Hist {
 }
 
 #[test]
-fn a_fresh_repository_verifies_and_sor_verify_lists_the_device_key() {
-    let sor = Sor::new("verify-fresh");
-    let mut h = Hist::new(&sor.work(), HashAlgorithm::Sha384, Profile::Default);
+fn a_fresh_repository_verifies_and_ord_verify_lists_the_device_key() {
+    let ord = OrdHarness::new("verify-fresh");
+    let mut h = Hist::new(&ord.work(), HashAlgorithm::Sha384, Profile::Default);
     h.init();
     h.snapshot(&[file("hello.txt", b"hi")]);
     let s = h.verify().unwrap();
@@ -68,14 +68,14 @@ fn a_fresh_repository_verifies_and_sor_verify_lists_the_device_key() {
     );
     h.close();
 
-    let out = sor.run(["verify"]);
+    let out = ord.run(["verify"]);
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(0), "{stdout}");
     assert_eq!(stdout, render(&s));
     // A subdirectory finds the same repository.
-    let sub = sor.work().join("sub");
+    let sub = ord.work().join("sub");
     fs::create_dir(&sub).unwrap();
-    let out = sor.command_in(&sub, ["verify"]).output().unwrap();
+    let out = ord.command_in(&sub, ["verify"]).output().unwrap();
     assert_eq!(out.status.code(), Some(0));
 }
 
@@ -141,8 +141,8 @@ fn every_kind_of_tree_entry_is_walked_and_unknown_kinds_are_counted() {
 
 #[test]
 fn a_removed_object_fails_at_the_first_operation_that_reaches_it() {
-    let sor = Sor::new("verify-removed");
-    let mut h = small_history(&sor.work());
+    let ord = OrdHarness::new("verify-removed");
+    let mut h = small_history(&ord.work());
     // b.txt's blob first appears in operation 3.
     let blob = pqvcs_kernel::object::Blob {
         content: b"two".to_vec(),
@@ -154,7 +154,7 @@ fn a_removed_object_fails_at_the_first_operation_that_reaches_it() {
     assert_eq!(reason, format!("missing object {}", id.render()));
     h.close();
 
-    let out = sor.run(["verify"]);
+    let out = ord.run(["verify"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -233,8 +233,8 @@ fn manifest_chunks_are_checked_as_chunks_of_their_declared_lengths() {
 
 #[test]
 fn a_changed_signer_file_fails_at_the_signers_first_operation() {
-    let sor = Sor::new("verify-signer");
-    let mut h = small_history(&sor.work());
+    let ord = OrdHarness::new("verify-signer");
+    let mut h = small_history(&ord.work());
     let path = signer_path(h.repo(), &h.device.key().key_id());
     let good = fs::read(&path).unwrap();
 
@@ -266,7 +266,7 @@ fn a_changed_signer_file_fails_at_the_signers_first_operation() {
     fs::write(&path, &good).unwrap();
     h.verify().unwrap();
     h.close();
-    let out = sor.run(["verify"]);
+    let out = ord.run(["verify"]);
     assert_eq!(out.status.code(), Some(0));
 }
 
@@ -301,8 +301,8 @@ fn an_unused_valid_signer_file_is_fine() {
 
 #[test]
 fn swapped_operations_fail_at_the_earlier_position() {
-    let sor = Sor::new("verify-swap");
-    let mut h = small_history(&sor.work());
+    let ord = OrdHarness::new("verify-swap");
+    let mut h = small_history(&ord.work());
     h.close();
     let oplog = h.sor().join("oplog");
     let mut bodies = frames(&oplog);
@@ -312,7 +312,7 @@ fn swapped_operations_fail_at_the_earlier_position() {
     assert_eq!(position, 1);
     assert!(reason.contains("previous-operation hash"), "{reason}");
 
-    let out = sor.run(["verify"]);
+    let out = ord.run(["verify"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -740,17 +740,70 @@ fn readonly_files(dir: &Path) -> WritableAgain {
 }
 
 #[test]
-fn sor_verify_takes_only_the_read_lock_and_writes_nothing() {
-    let sor = Sor::new("verify-readonly");
-    let mut h = small_history(&sor.work());
+fn ord_verify_takes_only_the_read_lock_and_writes_nothing() {
+    let ord = OrdHarness::new("verify-readonly");
+    let mut h = small_history(&ord.work());
     h.close();
     let before = listing(&h.sor());
     // Two readers at once: a held read lock doesn't stop `ord verify`.
     let held = Repo::open(&h.root, LockMode::Read).unwrap();
-    let out = sor.run(["verify"]);
+    let out = ord.run(["verify"]);
     assert_eq!(out.status.code(), Some(0));
     drop(held);
     assert_eq!(listing(&h.sor()), before);
+}
+
+#[test]
+fn parallel_verify_reports_earliest_failing_operation_across_corrupted_batches() {
+    let dir = TestDir::new("verify-parallel-earliest-op");
+    let mut h = Hist::new(dir.path(), HashAlgorithm::Sha384, Profile::Default);
+    h.init();
+
+    // Operation 1: snapshot with 12 files (> PARALLEL_OBJECT_THRESHOLD).
+    let op1_files: Vec<_> = (0u8..12)
+        .map(|i| file(&format!("op1-{i:02}.txt"), &[i; 32]))
+        .collect();
+    h.snapshot(&op1_files);
+
+    // Operation 2: snapshot with 12 different files.
+    let op2_files: Vec<_> = (0u8..12)
+        .map(|i| file(&format!("op2-{i:02}.txt"), &[i.wrapping_add(100); 32]))
+        .collect();
+    h.snapshot(&op2_files);
+
+    // Corrupt/remove multiple blobs in BOTH operation 1 and operation 2.
+    let op1_bad_a = pqvcs_kernel::object::Blob {
+        content: vec![3; 32],
+    }
+    .encode()
+    .unwrap();
+    let op1_bad_b = pqvcs_kernel::object::Blob {
+        content: vec![9; 32],
+    }
+    .encode()
+    .unwrap();
+    let op2_bad = pqvcs_kernel::object::Blob {
+        content: vec![105; 32],
+    }
+    .encode()
+    .unwrap();
+    let id1_a = ObjectId::of_encoded(HashAlgorithm::Sha384, &op1_bad_a);
+    let id1_b = ObjectId::of_encoded(HashAlgorithm::Sha384, &op1_bad_b);
+    let id2 = ObjectId::of_encoded(HashAlgorithm::Sha384, &op2_bad);
+
+    fs::remove_file(h.repo().store().object_path(&id1_a)).unwrap();
+    fs::write(h.repo().store().object_path(&id1_b), b"tampered").unwrap();
+    fs::remove_file(h.repo().store().object_path(&id2)).unwrap();
+
+    // Operation 1 must always be reported (never operation 2), and within
+    // operation 1 the deterministic frontier order must report id1_b first
+    // (entries are popped LIFO, so op1-09 precedes op1-03).
+    let expected_reason = format!("object {} doesn't hash to its ID", id1_b.render());
+    for _ in 0..5 {
+        let (position, reason) = failure(h.verify());
+        assert_eq!(position, 1);
+        assert_eq!(reason, expected_reason);
+    }
 }
 
 /// Every path under `dir` with its bytes.

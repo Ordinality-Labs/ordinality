@@ -1,43 +1,44 @@
 //! M8-2.5 independently operated witness rotation integration tests.
-#![allow(dead_code, unused_imports)]
 
 use aws_lc_rs::digest;
-use pqvcs_server_core::checkpoint_v2::{self, CheckpointKind, CheckpointPin};
-use pqvcs_server_core::config::Profile;
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
-use pqvcs_server_core::hosted_witness::{
+use pqvcs_hosted_service::operators::base64_encode;
+use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_foundation::config::ProfileSet;
+use pqvcs_server_foundation::rec_codec::{Ctx, HashAlg, SignedHeader, TypedId};
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_identity::checkpoint_v2::{self, CheckpointKind, CheckpointPin};
+use pqvcs_server_identity::identity_replay::KeyIdDerivation;
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_ops::strict_witness::{self, StrictWitnessV1};
+use pqvcs_server_proofs::hosted_witness::{
     HostedWitnessCompletion, HostedWitnessCoordinator, HostedWitnessOutcome, HostedWitnessPaths,
     HostedWitnessRequest, WitnessChainLink, WitnessPolicyPin, WitnessPublicationPin,
     WitnessRosterPin,
 };
-use pqvcs_server_core::identity_replay::KeyIdDerivation;
-use pqvcs_server_core::note_time::{parse_publication_note, NoteSignatureVerifier};
-use pqvcs_server_core::proof_preimage::NativeHasher;
-use pqvcs_server_core::publication_pair::{
+use pqvcs_server_proofs::note_time::{parse_publication_note, NoteSignatureVerifier};
+use pqvcs_server_proofs::proof_preimage::NativeHasher;
+use pqvcs_server_proofs::publication_pair::PublicationCut;
+use pqvcs_server_proofs::publication_pair::{
     PublicationCadence, PublicationCause, PublicationOutcome, PublicationPairInput,
     PublicationPairPublisher, PublicationPaths, PublicationPins,
 };
-use pqvcs_server_core::rec_codec::{Ctx, HashAlg, SignedHeader, TypedId};
-use pqvcs_server_core::roster_transition::{
+use pqvcs_server_proofs::strict_heads::StrictWitnessSignatureVerifier;
+use pqvcs_server_proofs::witness_intake_reconciliation::{
+    IntakeObligation, ProtectedWriteRefusal, ReconciliationMutationOutcome, ReconciliationPaths,
+    WitnessIntakeReconciliation, WitnessIntakeReconciliationPin,
+};
+use pqvcs_server_proofs::witness_quorum::WitnessQuorumVerifiers;
+use pqvcs_server_proofs::witness_quorum_v2::{
+    WitnessQuorumV2Outcome, WitnessQuorumV2Paths, WitnessQuorumV2Pins,
+};
+use pqvcs_server_sim::SimFs;
+use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
+use pqvcs_wire::roster_transition::{
     PolicyCommitFacts, PriorAuthorityFacts, RosterEpochScope, RosterPolicyPin, RosterScopePins,
     RosterTransition, RosterTransitionVerifier, VerifiedRosterEpoch,
 };
-use pqvcs_server_core::signer_roster::{Operator, Roster};
-use pqvcs_server_core::strict_heads::StrictWitnessSignatureVerifier;
-use pqvcs_server_core::strict_witness::{self, StrictWitnessV1};
-use pqvcs_server_core::time::TimeIntervalMs;
-use pqvcs_server_core::witness_intake_reconciliation::{
-    IntakeObligation, MonitorCheckQuorum, ProtectedWriteRefusal, ReconciliationMutationOutcome,
-    ReconciliationPaths, WitnessIntakeReconciliation, WitnessIntakeReconciliationPin,
-};
-use pqvcs_server_core::witness_quorum::{WitnessQuorumInput, WitnessQuorumVerifiers};
-use pqvcs_server_core::witness_quorum_v2::{
-    WitnessQuorumPublisherV2, WitnessQuorumV2Error, WitnessQuorumV2Outcome, WitnessQuorumV2Paths,
-    WitnessQuorumV2Pins,
-};
-use pqvcs_server_core::{ProfileSet, PublicationCut, StoragePath};
-use pqvcs_server_sim::SimFs;
+use pqvcs_wire::signer_roster::{Operator, Roster};
 
 use std::collections::BTreeSet;
 
@@ -100,29 +101,6 @@ fn sha384_array(bytes: &[u8]) -> [u8; 48] {
 }
 fn sha256(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA256, bytes).as_ref().to_vec()
-}
-fn base64_encode(bytes: &[u8]) -> Vec<u8> {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = Vec::new();
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
-        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
-        let value = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[(value >> 18) as usize & 63]);
-        out.push(ALPHABET[(value >> 12) as usize & 63]);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(value >> 6) as usize & 63]
-        } else {
-            b'='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[value as usize & 63]
-        } else {
-            b'='
-        });
-    }
-    out
 }
 fn sh() -> Vec<u8> {
     let mut out = b(STRICT);
@@ -294,9 +272,6 @@ fn v2_pins() -> WitnessQuorumV2Pins {
         publisher_note_key: PUBLISHER.to_vec(),
     }
 }
-fn v2_publisher(fs: &mut SimFs) -> WitnessQuorumPublisherV2<&mut SimFs> {
-    WitnessQuorumPublisherV2::new(fs, v2_paths(), v2_pins()).expect("valid v2 publisher")
-}
 
 fn policy(fill: u8, epoch: u64) -> RosterPolicyPin {
     RosterPolicyPin {
@@ -344,7 +319,7 @@ fn transition_for(
     next_epoch: u64,
     prior_policy: RosterPolicyPin,
     successor_policy: RosterPolicyPin,
-    head: &pqvcs_server_core::PublicationHead,
+    head: &pqvcs_server_proofs::publication_pair::PublicationHead,
     receipt: &[u8],
 ) -> (VerifiedRosterEpoch, Vec<u8>) {
     let next_roster = roster(next_epoch).encode().expect("next roster");
@@ -387,7 +362,7 @@ fn transition_for(
     ]
     .concat();
     let transition_id = RosterTransition::transition_id(&payload);
-    let cut = pqvcs_server_core::roster_transition::RosterTransitionCut {
+    let cut = pqvcs_wire::roster_transition::RosterTransitionCut {
         last_old_size: transition.last_old_size,
         last_old_root: transition.last_old_root.clone(),
         last_old_receipt: transition.last_old_receipt,
@@ -509,7 +484,7 @@ fn cut() -> PublicationCut {
 }
 #[derive(Clone)]
 struct Frame {
-    head: pqvcs_server_core::PublicationHead,
+    head: pqvcs_server_proofs::publication_pair::PublicationHead,
     anchor: Vec<u8>,
     dependent: Vec<u8>,
 }
@@ -574,46 +549,6 @@ fn publish_frame(fs: &mut SimFs, serial: u64, anchor_position: u64) -> Frame {
     }
 }
 
-fn signed_note(size: u64, root: &[u8], signers: &[&str]) -> Vec<u8> {
-    let mut text = ORIGIN.to_vec();
-    text.extend_from_slice(b"\n");
-    text.extend_from_slice(size.to_string().as_bytes());
-    text.extend_from_slice(b"\n");
-    text.extend_from_slice(&base64_encode(root));
-    text.extend_from_slice(b"\n");
-    let mut out = text.clone();
-    out.extend_from_slice(b"\n");
-    for signer in signers {
-        let key = signer_key(signer);
-        out.extend_from_slice("— ".as_bytes());
-        out.extend_from_slice(signer.as_bytes());
-        out.extend_from_slice(b" ");
-        out.extend_from_slice(&base64_encode(&note_signature(&key, &text)));
-        out.extend_from_slice(b"\n");
-    }
-    out
-}
-fn signer_names(ops: &[u8], epoch: u64) -> Vec<&'static str> {
-    let mut out = vec!["pub"];
-    for op in ops {
-        match op {
-            1 => out.extend(["op1a", "op1b"]),
-            2 => out.extend(["op2a", "op2b"]),
-            3 => out.extend(["op3a", "op3b"]),
-            4 => {
-                out.push("op4a");
-                out.push(match epoch {
-                    0 => "op4b",
-                    1 => "op4c",
-                    _ => "op4d",
-                });
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
 fn sh_strict_key(key: [u8; 48]) -> Vec<u8> {
     [
         b(STRICT),
@@ -627,7 +562,7 @@ fn typed_id_parts(id: &(Vec<u8>, Vec<u8>)) -> Vec<u8> {
     [b(&id.0), b(&id.1)].concat()
 }
 fn witness_payload(
-    checkpoint: &pqvcs_server_core::checkpoint_v2::CheckpointV2,
+    checkpoint: &pqvcs_server_identity::checkpoint_v2::CheckpointV2,
     payload_id: &[u8],
     operator: u8,
     note_digest: &[u8],
@@ -675,15 +610,6 @@ fn strict_items(frame: &Frame, note: &[u8], operators: &[u8], epoch: u64) -> Vec
     }
     out
 }
-fn input<'a>(frame: &'a Frame, note: &'a [u8], strict: &'a [&'a [u8]]) -> WitnessQuorumInput<'a> {
-    WitnessQuorumInput {
-        head: &frame.head,
-        anchor_payload: &frame.anchor,
-        dependent_payload: &frame.dependent,
-        signed_note: note,
-        strict_items: strict,
-    }
-}
 fn verifiers<'a>(notes: &'a Notes) -> WitnessQuorumVerifiers<'a> {
     WitnessQuorumVerifiers {
         notes,
@@ -691,21 +617,6 @@ fn verifiers<'a>(notes: &'a Notes) -> WitnessQuorumVerifiers<'a> {
         native: &Hasher,
         keys: &TestKeys,
     }
-}
-fn publish(
-    frame: &Frame,
-    epoch: &VerifiedRosterEpoch,
-    operators: &[u8],
-    fs: &mut SimFs,
-) -> (WitnessQuorumV2Outcome, Vec<u8>, Vec<Vec<u8>>) {
-    let names = signer_names(operators, epoch.roster().epoch);
-    let note = signed_note(frame.head.tree_size, &frame.head.tree_root, &names);
-    let strict = strict_items(frame, &note, operators, epoch.roster().epoch);
-    let strict_refs: Vec<&[u8]> = strict.iter().map(Vec::as_slice).collect();
-    let outcome = v2_publisher(fs)
-        .publish_signed_note(epoch, input(frame, &note, &strict_refs), verifiers(&Notes))
-        .expect("witness publication");
-    (outcome, note, strict)
 }
 
 fn published_receipt(outcome: WitnessQuorumV2Outcome) -> Vec<u8> {
@@ -747,7 +658,7 @@ fn roster_pin(epoch: &VerifiedRosterEpoch) -> WitnessRosterPin {
     }
 }
 fn publication_pin(
-    report: &pqvcs_server_core::witness_quorum::WitnessQuorumReport,
+    report: &pqvcs_server_proofs::witness_quorum::WitnessQuorumReport,
 ) -> WitnessPublicationPin {
     let mut strict_heads: Vec<TypedId> = report
         .strict_heads
@@ -765,7 +676,7 @@ fn publication_pin(
 }
 fn witness_request(
     id: &[u8],
-    report: &pqvcs_server_core::witness_quorum::WitnessQuorumReport,
+    report: &pqvcs_server_proofs::witness_quorum::WitnessQuorumReport,
     epoch: &VerifiedRosterEpoch,
 ) -> HostedWitnessRequest {
     let policy = epoch.policy();
@@ -801,8 +712,7 @@ fn coordinator_paths() -> HostedWitnessPaths {
 }
 
 use pqvcs_hosted_net::{
-    CancellationToken, Deadline, HostedResponse, HostedScope as WireHostedScope,
-    OperatorTransport as _, TransportError,
+    CancellationToken, Deadline, HostedResponse, HostedScope as WireHostedScope, TransportError,
 };
 use pqvcs_hosted_service::operators::{
     collect_operator_components, exchange_operator_component, IndependentOperatorBinding,
@@ -947,7 +857,7 @@ fn publish_operated(
 fn complete_hosted(
     fs: &mut SimFs,
     id: &[u8],
-    report: &pqvcs_server_core::witness_quorum::WitnessQuorumReport,
+    report: &pqvcs_server_proofs::witness_quorum::WitnessQuorumReport,
     epoch: &VerifiedRosterEpoch,
     chain_links: &[WitnessChainLink],
 ) -> HostedWitnessOutcome {
@@ -979,7 +889,7 @@ fn complete_hosted(
 fn hosted_retry(
     fs: &mut SimFs,
     id: &[u8],
-    report: &pqvcs_server_core::witness_quorum::WitnessQuorumReport,
+    report: &pqvcs_server_proofs::witness_quorum::WitnessQuorumReport,
     epoch: &VerifiedRosterEpoch,
 ) -> HostedWitnessOutcome {
     let request = witness_request(id, report, epoch);

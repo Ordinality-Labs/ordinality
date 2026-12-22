@@ -86,17 +86,22 @@ key="$(cat "$tmp/key")"
 key_id="$(awk '/^Created CI signing key/ { print $5 }' "$tmp/keygen.out")"
 repo="danielrwhitaker/ordinality"
 
-# A fresh workspace with the test files: random bytes, an empty file, a file
-# in a subdirectory and a file whose name starts with '-'.
+# A shared fixture template copied into each workspace: random bytes, an empty
+# file, a file in a subdirectory and a file whose name starts with '-'.
+template_ws="$tmp/template-ws"
+mkdir -p "$template_ws/dist/sub"
+head -c 100000 /dev/urandom > "$template_ws/dist/random.bin"
+: > "$template_ws/dist/empty.txt"
+echo "nested" > "$template_ws/dist/sub/nested.txt"
+echo "dash" > "$template_ws/dist/-x"
+
 new_workspace() {
     ws="$tmp/ws-$1"
-    mkdir -p "$ws/dist/sub"
-    head -c 100000 /dev/urandom > "$ws/dist/random.bin"
-    : > "$ws/dist/empty.txt"
-    echo "nested" > "$ws/dist/sub/nested.txt"
-    echo "dash" > "$ws/dist/-x"
+    cp -a "$template_ws" "$ws"
     record="$tmp/record-$1"
     output="$tmp/output-$1"
+    log="$tmp/log-$1"
+    deferred_record="$tmp/deferred-record-$1"
     : > "$output"
 }
 
@@ -178,10 +183,13 @@ output_lines() {
 expected_sigs="dist/-x.pqsig dist/empty.txt.pqsig dist/random.bin.pqsig dist/sub/nested.txt.pqsig"
 sorted_sigs() { output_lines signatures | sort | tr '\n' ' ' | sed 's/ $//'; }
 verify_all() {
-    local sig
+    local sig files=()
     while IFS= read -r sig; do
-        "$bin" verify --key "$key_id" --sig "$ws/$sig" -- "$ws/${sig%.pqsig}" > /dev/null || return 1
+        [ -n "$sig" ] || continue
+        files+=("$ws/${sig%.pqsig}")
     done < <(output_lines signatures)
+    [ "${#files[@]}" -gt 0 ] || return 1
+    "$bin" verify --quiet --key "$key_id" -- "${files[@]}"
 }
 unique_uploaded_assets() {
     local count="$1" duplicates
@@ -192,202 +200,318 @@ unique_uploaded_assets() {
 }
 run_deferred_upload_notice() {
     local cmd
-    cmd="$(sed -n 's/^::notice::.*attach them with: //p' "$tmp/log" | tail -n 1)"
+    cmd="$(sed -n 's/^::notice::.*attach them with: //p' "$log" | tail -n 1)"
     [ -n "$cmd" ] || return 1
-    : > "$tmp/deferred-record"
-    (cd "$ws" && STAND_IN_GH_RECORD="$tmp/deferred-record" PATH="$test_path" bash -c "$cmd") > /dev/null 2>&1
+    : > "$deferred_record"
+    (cd "$ws" && STAND_IN_GH_RECORD="$deferred_record" PATH="$test_path" bash -c "$cmd") > /dev/null 2>&1
 }
 deferred_notice_has_no_runner_temp() {
     local notice
-    notice="$(grep '^::notice::' "$tmp/log" | tail -n 1)"
+    notice="$(grep '^::notice::' "$log" | tail -n 1)"
     [ -n "$notice" ] || return 1
     [[ "$notice" != *"$tmp/runner-temp"* ]]
 }
 
 # 1. Dry run: signs and verifies, prints the upload command, runs no gh.
-new_workspace dry-run
-run_action INPUT_DRY_RUN=true > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "dry run runs no gh command" no_calls
-check "dry run prints the upload command" grep -q '^dry run: would run: gh release upload --repo danielrwhitaker/ordinality -- onramp-test-v0 ' "$tmp/log"
-check "outputs list every signature" test "$(sorted_sigs)" = "$expected_sigs"
-check "key-id output is the key's Key_ID" test "$(output_value key-id)" = "$key_id"
-check "digests output has one line per file" test "$(output_lines digests | grep -c '^sha384:')" = 4
-check "every signature verifies" verify_all
+group_dry_run() {
+    new_workspace dry-run
+    run_action INPUT_DRY_RUN=true > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "dry run runs no gh command" no_calls
+    check "dry run prints the upload command" grep -q '^dry run: would run: gh release upload --repo danielrwhitaker/ordinality -- onramp-test-v0 ' "$log"
+    check "outputs list every signature" test "$(sorted_sigs)" = "$expected_sigs"
+    check "key-id output is the key's Key_ID" test "$(output_value key-id)" = "$key_id"
+    check "digests output has one line per file" test "$(output_lines digests | grep -c '^sha384:')" = 4
+    check "every signature verifies" verify_all
+}
 
 # 2. upload: release records exactly one upload, without --clobber.
-new_workspace upload
-run_action > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-upload_args="release upload --repo $repo -- onramp-test-v0 $(output_lines signatures | tr '\n' ' ')env PQVCS_SIGNING_KEY=unset INPUT_KEY=unset"
-check "exactly one gh call: the upload" test "$(calls)" = "$upload_args"
-check "the -x file is passed after --" bash -c 'calls="$1"; [[ "$calls" == *" -- onramp-test-v0 "*"dist/-x.pqsig"* ]]' _ "$(calls)"
-check "no gh call has the key in its environment" no_key_in_gh_env
-check "every signature verifies" verify_all
+group_upload() {
+    new_workspace upload
+    run_action > "$log" 2>&1 || { cat "$log"; exit 1; }
+    local upload_args
+    upload_args="release upload --repo $repo -- onramp-test-v0 $(output_lines signatures | tr '\n' ' ')env PQVCS_SIGNING_KEY=unset INPUT_KEY=unset"
+    check "exactly one gh call: the upload" test "$(calls)" = "$upload_args"
+    check "the -x file is passed after --" bash -c 'calls="$1"; [[ "$calls" == *" -- onramp-test-v0 "*"dist/-x.pqsig"* ]]' _ "$(calls)"
+    check "no gh call has the key in its environment" no_key_in_gh_env
+    check "every signature verifies" verify_all
+}
 
 # 3. overwrite: true adds --clobber.
-new_workspace clobber
-run_action INPUT_OVERWRITE=true > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "overwrite adds --clobber" bash -c '[[ "$1" == "release upload --repo '"$repo"' --clobber -- onramp-test-v0 "* ]]' _ "$(calls)"
+group_clobber() {
+    new_workspace clobber
+    run_action INPUT_OVERWRITE=true > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "overwrite adds --clobber" bash -c '[[ "$1" == "release upload --repo '"$repo"' --clobber -- onramp-test-v0 "* ]]' _ "$(calls)"
+}
 
 # 4. A tag push with upload: auto and no release yet: release view only,
 #    nothing uploaded, the signatures kept.
-new_workspace tag-no-release
-run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v9.9 \
-    STAND_IN_GH_NO_RELEASE=1 > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "only release view was called" test "$(calls)" = "release view --repo $repo -- v9.9 env PQVCS_SIGNING_KEY=unset INPUT_KEY=unset"
-check "the notice gives the command for later" grep -q 'no release for tag v9.9 yet' "$tmp/log"
-check "the signatures are kept" test -f "$ws/dist/random.bin.pqsig"
-check "the kept signatures verify with the pushed tag" "$bin" verify --key "$key_id" --tag v9.9 -- "$ws/dist/random.bin"
+group_tag_no_release() {
+    new_workspace tag-no-release
+    run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v9.9 \
+        STAND_IN_GH_NO_RELEASE=1 > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "only release view was called" test "$(calls)" = "release view --repo $repo -- v9.9 env PQVCS_SIGNING_KEY=unset INPUT_KEY=unset"
+    check "the notice gives the command for later" grep -q 'no release for tag v9.9 yet' "$log"
+    check "the signatures are kept" test -f "$ws/dist/random.bin.pqsig"
+    check "the kept signatures verify with the pushed tag" "$bin" verify --key "$key_id" --tag v9.9 -- "$ws/dist/random.bin"
+}
 
 # 5. A tag push with upload: auto and a release: view, then upload.
-new_workspace tag-release
-run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v9.9 > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "release view, then release upload" test "$(calls | cut -d' ' -f1-2 | tr '\n' ' ')" = "release view release upload "
+group_tag_release() {
+    new_workspace tag-release
+    run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v9.9 > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "release view, then release upload" test "$(calls | cut -d' ' -f1-2 | tr '\n' ' ')" = "release view release upload "
+}
 
 # 6. A release event with upload: auto takes the event's tag and uploads.
-new_workspace release-event
-run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_EVENT_NAME=release RELEASE_TAG=v1.2.3 > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "a release event uploads to its tag" bash -c '[[ "$1" == "release upload --repo '"$repo"' -- v1.2.3 "* ]]' _ "$(calls)"
+group_release_event() {
+    new_workspace release-event
+    run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_EVENT_NAME=release RELEASE_TAG=v1.2.3 > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "a release event uploads to its tag" bash -c '[[ "$1" == "release upload --repo '"$repo"' -- v1.2.3 "* ]]' _ "$(calls)"
+}
 
 # 7. upload: auto on a branch push, and upload: none, run no gh.
-new_workspace auto-branch
-run_action INPUT_UPLOAD=auto > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "auto on a branch push runs no gh" no_calls
-new_workspace none
-run_action INPUT_UPLOAD=none > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "upload: none runs no gh" no_calls
-# A manual run (workflow_dispatch) on a tag ref is not a tag push.
-new_workspace dispatch-tag
-run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF_TYPE=tag \
-    GITHUB_REF_NAME=v9.9 > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "auto on a manual run on a tag runs no gh" no_calls
-check "auto on a manual run on a tag keeps the signatures" test -f "$ws/dist/random.bin.pqsig"
+group_no_gh() {
+    new_workspace auto-branch
+    run_action INPUT_UPLOAD=auto > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "auto on a branch push runs no gh" no_calls
+    new_workspace none
+    run_action INPUT_UPLOAD=none > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "upload: none runs no gh" no_calls
+    # A manual run (workflow_dispatch) on a tag ref is not a tag push.
+    new_workspace dispatch-tag
+    run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF_TYPE=tag \
+        GITHUB_REF_NAME=v9.9 > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "auto on a manual run on a tag runs no gh" no_calls
+    check "auto on a manual run on a tag keeps the signatures" test -f "$ws/dist/random.bin.pqsig"
+}
 
 # 8. An output directory.
-new_workspace out-dir
-run_action INPUT_UPLOAD=none INPUT_OUTPUT_DIR=sigs INPUT_FILES='dist/random.bin' > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "output-dir holds the signature" test -f "$ws/sigs/random.bin.pqsig"
+group_out_dir() {
+    new_workspace out-dir
+    run_action INPUT_UPLOAD=none INPUT_OUTPUT_DIR=sigs INPUT_FILES='dist/random.bin' > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "output-dir holds the signature" test -f "$ws/sigs/random.bin.pqsig"
+}
 
-new_workspace duplicate-globs
-echo "zip" > "$ws/dist/app.zip"
-run_action INPUT_UPLOAD=none INPUT_FILES=$'dist/*\n./dist/*.zip\ndist//*.zip\n' > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "equivalent glob spellings sign one file once" test "$(output_lines signatures | grep 'app\.zip\.pqsig')" = "dist/app.zip.pqsig"
-check "equivalent glob spellings keep verifiable signatures" verify_all
+group_duplicate_globs() {
+    new_workspace duplicate-globs
+    echo "zip" > "$ws/dist/app.zip"
+    run_action INPUT_UPLOAD=none INPUT_FILES=$'dist/*\n./dist/*.zip\ndist//*.zip\n' > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "equivalent glob spellings sign one file once" test "$(output_lines signatures | grep 'app\.zip\.pqsig')" = "dist/app.zip.pqsig"
+    check "equivalent glob spellings keep verifiable signatures" verify_all
+}
 
-new_workspace hash-mark
-echo "hash" > "$ws/dist/app#1.zip"
-run_action INPUT_FILES='dist/app#1.zip' INPUT_OUTPUT_DIR='out#sigs' > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-expected="$(sha256sum -- "$ws/out#sigs/app#1.zip.pqsig" | awk '{print $1}')"
-check "the upload reads the # signature bytes" test "$(cat "$record.upload-sha256")" = "$expected"
-check "a # path uses an unambiguous path with the basename as label" bash -c '[[ "$1" == *"/app%231.zip.pqsig#app#1.zip.pqsig"* ]]' _ "$(calls)"
+group_hash_mark() {
+    new_workspace hash-mark
+    echo "hash" > "$ws/dist/app#1.zip"
+    run_action INPUT_FILES='dist/app#1.zip' INPUT_OUTPUT_DIR='out#sigs' > "$log" 2>&1 || { cat "$log"; exit 1; }
+    local expected
+    expected="$(sha256sum -- "$ws/out#sigs/app#1.zip.pqsig" | awk '{print $1}')"
+    check "the upload reads the # signature bytes" test "$(cat "$record.upload-sha256")" = "$expected"
+    check "a # path uses an unambiguous path with the basename as label" bash -c '[[ "$1" == *"/app%231.zip.pqsig#app#1.zip.pqsig"* ]]' _ "$(calls)"
+}
 
-new_workspace hash-asset-collision
-echo "hash" > "$ws/dist/app#1.zip"
-echo "escaped" > "$ws/dist/app%231.zip"
-run_action INPUT_FILES=$'dist/app#1.zip\ndist/app%231.zip' > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "a # name and its escaped twin upload as distinct assets" unique_uploaded_assets 2
+group_hash_asset_collision() {
+    new_workspace hash-asset-collision
+    echo "hash" > "$ws/dist/app#1.zip"
+    echo "escaped" > "$ws/dist/app%231.zip"
+    run_action INPUT_FILES=$'dist/app#1.zip\ndist/app%231.zip' > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "a # name and its escaped twin upload as distinct assets" unique_uploaded_assets 2
+}
 
-new_workspace deferred-hash-upload
-echo "hash" > "$ws/dist/app#1.zip"
-run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v9.9 \
-    INPUT_FILES='dist/app#1.zip' STAND_IN_GH_NO_RELEASE=1 > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "the deferred upload notice has no RUNNER_TEMP path" deferred_notice_has_no_runner_temp
-check "the deferred upload notice reminds about job end and upload-artifact" grep -q 'runner files disappear after the job ends.*actions/upload-artifact' "$tmp/log"
-check "the deferred upload command works after the step exits" run_deferred_upload_notice
+group_deferred_hash_upload() {
+    new_workspace deferred-hash-upload
+    echo "hash" > "$ws/dist/app#1.zip"
+    run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v9.9 \
+        INPUT_FILES='dist/app#1.zip' STAND_IN_GH_NO_RELEASE=1 > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "the deferred upload notice has no RUNNER_TEMP path" deferred_notice_has_no_runner_temp
+    check "the deferred upload notice reminds about job end and upload-artifact" grep -q 'runner files disappear after the job ends.*actions/upload-artifact' "$log"
+    check "the deferred upload command works after the step exits" run_deferred_upload_notice
+}
 
-new_workspace deferred-duplicate-basename
-mkdir -p "$ws/dist/a" "$ws/dist/b"
-echo "a" > "$ws/dist/a/app.zip"
-echo "b" > "$ws/dist/b/app.zip"
-run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v9.9 \
-    INPUT_FILES=$'dist/a/app.zip\ndist/b/app.zip' STAND_IN_GH_NO_RELEASE=1 > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "deferred duplicate basenames notice has no RUNNER_TEMP path" deferred_notice_has_no_runner_temp
-check "deferred duplicate basenames upload command works from workspace" run_deferred_upload_notice
+group_deferred_duplicate_basename() {
+    new_workspace deferred-duplicate-basename
+    mkdir -p "$ws/dist/a" "$ws/dist/b"
+    echo "a" > "$ws/dist/a/app.zip"
+    echo "b" > "$ws/dist/b/app.zip"
+    run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v9.9 \
+        INPUT_FILES=$'dist/a/app.zip\ndist/b/app.zip' STAND_IN_GH_NO_RELEASE=1 > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "deferred duplicate basenames notice has no RUNNER_TEMP path" deferred_notice_has_no_runner_temp
+    check "deferred duplicate basenames upload command works from workspace" run_deferred_upload_notice
+}
 
-new_workspace deferred-hash-outdir
-echo "hash" > "$ws/dist/app#1.zip"
-run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v9.9 \
-    INPUT_FILES='dist/app#1.zip' INPUT_OUTPUT_DIR='out#sigs' STAND_IN_GH_NO_RELEASE=1 > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "deferred # output-dir notice has no RUNNER_TEMP path" deferred_notice_has_no_runner_temp
-check "deferred # output-dir upload command works from workspace" run_deferred_upload_notice
+group_deferred_hash_outdir() {
+    new_workspace deferred-hash-outdir
+    echo "hash" > "$ws/dist/app#1.zip"
+    run_action INPUT_UPLOAD=auto INPUT_TAG= GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v9.9 \
+        INPUT_FILES='dist/app#1.zip' INPUT_OUTPUT_DIR='out#sigs' STAND_IN_GH_NO_RELEASE=1 > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "deferred # output-dir notice has no RUNNER_TEMP path" deferred_notice_has_no_runner_temp
+    check "deferred # output-dir upload command works from workspace" run_deferred_upload_notice
+}
 
 # 8a. Paths starting with '-': a file at the workspace root, so its
 #     signature path is '-y.pqsig', and an output directory '-sigs'.
-new_workspace leading-dash
-echo "dash at the root" > "$ws/-y"
-run_action INPUT_UPLOAD=none INPUT_FILES='-y' > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "a root file named -y is signed and self-verified" test -f "$ws/-y.pqsig"
-run_action INPUT_UPLOAD=none INPUT_OUTPUT_DIR=-sigs INPUT_FILES='-y' > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "an output directory named -sigs works" test -f "$ws/-sigs/-y.pqsig"
+group_leading_dash() {
+    new_workspace leading-dash
+    echo "dash at the root" > "$ws/-y"
+    run_action INPUT_UPLOAD=none INPUT_FILES='-y' > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "a root file named -y is signed and self-verified" test -f "$ws/-y.pqsig"
+    run_action INPUT_UPLOAD=none INPUT_OUTPUT_DIR=-sigs INPUT_FILES='-y' > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "an output directory named -sigs works" test -f "$ws/-sigs/-y.pqsig"
+}
 
 # 9. Pre-flight validation (--validate-only) without PQVCS_SIGN_BIN.
-new_workspace validate-only-ok
-run_validate_only > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-check "validate-only succeeds without PQVCS_SIGN_BIN" test ! -e "$ws/dist/random.bin.pqsig"
-check "validate-only runs no gh" no_calls
+group_validate_only() {
+    new_workspace validate-only-ok
+    run_validate_only > "$log" 2>&1 || { cat "$log"; exit 1; }
+    check "validate-only succeeds without PQVCS_SIGN_BIN" test ! -e "$ws/dist/random.bin.pqsig"
+    check "validate-only runs no gh" no_calls
 
-new_workspace validate-only-bad-key
-if run_validate_only INPUT_KEY= > "$tmp/log" 2>&1; then echo "FAILED: validate-only empty key fails" >&2; exit 1; fi
-check "validate-only rejects empty key without PQVCS_SIGN_BIN" grep -q 'pqvcs-sign setup-ci' "$tmp/log"
+    new_workspace validate-only-bad-key
+    if run_validate_only INPUT_KEY= > "$log" 2>&1; then echo "FAILED: validate-only empty key fails" >&2; exit 1; fi
+    check "validate-only rejects empty key without PQVCS_SIGN_BIN" grep -q 'pqvcs-sign setup-ci' "$log"
 
-new_workspace validate-only-bad-hash
-if run_validate_only INPUT_HASH=sha256 > "$tmp/log" 2>&1; then echo "FAILED: validate-only invalid hash fails" >&2; exit 1; fi
-check "validate-only rejects invalid hash without PQVCS_SIGN_BIN" grep -q "hash must be sha384 or sha512, not 'sha256'" "$tmp/log"
+    new_workspace validate-only-bad-hash
+    if run_validate_only INPUT_HASH=sha256 > "$log" 2>&1; then echo "FAILED: validate-only invalid hash fails" >&2; exit 1; fi
+    check "validate-only rejects invalid hash without PQVCS_SIGN_BIN" grep -q "hash must be sha384 or sha512, not 'sha256'" "$log"
 
-new_workspace validate-only-bad-upload
-if run_validate_only INPUT_UPLOAD=always > "$tmp/log" 2>&1; then echo "FAILED: validate-only invalid upload fails" >&2; exit 1; fi
-check "validate-only rejects invalid upload without PQVCS_SIGN_BIN" grep -q "upload must be auto, release or none, not 'always'" "$tmp/log"
+    new_workspace validate-only-bad-upload
+    if run_validate_only INPUT_UPLOAD=always > "$log" 2>&1; then echo "FAILED: validate-only invalid upload fails" >&2; exit 1; fi
+    check "validate-only rejects invalid upload without PQVCS_SIGN_BIN" grep -q "upload must be auto, release or none, not 'always'" "$log"
 
-new_workspace validate-only-bad-overwrite
-if run_validate_only INPUT_OVERWRITE=yes > "$tmp/log" 2>&1; then echo "FAILED: validate-only invalid overwrite fails" >&2; exit 1; fi
-check "validate-only rejects invalid overwrite without PQVCS_SIGN_BIN" grep -q "overwrite must be true or false, not 'yes'" "$tmp/log"
+    new_workspace validate-only-bad-overwrite
+    if run_validate_only INPUT_OVERWRITE=yes > "$log" 2>&1; then echo "FAILED: validate-only invalid overwrite fails" >&2; exit 1; fi
+    check "validate-only rejects invalid overwrite without PQVCS_SIGN_BIN" grep -q "overwrite must be true or false, not 'yes'" "$log"
 
-new_workspace validate-only-bad-dry-run
-if run_validate_only INPUT_DRY_RUN=yes > "$tmp/log" 2>&1; then echo "FAILED: validate-only invalid dry-run fails" >&2; exit 1; fi
-check "validate-only rejects invalid dry-run without PQVCS_SIGN_BIN" grep -q "dry-run must be true or false, not 'yes'" "$tmp/log"
+    new_workspace validate-only-bad-dry-run
+    if run_validate_only INPUT_DRY_RUN=yes > "$log" 2>&1; then echo "FAILED: validate-only invalid dry-run fails" >&2; exit 1; fi
+    check "validate-only rejects invalid dry-run without PQVCS_SIGN_BIN" grep -q "dry-run must be true or false, not 'yes'" "$log"
 
-new_workspace validate-only-no-tag
-if run_validate_only INPUT_TAG= > "$tmp/log" 2>&1; then echo "FAILED: validate-only missing release tag fails" >&2; exit 1; fi
-check "validate-only rejects missing release tag without PQVCS_SIGN_BIN" grep -q 'upload is release but no release tag was found' "$tmp/log"
+    new_workspace validate-only-no-tag
+    if run_validate_only INPUT_TAG= > "$log" 2>&1; then echo "FAILED: validate-only missing release tag fails" >&2; exit 1; fi
+    check "validate-only rejects missing release tag without PQVCS_SIGN_BIN" grep -q 'upload is release but no release tag was found' "$log"
 
-new_workspace validate-only-unmatched
-if run_validate_only INPUT_FILES=$'dist/*\nnothing/*.zip' > "$tmp/log" 2>&1; then echo "FAILED: validate-only unmatched glob fails" >&2; exit 1; fi
-check "validate-only rejects unmatched glob without PQVCS_SIGN_BIN" grep -q "the pattern 'nothing/\*.zip' matches no regular file" "$tmp/log"
+    new_workspace validate-only-unmatched
+    if run_validate_only INPUT_FILES=$'dist/*\nnothing/*.zip' > "$log" 2>&1; then echo "FAILED: validate-only unmatched glob fails" >&2; exit 1; fi
+    check "validate-only rejects unmatched glob without PQVCS_SIGN_BIN" grep -q "the pattern 'nothing/\*.zip' matches no regular file" "$log"
+}
 
 # 10. Failures.
-new_workspace empty-key
-if run_action INPUT_KEY= > "$tmp/log" 2>&1; then echo "FAILED: an empty key fails" >&2; exit 1; fi
-check "an empty key names setup-ci" grep -q 'pqvcs-sign setup-ci' "$tmp/log"
-check "an empty key signs nothing" test ! -e "$ws/dist/random.bin.pqsig"
+group_failures() {
+    new_workspace empty-key
+    if run_action INPUT_KEY= > "$log" 2>&1; then echo "FAILED: an empty key fails" >&2; exit 1; fi
+    check "an empty key names setup-ci" grep -q 'pqvcs-sign setup-ci' "$log"
+    check "an empty key signs nothing" test ! -e "$ws/dist/random.bin.pqsig"
 
-new_workspace unmatched
-if run_action INPUT_FILES=$'dist/*\nnothing/*.zip' > "$tmp/log" 2>&1; then echo "FAILED: an unmatched pattern fails" >&2; exit 1; fi
-check "an unmatched pattern is named" grep -q "the pattern 'nothing/\*.zip' matches no regular file" "$tmp/log"
-check "an unmatched pattern signs nothing" test ! -e "$ws/dist/random.bin.pqsig"
+    new_workspace unmatched
+    if run_action INPUT_FILES=$'dist/*\nnothing/*.zip' > "$log" 2>&1; then echo "FAILED: an unmatched pattern fails" >&2; exit 1; fi
+    check "an unmatched pattern is named" grep -q "the pattern 'nothing/\*.zip' matches no regular file" "$log"
+    check "an unmatched pattern signs nothing" test ! -e "$ws/dist/random.bin.pqsig"
 
-new_workspace no-tag
-if run_action INPUT_TAG= > "$tmp/log" 2>&1; then echo "FAILED: upload: release without a tag fails" >&2; exit 1; fi
-check "upload: release without a tag fails before signing" test ! -e "$ws/dist/random.bin.pqsig"
+    new_workspace no-tag
+    if run_action INPUT_TAG= > "$log" 2>&1; then echo "FAILED: upload: release without a tag fails" >&2; exit 1; fi
+    check "upload: release without a tag fails before signing" test ! -e "$ws/dist/random.bin.pqsig"
 
-new_workspace upload-fails
-if run_action STAND_IN_GH_FAIL="release upload" > "$tmp/log" 2>&1; then echo "FAILED: a failed upload fails" >&2; exit 1; fi
-check "a failed upload names the tag and the fix" grep -q 'could not attach signatures to release onramp-test-v0: create the release before this step, or use upload: none' "$tmp/log"
+    new_workspace upload-fails
+    if run_action STAND_IN_GH_FAIL="release upload" > "$log" 2>&1; then echo "FAILED: a failed upload fails" >&2; exit 1; fi
+    check "a failed upload names the tag and the fix" grep -q 'could not attach signatures to release onramp-test-v0: create the release before this step, or use upload: none' "$log"
+}
 
-# 10. A changed file and an unpinned Key_ID are rejected (exit 1).
-new_workspace tamper
-run_action INPUT_UPLOAD=none > "$tmp/log" 2>&1 || { cat "$tmp/log"; exit 1; }
-"$bin" keygen --profile "$profile" --out "$tmp/other-key" > "$tmp/other.out"
-other_id="$(awk '/^Created CI signing key/ { print $5 }' "$tmp/other.out")"
-set +e
-"$bin" verify --key "$other_id" -- "$ws/dist/random.bin" 2> /dev/null
-unpinned=$?
-echo "changed" >> "$ws/dist/random.bin"
-"$bin" verify --key "$key_id" -- "$ws/dist/random.bin" 2> /dev/null
-changed=$?
-set -e
-check "an unpinned Key_ID exits 1" test "$unpinned" = 1
-check "a changed file exits 1" test "$changed" = 1
+# 11. A changed file and an unpinned Key_ID are rejected (exit 1).
+group_tamper() {
+    new_workspace tamper
+    run_action INPUT_UPLOAD=none > "$log" 2>&1 || { cat "$log"; exit 1; }
+    "$bin" keygen --profile "$profile" --out "$tmp/other-key" > "$tmp/other.out"
+    local other_id unpinned changed
+    other_id="$(awk '/^Created CI signing key/ { print $5 }' "$tmp/other.out")"
+    set +e
+    "$bin" verify --key "$other_id" -- "$ws/dist/random.bin" 2> /dev/null
+    unpinned=$?
+    echo "changed" >> "$ws/dist/random.bin"
+    "$bin" verify --key "$key_id" -- "$ws/dist/random.bin" 2> /dev/null
+    changed=$?
+    set -e
+    check "an unpinned Key_ID exits 1" test "$unpinned" = 1
+    check "a changed file exits 1" test "$changed" = 1
+}
+
+jobs="${ONRAMP_TEST_JOBS:-4}"
+case "$jobs" in
+    '' | *[!0-9]* | 0)
+        echo "ONRAMP_TEST_JOBS must be a positive integer, not '$jobs'" >&2
+        exit 2
+        ;;
+esac
+
+groups=(
+    group_dry_run
+    group_upload
+    group_clobber
+    group_tag_no_release
+    group_tag_release
+    group_release_event
+    group_no_gh
+    group_out_dir
+    group_duplicate_globs
+    group_hash_mark
+    group_hash_asset_collision
+    group_deferred_hash_upload
+    group_deferred_duplicate_basename
+    group_deferred_hash_outdir
+    group_leading_dash
+    group_validate_only
+    group_failures
+    group_tamper
+)
+
+declare -A pid_to_idx=()
+group_rc=()
+reap_one() {
+    local done_pid="" rc=0 idx
+    wait -n -p done_pid || rc=$?
+    idx="${pid_to_idx[$done_pid]}"
+    group_rc[idx]="$rc"
+    unset 'pid_to_idx[$done_pid]'
+}
+
+run_group_worker() {
+    local group="$1" idx="$2"
+    passed=0
+    "$group"
+    printf '%d\n' "$passed" > "$tmp/group-$idx.passed"
+}
+
+running=0
+for i in "${!groups[@]}"; do
+    run_group_worker "${groups[$i]}" "$i" > "$tmp/group-$i.out" 2>&1 &
+    pid_to_idx[$!]=$i
+    running=$((running + 1))
+    if [ "$running" -ge "$jobs" ]; then
+        reap_one
+        running=$((running - 1))
+    fi
+done
+while [ "$running" -gt 0 ]; do
+    reap_one
+    running=$((running - 1))
+done
+
+failed=0
+for i in "${!groups[@]}"; do
+    cat "$tmp/group-$i.out"
+    if [ "${group_rc[$i]}" -ne 0 ]; then
+        failed=1
+    elif [ -f "$tmp/group-$i.passed" ]; then
+        read -r group_passed < "$tmp/group-$i.passed"
+        passed=$((passed + group_passed))
+    else
+        failed=1
+    fi
+done
+if [ "$failed" -ne 0 ]; then
+    exit 1
+fi
 
 # The key never reached a file other than the throwaway key file.
-check "the key is in no recorded gh input" bash -c '! grep -rqF -- "$1" "$2"/record-* 2>/dev/null' _ "$key" "$tmp"
+check "the key is in no recorded gh input" bash -c '! grep -rqF -- "$1" "$2"/record-* "$2"/deferred-record-* 2>/dev/null' _ "$key" "$tmp"
 
 echo "onramp-action-test ($profile profile): all $passed checks passed"

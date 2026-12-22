@@ -12,14 +12,16 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::save::id_prefix;
 use super::RunContext;
 use crate::error::CliError;
+use crate::helpers::write_warning;
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
+use crate::temp_name;
 use crate::wc::scan;
 
 /// Arguments of `ord init`.
@@ -66,9 +68,11 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let key_store = KeyStore::device_default()?;
     ensure_key_store_outside_repo(&root, &key_store)?;
-    if !args.no_git {
-        crate::git::colocate::preflight_init(&root)?;
-    }
+    let preflight = if !args.no_git {
+        crate::git::colocate::preflight_init(&root)?
+    } else {
+        None
+    };
     let staging = make_staging_dir(&root)?;
     let op = match build_repository(&staging, &key_store, hash, profile) {
         Ok(op) => op,
@@ -94,7 +98,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
-        finish_snapshot(&root, &key_store, !args.no_git)
+        finish_snapshot(&root, &key_store, !args.no_git, preflight)
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -165,47 +169,68 @@ fn build_repository(
 /// out, runs the first Snapshot and lets `finish` record the first sync.
 /// When the Git binary cannot run, initialization still succeeds and the one
 /// warning names the explicit retry command (Requirement 4).
-fn finish_snapshot(cwd: &Path, key_store: &KeyStore, colocate: bool) -> Result<(), CliError> {
+fn finish_snapshot(
+    cwd: &Path,
+    key_store: &KeyStore,
+    colocate: bool,
+    preflight: Option<crate::git::colocate::PreflightGit>,
+) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let mut stderr = io::stderr();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
+    let mut bridge = super::BridgeContext::default();
     if colocate {
-        colocate_after_init(&repo)?;
-        crate::git::sync::import_before_snapshot(&repo, &mut idx, &signer)?;
+        if let Some((git, config)) = colocate_after_init(&repo, preflight)? {
+            bridge.set_git(git);
+            bridge.set_config(config);
+        }
+        crate::git::sync::import_before_snapshot_with_context(
+            &repo,
+            &mut idx,
+            &signer,
+            &mut bridge,
+        )?;
     }
-    let report = scan::snapshot_with(&repo, &mut idx, &signer, &[])?;
+    let report = scan::snapshot_with_context(&repo, &mut idx, &signer, &[], &mut bridge)?;
     for warning in &report.warnings {
         write_warning(&warning.to_string());
     }
-    write_stdout("initialized ord repository\n")?;
-    super::finish(&repo, &mut idx, &signer)
+    let git_status = if !colocate {
+        "off (skipped with --no-git)"
+    } else if crate::git::colocate::is_colocated(&repo) {
+        "active"
+    } else {
+        "off (git unavailable)"
+    };
+    write_stdout(&format!(
+        "initialized ord repository\ngit colocation: {git_status}\nnext: ord status, ord save -m \"<message>\", ord verify\n"
+    ))?;
+    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
 }
 
 /// Preflights Git discovery for `ord init` so an unusable Git binary leaves
 /// the bridge off with a warning instead of making initialization fail.
-fn colocate_after_init(repo: &Repo) -> Result<(), CliError> {
-    if let Err(unavailable) = crate::git::binary::Git::find(repo.root()) {
-        write_warning(&format!(
-            "Git colocation is off: {}; run `ord git colocate` after installing or repairing Git",
-            unavailable.0
-        ));
-        return Ok(());
+fn colocate_after_init(
+    repo: &Repo,
+    preflight: Option<crate::git::colocate::PreflightGit>,
+) -> Result<Option<(crate::git::binary::Git, crate::git::config::GitConfig)>, CliError> {
+    if preflight.is_none() {
+        if let Err(unavailable) = crate::git::binary::Git::find(repo.root()) {
+            write_warning(&format!(
+                "Git colocation is off: {}; run `ord git colocate` after installing or repairing Git",
+                unavailable.0
+            ));
+            return Ok(None);
+        }
     }
-    crate::git::colocate::colocate(repo).map(|_| ())
+    let (_, git, config) = crate::git::colocate::colocate_with_preflight(repo, preflight)?;
+    Ok(git.zip(config))
 }
 
 fn make_staging_dir(root: &Path) -> Result<PathBuf, CliError> {
-    for _ in 0..16 {
-        let random = ChangeId::random()?;
-        let path = root.join(format!(".sor-init-{}", hex::encode(random.0)));
-        match fs::create_dir(&path) {
-            Ok(()) => return Ok(path),
-            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(io_error(&path, source)),
-        }
-    }
-    Err(KernelError::InvalidParams("no free temporary directory name").into())
+    temp_name::create_temp_dir(root, |suffix| format!(".sor-init-{suffix}"))
+        .map_err(|(path, source)| io_error(&path, source))
 }
 
 fn exists(path: &Path) -> Result<bool, CliError> {
@@ -223,12 +248,6 @@ fn io_error(path: &Path, source: io::Error) -> CliError {
     }
 }
 
-fn id_prefix(id: &ObjectId) -> String {
-    let hex = hex::encode(id.digest());
-    let prefix: String = hex.chars().take(12).collect();
-    format!("{}:{prefix}", id.alg().name())
-}
-
 fn write_stdout(text: &str) -> Result<(), CliError> {
     let mut out = io::stdout().lock();
     out.write_all(text.as_bytes())
@@ -237,9 +256,4 @@ fn write_stdout(text: &str) -> Result<(), CliError> {
             path: PathBuf::from("<standard output>"),
             source,
         })
-}
-
-fn write_warning(text: &str) {
-    let mut err = io::stderr().lock();
-    let _ = writeln!(err, "ord: warning: {text}");
 }

@@ -1,5 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use pqvcs_hosted_net::{
     CancellationToken, Deadline, HostedRequest, HostedResponse, HostedTransport,
@@ -10,24 +10,25 @@ use pqvcs_hosted_service::daemon_telemetry::{
     ACTION_APPEND_AUDIT, ACTION_CHECKPOINT_AUDIT, ACTION_EMIT_OBSERVATION, TELEMETRY_RESPONSE_TAG,
 };
 use pqvcs_hosted_service::recovery::{CanaryRolloutController, RoutingPin, ServiceRecoveryError};
-use pqvcs_server_core::hosted_incident::{
+use pqvcs_server_foundation::rec_codec::put_b;
+use pqvcs_server_ops::hosted_incident::{
     evaluate_promotion_control, DeploymentCutoverState, EvidenceState, ForwardRecoveryFacts,
     HostedIncidentError, PromotionDecision, PromotionStage, RecoveryStrategy,
     RecoveryStrategyDecision, RolloutControlFacts,
 };
-use pqvcs_server_core::hosted_operations::{
+use pqvcs_server_ops::hosted_operations::{
     summarize_availability, AlertSeverity, AuditAction, AuditOutcome, Deployment,
     MetricObservation, MetricPhase, MetricValue, OperationLatencyMeasurement, OperationOutcome,
     OperationPhase, OperationsObservation, ServiceOperation,
 };
-use pqvcs_server_core::rec_codec::put_b;
 use serde_json::{json, Value};
 
 use super::common::{
-    array, case_wire_scope, digest_text, endpoint_for_logical, endpoint_socket, error,
-    perform_channel_probe, probe_postgres, profile_identity_digest, sha384, string, tls_client,
-    topology_refs, validate_binding_endpoint_pin, validate_positive_endpoint_record, CaseExecution,
-    ChannelObservation, PostgresObservation, RuntimeConfig, TlsClientBinding,
+    build_assertion_details, build_case_execution, case_wire_scope, digest_text,
+    endpoint_for_logical, endpoint_socket, error, find_binding, now_ms, perform_channel_probe,
+    probe_postgres, probe_topology_channels, require_live_runtime, sha384, string, tls_client,
+    topology_refs, validate_backup_custody_separation, validate_binding_endpoint_pin,
+    validate_positive_endpoint_record, CaseExecution, RuntimeConfig,
 };
 use super::unsupported;
 
@@ -56,99 +57,7 @@ pub(crate) const WORKLOAD_OPERATION_FAMILIES: [&str; 9] = [
     "audit",
 ];
 
-const BACKUP_CUSTODY_LOGICAL_ID: &str = "BACKUP-CUSTODY-01";
 const TELEMETRY_LOGICAL_ID: &str = "TELEMETRY-01";
-
-fn require_live_runtime(runtime: &RuntimeConfig) -> Result<(), String> {
-    if runtime.postgres.is_none()
-        || runtime.scope.is_none()
-        || runtime.core_scope.is_none()
-        || runtime.client_bindings.is_empty()
-    {
-        return error(
-            "ERR_M8_ADAPTER_PREREQUISITE",
-            "live rollout execution requires postgres, hosted scope, core scope, and TLS client bindings",
-        );
-    }
-    Ok(())
-}
-
-fn validate_distinct_endpoint_identities(request: &Value, refs: &[String]) -> Result<(), String> {
-    let mut endpoint_identities = BTreeSet::new();
-    for logical in refs {
-        if !endpoint_identities.insert(profile_identity_digest(request, logical)?) {
-            return error(
-                "ERR_M8_ADAPTER_CASE",
-                "endpoint identities are not distinct across the pinned topology",
-            );
-        }
-    }
-    Ok(())
-}
-
-fn validate_backup_custody_separation(request: &Value, refs: &[String]) -> Result<(), String> {
-    if !refs
-        .iter()
-        .any(|logical| logical == BACKUP_CUSTODY_LOGICAL_ID)
-    {
-        return error(
-            "ERR_M8_ADAPTER_CASE",
-            "rollout case must include BACKUP-CUSTODY-01 in topologyRefs",
-        );
-    }
-    validate_distinct_endpoint_identities(request, refs)?;
-    let custody_digest = profile_identity_digest(request, BACKUP_CUSTODY_LOGICAL_ID)?;
-    for logical in refs {
-        if logical == BACKUP_CUSTODY_LOGICAL_ID {
-            continue;
-        }
-        if profile_identity_digest(request, logical)? == custody_digest {
-            return error(
-                "ERR_M8_ADAPTER_CASE",
-                format!(
-                    "{BACKUP_CUSTODY_LOGICAL_ID} endpoint identity is not separate from {logical}"
-                ),
-            );
-        }
-    }
-    Ok(())
-}
-
-fn find_binding<'a>(
-    runtime: &'a RuntimeConfig,
-    logical_id: &str,
-) -> Result<&'a TlsClientBinding, String> {
-    runtime
-        .client_bindings
-        .iter()
-        .find(|binding| binding.logical_id == logical_id && !binding.negative_control)
-        .ok_or_else(|| {
-            format!("ERR_M8_ADAPTER_PREREQUISITE: no pinned client TLS binding for {logical_id}")
-        })
-}
-
-fn probe_topology_channels(
-    runtime: &RuntimeConfig,
-    request: &Value,
-    case_id: &str,
-    refs: &[String],
-) -> Result<Vec<ChannelObservation>, String> {
-    let mut channels = Vec::new();
-    for logical in refs {
-        if logical == "STORE-PG-01" {
-            continue;
-        }
-        let binding = find_binding(runtime, logical)?;
-        channels.push(perform_channel_probe(runtime, request, case_id, binding)?);
-    }
-    if channels.is_empty() {
-        return error(
-            "ERR_M8_ADAPTER_CASE",
-            "rollout case selected no TLS channel",
-        );
-    }
-    Ok(channels)
-}
 
 fn validate_rollout_window_pins(
     duration_ms: u64,
@@ -175,14 +84,6 @@ fn validate_rollout_window_pins(
         WORKLOAD_OPERATION_FAMILIES.len()
     );
     Ok(digest_text(fact.as_bytes()))
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(1_700_000_000_000)
-        .max(1)
 }
 
 fn send_telemetry_action(
@@ -311,77 +212,6 @@ fn complete_rollout_facts() -> RolloutControlFacts {
     }
 }
 
-fn unsupported_assertion(id: &str) -> Result<BTreeMap<String, String>, String> {
-    error(
-        "ERR_M8_ADAPTER_UNSUPPORTED",
-        format!("no real rollout execution is registered for assertion {id}"),
-    )
-}
-
-fn build_assertion_details(
-    case: &Value,
-    known: &BTreeMap<&'static str, String>,
-) -> Result<BTreeMap<String, String>, String> {
-    let mut details = BTreeMap::new();
-    for assertion in array(case, "assertions", "$.cases")? {
-        let id = string(assertion, "id", "$.cases.assertions[]")?;
-        let Some(detail) = known.get(id.as_str()) else {
-            return unsupported_assertion(&id);
-        };
-        details.insert(id, detail.clone());
-    }
-    Ok(details)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_case_execution(
-    before_pg: &PostgresObservation,
-    after_pg: &PostgresObservation,
-    channels: &[ChannelObservation],
-    durable_effect_count: u64,
-    assertion_details: BTreeMap<String, String>,
-    extra_evidence: Vec<Value>,
-    custody_sequences: Vec<String>,
-    faults_injected: Vec<String>,
-) -> CaseExecution {
-    let mut evidence_refs = vec![
-        json!({"kind": "postgresql-authoritative-reread", "digest": before_pg.resolution_digest}),
-        json!({"kind": "postgresql-authoritative-reread", "digest": after_pg.resolution_digest}),
-        json!({"kind": "postgresql-tls-endpoint-record", "digest": before_pg.tls_endpoint_digest}),
-        json!({"kind": "postgresql-tls-session-record", "digest": before_pg.tls_session_digest}),
-    ];
-    evidence_refs.extend(extra_evidence);
-    let mut authoritative_rereads = vec![
-        json!({"subjectDigest": before_pg.resolution_digest, "freshConnection": true}),
-        json!({"subjectDigest": after_pg.resolution_digest, "freshConnection": true}),
-    ];
-    for ch in channels {
-        evidence_refs
-            .push(json!({"kind": "tls-endpoint-record", "digest": ch.endpoint_record_digest}));
-        evidence_refs.push(json!({"kind": "application-reread", "digest": ch.response_digest}));
-        authoritative_rereads
-            .push(json!({"subjectDigest": ch.response_digest, "freshConnection": true}));
-    }
-    CaseExecution {
-        before_state_digest: before_pg.state_digest.clone(),
-        after_state_digest: after_pg.state_digest.clone(),
-        durable_effect_count,
-        assertion_details,
-        evidence_refs,
-        authoritative_rereads,
-        database_sequences: vec![
-            format!("pg-before:{}", before_pg.resolution_digest),
-            format!("pg-after:{}", after_pg.resolution_digest),
-        ],
-        custody_sequences,
-        state_before_after: vec![
-            before_pg.state_digest.clone(),
-            after_pg.state_digest.clone(),
-        ],
-        faults_injected,
-    }
-}
-
 fn execute_roll_001(
     case: &Value,
     request: &Value,
@@ -390,11 +220,11 @@ fn execute_roll_001(
     let case_id = string(case, "caseId", "$.cases")?;
     let run_id = string(request, "runId", "$")?;
     let pins = validate_rollout_window_pins(ROLLOUT_WINDOW_DURATION_MS, MIN_ELIGIBLE_OPERATIONS)?;
-    require_live_runtime(runtime)?;
+    require_live_runtime(runtime, "rollout")?;
     let refs = topology_refs(case)?;
-    validate_backup_custody_separation(request, &refs)?;
+    validate_backup_custody_separation(request, &refs, "rollout")?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "rollout")?;
 
     let controller = CanaryRolloutController::new();
     let facts = complete_rollout_facts();
@@ -464,7 +294,7 @@ fn execute_roll_001(
         "effect-accounting",
         "exactly one shadow window and zero shadow-write effects".to_owned(),
     );
-    let assertion_details = build_assertion_details(case, &known)?;
+    let assertion_details = build_assertion_details(case, &known, "rollout")?;
 
     Ok(build_case_execution(
         &before_pg,
@@ -478,6 +308,7 @@ fn execute_roll_001(
             json!({"kind": "telemetry-audit", "digest": audit_d}),
             json!({"kind": "telemetry-checkpoint", "digest": cp_d}),
         ],
+        Vec::new(),
         vec![format!("shadow-window:{pins}")],
         vec!["laggard-at-deadline".to_owned(), "shadow-write".to_owned()],
     ))
@@ -505,11 +336,11 @@ fn execute_roll_002(
     let case_id = string(case, "caseId", "$.cases")?;
     let run_id = string(request, "runId", "$")?;
     let pins = validate_rollout_window_pins(ROLLOUT_WINDOW_DURATION_MS, MIN_ELIGIBLE_OPERATIONS)?;
-    require_live_runtime(runtime)?;
+    require_live_runtime(runtime, "rollout")?;
     let refs = topology_refs(case)?;
-    validate_backup_custody_separation(request, &refs)?;
+    validate_backup_custody_separation(request, &refs, "rollout")?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "rollout")?;
 
     let window_start = Instant::now();
     let window_duration = Duration::from_millis(ROLLOUT_WINDOW_DURATION_MS);
@@ -631,7 +462,7 @@ fn execute_roll_002(
         "effect-accounting",
         format!("exactly one complete workload measurement set (pins={pins})"),
     );
-    let assertion_details = build_assertion_details(case, &known)?;
+    let assertion_details = build_assertion_details(case, &known, "rollout")?;
 
     Ok(build_case_execution(
         &before_pg,
@@ -645,6 +476,7 @@ fn execute_roll_002(
             json!({"kind": "telemetry-audit", "digest": audit_d}),
             json!({"kind": "telemetry-checkpoint", "digest": cp_d}),
         ],
+        Vec::new(),
         vec![format!(
             "workload-ops:{}:p99={}ms",
             summary.eligible_operations, summary.end_to_end_p99_ms
@@ -663,11 +495,11 @@ fn execute_roll_003(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let run_id = string(request, "runId", "$")?;
-    require_live_runtime(runtime)?;
+    require_live_runtime(runtime, "rollout")?;
     let refs = topology_refs(case)?;
-    validate_backup_custody_separation(request, &refs)?;
+    validate_backup_custody_separation(request, &refs, "rollout")?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "rollout")?;
 
     let controller = CanaryRolloutController::new();
     if controller.cutover_state() != DeploymentCutoverState::BeforeSuccessorCommit {
@@ -727,7 +559,7 @@ fn execute_roll_003(
         "effect-accounting",
         "exactly one pre-cut abort and zero activation effects".to_owned(),
     );
-    let assertion_details = build_assertion_details(case, &known)?;
+    let assertion_details = build_assertion_details(case, &known, "rollout")?;
 
     Ok(build_case_execution(
         &before_pg,
@@ -740,6 +572,7 @@ fn execute_roll_003(
             json!({"kind": "telemetry-audit", "digest": audit_d}),
             json!({"kind": "telemetry-checkpoint", "digest": cp_d}),
         ],
+        Vec::new(),
         vec![format!("pre-cut-abort:{audit_d}")],
         vec![
             "automatic-promotion-after-abort".to_owned(),
@@ -755,11 +588,11 @@ fn execute_roll_004(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let run_id = string(request, "runId", "$")?;
-    require_live_runtime(runtime)?;
+    require_live_runtime(runtime, "rollout")?;
     let refs = topology_refs(case)?;
-    validate_backup_custody_separation(request, &refs)?;
+    validate_backup_custody_separation(request, &refs, "rollout")?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "rollout")?;
 
     let mut controller = CanaryRolloutController::new();
     let facts = complete_rollout_facts();
@@ -839,7 +672,7 @@ fn execute_roll_004(
         "effect-accounting",
         "exactly one forward generation and zero stale writer effects".to_owned(),
     );
-    let assertion_details = build_assertion_details(case, &known)?;
+    let assertion_details = build_assertion_details(case, &known, "rollout")?;
 
     Ok(build_case_execution(
         &before_pg,
@@ -852,6 +685,7 @@ fn execute_roll_004(
             json!({"kind": "telemetry-audit", "digest": audit_d}),
             json!({"kind": "telemetry-checkpoint", "digest": cp_d}),
         ],
+        Vec::new(),
         vec![format!("post-cut-forward-gen-2:{audit_d}")],
         vec![
             "post-cut-downgrade".to_owned(),
@@ -868,11 +702,11 @@ fn execute_roll_005(
     let case_id = string(case, "caseId", "$.cases")?;
     let run_id = string(request, "runId", "$")?;
     let pins = validate_rollout_window_pins(ROLLOUT_WINDOW_DURATION_MS, MIN_ELIGIBLE_OPERATIONS)?;
-    require_live_runtime(runtime)?;
+    require_live_runtime(runtime, "rollout")?;
     let refs = topology_refs(case)?;
-    validate_backup_custody_separation(request, &refs)?;
+    validate_backup_custody_separation(request, &refs, "rollout")?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "rollout")?;
 
     let mut alert_facts = complete_rollout_facts();
     alert_facts.active_alert = Some(AlertSeverity::Sev2);
@@ -923,7 +757,7 @@ fn execute_roll_005(
         "effect-accounting",
         "exactly one forward recovery and one repeated exit control".to_owned(),
     );
-    let assertion_details = build_assertion_details(case, &known)?;
+    let assertion_details = build_assertion_details(case, &known, "rollout")?;
 
     Ok(build_case_execution(
         &before_pg,
@@ -937,6 +771,7 @@ fn execute_roll_005(
             json!({"kind": "telemetry-audit", "digest": audit_d}),
             json!({"kind": "telemetry-checkpoint", "digest": cp_d}),
         ],
+        Vec::new(),
         vec![format!("canary-exit-repeat:{exit_after}")],
         vec![
             "canary-alert-promotion".to_owned(),
@@ -966,18 +801,9 @@ pub(crate) fn execute(
 mod tests {
     use serde_json::json;
 
+    use super::super::common::{unsupported_assertion, validate_distinct_endpoint_identities};
+    use super::super::test_support::empty_runtime;
     use super::*;
-
-    fn empty_runtime() -> RuntimeConfig {
-        RuntimeConfig {
-            services: Vec::new(),
-            scope: None,
-            core_scope: None,
-            postgres: None,
-            client_bindings: Vec::new(),
-            revoked_worker_binding_id: None,
-        }
-    }
 
     fn test_case(case_id: &str) -> Value {
         json!({
@@ -1050,7 +876,7 @@ mod tests {
         assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
         assert!(err.contains("M8Q-ROLL-999"));
 
-        let err = unsupported_assertion("unknown-assertion-id")
+        let err = unsupported_assertion("rollout", "unknown-assertion-id")
             .expect_err("unknown assertion must fail closed");
         assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
     }

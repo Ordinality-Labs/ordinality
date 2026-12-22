@@ -9,7 +9,6 @@ use crate::spec_records;
 use crate::strategies;
 
 use pqvcs_kernel::crypto::{verify_signature, KeyPair, Profile, Signature};
-use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::KernelError;
 use proptest::prelude::*;
 use reference::encoding::{encode_record, Field};
@@ -217,7 +216,7 @@ proptest! {
         let (payload, sig_a) = record.sign(key, profile);
         let (payload_b, sig_b) = record.sign(key, profile);
         prop_assert_eq!(&payload, &payload_b);
-        let expected = reference::hash::digest_by_name(spec_alg_name(alg), &payload);
+        let expected = reference::hash::digest_by_name(spec_records::alg_name(alg), &payload);
         prop_assert_eq!(record.entry_id(&payload, &sig_a, alg), expected.clone());
         // Two independent signings of the same payload.
         prop_assert_eq!(record.entry_id(&payload_b, &sig_b, alg), expected.clone());
@@ -227,13 +226,5 @@ proptest! {
         bytes[i] ^= 0xFF;
         let other = Signature::new(sig_a.alg(), bytes);
         prop_assert_eq!(record.entry_id(&payload, &other, alg), expected);
-    }
-}
-
-/// The spec's hash algorithm names.
-fn spec_alg_name(alg: HashAlgorithm) -> &'static str {
-    match alg {
-        HashAlgorithm::Sha384 => "sha384",
-        HashAlgorithm::Sha512 => "sha512",
     }
 }

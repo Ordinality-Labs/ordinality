@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Compute secondary CI lane scope from Cargo workspace manifests.
+
+Reads newline-delimited changed repo-relative paths from stdin and emits:
+  fault=<true|false>
+  no_default=<true|false>
+  e5=<true|false>
+
+Exits non-zero on any manifest or workspace graph error so scripts/ci-scope.sh
+fails closed (enabling all secondary lanes).
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import sys
+import tomllib
+from pathlib import Path
+
+FAULT_ROOTS = frozenset({"pqvcs-cli"})
+NO_DEFAULT_ROOTS = frozenset({"pqvcs-kernel", "pqvcs-sign", "pqvcs-cli", "pqvcs-keystore"})
+E5_STATIC_ROOTS = frozenset(
+    {
+        "pqvcs-e5-test-adapter",
+        "pqvcs-server-admission",
+        "pqvcs-server-concealment",
+        "pqvcs-server-core",
+        "pqvcs-server-foundation",
+        "pqvcs-server-governance",
+        "pqvcs-server-hosted",
+        "pqvcs-server-identity",
+        "pqvcs-server-ops",
+        "pqvcs-server-proofs",
+        "pqvcs-server-qualification",
+    }
+)
+
+# Paths that always fail closed and enable all secondary lanes when Rust checks run.
+FAIL_CLOSED_PATTERNS = (
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    ".cargo/*",
+    "deny.toml",
+    "supply-chain/*",
+    "scripts/check.sh",
+    "scripts/check.ps1",
+    "scripts/ci-scope.sh",
+    "scripts/ci-scope-graph.py",
+    ".github/workflows/check.yml",
+    "sidecars/*",
+)
+
+# Non-Rust documentation/automation paths that do not trigger fail-closed
+# secondary-lane expansion when paired with a scoped crate change.
+NON_RUST_ALLOWLIST_PATTERNS = (
+    ".github/workflows/*",
+    "docs/*",
+    "*.md",
+    ".kiro/*",
+    ".agents/*",
+    ".claude/*",
+    ".codex/*",
+    ".cursor/*",
+    ".factory/*",
+    ".opencode/*",
+    ".pi/*",
+    ".entire/*",
+    "scripts/automation/*",
+    "scripts/ci-runner/*",
+    "scripts/m8-lab/*",
+    "LICENSE*",
+    "NOTICE",
+    ".gitignore",
+    ".mergify.yml",
+    ".githooks/*",
+    "scripts/privacy-guard.py",
+    "scripts/check-action-pins.py",
+    "scripts/install-hooks.*",
+    "scripts/install-ord.sh",
+    "scripts/m5-*",
+    "scripts/m6-*",
+    "scripts/m7-*",
+    "scripts/m7_*",
+    "scripts/m8-*",
+    "scripts/m8_*",
+    "scripts/qualify_common.py",
+    "scripts/experiment-2*",
+    "scripts/evidence-gate.*",
+    "scripts/final-unresolved-items-register.*",
+    "scripts/independent-acceptance.*",
+    "scripts/onramp-action-test.sh",
+    "scripts/public-release-gate.*",
+    "scripts/repro-record.ps1",
+    "scripts/update-third-party-notice.py",
+    "scripts/verifier-admission-checkpoint.*",
+    ".github/codeql/codeql-config.yml",
+    ".github/dependabot.yml",
+    ".github/hooks/entire.json",
+    ".gitleaks.toml",
+    "actions/sign/*",
+)
+
+# Dependency-only subtrees that Cargo never compiles when a crate is only used
+# as a dependency of another crate.
+NON_LIB_DEP_PREFIXES = ("tests/", "benches/", "examples/")
+
+
+def _matches_any(path: str, patterns: tuple[str, ...]) -> bool:
+    return any(fnmatch.fnmatchcase(path, pat) for pat in patterns)
+
+
+def _load_toml(path: Path) -> dict:
+    with path.open("rb") as handle:
+        data = tomllib.load(handle)
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected TOML table in {path}")
+    return data
+
+
+def _has_doctests(member_path: Path, manifest: dict) -> bool:
+    pkg = manifest.get("package", {})
+    lib = manifest.get("lib")
+    if isinstance(lib, dict):
+        if lib.get("doctest") is False:
+            return False
+        crate_types = lib.get("crate-type")
+        if isinstance(crate_types, list) and not any(
+            ct in ("lib", "rlib", "proc-macro") for ct in crate_types
+        ):
+            return False
+        if "path" in lib:
+            return (member_path / str(lib["path"])).is_file()
+        return (member_path / "src" / "lib.rs").is_file()
+
+    if isinstance(pkg, dict) and pkg.get("autolib") is False:
+        return False
+    return (member_path / "src" / "lib.rs").is_file()
+
+
+def _extract_workspace_deps(
+    manifest: dict,
+    member_dir: Path,
+    repo_root: Path,
+    ws_deps: dict,
+    member_dir_to_pkg: dict[str, str],
+    pkg_to_member_dir: dict[str, str],
+    *,
+    include_dev: bool,
+) -> set[str]:
+    dep_table_keys = ["dependencies", "build-dependencies"]
+    if include_dev:
+        dep_table_keys.append("dev-dependencies")
+
+    tables: list[dict] = []
+    for key in dep_table_keys:
+        tbl = manifest.get(key)
+        if isinstance(tbl, dict):
+            tables.append(tbl)
+
+    target_section = manifest.get("target")
+    if isinstance(target_section, dict):
+        for target_cfg in target_section.values():
+            if not isinstance(target_cfg, dict):
+                continue
+            for key in dep_table_keys:
+                tbl = target_cfg.get(key)
+                if isinstance(tbl, dict):
+                    tables.append(tbl)
+
+    resolved: set[str] = set()
+    for tbl in tables:
+        for dep_key, dep_spec in tbl.items():
+            if not isinstance(dep_spec, dict):
+                continue
+            pkg_name: str | None = None
+            dep_path_str: str | None = None
+            path_base: Path = member_dir
+
+            if dep_spec.get("workspace") is True:
+                ws_spec = ws_deps.get(dep_key)
+                if isinstance(ws_spec, dict) and "path" in ws_spec:
+                    dep_path_str = str(ws_spec["path"])
+                    path_base = repo_root
+                    pkg_name = str(ws_spec.get("package") or dep_key)
+                else:
+                    continue
+            elif "path" in dep_spec:
+                dep_path_str = str(dep_spec["path"])
+                path_base = member_dir
+                pkg_name = str(dep_spec.get("package") or dep_key)
+            else:
+                continue
+
+            if pkg_name in pkg_to_member_dir:
+                resolved.add(pkg_name)
+                continue
+
+            if dep_path_str is not None:
+                try:
+                    rel_member = (path_base / dep_path_str).resolve().relative_to(
+                        repo_root.resolve()
+                    ).as_posix()
+                except ValueError:
+                    rel_member = ""
+                if rel_member in member_dir_to_pkg:
+                    resolved.add(member_dir_to_pkg[rel_member])
+
+    return resolved
+
+
+def load_workspace_closures(
+    repo_root: Path,
+) -> tuple[dict[str, str], dict[str, tuple[frozenset[str], frozenset[str]]]]:
+    root_manifest = _load_toml(repo_root / "Cargo.toml")
+    workspace = root_manifest.get("workspace")
+    if not isinstance(workspace, dict):
+        raise ValueError("Missing [workspace] table in root Cargo.toml")
+
+    raw_members = workspace.get("members")
+    if not isinstance(raw_members, list) or not raw_members:
+        raise ValueError("Missing or empty workspace.members in root Cargo.toml")
+
+    ws_deps = workspace.get("dependencies", {})
+    if not isinstance(ws_deps, dict):
+        raise ValueError("Invalid workspace.dependencies in root Cargo.toml")
+
+    member_dir_to_pkg: dict[str, str] = {}
+    pkg_to_member_dir: dict[str, str] = {}
+    manifests: dict[str, tuple[Path, dict]] = {}
+    doctest_crates: set[str] = set()
+
+    for raw_member in raw_members:
+        if not isinstance(raw_member, str) or not raw_member.strip():
+            raise ValueError(f"Invalid workspace member entry: {raw_member!r}")
+        member_rel = Path(raw_member).as_posix().strip("/")
+        member_path = repo_root / member_rel
+        manifest = _load_toml(member_path / "Cargo.toml")
+        pkg_table = manifest.get("package")
+        if not isinstance(pkg_table, dict) or not isinstance(pkg_table.get("name"), str):
+            raise ValueError(f"Missing package.name in {member_path / 'Cargo.toml'}")
+        pkg_name = pkg_table["name"]
+        member_dir_to_pkg[member_rel] = pkg_name
+        pkg_to_member_dir[pkg_name] = member_rel
+        manifests[pkg_name] = (member_path, manifest)
+        if _has_doctests(member_path, manifest):
+            doctest_crates.add(pkg_name)
+
+    required_roots = FAULT_ROOTS | NO_DEFAULT_ROOTS | E5_STATIC_ROOTS
+    missing_roots = sorted(required_roots - set(pkg_to_member_dir))
+    if missing_roots:
+        raise ValueError(f"Missing expected workspace crates: {', '.join(missing_roots)}")
+
+    direct_deps_no_dev: dict[str, set[str]] = {}
+    direct_deps_with_dev: dict[str, set[str]] = {}
+    for pkg_name, (member_path, manifest) in manifests.items():
+        direct_deps_no_dev[pkg_name] = _extract_workspace_deps(
+            manifest,
+            member_path,
+            repo_root,
+            ws_deps,
+            member_dir_to_pkg,
+            pkg_to_member_dir,
+            include_dev=False,
+        )
+        direct_deps_with_dev[pkg_name] = _extract_workspace_deps(
+            manifest,
+            member_path,
+            repo_root,
+            ws_deps,
+            member_dir_to_pkg,
+            pkg_to_member_dir,
+            include_dev=True,
+        )
+
+    def compute_closure(roots: frozenset[str]) -> tuple[frozenset[str], frozenset[str]]:
+        seen: set[str] = set(roots)
+        stack: list[str] = []
+        for root_pkg in sorted(roots):
+            for dep in sorted(direct_deps_with_dev[root_pkg]):
+                if dep not in seen:
+                    seen.add(dep)
+                    stack.append(dep)
+        while stack:
+            cur = stack.pop()
+            for dep in sorted(direct_deps_no_dev[cur]):
+                if dep not in seen:
+                    seen.add(dep)
+                    stack.append(dep)
+        return roots, frozenset(seen - roots)
+
+    e5_roots = E5_STATIC_ROOTS | frozenset(doctest_crates)
+    closures = {
+        "fault": compute_closure(FAULT_ROOTS),
+        "no_default": compute_closure(NO_DEFAULT_ROOTS),
+        "e5": compute_closure(e5_roots),
+    }
+    return member_dir_to_pkg, closures
+
+
+def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, bool]:
+    member_dir_to_pkg, closures = load_workspace_closures(repo_root)
+
+    cleaned: list[str] = []
+    for raw in paths:
+        norm = raw.strip().replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if norm:
+            cleaned.append(norm)
+
+    if not cleaned:
+        return {"fault": True, "no_default": True, "e5": True}
+
+    lanes = {"fault": False, "no_default": False, "e5": False}
+
+    for path in cleaned:
+        if _matches_any(path, FAIL_CLOSED_PATTERNS):
+            return {"fault": True, "no_default": True, "e5": True}
+
+        if _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
+            continue
+
+        parts = path.split("/")
+        if len(parts) >= 3 and parts[0] == "crates":
+            member_dir = f"crates/{parts[1]}"
+            pkg = member_dir_to_pkg.get(member_dir)
+            if pkg is None:
+                return {"fault": True, "no_default": True, "e5": True}
+            rel_path = "/".join(parts[2:])
+            is_dep_non_lib = rel_path.startswith(NON_LIB_DEP_PREFIXES)
+            for lane_name, (roots, non_root_deps) in closures.items():
+                if pkg in roots:
+                    lanes[lane_name] = True
+                elif pkg in non_root_deps and not is_dep_non_lib:
+                    lanes[lane_name] = True
+            continue
+
+        # Any unknown or global path outside crates/<member>/** and the non-Rust
+        # allowlist fails closed.
+        return {"fault": True, "no_default": True, "e5": True}
+
+    return lanes
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Classify secondary CI lanes from Cargo workspace dependency closures."
+    )
+    parser.add_argument(
+        "--repo-root",
+        default=".",
+        help="Path to the repository root containing Cargo.toml (default: .)",
+    )
+    args = parser.parse_args(argv)
+
+    raw_paths = sys.stdin.read().splitlines()
+    lanes = classify_secondary_lanes(Path(args.repo_root), raw_paths)
+    for key in ("fault", "no_default", "e5"):
+        print(f"{key}={'true' if lanes[key] else 'false'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

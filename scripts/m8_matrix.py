@@ -124,7 +124,11 @@ def load_matrix_pins() -> dict[str, Any]:
     hist_proof = git("show", f"{pins['historical']['sourceRevision']}:crates/pqvcs-server-core/src/change_proof.rs").stdout
     cand_rev = pins["candidate"]["sourceRevision"]
     cand_wire = git("show", f"{cand_rev}:crates/pqvcs-wire/src/change_proof.rs", check=False)
-    cand_proof = cand_wire.stdout if cand_wire.returncode == 0 else git("show", f"{cand_rev}:crates/pqvcs-server-core/src/change_proof.rs").stdout
+    if cand_wire.returncode == 0:
+        cand_proof = cand_wire.stdout
+    else:
+        cand_proofs = git("show", f"{cand_rev}:crates/pqvcs-server-proofs/src/change_proof.rs", check=False)
+        cand_proof = cand_proofs.stdout if cand_proofs.returncode == 0 else git("show", f"{cand_rev}:crates/pqvcs-server-core/src/change_proof.rs").stdout
     if b"change-proof/v2" in hist_proof:
         fail("ERR_M8_MATRIX_BINARY_PIN", "historical pin already contains the v2 change-proof implementation", "$.matrixPins.historical")
     if b"change-proof/v2" not in cand_proof:
@@ -170,13 +174,20 @@ def build_pinned_binary(label: str, revision: str) -> dict[str, Any]:
     }
 
 
-def provision_binaries(args: argparse.Namespace) -> dict[str, Any]:
+def validate_explicit_binaries(args: argparse.Namespace) -> dict[str, Any] | None:
     explicit = args.historical_binary or args.candidate_binary or args.historical_sha384 or args.candidate_sha384
-    if explicit:
-        return {
-            "historical": require_binary(args.historical_binary, args.historical_sha384, "historical"),
-            "candidate": require_binary(args.candidate_binary, args.candidate_sha384, "candidate"),
-        }
+    if not explicit:
+        return None
+    return {
+        "historical": require_binary(args.historical_binary, args.historical_sha384, "historical"),
+        "candidate": require_binary(args.candidate_binary, args.candidate_sha384, "candidate"),
+    }
+
+
+def provision_binaries(args: argparse.Namespace) -> dict[str, Any]:
+    explicit_binaries = validate_explicit_binaries(args)
+    if explicit_binaries is not None:
+        return explicit_binaries
     pins = load_matrix_pins()
     return {
         "historical": build_pinned_binary("historical", pins["historical"]["sourceRevision"]),
@@ -397,7 +408,7 @@ RUST_SUITES = [
     ),
     (
         "m8-cutover-rollout-state-machine",
-        "pqvcs-server-core",
+        "pqvcs-server-ops",
         "m8_cutover",
         [
             "m8_cutover_transition_path_bound_checkpoint_overlap_and_reanchor",
@@ -526,12 +537,17 @@ def run_binary_rows(historical: dict[str, Any], candidate: dict[str, Any], work:
 
 
 def execute(args: argparse.Namespace) -> dict[str, Any]:
-    compatibility.validate_manifest(compatibility.load_manifest(REPO), REPO)
+    binaries = validate_explicit_binaries(args)
+    try:
+        compatibility.validate_manifest(compatibility.load_manifest(REPO), REPO)
+    except compatibility.ManifestError as error:
+        fail("ERR_M8_MATRIX_MANIFEST", str(error), "$.manifest")
     expected_corpus = vector_generator.render(vector_generator.build())
     corpus_path = REPO / "docs/m8/compatibility-vectors/manifest.json"
     if not corpus_path.is_file() or corpus_path.read_text(encoding="utf-8") != expected_corpus:
         fail("ERR_M8_MATRIX_CORPUS", "independent compatibility vector corpus is stale", "$.corpus")
-    binaries = provision_binaries(args)
+    if binaries is None:
+        binaries = provision_binaries(args)
     rows = run_independent_reader_rows()
     rust_rows, rust_evidence = run_rust_suites()
     rows.extend(rust_rows)

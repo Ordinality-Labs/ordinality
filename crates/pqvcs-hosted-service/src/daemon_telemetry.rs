@@ -11,15 +11,17 @@ use std::path::PathBuf;
 
 use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::{HostedRequest, HostedResponse, PeerRole, ServiceHandler, TransportError};
-use pqvcs_server_core::hosted_operations::{
+use pqvcs_server_foundation::rec_codec::{put_b, put_u64, Reader};
+use pqvcs_server_ops::hosted_operations::{
     verify_audit_checkpoint, AlertSeverity, AuditAction, AuditChain, AuditEvent, AuditEventFact,
     AuditOutcome, CanaryKind, CanaryObservation, CanaryResult, Deployment, HostedOperationsError,
     MetricObservation, MetricPhase, MetricValue, OperationOutcome, OperationsObservation,
     RestrictedTrace, ServiceOperation, TraceEvent,
 };
-use pqvcs_server_core::rec_codec::{put_b, put_u64, Reader};
 
-use crate::daemon_config::{hex_encode, read_bounded, write_immutable, write_private_atomic};
+use crate::daemon_config::{
+    create_private_dir_all, hex_encode, read_bounded, write_immutable, write_private_atomic,
+};
 use crate::ingress::canonical_scope_digest;
 use crate::operations::FileOperationsSink;
 
@@ -319,7 +321,7 @@ pub struct TelemetryDaemon {
 impl TelemetryDaemon {
     /// Opens the durable local telemetry root.
     pub fn new(storage_dir: PathBuf) -> Result<Self, TransportError> {
-        fs::create_dir_all(&storage_dir)
+        create_private_dir_all(&storage_dir)
             .map_err(|_| rejected("ERR_M8_TELEMETRY_STORE_UNAVAILABLE"))?;
         Ok(Self {
             storage_dir,
@@ -386,7 +388,7 @@ impl TelemetryDaemon {
         let spool_path = self.storage_dir.join("telemetry.spool");
         let mut sink = FileOperationsSink::open(&spool_path, self.telemetry_capacity)
             .map_err(|_| rejected("ERR_M7_TELEMETRY_UNAVAILABLE"))?;
-        pqvcs_server_core::hosted_operations::emit_operations_observation(&mut sink, &observation)
+        pqvcs_server_ops::hosted_operations::emit_operations_observation(&mut sink, &observation)
             .map_err(|error| TransportError::Rejected(error.code().to_owned()))?;
         let mut out = Self::response(ACTION_EMIT_OBSERVATION);
         pb(&mut out, &sha384(&encoded))?;
