@@ -39,7 +39,7 @@ fn init_builds_the_layout_init_operation_and_first_snapshot() {
         "{out_text}"
     );
     assert!(
-        out_text.contains("git colocation: disabled\n"),
+        out_text.contains("git colocation: off (skipped with --no-git)\n"),
         "{out_text}"
     );
     assert!(
@@ -48,8 +48,10 @@ fn init_builds_the_layout_init_operation_and_first_snapshot() {
     );
     assert!(out_text.contains("device key: "), "{out_text}");
     assert!(out_text.contains("tracked files: 1\n"), "{out_text}");
-    assert!(out_text.contains("ord status"), "{out_text}");
-    assert!(out_text.contains("ord save"), "{out_text}");
+    assert!(
+        out_text.contains("next: ord status, ord save -m \"<message>\", ord verify\n"),
+        "{out_text}"
+    );
     assert!(
         text(&out.stderr).contains("Created device key "),
         "{}",
@@ -243,8 +245,16 @@ fn init_imports_existing_git_history_before_the_first_snapshot() {
     let out = command.output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let out_text = text(&out.stdout);
-    assert!(out_text.contains("git colocation: enabled\n"), "{out_text}");
+    assert!(
+        out_text.starts_with("initialized ord repository at "),
+        "{out_text}"
+    );
+    assert!(out_text.contains("git colocation: active\n"), "{out_text}");
     assert!(out_text.contains("tracked files: 1\n"), "{out_text}");
+    assert!(
+        out_text.contains("next: ord status, ord save -m \"<message>\", ord verify\n"),
+        "{out_text}"
+    );
     assert!(sor.work().join(".sor").is_dir());
     assert!(sor.work().join(".sor/git/config").is_file());
     assert_no_init_leftovers(&sor);
@@ -274,4 +284,30 @@ fn init_imports_existing_git_history_before_the_first_snapshot() {
         "{}",
         String::from_utf8_lossy(&record.body)
     );
+}
+
+#[test]
+fn init_colocated_reports_active_status_and_next_steps() {
+    let sor = Sor::new("init-colocated-stdout");
+    let mut command = sor.command(["init"]);
+    isolate_git(&mut command, &sor);
+    let out = command.output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let out_text = text(&out.stdout);
+    assert!(
+        out_text.starts_with("initialized ord repository at "),
+        "{out_text}"
+    );
+    assert!(out_text.contains("git colocation: active\n"), "{out_text}");
+    assert!(
+        out_text.contains("signing profile: default\n"),
+        "{out_text}"
+    );
+    assert!(out_text.contains("device key: "), "{out_text}");
+    assert!(out_text.contains("tracked files: 0\n"), "{out_text}");
+    assert!(
+        out_text.contains("next: ord status, ord save -m \"<message>\", ord verify\n"),
+        "{out_text}"
+    );
+    assert!(sor.work().join(".sor/git/config").is_file());
 }

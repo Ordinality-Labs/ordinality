@@ -403,6 +403,7 @@ fn save_tty_checks_nothing_to_save_and_errors_when_no_editor_configured() {
         message: None,
         include: Vec::new(),
         allow_empty: false,
+        no_verify: false,
     };
 
     let mut env = EnvGuard::new();
@@ -468,6 +469,7 @@ fn save_tty_launches_editor_releases_lock_and_picks_up_concurrent_edits() {
         message: None,
         include: Vec::new(),
         allow_empty: false,
+        no_verify: false,
     };
     save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
 

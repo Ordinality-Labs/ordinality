@@ -185,7 +185,13 @@ fn finish_snapshot(cwd: &Path, key_store: &KeyStore, colocate: bool) -> Result<(
     for warning in &report.warnings {
         write_warning(&warning.to_string());
     }
-    let colocated = crate::git::colocate::is_colocated(&repo);
+    let git_status = if !colocate {
+        "off (skipped with --no-git)"
+    } else if crate::git::colocate::is_colocated(&repo) {
+        "active"
+    } else {
+        "off (git unavailable)"
+    };
     let profile = match repo.config().profile {
         Profile::Default => "default",
         Profile::Strict => "strict",
@@ -196,14 +202,13 @@ fn finish_snapshot(cwd: &Path, key_store: &KeyStore, colocate: bool) -> Result<(
         .collect();
     let tracked_files = count_tracked_files(&repo, &idx)?;
     let root_shown = escape(repo.root().as_os_str().as_encoded_bytes());
-    let git_status = if colocated { "enabled" } else { "disabled" };
     let text = format!(
         "initialized ord repository at {root_shown}\n\
          \x20 git colocation: {git_status}\n\
          \x20 signing profile: {profile}\n\
          \x20 device key: {key_prefix}\n\
          \x20 tracked files: {tracked_files}\n\
-         next: run 'ord status' to inspect or 'ord save -m \"...\"' to record changes\n"
+         next: ord status, ord save -m \"<message>\", ord verify\n"
     );
     write_stdout(&text)?;
     super::finish(&repo, &mut idx, &signer)

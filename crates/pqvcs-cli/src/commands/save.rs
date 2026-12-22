@@ -48,6 +48,9 @@ pub struct SaveArgs {
     /// Save even when nothing changed.
     #[arg(long)]
     pub allow_empty: bool,
+    /// Skip pre-save hooks (allowed for human device signers only; refused in `ord agent` runs).
+    #[arg(long)]
+    pub no_verify: bool,
 }
 
 /// Describes the working-copy change and starts a new one.
@@ -74,6 +77,29 @@ fn save_with_terminal(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
+    let (repo_root, config, colocated, signer) = {
+        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let signer = current_signer(&repo, key_store, SystemClock.now())?;
+        (
+            repo.root().to_path_buf(),
+            repo.config().clone(),
+            crate::git::colocate::is_colocated(&repo),
+            signer,
+        )
+    };
+    let signer_kind = match &signer {
+        crate::keys::Signer::Device(_) => crate::hooks::SignerKind::Device,
+        crate::keys::Signer::Agent { .. } => crate::hooks::SignerKind::Agent,
+    };
+    if args.no_verify {
+        if signer_kind == crate::hooks::SignerKind::Agent {
+            return Err(CliError::AgentNoVerify);
+        }
+        eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
+    } else {
+        crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+    }
+
     let message = if args.message.is_none() && is_terminal {
         let template = {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
