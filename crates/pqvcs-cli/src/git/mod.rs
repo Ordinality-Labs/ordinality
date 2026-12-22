@@ -13,6 +13,7 @@ pub mod mapping;
 pub mod objects;
 pub mod refs;
 pub mod sync;
+pub mod validate;
 
 /// Maximum size for Git configuration files (`.git/config`, global/system configs).
 pub(crate) const MAX_GIT_CONFIG_BYTES: u64 = 4 * 1024 * 1024;

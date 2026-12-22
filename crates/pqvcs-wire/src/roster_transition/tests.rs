@@ -1,7 +1,8 @@
 use super::*;
 use crate::config::{Profile, ProfileSet};
-use crate::rec_codec::{testenc as e, HashAlg};
+use crate::rec_codec::HashAlg;
 use crate::signer_roster::Operator;
+use pqvcs_wire_test_support::rec_codec as e;
 
 fn strict_pk(fill: u8) -> Vec<u8> {
     [e::b(b"ML-DSA-87"), e::b(&vec![fill; 2592])].concat()
