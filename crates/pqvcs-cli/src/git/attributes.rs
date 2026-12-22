@@ -6,18 +6,15 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 
 use pqvcs_kernel::chunk::read_file;
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{EntryKind, Tree};
+use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
-use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 
 use super::config::{Eol, GitConfig};
 use super::MAX_ATTRIBUTES_FILE_BYTES;
 use crate::repo::Repo;
 use crate::wc::ignore::IgnoreRules;
-use crate::wc::tree::{join, validate_ord_tree_budget, TreeBudget};
+use crate::wc::tree::{join, validate_ord_tree_budget_cached, TreeBudget, TreeCache};
 use crate::CliError;
 
 /// Parsed attribute rules for one tree.
@@ -96,7 +93,19 @@ type Values<'a> = HashMap<&'a [u8], &'a Value>;
 impl Attributes {
     /// Loads rules from the tree and Git's attribute files.
     pub fn from_tree(repo: &Repo, tree: &ObjectId, cfg: &GitConfig) -> Result<Self, CliError> {
-        validate_ord_tree_budget(repo.store(), tree, b"")?;
+        let mut cache = TreeCache::new(repo.store());
+        Self::from_tree_cached(repo, &mut cache, tree, cfg)
+    }
+
+    /// Loads rules from the tree and Git's attribute files, reusing `cache` so
+    /// each unique [`Tree`](pqvcs_kernel::history::Tree) is decoded at most once.
+    pub(crate) fn from_tree_cached(
+        repo: &Repo,
+        cache: &mut TreeCache<'_>,
+        tree: &ObjectId,
+        cfg: &GitConfig,
+    ) -> Result<Self, CliError> {
+        validate_ord_tree_budget_cached(cache, tree, b"")?;
         let mut attrs = Self::new(cfg.ignorecase);
         if let Some(file) = &cfg.attributes_file {
             attrs.add_file(b"", &read_optional(&repo.root().join(file), true)?);
@@ -104,7 +113,7 @@ impl Attributes {
         let mut pending = vec![(Vec::new(), tree.clone())];
         let mut budget = TreeBudget::default();
         while let Some((dir, id)) = pending.pop() {
-            let tree = Tree::decode(&repo.store().get(&id)?).map_err(KernelError::from)?;
+            let tree = cache.load(&id)?;
             budget.enter(&tree, &dir)?;
             for entry in tree.entries() {
                 match entry.kind {
@@ -421,9 +430,11 @@ pub(super) mod tests {
 
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
     use pqvcs_kernel::crypto::Profile;
+    use pqvcs_kernel::encoding::Canonical;
     use pqvcs_kernel::git::ObjectFormat;
     use pqvcs_kernel::hash::HashAlgorithm;
-    use pqvcs_kernel::history::TreeEntry;
+    use pqvcs_kernel::history::{Tree, TreeEntry};
+    use pqvcs_kernel::store::ObjectStore;
 
     use super::*;
     use crate::git::config::{AutoCrlf, RefStorage};
@@ -646,5 +657,62 @@ pub(super) mod tests {
             ));
             assert_eq!(read_optional(&path, true).unwrap(), b"*.txt text\n");
         }
+    }
+
+    #[test]
+    fn from_tree_cached_reads_each_unique_tree_once() {
+        struct CountingStore<'a> {
+            inner: &'a dyn ObjectStore,
+            gets: std::cell::RefCell<Vec<ObjectId>>,
+        }
+        impl ObjectStore for CountingStore<'_> {
+            fn put(&self, encoded: &[u8]) -> Result<ObjectId, pqvcs_kernel::KernelError> {
+                self.inner.put(encoded)
+            }
+            fn get(&self, id: &ObjectId) -> Result<Vec<u8>, pqvcs_kernel::KernelError> {
+                self.gets.borrow_mut().push(id.clone());
+                self.inner.get(id)
+            }
+            fn contains(&self, id: &ObjectId) -> Result<bool, pqvcs_kernel::KernelError> {
+                self.inner.contains(id)
+            }
+        }
+
+        let dir = TestDir::new();
+        let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let shared_sub = tree(
+            &repo,
+            vec![attr_entry(&repo, EntryKind::File, b"*.txt text\n")],
+        );
+        let root = tree(
+            &repo,
+            vec![
+                TreeEntry {
+                    name: b"a".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: shared_sub.clone(),
+                },
+                TreeEntry {
+                    name: b"b".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: shared_sub.clone(),
+                },
+            ],
+        );
+
+        let counting = CountingStore {
+            inner: repo.store(),
+            gets: std::cell::RefCell::new(Vec::new()),
+        };
+        let mut cache = TreeCache::new(&counting);
+        let cfg = config(AutoCrlf::False, Eol::Lf);
+        let attrs = Attributes::from_tree_cached(&repo, &mut cache, &root, &cfg).unwrap();
+        assert_eq!(attrs.for_path(b"a/note.txt").unwrap().text, Text::Set);
+        assert_eq!(attrs.for_path(b"b/note.txt").unwrap().text, Text::Set);
+        assert_eq!(
+            counting.gets.borrow().as_slice(),
+            &[root, shared_sub],
+            "each unique Tree must be read from the object store at most once"
+        );
     }
 }

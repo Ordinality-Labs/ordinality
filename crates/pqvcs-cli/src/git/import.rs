@@ -36,7 +36,7 @@ use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
 use crate::wc::state::{Entry, PathState, WcState};
-use crate::wc::tree::{validate_ord_tree_budget, TreeBudget, TreeStats};
+use crate::wc::tree::{validate_ord_tree_budget_cached, TreeBudget, TreeCache, TreeStats};
 use crate::CliError;
 
 const IMPORT_LIMIT: usize = 10_000;
@@ -1338,11 +1338,21 @@ fn flatten_tree(
     prefix: &[u8],
     out: &mut BTreeMap<Vec<u8>, Entry>,
 ) -> Result<(), CliError> {
-    validate_ord_tree_budget(repo.store(), tree, prefix)?;
+    let mut cache = TreeCache::new(repo.store());
+    flatten_tree_cached(&mut cache, tree, prefix, out)
+}
+
+fn flatten_tree_cached(
+    cache: &mut TreeCache<'_>,
+    tree: &ObjectId,
+    prefix: &[u8],
+    out: &mut BTreeMap<Vec<u8>, Entry>,
+) -> Result<(), CliError> {
+    validate_ord_tree_budget_cached(cache, tree, prefix)?;
     let mut budget = TreeBudget::default();
     let mut work = vec![(tree.clone(), prefix.to_vec())];
     while let Some((tree_id, dir_prefix)) = work.pop() {
-        let tree: Tree = load(repo, &tree_id)?;
+        let tree = cache.load(&tree_id)?;
         budget.enter(&tree, &dir_prefix)?;
         let mut subdirs = Vec::new();
         for entry in tree.entries() {
@@ -3937,5 +3947,78 @@ mod tests {
             ));
             fs::remove_file(&shallow_path).unwrap();
         }
+    }
+
+    #[test]
+    fn flatten_tree_cached_reads_each_unique_tree_once() {
+        struct CountingStore<'a> {
+            inner: &'a dyn ObjectStore,
+            gets: std::cell::RefCell<Vec<ObjectId>>,
+        }
+        impl ObjectStore for CountingStore<'_> {
+            fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+                self.inner.put(encoded)
+            }
+            fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+                self.gets.borrow_mut().push(id.clone());
+                self.inner.get(id)
+            }
+            fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+                self.inner.contains(id)
+            }
+        }
+
+        let f = fixture();
+        let file_id = ObjectId::of_encoded(f.repo.config().hash, b"leaf");
+        let shared = f
+            .repo
+            .store()
+            .put(
+                &Tree::new(vec![TreeEntry {
+                    name: b"leaf.txt".to_vec(),
+                    kind: EntryKind::File,
+                    target: file_id.clone(),
+                }])
+                .unwrap()
+                .encode()
+                .unwrap(),
+            )
+            .unwrap();
+        let root = f
+            .repo
+            .store()
+            .put(
+                &Tree::new(vec![
+                    TreeEntry {
+                        name: b"a".to_vec(),
+                        kind: EntryKind::Directory,
+                        target: shared.clone(),
+                    },
+                    TreeEntry {
+                        name: b"b".to_vec(),
+                        kind: EntryKind::Directory,
+                        target: shared.clone(),
+                    },
+                ])
+                .unwrap()
+                .encode()
+                .unwrap(),
+            )
+            .unwrap();
+
+        let counting = CountingStore {
+            inner: f.repo.store(),
+            gets: std::cell::RefCell::new(Vec::new()),
+        };
+        let mut cache = TreeCache::new(&counting);
+        let mut out = BTreeMap::new();
+        flatten_tree_cached(&mut cache, &root, b"", &mut out).unwrap();
+        assert_eq!(out.get(b"a/leaf.txt".as_slice()).unwrap().target, file_id);
+        assert_eq!(out.get(b"b/leaf.txt".as_slice()).unwrap().target, file_id);
+        assert_eq!(
+            counting.gets.borrow().as_slice(),
+            &[root, shared],
+            "each unique Tree must be read from the object store at most once"
+        );
     }
 }
