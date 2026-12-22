@@ -321,13 +321,15 @@ class GitHooksTest(unittest.TestCase):
             return {
                 key: value
                 for key, value in parsed.items()
-                if key in {"rust", "deps", "actions", "action_pins", "automation"}
+                if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation"}
             }
 
         self.assertEqual(
             classify(".github/workflows/privacy-guard.yml\n"),
             {
                 "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
                 "deps": "false",
                 "actions": "true",
                 "action_pins": "true",
@@ -354,6 +356,8 @@ class GitHooksTest(unittest.TestCase):
             classify("scripts/automation/test_githooks.py\n"),
             {
                 "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
                 "deps": "false",
                 "actions": "false",
                 "action_pins": "false",
@@ -368,6 +372,8 @@ class GitHooksTest(unittest.TestCase):
                 classify(f"{m8_lab_path}\n"),
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -385,6 +391,8 @@ class GitHooksTest(unittest.TestCase):
                 classify(f"{ci_runner_path}\n"),
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -407,6 +415,8 @@ class GitHooksTest(unittest.TestCase):
             classify(""),
             {
                 "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
                 "deps": "true",
                 "actions": "true",
                 "action_pins": "true",
