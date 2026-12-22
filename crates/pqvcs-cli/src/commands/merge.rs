@@ -205,7 +205,7 @@ fn compute_merge(
                     };
                     let next_wc_id = repo.store().put(&next_wc_change.encode()?)?;
                     let mut branches = view.branches().to_vec();
-                    if let Some(branch) = branch_to_move(&view, Some(ours), attached.as_deref()) {
+                    if let Some(branch) = branch_to_move(&view, Some(ours), &attached) {
                         branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
                         branches.push((branch, theirs.clone()));
                     }
@@ -284,7 +284,7 @@ fn compute_merge(
     let next_wc_id = repo.store().put(&next_wc_change.encode()?)?;
 
     let mut branches = view.branches().to_vec();
-    if let Some(branch) = branch_to_move(&view, Some(first_parent), attached.as_deref()) {
+    if let Some(branch) = branch_to_move(&view, Some(first_parent), &attached) {
         branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
         branches.push((branch, merge_id.clone()));
     }

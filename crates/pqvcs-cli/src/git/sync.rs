@@ -762,8 +762,9 @@ fn filter_updates(
     let mut updates = Vec::new();
     let mut deferred = false;
     for update in planned {
-        let skip_for_operation =
-            operation.is_some() && attached.is_some_and(|name| name == update.name.as_slice());
+        let skip_for_operation = operation.is_some()
+            && (update.name.starts_with(b"refs/heads/")
+                || attached.is_some_and(|name| name == update.name.as_slice()));
         if skip_for_operation {
             deferred = true;
             print_warning(&format!(
@@ -5119,5 +5120,46 @@ mod tests {
             ));
             fs::remove_file(&path).unwrap();
         }
+    }
+
+    #[test]
+    fn filter_updates_defers_all_branch_refs_during_git_operation_even_when_detached() {
+        let old_id = GitId::new(pqvcs_kernel::git::ObjectFormat::Sha1, &[0x11; 20]).unwrap();
+        let new_id = GitId::new(pqvcs_kernel::git::ObjectFormat::Sha1, &[0x22; 20]).unwrap();
+        let make_update = |name: &[u8]| RefUpdate {
+            name: name.to_vec(),
+            old: Some(old_id.clone()),
+            new: Some(new_id.clone()),
+        };
+
+        // Detached HEAD during a rebase: every refs/heads/* update is deferred.
+        let planned = vec![
+            make_update(b"refs/heads/main"),
+            make_update(b"refs/heads/topic"),
+            make_update(b"refs/tags/v1"),
+        ];
+        let (kept, deferred) = filter_updates(planned, Some("rebase"), None);
+        assert!(deferred);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].name, b"refs/tags/v1");
+
+        // Attached HEAD during a merge: both the attached branch and other
+        // refs/heads/* branches are deferred.
+        let planned = vec![
+            make_update(b"refs/heads/main"),
+            make_update(b"refs/heads/topic"),
+        ];
+        let (kept, deferred) = filter_updates(planned, Some("merge"), Some(b"refs/heads/topic"));
+        assert!(deferred);
+        assert!(kept.is_empty());
+
+        // No active Git operation: all updates are kept and deferred is false.
+        let planned = vec![
+            make_update(b"refs/heads/main"),
+            make_update(b"refs/heads/topic"),
+        ];
+        let (kept, deferred) = filter_updates(planned, None, None);
+        assert!(!deferred);
+        assert_eq!(kept.len(), 2);
     }
 }

@@ -321,7 +321,7 @@ pub(super) fn record_saved_revision(
     };
     let next = batch.put(&next_change.encode()?)?;
 
-    let branch = branch_to_move(view, saved_change.parents.first(), attached.as_deref());
+    let branch = branch_to_move(view, saved_change.parents.first(), &attached);
     let mut branches = view.branches().to_vec();
     if let Some(branch) = branch {
         branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
@@ -342,48 +342,85 @@ pub(super) fn record_saved_revision(
     Ok(RecordedSave { op, now })
 }
 
+/// Branch resolution state from a colocated Git sync point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SyncPointBranch {
+    /// Non-colocated repository, or colocated repository with no sync point yet
+    /// or unborn `HEAD` and no active Git operation.
+    DefaultMain,
+    /// Colocated repository attached to a specific `refs/heads/*` branch.
+    /// When `fallback_to_main` is `false` (during an active Git operation),
+    /// only the attached branch itself may advance without falling back to `main`.
+    Attached {
+        name: Vec<u8>,
+        fallback_to_main: bool,
+    },
+    /// Colocated repository with a detached Git `HEAD` (or no attached branch
+    /// during an active Git operation): do not advance `main` or any other branch.
+    Detached,
+}
+
 pub(crate) fn attached_sync_point_branch(
     repo: &Repo,
     idx: &OpIndex,
-) -> Result<Option<Vec<u8>>, CliError> {
+) -> Result<SyncPointBranch, CliError> {
     if !crate::git::colocate::is_colocated(repo) {
-        return Ok(None);
+        return Ok(SyncPointBranch::DefaultMain);
     }
+    let in_progress = crate::git::index::in_progress(&repo.root().join(".git"))?.is_some();
+    let fallback_state = if in_progress {
+        SyncPointBranch::Detached
+    } else {
+        SyncPointBranch::DefaultMain
+    };
     let Some(sync_id) = idx.git_syncs().last() else {
-        return Ok(None);
+        return Ok(fallback_state);
     };
     let sync = GitSyncRecord::decode(&repo.store().get(sync_id)?).map_err(KernelError::from)?;
-    let HeadState::Attached(head) = sync.head else {
-        return Ok(None);
-    };
-    let Some(branch) = head.strip_prefix(b"refs/heads/") else {
-        return Ok(None);
-    };
-    if branch.is_empty() || branch == b"main" {
-        Ok(None)
-    } else {
-        Ok(Some(branch.to_vec()))
+    match sync.head {
+        HeadState::Detached(_) => Ok(SyncPointBranch::Detached),
+        HeadState::Unborn(_) => Ok(fallback_state),
+        HeadState::Attached(head) => {
+            let Some(branch) = head.strip_prefix(b"refs/heads/") else {
+                return Ok(fallback_state);
+            };
+            if branch.is_empty() {
+                return Ok(fallback_state);
+            }
+            Ok(SyncPointBranch::Attached {
+                name: branch.to_vec(),
+                fallback_to_main: !in_progress,
+            })
+        }
     }
 }
 
 pub(crate) fn branch_to_move(
     view: &View,
     parent: Option<&ObjectId>,
-    attached: Option<&[u8]>,
+    attached: &SyncPointBranch,
 ) -> Option<Vec<u8>> {
     let follows = |branch: &[u8]| match view.branch(branch) {
         None => true,
         Some(tip) => Some(tip) == parent,
     };
-    if let Some(branch) = attached {
-        if view.branch(branch).is_some_and(|tip| Some(tip) == parent) {
-            return Some(branch.to_vec());
+    match attached {
+        SyncPointBranch::Detached => None,
+        SyncPointBranch::Attached {
+            name,
+            fallback_to_main,
+        } => {
+            if name == b"main" {
+                follows(b"main").then(|| b"main".to_vec())
+            } else if view.branch(name).is_some_and(|tip| Some(tip) == parent) {
+                Some(name.clone())
+            } else if *fallback_to_main && follows(b"main") {
+                Some(b"main".to_vec())
+            } else {
+                None
+            }
         }
-    }
-    if follows(b"main") {
-        Some(b"main".to_vec())
-    } else {
-        None
+        SyncPointBranch::DefaultMain => follows(b"main").then(|| b"main".to_vec()),
     }
 }
 
@@ -615,7 +652,14 @@ mod tests {
     fn save_prefers_an_attached_branch_at_the_parent() {
         let view = branch_view(&[(b"main", 1), (b"topic", 1)]);
         assert_eq!(
-            branch_to_move(&view, Some(&branch_id(1)), Some(b"topic")),
+            branch_to_move(
+                &view,
+                Some(&branch_id(1)),
+                &SyncPointBranch::Attached {
+                    name: b"topic".to_vec(),
+                    fallback_to_main: true,
+                }
+            ),
             Some(b"topic".to_vec())
         );
     }
@@ -624,22 +668,58 @@ mod tests {
     fn save_falls_back_to_main_when_the_attached_branch_is_not_at_the_parent() {
         let view = branch_view(&[(b"main", 1), (b"topic", 2)]);
         assert_eq!(
-            branch_to_move(&view, Some(&branch_id(1)), Some(b"topic")),
+            branch_to_move(
+                &view,
+                Some(&branch_id(1)),
+                &SyncPointBranch::Attached {
+                    name: b"topic".to_vec(),
+                    fallback_to_main: true,
+                }
+            ),
             Some(b"main".to_vec())
+        );
+        assert_eq!(
+            branch_to_move(
+                &view,
+                Some(&branch_id(1)),
+                &SyncPointBranch::Attached {
+                    name: b"topic".to_vec(),
+                    fallback_to_main: false,
+                }
+            ),
+            None
         );
     }
 
     #[test]
-    fn save_keeps_the_m2_main_rule_without_an_attached_branch_at_the_parent() {
+    fn save_keeps_the_main_rule_for_default_main_and_leaves_main_unchanged_when_detached() {
         let view = branch_view(&[(b"main", 1)]);
         assert_eq!(
-            branch_to_move(&view, Some(&branch_id(1)), None),
+            branch_to_move(&view, Some(&branch_id(1)), &SyncPointBranch::DefaultMain),
             Some(b"main".to_vec())
         );
-        assert_eq!(branch_to_move(&view, Some(&branch_id(2)), None), None);
         assert_eq!(
-            branch_to_move(&view, Some(&branch_id(1)), Some(b"topic")),
+            branch_to_move(&view, Some(&branch_id(2)), &SyncPointBranch::DefaultMain),
+            None
+        );
+        assert_eq!(
+            branch_to_move(
+                &view,
+                Some(&branch_id(1)),
+                &SyncPointBranch::Attached {
+                    name: b"topic".to_vec(),
+                    fallback_to_main: true,
+                }
+            ),
             Some(b"main".to_vec())
+        );
+        assert_eq!(
+            branch_to_move(&view, Some(&branch_id(1)), &SyncPointBranch::Detached),
+            None
+        );
+        assert_eq!(
+            branch_to_move(&branch_view(&[]), None, &SyncPointBranch::Detached),
+            None
         );
     }
 }
