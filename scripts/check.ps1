@@ -443,6 +443,7 @@ try {
     # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
         Format = "static"
+        FileSizeRatchet = "static"
         BuildFirewall = "static"
         ClippyDefault = "static"
         ClippyFaultHostedClient = "static"
@@ -772,6 +773,10 @@ try {
     if (Test-StepEnabled "Format") {
         $pythonCommand = Resolve-PythonCommand "the parallel rustfmt check"
         Step "cargo fmt --check" { & $pythonCommand scripts/check_fmt.py }
+    }
+    if (Test-StepEnabled "FileSizeRatchet") {
+        $pythonCommand = Resolve-PythonCommand "the file-size ratchet check"
+        Step "file-size ratchet" { & $pythonCommand scripts/check-file-size-ratchet.py }
     }
     if (Test-StepEnabled "BuildFirewall") {
         if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
