@@ -729,3 +729,81 @@ fn simulated_crash_before_pack_publication_leaves_loose_objects_readable() {
     assert_eq!(stats.files_removed, 1);
     assert!(store.list_temp_files().unwrap().is_empty());
 }
+
+#[test]
+fn publish_immutable_object_succeeds_and_removes_temp_when_target_already_exists() {
+    let dir = TestDir::new("fs-publish-existing-target");
+    let temp = dir.path().join(".tmp-1");
+    let target = dir.path().join("object");
+    fs::write(&temp, b"same-bytes").unwrap();
+    fs::write(&target, b"same-bytes").unwrap();
+
+    publish_immutable_object_with(
+        &temp,
+        &target,
+        |_, _| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        is_existing_regular_file,
+    )
+    .unwrap();
+
+    assert!(!temp.exists());
+    assert_eq!(fs::read(&target).unwrap(), b"same-bytes");
+}
+
+#[test]
+fn publish_immutable_object_retries_transient_busy_error_without_sleeping() {
+    let dir = TestDir::new("fs-publish-retry-success");
+    let temp = dir.path().join(".tmp-2");
+    let target = dir.path().join("object");
+    fs::write(&temp, b"payload").unwrap();
+
+    let mut attempts = 0usize;
+    let mut waits = Vec::new();
+    publish_immutable_object_with(
+        &temp,
+        &target,
+        |from, to| {
+            atomic_rename::rename_with_retry_using(
+                from,
+                to,
+                |src, dst| {
+                    attempts += 1;
+                    if attempts <= 2 {
+                        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+                    } else {
+                        fs::rename(src, dst)
+                    }
+                },
+                |ms| waits.push(ms),
+            )
+        },
+        is_existing_regular_file,
+    )
+    .unwrap();
+
+    assert_eq!(attempts, 3);
+    assert_eq!(waits, vec![50, 100]);
+    assert!(!temp.exists());
+    assert_eq!(fs::read(&target).unwrap(), b"payload");
+}
+
+#[test]
+fn publish_immutable_object_rejects_directory_target_and_removes_temp() {
+    let dir = TestDir::new("fs-publish-dir-target");
+    let temp = dir.path().join(".tmp-3");
+    let target = dir.path().join("blocking-dir");
+    fs::write(&temp, b"payload").unwrap();
+    fs::create_dir(&target).unwrap();
+
+    let err = publish_immutable_object_with(
+        &temp,
+        &target,
+        |_, _| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        is_existing_regular_file,
+    )
+    .unwrap_err();
+
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    assert!(!temp.exists());
+    assert!(target.is_dir());
+}

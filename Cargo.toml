@@ -24,7 +24,7 @@ rand = "=0.10.4"
 rand_chacha = "=0.10.0"
 syn = { version = "=3.0.10", features = ["visit-mut"] }
 getrandom = "=0.4.3"
-clap = { version = "=4.6.10", features = ["derive"] }
+clap = { version = "=4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 # Already in Cargo.lock through aws-lc-rs; pinned to that version (on-ramp Requirement 1.2).
 zeroize = "=1.9.2"
 # Already in Cargo.lock through tempfile; pinned to that version. Its safe

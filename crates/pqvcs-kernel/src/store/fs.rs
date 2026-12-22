@@ -17,13 +17,14 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-#[cfg(any(test, all(unix, not(target_os = "linux"))))]
+#[cfg(any(test, not(target_os = "linux")))]
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::pack::{self, PackSummary};
 use super::{verified, ObjectStore};
+use crate::atomic_rename;
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::object::check_object;
@@ -330,8 +331,8 @@ impl FsStore {
 #[cfg(any(test, not(target_os = "linux")))]
 const BATCH_CHUNK_SIZE: usize = 64;
 
-/// Maximum number of concurrent sync workers used on non-Linux Unix platforms.
-#[cfg(any(test, all(unix, not(target_os = "linux"))))]
+/// Maximum number of concurrent sync workers used on non-Linux platforms.
+#[cfg(any(test, not(target_os = "linux")))]
 const MAX_SYNC_WORKERS: usize = 8;
 
 /// A staged temporary file waiting to be flushed and renamed into place.
@@ -363,10 +364,10 @@ struct BatchState {
 /// `syncfs` after all renames (making all directory entries and lazily created
 /// parent directories durable).
 ///
-/// On non-Linux Unix platforms, each staged object is flushed with
-/// [`File::sync_data`] before rename and touched directories are synced with
-/// bounded parallel workers. On Windows, staged objects are flushed with
-/// [`File::sync_data`] before rename.
+/// On non-Linux platforms (non-Linux Unix and Windows), each staged object is
+/// flushed with [`File::sync_data`] using bounded parallel workers before
+/// rename; on non-Linux Unix, touched directories are also synced with bounded
+/// parallel workers.
 ///
 /// Dropping a batch without calling [`finish`](Self::finish) removes any
 /// uncommitted temporary files still in the staging buffer.
@@ -422,8 +423,7 @@ impl FsStoreBatch<'_> {
         let mut iter = staged.into_iter();
         while let Some(item) = iter.next() {
             let StagedWrite { temp, target, dir } = item;
-            if let Err(e) = fs::rename(&temp, &target) {
-                let _ = fs::remove_file(&temp);
+            if let Err(e) = publish_immutable_object(&temp, &target) {
                 cleanup_staged(iter);
                 return Err(e.into());
             }
@@ -673,7 +673,7 @@ fn record_missing_parents(dir: &Path, parents: &mut HashSet<PathBuf>) -> io::Res
     Ok(())
 }
 
-#[cfg(any(test, all(unix, not(target_os = "linux"))))]
+#[cfg(any(test, not(target_os = "linux")))]
 fn run_bounded_parallel<T: Sync>(
     items: &[T],
     f: impl Fn(&T) -> io::Result<()> + Sync,
@@ -735,10 +735,7 @@ fn flush_staged(state: &mut BatchState) -> io::Result<()> {
     let staged = std::mem::take(&mut state.staged);
     state.staged_paths.clear();
 
-    #[cfg(unix)]
     let sync_result = run_bounded_parallel(&staged, |item| item.file.sync_data());
-    #[cfg(not(unix))]
-    let sync_result = staged.iter().try_for_each(|item| item.file.sync_data());
 
     if let Err(e) = sync_result {
         for item in staged {
@@ -757,8 +754,7 @@ fn flush_staged(state: &mut BatchState) -> io::Result<()> {
             file,
         } = item;
         drop(file);
-        if let Err(e) = fs::rename(&temp, &target) {
-            let _ = fs::remove_file(&temp);
+        if let Err(e) = publish_immutable_object(&temp, &target) {
             for rest in iter {
                 drop(rest.file);
                 let _ = fs::remove_file(&rest.temp);
@@ -808,6 +804,43 @@ fn create_temp_with(
 
 const MAX_TEMP_ATTEMPTS: u32 = 1_000;
 
+/// Publishes a staged temporary file `temp` to its immutable content-addressed
+/// `target`, retrying transient busy errors. If publication still fails but
+/// `target` already exists as a regular file (published concurrently by another
+/// writer), removes `temp` and succeeds. On any other failure, removes `temp`
+/// before returning the error.
+fn publish_immutable_object(temp: &Path, target: &Path) -> io::Result<()> {
+    publish_immutable_object_with(
+        temp,
+        target,
+        atomic_rename::rename_with_retry,
+        is_existing_regular_file,
+    )
+}
+
+fn is_existing_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+fn publish_immutable_object_with(
+    temp: &Path,
+    target: &Path,
+    rename_op: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    target_is_regular_file: impl FnOnce(&Path) -> bool,
+) -> io::Result<()> {
+    match rename_op(temp, target) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            let _ = fs::remove_file(temp);
+            if target_is_regular_file(target) {
+                Ok(())
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
 /// Writes `bytes` to `target` through a fsynced temporary file and a rename.
 fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = target
@@ -815,18 +848,13 @@ fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("object path has no parent directory"))?;
     create_dirs_durably(dir)?;
     let (temp, mut file) = create_temp(dir)?;
-    let written = file
-        .write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| {
-            drop(file);
-            fs::rename(&temp, target)
-        });
-    if let Err(e) = written {
-        // Best effort: the temporary file is useless now.
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
         let _ = fs::remove_file(&temp);
         return Err(e);
     }
+    drop(file);
+    publish_immutable_object(&temp, target)?;
     sync_dir(dir)
 }
 

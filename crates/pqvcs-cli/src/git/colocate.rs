@@ -373,11 +373,19 @@ fn write_config(bridge_dir: &Path, bridge: &BridgeConfig) -> Result<(), CliError
     let temporary = bridge_dir.join("config.tmp");
     let path = bridge_dir.join("config");
     let mut file = File::create(&temporary).map_err(|source| io_err(&temporary, source))?;
-    file.write_all(render_config(bridge).as_bytes())
+    if let Err(source) = file
+        .write_all(render_config(bridge).as_bytes())
         .and_then(|()| file.sync_all())
-        .map_err(|source| io_err(&temporary, source))?;
+    {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+        return Err(io_err(&temporary, source));
+    }
     drop(file);
-    fs::rename(&temporary, &path).map_err(|source| io_err(&path, source))?;
+    if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&temporary, &path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(io_err(&path, source));
+    }
     flush_dir(bridge_dir)
 }
 
