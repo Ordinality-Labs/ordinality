@@ -10,11 +10,11 @@
 //! run inside a scoped environment.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
 use clap::{Args, Subcommand, ValueEnum};
@@ -154,6 +154,11 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         ));
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let (program, operands) = args
+        .command
+        .split_first()
+        .ok_or(CliError::BadAgentArgs("the command is empty"))?;
+    let resolved_program = resolve_agent_program(program, ctx.child_dir())?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
     let mut stderr = io::stderr();
@@ -224,14 +229,16 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     // command that never started can end its run before any other writer
     // sees it open, and is dropped while the child runs; `active` and the
     // Agent_Key stay held here.
-    let (program, operands) = args
-        .command
-        .split_first()
-        .ok_or(CliError::BadAgentArgs("the command is empty"))?;
     drop(device);
 
     // shortcut: the Agent_Key sits in the environment of every process the agent starts, readable by the same OS user; upgrade to a local signing socket if agents start sharing machines with other users.
-    let mut child = match spawn_child(program, operands, &run, secret, ctx.child_dir()) {
+    let mut child = match spawn_child(
+        resolved_program.as_os_str(),
+        operands,
+        &run,
+        secret,
+        ctx.child_dir(),
+    ) {
         Ok(child) => child,
         Err(launch) => {
             if SystemClock.now() < expiry {
@@ -419,19 +426,55 @@ fn flush_dir_io(dir: &Path) -> io::Result<()> {
     })
 }
 
+/// Resolves the agent's target executable before recording `RUN_START` so a
+/// missing or non-executable command fails without polluting the operation log.
+fn resolve_agent_program(program: &OsStr, child_dir: Option<&Path>) -> Result<PathBuf, CliError> {
+    if let Some(resolved) = crate::executable::resolve_executable(program, child_dir) {
+        return Ok(resolved);
+    }
+    if !crate::executable::is_bare_program(program) {
+        let path = Path::new(program);
+        let candidate = if path.is_absolute() {
+            path.to_path_buf()
+        } else if let Some(dir) = child_dir {
+            dir.join(path)
+        } else {
+            path.to_path_buf()
+        };
+        if let Ok(metadata) = fs::metadata(&candidate) {
+            let detail = if metadata.is_dir() {
+                "is a directory"
+            } else {
+                "not executable"
+            };
+            return Err(io_err(
+                Path::new(program),
+                io::Error::new(io::ErrorKind::PermissionDenied, detail),
+            ));
+        }
+    }
+    Err(io_err(
+        Path::new(program),
+        io::Error::new(io::ErrorKind::NotFound, "command not found"),
+    ))
+}
+
 /// Spawns the child with the run's two environment variables. `secret`, its
 /// text and the `Command` copy all drop when this function returns, whether
 /// the spawn succeeds or fails; the child's own environment is the only copy
 /// that remains (Requirement 13.5).
 fn spawn_child(
-    program: &OsString,
+    program: &OsStr,
     operands: &[OsString],
     run: &[u8; 16],
     secret: SecretKey,
     child_dir: Option<&Path>,
 ) -> Result<Child, CliError> {
+    let resolved = crate::executable::resolve_executable(program, child_dir)
+        .unwrap_or_else(|| PathBuf::from(program));
     let secret_text = secret.to_text()?;
-    let mut command = Command::new(program);
+    let mut command = Command::new(&resolved);
+    crate::env::apply_to_command(&mut command);
     command
         .args(operands)
         .env(AGENT_RUN_VAR, hex::encode(run))

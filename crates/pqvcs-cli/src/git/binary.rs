@@ -437,7 +437,7 @@ fn git_error(command: &str, status: Option<i32>, stderr: impl Into<String>) -> C
 fn select_executable() -> Option<PathBuf> {
     if let Some(custom) = crate::env::var_os("ORD_GIT") {
         let path = PathBuf::from(custom);
-        return is_executable(&path).then_some(path);
+        return crate::executable::is_executable(&path).then_some(path);
     }
     find_on_path()
 }
@@ -445,18 +445,10 @@ fn select_executable() -> Option<PathBuf> {
 /// Finds `git` on PATH, with Windows executable extensions and `Git\cmd\git.exe`
 /// trampoline unwrapping when needed.
 pub fn find_on_path() -> Option<PathBuf> {
-    let path = crate::env::var_os("PATH")?;
-    for directory in std::env::split_paths(&path) {
-        for name in executable_names() {
-            let candidate = directory.join(&name);
-            if is_executable(&candidate) {
-                #[cfg(windows)]
-                let candidate = unwrap_cmd_trampoline(candidate);
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    let candidate = crate::executable::find_on_path(OsStr::new("git"))?;
+    #[cfg(windows)]
+    let candidate = unwrap_cmd_trampoline(candidate);
+    Some(candidate)
 }
 
 /// Git for Windows' `Git\cmd\git.exe` is a small trampoline that starts
@@ -489,50 +481,11 @@ fn unwrap_cmd_trampoline(candidate: PathBuf) -> PathBuf {
         root.join("mingw64").join("bin").join("git.exe"),
         root.join("bin").join("git.exe"),
     ] {
-        if is_executable(&real) {
+        if crate::executable::is_executable(&real) {
             return real;
         }
     }
     candidate
-}
-
-/// Candidate executable names in PATHEXT order on Windows, or just `git`.
-#[cfg(windows)]
-fn executable_names() -> Vec<OsString> {
-    let mut names = vec![OsString::from("git")];
-    let pathext =
-        crate::env::var_os("PATHEXT").unwrap_or_else(|| OsString::from(".COM;.EXE;.BAT;.CMD"));
-    for extension in pathext.to_string_lossy().split(';') {
-        if extension.is_empty() {
-            continue;
-        }
-        let mut name = OsString::from("git");
-        name.push(extension);
-        names.push(name);
-    }
-    names
-}
-
-/// Candidate executable names on non-Windows platforms.
-#[cfg(not(windows))]
-fn executable_names() -> Vec<OsString> {
-    vec![OsString::from("git")]
-}
-
-/// Whether `path` names an executable file.
-fn is_executable(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        metadata.is_file()
-    }
 }
 
 /// The resolved form of an executable path used as a cache key.
