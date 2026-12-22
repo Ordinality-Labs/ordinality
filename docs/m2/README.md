@@ -1,6 +1,6 @@
-# M2 local daily driver user guide
+# Local CLI user guide
 
-`ord` is the proposed working name of the local command-line program. It keeps a repository on one computer. There is no server, no sync and no landing step in M2.
+`ord` is Ordinality's local command-line tool. In this early developer preview, it keeps a repository on one computer with no server, no daemon, no network sync, and no multi-user landing service.
 
 The model is simple:
 
@@ -379,7 +379,7 @@ When the command exits, `ord agent` snapshots and records the run end as the age
 ord: the agent run's delegation expired; recording no end operation
 ```
 
-Do not treat agent attribution as containment. The agent key is in the environment of the agent's process tree. A process running as the same OS user can also read your device key file. M2 attribution is cooperative. Real containment needs a sandbox without access to the key directory.
+Do not treat agent attribution as containment. The agent key is in the environment of the agent's process tree. A process running as the same OS user can also read your device key file. Local agent attribution is cooperative in this preview. Real containment needs a sandbox without access to the key directory.
 
 ### Ctrl-C and the run closed case
 
@@ -566,7 +566,7 @@ See [What `verify` proves](#what-verify-proves).
 
 Together, those checks prove that the repository is internally consistent and that the operations are signed by the listed keys.
 
-They do not prove that a listed device key is yours. Compare the device Key_ID in the verify output with the full Key_ID printed by `ord who`. This is a trust-on-first-use limit until M4's identity log.
+They do not prove that a listed device key is yours. Compare the device Key_ID in the verify output with the full Key_ID printed by `ord who`. This is a trust-on-first-use limit in the current local preview until a planned identity log exists.
 
 `verify` also does not prove containment of an agent. It proves which key signed an operation. It does not prove the agent could not read or use your device key, because a same-user process can read the device key file.
 
@@ -612,7 +612,7 @@ File bytes are exactly the bytes on disk. CRLF is never converted to LF, and LF 
 
 ### Crash note
 
-The M1 Windows file gap still applies: Windows has no portable directory flush in this code. After a power cut, a just-created object or signer file can be missing even though an operation names it. `ord verify` then reports the missing object. The working files are still on disk for the next snapshot.
+Windows has no portable directory flush in this code. After a power cut, a just-created object or signer file can be missing even though an operation names it. `ord verify` then reports the missing object. The working files are still on disk for the next snapshot.
 
 ## Device keys and backups
 
@@ -660,17 +660,17 @@ The key store never overwrites, renames or deletes an existing key entry. If the
 
 Device keys are separate from the signing on-ramp's keys. `ord` never reads or signs with an on-ramp key, and nothing moves or deletes the on-ramp's key files. `PQVCS_SIGN_KEY_DIR` is the on-ramp's separate directory variable.
 
-## Limits in M2
+## Current preview limits
 
-- There is no server, no sync and no landing.
-- `sync`, `park` and `land` are not M2 verbs.
-- Conflicts are per file. Line-level merge is not in M2.
+- There is no server, no daemon, no network sync, and no multi-user landing service.
+- `sync`, `park`, and `land` are not commands in this preview.
+- Conflicts are per file; line-level merge is not implemented in this preview.
 - Agent attribution is cooperative. A same-user agent can read the device key file.
 - If you edit a file that an agent also changed during a run, your edit is inside that run's undo scope. It is not automatically left aside.
 - After Ctrl-C kills `ord agent`, the next device-mode writing command records a Device-signed run closed snapshot. An agent-mode writer can recover only when its own delegating Device_Key is already available. That snapshot is part of the dead run for undo by run; other agent-mode commands fail closed until recovery happens.
 - New untracked files over 1 MiB are not added automatically unless `max_new_file_size` is changed. Use `ord save --include <path>`.
-- Device keys are plaintext files protected by file permissions and disk encryption. Back them up like SSH keys.
-- macOS is not a supported platform in M2.
+- Device keys are plaintext files protected by file permissions and disk encryption, not hardware-backed keys. Back them up like SSH keys.
+- macOS is not a supported platform in this preview.
 
 ## Exit statuses and error output
 
