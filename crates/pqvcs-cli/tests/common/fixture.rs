@@ -1,7 +1,7 @@
 //! Shared repository-history fixture and Operation_Log frame helpers.
 //!
 //! Builds repositories through the library, and reads and rewrites their
-//! Operation_Log frames. Shared across `cli_integration` (`cli_verify`,
+//! Operation_Log frames. Shared across the CLI integration targets (`cli_verify`,
 //! `prop_verify`, `prop_git_drift`, `prop_git_no_panic`, `prop_git_verify`)
 //! and `backend_integration` (`backend_verify`).
 
@@ -32,7 +32,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::device_entry_name;
 
-use super::{join, key_store, Sor};
+use super::{join, key_store, OrdHarness};
 
 /// What a snapshot puts in its Tree.
 #[derive(Debug, Clone)]
@@ -641,7 +641,7 @@ pub(crate) fn read_side<S, C>(
 
 /// Snapshot of `.sor`'s persisted store state (`oplog`, `wc-state`, and `objects/`).
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct SorStoreSnapshot {
+pub(crate) struct OrdStoreSnapshot {
     pub(crate) oplog: Vec<u8>,
     pub(crate) wc_state: Option<Vec<u8>>,
     pub(crate) objects: BTreeMap<PathBuf, Vec<u8>>,
@@ -664,14 +664,14 @@ fn collect_dir_bytes(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8
 }
 
 /// Reads `.sor/oplog`, `.sor/wc-state`, and every file under `.sor/objects`.
-pub(crate) fn sor_store_snapshot(sor: &Sor) -> SorStoreSnapshot {
-    let sor_dir = sor.work().join(".sor");
+pub(crate) fn ord_store_snapshot(ord: &OrdHarness) -> OrdStoreSnapshot {
+    let sor_dir = ord.work().join(".sor");
     let oplog = fs::read(sor_dir.join("oplog")).unwrap();
     let wc_state = fs::read(sor_dir.join("wc-state")).ok();
     let mut objects = BTreeMap::new();
     let objects_dir = sor_dir.join("objects");
     collect_dir_bytes(&objects_dir, &objects_dir, &mut objects);
-    SorStoreSnapshot {
+    OrdStoreSnapshot {
         oplog,
         wc_state,
         objects,
@@ -692,7 +692,7 @@ pub(crate) enum By {
 /// A repository in the test's working directory, open for building history
 /// directly through the library.
 pub(crate) struct Built {
-    pub(crate) sor: Sor,
+    pub(crate) ord: OrdHarness,
     pub(crate) repo: Repo,
     pub(crate) idx: OpIndex,
     pub(crate) you: Signer,
@@ -706,12 +706,12 @@ impl Built {
     /// A repository with `profile`; the Device_Key is stored in the key
     /// directory only when `store_key` is set.
     pub(crate) fn new(name: &str, profile: Profile, store_key: bool) -> Self {
-        let sor = Sor::new(name);
-        let repo = Repo::init(&sor.work(), BUILT_ALG, profile).unwrap();
+        let ord = OrdHarness::new(name);
+        let repo = Repo::init(&ord.work(), BUILT_ALG, profile).unwrap();
         let (idx, _) = OpIndex::open(&repo).unwrap();
         let you = if store_key {
             let alg = default_composite_algorithm();
-            let (secret, _) = key_store(&sor)
+            let (secret, _) = key_store(&ord)
                 .load_or_create(device_entry_name(alg), profile)
                 .unwrap();
             Signer::Device(secret.key_pair().unwrap())
@@ -720,7 +720,7 @@ impl Built {
         };
         let other = Signer::Device(KeyPair::generate(profile).unwrap());
         Self {
-            sor,
+            ord,
             repo,
             idx,
             you,
@@ -886,10 +886,10 @@ impl Built {
 
     /// Releases the repository lock (dropping `OpIndex` before `Repo`) and
     /// returns the environment.
-    pub(crate) fn finish(self) -> Sor {
-        let Self { sor, repo, idx, .. } = self;
+    pub(crate) fn finish(self) -> OrdHarness {
+        let Self { ord, repo, idx, .. } = self;
         drop(idx);
         drop(repo);
-        sor
+        ord
     }
 }
