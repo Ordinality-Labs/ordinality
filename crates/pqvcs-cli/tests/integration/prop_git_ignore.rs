@@ -555,9 +555,9 @@ fn ignore_rules_match_git_shard(shard: usize) {
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
     // The generator must reach both answers often, so that neither half of the
-    // property is vacuous. A replay of chosen seeds or a 1-case quick shard is
-    // too small to judge.
-    if std::env::var_os("ORD_TEST_SEEDS").is_none() && count >= 2 {
+    // property is vacuous. A replay of chosen seeds or a shard of a few cases
+    // (the pre-push hook runs PROPTEST_CASES=16) is too small to judge.
+    if std::env::var_os("ORD_TEST_SEEDS").is_none() && count >= 8 {
         let floor = usize::try_from(count / 2).unwrap_or(usize::MAX);
         let ignored = ignored.into_inner();
         let recorded = recorded.into_inner();
