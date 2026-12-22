@@ -753,6 +753,59 @@ fn ord_verify_takes_only_the_read_lock_and_writes_nothing() {
     assert_eq!(listing(&h.sor()), before);
 }
 
+#[test]
+fn parallel_verify_reports_earliest_failing_operation_across_corrupted_batches() {
+    let dir = TestDir::new("verify-parallel-earliest-op");
+    let mut h = Hist::new(dir.path(), HashAlgorithm::Sha384, Profile::Default);
+    h.init();
+
+    // Operation 1: snapshot with 12 files (> PARALLEL_OBJECT_THRESHOLD).
+    let op1_files: Vec<_> = (0u8..12)
+        .map(|i| file(&format!("op1-{i:02}.txt"), &[i; 32]))
+        .collect();
+    h.snapshot(&op1_files);
+
+    // Operation 2: snapshot with 12 different files.
+    let op2_files: Vec<_> = (0u8..12)
+        .map(|i| file(&format!("op2-{i:02}.txt"), &[i.wrapping_add(100); 32]))
+        .collect();
+    h.snapshot(&op2_files);
+
+    // Corrupt/remove multiple blobs in BOTH operation 1 and operation 2.
+    let op1_bad_a = pqvcs_kernel::object::Blob {
+        content: vec![3; 32],
+    }
+    .encode()
+    .unwrap();
+    let op1_bad_b = pqvcs_kernel::object::Blob {
+        content: vec![9; 32],
+    }
+    .encode()
+    .unwrap();
+    let op2_bad = pqvcs_kernel::object::Blob {
+        content: vec![105; 32],
+    }
+    .encode()
+    .unwrap();
+    let id1_a = ObjectId::of_encoded(HashAlgorithm::Sha384, &op1_bad_a);
+    let id1_b = ObjectId::of_encoded(HashAlgorithm::Sha384, &op1_bad_b);
+    let id2 = ObjectId::of_encoded(HashAlgorithm::Sha384, &op2_bad);
+
+    fs::remove_file(h.repo().store().object_path(&id1_a)).unwrap();
+    fs::write(h.repo().store().object_path(&id1_b), b"tampered").unwrap();
+    fs::remove_file(h.repo().store().object_path(&id2)).unwrap();
+
+    // Operation 1 must always be reported (never operation 2), and within
+    // operation 1 the deterministic frontier order must report id1_b first
+    // (entries are popped LIFO, so op1-09 precedes op1-03).
+    let expected_reason = format!("object {} doesn't hash to its ID", id1_b.render());
+    for _ in 0..5 {
+        let (position, reason) = failure(h.verify());
+        assert_eq!(position, 1);
+        assert_eq!(reason, expected_reason);
+    }
+}
+
 /// Every path under `dir` with its bytes.
 fn listing(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
