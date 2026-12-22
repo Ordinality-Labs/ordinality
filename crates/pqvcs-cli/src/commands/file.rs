@@ -138,6 +138,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let names = tree_path::repo_names(repo.root(), ctx.work_dir(), &args.path)?;
     let idx = open_index(&repo)?;
+    crate::git::import::warn_if_git_stale(&repo, &idx);
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let target_change = listing.change(&rev_id)?;
@@ -270,6 +271,7 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let names = tree_path::repo_names(repo.root(), ctx.work_dir(), &args.path)?;
     let idx = open_index(&repo)?;
+    crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let change = load_change(repo.store(), &rev_id)?;
 
@@ -292,6 +294,7 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths)?;
     let idx = open_index(&repo)?;
+    crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let change = load_change(repo.store(), &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
@@ -335,6 +338,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths)?;
     let idx = open_index(&repo)?;
+    crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let change = load_change(repo.store(), &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;

@@ -1,10 +1,20 @@
+//! Public-API `ops` unit tests relocated from `src/ops.rs`.
+
 mod git_tests {
     use pqvcs_kernel::git::{HeadState, ObjectFormat};
     use pqvcs_kernel::history::ChangeId;
 
-    use crate::ops::test_support::*;
-    use crate::ops::*;
-    use crate::revset;
+    use crate::common::lib_fixture::*;
+    use pqvcs_cli::error::CliError;
+    use pqvcs_cli::ops::*;
+    use pqvcs_cli::revset;
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::git::GitSyncRecord;
+    use pqvcs_kernel::hash::ObjectId;
+    use pqvcs_kernel::history::View;
+    use pqvcs_kernel::record::{op_type, LocalOperationRecord};
+    use pqvcs_kernel::store::ObjectStore;
+    use pqvcs_kernel::KernelError;
 
     fn sync_record(f: &Fixture, revisions: Vec<ObjectId>) -> ObjectId {
         let sync = GitSyncRecord::new(
