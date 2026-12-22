@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 aws-lc-rs.workspace = true
+crc32c.workspace = true
 pqvcs-server-error.workspace = true
 pqvcs-server-qualification.workspace = true
 pqvcs-wire.workspace = true
