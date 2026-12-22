@@ -164,7 +164,7 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
         ));
     }
 
-    let text = listing.operations(limit);
+    let text = listing.operations_recent(limit);
     print(&text)
 }
 

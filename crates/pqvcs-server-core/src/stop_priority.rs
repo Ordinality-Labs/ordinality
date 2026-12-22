@@ -34,7 +34,7 @@ use crate::floor_custody::{
     FloorCustodyError, FloorQuorum, FloorRecovery, FloorRecoveryInput, FloorRecoveryOutcome,
     FloorSignatureVerifier, FloorStorageFs,
 };
-use crate::group_boundary::{Hwm, Tuple};
+use crate::group_boundary::Tuple;
 use crate::identity_replay::NativeDigest;
 use crate::intake_fence::{DenyEntry, DenyPackage, FloorChallenge, FloorReadResponse, Signed};
 use crate::lineage_stop::{LineageStops, StopEdgeId, StopError, StopLineage, StopRequest};
@@ -55,11 +55,9 @@ fn native(hash: HashAlg) -> NativeHash {
 }
 
 fn tuple_shape(tuple: &Tuple, quorum: &FloorQuorum) -> bool {
-    Hwm {
-        tuple: tuple.clone(),
-    }
-    .encode(quorum.storage_role, native(quorum.native_hash))
-    .is_ok()
+    tuple
+        .validate_shape(quorum.storage_role, native(quorum.native_hash))
+        .is_ok()
 }
 
 fn tuple_advances(old: &Tuple, new: &Tuple) -> bool {

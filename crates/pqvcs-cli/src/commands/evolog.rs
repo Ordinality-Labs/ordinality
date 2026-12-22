@@ -220,10 +220,10 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
             .filter(|p| position_of.get(*p).is_some_and(|&p_pos| p_pos > pos))
             .cloned()
             .collect();
-        let extra_lines = stats_by_rev.get(id).map_or_else(Vec::new, |items| {
+        let details = stats_by_rev.get(id).map_or_else(Vec::new, |items| {
             items
                 .iter()
-                .map(|item| format!("{} {}", item.status.code(), escape(&item.path)))
+                .map(|item| format!("  {} {}", item.status.code(), escape(&item.path)))
                 .collect()
         });
         nodes.push(GraphNode {
@@ -231,7 +231,7 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
             parents,
             is_working_copy: working_copy.as_ref() == Some(id),
             row,
-            extra_lines,
+            details,
         });
     }
     print(&log_graph::render(&nodes))

@@ -20,8 +20,9 @@ pub(crate) struct GraphNode {
     pub is_working_copy: bool,
     /// Formatted revision metadata line (without leading graph prefix).
     pub row: String,
-    /// Optional detail lines (such as `--stat` paths) rendered beneath `row`.
-    pub extra_lines: Vec<String>,
+    /// Optional detail lines rendered underneath `row` (such as `--stat` or
+    /// `--name-status` file summaries).
+    pub details: Vec<String>,
 }
 
 /// Renders `nodes` (in topological order, children before parents) with an
@@ -55,18 +56,17 @@ pub(crate) fn render(nodes: &[GraphNode]) -> String {
         }
         let _ = writeln!(out, "{prefix}{}", node.row);
 
-        if !node.extra_lines.is_empty() {
-            let mut cont_prefix = String::with_capacity(lanes.len().saturating_mul(2));
-            let col_continues = !is_last && !node.parents.is_empty();
+        if !node.details.is_empty() {
+            let mut detail_prefix = String::with_capacity(lanes.len().saturating_mul(2));
             for c in 0..lanes.len() {
-                if c == col && !col_continues {
-                    cont_prefix.push_str("  ");
+                if is_last || (c == col && node.parents.is_empty()) {
+                    detail_prefix.push_str("  ");
                 } else {
-                    cont_prefix.push_str("| ");
+                    detail_prefix.push_str("| ");
                 }
             }
-            for extra in &node.extra_lines {
-                let _ = writeln!(out, "{cont_prefix}  {extra}");
+            for detail in &node.details {
+                let _ = writeln!(out, "{detail_prefix}{detail}");
             }
         }
 
@@ -246,7 +246,7 @@ mod tests {
             parents: parents.iter().map(|p| id(p)).collect(),
             is_working_copy: wc,
             row: label.to_owned(),
-            extra_lines: Vec::new(),
+            details: Vec::new(),
         }
     }
 
@@ -310,5 +310,22 @@ o root
     #[test]
     fn empty_input_renders_empty_string() {
         assert_eq!(render(&[]), "");
+    }
+
+    #[test]
+    fn renders_detail_lines_with_continuation_lanes() {
+        let mut n2 = node(b"c2", &[b"c1"], true, "c2");
+        n2.details = vec!["M a.txt".to_owned(), "A b.txt".to_owned()];
+        let mut n1 = node(b"c1", &[], false, "c1");
+        n1.details = vec!["A a.txt".to_owned()];
+        let out = render(&[n2, n1]);
+        let expected = "\
+@ c2
+| M a.txt
+| A b.txt
+o c1
+  A a.txt
+";
+        assert_eq!(out, expected);
     }
 }

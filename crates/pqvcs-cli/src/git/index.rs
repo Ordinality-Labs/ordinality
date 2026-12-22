@@ -816,18 +816,24 @@ fn mark_with(
         .collect();
 
     let state_file = state_path(repo);
-    let mut remembered = read_marked(&state_file)?;
+    let remembered = read_marked(&state_file)?;
+    let mut before_update = remembered.clone();
+    for path in &mark {
+        before_update.insert(path.clone());
+    }
+    let mut after_update = remembered;
     for path in &unmark {
-        remembered.remove(path);
+        after_update.remove(path);
     }
     for path in &mark {
-        remembered.insert(path.clone());
+        after_update.insert(path.clone());
     }
 
     let outcome = retry_loop(git.git_dir(), schedule, || {
-        // The file first: overstating the marks is the safe direction, and
-        // both writes are idempotent when the attempt is retried.
-        write_marked(&state_file, &remembered)?;
+        // Record `mark` paths before touching the index while keeping `unmark`
+        // paths tracked until `--no-skip-worktree` succeeds: overstating marks
+        // is the safe crash-time state, and every step is idempotent on retry.
+        write_marked(&state_file, &before_update)?;
         if !unmark.is_empty() {
             let input = nul_join(&unmark);
             git.run(
@@ -856,6 +862,9 @@ fn mark_with(
     })?;
     if outcome.is_none() {
         return Ok(MarkOutcome::Pending);
+    }
+    if after_update != before_update {
+        write_marked(&state_file, &after_update)?;
     }
     Ok(MarkOutcome::Applied)
 }

@@ -23,7 +23,7 @@ use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture::{disk_files as read_disk_files, DiskSkip};
 use crate::common::{binary, checked, inspect_read_only_clean, run_ok, Rng, Sor};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{git, git_executable, init_git, isolate_git};
 use crate::prop_undo_run::tree_in_view;
 use crate::reference::undo_run_model::{FileState, OpKind, ResultTree, UndoRunModel};
 
@@ -277,7 +277,7 @@ fn decode_text(text: &str) -> String {
 }
 
 fn run_child_git(work: &Path, args: &[&str]) -> Vec<u8> {
-    let output = Command::new("git")
+    let output = Command::new(git_executable())
         .current_dir(work)
         .args(args)
         .output()
@@ -674,8 +674,15 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+const AGENT_SHARD_OFFSET: usize = 0;
+
 fn agent_runs_cover_git_commits_shard(shard: usize) {
-    let cases = crate::common::shard_indices(crate::common::cases(100), shard, 8);
+    let cases = crate::common::shard_indices_with_offset(
+        crate::common::cases(100),
+        shard,
+        8,
+        AGENT_SHARD_OFFSET,
+    );
     if cases.is_empty() {
         return;
     }
