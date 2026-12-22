@@ -17,7 +17,7 @@ use super::attributes::Attributes;
 use super::binary::Git;
 use super::config::{self, GitConfig};
 use super::convert::{self, AttributeScratch, Cleaned};
-use super::drift::{branch_for_ref, ref_for_tag, tag_for_ref};
+use super::drift::{branch_for_ref, ref_for_branch, ref_for_tag, tag_for_ref};
 use super::mapping::Mapping;
 use super::objects::{
     commit_body, loose_object_exists, parse_tree, read_blob_source, tree_body, CatFile,
@@ -932,18 +932,6 @@ fn mode(kind: EntryKind) -> u64 {
 
 const MAIN_REF: &[u8] = b"refs/heads/main";
 
-fn ref_name(branch: &[u8]) -> Vec<u8> {
-    if let Some(parked) = branch.strip_prefix(b"parked:") {
-        let mut parts = parked.rsplitn(2, |&byte| byte == b':');
-        if let (Some(number), Some(name)) = (parts.next(), parts.next()) {
-            if !name.is_empty() && !number.is_empty() && number.iter().all(u8::is_ascii_digit) {
-                return [b"refs/sor/parked/", name, b"/", number].concat();
-            }
-        }
-    }
-    [b"refs/heads/", branch].concat()
-}
-
 fn planned<'a>(
     resolved: &'a Resolved,
     id: &ObjectId,
@@ -1035,7 +1023,7 @@ fn plan_refs(
 ) -> Result<(), CliError> {
     let mut branches = BTreeMap::new();
     for (branch, revision) in view.branches() {
-        let name = ref_name(branch);
+        let name = ref_for_branch(branch);
         let target = match planned(resolved, revision)? {
             Ok(git) => Some(git.clone()),
             Err(reason) => {
