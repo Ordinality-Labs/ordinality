@@ -52,15 +52,53 @@ fn commands_outside_a_repository_exit_1() {
 }
 
 #[test]
-fn help_copy_matches_preview_scope_and_subcommands() {
+fn top_level_and_hosted_help_describe_local_first_preview() {
     let sor = Sor::new("help-copy");
+
+    let top = sor.run(["--help"]);
+    assert_eq!(top.status.code(), Some(0));
+    let top_stdout = String::from_utf8_lossy(&top.stdout);
+    for needle in [
+        "Local-first",
+        "Git colocation",
+        "coding-agent attribution",
+        "offline proof verification",
+        "no remote server",
+        "daemon",
+        "local-only",
+    ] {
+        assert!(
+            top_stdout.contains(needle),
+            "expected {needle:?} in `ord --help`:\n{top_stdout}"
+        );
+    }
+
+    let hosted = sor.run(["hosted", "--help"]);
+    assert_eq!(hosted.status.code(), Some(0));
+    let hosted_stdout = String::from_utf8_lossy(&hosted.stdout);
+    for needle in [
+        "local-only",
+        "local pins",
+        "never contact a remote host",
+        "no remote server",
+    ] {
+        assert!(
+            hosted_stdout.contains(needle),
+            "expected {needle:?} in `ord hosted --help`:\n{hosted_stdout}"
+        );
+    }
+}
+
+#[test]
+fn help_copy_matches_preview_scope_and_subcommands() {
+    let sor = Sor::new("help-copy-subcommands");
 
     let top_help = sor.run(["--help"]);
     assert_eq!(top_help.status.code(), Some(0));
     let top_text = String::from_utf8_lossy(&top_help.stdout);
     assert!(
-        top_text.contains("offline local") && top_text.contains("without contacting a host"),
-        "ord --help must state offline local hosted scope:\n{top_text}"
+        top_text.contains("local-only") && top_text.contains("no remote server"),
+        "ord --help must state local-only hosted scope:\n{top_text}"
     );
     assert!(
         top_text.contains("Create, warrant, verify, protect, or show proof bundles"),

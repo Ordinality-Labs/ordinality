@@ -37,8 +37,8 @@ use pqvcs_server_sim::SimArchiveStore;
 use serde_json::{json, Map, Value};
 
 use super::m6_export::{
-    inventory_mismatches, make_read_only, materialize_export, offline_runner_setting, ord_binary,
-    produce_real_proof, snapshot, verify_in, ProducedProof, TestDir,
+    cached_real_proof, inventory_mismatches, make_read_only, materialize_export,
+    offline_runner_setting, ord_binary, snapshot, verify_in, ProducedProof, TestDir,
 };
 use super::m6_witness::positive_receipt_for_journey;
 
@@ -418,8 +418,8 @@ fn m6_journey_complete_exit_path_rehearsal() {
     assert_eq!(baseline_trace["hosted_configuration"], "none");
     assert_eq!(baseline_trace["refusal_code"], "ERR_ACW_SCOPE");
 
-    let unenrolled = produce_real_proof();
-    let unenrolled_trace = local_trace(&unenrolled);
+    let unenrolled = cached_real_proof();
+    let unenrolled_trace = local_trace(unenrolled);
     assert_eq!(unenrolled_trace["interactive_prompts"], 0);
     assert_eq!(unenrolled_trace["verify"]["accepted"], true);
 
@@ -666,6 +666,7 @@ fn m6_journey_complete_exit_path_rehearsal() {
         &BTreeSet::from([archive_receipt.proof_id]),
         SVC_ARCHIVE_INTAKE_MS,
         &scopes,
+        &mut archive_store,
     );
     assert!(matches!(beta_export, Ok(HostOutcome::DenyScope)));
 
@@ -679,6 +680,7 @@ fn m6_journey_complete_exit_path_rehearsal() {
             &selected,
             SVC_CANCEL_MS - 1,
             &scopes,
+            &mut archive_store,
         )
         .expect("pre-cancellation export evaluates");
     let HostOutcome::Accepted(export_artifact) = exported else {
@@ -703,6 +705,7 @@ fn m6_journey_complete_exit_path_rehearsal() {
             &selected,
             cancellation.export_cutoff_ms,
             &scopes,
+            &mut archive_store,
         )
         .expect("post-cancellation export evaluates");
     assert!(matches!(post_cancel_create, HostOutcome::DenyScope));
@@ -712,6 +715,7 @@ fn m6_journey_complete_exit_path_rehearsal() {
         &export_request,
         cancellation.export_cutoff_ms,
         &scopes,
+        &mut archive_store,
     );
     let HostOutcome::InertRetry(downloaded_at_cutoff) = cutoff_download else {
         panic!("frozen export at cutoff must download: {cutoff_download:?}");
@@ -725,6 +729,7 @@ fn m6_journey_complete_exit_path_rehearsal() {
             &selected,
             cancellation.export_cutoff_ms + 1,
             &scopes,
+            &mut archive_store,
         )
         .expect("late export evaluates");
     assert!(matches!(late_export, HostOutcome::DenyScope));
@@ -734,6 +739,7 @@ fn m6_journey_complete_exit_path_rehearsal() {
         &export_request,
         cancellation.export_cutoff_ms + 1,
         &scopes,
+        &mut archive_store,
     );
     assert!(matches!(late_download, HostOutcome::DenyScope));
 
@@ -778,9 +784,13 @@ fn m6_journey_complete_exit_path_rehearsal() {
         "offline verification wrote bytes"
     );
 
-    let outage = produce_real_proof();
-    let outage_trace = local_trace(&outage);
+    let outage = cached_real_proof();
+    let outage_trace = local_trace(outage);
     assert_eq!(outage_trace, unenrolled_trace);
+    assert_eq!(
+        evidence_projection(&with_objects.stdout),
+        unenrolled_trace["verify"]
+    );
     assert_eq!(
         outage_trace["ord_invocations"],
         unenrolled_trace["ord_invocations"]
