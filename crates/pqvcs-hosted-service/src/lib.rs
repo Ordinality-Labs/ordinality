@@ -90,6 +90,8 @@ use pqvcs_server_core::storage::FenceToken;
 const SUBJECT: &[u8] = b"hosted-control-plane";
 const TAG: &[u8] = b"pqvcs/hosted-control-plane/v1\0";
 const JOURNAL_HEAD_TAG: &[u8] = b"pqvcs/hosted-control-plane/v2\0";
+const JOURNAL_CHAIN_TAG: &[u8] = b"pqvcs/hosted-control-plane-journal-chain/v1\0";
+const JOURNAL_HEAD_BYTES: usize = JOURNAL_HEAD_TAG.len() + 8 + 48;
 const MAX_EVENTS: usize = 65_536;
 const EV_ENROLL: u64 = 1;
 const EV_POLICY: u64 = 2;
@@ -262,6 +264,7 @@ fn parse_event(bytes: &[u8]) -> Result<EventFields, TransportError> {
         evaluation_time_ms,
     ))
 }
+#[cfg(test)]
 fn snap(events: &[Vec<u8>]) -> Vec<u8> {
     let mut out = TAG.to_vec();
     let _ = put_n(&mut out, events.len());
@@ -270,17 +273,32 @@ fn snap(events: &[Vec<u8>]) -> Vec<u8> {
     }
     out
 }
-fn journal_head(event_count: u64) -> Vec<u8> {
-    let mut out = JOURNAL_HEAD_TAG.to_vec();
+fn next_journal_chain_hash(prev: &[u8; 48], event_bytes: &[u8]) -> [u8; 48] {
+    let mut preimage = Vec::with_capacity(JOURNAL_CHAIN_TAG.len() + 48 + 8 + event_bytes.len());
+    preimage.extend_from_slice(JOURNAL_CHAIN_TAG);
+    preimage.extend_from_slice(prev);
+    put_u64(&mut preimage, event_bytes.len() as u64);
+    preimage.extend_from_slice(event_bytes);
+    sha384(&preimage)
+}
+fn journal_head(event_count: u64, chain_hash: [u8; 48]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(JOURNAL_HEAD_BYTES);
+    out.extend_from_slice(JOURNAL_HEAD_TAG);
     put_u64(&mut out, event_count);
+    out.extend_from_slice(&chain_hash);
     out
 }
-fn parse_journal_head(bytes: &[u8]) -> Result<u64, TransportError> {
+fn parse_journal_head(bytes: &[u8]) -> Result<(u64, Option<[u8; 48]>), TransportError> {
     let mut r = Reader::new(bytes);
     r.tag(JOURNAL_HEAD_TAG).map_err(|_| bad())?;
     let count = ru(&mut r)?;
-    done(&r, bytes.len())?;
-    Ok(count)
+    if r.pos() == bytes.len() {
+        done(&r, bytes.len())?;
+        return Ok((count, None));
+    }
+    let remaining = bytes.get(r.pos()..).ok_or_else(bad)?;
+    let chain_hash: [u8; 48] = remaining.try_into().map_err(|_| bad())?;
+    Ok((count, Some(chain_hash)))
 }
 fn parse_snap(bytes: &[u8]) -> Result<Vec<Vec<u8>>, TransportError> {
     let mut r = Reader::new(bytes);
@@ -400,6 +418,8 @@ struct ControlPlaneAtomicCommitter<'a> {
     expected_revision: u64,
     expected_fence: FenceToken,
     state: Vec<u8>,
+    journal_entry: Option<Vec<u8>>,
+    journal_backfill: Vec<Vec<u8>>,
     result: Vec<u8>,
     effect_digest: [u8; 48],
     success: Option<TransactionSuccess>,
@@ -438,6 +458,8 @@ impl AuditAtomicCommitter for ControlPlaneAtomicCommitter<'_> {
                 audit,
                 outbox: Vec::new(),
                 quota: Vec::new(),
+                journal_entry: self.journal_entry.take(),
+                journal_backfill: std::mem::take(&mut self.journal_backfill),
             },
         };
         let success = self
@@ -664,10 +686,12 @@ enum Evaluation {
     },
 }
 
-struct TrialReducerState {
-    scopes: HostedScopeService,
-    queue: SharedExceptionQueue,
-    core_scopes: BTreeMap<Vec<u8>, CoreScope>,
+struct LoadedJournal {
+    revision: u64,
+    fence: u64,
+    events: Vec<Vec<u8>>,
+    chain_hash: [u8; 48],
+    legacy_snapshot: bool,
 }
 
 struct Plane<S> {
@@ -678,7 +702,9 @@ struct Plane<S> {
     core_scopes: BTreeMap<Vec<u8>, CoreScope>,
     request_index: HashMap<(u64, Vec<u8>), IndexedEvent>,
     event_count: usize,
-    transactional_events: Vec<Vec<u8>>,
+    journal_chain_hash: [u8; 48],
+    legacy_snapshot: bool,
+    state_dirty: bool,
     revision: u64,
     fence: u64,
     durable_failure: bool,
@@ -686,23 +712,49 @@ struct Plane<S> {
     operations_audit: Option<ControlPlaneAuditState>,
 }
 impl<S: HostedStateStore> Plane<S> {
-    fn load_journal_events(store: &mut S) -> Result<(u64, u64, Vec<Vec<u8>>), TransportError> {
+    fn load_journal_events(store: &mut S) -> Result<LoadedJournal, TransportError> {
         let loaded = store.load_journal(SUBJECT).map_err(store_err)?;
         match loaded {
-            None => Ok((0, 0, Vec::new())),
+            None => Ok(LoadedJournal {
+                revision: 0,
+                fence: 0,
+                events: Vec::new(),
+                chain_hash: [0u8; 48],
+                legacy_snapshot: false,
+            }),
             Some(snapshot) => {
                 let revision = snapshot.head.revision;
                 let fence = snapshot.head.fence.get();
                 if snapshot.entries.is_empty() {
                     if snapshot.head.bytes.starts_with(TAG) {
-                        Ok((revision, fence, parse_snap(&snapshot.head.bytes)?))
-                    } else if parse_journal_head(&snapshot.head.bytes)? == 0 {
-                        Ok((revision, fence, Vec::new()))
+                        let events = parse_snap(&snapshot.head.bytes)?;
+                        let mut chain_hash = [0u8; 48];
+                        for raw_event in &events {
+                            chain_hash = next_journal_chain_hash(&chain_hash, raw_event);
+                        }
+                        Ok(LoadedJournal {
+                            revision,
+                            fence,
+                            events,
+                            chain_hash,
+                            legacy_snapshot: true,
+                        })
                     } else {
-                        Err(bad())
+                        let (count, head_hash) = parse_journal_head(&snapshot.head.bytes)?;
+                        if count == 0 && head_hash.is_none_or(|hash| hash == [0u8; 48]) {
+                            Ok(LoadedJournal {
+                                revision,
+                                fence,
+                                events: Vec::new(),
+                                chain_hash: [0u8; 48],
+                                legacy_snapshot: false,
+                            })
+                        } else {
+                            Err(bad())
+                        }
                     }
                 } else {
-                    let expected_count = parse_journal_head(&snapshot.head.bytes)?;
+                    let (expected_count, head_hash) = parse_journal_head(&snapshot.head.bytes)?;
                     if expected_count != snapshot.entries.len() as u64 {
                         return Err(bad());
                     }
@@ -710,15 +762,28 @@ impl<S: HostedStateStore> Plane<S> {
                         return Err(TransportError::FrameTooLarge);
                     }
                     let mut last_seq = 0u64;
+                    let mut chain_hash = [0u8; 48];
                     let mut events = Vec::with_capacity(snapshot.entries.len());
                     for entry in snapshot.entries {
                         if entry.sequence <= last_seq {
                             return Err(bad());
                         }
                         last_seq = entry.sequence;
+                        chain_hash = next_journal_chain_hash(&chain_hash, &entry.payload);
                         events.push(entry.payload);
                     }
-                    Ok((revision, fence, events))
+                    if let Some(expected_hash) = head_hash {
+                        if chain_hash != expected_hash {
+                            return Err(bad());
+                        }
+                    }
+                    Ok(LoadedJournal {
+                        revision,
+                        fence,
+                        events,
+                        chain_hash,
+                        legacy_snapshot: false,
+                    })
                 }
             }
         }
@@ -729,23 +794,25 @@ impl<S: HostedStateStore> Plane<S> {
     }
 
     fn open_with_clock(mut store: S, clock: ServerClock) -> Result<Self, TransportError> {
-        let (revision, fence, raw_events) = Self::load_journal_events(&mut store)?;
+        let loaded = Self::load_journal_events(&mut store)?;
         let mut plane = Self {
             store,
             clock,
             scopes: HostedScopeService::new(),
             queue: SharedExceptionQueue::new(),
             core_scopes: BTreeMap::new(),
-            request_index: HashMap::with_capacity(raw_events.len()),
+            request_index: HashMap::with_capacity(loaded.events.len()),
             event_count: 0,
-            transactional_events: Vec::new(),
-            revision,
-            fence,
+            journal_chain_hash: loaded.chain_hash,
+            legacy_snapshot: loaded.legacy_snapshot,
+            state_dirty: false,
+            revision: loaded.revision,
+            fence: loaded.fence,
             durable_failure: false,
             transaction_executor: None,
             operations_audit: None,
         };
-        for raw_event in raw_events {
+        for raw_event in loaded.events {
             let (kind, actor, request_id, payload, outcome, result, evaluation_time_ms) =
                 parse_event(&raw_event)?;
             plane.apply(kind, &actor, &request_id, &payload, evaluation_time_ms)?;
@@ -1112,7 +1179,8 @@ impl<S: HostedStateStore> Plane<S> {
                 &applied.result,
                 evaluation_time_ms,
             );
-            let head = journal_head(next_count as u64);
+            let next_chain_hash = next_journal_chain_hash(&self.journal_chain_hash, &raw_event);
+            let head = journal_head(next_count as u64, next_chain_hash);
             let next_fence = self
                 .fence
                 .checked_add(1)
@@ -1135,6 +1203,8 @@ impl<S: HostedStateStore> Plane<S> {
                     self.revision = commit.revision;
                     self.fence = commit.fence.get();
                     self.event_count = next_count;
+                    self.journal_chain_hash = next_chain_hash;
+                    self.legacy_snapshot = false;
                     self.request_index
                         .entry((kind, request.request_id.clone()))
                         .or_insert(IndexedEvent {
@@ -1152,30 +1222,10 @@ impl<S: HostedStateStore> Plane<S> {
         Ok((applied.outcome.to_owned(), applied.result))
     }
 
-    fn evaluate_on_trial_state(
-        &mut self,
-        actor: &str,
-        request: &HostedRequest,
-        allow_bootstrap_enroll: bool,
-    ) -> (Result<Evaluation, TransportError>, TrialReducerState) {
-        let cloned_scopes = self.scopes.clone();
-        let cloned_queue = self.queue.clone();
-        let cloned_core_scopes = self.core_scopes.clone();
-        let original_scopes = std::mem::replace(&mut self.scopes, cloned_scopes);
-        let original_queue = std::mem::replace(&mut self.queue, cloned_queue);
-        let original_core_scopes = std::mem::replace(&mut self.core_scopes, cloned_core_scopes);
-        let evaluation = self.evaluate_inner(actor, request, allow_bootstrap_enroll);
-        let trial_scopes = std::mem::replace(&mut self.scopes, original_scopes);
-        let trial_queue = std::mem::replace(&mut self.queue, original_queue);
-        let trial_core_scopes = std::mem::replace(&mut self.core_scopes, original_core_scopes);
-        (
-            evaluation,
-            TrialReducerState {
-                scopes: trial_scopes,
-                queue: trial_queue,
-                core_scopes: trial_core_scopes,
-            },
-        )
+    fn restore_authoritative_state(&mut self) {
+        if self.reload_durable_state_and_audit().is_err() {
+            self.state_dirty = true;
+        }
     }
 
     fn transaction_actor(actor: &str) -> Vec<u8> {
@@ -1221,7 +1271,7 @@ impl<S: HostedStateStore> Plane<S> {
     }
 
     fn reload_durable_state_and_audit(&mut self) -> Result<(), TransportError> {
-        let (revision, fence, events) = Self::load_journal_events(&mut self.store)?;
+        let loaded = Self::load_journal_events(&mut self.store)?;
         let replayed_chains = if let Some(audit_state) = self.operations_audit.as_ref() {
             let audit_payloads = self
                 .transaction_executor
@@ -1232,7 +1282,7 @@ impl<S: HostedStateStore> Plane<S> {
             Some(replay_control_plane_audit_chains(
                 audit_state.binding,
                 &audit_payloads,
-                revision,
+                loaded.revision,
             )?)
         } else {
             None
@@ -1240,9 +1290,9 @@ impl<S: HostedStateStore> Plane<S> {
         let original_scopes = std::mem::replace(&mut self.scopes, HostedScopeService::new());
         let original_queue = std::mem::replace(&mut self.queue, SharedExceptionQueue::new());
         let original_core_scopes = std::mem::take(&mut self.core_scopes);
-        let mut new_index = HashMap::with_capacity(events.len());
+        let mut new_index = HashMap::with_capacity(loaded.events.len());
         let mut replay_result = Ok(());
-        for event in &events {
+        for event in &loaded.events {
             match parse_event(event).and_then(
                 |(kind, actor, request_id, payload, outcome, result, evaluation_time_ms)| {
                     self.apply(kind, &actor, &request_id, &payload, evaluation_time_ms)?;
@@ -1267,15 +1317,13 @@ impl<S: HostedStateStore> Plane<S> {
             self.core_scopes = original_core_scopes;
             return Err(error);
         }
-        self.event_count = events.len();
+        self.event_count = loaded.events.len();
+        self.journal_chain_hash = loaded.chain_hash;
+        self.legacy_snapshot = loaded.legacy_snapshot;
+        self.state_dirty = false;
         self.request_index = new_index;
-        self.transactional_events = if self.transaction_executor.is_some() {
-            events
-        } else {
-            Vec::new()
-        };
-        self.revision = revision;
-        self.fence = fence;
+        self.revision = loaded.revision;
+        self.fence = loaded.fence;
         if let (Some(audit_state), Some(chains)) = (self.operations_audit.as_mut(), replayed_chains)
         {
             audit_state.chains = chains;
@@ -1283,17 +1331,9 @@ impl<S: HostedStateStore> Plane<S> {
         Ok(())
     }
 
-    fn resolve_audit_scope(
-        &self,
-        trial: &TrialReducerState,
-        request: &HostedRequest,
-    ) -> Result<CoreScope, TransportError> {
+    fn resolve_audit_scope(&self, request: &HostedRequest) -> Result<CoreScope, TransportError> {
         let scope_key = key(&request.scope);
-        if let Some(scope) = trial
-            .core_scopes
-            .get(&scope_key)
-            .or_else(|| self.core_scopes.get(&scope_key))
-        {
+        if let Some(scope) = self.core_scopes.get(&scope_key) {
             return Ok(scope.clone());
         }
         if request.operation == "enroll" {
@@ -1343,7 +1383,7 @@ impl<S: HostedStateStore> Plane<S> {
                 // The committed resolution is final. Supply a valid deterministic
                 // acknowledgement request; execute resolves the committed receipt
                 // before using this input and still requires fresh custody coverage.
-                let state = snap(&self.transactional_events);
+                let state = journal_head(self.event_count as u64, self.journal_chain_hash);
                 let audit = Self::transaction_audit(actor, &request, "host-acknowledged", &state);
                 let tx_request = OperationRequest {
                     intent,
@@ -1356,6 +1396,8 @@ impl<S: HostedStateStore> Plane<S> {
                         audit,
                         outbox: Vec::new(),
                         quota: Vec::new(),
+                        journal_entry: None,
+                        journal_backfill: Vec::new(),
                     },
                 };
                 let success = match self
@@ -1405,9 +1447,7 @@ impl<S: HostedStateStore> Plane<S> {
             }
         }
 
-        let (evaluation, trial) =
-            self.evaluate_on_trial_state(actor, &request, allow_bootstrap_enroll);
-        let evaluation = evaluation?;
+        let evaluation = self.evaluate_inner(actor, &request, allow_bootstrap_enroll)?;
         let (kind, outcome, result, evaluation_time_ms) = match evaluation {
             Evaluation::Direct(response) => {
                 if let Some(reservation_fence) = pending_fence {
@@ -1453,11 +1493,18 @@ impl<S: HostedStateStore> Plane<S> {
             }
         };
 
-        let mut committed_events = self.transactional_events.clone();
-        if committed_events.len() >= MAX_EVENTS {
+        if self.event_count >= MAX_EVENTS {
+            self.restore_authoritative_state();
             return HostedResponse::new(request.request_id, "host-unavailable", Vec::new());
         }
-        committed_events.push(event(
+        let next_count = match self.event_count.checked_add(1) {
+            Some(count) => count,
+            None => {
+                self.restore_authoritative_state();
+                return Err(TransportError::FrameTooLarge);
+            }
+        };
+        let raw_event = event(
             kind,
             actor,
             &request.request_id,
@@ -1465,33 +1512,84 @@ impl<S: HostedStateStore> Plane<S> {
             &outcome,
             &result,
             evaluation_time_ms,
-        ));
-        let state = snap(&committed_events);
-        let stored_result = encode_stored_result(&outcome, &result);
-        let next_revision = self
-            .revision
-            .checked_add(1)
-            .ok_or(TransportError::FrameTooLarge)?;
-        let effect_digest = control_plane_effect_digest(&state, &stored_result);
-        let audit_scope = self.resolve_audit_scope(&trial, &request)?;
-        let scope_digest = hosted_scope_digest(&audit_scope)?;
-        let Some(audit_state) = self.operations_audit.as_mut() else {
-            return Err(rej("control-plane operations audit chain absent"));
+        );
+        let next_chain_hash = next_journal_chain_hash(&self.journal_chain_hash, &raw_event);
+        let state = journal_head(next_count as u64, next_chain_hash);
+        let journal_backfill = if self.legacy_snapshot {
+            match Self::load_journal_events(&mut self.store) {
+                Ok(loaded) if loaded.legacy_snapshot => loaded.events,
+                Ok(_) => Vec::new(),
+                Err(error) => {
+                    self.restore_authoritative_state();
+                    return Err(error);
+                }
+            }
+        } else {
+            Vec::new()
         };
-        let mut scope_chain = match audit_state.chains.get(&scope_digest) {
-            Some(chain) => chain.clone(),
-            None => AuditChain::new(scope_digest)
-                .map_err(|_| rej("control-plane audit scope invalid"))?,
+        let stored_result = encode_stored_result(&outcome, &result);
+        let next_revision = match self.revision.checked_add(1) {
+            Some(revision) => revision,
+            None => {
+                self.restore_authoritative_state();
+                return Err(TransportError::FrameTooLarge);
+            }
+        };
+        let effect_digest = control_plane_effect_digest(&state, &stored_result);
+        let audit_scope = match self.resolve_audit_scope(&request) {
+            Ok(scope) => scope,
+            Err(error) => {
+                self.restore_authoritative_state();
+                return Err(error);
+            }
+        };
+        let scope_digest = match hosted_scope_digest(&audit_scope) {
+            Ok(digest) => digest,
+            Err(error) => {
+                self.restore_authoritative_state();
+                return Err(error);
+            }
+        };
+        let action = match operations_audit_action(kind) {
+            Ok(action) => action,
+            Err(error) => {
+                self.restore_authoritative_state();
+                return Err(error);
+            }
+        };
+        let audit_outcome = match operations_audit_outcome(&outcome) {
+            Ok(audit_outcome) => audit_outcome,
+            Err(error) => {
+                self.restore_authoritative_state();
+                return Err(error);
+            }
+        };
+        let (mut scope_chain, event_time_ms) = {
+            let Some(audit_state) = self.operations_audit.as_ref() else {
+                self.restore_authoritative_state();
+                return Err(rej("control-plane operations audit chain absent"));
+            };
+            let chain = match audit_state.chains.get(&scope_digest) {
+                Some(chain) => chain.clone(),
+                None => match AuditChain::new(scope_digest) {
+                    Ok(chain) => chain,
+                    Err(_) => {
+                        self.restore_authoritative_state();
+                        return Err(rej("control-plane audit scope invalid"));
+                    }
+                },
+            };
+            (chain, audit_state.binding.event_time_ms())
         };
         let fact = AuditEventFact {
             scope_digest,
             actor_alias: operations_actor_alias(&scope_digest, actor),
             request_digest: Self::request_digest(&request),
-            action: operations_audit_action(kind)?,
+            action,
             subject_digest: sha384(SUBJECT),
             revision: next_revision,
-            outcome: operations_audit_outcome(&outcome)?,
-            time_ms: audit_state.binding.event_time_ms(),
+            outcome: audit_outcome,
+            time_ms: event_time_ms,
         };
         let mutation = ScopedMutationFact {
             subject_digest: fact.subject_digest,
@@ -1501,6 +1599,7 @@ impl<S: HostedStateStore> Plane<S> {
         enum CommitOutcome {
             Accepted(TransactionSuccess),
             InertRetry(TransactionSuccess),
+            Failed(HostedOperationsError),
         }
         let commit_outcome = {
             let executor = self
@@ -1512,8 +1611,10 @@ impl<S: HostedStateStore> Plane<S> {
                 intent,
                 expected_revision: self.revision,
                 expected_fence: FenceToken::new(self.fence),
-                state: state.clone(),
-                result: stored_result.clone(),
+                state,
+                journal_entry: Some(raw_event),
+                journal_backfill,
+                result: stored_result,
                 effect_digest,
                 success: None,
                 inert_retry_success: None,
@@ -1522,11 +1623,12 @@ impl<S: HostedStateStore> Plane<S> {
                 commit_scoped_mutation(&mut scope_chain, &mut committer, fact, mutation);
             if let Some(inert_success) = committer.inert_retry_success.take() {
                 CommitOutcome::InertRetry(inert_success)
+            } else if let Err(error) = commit_result {
+                CommitOutcome::Failed(error)
             } else {
-                if let Err(error) = commit_result {
-                    return operations_audit_response(request.request_id, error);
+                if let Some(audit_state) = self.operations_audit.as_mut() {
+                    audit_state.chains.insert(scope_digest, scope_chain);
                 }
-                audit_state.chains.insert(scope_digest, scope_chain);
                 CommitOutcome::Accepted(
                     committer
                         .success
@@ -1536,6 +1638,10 @@ impl<S: HostedStateStore> Plane<S> {
             }
         };
         match commit_outcome {
+            CommitOutcome::Failed(error) => {
+                self.restore_authoritative_state();
+                operations_audit_response(request.request_id, error)
+            }
             CommitOutcome::InertRetry(success) => {
                 self.reload_durable_state_and_audit()?;
                 let (stored_outcome, stored_result) =
@@ -1549,11 +1655,9 @@ impl<S: HostedStateStore> Plane<S> {
             CommitOutcome::Accepted(success) => {
                 let (stored_outcome, stored_result) =
                     decode_stored_result(&success.receipt.result)?;
-                self.scopes = trial.scopes;
-                self.queue = trial.queue;
-                self.core_scopes = trial.core_scopes;
-                self.event_count = committed_events.len();
-                self.transactional_events = committed_events;
+                self.event_count = next_count;
+                self.journal_chain_hash = next_chain_hash;
+                self.legacy_snapshot = false;
                 self.request_index
                     .entry((kind, request.request_id.clone()))
                     .or_insert(IndexedEvent {
@@ -1776,6 +1880,9 @@ impl<S: HostedStateStore> Plane<S> {
         if self.durable_failure {
             return HostedResponse::new(request.request_id, "host-unavailable", Vec::new());
         }
+        if self.state_dirty {
+            self.reload_durable_state_and_audit()?;
+        }
         let Some(kind) = self.durable_kind(&request, allow_bootstrap_enroll)? else {
             return self.handle_inner(actor, request, allow_bootstrap_enroll);
         };
@@ -1900,10 +2007,6 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
             .map_err(store_err)?;
         let chains =
             replay_control_plane_audit_chains(operations_audit, &audit_payloads, plane.revision)?;
-        if plane.event_count > 0 && plane.transactional_events.is_empty() {
-            let (_, _, raw_events) = Plane::load_journal_events(&mut plane.store)?;
-            plane.transactional_events = raw_events;
-        }
         plane.transaction_executor = Some(Box::new(TransactionCoordinator::new(
             transaction_store,
             coverage,
@@ -3026,6 +3129,8 @@ impl AuditAtomicCommitter for LifecycleAtomicCommitter<'_> {
                 audit,
                 outbox: Vec::new(),
                 quota: Vec::new(),
+                journal_entry: None,
+                journal_backfill: Vec::new(),
             },
         };
         let success = self
@@ -3312,6 +3417,8 @@ where
                         audit: receipt.audit_digest.to_vec(),
                         outbox: Vec::new(),
                         quota: Vec::new(),
+                        journal_entry: None,
+                        journal_backfill: Vec::new(),
                     },
                 };
                 let success = match self
@@ -4600,8 +4707,7 @@ mod journal_regression_tests {
         let first_report = guard.append_bytes[1];
         let last_report = *guard.append_bytes.last().unwrap();
         assert_eq!(
-            first_report.0,
-            JOURNAL_HEAD_TAG.len() + 8,
+            first_report.0, JOURNAL_HEAD_BYTES,
             "head record must remain fixed-size"
         );
         assert_eq!(

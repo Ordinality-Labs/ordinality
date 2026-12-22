@@ -233,6 +233,8 @@ fn steady_state_hosted_state_fenced_tx_and_recovery_reuse_pooled_connections() {
             amount: 1,
             limit: 100,
         }],
+        journal_entry: None,
+        journal_backfill: Vec::new(),
     };
     store
         .reserve_operation(&intent, &tx_commit)
@@ -378,6 +380,8 @@ fn batched_fenced_transaction_preserves_ordering_digests_and_conflict_errors() {
         audit: b"batch-audit-v1".to_vec(),
         outbox: outbox.clone(),
         quota: quota.clone(),
+        journal_entry: None,
+        journal_backfill: Vec::new(),
     };
 
     store
@@ -444,6 +448,8 @@ fn batched_fenced_transaction_preserves_ordering_digests_and_conflict_errors() {
         audit: b"batch-audit-v2".to_vec(),
         outbox: vec![b"should-not-persist".to_vec()],
         quota: over_quota,
+        journal_entry: None,
+        journal_backfill: Vec::new(),
     };
     let quota_err = store
         .reserve_operation(&intent_quota, &commit_over)
@@ -472,6 +478,8 @@ fn batched_fenced_transaction_preserves_ordering_digests_and_conflict_errors() {
         audit: b"stale".to_vec(),
         outbox: Vec::new(),
         quota: Vec::new(),
+        journal_entry: None,
+        journal_backfill: Vec::new(),
     };
     assert_eq!(
         store.reserve_operation(&intent_stale, &commit_stale),
@@ -658,6 +666,8 @@ fn benchmark_pooled_control_plane_and_fenced_transaction() {
             audit: b"tx-audit".to_vec(),
             outbox,
             quota,
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         };
         store
             .reserve_operation(&intent, &commit)
