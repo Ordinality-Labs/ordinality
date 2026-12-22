@@ -160,6 +160,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
         .transpose()?;
     let idx = open_index(&repo)?;
+    crate::git::import::warn_if_git_stale(&repo, &idx);
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
     let limit = args
         .count
@@ -460,7 +461,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         let (repo, store, idx) = (self.repo, self.store, self.idx);
         let mut changes: HashMap<ObjectId, Change> = HashMap::new();
         let mut selected = if query.all {
-            let mut set = revset::all_reachable_cached(store, idx, &mut changes)?;
+            let mut set = revset::all_reachable_cached(repo, store, idx, &mut changes)?;
             if let Some(expr) = query.revision {
                 let extra =
                     revset::resolve_log_set_cached(repo, store, idx, expr, self, &mut changes)?;
@@ -594,6 +595,9 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             }
             for (_, rev) in view.tags() {
                 roots.push(rev.clone());
+            }
+            for (_, rev) in self.ensure_git_metadata()?.mapping.remote_branches() {
+                roots.push(rev);
             }
         }
 
@@ -745,6 +749,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
         let working_copy = view.map(|v| &v.working_copy);
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         if let Some(view) = view {
             for (name, rev) in view.branches() {
@@ -755,6 +760,11 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             }
             for (name, rev) in view.tags() {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
+            }
+        }
+        if !query.no_graph {
+            for (name, rev) in self.ensure_git_metadata()?.mapping.remote_branches() {
+                remote_map.entry(rev).or_default().push(escape(&name));
             }
         }
 
@@ -807,13 +817,14 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 continue;
             };
             let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
+            let remotes = remote_map.get(id).map_or(&[][..], Vec::as_slice);
             let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
             let is_wc = working_copy == Some(id);
             let row = match query.template {
                 Some(template) => {
                     self.render_template(template, id, change, branches, tags, is_wc)?
                 }
-                None => self.revision_row_with_branches(id, change, branches, tags)?,
+                None => self.revision_row_with_branches(id, change, branches, remotes, tags)?,
             };
             let parents = if query.reverse {
                 effective_children.get(id).cloned().unwrap_or_default()
@@ -913,16 +924,17 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         id: &ObjectId,
         change: &Change,
     ) -> Result<String, CliError> {
-        self.revision_row_with_branches(id, change, &[], &[])
+        self.revision_row_with_branches(id, change, &[], &[], &[])
     }
 
-    /// Formats a revision row with optional escaped branch and tag decorations
-    /// from `View::branches` and `View::tags`.
+    /// Formats a revision row with optional escaped branch, remote-tracking,
+    /// and tag decorations.
     fn revision_row_with_branches(
         &mut self,
         id: &ObjectId,
         change: &Change,
         branches: &[String],
+        remotes: &[String],
         tags: &[String],
     ) -> Result<String, CliError> {
         let (time, signer, tag) = self.revision_origin(id, change);
@@ -938,13 +950,18 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         } else {
             format!(" [{}]", branches.join(", "))
         };
+        let remote_badge = if remotes.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", remotes.join(", "))
+        };
         let tag_badge = if tags.is_empty() {
             String::new()
         } else {
             format!(" [{}]", tags.join(", "))
         };
         let mut row = format!(
-            "{} {}{} {} {}{}{}{}",
+            "{} {}{} {} {}{}{}{}{}",
             prefix(&change.id.render(), CHANGE_PREFIX),
             hex_prefix(id.digest(), HEX_PREFIX),
             git,
@@ -952,6 +969,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             signer,
             tag,
             branch_badge,
+            remote_badge,
             tag_badge,
         );
         if let Some(identity) = git_meta.observed.get(id) {
