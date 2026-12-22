@@ -25,6 +25,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{ChangeId, View};
 use pqvcs_kernel::store::ObjectStore;
@@ -242,7 +243,16 @@ fn current_remote_branches(
     repo: &Repo,
     idx: &OpIndex,
 ) -> Result<BTreeMap<Vec<u8>, ObjectId>, CliError> {
-    if idx.git_syncs().is_empty() {
+    let Some(latest_sync_id) = idx.git_syncs().last() else {
+        return Ok(BTreeMap::new());
+    };
+    let latest_sync =
+        GitSyncRecord::decode(&repo.store().get(latest_sync_id)?).map_err(KernelError::from)?;
+    if !latest_sync
+        .refs()
+        .iter()
+        .any(|(name, _)| crate::git::drift::remote_branch_for_ref(name).is_some())
+    {
         return Ok(BTreeMap::new());
     }
     Ok(crate::git::mapping::load(repo, idx)?.remote_branches())
@@ -1461,7 +1471,8 @@ mod backend_tests {
     #[test]
     fn resolves_remote_tracking_refs_with_local_precedence_and_explicit_disambiguation() {
         use pqvcs_kernel::git::{
-            GitCommitRecord, GitId, GitSyncRecord, HeadState, ObjectFormat, Origin,
+            git_object_id, GitCommitRecord, GitObjectType, GitSyncRecord, HeadState, ObjectFormat,
+            Origin,
         };
 
         let mut f = fixture();
@@ -1501,16 +1512,20 @@ mod backend_tests {
             ],
         )
         .unwrap();
-        let remote_main_git = GitId::new(ObjectFormat::Sha1, &[0x11; 20]).unwrap();
-        let remote_clash_git = GitId::new(ObjectFormat::Sha1, &[0x22; 20]).unwrap();
-        let rec_main = f
+        let body_r0 = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
+            author Test <test@example.invalid> 0 +0000\n\
+            committer Test <test@example.invalid> 0 +0000\n\n\
+            r0\n"
+            .to_vec();
+        let git_r0 = git_object_id(ObjectFormat::Sha1, GitObjectType::Commit, &body_r0);
+        let rec_r0 = f
             .repo
             .store()
             .put(
                 &GitCommitRecord::new(
-                    remote_main_git.clone(),
-                    b"remote main".to_vec(),
-                    r_remote.clone(),
+                    git_r0.clone(),
+                    body_r0,
+                    r0.clone(),
                     Origin::Observed,
                     Vec::new(),
                 )
@@ -1519,13 +1534,24 @@ mod backend_tests {
                 .unwrap(),
             )
             .unwrap();
-        let rec_clash = f
+        let body_remote = format!(
+            "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
+             parent {}\n\
+             author Test <test@example.invalid> 0 +0000\n\
+             committer Test <test@example.invalid> 0 +0000\n\n\
+             remote main\n",
+            hex::encode(git_r0.bytes())
+        )
+        .into_bytes();
+        let remote_main_git =
+            git_object_id(ObjectFormat::Sha1, GitObjectType::Commit, &body_remote);
+        let rec_main = f
             .repo
             .store()
             .put(
                 &GitCommitRecord::new(
-                    remote_clash_git.clone(),
-                    b"remote clash".to_vec(),
+                    remote_main_git.clone(),
+                    body_remote,
                     r_remote.clone(),
                     Origin::Observed,
                     Vec::new(),
@@ -1543,11 +1569,14 @@ mod backend_tests {
                     ObjectFormat::Sha1,
                     HeadState::Attached(b"refs/heads/main".to_vec()),
                     vec![
-                        (b"refs/remotes/origin/clash".to_vec(), remote_clash_git),
+                        (
+                            b"refs/remotes/origin/clash".to_vec(),
+                            remote_main_git.clone(),
+                        ),
                         (b"refs/remotes/origin/main".to_vec(), remote_main_git),
                     ],
-                    vec![rec_main.clone(), rec_clash.clone()],
-                    Vec::new(),
+                    vec![rec_r0, rec_main],
+                    vec![r0.clone(), r_remote.clone()],
                 )
                 .unwrap()
                 .encode()
