@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use pqvcs_server_core::hosted_exit::{
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_exit::{
     deletion_time_permitted, evaluate_exit_access, exit_deadlines, BackupKeyErasure,
     CustodyCopyLedger, ExitAccess, HostedCopyClass, HostedExitError, TrustedServiceTime,
 };
-use pqvcs_server_core::time::TimeIntervalMs;
 use serde_json::Value;
 
 use super::common::{

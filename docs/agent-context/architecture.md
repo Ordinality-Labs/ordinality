@@ -6,7 +6,15 @@
 - `crates/pqvcs-sign/` - signing CLI and signature operations.
 - `crates/pqvcs-keystore/` - key storage and key lifecycle.
 - `crates/pqvcs-cli/` - `ord` command orchestration, repository, working copy, Git bridge.
-- `crates/pqvcs-server-core/` - sans-I/O server and proof composition logic.
+- `crates/pqvcs-server-core/` - sans-I/O server composition facade and shared domain re-exports.
+- `crates/pqvcs-server-admission/` - sans-I/O admission and landing policy logic.
+- `crates/pqvcs-server-concealment/` - sans-I/O concealment and visibility logic.
+- `crates/pqvcs-server-foundation/` - sans-I/O server foundation types and helpers.
+- `crates/pqvcs-server-governance/` - sans-I/O governance and key-policy logic.
+- `crates/pqvcs-server-hosted/` - sans-I/O hosted-service protocol and dispatch logic.
+- `crates/pqvcs-server-identity/` - sans-I/O server identity and signer verification logic.
+- `crates/pqvcs-server-ops/` - sans-I/O server operation processing and reconciliation logic.
+- `crates/pqvcs-server-proofs/` - sans-I/O proof composition, checkpoints, and witness verification logic.
 - `crates/pqvcs-server-error/` - shared server error types.
 - `crates/pqvcs-server-qualification/` - server qualification contracts.
 - `crates/pqvcs-wire/` - shared wire protocol encoding and framing primitives.
