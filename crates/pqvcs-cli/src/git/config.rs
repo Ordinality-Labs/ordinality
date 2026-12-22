@@ -592,9 +592,8 @@ fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
     }
 }
 
-/// Reads and parses a cache file, returning `None` for any unreadable or
-/// malformed cache because the cache is rebuildable.
-fn check_repo_config_regular(git_dir: &Path) -> Result<(), CliError> {
+/// Validates `.git/config` is a bounded regular file before invoking Git.
+pub(crate) fn check_repo_config_regular(git_dir: &Path) -> Result<(), CliError> {
     let path = git_dir.join("config");
     match read_bounded(&path, MAX_GIT_CONFIG_BYTES) {
         Ok(BoundedFile::Bytes(_) | BoundedFile::NotFound) => Ok(()),

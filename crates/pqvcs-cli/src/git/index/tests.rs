@@ -558,6 +558,9 @@ fn crashed_bridge_lock_and_temp_files_are_recovered_before_reset() {
         .unwrap();
     std::mem::forget(crashed);
     let temps = [
+        "ord-index.999999.0.tmp",
+        "ord-index.999999.0.tmp.lock",
+        "ord-index-lock.999999.0.tmp",
         "sor-index.999999.0.tmp",
         "sor-index.999999.0.tmp.lock",
         "sor-index-lock.999999.0.tmp",
@@ -565,16 +568,25 @@ fn crashed_bridge_lock_and_temp_files_are_recovered_before_reset() {
     for name in temps {
         fs::write(scratch.git_dir().join(name), b"interrupted").unwrap();
     }
-    let decoy = scratch.git_dir().join("sor-index-notes");
-    fs::write(&decoy, b"not a temporary index").unwrap();
-    // Alternate GIT_INDEX_FILE indexes that share the old prefix and suffix
-    // but not the exact generated pid.seq grammar are user-owned.
+    let decoys = ["ord-index-notes", "sor-index-notes"];
+    for name in decoys {
+        fs::write(scratch.git_dir().join(name), b"not a temporary index").unwrap();
+    }
+    // Alternate GIT_INDEX_FILE indexes that share either the current or legacy
+    // prefix and suffix but not the exact generated pid.seq grammar are user-owned.
     let alternates = [
+        "ord-index.backup.tmp",
+        "ord-index.backup.tmp.lock",
+        "ord-index.1.tmp",
+        "ord-index.1.2.3.tmp",
+        "ord-index-lock.mine.tmp",
+        "ord-index-lock.999999.0.tmp.lock",
         "sor-index.backup.tmp",
         "sor-index.backup.tmp.lock",
         "sor-index.1.tmp",
         "sor-index.1.2.3.tmp",
         "sor-index-lock.mine.tmp",
+        "sor-index-lock.999999.0.tmp.lock",
     ];
     for name in alternates {
         fs::write(scratch.git_dir().join(name), b"user staging").unwrap();
@@ -593,7 +605,13 @@ fn crashed_bridge_lock_and_temp_files_are_recovered_before_reset() {
             "interrupted temporary file {name} was not removed"
         );
     }
-    assert_eq!(fs::read(&decoy).unwrap(), b"not a temporary index");
+    for name in decoys {
+        assert_eq!(
+            fs::read(scratch.git_dir().join(name)).unwrap(),
+            b"not a temporary index",
+            "decoy {name} was modified or deleted"
+        );
+    }
     for name in alternates {
         assert_eq!(
             fs::read(scratch.git_dir().join(name)).unwrap(),
@@ -602,6 +620,45 @@ fn crashed_bridge_lock_and_temp_files_are_recovered_before_reset() {
         );
     }
     assert_eq!(status_porcelain(&scratch), "");
+}
+
+#[test]
+fn temp_index_uses_ord_prefix_and_matcher_accepts_only_strict_ord_and_legacy_sor_names() {
+    let scratch = Scratch::new("temp-index-name");
+    let temp = TempIndex::new(&scratch.git_dir());
+    let name = temp.path.file_name().unwrap().to_str().unwrap();
+    assert!(
+        name.starts_with(&format!("ord-index.{}.", std::process::id())),
+        "expected ord-index.<pid>.<seq>.tmp, got {name}"
+    );
+    assert!(name.ends_with(".tmp"));
+    assert!(is_index_temp_name(name));
+
+    for valid in [
+        "ord-index.123.0.tmp",
+        "ord-index.123.0.tmp.lock",
+        "ord-index-lock.123.0.tmp",
+        "sor-index.123.0.tmp",
+        "sor-index.123.0.tmp.lock",
+        "sor-index-lock.123.0.tmp",
+    ] {
+        assert!(is_index_temp_name(valid), "{valid} should match");
+    }
+    for invalid in [
+        "ord-index-notes",
+        "sor-index-notes",
+        "ord-index.backup.tmp",
+        "ord-index.1.tmp",
+        "ord-index.1.2.3.tmp",
+        "ord-index-lock.123.0.tmp.lock",
+        "sor-index.backup.tmp",
+        "sor-index.1.tmp",
+        "sor-index.1.2.3.tmp",
+        "sor-index-lock.123.0.tmp.lock",
+        "index.lock",
+    ] {
+        assert!(!is_index_temp_name(invalid), "{invalid} should not match");
+    }
 }
 
 #[test]
@@ -1127,4 +1184,100 @@ fn reset_drops_sparse_paths_removed_from_target_tree() {
     )
     .unwrap();
     assert_eq!(resumed, ResetOutcome::Updated);
+}
+
+#[test]
+fn unmark_retains_tracking_on_lock_contention_and_clears_on_retry() {
+    let Some(scratch) = init_scratch("unmark-lock-retry") else {
+        return;
+    };
+    let Some(real_git_bin) = which_git() else {
+        eprintln!("skipping shim test: no real git on PATH");
+        return;
+    };
+    let Some(real_git) = find_git(&scratch) else {
+        return;
+    };
+    commit_file(&scratch, "a.txt", "one\n");
+    commit_file(&scratch, "b.txt", "two\n");
+    let repo = Repo::init(&scratch.work, HashAlgorithm::Sha384, Profile::Default).unwrap();
+
+    // First mark a.txt as skip-worktree.
+    let outcome = mark_with(&real_git, &repo, &[b"a.txt".to_vec()], &[], &FAST).unwrap();
+    assert_eq!(outcome, MarkOutcome::Applied);
+    assert!(ls_files_t(&scratch).contains("S a.txt"));
+    assert_eq!(
+        bridge_marked(&repo).unwrap(),
+        [b"a.txt".to_vec()].into_iter().collect()
+    );
+
+    // Shim Git so `update-index --no-skip-worktree` fails with an index.lock contention
+    // error after `mark_with` has already entered the retry closure and written its pre-update
+    // tracking file.
+    #[cfg(not(windows))]
+    let unix = format!(
+        "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"--no-skip-worktree\" ]; then\n    echo \"fatal: Unable to create '.git/index.lock': File exists.\" >&2\n    exit 128\n  fi\ndone\nexec {} \"$@\"\n",
+        crate::git::binary::test_support::shell_quote(&real_git_bin)
+    );
+    #[cfg(not(windows))]
+    let windows = String::new();
+    #[cfg(windows)]
+    let unix = String::new();
+    #[cfg(windows)]
+    let windows = format!(
+        "@echo off\r\necho %* | findstr /C:\"--no-skip-worktree\" >nul\r\nif not errorlevel 1 (\r\n  echo fatal: Unable to create '.git/index.lock': File exists. 1>&2\r\n  exit /b 128\r\n)\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
+        batch_path(&real_git_bin)
+    );
+    let shim = fake_git(&scratch.root, "git-lock-unmark", &unix, &windows);
+    let mut guard = EnvGuard::new();
+    isolate_git_env(&mut guard, &scratch.home);
+    guard.set("ORD_GIT", &shim);
+    let Some(shimmed_git) = find_git(&scratch) else {
+        return;
+    };
+
+    let outcome = mark_with(
+        &shimmed_git,
+        &repo,
+        &[b"b.txt".to_vec()],
+        &[b"a.txt".to_vec()],
+        &FAST,
+    )
+    .unwrap();
+    assert_eq!(outcome, MarkOutcome::Pending);
+    // `a.txt` must remain in `bridge_marked` so the retry still knows to unmark it,
+    // and `b.txt` is overstated safely.
+    let remembered = bridge_marked(&repo).unwrap();
+    assert!(
+        remembered.contains(b"a.txt".as_slice()),
+        "unmark path must remain tracked after --no-skip-worktree lock contention: {remembered:?}"
+    );
+    assert!(
+        remembered.contains(b"b.txt".as_slice()),
+        "mark path must be recorded before update-index: {remembered:?}"
+    );
+    assert!(
+        ls_files_t(&scratch).contains("S a.txt"),
+        "a.txt must still have skip-worktree set in Git"
+    );
+
+    // Retry with the real Git binary: `a.txt` is unmarked and dropped from tracking,
+    // and `b.txt` is marked and kept in tracking.
+    drop(guard);
+    let outcome = mark_with(
+        &real_git,
+        &repo,
+        &[b"b.txt".to_vec()],
+        &[b"a.txt".to_vec()],
+        &FAST,
+    )
+    .unwrap();
+    assert_eq!(outcome, MarkOutcome::Applied);
+    let tags = ls_files_t(&scratch);
+    assert!(tags.contains("H a.txt"), "a.txt must be unmarked: {tags}");
+    assert!(tags.contains("S b.txt"), "b.txt must be marked: {tags}");
+    assert_eq!(
+        bridge_marked(&repo).unwrap(),
+        [b"b.txt".to_vec()].into_iter().collect()
+    );
 }
