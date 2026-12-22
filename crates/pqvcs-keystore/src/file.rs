@@ -53,32 +53,49 @@ use zeroize::Zeroizing;
 
 use crate::error::KeyStoreError;
 
-/// Internal filesystem and directory-sync operations trait for dev-only test
-/// helpers. Production callers always use [`OsKeyStoreOps`].
-#[doc(hidden)]
-pub trait KeyStoreOps {
-    /// Creates a hard link from `tmp` to `path`.
-    fn hard_link(&self, tmp: &Path, path: &Path) -> io::Result<()> {
-        fs::hard_link(tmp, path)
+/// Which half of a directory synchronization fails in a test.
+#[cfg(all(test, unix))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DirSyncFault {
+    /// Opening the directory fails.
+    Open,
+    /// Flushing an opened directory fails.
+    Flush,
+}
+
+#[cfg(all(test, unix))]
+mod dir_sync_faults {
+    use super::DirSyncFault;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::path::PathBuf;
+
+    thread_local! {
+        static FAULTS: RefCell<VecDeque<(PathBuf, DirSyncFault)>> =
+            const { RefCell::new(VecDeque::new()) };
     }
 
-    /// Runs immediately before the no-replace rename fallback publishes `path`.
-    fn before_no_replace_publish(&self, _path: &Path) -> Result<(), KeyStoreError> {
-        Ok(())
+    pub(super) fn push(dir: PathBuf, fault: DirSyncFault) {
+        FAULTS.with(|faults| faults.borrow_mut().push_back((dir, fault)));
     }
 
-    /// Flushes directory `dir` to disk.
-    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
-        sync_dir(dir)
+    pub(super) fn take(dir: &std::path::Path) -> Option<DirSyncFault> {
+        FAULTS.with(|faults| {
+            let mut faults = faults.borrow_mut();
+            let index = faults.iter().position(|(target, _)| target == dir)?;
+            faults.remove(index).map(|(_, fault)| fault)
+        })
     }
 }
 
-/// Production OS implementation of [`KeyStoreOps`].
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct OsKeyStoreOps;
-
-impl KeyStoreOps for OsKeyStoreOps {}
+/// Test hook (unit tests only, never in a production build): the next
+/// synchronization of exactly `dir` on this thread fails at the selected
+/// point. These are simulated operating-system failures in disposable
+/// fixtures, not physical power-loss evidence.
+#[cfg(all(test, unix))]
+pub(crate) fn fail_next_dir_sync_for_test(dir: impl Into<PathBuf>, fault: DirSyncFault) {
+    dir_sync_faults::push(dir.into(), fault);
+}
 
 /// The environment variable that overrides the Device_Key_Dir on every platform.
 pub const DEVICE_KEY_DIR_VAR: &str = "PQVCS_KEY_DIR";
@@ -112,6 +129,13 @@ pub enum Created {
 #[derive(Debug, Clone)]
 pub struct KeyStore {
     dir: PathBuf,
+    /// Test hook: every hard link fails, so the fallback runs.
+    #[cfg(test)]
+    no_hard_links: bool,
+    /// Test hook: these bytes are written to the entry, as another tool
+    /// would, just before the fallback publish.
+    #[cfg(test)]
+    rival: Option<std::sync::Arc<[u8]>>,
 }
 
 /// What [`KeyStore::write_new`] did.
@@ -125,7 +149,30 @@ enum Written {
 impl KeyStore {
     /// The key store at an explicit directory: the on-ramp's, or a test's.
     pub fn file(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            #[cfg(test)]
+            no_hard_links: false,
+            #[cfg(test)]
+            rival: None,
+        }
+    }
+
+    /// Test hook (unit tests only, never in a production build): this store
+    /// acts as if the filesystem had no hard links.
+    #[cfg(test)]
+    pub(crate) fn without_hard_links(mut self) -> Self {
+        self.no_hard_links = true;
+        self
+    }
+
+    /// Test hook (unit tests only, never in a production build): just before
+    /// the fallback publish, another tool creates the entry holding `bytes`,
+    /// as `pqvcs-sign keygen --out <entry>` would.
+    #[cfg(test)]
+    pub(crate) fn with_rival_before_publish(mut self, bytes: &[u8]) -> Self {
+        self.rival = Some(bytes.into());
+        self
     }
 
     /// The Device_Key_Dir from the environment (Requirement 7.2).
@@ -200,17 +247,7 @@ impl KeyStore {
     /// the key directory after its ancestry, closing the window left by an
     /// earlier uncertain publication or partially flushed directory creation.
     pub fn confirm_durability(&self, entry: &str) -> Result<(), KeyStoreError> {
-        self.confirm_durability_with(entry, &OsKeyStoreOps)
-    }
-
-    /// Internal [`Self::confirm_durability`] parameterized over [`KeyStoreOps`].
-    #[doc(hidden)]
-    pub fn confirm_durability_with(
-        &self,
-        entry: &str,
-        ops: &impl KeyStoreOps,
-    ) -> Result<(), KeyStoreError> {
-        sync_dir_and_parents_with(&self.dir, ops).map_err(|(_path, source)| {
+        sync_dir_and_parents(&self.dir).map_err(|(_path, source)| {
             KeyStoreError::PublicationUncertain {
                 entry: entry.to_owned(),
                 dir: self.dir.clone(),
@@ -230,29 +267,18 @@ impl KeyStore {
         entry: &str,
         profile: Profile,
     ) -> Result<(SecretKey, Created), KeyStoreError> {
-        self.load_or_create_with(entry, profile, &OsKeyStoreOps)
-    }
-
-    /// Internal [`Self::load_or_create`] parameterized over [`KeyStoreOps`].
-    #[doc(hidden)]
-    pub fn load_or_create_with(
-        &self,
-        entry: &str,
-        profile: Profile,
-        ops: &impl KeyStoreOps,
-    ) -> Result<(SecretKey, Created), KeyStoreError> {
         if let Some(key) = self.load(entry)? {
-            self.confirm_durability_with(entry, ops)?;
+            self.confirm_durability(entry)?;
             return Ok((key, Created::Existing));
         }
-        self.create_dir_with(ops)?;
+        self.create_dir()?;
         let (_pair, secret) = KeyPair::generate_exportable(profile)?;
         let text = secret.to_text()?;
-        match self.write_new(entry, &text, ops)? {
+        match self.write_new(entry, &text)? {
             Written::Created => Ok((secret, Created::New)),
             Written::LostRace => {
                 let key = self.load_existing(entry)?;
-                self.confirm_durability_with(entry, ops)?;
+                self.confirm_durability(entry)?;
                 Ok((key, Created::Existing))
             }
         }
@@ -279,7 +305,7 @@ impl KeyStore {
     /// directory already exists: it may have been left visible by an earlier
     /// attempt whose parent flush failed, so existence alone is not evidence
     /// that the directory names are durable.
-    fn create_dir_with(&self, ops: &impl KeyStoreOps) -> Result<(), KeyStoreError> {
+    fn create_dir(&self) -> Result<(), KeyStoreError> {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
@@ -291,7 +317,7 @@ impl KeyStore {
             .create(&self.dir)
             .map_err(|source| io_error(&self.dir, source))?;
         check_private_dir(&self.dir)?;
-        sync_parent_dirs_with(&self.dir, ops).map_err(|(path, source)| io_error(&path, source))?;
+        sync_parent_dirs(&self.dir).map_err(|(path, source)| io_error(&path, source))?;
         Ok(())
     }
 
@@ -299,19 +325,14 @@ impl KeyStore {
     /// `create_new` temporary file ([`create_temp`]), `sync_all`, then a hard
     /// link, which fails if the key file exists. The entry only ever appears
     /// complete.
-    fn write_new(
-        &self,
-        entry: &str,
-        text: &SecretText,
-        ops: &impl KeyStoreOps,
-    ) -> Result<Written, KeyStoreError> {
+    fn write_new(&self, entry: &str, text: &SecretText) -> Result<Written, KeyStoreError> {
         let path = self.path(entry);
         let (tmp, file) = create_temp(&self.dir, OsStr::new(entry), create_private);
         let mut file = file.map_err(|source| io_error(&tmp, source))?;
         let written = write_key(&mut file, text);
         drop(file);
         let published = match written {
-            Ok(()) => self.publish(entry, &tmp, &path, ops),
+            Ok(()) => self.publish(entry, &tmp, &path),
             Err(source) => Err(io_error(&tmp, source)),
         };
         // The name is this process's own (PID and nonce); after a rename it
@@ -321,19 +342,13 @@ impl KeyStore {
     }
 
     /// Moves the complete temporary file `tmp` to `path` unless `path` exists.
-    fn publish(
-        &self,
-        entry: &str,
-        tmp: &Path,
-        path: &Path,
-        ops: &impl KeyStoreOps,
-    ) -> Result<Written, KeyStoreError> {
-        match ops.hard_link(tmp, path) {
-            Ok(()) => self.finish_publication(entry, ops),
+    fn publish(&self, entry: &str, tmp: &Path, path: &Path) -> Result<Written, KeyStoreError> {
+        match self.hard_link(tmp, path) {
+            Ok(()) => self.finish_publication(entry),
             // Only this error means another run won the race.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Written::LostRace),
             // No hard links here.
-            Err(_) => self.publish_no_replace(entry, tmp, path, ops),
+            Err(_) => self.publish_no_replace(entry, tmp, path),
         }
     }
 
@@ -341,18 +356,24 @@ impl KeyStore {
     /// Once the link or rename has succeeded, a flush failure means the key
     /// file exists but its durability is uncertain; it must not be retried by
     /// generating another key.
-    fn finish_publication(
-        &self,
-        entry: &str,
-        ops: &impl KeyStoreOps,
-    ) -> Result<Written, KeyStoreError> {
-        ops.sync_dir(&self.dir)
-            .map_err(|source| KeyStoreError::PublicationUncertain {
-                entry: entry.to_owned(),
-                dir: self.dir.clone(),
-                source,
-            })?;
+    fn finish_publication(&self, entry: &str) -> Result<Written, KeyStoreError> {
+        sync_dir(&self.dir).map_err(|source| KeyStoreError::PublicationUncertain {
+            entry: entry.to_owned(),
+            dir: self.dir.clone(),
+            source,
+        })?;
         Ok(Written::Created)
+    }
+
+    fn hard_link(&self, tmp: &Path, path: &Path) -> io::Result<()> {
+        #[cfg(test)]
+        if self.no_hard_links {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "hard links turned off by a test",
+            ));
+        }
+        fs::hard_link(tmp, path)
     }
 
     /// The publish where hard links fail (Requirement 7.6, issue #30): a
@@ -365,11 +386,16 @@ impl KeyStore {
         entry: &str,
         tmp: &Path,
         path: &Path,
-        ops: &impl KeyStoreOps,
     ) -> Result<Written, KeyStoreError> {
-        ops.before_no_replace_publish(path)?;
+        #[cfg(test)]
+        if let Some(bytes) = &self.rival {
+            let mut file = create_private(path).map_err(|source| io_error(path, source))?;
+            file.write_all(bytes)
+                .and_then(|()| file.sync_all())
+                .map_err(|source| io_error(path, source))?;
+        }
         match rename_no_replace(tmp, path) {
-            Ok(()) => self.finish_publication(entry, ops),
+            Ok(()) => self.finish_publication(entry),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Written::LostRace),
             Err(source) if unsupported_rename_error(&source) => {
                 Err(KeyStoreError::NoAtomicCreate {
@@ -380,6 +406,23 @@ impl KeyStore {
             }
             Err(source) => Err(io_error(path, source)),
         }
+    }
+
+    /// Test hook (unit tests only, never in a production build): runs the
+    /// no-replace publish path on caller-supplied paths. `Ok(())` discards
+    /// whether the entry was created or already existed; tests use it for
+    /// failure mapping.
+    #[cfg(all(
+        test,
+        any(target_os = "linux", target_os = "android", target_vendor = "apple")
+    ))]
+    pub(crate) fn publish_no_replace_error_for_test(
+        &self,
+        entry: &str,
+        tmp: &Path,
+        path: &Path,
+    ) -> Result<(), KeyStoreError> {
+        self.publish_no_replace(entry, tmp, path).map(|_| ())
     }
 }
 
@@ -398,6 +441,13 @@ fn unsupported_rename_error(error: &io::Error) -> bool {
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
 fn unsupported_rename_error(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Unsupported
+}
+
+/// Test hook (unit tests only, never in a production build): exposes the
+/// unsupported-rename classifier so tests can pin the mapping.
+#[cfg(test)]
+pub(crate) fn unsupported_rename_error_for_test(error: &io::Error) -> bool {
+    unsupported_rename_error(error)
 }
 
 /// Renames `from` to `to`, failing with `AlreadyExists` if `to` exists, in
@@ -443,25 +493,20 @@ fn parent_dirs(dir: &Path) -> Vec<PathBuf> {
 
 /// Flushes every parent of `dir`, shallow first. The error names the exact
 /// directory whose barrier failed.
-fn sync_parent_dirs_with(dir: &Path, ops: &impl KeyStoreOps) -> Result<(), (PathBuf, io::Error)> {
+fn sync_parent_dirs(dir: &Path) -> Result<(), (PathBuf, io::Error)> {
     let mut parents = parent_dirs(dir);
     parents.reverse();
     for parent in parents {
-        ops.sync_dir(&parent)
-            .map_err(|source| (parent.clone(), source))?;
+        sync_dir(&parent).map_err(|source| (parent.clone(), source))?;
     }
     Ok(())
 }
 
 /// Flushes `dir`'s ancestry and then `dir` itself. The ancestry makes the
 /// directory name durable; flushing `dir` makes the key-file entry durable.
-fn sync_dir_and_parents_with(
-    dir: &Path,
-    ops: &impl KeyStoreOps,
-) -> Result<(), (PathBuf, io::Error)> {
-    sync_parent_dirs_with(dir, ops)?;
-    ops.sync_dir(dir)
-        .map_err(|source| (dir.to_path_buf(), source))
+fn sync_dir_and_parents(dir: &Path) -> Result<(), (PathBuf, io::Error)> {
+    sync_parent_dirs(dir)?;
+    sync_dir(dir).map_err(|source| (dir.to_path_buf(), source))
 }
 
 fn io_error(path: &Path, source: io::Error) -> KeyStoreError {
@@ -746,7 +791,20 @@ pub fn nonce() -> u128 {
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
+        #[cfg(test)]
+        let fault = dir_sync_faults::take(dir);
+        #[cfg(test)]
+        if fault == Some(DirSyncFault::Open) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "injected directory open failure",
+            ));
+        }
         let dir_file = File::open(dir)?;
+        #[cfg(test)]
+        if fault == Some(DirSyncFault::Flush) {
+            return Err(io::Error::other("injected directory flush failure"));
+        }
         dir_file.sync_all()
     }
     #[cfg(not(unix))]
@@ -795,229 +853,4 @@ fn check_private_unix(
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-    /// A private file of this user's under a fresh mode-0700 directory.
-    fn own_private_file(name: &str) -> (PathBuf, fs::Metadata) {
-        let dir = std::env::temp_dir().join(format!("pqks-owner-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        let path = dir.join("k");
-        drop(create_private(&path).unwrap());
-        let meta = fs::metadata(&path).unwrap();
-        (dir, meta)
-    }
-
-    #[test]
-    fn owner_check_uses_effective_uid() {
-        let (dir, meta) = own_private_file("euid");
-        let path = dir.join("k");
-        let euid = rustix::process::geteuid().as_raw();
-        assert_eq!(meta.uid(), euid);
-        check_private(&path, &meta).unwrap();
-        check_private_unix(&path, &meta, euid).unwrap();
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn owner_check_refuses_a_file_owned_by_another_user() {
-        let (dir, meta) = own_private_file("wrong");
-        let path = dir.join("k");
-        let other_uid = meta.uid().wrapping_add(1);
-        let r = check_private_unix(&path, &meta, other_uid);
-        assert!(
-            matches!(&r, Err(KeyStoreError::WrongOwner { path: p }) if *p == path),
-            "{r:?}"
-        );
-        let msg = r.unwrap_err().to_string();
-        assert!(!msg.contains("HOME"), "{msg}");
-        assert!(!msg.contains("home directory"), "{msg}");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn symlinked_key_file_is_refused() {
-        let (dir, _) = own_private_file("symlink-file");
-        let real = dir.join("k");
-        let link = dir.join("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-
-        let err = read_private_key_file(&link).unwrap_err();
-        assert!(
-            matches!(&err, KeyStoreError::Io { path: p, .. } if *p == link),
-            "{err:?}"
-        );
-        assert!(read_key_file(&link).is_err());
-
-        let store = KeyStore::file(&dir);
-        let load_err = store.load("link").unwrap_err();
-        assert!(
-            matches!(&load_err, KeyStoreError::Unreadable { entry, .. } if entry == "link"),
-            "{load_err:?}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn dangling_symlink_key_file_is_refused() {
-        let (dir, _) = own_private_file("dangling-symlink");
-        let link = dir.join("dangling");
-        std::os::unix::fs::symlink(dir.join("missing"), &link).unwrap();
-
-        let store = KeyStore::file(&dir);
-        let load_err = store.load("dangling").unwrap_err();
-        assert!(
-            matches!(&load_err, KeyStoreError::Unreadable { entry, .. } if entry == "dangling"),
-            "{load_err:?}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn symlinked_key_directory_is_refused() {
-        let base = std::env::temp_dir().join(format!("pqks-symlink-dir-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let real_dir = base.join("real");
-        let link_dir = base.join("link");
-        let real_store = KeyStore::file(&real_dir);
-        real_store.load_or_create("k", Profile::Strict).unwrap();
-        std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
-
-        let symlink_store = KeyStore::file(&link_dir);
-        let load_err = symlink_store.load("k").unwrap_err();
-        assert!(
-            matches!(&load_err, KeyStoreError::Io { path: p, .. } if *p == link_dir),
-            "{load_err:?}"
-        );
-        let create_err = symlink_store
-            .load_or_create("new-key", Profile::Strict)
-            .unwrap_err();
-        assert!(
-            matches!(&create_err, KeyStoreError::Io { path: p, .. } if *p == link_dir),
-            "{create_err:?}"
-        );
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn non_regular_key_files_are_refused() {
-        let (dir, _) = own_private_file("non-regular");
-        let subdir = dir.join("subdir");
-        fs::create_dir(&subdir).unwrap();
-        fs::set_permissions(&subdir, fs::Permissions::from_mode(0o700)).unwrap();
-
-        let dir_err = read_private_key_file(&subdir).unwrap_err();
-        assert!(
-            matches!(&dir_err, KeyStoreError::Io { path: p, source } if *p == subdir && source.kind() == io::ErrorKind::InvalidData),
-            "{dir_err:?}"
-        );
-
-        let store = KeyStore::file(&dir);
-        let store_dir_err = store.load("subdir").unwrap_err();
-        assert!(
-            matches!(&store_dir_err, KeyStoreError::Unreadable { entry, source } if entry == "subdir" && source.kind() == io::ErrorKind::InvalidData),
-            "{store_dir_err:?}"
-        );
-
-        let fifo = dir.join("pipe");
-        let status = std::process::Command::new("mkfifo")
-            .args(["-m", "600"])
-            .arg(&fifo)
-            .status();
-        if status.is_ok_and(|s| s.success()) {
-            let fifo_err = read_private_key_file(&fifo).unwrap_err();
-            assert!(
-                matches!(&fifo_err, KeyStoreError::Io { path: p, source } if *p == fifo && source.kind() == io::ErrorKind::InvalidData),
-                "{fifo_err:?}"
-            );
-            let store_fifo_err = store.load("pipe").unwrap_err();
-            assert!(
-                matches!(&store_fifo_err, KeyStoreError::Unreadable { entry, source } if entry == "pipe" && source.kind() == io::ErrorKind::InvalidData),
-                "{store_fifo_err:?}"
-            );
-        }
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
-
-#[cfg(test)]
-mod backend_tests {
-    use super::*;
-
-    #[test]
-    fn unsupported_rename_error_classifier_covers_only_the_unsupported_class() {
-        assert!(unsupported_rename_error(&io::Error::new(
-            io::ErrorKind::Unsupported,
-            "no no-replace rename"
-        )));
-        assert!(!unsupported_rename_error(&io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "permission denied"
-        )));
-        assert!(!unsupported_rename_error(&io::Error::new(
-            io::ErrorKind::NotFound,
-            "missing directory"
-        )));
-
-        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-        {
-            use rustix::io::Errno;
-
-            for errno in [Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS] {
-                assert!(
-                    unsupported_rename_error(&io::Error::from(errno)),
-                    "{errno:?}"
-                );
-            }
-            for errno in [
-                Errno::ACCESS,
-                Errno::PERM,
-                Errno::NOENT,
-                Errno::NOSPC,
-                Errno::ROFS,
-            ] {
-                assert!(
-                    !unsupported_rename_error(&io::Error::from(errno)),
-                    "{errno:?}"
-                );
-            }
-        }
-    }
-
-    /// A real no-replace rename failure that is not platform support becomes the
-    /// store's ordinary I/O error, not the "use another volume" error.
-    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-    #[test]
-    fn a_rename_failure_other_than_unsupported_maps_to_io() {
-        let base =
-            std::env::temp_dir().join(format!("pqks-rename-io-{}-{}", std::process::id(), nonce()));
-        let dir = base.join("keys");
-        fs::create_dir_all(&dir).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let store = KeyStore::file(&dir);
-        let tmp = dir.join("missing-tmp");
-        let path = store.path("device-key-strict");
-
-        let err = match store.publish_no_replace("device-key-strict", &tmp, &path, &OsKeyStoreOps) {
-            Ok(_) => panic!("expected rename error for missing tmp"),
-            Err(err) => err,
-        };
-        match err {
-            KeyStoreError::Io { path: p, source } => {
-                assert_eq!(p, path);
-                assert_eq!(source.kind(), io::ErrorKind::NotFound);
-                assert!(!unsupported_rename_error(&source));
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(!path.exists());
-        let _ = fs::remove_dir_all(&base);
-    }
-}
+mod tests;

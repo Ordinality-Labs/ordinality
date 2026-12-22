@@ -39,7 +39,7 @@ use crate::output::{self, OutputMode};
 use crate::version::interim_key_note;
 
 pub use pqvcs_keystore::file::MAX_KEY_FILE_LEN;
-pub(crate) use pqvcs_keystore::file::{create_private, create_temp, write_key};
+pub(crate) use pqvcs_keystore::file::{create_private, create_temp, sync_dir, write_key};
 
 /// The environment variable that carries a CI_Key's Secret_Key_Text.
 pub const SIGNING_KEY_VAR: &str = "PQVCS_SIGNING_KEY";
@@ -327,16 +327,6 @@ fn laptop_key(
     env: impl Fn(&str) -> Option<OsString>,
     mode: OutputMode,
 ) -> Result<SelectedKey, ToolError> {
-    laptop_key_with(profile, ci, env, mode, &pqvcs_keystore::file::OsKeyStoreOps)
-}
-
-fn laptop_key_with(
-    profile: Profile,
-    ci: bool,
-    env: impl Fn(&str) -> Option<OsString>,
-    mode: OutputMode,
-    ops: &impl pqvcs_keystore::file::KeyStoreOps,
-) -> Result<SelectedKey, ToolError> {
     let store = locate_store(env, mode)?;
     let path = store.path(KEY_FILE_NAME);
     let (secret, created) = match store
@@ -344,14 +334,13 @@ fn laptop_key_with(
         .map_err(|e| store_error(e, &path, mode))?
     {
         Some(secret) => {
-            store
-                .confirm_durability_with(KEY_FILE_NAME, ops)
+            confirm_key_durability(&store, KEY_FILE_NAME)
                 .map_err(|e| store_error(e, &path, mode))?;
             (secret, Created::Existing)
         }
         None if ci => return Err(ToolError::CiNeedsKey),
         None => store
-            .load_or_create_with(KEY_FILE_NAME, profile, ops)
+            .load_or_create(KEY_FILE_NAME, profile)
             .map_err(|e| store_error(e, &path, mode))?,
     };
     let pair = secret.key_pair()?;
@@ -420,11 +409,48 @@ fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError
     }
 }
 
+#[cfg(not(all(test, unix)))]
+fn confirm_key_durability(store: &KeyStore, entry: &str) -> Result<(), KeyStoreError> {
+    store.confirm_durability(entry)
+}
+
+#[cfg(all(test, unix))]
+fn confirm_key_durability(store: &KeyStore, entry: &str) -> Result<(), KeyStoreError> {
+    if tests::take_confirm_durability_fault(store.dir()) {
+        return Err(KeyStoreError::PublicationUncertain {
+            entry: entry.to_owned(),
+            dir: store.dir().to_path_buf(),
+            source: io::Error::other("injected directory flush failure"),
+        });
+    }
+    store.confirm_durability(entry)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use pqvcs_keystore_test_support::{DirSyncFault, FaultingKeyStoreOps};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
     use std::fs;
+
+    thread_local! {
+        static CONFIRM_FAULTS: RefCell<VecDeque<PathBuf>> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    fn fail_next_confirm_durability(dir: impl Into<PathBuf>) {
+        CONFIRM_FAULTS.with(|faults| faults.borrow_mut().push_back(dir.into()));
+    }
+
+    pub(super) fn take_confirm_durability_fault(dir: &Path) -> bool {
+        CONFIRM_FAULTS.with(|faults| {
+            let mut faults = faults.borrow_mut();
+            let Some(index) = faults.iter().position(|target| target == dir) else {
+                return false;
+            };
+            faults.remove(index);
+            true
+        })
+    }
 
     /// Loading an existing Laptop_Key for signing repeats the durability
     /// barrier: a key left visible by an uncertain publication must not be
@@ -439,18 +465,15 @@ mod tests {
             .load_or_create(KEY_FILE_NAME, Profile::Strict)
             .unwrap();
         let env = |name: &str| (name == KEY_DIR_VAR).then(|| dir.clone().into_os_string());
-        let ops = FaultingKeyStoreOps::new();
-        ops.fail_next_dir_sync(&dir, DirSyncFault::Flush);
+        fail_next_confirm_durability(&dir);
 
-        let err =
-            laptop_key_with(Profile::Strict, false, env, OutputMode::Human, &ops).unwrap_err();
+        let err = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap_err();
         assert!(
             matches!(err, ToolError::PublicationUncertain { ref path, .. } if path == &store.path(KEY_FILE_NAME)),
             "{err:?}"
         );
 
-        let selected =
-            laptop_key_with(Profile::Strict, false, env, OutputMode::Human, &ops).unwrap();
+        let selected = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap();
         assert_eq!(selected.pair.key_id(), created.key_id());
         fs::remove_dir_all(&dir).unwrap();
     }

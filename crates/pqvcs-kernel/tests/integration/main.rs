@@ -8,13 +8,12 @@ mod golden;
 mod reference;
 #[path = "../support/spec_records.rs"]
 mod spec_records;
-#[path = "../support/test_root_signer.rs"]
-mod test_root_signer;
 
 mod cases;
 mod fixtures;
 mod strategies;
 mod test_dir;
+mod test_root;
 mod vector_file;
 
 mod backend_golden_history;

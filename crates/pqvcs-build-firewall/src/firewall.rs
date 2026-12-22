@@ -17,11 +17,7 @@ use crate::toml_input::{
 use crate::{FirewallError, QualificationReport};
 
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
-const DEV_ONLY_SUPPORT_CRATES: [&str; 3] = [
-    "pqvcs-keystore-test-support",
-    "pqvcs-wire-test-support",
-    "pqvcs-dev-feature-unify",
-];
+const DEV_ONLY_SUPPORT_CRATES: [&str; 2] = ["pqvcs-wire-test-support", "pqvcs-dev-feature-unify"];
 const TEST_DOUBLE_FEATURES: [&str; 6] = [
     "test-utils",
     "test-hooks",
@@ -308,7 +304,9 @@ fn read_string(path: &Path, max_bytes: u64) -> Result<String, FirewallError> {
 }
 
 fn is_source_scan_target(name: &str) -> bool {
-    is_production_scan_target(name) || name == "pqvcs-server-sim" || is_dev_only_support_crate(name)
+    is_production_scan_target(name)
+        || name == "pqvcs-server-sim"
+        || DEV_ONLY_SUPPORT_CRATES.contains(&name)
 }
 
 fn load_sources(metadata: &Metadata) -> Result<Vec<SourceFile>, FirewallError> {
@@ -1127,8 +1125,16 @@ fn is_production_scan_target(name: &str) -> bool {
             | "pqvcs-keystore"
             | "pqvcs-sign"
             | "pqvcs-cli"
+            | "pqvcs-server-admission"
+            | "pqvcs-server-concealment"
             | "pqvcs-server-core"
             | "pqvcs-server-error"
+            | "pqvcs-server-foundation"
+            | "pqvcs-server-governance"
+            | "pqvcs-server-hosted"
+            | "pqvcs-server-identity"
+            | "pqvcs-server-ops"
+            | "pqvcs-server-proofs"
             | "pqvcs-server-qualification"
             | "pqvcs-server"
             | "pqvcs-client"
@@ -1248,29 +1254,20 @@ fn check_server_sim(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violatio
     out
 }
 
-fn is_dev_only_support_crate(name: &str) -> bool {
-    DEV_ONLY_SUPPORT_CRATES.contains(&name) || name.ends_with("-test-support")
-}
-
 fn check_dev_only_support_crates(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
     let mut out = Vec::new();
-    let workspace = workspace_packages(metadata);
-    for dev_crate in workspace
-        .iter()
-        .copied()
-        .filter(|package| is_dev_only_support_crate(&package.name))
-    {
-        for package in &workspace {
-            if package.id == dev_crate.id
-                || package.name == "pqvcs-server-sim"
-                || is_dev_only_support_crate(&package.name)
-            {
+    for dev_crate_name in DEV_ONLY_SUPPORT_CRATES {
+        let Some(dev_crate) = workspace_package(metadata, dev_crate_name) else {
+            continue;
+        };
+        for package in workspace_packages(metadata) {
+            if package.name == dev_crate_name {
                 continue;
             }
             if reachable_normal_build(metadata, &package.id).contains(&dev_crate.id) {
                 out.push(Violation::DevOnlyCrateInProduction {
                     dependent: package.name.clone(),
-                    dependency: dev_crate.name.clone(),
+                    dependency: dev_crate_name.to_owned(),
                 });
             }
         }
@@ -1280,7 +1277,7 @@ fn check_dev_only_support_crates(metadata: &Metadata, sources: &[SourceFile]) ->
         if !has_release_refusal {
             out.push(Violation::MissingReleaseRefusal {
                 package: dev_crate.name.clone(),
-                double: dev_crate.name.clone(),
+                double: dev_crate_name.to_owned(),
             });
         }
     }
@@ -1290,8 +1287,16 @@ fn check_dev_only_support_crates(metadata: &Metadata, sources: &[SourceFile]) ->
 fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
     let mut out = Vec::new();
     for crate_name in [
+        "pqvcs-server-admission",
+        "pqvcs-server-concealment",
         "pqvcs-server-core",
         "pqvcs-server-error",
+        "pqvcs-server-foundation",
+        "pqvcs-server-governance",
+        "pqvcs-server-hosted",
+        "pqvcs-server-identity",
+        "pqvcs-server-ops",
+        "pqvcs-server-proofs",
         "pqvcs-server-qualification",
         "pqvcs-wire",
     ] {

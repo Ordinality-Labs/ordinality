@@ -40,7 +40,7 @@ use crate::display::escape;
 use crate::error::ToolError;
 use crate::json::{self, Json};
 use crate::keys::{
-    create_temp, profile_name, select_key_with_env_and_mode, ProfileArg, SelectedKey,
+    create_temp, profile_name, select_key_with_env_and_mode, sync_dir, ProfileArg, SelectedKey,
 };
 use crate::output::{self, BatchOut, OutputMode};
 use crate::regular_file::open_regular_file;
@@ -154,15 +154,6 @@ pub fn sign_with_env_and_mode(
     env: impl Fn(&str) -> Option<OsString>,
     mode: OutputMode,
 ) -> Result<SelectedKey, ToolError> {
-    sign_with_env_mode_and_ops(args, env, mode, &pqvcs_keystore::file::OsKeyStoreOps)
-}
-
-fn sign_with_env_mode_and_ops(
-    args: &SignArgs,
-    env: impl Fn(&str) -> Option<OsString>,
-    mode: OutputMode,
-    ops: &impl pqvcs_keystore::file::KeyStoreOps,
-) -> Result<SelectedKey, ToolError> {
     if args.name.is_some() && args.files.len() != 1 {
         clap::Error::raw(
             clap::error::ErrorKind::ArgumentConflict,
@@ -203,7 +194,7 @@ fn sign_with_env_mode_and_ops(
         let mut uncertain: Vec<&Path> = Vec::new();
         for (i, bp) in plans.iter().enumerate() {
             let p = &bp.plan;
-            match sign_one_with(p, key, args, ops) {
+            match sign_one(p, key, args) {
                 Ok(digest) => {
                     emit_signed(mode, &mut out, &mut json_files, p, &digest, &key_id_hex);
                     signed.push(p.input);
@@ -249,7 +240,6 @@ fn sign_with_env_mode_and_ops(
             &mut signed,
             &mut signatures,
             &mut json_files,
-            ops,
         )?;
     }
     let upload_command = args.tag.as_ref().map(|tag| {
@@ -346,7 +336,6 @@ fn sign_batch<'a>(
     signed: &mut Vec<&'a Path>,
     signatures: &mut Vec<&'a Path>,
     json_files: &mut Vec<Json>,
-    ops: &impl pqvcs_keystore::file::KeyStoreOps,
 ) -> Result<(), ToolError> {
     let parsed_key = ParsedVerifyKey::from_public_key(key.public());
     let staged = stage_batch(plans, key, &parsed_key, args);
@@ -406,11 +395,11 @@ fn sign_batch<'a>(
     }
 
     // Flush each unique directory that received published files once on the
-    // main thread.
+    // main thread so thread-local directory-sync test hooks fire deterministically.
     let mut dir_synced: Vec<bool> = Vec::with_capacity(dir_groups.len());
     let mut first_sync_err: Option<(&'a Path, ToolError)> = None;
     for group in &dir_groups {
-        match ops.sync_dir(group.dir) {
+        match sync_dir_for_publish(group.dir) {
             Ok(()) => dir_synced.push(true),
             Err(source) => {
                 dir_synced.push(false);
@@ -764,17 +753,7 @@ fn verify_options<'a>(
 }
 
 /// Signs one input; returns its rendered Artifact_Digest.
-#[cfg(test)]
 fn sign_one(p: &Plan<'_>, key: &KeyPair, args: &SignArgs) -> Result<String, ToolError> {
-    sign_one_with(p, key, args, &pqvcs_keystore::file::OsKeyStoreOps)
-}
-
-fn sign_one_with(
-    p: &Plan<'_>,
-    key: &KeyPair,
-    args: &SignArgs,
-    ops: &impl pqvcs_keystore::file::KeyStoreOps,
-) -> Result<String, ToolError> {
     let mut input_file = open_regular_file(p.input)?;
     let (digest, length) =
         ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file))
@@ -791,7 +770,7 @@ fn sign_one_with(
     });
     // Only a file this call created is ever removed below.
     let file = file.map_err(|source| io_error(&tmp, source))?;
-    let result = write_and_place(p, key, args, &bytes, &tmp, file, &mut input_file, ops);
+    let result = write_and_place(p, key, args, &bytes, &tmp, file, &mut input_file);
     // Gone after a hard link or a rename; removes what a failure left.
     let _ = fs::remove_file(&tmp);
     result.map(|()| rendered)
@@ -799,7 +778,6 @@ fn sign_one_with(
 
 /// Writes `bytes` to `file`, the new temporary file `tmp`, verifies them,
 /// and moves them to `p.out`.
-#[allow(clippy::too_many_arguments)]
 fn write_and_place(
     p: &Plan<'_>,
     key: &KeyPair,
@@ -808,7 +786,6 @@ fn write_and_place(
     tmp: &Path,
     mut file: File,
     input: &mut File,
-    ops: &impl pqvcs_keystore::file::KeyStoreOps,
 ) -> Result<(), ToolError> {
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
@@ -836,12 +813,33 @@ fn write_and_place(
             Err(_) => return Err(ToolError::NoHardLinks(p.out.clone())),
         }
     }
-    ops.sync_dir(&p.dir)
-        .map_err(|source| ToolError::PublicationUncertain {
-            path: p.out.clone(),
-            source,
-        })?;
+    sync_dir_for_publish(&p.dir).map_err(|source| ToolError::PublicationUncertain {
+        path: p.out.clone(),
+        source,
+    })?;
     Ok(())
+}
+
+#[cfg(not(test))]
+fn sync_dir_for_publish(dir: &Path) -> io::Result<()> {
+    sync_dir(dir)
+}
+
+#[cfg(test)]
+fn sync_dir_for_publish(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(fault) = backend_tests::take_dir_sync_fault(dir) {
+        return match fault {
+            backend_tests::DirSyncFault::Open => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "injected directory open failure",
+            )),
+            backend_tests::DirSyncFault::Flush => {
+                Err(io::Error::other("injected directory flush failure"))
+            }
+        };
+    }
+    sync_dir(dir)
 }
 
 fn io_error(path: &Path, source: io::Error) -> ToolError {
@@ -888,405 +886,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod backend_tests {
-    use super::*;
-
-    fn args(force: bool) -> SignArgs {
-        SignArgs {
-            files: Vec::new(),
-            out_dir: None,
-            hash: HashArg::Sha384,
-            name: None,
-            repo: None,
-            revision: None,
-            tag: None,
-            run: None,
-            force,
-            key_file: None,
-            profile: None,
-        }
-    }
-
-    /// A `.pqsig` that appears after the existence check (step 2) and before
-    /// the move is never replaced without `--force` (Requirement 8.5); the
-    /// race is staged by calling step 3 on a plan whose output now exists.
-    #[test]
-    fn a_signature_created_after_the_check_is_left_untouched() {
-        let dir = std::env::temp_dir().join(format!("pqvcs-sign-race-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let input = dir.join("app");
-        fs::write(&input, b"app").unwrap();
-        let out = dir.join("app.pqsig");
-        let p = Plan {
-            input: &input,
-            name: b"app".to_vec(),
-            dir: dir.clone(),
-            out: out.clone(),
-        };
-        let (key, _) = KeyPair::generate_exportable(Profile::Strict).unwrap();
-        fs::write(&out, b"someone else's file").unwrap();
-
-        let err = sign_one(&p, &key, &args(false)).unwrap_err();
-        assert!(
-            matches!(err, ToolError::OutputExists(ref o) if o == &out),
-            "{err:?}"
-        );
-        assert_eq!(fs::read(&out).unwrap(), b"someone else's file");
-        let left: Vec<_> = fs::read_dir(&dir).unwrap().collect();
-        assert_eq!(left.len(), 2, "{left:?}");
-
-        // With --force the move replaces it.
-        sign_one(&p, &key, &args(true)).unwrap();
-        assert_ne!(fs::read(&out).unwrap(), b"someone else's file");
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// Directory-open and directory-flush failures are injected only after a
-    /// hard link or rename has succeeded. The output is therefore present,
-    /// the result is uncertain rather than success or clean failure, and a
-    /// no-force retry refuses to replace it. These are simulated operating
-    /// system failures in disposable directories, not physical power-loss
-    /// evidence.
-    #[cfg(unix)]
-    #[test]
-    fn directory_sync_failure_after_publication_is_uncertain() {
-        use pqvcs_keystore_test_support::{DirSyncFault, FaultingKeyStoreOps};
-
-        let (key, _) = KeyPair::generate_exportable(Profile::Strict).unwrap();
-        for force in [false, true] {
-            for fault in [DirSyncFault::Open, DirSyncFault::Flush] {
-                let dir = std::env::temp_dir().join(format!(
-                    "pqvcs-sign-publish-uncertain-{}-{force}-{:?}",
-                    std::process::id(),
-                    fault
-                ));
-                let _ = fs::remove_dir_all(&dir);
-                fs::create_dir_all(&dir).unwrap();
-                let input = dir.join("app");
-                fs::write(&input, b"app").unwrap();
-                let out = dir.join("app.pqsig");
-                let p = Plan {
-                    input: &input,
-                    name: b"app".to_vec(),
-                    dir: dir.clone(),
-                    out: out.clone(),
-                };
-                let ops = FaultingKeyStoreOps::new();
-                ops.fail_next_dir_sync(&dir, fault);
-
-                let err = sign_one_with(&p, &key, &args(force), &ops).unwrap_err();
-                match err {
-                    ToolError::PublicationUncertain { path, source } => {
-                        assert_eq!(path, out);
-                        assert!(
-                            source.to_string().contains("injected directory"),
-                            "{source}"
-                        );
-                    }
-                    other => panic!("{other:?}"),
-                }
-                assert!(
-                    out.is_file(),
-                    "publication happened before the flush failed"
-                );
-                assert_eq!(
-                    fs::read_dir(&dir).unwrap().count(),
-                    2,
-                    "no temporary file left"
-                );
-
-                let retry = sign_one_with(&p, &key, &args(false), &ops).unwrap_err();
-                assert!(
-                    matches!(retry, ToolError::OutputExists(ref o) if o == &out),
-                    "{retry:?}"
-                );
-                fs::remove_dir_all(&dir).unwrap();
-            }
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_hard_link_failure_is_no_hard_links() {
-        let dir =
-            std::env::temp_dir().join(format!("pqvcs-sign-no-hard-links-{}", std::process::id()));
-        let tmp_dir = Path::new("/dev/shm").join(format!(
-            "pqvcs-sign-no-hard-links-tmp-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::remove_dir_all(&tmp_dir);
-        fs::create_dir_all(&dir).unwrap();
-        fs::create_dir_all(&tmp_dir).unwrap();
-        let input = dir.join("app");
-        fs::write(&input, b"app").unwrap();
-        let out = dir.join("app.pqsig");
-        let p = Plan {
-            input: &input,
-            name: b"app".to_vec(),
-            dir: dir.clone(),
-            out: out.clone(),
-        };
-        let (key, _) = KeyPair::generate_exportable(Profile::Strict).unwrap();
-        let args = args(false);
-        let mut input_file = open_regular_file(p.input).unwrap();
-        let (digest, length) =
-            ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file))
-                .unwrap();
-        let bytes = SignatureFile::sign(
-            &key,
-            digest,
-            length,
-            Claims::new(0).with_name(p.name.clone()),
-        )
-        .unwrap()
-        .encode()
-        .unwrap();
-
-        // write_and_place accepts the temp file as a parameter. Putting it on
-        // a different filesystem makes the link fail deterministically with
-        // EXDEV while the output directory stays writable.
-        let tmp = tmp_dir.join("signature-tmp");
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .unwrap();
-        let err = write_and_place(
-            &p,
-            &key,
-            &args,
-            &bytes,
-            &tmp,
-            file,
-            &mut input_file,
-            &pqvcs_keystore::file::OsKeyStoreOps,
-        )
-        .unwrap_err();
-        assert!(
-            matches!(err, ToolError::NoHardLinks(ref o) if o == &out),
-            "{err:?}"
-        );
-        assert!(!out.exists());
-        fs::remove_dir_all(&dir).unwrap();
-        fs::remove_dir_all(&tmp_dir).unwrap();
-    }
-
-    #[test]
-    fn batch_sign_shared_out_dir_produces_valid_signatures() {
-        let dir =
-            std::env::temp_dir().join(format!("pqvcs-sign-batch-shared-{}", std::process::id()));
-        let out_dir = dir.join("sigs");
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&out_dir).unwrap();
-
-        let (key, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
-        let secret_text = secret.to_text().unwrap().as_str().to_owned();
-        let mut files = Vec::new();
-        for idx in 0..8usize {
-            let path = dir.join(format!("artifact-{idx:02}.bin"));
-            fs::write(&path, vec![u8::try_from(idx).unwrap(); 4096]).unwrap();
-            files.push(path);
-        }
-
-        let sign_args = SignArgs {
-            files: files.clone(),
-            out_dir: Some(out_dir.clone()),
-            ..args(false)
-        };
-        let selected = sign_with_env_and_mode(
-            &sign_args,
-            |name| (name == crate::keys::SIGNING_KEY_VAR).then(|| OsString::from(&secret_text)),
-            OutputMode::Quiet,
-        )
-        .unwrap();
-        assert_eq!(selected.pair.key_id(), key.key_id());
-
-        let pins = [key.key_id()];
-        for input in &files {
-            let file_name = input.file_name().unwrap();
-            let mut sig_name = OsString::from(file_name);
-            sig_name.push(SIGNATURE_SUFFIX);
-            let sig_path = out_dir.join(sig_name);
-            let sig_bytes =
-                read_signature_file(&mut open_regular_file(&sig_path).unwrap()).unwrap();
-            let expected_name = name_bytes(file_name);
-            let opts = VerifyOptions {
-                pins: &pins,
-                profile: None,
-                digest_pin: None,
-                expected_name: &expected_name,
-                expected_repo: None,
-                expected_revision: None,
-                expected_tag: None,
-                expected_run: None,
-            };
-            verify_artifact(
-                &sig_bytes,
-                &mut BufReader::new(open_regular_file(input).unwrap()),
-                &opts,
-            )
-            .unwrap();
-        }
-        assert_eq!(
-            fs::read_dir(&out_dir).unwrap().count(),
-            files.len(),
-            "no temporary files left in shared out_dir"
-        );
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn mid_batch_staging_failure_cleans_up_later_staged_temps() {
-        let dir =
-            std::env::temp_dir().join(format!("pqvcs-sign-batch-midfail-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-
-        let (_key, secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
-        let secret_text = secret.to_text().unwrap().as_str().to_owned();
-        let a = dir.join("a");
-        let b = dir.join("b");
-        let c = dir.join("c");
-        let d = dir.join("d");
-        fs::write(&a, b"alpha").unwrap();
-        std::os::unix::fs::symlink("/proc/sys/kernel/random/uuid", &b).unwrap();
-        fs::write(&c, b"charlie").unwrap();
-        fs::write(&d, b"delta").unwrap();
-
-        let sign_args = SignArgs {
-            files: vec![a.clone(), b.clone(), c.clone(), d.clone()],
-            ..args(false)
-        };
-        let err = sign_with_env_and_mode(
-            &sign_args,
-            |name| (name == crate::keys::SIGNING_KEY_VAR).then(|| OsString::from(&secret_text)),
-            OutputMode::Json,
-        )
-        .unwrap_err();
-        match err {
-            ToolError::BatchSign {
-                failed,
-                source,
-                signed,
-                uncertain,
-                not_signed,
-            } => {
-                assert_eq!(failed, b);
-                assert!(
-                    matches!(*source, ToolError::Verify(ArtifactError::DigestMismatch)),
-                    "{source:?}"
-                );
-                assert_eq!(signed, vec![a.clone()]);
-                assert!(uncertain.is_empty(), "{uncertain:?}");
-                assert_eq!(not_signed, vec![b.clone(), c.clone(), d.clone()]);
-            }
-            other => panic!("{other:?}"),
-        }
-
-        assert!(dir.join("a.pqsig").is_file());
-        assert!(!dir.join("b.pqsig").exists());
-        assert!(!dir.join("c.pqsig").exists());
-        assert!(!dir.join("d.pqsig").exists());
-        let left: Vec<_> = fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(
-            left.len(),
-            5,
-            "only a, b, c, d, and a.pqsig should remain (no .tmp-* files): {left:?}"
-        );
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn batch_directory_sync_failure_marks_all_dir_files_uncertain() {
-        use pqvcs_keystore_test_support::{DirSyncFault, FaultingKeyStoreOps};
-
-        let (_key, secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
-        let secret_text = secret.to_text().unwrap().as_str().to_owned();
-
-        for fault in [DirSyncFault::Open, DirSyncFault::Flush] {
-            let dir = std::env::temp_dir().join(format!(
-                "pqvcs-sign-batch-sync-uncertain-{}-{:?}",
-                std::process::id(),
-                fault
-            ));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            let a = dir.join("a");
-            let b = dir.join("b");
-            fs::write(&a, b"alpha").unwrap();
-            fs::write(&b, b"beta").unwrap();
-
-            let ops = FaultingKeyStoreOps::new();
-            ops.fail_next_dir_sync(&dir, fault);
-            let sign_args = SignArgs {
-                files: vec![a.clone(), b.clone()],
-                ..args(false)
-            };
-            let err = sign_with_env_mode_and_ops(
-                &sign_args,
-                |name| (name == crate::keys::SIGNING_KEY_VAR).then(|| OsString::from(&secret_text)),
-                OutputMode::Json,
-                &ops,
-            )
-            .unwrap_err();
-            match err {
-                ToolError::BatchSign {
-                    failed,
-                    source,
-                    signed,
-                    uncertain,
-                    not_signed,
-                } => {
-                    assert_eq!(failed, a);
-                    assert!(
-                        matches!(
-                            *source,
-                            ToolError::PublicationUncertain { ref path, .. }
-                                if path == &dir.join("a.pqsig")
-                        ),
-                        "{source:?}"
-                    );
-                    assert!(signed.is_empty(), "{signed:?}");
-                    assert_eq!(uncertain, vec![a.clone(), b.clone()]);
-                    assert!(not_signed.is_empty(), "{not_signed:?}");
-                }
-                other => panic!("{other:?}"),
-            }
-            assert!(dir.join("a.pqsig").is_file());
-            assert!(dir.join("b.pqsig").is_file());
-            assert_eq!(
-                fs::read_dir(&dir).unwrap().count(),
-                4,
-                "no temporary files left"
-            );
-
-            // Also verify Human/Quiet mode returns PublicationUncertain directly.
-            let _ = fs::remove_file(dir.join("a.pqsig"));
-            let _ = fs::remove_file(dir.join("b.pqsig"));
-            ops.fail_next_dir_sync(&dir, fault);
-            let err = sign_with_env_mode_and_ops(
-                &sign_args,
-                |name| (name == crate::keys::SIGNING_KEY_VAR).then(|| OsString::from(&secret_text)),
-                OutputMode::Quiet,
-                &ops,
-            )
-            .unwrap_err();
-            assert!(
-                matches!(
-                    err,
-                    ToolError::PublicationUncertain { ref path, .. }
-                        if path == &dir.join("a.pqsig")
-                ),
-                "{err:?}"
-            );
-            fs::remove_dir_all(&dir).unwrap();
-        }
-    }
-}
+mod backend_tests;
