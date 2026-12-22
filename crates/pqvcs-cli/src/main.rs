@@ -288,7 +288,7 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
     Ok(raw_args)
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let raw_args: Vec<OsString> = std::env::args_os().collect();
     let expanded_args = match expand_cli_aliases(raw_args) {
         Ok(args) => args,
