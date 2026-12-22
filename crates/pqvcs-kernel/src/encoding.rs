@@ -71,6 +71,8 @@ impl DomainTag {
     pub const VIEW_V2: Self = Self("pqvcs/view/v2");
     /// `pqvcs/conflict/v1`: an M2 Conflict object.
     pub const CONFLICT: Self = Self("pqvcs/conflict/v1");
+    /// `pqvcs/conflict/v2`: a multi-sided Conflict object.
+    pub const CONFLICT_V2: Self = Self("pqvcs/conflict/v2");
     /// `pqvcs/storedrecord/v1`: a signed record as stored in M2's
     /// Operation_Log and run directories (neither hashed nor signed).
     pub const STORED_RECORD: Self = Self("pqvcs/storedrecord/v1");
@@ -92,7 +94,7 @@ impl DomainTag {
     pub const HOSTED_POLICY_DECISION: Self = Self("pqvcs/hosted-policy-decision/v1");
 
     /// Every tag the kernel defines.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::BLOB,
         Self::CHUNK,
         Self::FILE_MANIFEST,
@@ -114,6 +116,7 @@ impl DomainTag {
         Self::VIEW,
         Self::VIEW_V2,
         Self::CONFLICT,
+        Self::CONFLICT_V2,
         Self::STORED_RECORD,
         Self::PUBLIC_KEY,
         Self::WC_STATE,
@@ -203,6 +206,19 @@ impl Encoder {
 
     /// Writes a list: 4-byte big-endian item count, then each item with `f` (Requirement 1.3).
     pub fn list<T>(&mut self, items: &[T], mut f: impl FnMut(&mut Self, &T)) {
+        if self.prefix(items.len()) {
+            for item in items {
+                f(self, item);
+            }
+        }
+    }
+
+    /// Writes a list from an [`ExactSizeIterator`] without requiring a slice
+    /// (Requirement 1.3).
+    pub fn list_iter<I>(&mut self, items: I, mut f: impl FnMut(&mut Self, I::Item))
+    where
+        I: ExactSizeIterator,
+    {
         if self.prefix(items.len()) {
             for item in items {
                 f(self, item);
@@ -448,6 +464,7 @@ mod tests {
             (DomainTag::VIEW, "pqvcs/view/v1"),
             (DomainTag::VIEW_V2, "pqvcs/view/v2"),
             (DomainTag::CONFLICT, "pqvcs/conflict/v1"),
+            (DomainTag::CONFLICT_V2, "pqvcs/conflict/v2"),
             (DomainTag::STORED_RECORD, "pqvcs/storedrecord/v1"),
             (DomainTag::PUBLIC_KEY, "pqvcs/publickey/v1"),
             (DomainTag::WC_STATE, "pqvcs/wcstate/v1"),
@@ -657,6 +674,22 @@ mod tests {
             .unwrap()
             .is_empty());
         d.finish().unwrap();
+    }
+
+    #[test]
+    fn list_iter_matches_list_encoding() {
+        let items = [10u64, 20, 30];
+        let mut from_slice = Encoder::new(DomainTag::BLOB);
+        from_slice.list(&items, |e, v| e.u64(*v));
+        let mut from_iter = Encoder::new(DomainTag::BLOB);
+        from_iter.list_iter(items.iter().copied(), |e, v| e.u64(v));
+        assert_eq!(from_slice.finish().unwrap(), from_iter.finish().unwrap());
+
+        let mut empty_slice = Encoder::new(DomainTag::BLOB);
+        empty_slice.list::<u64>(&[], |e, v| e.u64(*v));
+        let mut empty_iter = Encoder::new(DomainTag::BLOB);
+        empty_iter.list_iter(std::iter::empty::<u64>(), |e, v| e.u64(v));
+        assert_eq!(empty_slice.finish().unwrap(), empty_iter.finish().unwrap());
     }
 
     #[test]

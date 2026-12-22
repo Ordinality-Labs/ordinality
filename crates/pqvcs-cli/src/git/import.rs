@@ -37,13 +37,22 @@ use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
 use crate::wc::state::{Entry, PathState, WcState};
-use crate::wc::tree::{validate_ord_tree_budget, TreeBudget, TreeStats};
+use crate::wc::tree::{validate_ord_tree_budget, TreeBudget};
 use crate::CliError;
 
 mod probe;
+mod tree_budget;
+mod tree_cache;
+
 #[cfg(test)]
 use self::probe::{attribute_probe_tree, take_attribute_probe_tree_reads};
 use self::probe::{attribute_probe_tree_inner, probe_attributes, ProbeCache, ProbeOutcome};
+#[cfg(test)]
+use tree_budget::take_tree_budget_reads;
+use tree_budget::{validate_git_tree_budget, TreeBudgetCache};
+#[cfg(test)]
+use tree_cache::take_parsed_git_tree_misses;
+use tree_cache::ParsedGitTreeCache;
 
 const IMPORT_LIMIT: usize = 10_000;
 const IMPORT_LIMIT_ENV: &str = "ORD_TEST_IMPORT_LIMIT";
@@ -219,7 +228,7 @@ fn available_commit_tree(reader: &mut CatFile, commit: &GitId) -> Result<Option<
 
 /// The commits Git's shallow file declares as history boundaries: Git treats
 /// them as roots although their bodies still name the omitted parents.
-fn shallow_commits(git: &Git, format: ObjectFormat) -> Result<HashSet<GitId>, CliError> {
+pub(crate) fn shallow_commits(git: &Git, format: ObjectFormat) -> Result<HashSet<GitId>, CliError> {
     let path = git.git_dir().join("shallow");
     let text = match read_bounded(&path, MAX_SHALLOW_FILE_BYTES) {
         Ok(BoundedFile::Bytes(text)) => text,
@@ -396,11 +405,6 @@ fn foreign_warning(path: &[u8], commit: &GitId) -> Option<String> {
     })
 }
 
-mod tree_cache;
-#[cfg(test)]
-use tree_cache::{take_parsed_git_tree_misses, take_tree_budget_reads};
-use tree_cache::{validate_git_tree_budget, ParsedGitTreeCache, TreeBudgetCache};
-
 #[cfg(test)]
 std::thread_local! {
     static IN_CHECKOUT_MOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -543,7 +547,6 @@ fn convert_git_leaf(
         _ => Err(CliError::GitData("unsupported mode in Git tree")),
     }
 }
-
 enum AttrReuse<'a> {
     /// Keep Git checkout semantics: reuse any entry whose raw Git `(mode, id)`
     /// matches the previous tree, regardless of attribute changes.
@@ -556,7 +559,6 @@ enum AttrReuse<'a> {
         changed_dirs: &'a HashSet<Vec<u8>>,
     },
 }
-
 struct Conversion<'a> {
     repo: &'a Repo,
     git: &'a Git,
@@ -1649,6 +1651,32 @@ fn copy_state(state: &GitState) -> GitState {
     }
 }
 
+fn resolve_fast_state(
+    git: &Git,
+    cfg: &GitConfig,
+    mapping: &Mapping,
+    fast_state: Option<(std::path::PathBuf, ObjectFormat, GitState)>,
+    fast_fallback: Option<(std::path::PathBuf, ObjectFormat)>,
+) -> Result<GitState, CliError> {
+    match fast_state {
+        Some((git_dir, format, state))
+            if matches!(cfg.ref_storage, RefStorage::Files)
+                && format == cfg.object_format
+                && same_git_dir(git.git_dir(), &git_dir) =>
+        {
+            Ok(state)
+        }
+        _ if matches!(cfg.ref_storage, RefStorage::Files)
+            && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
+                cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
+            }) =>
+        {
+            refs::read_state_fallback(git.git_dir(), cfg, git)
+        }
+        _ => refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping)),
+    }
+}
+
 /// Reports whether colocated Git refs or `HEAD` have drifted from the last
 /// recorded sync point and would be imported by `commands::prepare`.
 ///
@@ -1686,14 +1714,7 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
             Err(error) => return Err(error),
         },
     };
-    let state = if matches!(cfg.ref_storage, RefStorage::Files)
-        && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
-            cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
-        }) {
-        refs::read_state_fallback(git.git_dir(), &cfg, &git)?
-    } else {
-        refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping))?
-    };
+    let state = resolve_fast_state(&git, &cfg, &mapping, None, fast_fallback)?;
     Ok(state_is_stale(&state, effective_sync))
 }
 
@@ -1733,25 +1754,25 @@ fn import_impl(
         None => super::mapping::load(repo, idx)?,
     };
     let effective_sync = baseline.or_else(|| mapping.sync_point());
+    let mut fast_state = None;
     let mut fast_fallback = None;
     if baseline.is_none() {
-        if let Some(sync) = effective_sync {
-            if let Some(bridge) = super::colocate::read_config(repo)? {
-                match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
-                    FastFilesRead::State(state) => {
-                        if same_state(&state, sync) {
-                            if let Some(ctx) = ctx.as_deref_mut() {
-                                ctx.set_mapping(idx, mapping);
-                                ctx.set_git_state(state.clone());
-                            }
-                            return Ok(Some((state, ImportSummary::default())));
+        if let Some(bridge) = super::colocate::read_config(repo)? {
+            match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
+                FastFilesRead::State(state) => {
+                    if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
+                        if let Some(ctx) = ctx.as_deref_mut() {
+                            ctx.set_mapping(idx, mapping);
+                            ctx.set_git_state(state.clone());
                         }
+                        return Ok(Some((state, ImportSummary::default())));
                     }
-                    FastFilesRead::Fallback { git_dir, format } => {
-                        fast_fallback = Some((git_dir, format));
-                    }
-                    FastFilesRead::Skipped => {}
+                    fast_state = Some((repo.root().join(".git"), bridge.object_format, state));
                 }
+                FastFilesRead::Fallback { git_dir, format } => {
+                    fast_fallback = Some((git_dir, format));
+                }
+                FastFilesRead::Skipped => {}
             }
         }
     }
@@ -1788,14 +1809,7 @@ fn import_impl(
             Err(error) => return Err(error),
         },
     };
-    let state = if matches!(cfg.ref_storage, RefStorage::Files)
-        && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
-            cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
-        }) {
-        refs::read_state_fallback(git.git_dir(), &cfg, &git)?
-    } else {
-        refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping))?
-    };
+    let state = resolve_fast_state(&git, &cfg, &mapping, fast_state, fast_fallback)?;
     if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
         if let Some(ctx) = ctx.as_deref_mut() {
             ctx.set_mapping(idx, mapping);

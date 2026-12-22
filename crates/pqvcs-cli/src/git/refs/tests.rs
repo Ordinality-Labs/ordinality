@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::env;
 use std::io::Write;
 use std::path::PathBuf;
@@ -1982,4 +1983,311 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
         "expected FIFO refs/tags rejection, got {res:?}"
     );
     fs::remove_file(&tags_dir).unwrap();
+}
+
+#[test]
+fn packed_refs_skips_unmanaged_hex_decode_and_falls_back_on_malformed() {
+    let valid_oid = "0123456789abcdef0123456789abcdef01234567";
+    let parked_oid = "fedcba9876543210fedcba9876543210fedcba98";
+    let mut data = String::from("# pack-refs with: peeled fully-peeled sorted\n");
+    for i in 0..200 {
+        data.push_str(&format!("{valid_oid} refs/notes/n{i}\n"));
+        data.push_str(&format!("^{valid_oid}\n"));
+        data.push_str(&format!("{valid_oid} refs/pull/{i}/head\n"));
+    }
+    data.push_str(&format!("{valid_oid} refs/heads/main\n"));
+    data.push_str(&format!("{parked_oid} refs/sor/parked/main/1\n"));
+
+    let (parsed, raw_tag_oids) = packed_refs(data.as_bytes(), ObjectFormat::Sha1).unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert!(raw_tag_oids.is_empty());
+    assert_eq!(
+        parsed.get(b"refs/heads/main".as_slice()),
+        Some(&parse_git_id(ObjectFormat::Sha1, valid_oid.as_bytes()).unwrap())
+    );
+    assert_eq!(
+        parsed.get(b"refs/sor/parked/main/1".as_slice()),
+        Some(&parse_git_id(ObjectFormat::Sha1, parked_oid.as_bytes()).unwrap())
+    );
+
+    // Malformed hex on an unmanaged line must still trigger fallback.
+    let bad_hex = format!(
+        "{valid_oid} refs/heads/main\nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz refs/notes/bad\n"
+    );
+    assert!(packed_refs(bad_hex.as_bytes(), ObjectFormat::Sha1).is_err());
+
+    // Wrong OID length on an unmanaged line must still trigger fallback.
+    let short_hex = format!("{valid_oid} refs/heads/main\n01234567 refs/pull/bad/head\n");
+    assert!(packed_refs(short_hex.as_bytes(), ObjectFormat::Sha1).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn symbolic_head_update_on_git_2_34_to_2_45_invokes_no_rev_parse() {
+    let scratch = init_scratch("legacy-head-symref");
+    let first = commit_file(&scratch, "x", "first");
+    git_ok(&scratch, &["branch", "topic"]);
+    let Some(real) = find_git(&scratch) else {
+        return;
+    };
+    let real_exe = real.exe().display().to_string();
+    let log_path = scratch.root.join("git-calls.log");
+    let unix_script = format!(
+        "#!/bin/sh\n\
+         echo \"$@\" >> \"{}\"\n\
+         for arg in \"$@\"; do\n\
+           if [ \"$arg\" = \"version\" ]; then\n\
+             echo \"git version 2.45.0\"\n\
+             exit 0\n\
+           fi\n\
+         done\n\
+         exec \"{}\" \"$@\"\n",
+        log_path.display(),
+        real_exe
+    );
+    let wrapper = crate::git::binary::test_support::fake_git(
+        &scratch.root,
+        "git-2-45-wrap",
+        &unix_script,
+        "@echo off\r\n",
+    );
+    let mut env = crate::git::binary::test_support::EnvGuard::new();
+    env.set("ORD_GIT", &wrapper);
+    let git = Git::find(&scratch.work).unwrap();
+    assert_eq!(git.version(), (2, 45, 0));
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+
+    // Clear log after Git::find's `version` call.
+    let _ = fs::write(&log_path, "");
+    let head = HeadUpdate {
+        old: HeadState::Attached(b"refs/heads/main".to_vec()),
+        new: HeadState::Attached(b"refs/heads/topic".to_vec()),
+    };
+    transaction(&cfg, &git, &[], Some(&head), "legacy symref").unwrap();
+    assert_eq!(
+        read_files_head_link(&scratch.git_dir()).unwrap(),
+        HeadLink::Symbolic(b"refs/heads/topic".to_vec())
+    );
+
+    let logged = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        !logged.contains("rev-parse"),
+        "symbolic HEAD update on Git 2.34-2.45 must not spawn rev-parse; logged:\n{logged}"
+    );
+
+    // Detached -> Attached on 2.45 should also invoke no rev-parse.
+    let first_hex = hex::encode(first.bytes());
+    git_ok(&scratch, &["checkout", "-q", "--detach", &first_hex]);
+    let _ = fs::write(&log_path, "");
+    let reattach = HeadUpdate {
+        old: HeadState::Detached(first),
+        new: HeadState::Attached(b"refs/heads/main".to_vec()),
+    };
+    transaction(&cfg, &git, &[], Some(&reattach), "legacy reattach").unwrap();
+    assert_eq!(
+        read_files_head_link(&scratch.git_dir()).unwrap(),
+        HeadLink::Symbolic(b"refs/heads/main".to_vec())
+    );
+    let logged = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        !logged.contains("rev-parse"),
+        "reattach HEAD update on Git 2.34-2.45 must not spawn rev-parse; logged:\n{logged}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unified_transaction_updates_refs_and_head_in_one_subprocess_and_detects_move() {
+    let scratch = init_scratch("unified-txn");
+    let first = commit_file(&scratch, "x", "first");
+    let second = commit_file(&scratch, "x", "second");
+    let Some(real) = find_git(&scratch) else {
+        return;
+    };
+    if real.version() < SYMREF_TXN_VERSION {
+        return;
+    }
+    let real_exe = real.exe().display().to_string();
+    let log_path = scratch.root.join("unified-calls.log");
+    let unix_script = format!(
+        "#!/bin/sh\n\
+         echo \"$@\" >> \"{}\"\n\
+         exec \"{}\" \"$@\"\n",
+        log_path.display(),
+        real_exe
+    );
+    let wrapper = crate::git::binary::test_support::fake_git(
+        &scratch.root,
+        "git-unified-wrap",
+        &unix_script,
+        "@echo off\r\n",
+    );
+    let mut env = crate::git::binary::test_support::EnvGuard::new();
+    env.set("ORD_GIT", &wrapper);
+    let git = Git::find(&scratch.work).unwrap();
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+
+    // Create refs/heads/topic AND move HEAD -> refs/heads/topic in one transaction.
+    let _ = fs::write(&log_path, "");
+    let updates = [RefUpdate {
+        name: b"refs/heads/topic".to_vec(),
+        new: Some(first.clone()),
+        old: None,
+    }];
+    let head = HeadUpdate {
+        old: HeadState::Attached(b"refs/heads/main".to_vec()),
+        new: HeadState::Attached(b"refs/heads/topic".to_vec()),
+    };
+    transaction(&cfg, &git, &updates, Some(&head), "unified").unwrap();
+    assert_eq!(
+        read_files_head_link(&scratch.git_dir()).unwrap(),
+        HeadLink::Symbolic(b"refs/heads/topic".to_vec())
+    );
+    assert!(ref_exists(&scratch, "refs/heads/topic"));
+
+    let logged = fs::read_to_string(&log_path).unwrap();
+    let calls: Vec<&str> = logged.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        calls.len(),
+        1,
+        "unified ref+HEAD transaction should spawn exactly one git subprocess; got:\n{logged}"
+    );
+    assert!(
+        calls[0].contains("update-ref --stdin -z"),
+        "expected update-ref --stdin -z, got: {}",
+        calls[0]
+    );
+
+    // Concurrent HEAD move must return RefError::Moved and leave refs untouched.
+    let updates_moved = [RefUpdate {
+        name: b"refs/heads/other".to_vec(),
+        new: Some(second),
+        old: None,
+    }];
+    let stale_head = HeadUpdate {
+        old: HeadState::Attached(b"refs/heads/main".to_vec()),
+        new: HeadState::Attached(b"refs/heads/other".to_vec()),
+    };
+    let err = transaction(&cfg, &git, &updates_moved, Some(&stale_head), "stale");
+    assert!(
+        matches!(err, Err(RefError::Moved)),
+        "stale HEAD in unified transaction must return RefError::Moved, got {err:?}"
+    );
+    assert!(
+        !ref_exists(&scratch, "refs/heads/other"),
+        "atomic rollback must leave refs/heads/other uncreated"
+    );
+}
+
+#[test]
+fn flush_barriers_skips_unchanged_packed_refs_on_pure_branch_update() {
+    let scratch = init_scratch("flush-packed-refs-scope");
+    let first = commit_file(&scratch, "x", "first");
+    let second = commit_file(&scratch, "x", "second");
+    git_ok(&scratch, &["branch", "other", &hex::encode(first.bytes())]);
+    git_ok(&scratch, &["pack-refs", "--all"]);
+    let packed_path = scratch.git_dir().join("packed-refs");
+    assert!(packed_path.is_file());
+
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+
+    // Pure branch update (no deletions): packed-refs must not be fsynced.
+    file_sync_log::take();
+    let update = [RefUpdate {
+        name: b"refs/heads/main".to_vec(),
+        new: Some(first.clone()),
+        old: Some(second),
+    }];
+    transaction(&cfg, &git, &update, None, "pure update").unwrap();
+    let synced = file_sync_log::take();
+    assert!(
+        synced.contains(&scratch.git_dir().join("refs/heads/main")),
+        "updated loose ref must be fsynced: {synced:?}"
+    );
+    assert!(
+        !synced.contains(&packed_path),
+        "unchanged packed-refs must not be fsynced on pure branch update: {synced:?}"
+    );
+
+    // Deletion: packed-refs MUST be fsynced.
+    file_sync_log::take();
+    let delete = [RefUpdate {
+        name: b"refs/heads/other".to_vec(),
+        new: None,
+        old: Some(first),
+    }];
+    transaction(&cfg, &git, &delete, None, "delete branch").unwrap();
+    let synced = file_sync_log::take();
+    assert!(
+        synced.contains(&packed_path),
+        "packed-refs must be fsynced on ref deletion: {synced:?}"
+    );
+}
+
+#[test]
+fn flush_barriers_skips_unchanged_historical_reftable_files() {
+    if !git_version_at_least(2, 45) {
+        eprintln!("skipping reftable flush barrier test: installed git is older than 2.45");
+        return;
+    }
+    let scratch = init_repo("flush-reftable-scope", &["--ref-format=reftable"]);
+    let first = commit_file(&scratch, "x", "first");
+    let second = commit_file(&scratch, "x", "second");
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Reftable);
+    let reftable_dir = scratch.git_dir().join("reftable");
+
+    // Record existing table files before the transaction.
+    let before_tables: BTreeSet<OsString> = fs::read_dir(&reftable_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name())
+        .filter(|name| name != OsStr::new("tables.list"))
+        .collect();
+    assert!(
+        !before_tables.is_empty(),
+        "expected at least one historical reftable file"
+    );
+
+    file_sync_log::take();
+    let update = [RefUpdate {
+        name: b"refs/heads/main".to_vec(),
+        new: Some(first),
+        old: Some(second),
+    }];
+    transaction(&cfg, &git, &update, None, "reftable update").unwrap();
+    let synced = file_sync_log::take();
+
+    let tables_list = reftable_dir.join("tables.list");
+    assert!(
+        synced.contains(&tables_list),
+        "tables.list must be fsynced: {synced:?}"
+    );
+    let after_tables: BTreeSet<OsString> = fs::read_dir(&reftable_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name())
+        .filter(|name| name != OsStr::new("tables.list"))
+        .collect();
+    // Every unchanged historical table that still exists must not be fsynced.
+    for historical in before_tables.intersection(&after_tables) {
+        let path = reftable_dir.join(historical);
+        assert!(
+            !synced.contains(&path),
+            "unchanged historical reftable {path:?} should not be fsynced: {synced:?}"
+        );
+    }
+    // Every newly created table file MUST be fsynced.
+    for created in after_tables.difference(&before_tables) {
+        let path = reftable_dir.join(created);
+        assert!(
+            synced.contains(&path),
+            "newly created reftable {path:?} must be fsynced: {synced:?}"
+        );
+    }
 }
