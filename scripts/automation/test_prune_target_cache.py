@@ -9,20 +9,25 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "prune-target-cache.py"
+_PRUNE_MODULE = None
 
 
 def _load_prune_module():
+    global _PRUNE_MODULE
+    if _PRUNE_MODULE is not None:
+        return _PRUNE_MODULE
     spec = importlib.util.spec_from_file_location("prune_target_cache_mod", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
+    _PRUNE_MODULE = module
     return module
 
 
@@ -49,13 +54,50 @@ class PruneTargetCacheTest(unittest.TestCase):
         cwd: Path | None = None,
         env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
-            cwd=cwd,
-            env=env,
+        mod = _load_prune_module()
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        prev_cwd = os.getcwd() if cwd is not None else None
+        env_patch = mock.patch.dict(os.environ, env, clear=True) if env is not None else None
+        if env_patch is not None:
+            env_patch.start()
+        try:
+            if cwd is not None:
+                os.chdir(cwd)
+            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                try:
+                    rc = int(mod.main(list(args)))
+                except SystemExit as exc:
+                    rc = exc.code if isinstance(exc.code, int) else (1 if exc.code else 0)
+        finally:
+            if prev_cwd is not None:
+                os.chdir(prev_cwd)
+            if env_patch is not None:
+                env_patch.stop()
+        return subprocess.CompletedProcess(
+            args=[str(SCRIPT), *args],
+            returncode=rc,
+            stdout=stdout_buf.getvalue(),
+            stderr=stderr_buf.getvalue(),
+        )
+
+    def test_cli_subprocess_smoke(self) -> None:
+        missing = self.tmp_root / "missing-cli-target"
+        ok = subprocess.run(
+            [sys.executable, str(SCRIPT), "--target", str(missing)],
             capture_output=True,
             text=True,
         )
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn("does not exist", ok.stdout)
+
+        bad = subprocess.run(
+            [sys.executable, str(SCRIPT), "--prepare", "--restore-mtimes"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
+        self.assertIn("cannot be combined", bad.stderr)
 
     def test_missing_target_dir_exits_zero(self) -> None:
         missing = self.tmp_root / "does-not-exist"
@@ -382,11 +424,11 @@ class PruneTargetCacheTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
     def test_manifest_and_restore_skip_symlinks(self) -> None:
         repo = self.tmp_root / "repo"
-        repo.mkdir(parents=True)
+        (repo / "crates").mkdir(parents=True)
         (repo / ".gitignore").write_text("/target/\n", encoding="utf-8")
-        real_file = repo / "real.txt"
+        real_file = repo / "crates" / "real.txt"
         real_file.write_text("hello\n", encoding="utf-8")
-        link_file = repo / "link.txt"
+        link_file = repo / "crates" / "link.txt"
         try:
             os.symlink("real.txt", link_file)
         except (OSError, NotImplementedError):
@@ -402,8 +444,8 @@ class PruneTargetCacheTest(unittest.TestCase):
 
         manifest_path = target / ".ci-source-mtimes.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        self.assertIn("real.txt", manifest["files"])
-        self.assertNotIn("link.txt", manifest["files"])
+        self.assertIn("crates/real.txt", manifest["files"])
+        self.assertNotIn("crates/link.txt", manifest["files"])
 
         # Even if a manifest is manually crafted with an entry for the symlink,
         # --restore-mtimes must skip the symlink and leave the target untouched.
@@ -414,7 +456,7 @@ class PruneTargetCacheTest(unittest.TestCase):
         crafted = {
             "version": 1,
             "files": {
-                "link.txt": {
+                "crates/link.txt": {
                     "sha256": hashlib.sha256(real_file.read_bytes()).hexdigest(),
                     "mtime_ns": 1_700_000_000_000_000_000,
                 }
@@ -985,6 +1027,278 @@ class PruneTargetCacheTest(unittest.TestCase):
         )
         self.assertNotIn("Checking sample_bs", warm_after.stderr)
         self.assertNotIn("Compiling sample_bs", warm_after.stderr)
+
+    def test_prunes_stale_and_retains_active_rcgu_dwo_in_modern_and_classic_layouts(self) -> None:
+        now = time.time()
+        old = now - 3600.0
+        build_start = now - 60.0
+        recent = now - 10.0
+
+        for mode in ("atime", "cargo-units"):
+            with self.subTest(mode=mode):
+                target = self.tmp_root / f"target-dwo-{mode}"
+                marker = self.tmp_root / f"marker-dwo-{mode}.json"
+
+                # Modern Cargo 1.100+ layout: <profile>/build/<pkg>/<16hex>/out/*.rcgu.dwo
+                modern_active = target / "debug" / "build" / "pqvcs_cli" / "0123456789abcdef"
+                modern_stale = target / "debug" / "build" / "pqvcs_cli" / "fedcba9876543210"
+                for unit in (modern_active, modern_stale):
+                    (unit / "fingerprint").mkdir(parents=True)
+                    (unit / "out").mkdir(parents=True)
+
+                m_fp_active = modern_active / "fingerprint" / "bin-ord"
+                m_dwo_active = (
+                    modern_active
+                    / "out"
+                    / "pqvcs_cli-0123456789abcdef.3a1b2c3d4e5f6a7b.rcgu.dwo"
+                )
+                m_fp_stale = modern_stale / "fingerprint" / "bin-ord"
+                m_dwo_stale = (
+                    modern_stale
+                    / "out"
+                    / "pqvcs_cli-fedcba9876543210.7f6e5d4c3b2a1908.rcgu.dwo"
+                )
+                for f in (m_fp_active, m_dwo_active, m_fp_stale, m_dwo_stale):
+                    f.write_bytes(b"dwo-modern")
+                    os.utime(f, (old, old))
+
+                # Classic layout: <profile>/.fingerprint/<pkg>-<16hex>/ + <profile>/deps/*.rcgu.dwo
+                classic_fp_active = target / "debug" / ".fingerprint" / "pqvcs_cli-1111222233334444"
+                classic_fp_stale = target / "debug" / ".fingerprint" / "pqvcs_cli-5555666677778888"
+                classic_deps = target / "debug" / "deps"
+                for d in (classic_fp_active, classic_fp_stale, classic_deps):
+                    d.mkdir(parents=True)
+
+                c_fp_active = classic_fp_active / "bin-ord"
+                c_fp_stale = classic_fp_stale / "bin-ord"
+                c_dwo_active = (
+                    classic_deps / "pqvcs_cli-1111222233334444.a1b2c3d4e5f60718.rcgu.dwo"
+                )
+                c_dwo_stale = (
+                    classic_deps / "pqvcs_cli-5555666677778888.81706f5e4d3c2b1a.rcgu.dwo"
+                )
+                for f in (c_fp_active, c_fp_stale, c_dwo_active, c_dwo_stale):
+                    f.write_bytes(b"dwo-classic")
+                    os.utime(f, (old, old))
+
+                args = ["--target", str(target), "--marker", str(marker)]
+                if mode == "atime":
+                    os.utime(m_fp_active, (recent, old))
+                    os.utime(c_fp_active, (recent, old))
+                    marker.write_text(
+                        json.dumps({"build_start": build_start, "atime_supported": True}),
+                        encoding="utf-8",
+                    )
+                else:
+                    marker.write_text(
+                        json.dumps({"build_start": build_start, "atime_supported": False}),
+                        encoding="utf-8",
+                    )
+                    active_units = self.tmp_root / f"active-units-dwo-{mode}.jsonl"
+                    active_units.write_text(
+                        "\n".join(
+                            [
+                                json.dumps(
+                                    {
+                                        "reason": "compiler-artifact",
+                                        "fresh": True,
+                                        "filenames": [
+                                            "target/debug/build/pqvcs_cli/0123456789abcdef/out/ord"
+                                        ],
+                                    }
+                                ),
+                                json.dumps(
+                                    {
+                                        "reason": "compiler-artifact",
+                                        "fresh": True,
+                                        "filenames": [
+                                            "target/debug/deps/pqvcs_cli-1111222233334444"
+                                        ],
+                                    }
+                                ),
+                            ]
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    args.extend(["--active-units", str(active_units)])
+
+                proc = self.run_script(*args)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+                # Active .rcgu.dwo files must be retained in both layouts.
+                self.assertTrue(m_dwo_active.exists())
+                self.assertTrue(c_dwo_active.exists())
+                # Stale .rcgu.dwo files must be removed in both layouts.
+                self.assertFalse(m_dwo_stale.exists())
+                self.assertFalse(modern_stale.exists())
+                self.assertFalse(c_dwo_stale.exists())
+                self.assertFalse(classic_fp_stale.exists())
+
+    @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
+    def test_cargo_pathspecs_skip_non_cargo_files_and_keep_include_str_inputs(self) -> None:
+        mod = _load_prune_module()
+        repo = self.tmp_root / "scoped-repo"
+        (repo / "crates" / "demo" / "src").mkdir(parents=True)
+        (repo / ".cargo").mkdir(parents=True)
+        (repo / "artifacts" / "public-release-gate").mkdir(parents=True)
+        (repo / "docs" / "m4").mkdir(parents=True)
+        (repo / "scripts").mkdir(parents=True)
+        (repo / ".github" / "workflows").mkdir(parents=True)
+        (repo / ".gitignore").write_text("/target/\n", encoding="utf-8")
+
+        # Cargo build inputs + compile-time include_str! references (must be kept).
+        # Note: optional pathspecs like `src` and `sidecars` intentionally match zero files.
+        kept_files = {
+            "Cargo.toml": '[workspace]\nmembers = ["crates/demo"]\n',
+            "Cargo.lock": "# lockfile\n",
+            "rust-toolchain.toml": '[toolchain]\nchannel = "1.100.1"\n',
+            ".cargo/config.toml": "[build]\n",
+            "crates/demo/src/lib.rs": "pub fn f() -> u32 { 1 }\n",
+            "artifacts/public-release-gate/public-release-packet.schema.json": "{}\n",
+            "docs/m4/operations-guide.md": "# Operations Guide\n",
+            "scripts/check.sh": "#!/usr/bin/env bash\n",
+        }
+        # Non-Cargo tracked files (must be skipped).
+        skipped_files = {
+            "docs/readme.md": "# Readme\n",
+            "scripts/helper.py": "print('helper')\n",
+            ".github/workflows/ci.yml": "name: ci\n",
+        }
+
+        for rel, content in {**kept_files, **skipped_files}.items():
+            p = repo.joinpath(*rel.split("/"))
+            p.write_text(content, encoding="utf-8")
+
+        _init_git_repo(repo)
+        _git_commit_all(repo, "initial")
+
+        old_ns = 1_700_000_000_333_444_500
+        for rel in {**kept_files, **skipped_files}:
+            os.utime(repo.joinpath(*rel.split("/")), ns=(old_ns, old_ns))
+        recorded_ns = {
+            rel: repo.joinpath(*rel.split("/")).stat().st_mtime_ns for rel in kept_files
+        }
+
+        target = repo / "target"
+        target.mkdir(parents=True)
+        prune_proc = self.run_script("--target", str(target), cwd=repo)
+        self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
+
+        manifest_path = target / ".ci-source-mtimes.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        files = manifest["files"]
+
+        for rel in kept_files:
+            self.assertIn(rel, files, f"{rel} should be included in manifest")
+        for rel in skipped_files:
+            self.assertNotIn(rel, files, f"{rel} should be excluded from manifest")
+
+        # Touch all files to fresh timestamps and verify restore updates only kept files.
+        fresh_ns = int(time.time() * 1_000_000_000)
+        for rel in {**kept_files, **skipped_files}:
+            os.utime(repo.joinpath(*rel.split("/")), ns=(fresh_ns, fresh_ns))
+        skipped_fresh_ns = {
+            rel: repo.joinpath(*rel.split("/")).stat().st_mtime_ns for rel in skipped_files
+        }
+
+        restore_proc = self.run_script("--restore-mtimes", "--target", str(target), cwd=repo)
+        self.assertEqual(restore_proc.returncode, 0, restore_proc.stdout + restore_proc.stderr)
+
+        for rel, expected_ns in recorded_ns.items():
+            self.assertEqual(repo.joinpath(*rel.split("/")).stat().st_mtime_ns, expected_ns)
+        for rel, expected_fresh in skipped_fresh_ns.items():
+            self.assertEqual(repo.joinpath(*rel.split("/")).stat().st_mtime_ns, expected_fresh)
+
+        # Optional pathspecs parameter supports custom filters, empty sequence, and None (unscoped).
+        custom = mod.discover_clean_tracked_files(repo, pathspecs=("docs/readme.md",))
+        self.assertIsNotNone(custom)
+        assert custom is not None
+        self.assertEqual(custom[1], ["docs/readme.md"])
+
+        empty = mod.discover_clean_tracked_files(repo, pathspecs=())
+        self.assertIsNotNone(empty)
+        assert empty is not None
+        self.assertEqual(empty[1], [])
+        self.assertEqual(empty[2], 0)
+
+        unscoped = mod.discover_clean_tracked_files(repo, pathspecs=None)
+        self.assertIsNotNone(unscoped)
+        assert unscoped is not None
+        self.assertIn("docs/readme.md", unscoped[1])
+        self.assertIn("scripts/helper.py", unscoped[1])
+        self.assertIn("crates/demo/src/lib.rs", unscoped[1])
+
+    def test_remove_tree_single_pass_counts_handles_symlinks_and_oserror(self) -> None:
+        mod = _load_prune_module()
+
+        # 1. Nested tree with regular files, empty subdir, and symlink to outside directory.
+        outside_dir = self.tmp_root / "outside-target"
+        outside_dir.mkdir(parents=True)
+        outside_file = outside_dir / "keep.bin"
+        outside_file.write_bytes(b"0123456789")
+
+        tree = self.tmp_root / "prune-me"
+        nested = tree / "a" / "b"
+        empty_sub = tree / "empty"
+        nested.mkdir(parents=True)
+        empty_sub.mkdir(parents=True)
+
+        f1 = tree / "root.bin"
+        f2 = nested / "deep.bin"
+        f1.write_bytes(b"abc")       # 3 bytes
+        f2.write_bytes(b"defghij")   # 7 bytes
+
+        has_symlinks = True
+        dir_link = tree / "a" / "link-to-outside"
+        file_link = tree / "link-to-file"
+        try:
+            os.symlink(outside_dir, dir_link, target_is_directory=True)
+            os.symlink(outside_file, file_link)
+        except (OSError, NotImplementedError):
+            has_symlinks = False
+
+        stats = mod.PruneStats()
+        with mock.patch.object(os, "walk", side_effect=AssertionError("remove_tree must not call os.walk")):
+            mod.remove_tree(tree, stats)
+
+        self.assertFalse(tree.exists())
+        # Outside directory and its file must remain completely untouched.
+        self.assertTrue(outside_dir.is_dir())
+        self.assertTrue(outside_file.is_file())
+        self.assertEqual(outside_file.read_bytes(), b"0123456789")
+
+        expected_files = 4 if has_symlinks else 2
+        self.assertEqual(stats.files_removed, expected_files)
+        self.assertEqual(stats.bytes_freed, 10)
+        # Directories removed: tree, tree/a, tree/a/b, tree/empty -> 4 dirs.
+        self.assertEqual(stats.dirs_removed, 4)
+
+        # 2. Failed unlink/rmdir on OSError must not increment stats for failed items.
+        busy_tree = self.tmp_root / "busy-tree"
+        busy_tree.mkdir(parents=True)
+        ok_file = busy_tree / "ok.bin"
+        locked_file = busy_tree / "locked.bin"
+        ok_file.write_bytes(b"1234")
+        locked_file.write_bytes(b"56789")
+
+        real_unlink = os.unlink
+
+        def flaky_unlink(p: str | os.PathLike[str]) -> None:
+            if Path(p) == locked_file:
+                raise PermissionError("file in use")
+            real_unlink(p)
+
+        busy_stats = mod.PruneStats()
+        with mock.patch.object(os, "unlink", side_effect=flaky_unlink):
+            mod.remove_tree(busy_tree, busy_stats)
+
+        self.assertFalse(ok_file.exists())
+        self.assertTrue(locked_file.exists())
+        self.assertTrue(busy_tree.exists())
+        self.assertEqual(busy_stats.files_removed, 1)
+        self.assertEqual(busy_stats.bytes_freed, 4)
+        self.assertEqual(busy_stats.dirs_removed, 0)
 
 
 if __name__ == "__main__":
