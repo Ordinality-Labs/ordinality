@@ -25,6 +25,7 @@ pub mod commands;
 pub mod display;
 pub(crate) mod env;
 pub mod error;
+pub(crate) mod executable;
 pub mod git;
 pub(crate) mod helpers;
 pub mod hooks;
@@ -34,10 +35,12 @@ pub mod ops;
 pub mod prefs;
 pub mod proof;
 pub mod protected_compose;
+pub(crate) mod rehearse;
 pub mod repo;
 pub mod revset;
 pub(crate) mod temp_name;
-#[cfg(any(test, feature = "test-utils"))]
+pub mod term;
+#[cfg(any(test, debug_assertions))]
 pub mod test_env {
     //! Thread-local environment overrides for isolated tests.
 

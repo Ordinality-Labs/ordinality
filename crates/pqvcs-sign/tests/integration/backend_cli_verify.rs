@@ -986,3 +986,154 @@ fn single_file_flags_with_multiple_files_exit_with_status_2() {
         );
     }
 }
+
+#[test]
+fn batch_verify_parallel_preserves_exact_input_order_for_valid_and_mixed_batches() {
+    let tool = Tool::new("verify-parallel-order");
+    let (pair, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    let (other_pair, other_secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    let key_id = hex::encode(pair.key_id().as_bytes());
+    let _ = other_pair;
+
+    let dist = tool.dir().join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+
+    let names: Vec<String> = (0..10).map(|i| format!("dist/pkg-{i:02}.tar.gz")).collect();
+    for (i, rel) in names.iter().enumerate() {
+        let payload = vec![u8::try_from(i).unwrap(); 4096 + i * 19];
+        std::fs::write(tool.dir().join(rel), payload).unwrap();
+    }
+
+    // Sign all 10 files with the pinned key.
+    let sign_out = tool
+        .command(["sign", "--tag", "v2.0", "--"])
+        .args(&names)
+        .env("PQVCS_SIGNING_KEY", secret.to_text().unwrap().as_str())
+        .output()
+        .unwrap();
+    assert_eq!(sign_out.status.code(), Some(0), "{}", stderr(&sign_out));
+
+    // All-valid batch in human mode: verified blocks appear in exact input order.
+    let ok_human = tool
+        .command(["verify", "--key", &key_id, "--tag", "v2.0", "--"])
+        .args(&names)
+        .output()
+        .unwrap();
+    assert_eq!(ok_human.status.code(), Some(0), "{}", stderr(&ok_human));
+    assert!(stderr(&ok_human).is_empty());
+    let ok_text = stdout(&ok_human);
+    let verified_headers: Vec<&str> = ok_text
+        .lines()
+        .filter(|l| l.starts_with("verified "))
+        .collect();
+    let expected_headers: Vec<String> = names.iter().map(|n| format!("verified {n}")).collect();
+    assert_eq!(verified_headers, expected_headers);
+    assert!(ok_text.ends_with("Pin the digest and the key, not the .pqsig file.\n"));
+
+    // All-valid batch in JSON mode: `files` entries appear in exact input order.
+    let ok_json = tool
+        .command(["verify", "--json", "--key", &key_id, "--tag", "v2.0", "--"])
+        .args(&names)
+        .output()
+        .unwrap();
+    assert_eq!(ok_json.status.code(), Some(0), "{}", stderr(&ok_json));
+    assert!(stderr(&ok_json).is_empty());
+    let json_text = stdout(&ok_json);
+    let mut last_pos = 0;
+    for rel in &names {
+        let needle = format!("\"file\":\"{rel}\"");
+        let pos = json_text.find(&needle).expect(&json_text);
+        assert!(pos >= last_pos, "out of order for {rel}: {json_text}");
+        last_pos = pos;
+    }
+
+    // Introduce failures at indices 1 (digest mismatch), 4 (missing .pqsig),
+    // and 7 (unpinned signer key).
+    let mut tampered = std::fs::read(tool.dir().join(&names[1])).unwrap();
+    tampered[0] ^= 0x01;
+    std::fs::write(tool.dir().join(&names[1]), tampered).unwrap();
+
+    std::fs::remove_file(tool.dir().join(format!("{}.pqsig", names[4]))).unwrap();
+
+    let resign_out = tool
+        .command(["sign", "--force", "--tag", "v2.0", "--", &names[7]])
+        .env(
+            "PQVCS_SIGNING_KEY",
+            other_secret.to_text().unwrap().as_str(),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(resign_out.status.code(), Some(0), "{}", stderr(&resign_out));
+
+    // Mixed batch in human mode: verified stdout and NOT VERIFIED stderr lines
+    // both appear in exact input argument order.
+    let mix_human = tool
+        .command(["verify", "--key", &key_id, "--tag", "v2.0", "--"])
+        .args(&names)
+        .output()
+        .unwrap();
+    assert_eq!(mix_human.status.code(), Some(1));
+    let mix_out = stdout(&mix_human);
+    let mix_err = stderr(&mix_human);
+    let mix_verified: Vec<&str> = mix_out
+        .lines()
+        .filter(|l| l.starts_with("verified "))
+        .collect();
+    let expected_ok: Vec<String> = [0, 2, 3, 5, 6, 8, 9]
+        .iter()
+        .map(|&i| format!("verified {}", names[i]))
+        .collect();
+    assert_eq!(mix_verified, expected_ok);
+
+    let err_lines: Vec<&str> = mix_err.lines().collect();
+    assert_eq!(err_lines.len(), 4, "{mix_err}");
+    assert!(
+        err_lines[0].starts_with(&format!("NOT VERIFIED {}: digest mismatch", names[1])),
+        "{mix_err}"
+    );
+    assert!(
+        err_lines[1].starts_with(&format!("NOT VERIFIED {}: ", names[4])),
+        "{mix_err}"
+    );
+    assert!(
+        err_lines[2].starts_with(&format!("NOT VERIFIED {}: key not pinned", names[7])),
+        "{mix_err}"
+    );
+    assert_eq!(
+        err_lines[3], "3 of 10 files failed verification",
+        "{mix_err}"
+    );
+
+    // Mixed batch in quiet mode: no stdout, identical stderr lines.
+    let mix_quiet = tool
+        .command(["verify", "--quiet", "--key", &key_id, "--tag", "v2.0", "--"])
+        .args(&names)
+        .output()
+        .unwrap();
+    assert_eq!(mix_quiet.status.code(), Some(1));
+    assert!(mix_quiet.stdout.is_empty());
+    assert_eq!(stderr(&mix_quiet), mix_err);
+
+    // Mixed batch in JSON mode: empty stdout, single error envelope on stderr
+    // with `kind` from the first failing file and `verified`/`failed` in input order.
+    let mix_json = tool
+        .command(["verify", "--json", "--key", &key_id, "--tag", "v2.0", "--"])
+        .args(&names)
+        .output()
+        .unwrap();
+    assert_eq!(mix_json.status.code(), Some(1));
+    assert!(mix_json.stdout.is_empty());
+    let mix_json_err = stderr(&mix_json);
+    assert_eq!(mix_json_err.lines().count(), 1, "{mix_json_err}");
+    assert!(
+        mix_json_err.contains("\"kind\":\"digest_mismatch\""),
+        "{mix_json_err}"
+    );
+    let p1 = mix_json_err.find(&names[1]).expect(&mix_json_err);
+    let p4 = mix_json_err.find(&names[4]).expect(&mix_json_err);
+    let p7 = mix_json_err.find(&names[7]).expect(&mix_json_err);
+    assert!(
+        p1 < p4 && p4 < p7,
+        "failed array out of order: {mix_json_err}"
+    );
+}

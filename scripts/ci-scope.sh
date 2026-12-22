@@ -3,9 +3,10 @@
 # Decides whether changed files can affect Rust checks (rust), dependency /
 # build-firewall / policy checks (deps), GitHub Actions workflows/actions
 # (actions), action SHA pin validation (action_pins), automation / hook
-# scripts (automation), the M8 local lab harness (m8_lab), or CI cache-pruning
-# workflows/scripts (cache_pruning). Fails open when the diff cannot be read or
-# classified so a checkout or history problem never becomes a silent skipped
+# scripts (automation), the M8 local lab harness (m8_lab), CI cache-pruning
+# workflows/scripts (cache_pruning), or the actions/sign composite smoke test
+# (sign_action). Fails open when the diff cannot be read or classified so a
+# checkout or history problem never becomes a silent skipped
 # check.
 #
 # Modes:
@@ -13,10 +14,10 @@
 #                                       GitHub Actions mode (writes rust=<bool>,
 #                                       linux_rust=<bool>, windows_rust=<bool>,
 #                                       actions=<bool>, cache_pruning=<bool>,
-#                                       tier=<tier>, and affected_crates=<csv> to
-#                                       GITHUB_OUTPUT; in check mode, deps=true
-#                                       promotes rust=true, linux_rust=true, and
-#                                       windows_rust=true
+#                                       sign_action=<bool>, tier=<tier>, and
+#                                       affected_crates=<csv> to GITHUB_OUTPUT;
+#                                       in check mode, deps=true promotes rust=true,
+#                                       linux_rust=true, and windows_rust=true
 #                                       so policy checks run, and fault, no_default,
 #                                       e5, linux_secondary_lanes, and
 #                                       windows_secondary_lanes are also emitted)
@@ -25,8 +26,8 @@
 #                                       rust=<bool>, linux_rust=<bool>, windows_rust=<bool>,
 #                                       deps=<bool>, actions=<bool>, action_pins=<bool>,
 #                                       automation=<bool>, m8_lab=<bool>,
-#                                       cache_pruning=<bool>, tier=<tier>, and
-#                                       affected_crates=<csv> to stdout.
+#                                       cache_pruning=<bool>, sign_action=<bool>,
+#                                       tier=<tier>, and affected_crates=<csv> to stdout.
 set -euo pipefail
 
 mode="${SCOPE_MODE:-check}"
@@ -106,6 +107,7 @@ classify_paths() {
     automation=true
     m8_lab=true
     cache_pruning=true
+    sign_action=true
     tier=high-risk-core
     affected_crates=""
 
@@ -124,6 +126,7 @@ classify_paths() {
     automation=false
     m8_lab=false
     cache_pruning=false
+    sign_action=false
     tier=docs
     while IFS= read -r path; do
         path="${path%$'\r'}"
@@ -143,7 +146,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            scripts/automation/*|scripts/ci-runner/*|.githooks/*|scripts/check.ps1|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check-cli-docs-coverage.py|scripts/check-file-size-ratchet.py|scripts/file-size-ratchet-baseline.json|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/repro.yml|.github/workflows/bencher.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml)
+            scripts/automation/*|scripts/ci-runner/*|.githooks/*|scripts/check.ps1|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check-cli-docs-coverage.py|scripts/check-file-size-ratchet.py|scripts/file-size-ratchet-baseline.json|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/repro.yml|.github/workflows/bencher.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml)
                 automation=true
                 path_automation=true
                 ;;
@@ -202,7 +205,7 @@ classify_paths() {
                     path_rust=true
                     ;;
                 .github/workflows/*|.github/dependabot.yml|.github/hooks/*|.github/codeql/*|.githooks/*|.gitleaks.toml|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|sidecars/sentry-telemetry/*|scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|LICENSE*|NOTICE|.gitignore|.mergify.yml|\
-                scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/privacy-guard.py|scripts/check-action-pins.py|scripts/diff-pe-summary.py|scripts/install-hooks.*|scripts/install-ord.sh|scripts/prune-gha-target-caches.py|scripts/restore-git-mtime.py|\
+                scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/privacy-guard.py|scripts/check-action-pins.py|scripts/diff-pe-summary.py|scripts/install-hooks.*|scripts/install-ord.sh|scripts/prune-gha-target-caches.py|\
                 scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\
                 scripts/experiment-2*|scripts/evidence-gate.*|scripts/final-unresolved-items-register.*|scripts/independent-acceptance.*|scripts/onramp-action-test.sh|scripts/public-release-gate.*|scripts/repro-record.ps1|scripts/update-third-party-notice.py|scripts/verifier-admission-checkpoint.*|\
                 actions/sign/*|deny.toml|supply-chain/*) ;;
@@ -217,6 +220,11 @@ classify_paths() {
             Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|deny.toml|supply-chain/*|crates/pqvcs-build-firewall/*|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml)
                 deps=true
                 path_deps=true
+                ;;
+        esac
+        case "$path" in
+            actions/sign/*|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml)
+                sign_action=true
                 ;;
         esac
 
@@ -262,6 +270,7 @@ classify_paths() {
         automation=true
         m8_lab=true
         cache_pruning=true
+        sign_action=true
         tier=high-risk-core
         affected_crates=""
     fi
@@ -280,11 +289,12 @@ if [[ "$classify_stdin" == true ]]; then
         automation=true
         m8_lab=true
         cache_pruning=true
+        sign_action=true
         tier=high-risk-core
         affected_crates=""
     fi
-    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\ntier=%s\naffected_crates=%s\n' \
-        "$rust" "$linux_rust" "$windows_rust" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$tier" "$affected_crates"
+    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\ntier=%s\naffected_crates=%s\n' \
+        "$rust" "$linux_rust" "$windows_rust" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$tier" "$affected_crates"
     exit 0
 fi
 
@@ -349,6 +359,7 @@ windows_rust=true
 deps=true
 actions=true
 cache_pruning=true
+sign_action=true
 tier=high-risk-core
 affected_crates=""
 changed=""
@@ -418,6 +429,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         deps=true
         actions=true
         cache_pruning=true
+        sign_action=true
         tier=high-risk-core
         affected_crates=""
     else
@@ -491,12 +503,13 @@ if [[ "$mode" == "check" ]]; then
     [[ "$e5" == "true" ]] && windows_lanes+=("E5")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust actions=$actions cache_pruning=$cache_pruning tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust actions=$actions cache_pruning=$cache_pruning sign_action=$sign_action tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
     echo "linux_rust=$gha_linux_rust" >> "$GITHUB_OUTPUT"
     echo "windows_rust=$gha_windows_rust" >> "$GITHUB_OUTPUT"
     echo "actions=$actions" >> "$GITHUB_OUTPUT"
     echo "cache_pruning=$cache_pruning" >> "$GITHUB_OUTPUT"
+    echo "sign_action=$sign_action" >> "$GITHUB_OUTPUT"
     echo "tier=$tier" >> "$GITHUB_OUTPUT"
     echo "affected_crates=$affected_crates" >> "$GITHUB_OUTPUT"
     echo "fault=$fault" >> "$GITHUB_OUTPUT"
@@ -505,12 +518,13 @@ if [[ "$mode" == "check" ]]; then
     echo "linux_secondary_lanes=$linux_secondary_lanes" >> "$GITHUB_OUTPUT"
     echo "windows_secondary_lanes=$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
 else
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust actions=$actions cache_pruning=$cache_pruning tier=$tier affected_crates=$affected_crates"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust actions=$actions cache_pruning=$cache_pruning sign_action=$sign_action tier=$tier affected_crates=$affected_crates"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
     echo "linux_rust=$gha_linux_rust" >> "$GITHUB_OUTPUT"
     echo "windows_rust=$gha_windows_rust" >> "$GITHUB_OUTPUT"
     echo "actions=$actions" >> "$GITHUB_OUTPUT"
     echo "cache_pruning=$cache_pruning" >> "$GITHUB_OUTPUT"
+    echo "sign_action=$sign_action" >> "$GITHUB_OUTPUT"
     echo "tier=$tier" >> "$GITHUB_OUTPUT"
     echo "affected_crates=$affected_crates" >> "$GITHUB_OUTPUT"
 fi

@@ -71,7 +71,7 @@ const OBJECT_VERIFY_BATCH_SIZE: usize = 64;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SeenObject {
-    kind: Option<ObjectKind>,
+    pub(super) kind: Option<ObjectKind>,
     chunk_len: Option<u64>,
 }
 
@@ -392,6 +392,21 @@ fn extract_inspected(inspected: InspectedObject) -> InspectedEntry {
         InspectedObject::Conflict(c) => {
             let children = [c.base, c.current, c.other]
                 .into_iter()
+                .filter_map(|side| side.target)
+                .map(|id| (id, Expect::Any))
+                .collect();
+            InspectedEntry {
+                kind,
+                chunk_len: None,
+                children: Ok(children),
+                retained: None,
+            }
+        }
+        InspectedObject::MultiConflict(c) => {
+            let children = c
+                .bases
+                .into_iter()
+                .chain(c.adds)
                 .filter_map(|side| side.target)
                 .map(|id| (id, Expect::Any))
                 .collect();
