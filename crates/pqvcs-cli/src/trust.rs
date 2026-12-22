@@ -317,6 +317,21 @@ impl TrustStore {
         Ok(Self::merge(&global, &local))
     }
 
+    /// Loads the merged local trust store for listing labels, warning and falling
+    /// back to an empty store if it cannot be read.
+    pub fn load_merged_or_warn(repo: &Repo) -> Self {
+        let global_store = KeyStore::device_default().ok();
+        match Self::load_merged(Some(repo), global_store.as_ref()) {
+            Ok(store) => store,
+            Err(e) => {
+                eprintln!(
+                    "ord: warning: can't read the local trust store, so signer labels are not shown: {e}"
+                );
+                Self::default()
+            }
+        }
+    }
+
     /// Merges `local` over `global` so repo-local fields override user-global
     /// fields for the same `Key_ID`.
     pub fn merge(global: &ScopeStore, local: &ScopeStore) -> Self {

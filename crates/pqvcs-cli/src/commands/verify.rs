@@ -46,7 +46,10 @@ use pqvcs_kernel::verify::Verifier;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-pub use super::verify_output::{render, summary_json, tail_warning, ObjectKindCounts};
+use super::log::print as print_stdout;
+pub use super::verify_output::{
+    render, render_styled, summary_json, tail_warning, ObjectKindCounts,
+};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -136,9 +139,9 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
         enforce_trusted_only(&summary)?;
     }
     if args.json {
-        print!("{}", json::success("verify", summary_json(&summary)));
+        print_stdout(&json::success("verify", summary_json(&summary)))?;
     } else {
-        print!("{}", render(&summary));
+        print_stdout(&render_styled(&summary, ctx.presentation().style()))?;
     }
     Ok(())
 }
