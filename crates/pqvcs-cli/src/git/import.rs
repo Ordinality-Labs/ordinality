@@ -34,13 +34,18 @@ use crate::keys::SignerProvider;
 use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
 use crate::wc::state::{Entry, PathState, WcState};
-use crate::wc::tree::{validate_ord_tree_budget, TreeBudget, TreeStats};
+use crate::wc::tree::{validate_ord_tree_budget, TreeBudget};
 use crate::CliError;
 
 mod probe;
+mod tree_budget;
+
 #[cfg(test)]
 use self::probe::{attribute_probe_tree, take_attribute_probe_tree_reads};
 use self::probe::{attribute_probe_tree_inner, probe_attributes, ProbeCache, ProbeOutcome};
+#[cfg(test)]
+use tree_budget::take_tree_budget_reads;
+use tree_budget::{validate_git_tree_budget, TreeBudgetCache};
 
 const IMPORT_LIMIT: usize = 10_000;
 const IMPORT_LIMIT_ENV: &str = "ORD_TEST_IMPORT_LIMIT";
@@ -300,11 +305,8 @@ fn reachable_from_sync(
 mod walk;
 use walk::{foreign_warning, object, walk_commits};
 
-type TreeBudgetCache = HashMap<(GitId, bool), TreeStats>;
-
 #[cfg(test)]
 std::thread_local! {
-    static TREE_BUDGET_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static IN_CHECKOUT_MOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CHECKOUT_MOVE_GIT_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CHECKOUT_MOVE_ORD_TREE_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -312,18 +314,12 @@ std::thread_local! {
 }
 
 #[cfg(test)]
-fn record_tree_budget_read() {
-    TREE_BUDGET_READS.with(|count| count.set(count.get().saturating_add(1)));
+fn record_checkout_move_git_tree_read_if_active() {
     IN_CHECKOUT_MOVE.with(|active| {
         if active.get() {
             record_checkout_move_git_tree_read();
         }
     });
-}
-
-#[cfg(test)]
-fn take_tree_budget_reads() -> usize {
-    TREE_BUDGET_READS.with(|count| count.replace(0))
 }
 
 #[cfg(test)]
@@ -374,101 +370,6 @@ impl Drop for CheckoutMoveScope {
     }
 }
 
-fn validate_git_tree_budget(
-    reader: &mut CatFile,
-    format: ObjectFormat,
-    tree_id: &GitId,
-    prefix: &[u8],
-    skip_invalid_names: bool,
-    cache: &mut TreeBudgetCache,
-) -> Result<(), CliError> {
-    struct Frame {
-        id: GitId,
-        parent_name_len: Option<usize>,
-        depth: usize,
-        stats: TreeStats,
-        pending_dirs: Vec<(usize, GitId)>,
-    }
-
-    let initial_depth = if prefix.is_empty() {
-        0
-    } else {
-        prefix.split(|&b| b == b'/').count()
-    };
-    if let Some(&stats) = cache.get(&(tree_id.clone(), skip_invalid_names)) {
-        stats.check_at(initial_depth, prefix.len())?;
-        return Ok(());
-    }
-    let budget = TreeBudget::default();
-    let enter = |reader: &mut CatFile,
-                 id: GitId,
-                 parent_name_len: Option<usize>,
-                 depth: usize|
-     -> Result<Frame, CliError> {
-        budget.check_depth(depth)?;
-        #[cfg(test)]
-        record_tree_budget_read();
-        let body = object(reader, &id, GitObjectType::Tree)?;
-        let entries = parse_tree(format, &body)?;
-        let mut stats = TreeStats::default();
-        let mut pending_dirs = Vec::new();
-        for entry in entries {
-            let valid = !skip_invalid_names || check_entry_name(&entry.name).is_ok();
-            if entry.mode == 0o040000 && valid {
-                pending_dirs.push((entry.name.len(), entry.id));
-            } else {
-                stats.add_entry(entry.name.len(), None)?;
-            }
-        }
-        pending_dirs.reverse();
-        Ok(Frame {
-            id,
-            parent_name_len,
-            depth,
-            stats,
-            pending_dirs,
-        })
-    };
-
-    let mut stack = vec![enter(reader, tree_id.clone(), None, initial_depth)?];
-    loop {
-        let mut next_child = None;
-        {
-            let Some(frame) = stack.last_mut() else {
-                return Ok(());
-            };
-            while let Some((name_len, child_id)) = frame.pending_dirs.pop() {
-                let child_depth = frame.depth.saturating_add(1);
-                budget.check_depth(child_depth)?;
-                if let Some(&child_stats) = cache.get(&(child_id.clone(), skip_invalid_names)) {
-                    child_stats.check_at(child_depth, 0)?;
-                    frame.stats.add_entry(name_len, Some(child_stats))?;
-                    continue;
-                }
-                next_child = Some((name_len, child_id, child_depth));
-                break;
-            }
-        }
-        if let Some((name_len, child_id, child_depth)) = next_child {
-            stack.push(enter(reader, child_id, Some(name_len), child_depth)?);
-            continue;
-        }
-        let Some(frame) = stack.pop() else {
-            return Ok(());
-        };
-        if let Some(parent) = stack.last_mut() {
-            cache.insert((frame.id, skip_invalid_names), frame.stats);
-            if let Some(name_len) = frame.parent_name_len {
-                parent.stats.add_entry(name_len, Some(frame.stats))?;
-            }
-        } else {
-            frame.stats.check_at(initial_depth, prefix.len())?;
-            cache.insert((frame.id, skip_invalid_names), frame.stats);
-            return Ok(());
-        }
-    }
-}
-
 fn is_supported_git_mode(mode: u64) -> bool {
     matches!(
         mode,
@@ -487,11 +388,17 @@ fn convert_git_file(
     path: &[u8],
     entry_id: &GitId,
 ) -> Result<ObjectId, CliError> {
-    let blob = object(reader, entry_id, GitObjectType::Blob)?;
     let attrs_for_path = attrs.for_path(path)?;
-    let bytes = match convert::smudge(&attrs_for_path, cfg, &blob)? {
-        Smudged::Bytes(bytes) => bytes,
-        Smudged::AskGit => convert::smudge_with_attributes(git, scratch, attrs, path, entry_id)?,
+    let bytes = if convert::asks_git(&attrs_for_path) {
+        convert::smudge_with_attributes(git, scratch, attrs, path, entry_id)?
+    } else {
+        let blob = object(reader, entry_id, GitObjectType::Blob)?;
+        match convert::smudge(&attrs_for_path, cfg, &blob)? {
+            Smudged::Bytes(bytes) => bytes,
+            Smudged::AskGit => {
+                convert::smudge_with_attributes(git, scratch, attrs, path, entry_id)?
+            }
+        }
     };
     Ok(store_file(
         repo.store(),
@@ -546,7 +453,6 @@ fn convert_git_leaf(
         _ => Err(CliError::GitData("unsupported mode in Git tree")),
     }
 }
-
 enum AttrReuse<'a> {
     /// Keep Git checkout semantics: reuse any entry whose raw Git `(mode, id)`
     /// matches the previous tree, regardless of attribute changes.
@@ -559,7 +465,6 @@ enum AttrReuse<'a> {
         changed_dirs: &'a HashSet<Vec<u8>>,
     },
 }
-
 struct Conversion<'a> {
     repo: &'a Repo,
     git: &'a Git,
@@ -570,7 +475,7 @@ struct Conversion<'a> {
     budget_cache: &'a mut TreeBudgetCache,
     /// The first parent's foreign entries, carried into reused directories.
     inherited: &'a [ForeignEntry],
-    scratch: AttributeScratch,
+    scratch: &'a mut AttributeScratch,
     foreign: Vec<ForeignEntry>,
     warnings: Vec<String>,
 }
@@ -616,7 +521,7 @@ impl Conversion<'_> {
             self.cfg,
             self.attrs,
             self.reader,
-            &mut self.scratch,
+            self.scratch,
             path,
             entry,
         )
@@ -739,10 +644,7 @@ impl Conversion<'_> {
                                             true
                                         } else {
                                             let path_attrs = self.attrs.for_path(&path)?;
-                                            if path_attrs.filter
-                                                || path_attrs.ident
-                                                || path_attrs.encoding
-                                            {
+                                            if convert::asks_git(&path_attrs) {
                                                 false
                                             } else if let Some(parent_attrs) = parent_attrs {
                                                 parent_attrs.for_path(&path)? == path_attrs
@@ -1314,6 +1216,7 @@ fn prepare_import(
     let empty_tree = store(repo, &Tree::empty())?;
     let mut probe_cache: ProbeCache = HashMap::new();
     let mut budget_cache: TreeBudgetCache = HashMap::new();
+    let mut scratch = AttributeScratch::new(repo, cfg);
     let mut imported: HashMap<GitId, ObjectId> = HashMap::new();
     let mut imported_foreign: HashMap<GitId, Vec<ForeignEntry>> = HashMap::new();
     let mut latest = latest_revisions(repo, idx)?;
@@ -1450,7 +1353,7 @@ fn prepare_import(
             reader: &mut reader,
             budget_cache: &mut budget_cache,
             inherited: &inherited,
-            scratch: AttributeScratch::new(repo, cfg),
+            scratch: &mut scratch,
             foreign: Vec::new(),
             warnings: Vec::new(),
         };
@@ -1555,6 +1458,7 @@ fn prepare_import(
                 },
                 &mut probe_cache,
                 &mut budget_cache,
+                &mut scratch,
             )?;
             let revision = store(
                 repo,
@@ -1628,6 +1532,32 @@ fn copy_state(state: &GitState) -> GitState {
     }
 }
 
+fn resolve_fast_state(
+    git: &Git,
+    cfg: &GitConfig,
+    mapping: &Mapping,
+    fast_state: Option<(std::path::PathBuf, ObjectFormat, GitState)>,
+    fast_fallback: Option<(std::path::PathBuf, ObjectFormat)>,
+) -> Result<GitState, CliError> {
+    match fast_state {
+        Some((git_dir, format, state))
+            if matches!(cfg.ref_storage, RefStorage::Files)
+                && format == cfg.object_format
+                && same_git_dir(git.git_dir(), &git_dir) =>
+        {
+            Ok(state)
+        }
+        _ if matches!(cfg.ref_storage, RefStorage::Files)
+            && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
+                cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
+            }) =>
+        {
+            refs::read_state_fallback(git.git_dir(), cfg, git)
+        }
+        _ => refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping)),
+    }
+}
+
 /// Reports whether colocated Git refs or `HEAD` have drifted from the last
 /// recorded sync point and would be imported by `commands::prepare`.
 ///
@@ -1665,14 +1595,7 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
             Err(error) => return Err(error),
         },
     };
-    let state = if matches!(cfg.ref_storage, RefStorage::Files)
-        && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
-            cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
-        }) {
-        refs::read_state_fallback(git.git_dir(), &cfg, &git)?
-    } else {
-        refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping))?
-    };
+    let state = resolve_fast_state(&git, &cfg, &mapping, None, fast_fallback)?;
     Ok(state_is_stale(&state, effective_sync))
 }
 
@@ -1712,25 +1635,25 @@ fn import_impl(
         None => super::mapping::load(repo, idx)?,
     };
     let effective_sync = baseline.or_else(|| mapping.sync_point());
+    let mut fast_state = None;
     let mut fast_fallback = None;
     if baseline.is_none() {
-        if let Some(sync) = effective_sync {
-            if let Some(bridge) = super::colocate::read_config(repo)? {
-                match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
-                    FastFilesRead::State(state) => {
-                        if same_state(&state, sync) {
-                            if let Some(ctx) = ctx.as_deref_mut() {
-                                ctx.set_mapping(idx, mapping);
-                                ctx.set_git_state(state.clone());
-                            }
-                            return Ok(Some((state, ImportSummary::default())));
+        if let Some(bridge) = super::colocate::read_config(repo)? {
+            match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
+                FastFilesRead::State(state) => {
+                    if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
+                        if let Some(ctx) = ctx.as_deref_mut() {
+                            ctx.set_mapping(idx, mapping);
+                            ctx.set_git_state(state.clone());
                         }
+                        return Ok(Some((state, ImportSummary::default())));
                     }
-                    FastFilesRead::Fallback { git_dir, format } => {
-                        fast_fallback = Some((git_dir, format));
-                    }
-                    FastFilesRead::Skipped => {}
+                    fast_state = Some((repo.root().join(".git"), bridge.object_format, state));
                 }
+                FastFilesRead::Fallback { git_dir, format } => {
+                    fast_fallback = Some((git_dir, format));
+                }
+                FastFilesRead::Skipped => {}
             }
         }
     }
@@ -1767,14 +1690,7 @@ fn import_impl(
             Err(error) => return Err(error),
         },
     };
-    let state = if matches!(cfg.ref_storage, RefStorage::Files)
-        && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
-            cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
-        }) {
-        refs::read_state_fallback(git.git_dir(), &cfg, &git)?
-    } else {
-        refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping))?
-    };
+    let state = resolve_fast_state(&git, &cfg, &mapping, fast_state, fast_fallback)?;
     if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
         if let Some(ctx) = ctx.as_deref_mut() {
             ctx.set_mapping(idx, mapping);
