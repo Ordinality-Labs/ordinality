@@ -3,42 +3,97 @@
 //! The import step uses these names and pure helpers; the sync step owns the
 //! bounded re-import when Git moves between planning and the transaction.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_kernel::hash::ObjectId;
 
 use crate::display::{escape, shell_quote};
 
+/// Percent-encodes `%` and `/` in a parked branch segment so every newly
+/// created parked ref has exactly two path components under `refs/sor/parked/`.
+fn encode_parked_branch(branch: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(branch.len());
+    for &byte in branch {
+        match byte {
+            b'%' => out.extend_from_slice(b"%25"),
+            b'/' => out.extend_from_slice(b"%2F"),
+            _ => out.push(byte),
+        }
+    }
+    out
+}
+
+/// Strictly decodes uppercase `%25` and `%2F` in a single-segment parked
+/// branch component. Rejects empty segments, raw `/`, and malformed escapes.
+fn decode_parked_branch(encoded: &[u8]) -> Option<Vec<u8>> {
+    if encoded.is_empty() || encoded.contains(&b'/') {
+        return None;
+    }
+    let mut out = Vec::with_capacity(encoded.len());
+    let mut rest = encoded;
+    while let Some((&byte, tail)) = rest.split_first() {
+        if byte == b'%' {
+            let (code, after) = tail.split_at_checked(2)?;
+            match code {
+                b"25" => out.push(b'%'),
+                b"2F" => out.push(b'/'),
+                _ => return None,
+            }
+            rest = after;
+        } else {
+            out.push(byte);
+            rest = tail;
+        }
+    }
+    Some(out)
+}
+
+fn parked_ref_for(base: &[u8], number: &[u8]) -> Vec<u8> {
+    let encoded = encode_parked_branch(base);
+    [b"refs/sor/parked/", encoded.as_slice(), b"/", number].concat()
+}
+
+fn parse_parked_ref(name: &[u8]) -> Option<(Vec<u8>, &[u8])> {
+    let parked = name.strip_prefix(b"refs/sor/parked/")?;
+    let slash = parked.iter().rposition(|&b| b == b'/')?;
+    let encoded_branch = parked.get(..slash)?;
+    let number = parked.get(slash.saturating_add(1)..)?;
+    if number.is_empty() || !number.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let branch = decode_parked_branch(encoded_branch)?;
+    Some((branch, number))
+}
+
+fn ref_paths_collide(left: &[u8], right: &[u8]) -> bool {
+    left == right
+        || right
+            .strip_prefix(left)
+            .is_some_and(|rest| rest.starts_with(b"/"))
+        || left
+            .strip_prefix(right)
+            .is_some_and(|rest| rest.starts_with(b"/"))
+}
+
 /// The View branch for a Managed_Ref, or `None` when the ref is not managed.
 ///
 /// `refs/heads/<branch>` maps to `<branch>` and a well-formed
-/// `refs/sor/parked/<branch>/<n>` maps to `parked:<branch>:<n>`. The number
-/// is kept as its decimal bytes: Git ref names are byte strings and the spec
-/// puts no u64 bound on `<n>`.
+/// `refs/sor/parked/<encoded-branch>/<n>` maps to `parked:<branch>:<n>`. The
+/// number is kept as its decimal bytes: Git ref names are byte strings and the
+/// spec puts no u64 bound on `<n>`.
 pub(crate) fn branch_for_ref(name: &[u8]) -> Option<Vec<u8>> {
     if let Some(branch) = name.strip_prefix(b"refs/heads/") {
         return (!branch.is_empty()).then(|| branch.to_vec());
     }
-    let parked = name.strip_prefix(b"refs/sor/parked/")?;
-    let slash = parked.iter().rposition(|&b| b == b'/')?;
-    let branch = parked.get(..slash)?;
-    let number = parked.get(slash.saturating_add(1)..)?;
-    if branch.is_empty() || number.is_empty() || !number.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    Some([b"parked:", branch, b":", number].concat())
+    let (branch, number) = parse_parked_ref(name)?;
+    Some([b"parked:", branch.as_slice(), b":", number].concat())
 }
 
 /// The Managed_Ref for a View branch. A well-formed Parked_Branch is exported
 /// under `refs/sor/parked/`; every other branch is a head ref.
 pub(crate) fn ref_for_branch(branch: &[u8]) -> Vec<u8> {
-    if let Some(parked) = branch.strip_prefix(b"parked:") {
-        let mut parts = parked.rsplitn(2, |&byte| byte == b':');
-        if let (Some(number), Some(name)) = (parts.next(), parts.next()) {
-            if !name.is_empty() && !number.is_empty() && number.iter().all(u8::is_ascii_digit) {
-                return [b"refs/sor/parked/", name, b"/", number].concat();
-            }
-        }
+    if let Some((name, number)) = parked_parts(branch) {
+        return parked_ref_for(name, number);
     }
     [b"refs/heads/", branch].concat()
 }
@@ -67,14 +122,8 @@ pub(crate) fn base_for_ref(name: &[u8]) -> Option<Vec<u8>> {
     if let Some(branch) = name.strip_prefix(b"refs/heads/") {
         return (!branch.is_empty()).then(|| branch.to_vec());
     }
-    let parked = name.strip_prefix(b"refs/sor/parked/")?;
-    let slash = parked.iter().rposition(|&b| b == b'/')?;
-    let branch = parked.get(..slash)?;
-    let number = parked.get(slash.saturating_add(1)..)?;
-    if branch.is_empty() || number.is_empty() || !number.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    Some(branch.to_vec())
+    let (branch, _) = parse_parked_ref(name)?;
+    Some(branch)
 }
 
 fn parked_parts(branch: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -142,6 +191,7 @@ pub(crate) struct ParkedName {
 #[derive(Debug, Default)]
 pub(crate) struct ParkedNumbering {
     highest: BTreeMap<Vec<u8>, Vec<u8>>,
+    observed_refs: BTreeSet<Vec<u8>>,
 }
 
 impl ParkedNumbering {
@@ -152,7 +202,12 @@ impl ParkedNumbering {
         }
     }
 
-    /// Records one Managed_Ref if it is a well-formed parked ref.
+    /// Records one Managed_Ref if it is a parked ref.
+    ///
+    /// All raw parked refs under `refs/sor/parked/<branch>/<n>` (including
+    /// pre-existing unencoded multi-segment refs) are recorded for
+    /// directory-file collision checks, while only strictly decoded parked
+    /// refs advance `highest`.
     pub(crate) fn observe_ref(&mut self, name: &[u8]) {
         let Some(parked) = name.strip_prefix(b"refs/sor/parked/") else {
             return;
@@ -160,12 +215,18 @@ impl ParkedNumbering {
         let Some(slash) = parked.iter().rposition(|&b| b == b'/') else {
             return;
         };
-        let (base, slash_number) = parked.split_at(slash);
-        let Some(number) = slash_number.get(1..) else {
+        let Some(raw_branch) = parked.get(..slash) else {
             return;
         };
-        if !base.is_empty() && !number.is_empty() && number.iter().all(u8::is_ascii_digit) {
-            self.observe_number(base, number);
+        let Some(number) = parked.get(slash.saturating_add(1)..) else {
+            return;
+        };
+        if raw_branch.is_empty() || number.is_empty() || !number.iter().all(u8::is_ascii_digit) {
+            return;
+        }
+        self.observed_refs.insert(name.to_vec());
+        if let Some(base) = decode_parked_branch(raw_branch) {
+            self.observe_number(&base, number);
         }
     }
 
@@ -180,16 +241,27 @@ impl ParkedNumbering {
     }
 
     /// Allocates `parked:<base>:<n>` one past the highest number observed for
-    /// `base`, and records it so a second allocation in one import is unique.
+    /// `base`, skipping any candidate ref that collides with an observed
+    /// parked ref path, and records it so a second allocation is unique.
     pub(crate) fn allocate(&mut self, base: &[u8]) -> ParkedName {
-        let number = self
+        let mut number = self
             .highest
             .get(base)
             .map_or_else(|| b"1".to_vec(), |digits| increment_decimal(digits));
+        let mut git_ref = parked_ref_for(base, &number);
+        while self
+            .observed_refs
+            .iter()
+            .any(|existing| ref_paths_collide(&git_ref, existing))
+        {
+            number = increment_decimal(&number);
+            git_ref = parked_ref_for(base, &number);
+        }
         self.highest.insert(base.to_vec(), number.clone());
+        self.observed_refs.insert(git_ref.clone());
         ParkedName {
             branch: [b"parked:", base, b":", &number].concat(),
-            git_ref: [b"refs/sor/parked/", base, b"/", &number].concat(),
+            git_ref,
         }
     }
 }
@@ -236,9 +308,10 @@ mod tests {
             Some(b"feature/topic".to_vec())
         );
         assert_eq!(
-            branch_for_ref(b"refs/sor/parked/feature/topic/12"),
+            branch_for_ref(b"refs/sor/parked/feature%2Ftopic/12"),
             Some(b"parked:feature/topic:12".to_vec())
         );
+        assert_eq!(branch_for_ref(b"refs/sor/parked/feature/topic/12"), None);
         assert_eq!(branch_for_ref(b"refs/sor/parked/main/x1"), None);
         assert_eq!(branch_for_ref(b"refs/sor/other/main/1"), None);
         assert_eq!(branch_for_ref(b"refs/tags/v1"), None);
@@ -249,7 +322,7 @@ mod tests {
         assert_eq!(ref_for_branch(b"main"), b"refs/heads/main");
         assert_eq!(
             ref_for_branch(b"parked:feature/topic:12"),
-            b"refs/sor/parked/feature/topic/12"
+            b"refs/sor/parked/feature%2Ftopic/12"
         );
         assert_eq!(
             ref_for_branch(b"parked:not-a-number"),
@@ -258,20 +331,93 @@ mod tests {
     }
 
     #[test]
+    fn parked_ref_percent_encoding_round_trips_and_rejects_malformed() {
+        for base in [
+            b"main".as_slice(),
+            b"foo/1",
+            b"foo%2F1",
+            b"a/b%25c%d",
+            b"percent%",
+        ] {
+            let view_branch = [b"parked:", base, b":7"].concat();
+            let git_ref = ref_for_branch(&view_branch);
+            assert_eq!(branch_for_ref(&git_ref), Some(view_branch));
+            assert_eq!(base_for_ref(&git_ref), Some(base.to_vec()));
+        }
+        assert_eq!(
+            ref_for_branch(b"parked:foo/1:1"),
+            b"refs/sor/parked/foo%2F1/1"
+        );
+        assert_eq!(
+            ref_for_branch(b"parked:foo%2F1:1"),
+            b"refs/sor/parked/foo%252F1/1"
+        );
+        assert_ne!(
+            ref_for_branch(b"parked:foo/1:1"),
+            ref_for_branch(b"parked:foo%2F1:1")
+        );
+
+        for malformed in [
+            b"refs/sor/parked/foo/1/1".as_slice(),
+            b"refs/sor/parked/foo%2f1/1",
+            b"refs/sor/parked/foo%201/1",
+            b"refs/sor/parked/foo%2/1",
+            b"refs/sor/parked/foo%/1",
+        ] {
+            assert_eq!(branch_for_ref(malformed), None, "{malformed:?}");
+            assert_eq!(base_for_ref(malformed), None, "{malformed:?}");
+        }
+    }
+
+    #[test]
     fn parked_numbering_uses_the_highest_decimal_number() {
         let mut numbering = ParkedNumbering::default();
         numbering.observe_branch(b"parked:main:009");
         numbering.observe_ref(b"refs/sor/parked/main/10");
-        numbering.observe_ref(b"refs/sor/parked/feature/x/1");
+        numbering.observe_ref(b"refs/sor/parked/feature%2Fx/1");
         let first = numbering.allocate(b"main");
         assert_eq!(first.branch, b"parked:main:11");
         assert_eq!(first.git_ref, b"refs/sor/parked/main/11");
         assert_eq!(numbering.allocate(b"main").branch, b"parked:main:12");
-        assert_eq!(
-            numbering.allocate(b"feature/x").branch,
-            b"parked:feature/x:2"
-        );
+        let feature = numbering.allocate(b"feature/x");
+        assert_eq!(feature.branch, b"parked:feature/x:2");
+        assert_eq!(feature.git_ref, b"refs/sor/parked/feature%2Fx/2");
         assert_eq!(numbering.allocate(b"HEAD").branch, b"parked:HEAD:1");
+    }
+
+    #[test]
+    fn parked_numbering_avoids_foo_and_foo_slash_1_collisions_in_both_orders() {
+        let mut foo_first = ParkedNumbering::default();
+        let a = foo_first.allocate(b"foo");
+        let b = foo_first.allocate(b"foo/1");
+        assert_eq!(a.branch, b"parked:foo:1");
+        assert_eq!(a.git_ref, b"refs/sor/parked/foo/1");
+        assert_eq!(b.branch, b"parked:foo/1:1");
+        assert_eq!(b.git_ref, b"refs/sor/parked/foo%2F1/1");
+        assert!(!ref_paths_collide(&a.git_ref, &b.git_ref));
+
+        let mut nested_first = ParkedNumbering::default();
+        let c = nested_first.allocate(b"foo/1");
+        let d = nested_first.allocate(b"foo");
+        assert_eq!(c.branch, b"parked:foo/1:1");
+        assert_eq!(c.git_ref, b"refs/sor/parked/foo%2F1/1");
+        assert_eq!(d.branch, b"parked:foo:1");
+        assert_eq!(d.git_ref, b"refs/sor/parked/foo/1");
+        assert!(!ref_paths_collide(&c.git_ref, &d.git_ref));
+    }
+
+    #[test]
+    fn parked_numbering_skips_slots_colliding_with_legacy_unencoded_refs() {
+        let mut numbering = ParkedNumbering::default();
+        numbering.observe_ref(b"refs/sor/parked/foo/1/1");
+        numbering.observe_ref(b"refs/sor/parked/foo/2/9");
+        let allocated = numbering.allocate(b"foo");
+        assert_eq!(allocated.branch, b"parked:foo:3");
+        assert_eq!(allocated.git_ref, b"refs/sor/parked/foo/3");
+
+        let nested = numbering.allocate(b"foo/1");
+        assert_eq!(nested.branch, b"parked:foo/1:1");
+        assert_eq!(nested.git_ref, b"refs/sor/parked/foo%2F1/1");
     }
 
     #[test]
