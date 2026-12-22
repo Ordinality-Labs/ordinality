@@ -652,7 +652,7 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rec_codec::testenc as e;
+    use pqvcs_wire_test_support::rec_codec as e;
 
     // Feature: m4-server-core, Property AT-13/AT-C11: policy/v1 positive and single-field negatives
 

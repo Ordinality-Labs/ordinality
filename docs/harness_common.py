@@ -260,7 +260,12 @@ def build_base_env(
     return env
 
 
-def resolve_ord(ord_bin: str, *, missing_code: str) -> str:
+def resolve_ord(
+    ord_bin: str,
+    *,
+    missing_code: str,
+    next_action: str = "build ord or pass --ord /path/to/ord",
+) -> str:
     candidate = Path(ord_bin)
     if candidate.is_file():
         return str(candidate.resolve())
@@ -271,7 +276,7 @@ def resolve_ord(ord_bin: str, *, missing_code: str) -> str:
         missing_code,
         "ord",
         f"ord binary not found: {ord_bin}",
-        "build ord or pass --ord /path/to/ord",
+        next_action,
     )
     raise AssertionError("unreachable")
 

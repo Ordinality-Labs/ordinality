@@ -8,7 +8,6 @@
 //! and the marker is removed only when the export and index update are done.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -29,12 +28,12 @@ use pqvcs_kernel::KernelError;
 use super::attributes::Attributes;
 use super::binary::Git;
 use super::config::{self, GitConfig};
-use super::convert::{self, Smudged};
-use super::drift::branch_for_ref;
+use super::convert::{self, AttributeScratch, Smudged};
+use super::drift::{branch_for_ref, tag_for_ref};
 use super::export::ExportReport;
 use super::index::{self, CaptureOutcome, MarkOutcome, PendingReset, ResetOutcome, ResetTarget};
 use super::mapping::Mapping;
-use super::objects::{parse_tree, CatFile};
+use super::objects::{parse_tree, CatFile, GitTreeEntry};
 use super::refs::{self, GitState, HeadUpdate, RefError, RefUpdate};
 use super::MAX_EXPORT_MARKER_BYTES;
 use crate::display::escape;
@@ -44,6 +43,7 @@ use crate::repo::{flush_dir, Repo};
 use crate::wc::checkout::RESCUE_DESCRIPTION;
 use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::state::{PathState, WcState};
+use crate::wc::tree::TreeBudget;
 use crate::CliError;
 
 /// The marker's file name in `.sor/git` (Requirement 13.2).
@@ -946,17 +946,12 @@ fn join_path(path: &[u8], name: &[u8]) -> Vec<u8> {
     out
 }
 
-#[cfg(unix)]
-fn git_path(path: &[u8]) -> Result<&OsStr, CliError> {
-    use std::os::unix::ffi::OsStrExt;
-    Ok(OsStr::from_bytes(path))
-}
-
-#[cfg(not(unix))]
-fn git_path(path: &[u8]) -> Result<&OsStr, CliError> {
-    std::str::from_utf8(path)
-        .map(OsStr::new)
-        .map_err(|_| CliError::GitData("path for Git smudge conversion is not representable"))
+struct RescueFrame {
+    parent_name: Option<Vec<u8>>,
+    prefix: Vec<u8>,
+    depth: usize,
+    entries: std::vec::IntoIter<GitTreeEntry>,
+    converted: Vec<TreeEntry>,
 }
 
 struct RescueTreeImporter<'a> {
@@ -964,7 +959,9 @@ struct RescueTreeImporter<'a> {
     git: &'a Git,
     cfg: &'a GitConfig,
     attrs: &'a Attributes,
-    reader: CatFile,
+    reader: &'a mut CatFile,
+    scratch: AttributeScratch,
+    warnings: Vec<String>,
 }
 
 impl RescueTreeImporter<'_> {
@@ -978,74 +975,149 @@ impl RescueTreeImporter<'_> {
         }
     }
 
-    fn tree(&mut self, id: &GitId, prefix: &[u8]) -> Result<ObjectId, CliError> {
+    fn enter_directory(
+        &mut self,
+        budget: &mut TreeBudget,
+        parent_name: Option<Vec<u8>>,
+        id: &GitId,
+        prefix: Vec<u8>,
+        depth: usize,
+    ) -> Result<RescueFrame, CliError> {
         let body = self.object(id, GitObjectType::Tree)?;
         let entries = parse_tree(self.cfg.object_format, &body)?;
-        let mut converted = Vec::new();
-        for entry in entries {
-            if check_entry_name(&entry.name).is_err() || is_hfs_repository_alias(&entry.name) {
-                return Err(CliError::GitData(
-                    "staged Git index holds a path ord cannot represent",
-                ));
+        budget.enter_raw(
+            depth,
+            prefix.len(),
+            entries.iter().map(|entry| entry.name.len()),
+        )?;
+        Ok(RescueFrame {
+            parent_name,
+            prefix,
+            depth,
+            entries: entries.into_iter(),
+            converted: Vec::new(),
+        })
+    }
+
+    fn tree(&mut self, id: &GitId, prefix: &[u8]) -> Result<ObjectId, CliError> {
+        let mut budget = TreeBudget::default();
+        let initial_depth = if prefix.is_empty() {
+            0
+        } else {
+            prefix.split(|&b| b == b'/').count()
+        };
+        let root = self.enter_directory(&mut budget, None, id, prefix.to_vec(), initial_depth)?;
+        let mut stack = vec![root];
+        loop {
+            let mut next_child = None;
+            {
+                let Some(frame) = stack.last_mut() else {
+                    return Err(CliError::GitData("empty staged Git tree rescue stack"));
+                };
+                for entry in frame.entries.by_ref() {
+                    let path = join_path(&frame.prefix, &entry.name);
+                    let valid_name = check_entry_name(&entry.name).is_ok()
+                        && !is_hfs_repository_alias(&entry.name);
+                    let supported_mode = matches!(
+                        entry.mode,
+                        0o040000 | 0o100644 | 0o100664 | 0o100755 | 0o120000 | 0o160000
+                    );
+                    if !valid_name || !supported_mode {
+                        self.warnings.push(format!(
+                            "skipped staged Git path '{}' that ord cannot represent during index rescue",
+                            escape(&path)
+                        ));
+                        continue;
+                    }
+                    if entry.mode == 0o040000 {
+                        next_child =
+                            Some((entry.name, entry.id, path, frame.depth.saturating_add(1)));
+                        break;
+                    }
+                    let converted_entry = match entry.mode {
+                        0o160000 => {
+                            let link = GitLink {
+                                id: entry.id.clone(),
+                            };
+                            let target = store(self.repo, &link)?;
+                            TreeEntry {
+                                name: entry.name,
+                                kind: EntryKind::Submodule,
+                                target,
+                            }
+                        }
+                        0o120000 => {
+                            let blob = self.object(&entry.id, GitObjectType::Blob)?;
+                            TreeEntry {
+                                name: entry.name,
+                                kind: EntryKind::Symlink,
+                                target: store_blob(self.repo.store(), &blob)?,
+                            }
+                        }
+                        0o100644 | 0o100664 | 0o100755 => {
+                            let blob = self.object(&entry.id, GitObjectType::Blob)?;
+                            let attrs = self.attrs.for_path(&path)?;
+                            let bytes = match convert::smudge(&attrs, self.cfg, &blob)? {
+                                Smudged::Bytes(bytes) => bytes,
+                                Smudged::AskGit => convert::smudge_with_attributes(
+                                    self.git,
+                                    &mut self.scratch,
+                                    self.attrs,
+                                    &path,
+                                    &entry.id,
+                                )?,
+                            };
+                            let kind = if entry.mode == 0o100755 {
+                                EntryKind::Executable
+                            } else {
+                                EntryKind::File
+                            };
+                            TreeEntry {
+                                name: entry.name,
+                                kind,
+                                target: store_file(
+                                    self.repo.store(),
+                                    self.repo.config().hash,
+                                    &bytes,
+                                    &ChunkerParams::default(),
+                                )?,
+                            }
+                        }
+                        _ => unreachable!("mode checked above"),
+                    };
+                    frame.converted.push(converted_entry);
+                }
             }
-            let path = join_path(prefix, &entry.name);
-            let kind = entry.mode & 0o170000;
-            let converted_entry = if kind == 0o040000 {
-                let target = self.tree(&entry.id, &path)?;
-                TreeEntry {
-                    name: entry.name.clone(),
+            if let Some((name, child_id, child_path, child_depth)) = next_child {
+                let child = self.enter_directory(
+                    &mut budget,
+                    Some(name),
+                    &child_id,
+                    child_path,
+                    child_depth,
+                )?;
+                stack.push(child);
+                continue;
+            }
+            let Some(mut frame) = stack.pop() else {
+                return Err(CliError::GitData("empty staged Git tree rescue stack"));
+            };
+            frame.converted.sort_by(|a, b| a.name.cmp(&b.name));
+            let tree = Tree::new(frame.converted)?;
+            let target = store(self.repo, &tree)?;
+            if let Some(parent) = stack.last_mut() {
+                let name = frame
+                    .parent_name
+                    .ok_or(CliError::GitData("missing rescued directory name"))?;
+                parent.converted.push(TreeEntry {
+                    name,
                     kind: EntryKind::Directory,
                     target,
-                }
-            } else if kind == 0o160000 {
-                let link = GitLink {
-                    id: entry.id.clone(),
-                };
-                let target = store(self.repo, &link)?;
-                TreeEntry {
-                    name: entry.name.clone(),
-                    kind: EntryKind::Submodule,
-                    target,
-                }
-            } else if matches!(kind, 0o100000 | 0o120000) {
-                let blob = self.object(&entry.id, GitObjectType::Blob)?;
-                let (kind, target) = if kind == 0o120000 {
-                    (EntryKind::Symlink, store_blob(self.repo.store(), &blob)?)
-                } else {
-                    let attrs = self.attrs.for_path(&path)?;
-                    let bytes = match convert::smudge(&attrs, self.cfg, &blob)? {
-                        Smudged::Bytes(bytes) => bytes,
-                        Smudged::AskGit => {
-                            convert::smudge_with_git(self.git, git_path(&path)?, &entry.id)?
-                        }
-                    };
-                    let kind = if entry.mode == 0o100755 {
-                        EntryKind::Executable
-                    } else {
-                        EntryKind::File
-                    };
-                    (
-                        kind,
-                        store_file(
-                            self.repo.store(),
-                            self.repo.config().hash,
-                            &bytes,
-                            &ChunkerParams::default(),
-                        )?,
-                    )
-                };
-                TreeEntry {
-                    name: entry.name.clone(),
-                    kind,
-                    target,
-                }
+                });
             } else {
-                return Err(CliError::GitData("unsupported mode in staged Git tree"));
-            };
-            converted.push(converted_entry);
+                return Ok(target);
+            }
         }
-        let tree = Tree::new(converted)?;
-        store(self.repo, &tree)
     }
 }
 
@@ -1104,17 +1176,21 @@ fn ensure_rescue(
         record_rescue_operation(repo, idx, signer, &rescue.revision)?;
     }
 
-    let view = current_view(repo, idx)?;
-    let working: Change = load(repo, &view.working_copy)?;
-    let attrs = Attributes::from_tree(repo, &working.tree, cfg)?;
+    let mut reader = CatFile::start_without_replacements(git)?;
+    let attrs = Attributes::from_git_tree(repo, &mut reader, staged_tree, cfg)?;
     let mut importer = RescueTreeImporter {
         repo,
         git,
         cfg,
         attrs: &attrs,
-        reader: CatFile::start_without_replacements(git)?,
+        reader: &mut reader,
+        scratch: AttributeScratch::new(repo, cfg),
+        warnings: Vec::new(),
     };
     let tree = importer.tree(staged_tree, b"")?;
+    for warning in &importer.warnings {
+        print_warning(warning);
+    }
     let parent = rescue_parent(repo.store(), idx)?;
     let change = Change {
         id: ChangeId::random()?,
@@ -1205,7 +1281,7 @@ fn perform_index_update(
     let head_changed = old_commit != new_commit.as_ref();
 
     let head_still_matches = || -> Result<bool, CliError> {
-        let current = refs::read_state(git.git_dir(), cfg, git)?;
+        let current = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
         let current_commit = head_commit(&current.head, &current.refs);
         Ok(current_commit == new_commit && (new_commit.is_some() || current.head == planned.head))
     };
@@ -1604,6 +1680,7 @@ fn copy_state(state: &GitState) -> GitState {
     GitState {
         head: state.head.clone(),
         refs: state.refs.clone(),
+        raw_tag_oids: state.raw_tag_oids.clone(),
     }
 }
 
@@ -1615,6 +1692,7 @@ fn state_from_sync(sync: &GitSyncRecord) -> GitState {
     GitState {
         head: sync.head.clone(),
         refs: sync.refs().iter().cloned().collect(),
+        raw_tag_oids: BTreeMap::new(),
     }
 }
 
@@ -1662,13 +1740,18 @@ fn apply_carried_deletions(
         if updates.iter().any(|update| update.name == *name) {
             continue;
         }
-        let Some(branch) = branch_for_ref(name) else {
-            continue;
-        };
-        if view.branch(&branch).is_some() {
+        if let Some(branch) = branch_for_ref(name) {
+            if view.branch(&branch).is_some() {
+                continue;
+            }
+        } else if let Some(tag) = tag_for_ref(name) {
+            if view.tag(&tag).is_some() {
+                continue;
+            }
+        } else {
             continue;
         }
-        let Some(old) = report.observed.refs.get(name).cloned() else {
+        let Some(old) = report.observed.raw_ref_oid(name).cloned() else {
             continue;
         };
         updates.push(RefUpdate {
@@ -1724,7 +1807,11 @@ fn marker_observed_state(marker: &Marker) -> Option<GitState> {
         .iter()
         .filter_map(|(name, id)| id.clone().map(|id| (name.clone(), id)))
         .collect();
-    Some(GitState { head, refs })
+    Some(GitState {
+        head,
+        refs,
+        raw_tag_oids: BTreeMap::new(),
+    })
 }
 
 fn planned_interference(planned: &GitSyncRecord, actual: &GitState) -> Interference {
@@ -2065,7 +2152,7 @@ fn export_once(
         &planned,
         &mut marker,
     )?;
-    let actual_state = refs::read_state(git.git_dir(), &cfg, &git)?;
+    let actual_state = refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?;
     let interference = planned_interference(&planned, &actual_state);
     let exported = record_export_operation(
         repo,
@@ -2992,10 +3079,12 @@ mod tests {
         let source = GitState {
             head: HeadState::Detached(before),
             refs: BTreeMap::from([(topic.clone(), topic_before.clone())]),
+            raw_tag_oids: BTreeMap::new(),
         };
         let actual = GitState {
             head: HeadState::Detached(exported),
             refs: BTreeMap::from([(topic.clone(), topic_now)]),
+            raw_tag_oids: BTreeMap::new(),
         };
         let interference = Interference {
             refs: BTreeSet::from([topic.clone()]),
@@ -3016,10 +3105,12 @@ mod tests {
         let source = GitState {
             head: HeadState::Attached(main.clone()),
             refs: BTreeMap::from([(main.clone(), before.clone())]),
+            raw_tag_oids: BTreeMap::new(),
         };
         let actual = GitState {
             head: HeadState::Detached(before.clone()),
             refs: BTreeMap::from([(main.clone(), exported)]),
+            raw_tag_oids: BTreeMap::new(),
         };
         let interference = Interference {
             refs: BTreeSet::new(),
@@ -5119,5 +5210,146 @@ mod tests {
             ));
             fs::remove_file(&path).unwrap();
         }
+    }
+
+    #[test]
+    fn foreign_staged_index_entry_is_skipped_with_warning_and_export_completes() {
+        let mut scratch = Scratch::new();
+        let root = scratch.fixture.repo.root().to_path_buf();
+        scratch.save_empty(1);
+        scratch.export().unwrap();
+
+        fs::write(root.join("staged.txt"), b"keep me\n").unwrap();
+        scratch.git(&["add", "staged.txt"]);
+        let blob = String::from_utf8(scratch.git(&["hash-object", "-w", "staged.txt"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+        // Stage an HFS repository alias path that ord cannot represent alongside a normal file.
+        let alias_cacheinfo = format!("100644,{blob},.git\u{200c}");
+        scratch.git(&["update-index", "--add", "--cacheinfo", &alias_cacheinfo]);
+
+        // Also verify RescueTreeImporter directly records a warning for both invalid names
+        // and unsupported modes without returning CliError::GitData.
+        let staged_tree_hex = String::from_utf8(scratch.git(&["write-tree"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+        let staged_tree =
+            GitId::new(ObjectFormat::Sha1, &hex::decode(&staged_tree_hex).unwrap()).unwrap();
+        let git = Git::find(&root).unwrap();
+        let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
+        let mut reader = CatFile::start_without_replacements(&git).unwrap();
+        let attrs =
+            Attributes::from_git_tree(&scratch.fixture.repo, &mut reader, &staged_tree, &cfg)
+                .unwrap();
+        let mut importer = RescueTreeImporter {
+            repo: &scratch.fixture.repo,
+            git: &git,
+            cfg: &cfg,
+            attrs: &attrs,
+            reader: &mut reader,
+            scratch: AttributeScratch::new(&scratch.fixture.repo, &cfg),
+            warnings: Vec::new(),
+        };
+        let direct_tree = importer.tree(&staged_tree, b"").unwrap();
+        assert_eq!(
+            importer.warnings.len(),
+            1,
+            "expected one warning for the skipped foreign path: {:?}",
+            importer.warnings
+        );
+        assert!(importer.warnings[0].contains("ord cannot represent"));
+        let direct_loaded: Tree = load(&scratch.fixture.repo, &direct_tree).unwrap();
+        assert!(direct_loaded.get(b"staged.txt").is_some());
+        assert!(direct_loaded.get(".git\u{200c}".as_bytes()).is_none());
+
+        // Now run the full export path (mirroring `ord save`) and verify the export marker
+        // is cleared, the representable file is rescued, and subsequent resume/status works.
+        scratch.save_empty(2);
+        scratch.export().unwrap();
+        assert!(
+            !marker_exists(&scratch.fixture.repo),
+            "export marker must not be stranded after rescuing a foreign index entry"
+        );
+        let rescues = rescue_operations(&scratch);
+        assert_eq!(rescues.len(), 1);
+        assert_eq!(
+            rescued_file(&scratch, &rescues[0], b"staged.txt"),
+            b"keep me\n"
+        );
+        let rescued_change: Change = load(&scratch.fixture.repo, &rescues[0]).unwrap();
+        let rescued_tree: Tree = load(&scratch.fixture.repo, &rescued_change.tree).unwrap();
+        assert!(rescued_tree.get(".git\u{200c}".as_bytes()).is_none());
+
+        // A subsequent resume (as run at the start of `ord status`) succeeds cleanly.
+        scratch.resume().unwrap();
+        assert!(!marker_exists(&scratch.fixture.repo));
+    }
+
+    #[test]
+    fn index_rescue_smudges_using_staged_gitattributes_instead_of_working_tree() {
+        let mut scratch = Scratch::new();
+        let root = scratch.fixture.repo.root().to_path_buf();
+        // Working tree starts with `.gitattributes` disabling text conversion and no `ident`.
+        let working_attrs = b"*.txt -text\n";
+        fs::write(root.join(".gitattributes"), working_attrs).unwrap();
+        scratch.git(&["add", ".gitattributes"]);
+        scratch.save_file(1, b".gitattributes", working_attrs);
+        scratch.export().unwrap();
+
+        // Stage a modified `.gitattributes` in `.git/index` enabling CRLF smudging and `ident`,
+        // while keeping the working tree's `.gitattributes` unchanged.
+        let staged_attrs = b"line.txt text eol=crlf\nnotes.txt ident\n";
+        let hash_stdin = |bytes: &[u8]| -> String {
+            let mut child = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["hash-object", "-w", "--stdin"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(bytes).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let staged_attrs_blob = hash_stdin(staged_attrs);
+        let line_blob = hash_stdin(b"one\ntwo\n");
+        let notes_blob = hash_stdin(b"$Id$\n");
+        scratch.git(&[
+            "update-index",
+            "--cacheinfo",
+            &format!("100644,{staged_attrs_blob},.gitattributes"),
+        ]);
+        scratch.git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{line_blob},line.txt"),
+        ]);
+        scratch.git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{notes_blob},notes.txt"),
+        ]);
+
+        // Advance ord without changing working-tree `.gitattributes`, triggering index rescue.
+        scratch.save_file(2, b".gitattributes", working_attrs);
+        scratch.export().unwrap();
+
+        let rescues = rescue_operations(&scratch);
+        assert_eq!(rescues.len(), 1, "staged index must be rescued");
+        assert_eq!(
+            rescued_file(&scratch, &rescues[0], b"line.txt"),
+            b"one\r\ntwo\r\n",
+            "rescued line.txt must be smudged with staged eol=crlf attributes"
+        );
+        assert_eq!(
+            rescued_file(&scratch, &rescues[0], b"notes.txt"),
+            format!("$Id: {notes_blob} $\n").into_bytes(),
+            "rescued notes.txt must be smudged with staged ident attributes via AttributeScratch"
+        );
     }
 }

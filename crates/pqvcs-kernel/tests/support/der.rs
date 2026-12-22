@@ -94,3 +94,10 @@ pub fn with_ecdsa(sig: &Signature, ecdsa: &[u8]) -> Signature {
 pub fn ecdsa_half(sig: &Signature) -> &[u8] {
     &sig.bytes()[MLDSA87_SIGNATURE_LEN..]
 }
+
+/// `sig` with its ECDSA half replaced by `(r, n − s)`.
+pub fn high_s(sig: &Signature) -> Signature {
+    let (r, s) = parse_der(ecdsa_half(sig));
+    let n = hex::decode(P384_N).unwrap();
+    with_ecdsa(sig, &der_sig(&r, &sub(&n, &s)))
+}

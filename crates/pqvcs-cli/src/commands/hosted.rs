@@ -73,7 +73,9 @@ const ALL_EVIDENCE: &[EvidenceClass] = &[
     EvidenceClass::ServiceAuditMetadata,
 ];
 
-/// `ord hosted` subcommands.
+/// Local-only enrollment pin, signed policy, and sync-gate management.
+///
+/// These subcommands manage local pins and policy state and never contact a remote host.
 #[derive(Debug, Subcommand)]
 pub enum HostedCommand {
     /// Preview the exact enrollment scope and pin digest without writing anything.

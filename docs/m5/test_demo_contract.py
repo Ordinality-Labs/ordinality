@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -209,7 +211,188 @@ class HarnessValidationTests(unittest.TestCase):
             self.assertEqual(env["GIT_AUTHOR_NAME"], "Ordinality Demo")
             self.assertEqual(env["GIT_AUTHOR_EMAIL"], "demo@ord.invalid")
 
+    def test_precheck_archive_dir_rejects_file_path_without_running_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            not_a_dir = Path(temp_name) / "existing-file"
+            not_a_dir.write_text("occupied\n", encoding="utf-8")
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with (
+                mock.patch.object(
+                    demo_contract,
+                    "run_contract_detailed",
+                    side_effect=AssertionError("run_contract_detailed should not be called"),
+                ),
+                contextlib.redirect_stdout(stdout),
+                contextlib.redirect_stderr(stderr),
+            ):
+                returncode = demo_contract.main(
+                    ["--mode", "self-test", "--json", "--archive-dir", str(not_a_dir)]
+                )
+            self.assertNotEqual(returncode, 0)
+            refusal = json.loads(stderr.getvalue())
+            self.assertEqual(refusal["schema"], demo_contract.RESULT_SCHEMA)
+            self.assertFalse(refusal["passed"])
+            self.assertEqual(refusal["code"], "ERR_M5_ARCHIVE_WRITE")
+
+    def test_precheck_archive_dir_does_not_create_dir_when_contract_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            archive = Path(temp_name) / "not-created"
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                returncode = demo_contract.main(
+                    ["--ord", "definitely-not-an-ord-binary", "--json", "--archive-dir", str(archive)]
+                )
+            self.assertNotEqual(returncode, 0)
+            self.assertFalse(archive.exists())
+            refusal = json.loads(stderr.getvalue())
+            self.assertEqual(refusal["code"], "ERR_M5_COMMAND_MISSING")
+            self.assertIn(
+                "cargo build --locked --release -p pqvcs-cli -p pqvcs-sign",
+                refusal["next_action"],
+            )
+
+    def test_select_ord_bin_prefers_release_over_debug(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            root = Path(temp_name)
+            release_bin = root / "target" / "release" / "ord"
+            debug_bin = root / "target" / "debug" / "ord"
+            release_bin.parent.mkdir(parents=True)
+            debug_bin.parent.mkdir(parents=True)
+            release_bin.write_text("", encoding="utf-8")
+            debug_bin.write_text("", encoding="utf-8")
+            selected = demo_contract.select_ord_bin(
+                None, env={}, is_windows=False, base_dir=root
+            )
+            self.assertEqual(selected, str(release_bin))
+
+    def test_select_ord_bin_falls_back_to_debug_when_release_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            root = Path(temp_name)
+            debug_bin = root / "target" / "debug" / "ord"
+            debug_bin.parent.mkdir(parents=True)
+            debug_bin.write_text("", encoding="utf-8")
+            selected = demo_contract.select_ord_bin(
+                None, env={}, is_windows=False, base_dir=root
+            )
+            self.assertEqual(selected, str(debug_bin))
+
+    def test_select_ord_bin_handles_windows_exe_candidates(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            root = Path(temp_name)
+            release_exe = root / "target" / "release" / "ord.exe"
+            debug_exe = root / "target" / "debug" / "ord.exe"
+            debug_exe.parent.mkdir(parents=True)
+            debug_exe.write_text("", encoding="utf-8")
+            self.assertEqual(
+                demo_contract.select_ord_bin(None, env={}, is_windows=True, base_dir=root),
+                str(debug_exe),
+            )
+            release_exe.parent.mkdir(parents=True)
+            release_exe.write_text("", encoding="utf-8")
+            self.assertEqual(
+                demo_contract.select_ord_bin(None, env={}, is_windows=True, base_dir=root),
+                str(release_exe),
+            )
+
+    def test_select_ord_bin_precedence_cli_over_env_over_autodetect(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            root = Path(temp_name)
+            release_bin = root / "target" / "release" / "ord"
+            release_bin.parent.mkdir(parents=True)
+            release_bin.write_text("", encoding="utf-8")
+            self.assertEqual(
+                demo_contract.select_ord_bin(
+                    "/explicit/ord",
+                    env={"ORD_BIN": "/env/ord"},
+                    is_windows=False,
+                    base_dir=root,
+                ),
+                "/explicit/ord",
+            )
+            self.assertEqual(
+                demo_contract.select_ord_bin(
+                    None,
+                    env={"ORD_BIN": "/env/ord"},
+                    is_windows=False,
+                    base_dir=root,
+                ),
+                "/env/ord",
+            )
+            self.assertEqual(
+                demo_contract.select_ord_bin(
+                    None,
+                    env={"ORD_BIN": ""},
+                    is_windows=False,
+                    base_dir=root,
+                ),
+                str(release_bin),
+            )
+
+    def test_render_human_fallback_includes_key_summary_fields(self) -> None:
+        summary = {
+            "production_evidence": True,
+            "proof_digest": "sha384:" + "0" * 96,
+            "negative_code": "ERR_ACW_SCOPE",
+            "offline_identical": True,
+            "elapsed_seconds": 1.25,
+            "time_budget_seconds": 300,
+            "steps": [{"step": 1, "name": "fresh repository and disposable key store", "status": "passed"}],
+        }
+        rendered = demo_contract.render_human(summary)
+        for required in (
+            "proof fingerprint (SHA-384 digest): sha384:",
+            "durable receipt: present",
+            "negative refusal: ERR_ACW_SCOPE",
+            "zero durable acceptance mutations: yes",
+            "zero Git publication mutations: yes",
+            "offline copied-bundle verification identical: true",
+        ):
+            self.assertIn(required, rendered)
+
+
 class HarnessArtifactTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._shared_temp = tempfile.TemporaryDirectory()
+        cls.shared_temp_name = cls._shared_temp.name
+        cls.shared_archive = Path(cls.shared_temp_name) / "archive"
+        cls.shared_proc = subprocess.run(
+            [
+                sys.executable,
+                str(RUNNER_PATH),
+                "--mode",
+                "self-test",
+                "--json",
+                "--archive-dir",
+                str(cls.shared_archive),
+            ],
+            cwd=REPO,
+            text=True,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        cls.shared_run: demo_contract.ContractRun | None = None
+        if cls.shared_proc.returncode == 0:
+            summary = json.loads(cls.shared_proc.stdout)
+            transcript = (cls.shared_archive / demo_contract.ARCHIVE_TRANSCRIPT_FILE).read_text(
+                encoding="utf-8"
+            )
+            cls.shared_run = demo_contract.ContractRun(summary, transcript)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._shared_temp.cleanup()
+
+    def _run_main(self, argv: list[str]) -> tuple[int, str, str]:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            returncode = demo_contract.main(argv)
+        return returncode, stdout.getvalue(), stderr.getvalue()
+
     def test_scripts_exist_and_reference_runner(self) -> None:
         shell = SH_PATH.read_text(encoding="utf-8")
         powershell = PS1_PATH.read_text(encoding="utf-8")
@@ -265,14 +448,7 @@ class HarnessArtifactTests(unittest.TestCase):
             self.assertIn(required, normalized)
 
     def test_self_test_mode_passes_and_is_not_product_evidence(self) -> None:
-        proc = subprocess.run(
-            [sys.executable, str(RUNNER_PATH), "--mode", "self-test", "--json"],
-            cwd=REPO,
-            text=True,
-            capture_output=True,
-            timeout=30,
-            check=False,
-        )
+        proc = self.shared_proc
         self.assertEqual(proc.returncode, 0, proc.stderr)
         result = json.loads(proc.stdout)
         self.assertEqual(result["schema"], demo_contract.RESULT_SCHEMA)
@@ -289,16 +465,11 @@ class HarnessArtifactTests(unittest.TestCase):
         self.assertLessEqual(result["elapsed_seconds"], demo_contract.TIME_BUDGET_SECONDS)
 
     def test_human_output_is_customer_ready_and_host_neutral(self) -> None:
-        proc = subprocess.run(
-            [sys.executable, str(RUNNER_PATH), "--mode", "self-test"],
-            cwd=REPO,
-            text=True,
-            capture_output=True,
-            timeout=30,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        output = proc.stdout
+        self.assertEqual(self.shared_proc.returncode, 0, self.shared_proc.stderr)
+        self.assertIsNotNone(self.shared_run)
+        with mock.patch.object(demo_contract, "run_contract_detailed", return_value=self.shared_run):
+            returncode, output, stderr = self._run_main(["--mode", "self-test"])
+        self.assertEqual(returncode, 0, stderr)
         for required in (
             "Ordinality Proof five-minute demand-test transcript",
             "Evidence mode: harness self-test rehearsal; not production evidence",
@@ -321,141 +492,93 @@ class HarnessArtifactTests(unittest.TestCase):
         self.assertNotIn("\r\n", output)
 
     def test_archive_mode_writes_summary_transcript_and_digests(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_name:
-            archive = Path(temp_name) / "archive"
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    str(RUNNER_PATH),
-                    "--mode",
-                    "self-test",
-                    "--json",
-                    "--archive-dir",
-                    str(archive),
-                ],
-                cwd=REPO,
-                text=True,
-                capture_output=True,
-                timeout=30,
-                check=False,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            stdout_summary = json.loads(proc.stdout)
-            summary_bytes = (archive / demo_contract.ARCHIVE_SUMMARY_FILE).read_bytes()
-            transcript_bytes = (archive / demo_contract.ARCHIVE_TRANSCRIPT_FILE).read_bytes()
-            digests_bytes = (archive / demo_contract.ARCHIVE_DIGESTS_FILE).read_bytes()
-            self.assertEqual(json.loads(summary_bytes), stdout_summary)
-            self.assertEqual(summary_bytes.decode("utf-8"), proc.stdout)
-            transcript = transcript_bytes.decode("utf-8")
-            for required in (
-                "Ordinality Proof five-minute demand-test transcript",
-                "Proof fingerprint (SHA-384 digest): " + stdout_summary["proof_digest"],
-                "Refusal: ERR_ACW_SCOPE at demo/out-of-scope.txt",
-                "Offline result identical to step 4: true",
-            ):
-                self.assertIn(required, transcript)
-            self.assertNotIn(temp_name, transcript)
-            self.assertNotIn(str(REPO), transcript)
-            digests = json.loads(digests_bytes)
-            self.assertEqual(digests["schema"], demo_contract.ARCHIVE_DIGESTS_SCHEMA)
-            self.assertEqual(digests["contract"], demo_contract.CONTRACT_SCHEMA)
-            self.assertEqual(digests["mode"], "self-test")
-            self.assertTrue(digests["passed"])
-            self.assertFalse(digests["production_evidence"])
-            self.assertEqual(digests["repository_id"], stdout_summary["initial_state"]["repository_id"])
-            self.assertEqual(
-                digests["authoritative_revision"],
-                stdout_summary["initial_state"]["authoritative_revision"],
-            )
-            self.assertEqual(
-                digests["authoritative_tree"],
-                stdout_summary["initial_state"]["authoritative_tree"],
-            )
-            self.assertEqual(digests["policy_digest"], stdout_summary["initial_state"]["policy_digest"])
-            self.assertEqual(digests["proof_digest"], stdout_summary["proof_digest"])
-            self.assertEqual(digests["capsule_digest"], stdout_summary["capsule_digest"])
-            self.assertEqual(digests["negative_code"], "ERR_ACW_SCOPE")
-            self.assertEqual(digests["zero_mutations"], stdout_summary["zero_mutations"])
-            self.assertEqual(
-                digests["summary_digest"],
-                "sha384:" + hashlib.sha384(summary_bytes).hexdigest(),
-            )
-            self.assertEqual(
-                digests["transcript_digest"],
-                "sha384:" + hashlib.sha384(transcript_bytes).hexdigest(),
-            )
-            for payload in (summary_bytes, transcript_bytes, digests_bytes):
-                self.assertNotIn(b"\r\n", payload)
-                self.assertTrue(payload.endswith(b"\n"))
+        proc = self.shared_proc
+        archive = self.shared_archive
+        temp_name = self.shared_temp_name
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        stdout_summary = json.loads(proc.stdout)
+        summary_bytes = (archive / demo_contract.ARCHIVE_SUMMARY_FILE).read_bytes()
+        transcript_bytes = (archive / demo_contract.ARCHIVE_TRANSCRIPT_FILE).read_bytes()
+        digests_bytes = (archive / demo_contract.ARCHIVE_DIGESTS_FILE).read_bytes()
+        self.assertEqual(json.loads(summary_bytes), stdout_summary)
+        self.assertEqual(summary_bytes.decode("utf-8"), proc.stdout)
+        transcript = transcript_bytes.decode("utf-8")
+        for required in (
+            "Ordinality Proof five-minute demand-test transcript",
+            "Proof fingerprint (SHA-384 digest): " + stdout_summary["proof_digest"],
+            "Refusal: ERR_ACW_SCOPE at demo/out-of-scope.txt",
+            "Offline result identical to step 4: true",
+        ):
+            self.assertIn(required, transcript)
+        self.assertNotIn(temp_name, transcript)
+        self.assertNotIn(str(REPO), transcript)
+        digests = json.loads(digests_bytes)
+        self.assertEqual(digests["schema"], demo_contract.ARCHIVE_DIGESTS_SCHEMA)
+        self.assertEqual(digests["contract"], demo_contract.CONTRACT_SCHEMA)
+        self.assertEqual(digests["mode"], "self-test")
+        self.assertTrue(digests["passed"])
+        self.assertFalse(digests["production_evidence"])
+        self.assertEqual(digests["repository_id"], stdout_summary["initial_state"]["repository_id"])
+        self.assertEqual(
+            digests["authoritative_revision"],
+            stdout_summary["initial_state"]["authoritative_revision"],
+        )
+        self.assertEqual(
+            digests["authoritative_tree"],
+            stdout_summary["initial_state"]["authoritative_tree"],
+        )
+        self.assertEqual(digests["policy_digest"], stdout_summary["initial_state"]["policy_digest"])
+        self.assertEqual(digests["proof_digest"], stdout_summary["proof_digest"])
+        self.assertEqual(digests["capsule_digest"], stdout_summary["capsule_digest"])
+        self.assertEqual(digests["negative_code"], "ERR_ACW_SCOPE")
+        self.assertEqual(digests["zero_mutations"], stdout_summary["zero_mutations"])
+        self.assertEqual(
+            digests["summary_digest"],
+            "sha384:" + hashlib.sha384(summary_bytes).hexdigest(),
+        )
+        self.assertEqual(
+            digests["transcript_digest"],
+            "sha384:" + hashlib.sha384(transcript_bytes).hexdigest(),
+        )
+        for payload in (summary_bytes, transcript_bytes, digests_bytes):
+            self.assertNotIn(b"\r\n", payload)
+            self.assertTrue(payload.endswith(b"\n"))
 
     def test_archive_human_output_is_exactly_the_archived_transcript(self) -> None:
+        self.assertEqual(self.shared_proc.returncode, 0, self.shared_proc.stderr)
+        self.assertIsNotNone(self.shared_run)
         with tempfile.TemporaryDirectory() as temp_name:
             archive = Path(temp_name) / "archive"
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    str(RUNNER_PATH),
-                    "--mode",
-                    "self-test",
-                    "--archive-dir",
-                    str(archive),
-                ],
-                cwd=REPO,
-                text=True,
-                capture_output=True,
-                timeout=30,
-                check=False,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
+            with mock.patch.object(demo_contract, "run_contract_detailed", return_value=self.shared_run):
+                returncode, stdout, stderr = self._run_main(
+                    ["--mode", "self-test", "--archive-dir", str(archive)]
+                )
+            self.assertEqual(returncode, 0, stderr)
             transcript = (archive / demo_contract.ARCHIVE_TRANSCRIPT_FILE).read_text(encoding="utf-8")
-            self.assertEqual(proc.stdout, transcript)
+            self.assertEqual(stdout, transcript)
 
     def test_archive_mode_refuses_to_overwrite_evidence(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_name:
-            archive = Path(temp_name) / "archive"
-            command = [
-                sys.executable,
-                str(RUNNER_PATH),
-                "--mode",
-                "self-test",
-                "--json",
-                "--archive-dir",
-                str(archive),
-            ]
-            first = subprocess.run(
-                command,
-                cwd=REPO,
-                text=True,
-                capture_output=True,
-                timeout=30,
-                check=False,
+        self.assertEqual(self.shared_proc.returncode, 0, self.shared_proc.stderr)
+        with mock.patch.object(
+            demo_contract,
+            "run_contract_detailed",
+            side_effect=AssertionError("run_contract_detailed should not be called"),
+        ):
+            returncode, _stdout, stderr = self._run_main(
+                ["--mode", "self-test", "--json", "--archive-dir", str(self.shared_archive)]
             )
-            self.assertEqual(first.returncode, 0, first.stderr)
-            second = subprocess.run(
-                command,
-                cwd=REPO,
-                text=True,
-                capture_output=True,
-                timeout=30,
-                check=False,
-            )
-            self.assertNotEqual(second.returncode, 0)
-            refusal = json.loads(second.stderr)
-            self.assertEqual(refusal["schema"], demo_contract.RESULT_SCHEMA)
-            self.assertFalse(refusal["passed"])
-            self.assertEqual(refusal["code"], "ERR_M5_ARCHIVE_EXISTS")
+        self.assertNotEqual(returncode, 0)
+        refusal = json.loads(stderr)
+        self.assertEqual(refusal["schema"], demo_contract.RESULT_SCHEMA)
+        self.assertFalse(refusal["passed"])
+        self.assertEqual(refusal["code"], "ERR_M5_ARCHIVE_EXISTS")
 
     def test_missing_implementation_fails_closed_with_stable_code(self) -> None:
-        proc = subprocess.run(
-            [sys.executable, str(RUNNER_PATH), "--ord", "definitely-not-an-ord-binary", "--json"],
-            cwd=REPO,
-            text=True,
-            capture_output=True,
-            timeout=10,
-            check=False,
+        returncode, _stdout, stderr = self._run_main(
+            ["--ord", "definitely-not-an-ord-binary", "--json"]
         )
-        self.assertNotEqual(proc.returncode, 0)
-        result = json.loads(proc.stderr)
+        self.assertNotEqual(returncode, 0)
+        result = json.loads(stderr)
         self.assertEqual(result["schema"], demo_contract.RESULT_SCHEMA)
         self.assertFalse(result["passed"])
         self.assertEqual(result["code"], "ERR_M5_COMMAND_MISSING")
