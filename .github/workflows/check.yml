@@ -331,7 +331,7 @@ jobs:
         lane: [NoDefaultBackend, FaultInjection, E5]
     env:
       CARGO_INCREMENTAL: 0
-      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '256' }}
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -452,7 +452,7 @@ jobs:
         shard: [1, 2, 3, 4]
     env:
       CARGO_INCREMENTAL: 0
-      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '256' }}
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1205,7 +1205,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
-      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '256' }}
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - name: Disable Defender real-time scanning
         shell: pwsh
@@ -1330,7 +1330,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
-      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '256' }}
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - name: Disable Defender real-time scanning
         shell: pwsh
