@@ -242,11 +242,11 @@ fn collect_status(
             other_kind: summary.before.kind_name,
         });
     }
-    let tree_paths: Vec<Vec<u8>> = current_entries.keys().cloned().collect();
+    let tree_paths: Vec<&[u8]> = current_entries.keys().map(Vec::as_slice).collect();
     let portability = portability_warnings(repo.root(), &tree_paths)
         .into_iter()
         .map(|(path, problem)| PortabilityItem {
-            path,
+            path: path.to_vec(),
             reason: problem.reason(),
         })
         .collect();
