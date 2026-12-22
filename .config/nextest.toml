@@ -148,7 +148,7 @@ priority = 100
 # Start heavy non-sharded Git import tests early in their assigned shard so
 # they backfill the non-property slots instead of landing in the shard tail.
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(git::import::tests|cli_git_import)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(git::import::tests|cli_git_import|unit_git_import)::/)'
 priority = 80
 
 [[profile.ci-windows-shard.overrides]]

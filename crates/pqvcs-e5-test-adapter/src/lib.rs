@@ -22,7 +22,18 @@ use pqvcs_server_qualification::e5_test_inventory::{
     TestExecution, TestStatus, EXECUTION_SCHEMA_VERSION,
 };
 
-const PACKAGES: &[&str] = &["pqvcs-server-core", "pqvcs-server-qualification"];
+const PACKAGES: &[&str] = &[
+    "pqvcs-server-admission",
+    "pqvcs-server-concealment",
+    "pqvcs-server-core",
+    "pqvcs-server-foundation",
+    "pqvcs-server-governance",
+    "pqvcs-server-hosted",
+    "pqvcs-server-identity",
+    "pqvcs-server-ops",
+    "pqvcs-server-proofs",
+    "pqvcs-server-qualification",
+];
 
 fn is_expected_binary(binary: &str) -> bool {
     PACKAGES.iter().any(|package| {
@@ -571,46 +582,45 @@ mod tests {
         let cargo_args = strings(&["--features", "pqvcs-kernel/mldsa-context"]);
         let options = ExecutionOptions::default();
 
+        let mut expected_list = vec!["nextest", "list", "--locked"];
+        for package in PACKAGES {
+            expected_list.push("-p");
+            expected_list.push(package);
+        }
+        expected_list.extend([
+            "--ignore-default-filter",
+            "--message-format",
+            "json",
+            "--features",
+            "pqvcs-kernel/mldsa-context",
+        ]);
         assert_eq!(
             as_str_vec(&build_list_args(&options, &cargo_args)),
-            strings(&[
-                "nextest",
-                "list",
-                "--locked",
-                "-p",
-                "pqvcs-server-core",
-                "-p",
-                "pqvcs-server-qualification",
-                "--ignore-default-filter",
-                "--message-format",
-                "json",
-                "--features",
-                "pqvcs-kernel/mldsa-context",
-            ])
+            strings(&expected_list)
         );
+        let filter = package_filter();
+        let mut expected_run = vec!["nextest", "run", "--locked"];
+        for package in PACKAGES {
+            expected_run.push("-p");
+            expected_run.push(package);
+        }
+        expected_run.extend([
+            "--ignore-default-filter",
+            "-E",
+            filter.as_str(),
+            "--retries",
+            "0",
+            "--no-fail-fast",
+            "--message-format",
+            "libtest-json-plus",
+            "--message-format-version",
+            "0.1",
+            "--features",
+            "pqvcs-kernel/mldsa-context",
+        ]);
         assert_eq!(
             as_str_vec(&build_run_args(&options, &inventory, &cargo_args)),
-            strings(&[
-                "nextest",
-                "run",
-                "--locked",
-                "-p",
-                "pqvcs-server-core",
-                "-p",
-                "pqvcs-server-qualification",
-                "--ignore-default-filter",
-                "-E",
-                "package(pqvcs-server-core) | package(pqvcs-server-qualification)",
-                "--retries",
-                "0",
-                "--no-fail-fast",
-                "--message-format",
-                "libtest-json-plus",
-                "--message-format-version",
-                "0.1",
-                "--features",
-                "pqvcs-kernel/mldsa-context",
-            ])
+            strings(&expected_run)
         );
     }
 
@@ -627,29 +637,27 @@ mod tests {
         assert!(!list_args.contains(&"--profile".to_owned()));
         assert!(!list_args.contains(&"ci".to_owned()));
 
+        let filter = package_filter();
+        let mut expected_run = vec!["nextest", "run", "--locked", "--profile", "ci"];
+        for package in PACKAGES {
+            expected_run.push("-p");
+            expected_run.push(package);
+        }
+        expected_run.extend([
+            "--ignore-default-filter",
+            "-E",
+            filter.as_str(),
+            "--retries",
+            "0",
+            "--no-fail-fast",
+            "--message-format",
+            "libtest-json-plus",
+            "--message-format-version",
+            "0.1",
+        ]);
         assert_eq!(
             as_str_vec(&build_run_args(&options, &inventory, &[])),
-            strings(&[
-                "nextest",
-                "run",
-                "--locked",
-                "--profile",
-                "ci",
-                "-p",
-                "pqvcs-server-core",
-                "-p",
-                "pqvcs-server-qualification",
-                "--ignore-default-filter",
-                "-E",
-                "package(pqvcs-server-core) | package(pqvcs-server-qualification)",
-                "--retries",
-                "0",
-                "--no-fail-fast",
-                "--message-format",
-                "libtest-json-plus",
-                "--message-format-version",
-                "0.1",
-            ])
+            strings(&expected_run)
         );
     }
 
@@ -691,9 +699,7 @@ mod tests {
         let run_args = as_str_vec(&build_run_args(&options, &inventory, &[]));
         assert!(run_args.contains(&"--workspace".to_owned()));
         assert!(!run_args.contains(&"-p".to_owned()));
-        assert!(run_args.contains(
-            &"package(pqvcs-server-core) | package(pqvcs-server-qualification)".to_owned()
-        ));
+        assert!(run_args.contains(&package_filter()));
     }
 
     #[test]
@@ -722,7 +728,8 @@ mod tests {
         assert_eq!(
             filter,
             format!(
-                "(package(pqvcs-server-core) | package(pqvcs-server-qualification)) & ({})",
+                "({}) & ({})",
+                package_filter(),
                 expected_clauses.join(" | ")
             )
         );
@@ -735,30 +742,57 @@ mod tests {
         assert_eq!(run_args[filter_index + 1], filter);
     }
 
+    fn synthetic_list_json(extra_suite: Option<&str>, count_delta: usize) -> String {
+        let mut suites = Vec::new();
+        let mut total = 0usize;
+        if let Some(extra) = extra_suite {
+            suites.push(extra.to_owned());
+            total += 2;
+        }
+        for (idx, package) in PACKAGES.iter().enumerate() {
+            let testcases = if *package == "pqvcs-server-core" {
+                total += 2;
+                r#""agentrun::tests::kinds_roundtrip":{"ignored":false},"agentrun_boundary::tests::order_preimage_keeps_execution_order":{"ignored":false}"#.to_owned()
+            } else if *package == "pqvcs-server-qualification" {
+                total += 1;
+                r#""decoder_corpus::tests::at13_inventory_compiles_every_m4_decoder_target":{"ignored":false}"#.to_owned()
+            } else {
+                total += 1;
+                format!(r#""mod_{idx}::tests::smoke":{{"ignored":false}}"#)
+            };
+            suites.push(format!(
+                r#""{package}":{{"package-name":"{package}","testcases":{{{testcases}}}}}"#
+            ));
+        }
+        format!(
+            r#"{{"test-count":{},"rust-suites":{{{}}}}}"#,
+            total + count_delta,
+            suites.join(",")
+        )
+    }
+
     #[test]
     fn test_list_parser_extracts_exact_server_core_testcase_names() {
-        let input = r#"{"test-count":3,"rust-suites":{"pqvcs-server-core":{"package-name":"pqvcs-server-core","testcases":{"agentrun::tests::kinds_roundtrip":{"ignored":false},"agentrun_boundary::tests::order_preimage_keeps_execution_order":{"ignored":false}}},"pqvcs-server-qualification":{"package-name":"pqvcs-server-qualification","testcases":{"decoder_corpus::tests::at13_inventory_compiles_every_m4_decoder_target":{"ignored":false}}}}}"#;
-        assert_eq!(
-            parse_test_list(input).unwrap(),
-            vec![
-                "agentrun::tests::kinds_roundtrip",
-                "agentrun_boundary::tests::order_preimage_keeps_execution_order",
-                "decoder_corpus::tests::at13_inventory_compiles_every_m4_decoder_target",
-            ]
-        );
+        let input = synthetic_list_json(None, 0);
+        let parsed = parse_test_list(&input).unwrap();
+        assert!(parsed.contains(&"agentrun::tests::kinds_roundtrip".to_owned()));
+        assert!(parsed.contains(
+            &"agentrun_boundary::tests::order_preimage_keeps_execution_order".to_owned()
+        ));
+        assert!(parsed.contains(
+            &"decoder_corpus::tests::at13_inventory_compiles_every_m4_decoder_target".to_owned()
+        ));
+        assert_eq!(parsed.len(), PACKAGES.len() + 1);
     }
 
     #[test]
     fn test_list_parser_extracts_server_core_from_multi_package_workspace_listing() {
-        let input = r#"{"test-count":5,"rust-suites":{"pqvcs-kernel":{"package-name":"pqvcs-kernel","testcases":{"kernel::tests::alpha":{"ignored":false},"kernel::tests::beta":{"ignored":false}}},"pqvcs-server-core":{"package-name":"pqvcs-server-core","testcases":{"agentrun::tests::kinds_roundtrip":{"ignored":false},"agentrun_boundary::tests::order_preimage_keeps_execution_order":{"ignored":false}}},"pqvcs-server-qualification":{"package-name":"pqvcs-server-qualification","testcases":{"decoder_corpus::tests::at13_inventory_compiles_every_m4_decoder_target":{"ignored":false}}}}}"#;
-        assert_eq!(
-            parse_test_list(input).unwrap(),
-            vec![
-                "agentrun::tests::kinds_roundtrip",
-                "agentrun_boundary::tests::order_preimage_keeps_execution_order",
-                "decoder_corpus::tests::at13_inventory_compiles_every_m4_decoder_target",
-            ]
-        );
+        let extra = r#""pqvcs-kernel":{"package-name":"pqvcs-kernel","testcases":{"kernel::tests::alpha":{"ignored":false},"kernel::tests::beta":{"ignored":false}}}"#;
+        let input = synthetic_list_json(Some(extra), 0);
+        let parsed = parse_test_list(&input).unwrap();
+        assert!(parsed.contains(&"agentrun::tests::kinds_roundtrip".to_owned()));
+        assert!(!parsed.iter().any(|name| name.starts_with("kernel::")));
+        assert_eq!(parsed.len(), PACKAGES.len() + 1);
     }
 
     #[test]
@@ -771,10 +805,12 @@ mod tests {
         assert!(parse_test_list(missing_core).is_err());
         let empty_suites = r#"{"test-count":0,"rust-suites":{}}"#;
         assert!(parse_test_list(empty_suites).is_err());
-        let count_mismatch = r#"{"test-count":3,"rust-suites":{"x":{"package-name":"pqvcs-server-core","testcases":{"x::tests::y":{}}},"q":{"package-name":"pqvcs-server-qualification","testcases":{"q::tests::z":{}}}}}"#;
-        assert!(parse_test_list(count_mismatch).is_err());
-        let workspace_count_mismatch = r#"{"test-count":2,"rust-suites":{"other":{"package-name":"other","testcases":{"o::tests::a":{}}},"pqvcs-server-core":{"package-name":"pqvcs-server-core","testcases":{"x::tests::y":{}}},"pqvcs-server-qualification":{"package-name":"pqvcs-server-qualification","testcases":{"q::tests::z":{}}}}}"#;
-        assert!(parse_test_list(workspace_count_mismatch).is_err());
+        let count_mismatch = synthetic_list_json(None, 1);
+        assert!(parse_test_list(&count_mismatch).is_err());
+        let extra =
+            r#""other":{"package-name":"other","testcases":{"o::tests::a":{},"o::tests::b":{}}}"#;
+        let workspace_count_mismatch = synthetic_list_json(Some(extra), 1);
+        assert!(parse_test_list(&workspace_count_mismatch).is_err());
     }
 
     #[test]
