@@ -12,8 +12,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use pqvcs_kernel::history::ChangeId;
-
 use crate::display::escape;
 use crate::error::CliError;
 use crate::wc::merge;
@@ -54,7 +52,13 @@ impl TempMergeDir {
     fn create() -> Result<Self, CliError> {
         let base_tmp = std::env::temp_dir();
         for _ in 0..16u8 {
-            let nonce = ChangeId::random()?.render();
+            let mut nonce_bytes = [0u8; 16];
+            getrandom::fill(&mut nonce_bytes).map_err(|err| {
+                CliError::Resolve(format!(
+                    "could not generate random bytes for merge tool directory: {err}"
+                ))
+            })?;
+            let nonce = hex::encode(nonce_bytes);
             let dir_name = format!("ord-merge-{}-{nonce}", std::process::id());
             let candidate = base_tmp.join(dir_name);
             match create_private_dir(&candidate) {
@@ -725,5 +729,26 @@ mod tests {
             "Makefile.base"
         );
         assert_eq!(temp_file_name(None, "base", Some("rs")), "base.rs");
+    }
+
+    #[test]
+    fn temp_merge_dir_creates_distinct_directories_in_system_temp_and_cleans_up() {
+        let first = TempMergeDir::create().unwrap();
+        let second = TempMergeDir::create().unwrap();
+        assert_ne!(first.path(), second.path());
+        assert!(first.path().is_dir());
+        assert!(second.path().is_dir());
+        assert_eq!(first.path().parent(), Some(std::env::temp_dir().as_path()));
+        let first_path = first.path().to_path_buf();
+        let second_path = second.path().to_path_buf();
+        let prefix = format!("ord-merge-{}-", std::process::id());
+        let name = first_path.file_name().unwrap().to_str().unwrap();
+        let hex_part = name.strip_prefix(&prefix).unwrap();
+        assert_eq!(hex_part.len(), 32);
+        assert!(hex_part.bytes().all(|b| b.is_ascii_hexdigit()));
+        drop(first);
+        drop(second);
+        assert!(!first_path.exists());
+        assert!(!second_path.exists());
     }
 }

@@ -17,12 +17,12 @@ use pqvcs_hosted_service::recovery::{
     RecoveryCoordinator, RoutingPin, ServiceRecoveryError, MAX_RESTORE_RTO_MS,
 };
 use pqvcs_hosted_store::recovery::{RecoveryError, SafetyFloor, SafetyFloors};
-use pqvcs_server_core::hosted_incident::{
+use pqvcs_server_foundation::rec_codec::put_b;
+use pqvcs_server_ops::hosted_incident::{
     ChecklistItemStatus, IncidentRole, RecoveryApproval, RecoveryChecklistItem,
     RecoveryChecklistStep,
 };
-use pqvcs_server_core::hosted_operations::{AuditAction, AuditOutcome};
-use pqvcs_server_core::rec_codec::put_b;
+use pqvcs_server_ops::hosted_operations::{AuditAction, AuditOutcome};
 use serde_json::{json, Value};
 
 use super::common::{

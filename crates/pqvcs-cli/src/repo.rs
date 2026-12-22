@@ -19,6 +19,7 @@ use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::store::FsStore;
 
 use crate::error::CliError;
+use crate::temp_name;
 use crate::wc::portable::{NameFolding, Normalization};
 
 /// The repository directory's name (`Repo_Dir`).
@@ -37,8 +38,6 @@ const LOCK_WAIT: Duration = Duration::from_secs(30);
 const LOCK_POLL: Duration = Duration::from_millis(100);
 /// Test-only: the lock wait in milliseconds, in place of 30 seconds.
 pub const LOCK_WAIT_ENV: &str = "ORD_TEST_LOCK_WAIT_MS";
-/// Attempts at a fresh temporary directory name before `init` gives up.
-const INIT_TRIES: u32 = 16;
 
 /// How a command holds the repository lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -462,21 +461,8 @@ impl Repo {
 
 /// Creates a unique sibling temporary file in `.sor` for atomic config writes.
 fn make_config_temp(repo_dir: &Path) -> Result<(PathBuf, File), CliError> {
-    for _ in 0..INIT_TRIES {
-        let path = repo_dir.join(format!("config.tmp-{}", hex::encode(random16()?)));
-        match File::create_new(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io_err(&path, e)),
-        }
-    }
-    Err(io_err(
-        repo_dir,
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free temporary config file name",
-        ),
-    ))
+    temp_name::create_temp_file(repo_dir, |suffix| format!("config.tmp-{suffix}"))
+        .map_err(|(path, source)| io_err(&path, source))
 }
 
 fn check_layout_owner(
@@ -715,17 +701,14 @@ pub(crate) mod dir_flush_log {
 }
 
 /// Finds out whether names under `dir` are case-insensitive: creates
-/// `case-probe-<random lowercase letters>` there, looks up its uppercase form,
+/// `case-probe-<lowercase letters>` there, looks up its uppercase form,
 /// and removes it (Requirement 6.4).
 pub fn case_probe(dir: &Path) -> Result<bool, CliError> {
-    let letters: String = random16()?
-        .iter()
-        .map(|b| char::from(b'a'.wrapping_add(b.wrapping_rem(26))))
-        .collect();
-    let name = format!("case-probe-{letters}");
-    let path = dir.join(&name);
-    File::create_new(&path).map_err(|e| io_err(&path, e))?;
-    let upper = dir.join(name.to_uppercase());
+    let (path, file, letters) =
+        temp_name::create_temp_file_alpha(dir, |letters| format!("case-probe-{letters}"))
+            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+    drop(file);
+    let upper = dir.join(format!("case-probe-{letters}").to_uppercase());
     let found = match fs::symlink_metadata(&upper) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -742,12 +725,10 @@ pub fn case_probe(dir: &Path) -> Result<bool, CliError> {
 /// decomposition table excludes the CJK compatibility ideographs. Both probe
 /// files are removed (Requirement 6.4).
 pub fn normalization_probe(dir: &Path) -> Result<Normalization, CliError> {
-    let letters: String = random16()?
-        .iter()
-        .map(|b| char::from(b'a'.wrapping_add(b.wrapping_rem(26))))
-        .collect();
-    let path = dir.join(format!("norm-probe-{letters}-\u{e9}"));
-    File::create_new(&path).map_err(|e| io_err(&path, e))?;
+    let (path, file, letters) =
+        temp_name::create_temp_file_alpha(dir, |letters| format!("norm-probe-{letters}-\u{e9}"))
+            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+    drop(file);
     let decomposed = dir.join(format!("norm-probe-{letters}-e\u{301}"));
     let latin = match fs::symlink_metadata(&decomposed) {
         Ok(_) => Ok(true),
@@ -759,8 +740,10 @@ pub fn normalization_probe(dir: &Path) -> Result<Normalization, CliError> {
         return Ok(Normalization::None);
     }
 
-    let path = dir.join(format!("norm-probe-{letters}-\u{f900}"));
-    File::create_new(&path).map_err(|e| io_err(&path, e))?;
+    let (path, file, letters) =
+        temp_name::create_temp_file_alpha(dir, |letters| format!("norm-probe-{letters}-\u{f900}"))
+            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+    drop(file);
     let unified = dir.join(format!("norm-probe-{letters}-\u{8c48}"));
     let cjk = match fs::symlink_metadata(&unified) {
         Ok(_) => Ok(true),
@@ -804,23 +787,10 @@ fn unclaim(target: &Path) {
     let _ = fs::remove_dir(target);
 }
 
-/// Creates a new `.sor-init-<random>` directory in `root`, never reusing one.
+/// Creates a new `.sor-init-<suffix>` directory in `root`, never reusing one.
 fn make_init_dir(root: &Path) -> Result<PathBuf, CliError> {
-    for _ in 0..INIT_TRIES {
-        let path = root.join(format!("{INIT_PREFIX}{}", hex::encode(random16()?)));
-        match fs::create_dir(&path) {
-            Ok(()) => return Ok(path),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io_err(&path, e)),
-        }
-    }
-    Err(io_err(
-        root,
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free temporary directory name",
-        ),
-    ))
+    temp_name::create_temp_dir(root, |suffix| format!("{INIT_PREFIX}{suffix}"))
+        .map_err(|(path, source)| io_err(&path, source))
 }
 
 /// Builds and flushes the empty layout inside `temp`.
