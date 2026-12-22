@@ -128,7 +128,7 @@ fn render_status(
         None,
         EmptyDirs::Omit,
     )?;
-    let git = observe_git(repo, bridge)?;
+    let git = observe_git(repo, idx, bridge)?;
     let mut lazy_attrs = match &git {
         Some(GitObservation::Active { config, .. }) => {
             Some(LazyStatusAttributes::new(repo, &change.tree, config))
@@ -339,6 +339,7 @@ enum GitObservation {
 /// `bridge` when already populated during `prepare`.
 fn observe_git(
     repo: &Repo,
+    idx: &OpIndex,
     bridge: &mut BridgeContext,
 ) -> Result<Option<GitObservation>, CliError> {
     if !colocate::is_colocated(repo) {
@@ -368,7 +369,12 @@ fn observe_git(
     let state = match bridge.git_state() {
         Some(state) => state.clone(),
         None => {
-            let state = refs::read_state(git.git_dir(), &config, &git)?;
+            if bridge.mapping(idx).is_none() {
+                let loaded = crate::git::mapping::load(repo, idx)?;
+                bridge.set_mapping(idx, loaded);
+            }
+            let mapping = bridge.mapping(idx);
+            let state = refs::read_state_with_mapping(git.git_dir(), &config, &git, mapping)?;
             bridge.set_git_state(state.clone());
             state
         }

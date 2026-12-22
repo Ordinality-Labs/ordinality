@@ -89,6 +89,7 @@ fn raw_commit_encoding(
     fields.extend(revision.iter().cloned());
     fields.push(Field::U64(origin));
     fields.push(Field::List(foreign.iter().map(foreign_item).collect()));
+    fields.push(Field::List(Vec::new()));
     encode_record(spec::TAG_GIT_COMMIT, &fields)
 }
 
@@ -290,6 +291,7 @@ fn build_malformed(
                 &revision,
                 commit.origin.code(),
                 &foreign,
+                &[],
             ),
             DecoderKind::Commit,
         ),
@@ -316,6 +318,7 @@ fn build_malformed(
                     mode: u64::from(mode),
                     id: id.clone(),
                 }],
+                &[],
             ),
             DecoderKind::Commit,
         ),
@@ -330,6 +333,7 @@ fn build_malformed(
                     foreign_entry(&hi, mode, &ids.0),
                     foreign_entry(&lo, mode, &ids.1),
                 ],
+                &[],
             ),
             DecoderKind::Commit,
         ),
@@ -344,6 +348,7 @@ fn build_malformed(
                     foreign_entry(&lo, mode, &ids.0),
                     foreign_entry(&lo, mode, &ids.1),
                 ],
+                &[],
             ),
             DecoderKind::Commit,
         ),

@@ -1,6 +1,6 @@
 //! The relation between Git commits and ord revisions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitId, GitSyncRecord, ObjectFormat};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::ChangeId;
+use pqvcs_kernel::history::{Change, ChangeId};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::MAX_MAPPING_CACHE_BYTES;
+use super::{colocate, validate, MAX_MAPPING_CACHE_BYTES};
 use crate::ops::OpIndex;
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::CliError;
@@ -91,57 +91,100 @@ pub(crate) fn load_read_only(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliE
     load_inner(repo, idx, false)
 }
 
-/// Replays every `GitSyncRecord` and `GitCommitRecord` in `idx.git_syncs()` in
+/// Loads and validates the first `count` Git sync operations from `idx`.
+pub(crate) fn load_prefix(repo: &Repo, idx: &OpIndex, count: usize) -> Result<Mapping, CliError> {
+    let entries = idx.git_sync_entries();
+    let prefix = entries.get(..count.min(entries.len())).unwrap_or(entries);
+    let mut mapping = Mapping::empty();
+    let mut expected_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
+    let mut claims = HashMap::new();
+    replay_entries(
+        repo,
+        &mut mapping,
+        &mut expected_format,
+        &mut claims,
+        prefix,
+        0,
+        |_, _, _| Ok(()),
+        |_, _, _| Ok(()),
+    )?;
+    Ok(mapping)
+}
+
+/// Replays every `GitSyncRecord` and `GitCommitRecord` in `idx.git_sync_entries()` in
 /// a single pass, populating [`Mapping`] while invoking `on_commit` for each
 /// commit record and `on_sync` for each sync record (with the previous sync
 /// record, if any). Strictly read-only: never writes to `.sor/git/`.
 pub(crate) fn load_single_pass<FSync, FCommit>(
     repo: &Repo,
     idx: &OpIndex,
-    mut on_sync: FSync,
-    mut on_commit: FCommit,
+    on_sync: FSync,
+    on_commit: FCommit,
 ) -> Result<Mapping, CliError>
 where
     FSync: FnMut(usize, Option<&GitSyncRecord>, &GitSyncRecord) -> Result<(), CliError>,
     FCommit: FnMut(&GitSyncRecord, &ObjectId, &GitCommitRecord) -> Result<(), CliError>,
 {
     let mut mapping = Mapping::empty();
-    let store = repo.store();
-    for (sync_index, sync_id) in idx.git_syncs().iter().enumerate() {
-        let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
-        for commit_id in &sync.commits {
-            let bytes = store.get(commit_id)?;
-            let commit = GitCommitRecord::decode(&bytes).map_err(KernelError::from)?;
-            apply_commit(&mut mapping, commit_id, &commit)?;
-            on_commit(&sync, commit_id, &commit)?;
-        }
-        on_sync(sync_index, mapping.sync_point(), &sync)?;
-        mapping.sync_point = Some(sync);
-    }
+    let mut expected_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
+    let mut claims = HashMap::new();
+    replay_entries(
+        repo,
+        &mut mapping,
+        &mut expected_format,
+        &mut claims,
+        idx.git_sync_entries(),
+        0,
+        on_sync,
+        on_commit,
+    )?;
     Ok(mapping)
 }
 
 fn load_inner(repo: &Repo, idx: &OpIndex, allow_write: bool) -> Result<Mapping, CliError> {
-    let syncs = idx.git_syncs();
-    let Some(last_sync_id) = syncs.last() else {
+    let entries = idx.git_sync_entries();
+    let Some((_, last_sync_id)) = entries.last() else {
         return Ok(Mapping::empty());
     };
     let can_write = allow_write && repo.lock_mode() == LockMode::Write;
+    let config_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
 
     if let Some(cached) = read_cache(repo) {
-        if let Ok(cached_count) = usize::try_from(cached.sync_count) {
-            if cached_count == syncs.len() && last_sync_id == &cached.last_sync_id {
-                return Ok(cached.mapping);
-            }
-            if let Some(prev_idx) = cached_count.checked_sub(1) {
-                if let Some(tail) = syncs.get(cached_count..) {
-                    if !tail.is_empty() && syncs.get(prev_idx) == Some(&cached.last_sync_id) {
-                        let mut mapping = cached.mapping;
-                        replay_slice(repo, &mut mapping, tail)?;
-                        if can_write {
-                            write_cache(repo, syncs.len() as u64, last_sync_id, &mapping)?;
+        let format_matches_config = config_format.is_none_or(|fmt| {
+            cached
+                .mapping
+                .sync_point()
+                .is_some_and(|sync| sync.format == fmt)
+        });
+        if format_matches_config {
+            if let Ok(cached_count) = usize::try_from(cached.sync_count) {
+                if cached_count == entries.len() && last_sync_id == &cached.last_sync_id {
+                    return Ok(cached.mapping);
+                }
+                if let Some(prev_idx) = cached_count.checked_sub(1) {
+                    if let Some(tail) = entries.get(cached_count..) {
+                        if !tail.is_empty()
+                            && entries.get(prev_idx).map(|(_, id)| id) == Some(&cached.last_sync_id)
+                        {
+                            let mut mapping = cached.mapping;
+                            let mut expected_format = config_format
+                                .or_else(|| mapping.sync_point().map(|sync| sync.format));
+                            let mut claims = mapping.by_git.clone();
+                            replay_entries(
+                                repo,
+                                &mut mapping,
+                                &mut expected_format,
+                                &mut claims,
+                                tail,
+                                cached_count,
+                                |_, _, _| Ok(()),
+                                |_, _, _| Ok(()),
+                            )?;
+                            if can_write {
+                                write_cache(repo, entries.len() as u64, last_sync_id, &mapping)?;
+                            }
+                            return Ok(mapping);
                         }
-                        return Ok(mapping);
                     }
                 }
             }
@@ -149,41 +192,89 @@ fn load_inner(repo: &Repo, idx: &OpIndex, allow_write: bool) -> Result<Mapping, 
     }
 
     let mut mapping = Mapping::empty();
-    replay_slice(repo, &mut mapping, syncs)?;
+    let mut expected_format = config_format;
+    let mut claims = HashMap::new();
+    replay_entries(
+        repo,
+        &mut mapping,
+        &mut expected_format,
+        &mut claims,
+        entries,
+        0,
+        |_, _, _| Ok(()),
+        |_, _, _| Ok(()),
+    )?;
     if can_write {
-        write_cache(repo, syncs.len() as u64, last_sync_id, &mapping)?;
+        write_cache(repo, entries.len() as u64, last_sync_id, &mapping)?;
     }
     Ok(mapping)
 }
 
-fn replay_slice(repo: &Repo, mapping: &mut Mapping, syncs: &[ObjectId]) -> Result<(), CliError> {
+#[allow(clippy::too_many_arguments)]
+fn replay_entries<FSync, FCommit>(
+    repo: &Repo,
+    mapping: &mut Mapping,
+    expected_format: &mut Option<ObjectFormat>,
+    claims: &mut HashMap<GitId, ObjectId>,
+    entries: &[(u64, ObjectId)],
+    start_index: usize,
+    mut on_sync: FSync,
+    mut on_commit: FCommit,
+) -> Result<(), CliError>
+where
+    FSync: FnMut(usize, Option<&GitSyncRecord>, &GitSyncRecord) -> Result<(), CliError>,
+    FCommit: FnMut(&GitSyncRecord, &ObjectId, &GitCommitRecord) -> Result<(), CliError>,
+{
     let store = repo.store();
-    for sync_id in syncs {
+    for (offset, (op_type, sync_id)) in entries.iter().enumerate() {
         let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
+        validate::check_object_format(
+            expected_format,
+            sync.format,
+            format!("git sync record {}", sync_id.render()),
+        )
+        .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
+        let mut sync_git_ids = HashSet::new();
+        let mut decoded_commits = Vec::with_capacity(sync.commits.len());
         for commit_id in &sync.commits {
             let bytes = store.get(commit_id)?;
             let commit = GitCommitRecord::decode(&bytes).map_err(KernelError::from)?;
-            apply_commit(mapping, commit_id, &commit)?;
+            sync_git_ids.insert(commit.id.clone());
+            decoded_commits.push(commit);
         }
+        validate::validate_sync_revisions(*op_type, &sync, &decoded_commits)
+            .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
+        let expected_origin = validate::expected_origin(*op_type);
+        for (commit_id, commit) in sync.commits.iter().zip(&decoded_commits) {
+            let change =
+                Change::decode(&store.get(&commit.revision)?).map_err(KernelError::from)?;
+            let validated = validate::validate_commit_record(
+                commit_id,
+                commit,
+                expected_format,
+                expected_origin,
+                &change,
+                mapping,
+                claims,
+            )
+            .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
+            validate::validate_parent_order(
+                &validated.non_boundary_parents,
+                &sync_git_ids,
+                mapping,
+            )
+            .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
+            claims.insert(commit.id.clone(), commit.revision.clone());
+            mapping.add_commit(commit_id, commit);
+            on_commit(&sync, commit_id, commit)?;
+        }
+        on_sync(
+            start_index.saturating_add(offset),
+            mapping.sync_point(),
+            &sync,
+        )?;
         mapping.sync_point = Some(sync);
     }
-    Ok(())
-}
-
-fn apply_commit(
-    mapping: &mut Mapping,
-    commit_id: &ObjectId,
-    commit: &GitCommitRecord,
-) -> Result<(), CliError> {
-    if mapping
-        .revision_for_git(&commit.id)
-        .is_some_and(|revision| revision != &commit.revision)
-    {
-        return Err(CliError::GitData(
-            "a Git commit maps to multiple revisions in the operation log",
-        ));
-    }
-    mapping.add_commit(commit_id, commit);
     Ok(())
 }
 
@@ -450,12 +541,30 @@ mod tests {
             message: &str,
             origin: Origin,
         ) -> (GitId, ObjectId) {
-            let body = format!(
-                "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
-                 author Test <test@example.invalid> 0 +0000\n\
-                 committer Test <test@example.invalid> 0 +0000\n\n{message}\n"
-            )
-            .into_bytes();
+            store_commit_with_meta(f, revision, None, None, message, origin)
+        }
+
+        fn store_commit_with_meta(
+            f: &Fixture,
+            revision: &ObjectId,
+            parent: Option<&GitId>,
+            change_id: Option<ChangeId>,
+            message: &str,
+            origin: Origin,
+        ) -> (GitId, ObjectId) {
+            let mut body = String::from("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n");
+            if let Some(parent) = parent {
+                body.push_str(&format!("parent {}\n", hex::encode(parent.bytes())));
+            }
+            body.push_str(
+                "author Test <test@example.invalid> 0 +0000\n\
+                 committer Test <test@example.invalid> 0 +0000\n",
+            );
+            if let Some(change_id) = change_id {
+                body.push_str(&format!("sor-change {}\n", change_id.render()));
+            }
+            body.push_str(&format!("\n{message}\n"));
+            let body = body.into_bytes();
             let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
             let revision = revision.clone();
             let commit = GitCommitRecord::new(git.clone(), body, revision, origin, vec![]).unwrap();
@@ -573,14 +682,22 @@ mod tests {
             assert_eq!(m1_hit.sync_point(), Some(&sync1));
 
             // Append a second sync and verify incremental append updates the cache.
-            let rev2 = revision(&f.repo, ChangeId([12; 16]), Some(&rev1), b"rev2");
-            let (git2, rec2) = store_commit(&f, &rev2, "commit 2", Origin::Exported);
+            let change2 = ChangeId([12; 16]);
+            let rev2 = revision(&f.repo, change2, Some(&rev1), b"rev2");
+            let (git2, rec2) = store_commit_with_meta(
+                &f,
+                &rev2,
+                Some(&git1),
+                Some(change2),
+                "commit 2",
+                Origin::Exported,
+            );
             let sync2 = GitSyncRecord::new(
                 FORMAT,
                 HeadState::Detached(git2.clone()),
                 vec![],
                 vec![rec2.clone()],
-                vec![rev2.clone()],
+                vec![],
             )
             .unwrap();
             record_sync(&mut f, op_type::GIT_EXPORT, &view1, &sync2);
@@ -721,14 +838,22 @@ mod tests {
             let view1 = view(&wc, Some(&rev1));
             record_sync(&mut f, op_type::GIT_IMPORT, &view1, &sync1);
 
-            let rev2 = revision(&f.repo, ChangeId([42; 16]), Some(&rev1), b"rev2");
-            let (git2, rec2) = store_commit(&f, &rev2, "c2", Origin::Exported);
+            let change2 = ChangeId([42; 16]);
+            let rev2 = revision(&f.repo, change2, Some(&rev1), b"rev2");
+            let (git2, rec2) = store_commit_with_meta(
+                &f,
+                &rev2,
+                Some(&git1),
+                Some(change2),
+                "c2",
+                Origin::Exported,
+            );
             let sync2 = GitSyncRecord::new(
                 FORMAT,
                 HeadState::Detached(git2.clone()),
                 vec![],
                 vec![rec2],
-                vec![rev2.clone()],
+                vec![],
             )
             .unwrap();
             record_sync(&mut f, op_type::GIT_EXPORT, &view1, &sync2);

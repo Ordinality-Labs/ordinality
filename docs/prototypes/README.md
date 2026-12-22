@@ -7,9 +7,10 @@ Zero-clutter 1280px HTML prototypes for Ordinality, standardized on the flat Ord
 - High-contrast `#0F172A` ink and `#2151DA` primary accent
 - Post-migration `ord` CLI naming matching `crates/pqvcs-cli/src/main.rs` (`ord init`, `ord status`, `ord save`, `ord undo --run`, `ord log`, `ord proof verify`, `ord git sync`)
 
-## Marketing & Onboarding Screens
+## Home File-Diff Workbench & Onboarding Screens
 
-- `Home.html`, `HowItWorks.html`, `TryIt.html`: Static 1280px zero-clutter screens for landing, architecture walkthrough, and quickstart commands.
+- `Home.html` (`home-fixtures.js`, `home-workbench.js`): Coupled 1280px direct-manipulation workspace with Top Command Bar (`$ ord status --json`), 300px Working Copy with staging checkboxes, 940px inline unified diff with per-hunk `Stage Hunk` / `Revert Hunk` actions and live `ord` verb toolbar, and a clickable/scrubbable 1280px Action Graph & Timeline.
+- `HowItWorks.html`, `TryIt.html`: Static 1280px zero-clutter screens for architecture walkthrough and quickstart commands.
 
 ## Core Workflow Prototype Suite (`index.html`) — Covered Core Views (5/5)
 

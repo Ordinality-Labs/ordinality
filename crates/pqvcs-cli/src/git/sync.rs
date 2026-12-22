@@ -1232,7 +1232,7 @@ fn perform_index_update(
     let head_changed = old_commit != new_commit.as_ref();
 
     let head_still_matches = || -> Result<bool, CliError> {
-        let current = refs::read_state(git.git_dir(), cfg, git)?;
+        let current = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
         let current_commit = head_commit(&current.head, &current.refs);
         Ok(current_commit == new_commit && (new_commit.is_some() || current.head == planned.head))
     };
@@ -2103,7 +2103,7 @@ fn export_once(
         &planned,
         &mut marker,
     )?;
-    let actual_state = refs::read_state(git.git_dir(), &cfg, &git)?;
+    let actual_state = refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?;
     let interference = planned_interference(&planned, &actual_state);
     let exported = record_export_operation(
         repo,

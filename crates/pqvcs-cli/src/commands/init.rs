@@ -196,7 +196,16 @@ fn finish_snapshot(
     for warning in &report.warnings {
         write_warning(&warning.to_string());
     }
-    write_stdout("initialized ord repository\n")?;
+    let git_status = if !colocate {
+        "off (skipped with --no-git)"
+    } else if crate::git::colocate::is_colocated(&repo) {
+        "active"
+    } else {
+        "off (git unavailable)"
+    };
+    write_stdout(&format!(
+        "initialized ord repository\ngit colocation: {git_status}\nnext: ord status, ord save -m \"<message>\", ord verify\n"
+    ))?;
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
 }
 
