@@ -12,7 +12,6 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use super::save::id_prefix;
@@ -22,6 +21,7 @@ use crate::helpers::write_warning;
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
+use crate::temp_name;
 use crate::wc::scan;
 
 /// Arguments of `ord init`.
@@ -207,16 +207,8 @@ fn colocate_after_init(repo: &Repo) -> Result<(), CliError> {
 }
 
 fn make_staging_dir(root: &Path) -> Result<PathBuf, CliError> {
-    for _ in 0..16 {
-        let random = ChangeId::random()?;
-        let path = root.join(format!(".sor-init-{}", hex::encode(random.0)));
-        match fs::create_dir(&path) {
-            Ok(()) => return Ok(path),
-            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(io_error(&path, source)),
-        }
-    }
-    Err(KernelError::InvalidParams("no free temporary directory name").into())
+    temp_name::create_temp_dir(root, |suffix| format!(".sor-init-{suffix}"))
+        .map_err(|(path, source)| io_error(&path, source))
 }
 
 fn exists(path: &Path) -> Result<bool, CliError> {

@@ -392,11 +392,11 @@ fn setup_synthetic_scan(
     let new_rev_id = f.repo.store().put(&new_change.encode().unwrap()).unwrap();
     let new_view = View::new(new_rev_id.clone(), Vec::new()).unwrap();
     let new_view_id = f.repo.store().put(&new_view.encode().unwrap()).unwrap();
-    let scan = RevisionScan {
-        changed: Some((new_view, new_rev_id.clone())),
-        state: pqvcs_cli::wc::state::WcState::default(),
-        report: pqvcs_cli::wc::scan::SnapshotReport::default(),
-    };
+    let scan = RevisionScan::synthetic(
+        Some((new_view, new_rev_id.clone())),
+        pqvcs_cli::wc::state::WcState::default(),
+        pqvcs_cli::wc::scan::SnapshotReport::default(),
+    );
     (old_view_id, old_rev_id, scan, new_view_id, new_rev_id)
 }
 
