@@ -33,6 +33,8 @@ const INIT_PREFIX: &str = ".sor-init-";
 const FORMAT: u64 = 1;
 /// `max_new_file_size` when `ord init` writes the config (Requirement 6.2).
 pub const DEFAULT_MAX_NEW_FILE_SIZE: u64 = 1_048_576;
+/// `git_provenance_trailers` when `ord init` writes the config (opt-in, off by default).
+pub const DEFAULT_GIT_PROVENANCE_TRAILERS: bool = false;
 /// A config longer than this is refused unread: the real one is under 200 bytes.
 const MAX_CONFIG_LEN: u64 = 4096;
 /// Pre-sized buffer capacity for reading `config` (`MAX_CONFIG_LEN + 1`).
@@ -72,6 +74,10 @@ pub struct Config {
     pub normalization: Normalization,
     /// The size above which new untracked files are skipped; 0 means no limit.
     pub max_new_file_size: u64,
+    /// Whether newly exported Git commits append advisory `Ord-Signer` and
+    /// `Ord-Agent-Run` trailers. Configs written before the key existed lack
+    /// it; that reads as `false`.
+    pub git_provenance_trailers: bool,
     /// Optional default merge tool preset (`vimdiff`, `meld`, `kdiff3`, `code`,
     /// `smerge`, `opendiff`, `custom`, or `env`).
     pub mergetool: Option<String>,
@@ -91,7 +97,7 @@ impl Config {
             Profile::Strict => "strict",
         };
         let mut rendered = format!(
-            "format = {}\nrepository = {}\nhash = {}\nprofile = {}\ncase_insensitive = {}\nnormalization = {}\nmax_new_file_size = {}\n",
+            "format = {}\nrepository = {}\nhash = {}\nprofile = {}\ncase_insensitive = {}\nnormalization = {}\nmax_new_file_size = {}\ngit_provenance_trailers = {}\n",
             self.format,
             hex::encode(self.repository),
             self.hash.name(),
@@ -99,6 +105,7 @@ impl Config {
             self.case_insensitive,
             self.normalization.as_str(),
             self.max_new_file_size,
+            self.git_provenance_trailers,
         );
         if let Some(mergetool) = &self.mergetool {
             rendered.push_str("mergetool = ");
@@ -143,6 +150,7 @@ impl Config {
         let mut case_insensitive = None;
         let mut normalization = None;
         let mut max_new_file_size = None;
+        let mut git_provenance_trailers = None;
         let mut mergetool = None;
         let mut pre_save_hook = None;
         let mut git_pre_commit_hook = None;
@@ -182,6 +190,9 @@ impl Config {
                 "max_new_file_size" => max_new_file_size
                     .replace(parse_size(value).ok_or_else(invalid)?)
                     .is_some(),
+                "git_provenance_trailers" => git_provenance_trailers
+                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
+                    .is_some(),
                 "mergetool" => mergetool
                     .replace(
                         crate::commands::mergetool::is_valid_tool_selector(value)
@@ -210,6 +221,8 @@ impl Config {
             case_insensitive: case_insensitive.ok_or_else(|| missing("case_insensitive"))?,
             normalization: normalization.unwrap_or_default(),
             max_new_file_size: max_new_file_size.ok_or_else(|| missing("max_new_file_size"))?,
+            git_provenance_trailers: git_provenance_trailers
+                .unwrap_or(DEFAULT_GIT_PROVENANCE_TRAILERS),
             mergetool,
             pre_save_hook,
             git_pre_commit_hook: git_pre_commit_hook.unwrap_or(false),
@@ -1197,6 +1210,7 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
         case_insensitive: case_probe(temp)?,
         normalization: normalization_probe(temp)?,
         max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+        git_provenance_trailers: DEFAULT_GIT_PROVENANCE_TRAILERS,
         mergetool: None,
         pre_save_hook: None,
         git_pre_commit_hook: false,

@@ -1,9 +1,7 @@
 //! `ord status` (Requirements 8.11, 10.8, 11.4).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
-use std::io::{self, Write};
-use std::path::PathBuf;
 
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -18,6 +16,7 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use super::integrate::load_change;
+use super::log::{prefix, print};
 use super::{BridgeContext, RunContext};
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
@@ -31,14 +30,12 @@ use crate::helpers::{load_view, write_warning};
 use crate::keys::{current_signer, ensure_key_store_outside_repo};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
+use crate::term::{shortest_unique_prefixes, Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
 use crate::wc::conflict;
 use crate::wc::portable::portability_warnings;
 use crate::wc::scan::{self, Warning};
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{flatten, EmptyDirs};
-
-const REVISION_PREFIX_CHARS: usize = 12;
-const CHANGE_PREFIX_CHARS: usize = 8;
 
 /// Snapshots the working copy and shows what changed.
 pub fn status(ctx: &RunContext) -> Result<(), CliError> {
@@ -78,8 +75,14 @@ pub fn status(ctx: &RunContext) -> Result<(), CliError> {
         if bridge.wc_state().is_none() {
             bridge.set_wc_state(WcState::load(&repo)?);
         }
-        let text = render_status(&repo, &idx, &report, &mut bridge)?;
-        write_stdout(&text)?;
+        let text = render_status(
+            &repo,
+            &idx,
+            &report,
+            &mut bridge,
+            ctx.presentation().style(),
+        )?;
+        print(&text)?;
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
     })();
     if let Err(source) = result {
@@ -99,16 +102,17 @@ fn render_status(
     idx: &OpIndex,
     report: &scan::SnapshotReport,
     bridge: &mut BridgeContext,
+    style: Style,
 ) -> Result<String, CliError> {
     let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "status needs the init operation first",
     ))?;
     let view = load_view(repo.store(), view_id)?;
-    let change = load_change(repo, &view.working_copy)?;
+    let change = load_change(repo.store(), &view.working_copy)?;
     let current_tree = load_tree(repo, &change.tree)?;
     let (parent_revision, parent_tree) = match change.parents.first() {
         Some(parent) => {
-            let parent_change = load_change(repo, parent)?;
+            let parent_change = load_change(repo.store(), parent)?;
             (Some(parent.clone()), load_tree(repo, &parent_change.tree)?)
         }
         None => (None, Tree::empty()),
@@ -151,33 +155,85 @@ fn render_status(
         .collect();
     let tree_paths: Vec<&[u8]> = current_entries.keys().map(Vec::as_slice).collect();
     let portable = portability_warnings(repo.root(), &tree_paths);
-    let rescues = rescue_lines(repo, idx)?;
+    let rescues = rescue_entries(repo, idx)?;
+
+    let wc_change_full = change.id.render();
+    let mut visible_changes: Vec<&str> = vec![wc_change_full.as_str()];
+    for (_, rescue_id) in &rescues {
+        visible_changes.push(rescue_id.as_str());
+    }
+    let change_unique = shortest_unique_prefixes(visible_changes, MIN_UNIQUE_PREFIX);
+
+    let parent_hex = parent_revision
+        .as_ref()
+        .map(|parent| hex::encode(parent.digest()));
+    let parked_hexes: Vec<String> = view
+        .branches()
+        .iter()
+        .filter(|(name, _)| name.starts_with(b"parked:"))
+        .map(|(_, rev)| hex::encode(rev.digest()))
+        .collect();
+    let mut visible_revs: Vec<&str> = Vec::new();
+    if let Some(ref hex_id) = parent_hex {
+        visible_revs.push(hex_id.as_str());
+    }
+    for hex_id in &parked_hexes {
+        visible_revs.push(hex_id.as_str());
+    }
+    let rev_unique = shortest_unique_prefixes(visible_revs, MIN_UNIQUE_PREFIX);
 
     let mut out = String::new();
+    let wc_u = change_unique
+        .get(&wc_change_full)
+        .copied()
+        .unwrap_or(MIN_UNIQUE_PREFIX);
     line(
         &mut out,
-        &format!("working copy: {}", change_prefix(&change.id)),
+        &format!(
+            "{} {}",
+            style.header("working copy:"),
+            style.format_unique_prefix(
+                prefix(&wc_change_full, CHANGE_PREFIX),
+                wc_u,
+                Style::change_id_unique,
+            )
+        ),
     );
     line(
         &mut out,
-        &match parent_revision {
-            Some(parent) => format!("parent: {}", revision_prefix(&parent)),
-            None => "parent: none".to_owned(),
+        &match (&parent_revision, &parent_hex) {
+            (Some(parent), Some(hex_id)) => {
+                let rev_u = rev_unique.get(hex_id).copied().unwrap_or(MIN_UNIQUE_PREFIX);
+                format!(
+                    "{} {}:{}",
+                    style.header("parent:"),
+                    parent.alg().name(),
+                    style.format_unique_prefix(
+                        prefix(hex_id, HEX_PREFIX),
+                        rev_u,
+                        Style::revision_id_unique,
+                    )
+                )
+            }
+            _ => format!("{} {}", style.header("parent:"), style.dim("none")),
         },
     );
     if let Some(observation) = &git {
-        render_git_section(&mut out, observation, &view);
+        render_git_section(&mut out, observation, &view, &rev_unique, style);
     }
     if changes.is_empty() {
-        line(&mut out, "changes: none");
+        line(
+            &mut out,
+            &format!("{} {}", style.header("changes:"), style.dim("none")),
+        );
     } else {
-        line(&mut out, "changes:");
+        line(&mut out, &style.header("changes:"));
         for change in &changes {
-            line(&mut out, &change.render());
+            line(&mut out, &change.render(style));
         }
     }
     if !conflicts.is_empty() {
-        line(&mut out, "conflicts:");
+        line(&mut out, &style.conflict("conflicts:"));
         for (path, entry) in conflicts {
             let conflict = MultiConflict::decode_any(&repo.store().get(&entry.target)?)
                 .map_err(KernelError::from)?;
@@ -191,7 +247,7 @@ fn render_status(
                     &mut out,
                     &format!(
                         "  {} ({kind_desc}; {} sides, {} bases)",
-                        escape(path),
+                        style.conflict(&escape(path)),
                         summary.adds.len(),
                         summary.bases.len(),
                     ),
@@ -202,7 +258,7 @@ fn render_status(
                     &mut out,
                     &format!(
                         "  {} ({kind_desc}; {cur_label}: {}, {base_label}: {}, {oth_label}: {})",
-                        escape(path),
+                        style.conflict(&escape(path)),
                         summary.current.kind_name,
                         summary.after.kind_name,
                         summary.before.kind_name,
@@ -212,7 +268,12 @@ fn render_status(
         }
         line(
             &mut out,
-            "  hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve",
+            &format!(
+                "  {}",
+                style.dim(
+                    "hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve"
+                )
+            ),
         );
     }
     let unmaterialized = state
@@ -224,7 +285,7 @@ fn render_status(
         });
     let mut unmaterialized = unmaterialized.peekable();
     if unmaterialized.peek().is_some() {
-        line(&mut out, "unmaterialized paths:");
+        line(&mut out, &style.warning("unmaterialized paths:"));
         for (path, reason) in unmaterialized {
             line(&mut out, &format!("  {}: {}", escape(path), escape(reason)));
         }
@@ -238,13 +299,13 @@ fn render_status(
         });
     let mut pending = pending.peekable();
     if pending.peek().is_some() {
-        line(&mut out, "pending paths:");
+        line(&mut out, &style.warning("pending paths:"));
         for (path, reason) in pending {
             line(&mut out, &format!("  {}: {}", escape(path), escape(reason)));
         }
     }
     if !report.too_large.is_empty() {
-        line(&mut out, "too large to add automatically:");
+        line(&mut out, &style.warning("too large to add automatically:"));
         for (path, size) in &report.too_large {
             line(
                 &mut out,
@@ -258,13 +319,25 @@ fn render_status(
         }
     }
     if !rescues.is_empty() {
-        line(&mut out, "rescues:");
-        for rescue in rescues {
-            line(&mut out, &format!("  {rescue}"));
+        line(&mut out, &style.warning("rescues:"));
+        for (count, rescue_id) in rescues {
+            let u = change_unique
+                .get(&rescue_id)
+                .copied()
+                .unwrap_or(MIN_UNIQUE_PREFIX);
+            let styled_id = style.format_unique_prefix(
+                prefix(&rescue_id, CHANGE_PREFIX),
+                u,
+                Style::change_id_unique,
+            );
+            line(
+                &mut out,
+                &format!("  rescued {count} files into {styled_id}"),
+            );
         }
     }
     if !portable.is_empty() {
-        line(&mut out, "portability warnings:");
+        line(&mut out, &style.warning("portability warnings:"));
         for (path, problem) in portable {
             line(
                 &mut out,
@@ -546,19 +619,27 @@ fn pending_index_update(repo: &Repo) -> Result<bool, CliError> {
 }
 
 /// Writes the `git:` section. Every byte string Git supplied is escaped.
-fn render_git_section(out: &mut String, observation: &GitObservation, view: &View) {
-    line(out, "git:");
+fn render_git_section(
+    out: &mut String,
+    observation: &GitObservation,
+    view: &View,
+    rev_unique: &HashMap<String, usize>,
+    style: Style,
+) {
+    line(out, &style.header("git:"));
     match observation {
         GitObservation::Unavailable(reason) => line(
             out,
             &format!(
-                "  bridge off: {reason}; install or repair Git 2.34 or newer, then run 'ord git sync'"
+                "  {} {reason}; install or repair Git 2.34 or newer, then run 'ord git sync'",
+                style.warning("bridge off:")
             ),
         ),
         GitObservation::OwnershipRefused(message) => line(
             out,
             &format!(
-                "  bridge off: Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
+                "  {} Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
+                style.warning("bridge off:"),
                 escape(message.trim().as_bytes())
             ),
         ),
@@ -570,19 +651,25 @@ fn render_git_section(out: &mut String, observation: &GitObservation, view: &Vie
             pending_index,
             ..
         } => {
-            render_git_head(out, state, upstream.as_ref());
-            render_parked_branches(out, state, view);
+            render_git_head(out, state, upstream.as_ref(), style);
+            render_parked_branches(out, state, view, rev_unique, style);
             if *pending_index {
                 line(
                     out,
-                    "  index update: pending; it will retry at the start of the next command",
+                    &format!(
+                        "  {} it will retry at the start of the next command",
+                        style.warning("index update: pending;")
+                    ),
                 );
             }
             if let Some(operation) = operation {
-                line(out, &format!("  git {operation} in progress"));
+                line(
+                    out,
+                    &format!("  {}", style.warning(&format!("git {operation} in progress"))),
+                );
             }
             if !sparse.is_empty() {
-                line(out, "  outside Git's sparse checkout:");
+                line(out, &format!("  {}", style.warning("outside Git's sparse checkout:")));
                 for path in sparse {
                     line(out, &format!("    {}", escape(path)));
                 }
@@ -601,7 +688,12 @@ fn format_upstream_tracking(upstream: &UpstreamStatus) -> String {
     }
 }
 
-fn render_git_head(out: &mut String, state: &GitState, upstream: Option<&UpstreamStatus>) {
+fn render_git_head(
+    out: &mut String,
+    state: &GitState,
+    upstream: Option<&UpstreamStatus>,
+    style: Style,
+) {
     match &state.head {
         HeadState::Attached(name) => {
             let branch = name
@@ -612,32 +704,53 @@ fn render_git_head(out: &mut String, state: &GitState, upstream: Option<&Upstrea
                     out,
                     &format!(
                         "  branch: {} ({})",
-                        escape(branch),
+                        style.branch_badge(&escape(branch)),
                         format_upstream_tracking(upstream)
                     ),
                 );
             } else {
-                line(out, &format!("  branch: {}", escape(branch)));
+                line(
+                    out,
+                    &format!("  branch: {}", style.branch_badge(&escape(branch))),
+                );
             }
             match state.refs.get(name) {
-                Some(id) => line(out, &format!("  HEAD: {}", git_prefix(id))),
-                None => line(out, "  HEAD: none"),
+                Some(id) => line(
+                    out,
+                    &format!("  HEAD: {}", style.revision_id_unique(&git_prefix(id))),
+                ),
+                None => line(out, &format!("  HEAD: {}", style.dim("none"))),
             }
         }
         HeadState::Detached(id) => {
-            line(out, &format!("  detached HEAD: {}", git_prefix(id)));
+            line(
+                out,
+                &format!(
+                    "  detached HEAD: {}",
+                    style.revision_id_unique(&git_prefix(id))
+                ),
+            );
         }
         HeadState::Unborn(name) => {
             let branch = name
                 .strip_prefix(b"refs/heads/")
                 .map_or(name.as_slice(), |branch| branch);
-            line(out, &format!("  branch: {} (unborn)", escape(branch)));
-            line(out, "  HEAD: none");
+            line(
+                out,
+                &format!("  branch: {} (unborn)", style.branch_badge(&escape(branch))),
+            );
+            line(out, &format!("  HEAD: {}", style.dim("none")));
         }
     }
 }
 
-fn render_parked_branches(out: &mut String, state: &GitState, view: &View) {
+fn render_parked_branches(
+    out: &mut String,
+    state: &GitState,
+    view: &View,
+    rev_unique: &HashMap<String, usize>,
+    style: Style,
+) {
     for (name, revision) in view
         .branches()
         .iter()
@@ -649,20 +762,33 @@ fn render_parked_branches(out: &mut String, state: &GitState, view: &View) {
                     out,
                     &format!(
                         "  parked branch {}: {} {}",
-                        escape(name),
+                        style.branch_badge(&escape(name)),
                         escape(&refname),
-                        git_prefix(id)
+                        style.revision_id_unique(&git_prefix(id))
                     ),
                 );
                 continue;
             }
         }
+        let rev_hex = hex::encode(revision.digest());
+        let rev_u = rev_unique
+            .get(&rev_hex)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let styled_rev = format!(
+            "{}:{}",
+            revision.alg().name(),
+            style.format_unique_prefix(
+                prefix(&rev_hex, HEX_PREFIX),
+                rev_u,
+                Style::revision_id_unique,
+            )
+        );
         line(
             out,
             &format!(
-                "  parked branch {}: revision {} (no Git ref yet)",
-                escape(name),
-                revision_prefix(revision)
+                "  parked branch {}: revision {styled_rev} (no Git ref yet)",
+                style.branch_badge(&escape(name)),
             ),
         );
     }
@@ -686,10 +812,7 @@ fn parked_git_ref(name: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn git_prefix(id: &GitId) -> String {
-    hex::encode(id.bytes())
-        .chars()
-        .take(REVISION_PREFIX_CHARS)
-        .collect()
+    prefix(&hex::encode(id.bytes()), HEX_PREFIX).to_owned()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -714,20 +837,27 @@ struct PathChange {
 }
 
 impl PathChange {
-    fn render(&self) -> String {
+    fn render(&self, style: Style) -> String {
         let path = escape(&self.path);
         match self.kind {
-            PathChangeKind::Added => format!("  added {path}"),
-            PathChangeKind::Modified { line_endings } => match line_endings {
-                LineEndings::No => format!("  modified {path}"),
-                LineEndings::Only => format!("  modified {path} (line endings only)"),
-                LineEndings::GitIgnoresOnly => {
-                    format!("  modified {path} (line endings only (Git sees no change))")
+            PathChangeKind::Added => format!("  {} {path}", style.added("added")),
+            PathChangeKind::Modified { line_endings } => {
+                let marker = style.modified("modified");
+                match line_endings {
+                    LineEndings::No => format!("  {marker} {path}"),
+                    LineEndings::Only => {
+                        format!("  {marker} {path} {}", style.dim("(line endings only)"))
+                    }
+                    LineEndings::GitIgnoresOnly => format!(
+                        "  {marker} {path} {}",
+                        style.dim("(line endings only (Git sees no change))")
+                    ),
                 }
-            },
-            PathChangeKind::Deleted => format!("  deleted {path}"),
+            }
+            PathChangeKind::Deleted => format!("  {} {path}", style.deleted("deleted")),
             PathChangeKind::KindChanged { from, to } => format!(
-                "  kind changed {path} ({} -> {})",
+                "  {} {path} ({} -> {})",
+                style.kind_changed("kind changed"),
                 kind_name(from),
                 kind_name(to)
             ),
@@ -843,15 +973,15 @@ fn kind_name(kind: EntryKind) -> &'static str {
     }
 }
 
-fn rescue_lines(repo: &Repo, idx: &OpIndex) -> Result<Vec<String>, CliError> {
+fn rescue_entries(repo: &Repo, idx: &OpIndex) -> Result<Vec<(usize, String)>, CliError> {
     let mut out = Vec::new();
     for op in idx.ops().iter().filter(|op| op.op_type == op_type::RESCUE) {
         for revision in &op.created {
-            let change = load_change(repo, revision)?;
+            let change = load_change(repo.store(), revision)?;
             let count = match &op.input_view {
                 Some(input_view) => {
                     let before_view = load_view(repo.store(), input_view)?;
-                    let before_change = load_change(repo, &before_view.working_copy)?;
+                    let before_change = load_change(repo.store(), &before_view.working_copy)?;
                     let before_tree = load_tree(repo, &before_change.tree)?;
                     let rescue_tree = load_tree(repo, &change.tree)?;
                     let mut before = BTreeMap::new();
@@ -874,11 +1004,7 @@ fn rescue_lines(repo: &Repo, idx: &OpIndex) -> Result<Vec<String>, CliError> {
                 }
                 None => 0,
             };
-            out.push(format!(
-                "rescued {} files into {}",
-                count,
-                change_prefix(&change.id)
-            ));
+            out.push((count, change.id.render()));
         }
     }
     Ok(out)
@@ -895,29 +1021,15 @@ fn changed_entry_count(
         .count()
 }
 
-fn change_prefix(id: &pqvcs_kernel::history::ChangeId) -> String {
-    id.render().chars().take(CHANGE_PREFIX_CHARS).collect()
-}
-
 fn revision_prefix(id: &ObjectId) -> String {
     let hex = hex::encode(id.digest());
-    let prefix: String = hex.chars().take(REVISION_PREFIX_CHARS).collect();
-    format!("{}:{prefix}", id.alg().name())
+    let p = prefix(&hex, HEX_PREFIX);
+    format!("{}:{p}", id.alg().name())
 }
 
 fn line(out: &mut String, text: &str) {
     out.push_str(text);
     out.push('\n');
-}
-
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
 }
 
 #[cfg(test)]

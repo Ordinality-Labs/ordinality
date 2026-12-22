@@ -45,7 +45,10 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::verify::Verifier;
 use pqvcs_kernel::KernelError;
 
-pub use super::verify_output::{render, summary_json, tail_warning, ObjectKindCounts};
+use super::log::print as print_stdout;
+pub use super::verify_output::{
+    render, render_styled, summary_json, tail_warning, ObjectKindCounts,
+};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -124,9 +127,9 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
         eprintln!("ord: warning: {warning}");
     }
     if args.json {
-        print!("{}", json::success("verify", summary_json(&summary)));
+        print_stdout(&json::success("verify", summary_json(&summary)))?;
     } else {
-        print!("{}", render(&summary));
+        print_stdout(&render_styled(&summary, ctx.presentation().style()))?;
     }
     Ok(())
 }

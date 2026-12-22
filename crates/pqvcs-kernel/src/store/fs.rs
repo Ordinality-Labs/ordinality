@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::pack::{self, PackSummary};
-use super::{verified, ObjectStore};
+use super::{try_map_parallel, verified, ObjectStore};
 use crate::atomic_rename;
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
@@ -490,14 +490,14 @@ mod batch_get_hook {
     }
 }
 
-impl ObjectStore for FsStoreBatch<'_> {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        check_object_len(u64::try_from(encoded.len()).map_err(|_| object_too_large())?)?;
-        check_object(encoded)?;
-        let id = ObjectId::of_encoded(self.store.alg, encoded);
-        let target = self.store.object_path(&id);
-
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+impl FsStoreBatch<'_> {
+    fn stage_prepared(
+        &self,
+        state: &mut BatchState,
+        id: ObjectId,
+        target: PathBuf,
+        encoded: &[u8],
+    ) -> Result<ObjectId, KernelError> {
         if state.staged_paths.contains_key(&id) {
             return Ok(id);
         }
@@ -548,10 +548,40 @@ impl ObjectStore for FsStoreBatch<'_> {
                 file,
             });
             if state.staged.len() >= BATCH_CHUNK_SIZE {
-                flush_staged(&mut state)?;
+                flush_staged(state)?;
             }
         }
         Ok(id)
+    }
+
+    fn read_staged_or_store(
+        &self,
+        id: &ObjectId,
+        staged_path: Option<&Path>,
+    ) -> Result<Vec<u8>, KernelError> {
+        if let Some(temp) = staged_path {
+            #[cfg(test)]
+            batch_get_hook::run();
+            let bytes = match read_object(temp) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return self.store.get(id),
+                Err(e) => return Err(e.into()),
+            };
+            return verified(id, bytes);
+        }
+        self.store.get(id)
+    }
+}
+
+impl ObjectStore for FsStoreBatch<'_> {
+    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+        check_object_len(u64::try_from(encoded.len()).map_err(|_| object_too_large())?)?;
+        check_object(encoded)?;
+        let id = ObjectId::of_encoded(self.store.alg, encoded);
+        let target = self.store.object_path(&id);
+
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.stage_prepared(&mut state, id, target, encoded)
     }
 
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
@@ -562,17 +592,7 @@ impl ObjectStore for FsStoreBatch<'_> {
             .staged_paths
             .get(id)
             .cloned();
-        if let Some(temp) = staged_path {
-            #[cfg(test)]
-            batch_get_hook::run();
-            let bytes = match read_object(&temp) {
-                Ok(bytes) => bytes,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return self.store.get(id),
-                Err(e) => return Err(e.into()),
-            };
-            return verified(id, bytes);
-        }
-        self.store.get(id)
+        self.read_staged_or_store(id, staged_path.as_deref())
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
@@ -586,6 +606,45 @@ impl ObjectStore for FsStoreBatch<'_> {
             return Ok(true);
         }
         self.store.contains(id)
+    }
+
+    fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+        match encoded {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.put(single)?]),
+            _ => {}
+        }
+        let prepared = try_map_parallel(encoded, |bytes| {
+            check_object_len(u64::try_from(bytes.len()).map_err(|_| object_too_large())?)?;
+            check_object(bytes)?;
+            let id = ObjectId::of_encoded(self.store.alg, bytes);
+            let target = self.store.object_path(&id);
+            Ok((id, target))
+        })?;
+
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ids = Vec::with_capacity(prepared.len());
+        for ((id, target), bytes) in prepared.into_iter().zip(encoded.iter()) {
+            ids.push(self.stage_prepared(&mut state, id, target, bytes)?);
+        }
+        Ok(ids)
+    }
+
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        match ids {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.get(single)?]),
+            _ => {}
+        }
+        let lookups: Vec<(&ObjectId, Option<PathBuf>)> = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            ids.iter()
+                .map(|id| (*id, state.staged_paths.get(*id).cloned()))
+                .collect()
+        };
+        try_map_parallel(&lookups, |(id, staged_path)| {
+            self.read_staged_or_store(id, staged_path.as_deref())
+        })
     }
 }
 
@@ -951,6 +1010,38 @@ impl ObjectStore for FsStore {
             return Ok(true);
         }
         self.pack_contains(id)
+    }
+
+    fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+        match encoded {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.put(single)?]),
+            _ => {}
+        }
+        let prepared = try_map_parallel(encoded, |bytes| {
+            check_object_len(u64::try_from(bytes.len()).map_err(|_| object_too_large())?)?;
+            check_object(bytes)?;
+            let id = ObjectId::of_encoded(self.alg, bytes);
+            let path = self.object_path(&id);
+            Ok((id, path))
+        })?;
+        let mut ids = Vec::with_capacity(prepared.len());
+        for ((id, path), bytes) in prepared.into_iter().zip(encoded.iter()) {
+            if !path.try_exists()? && !self.pack_contains(&id)? {
+                write_atomically(&path, bytes)?;
+            }
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        match ids {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.get(single)?]),
+            _ => {}
+        }
+        try_map_parallel(ids, |id| self.get(id))
     }
 }
 

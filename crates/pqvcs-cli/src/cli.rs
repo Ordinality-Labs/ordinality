@@ -18,7 +18,9 @@ use crate::commands::init::{self, InitArgs};
 use crate::commands::log::{self, LogArgs};
 use crate::commands::merge::{self, MergeArgs};
 use crate::commands::proof_show::{self, ProofCommand};
+use crate::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
 use crate::commands::rebase::{self, RebaseArgs};
+use crate::commands::redo::{self, RedoArgs};
 use crate::commands::rehearse::{self, RehearseCommand};
 use crate::commands::resolve::{self, ResolveArgs};
 use crate::commands::restore::{self, RestoreArgs};
@@ -31,6 +33,7 @@ use crate::commands::who::{self, WhoArgs};
 use crate::commands::{status, undo_run, verify, RunContext};
 use crate::prefs::{self, LayeredPreferences};
 use crate::repo::Repo;
+use crate::term::{ColorChoice, Presentation, TimeChoice};
 use crate::CliError;
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -61,6 +64,21 @@ struct Cli {
         conflicts_with = "change_dir"
     )]
     repository: Option<PathBuf>,
+    /// When to emit ANSI color in human-readable output.
+    #[arg(
+        long = "color",
+        value_enum,
+        default_value_t = ColorChoice::Auto,
+        value_name = "WHEN",
+        global = true
+    )]
+    color: ColorChoice,
+    /// Write output directly to standard output without spawning a pager.
+    #[arg(long = "no-pager", global = true)]
+    no_pager: bool,
+    /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
+    #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
+    time: Option<TimeChoice>,
     #[command(subcommand)]
     command: Command,
 }
@@ -85,12 +103,16 @@ enum Command {
     Restore(RestoreArgs),
     /// Take back the last step, files included.
     Undo(UndoArgs),
+    /// Redo the last undone step, files included.
+    Redo(RedoArgs),
     /// List revisions or operations.
     Log(LogArgs),
     /// Show this computer's key, or who changed a path.
     Who(WhoArgs),
     /// Check the whole repository offline.
     Verify(VerifyArgs),
+    /// Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline).
+    Provenance(ProvenanceArgs),
     /// Pack loose objects into compressed packfiles and clean up stale files.
     Gc(GcArgs),
     /// Inspect or update repository configuration in `.sor/config`.
@@ -172,7 +194,10 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
             json.then_some("version"),
         ),
         FastPath::Status => (
-            RunContext::current().and_then(|ctx| status::status(&ctx)),
+            RunContext::current().and_then(|ctx| {
+                let presentation = Presentation::resolve(ColorChoice::Auto, false, None, false);
+                status::status(&ctx.with_presentation(presentation))
+            }),
             None,
         ),
         FastPath::ConfigList { json } => (
@@ -210,7 +235,14 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             return version::version(a);
         }
     }
-    let ctx = RunContext::resolve(&cli.change_dir, cli.repository.as_deref())?;
+    let presentation = Presentation::resolve(
+        cli.color,
+        cli.no_pager,
+        cli.time,
+        json_command(&cli.command).is_some(),
+    );
+    let ctx = RunContext::resolve(&cli.change_dir, cli.repository.as_deref())?
+        .with_presentation(presentation);
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status => status::status(&ctx),
@@ -222,9 +254,11 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Restore(a) => restore::restore(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),
         Command::Undo(a) => undo::undo(a, &ctx),
+        Command::Redo(a) => redo::redo(a, &ctx),
         Command::Log(a) => log::log(a, &ctx),
         Command::Who(a) => who::who(a, &ctx),
         Command::Verify(a) => verify::verify(a, &ctx),
+        Command::Provenance(a) => provenance::provenance(a, &ctx),
         Command::Gc(a) => gc::gc(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
@@ -243,6 +277,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
+        Command::Provenance(args) if args.format == ProvenanceFormat::Json => Some("provenance"),
         Command::Gc(args) if args.json => Some("gc"),
         Command::Config(command) => match command {
             ConfigCommand::List(args) if args.json => Some("config list"),
