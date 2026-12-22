@@ -2537,9 +2537,11 @@ elif "files" in payload:
             ("sim_lib_no_doctest_dep", ["crates/pqvcs-server-sim/src/lib.rs"], False, False, False),
             ("concealment_doctest", ["crates/pqvcs-server-concealment/src/lib.rs"], False, False, True),
             ("server_ops_e5", ["crates/pqvcs-server-ops/src/lib.rs"], False, False, True),
+            ("wire_test_support_dev_dep_of_e5_root", ["crates/pqvcs-wire-test-support/src/lib.rs"], False, False, True),
             ("sign_no_default_only", ["crates/pqvcs-sign/src/lib.rs"], False, True, False),
             ("cli_fault_and_no_default", ["crates/pqvcs-cli/src/main.rs"], True, True, False),
-            ("kernel_all_closures", ["crates/pqvcs-kernel/src/lib.rs"], True, True, True),
+            ("kernel_fault_and_no_default_decoupled_from_e5", ["crates/pqvcs-kernel/src/lib.rs"], True, True, False),
+            ("wire_all_closures", ["crates/pqvcs-wire/src/lib.rs"], True, True, True),
             ("sim_tests_plus_readme", ["crates/pqvcs-server-sim/tests/pr545.rs", "README.md"], False, False, False),
             ("sim_tests_plus_ci_scope_fails_closed", ["crates/pqvcs-server-sim/tests/pr545.rs", "scripts/ci-scope.sh"], True, True, True),
         )
