@@ -9,7 +9,9 @@
 //! asking the kernel: [`Timeline`] holds the Identity_Log indexes the test
 //! itself chose, and [`EnvelopeLayout`] the envelope byte layout of
 //! design.md "Data Models".
+use crate::fixtures::{action, with_keys};
 use crate::reference;
+use crate::spec_records::alg_name;
 use crate::strategies;
 
 use std::sync::Arc;
@@ -20,8 +22,8 @@ use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::identity::{KeyStateModel, RecoveryPolicy};
 use pqvcs_kernel::log::{ActionLog, LogConfig, LogKind, LogStorage, MemoryLogStorage, StoredEntry};
 use pqvcs_kernel::record::{
-    ActionRecord, ActionScope, ActionType, ApprovalRecord, ApproverRole, DelegationRecord,
-    DelegationScope, IdentityChange, IdentityRecord, LocalOperationRecord, Signable, SignedRecord,
+    ActionRecord, ActionType, ApprovalRecord, ApproverRole, DelegationRecord, DelegationScope,
+    IdentityChange, IdentityRecord, LocalOperationRecord, Signable, SignedRecord,
 };
 use pqvcs_kernel::verify::{LogVerificationReport, Verifier, VerifyFailure};
 use pqvcs_kernel::KernelError;
@@ -69,22 +71,6 @@ impl Keys {
 
 thread_local! {
     static POOLS: [Keys; 2] = [Keys::new(Profile::Default), Keys::new(Profile::Strict)];
-}
-
-fn with_keys<R>(profile: Profile, f: impl FnOnce(&Keys) -> R) -> R {
-    POOLS.with(|p| {
-        f(match profile {
-            Profile::Default => &p[0],
-            Profile::Strict => &p[1],
-        })
-    })
-}
-
-fn spec_name(alg: HashAlgorithm) -> &'static str {
-    match alg {
-        HashAlgorithm::Sha384 => "sha384",
-        HashAlgorithm::Sha512 => "sha512",
-    }
 }
 
 fn config(kind: LogKind, profile: Profile, alg: HashAlgorithm) -> LogConfig {
@@ -286,7 +272,7 @@ fn build_identity<'k>(
                     },
                 );
                 let addition = sign(&rec, new, profile);
-                let approved = digest_by_name(spec_name(alg), &addition.payload);
+                let approved = digest_by_name(alg_name(alg), &addition.payload);
                 for admin in &keys.admins {
                     let a = ApprovalRecord {
                         approved: approved.clone(),
@@ -408,25 +394,6 @@ struct RepoBuilt<'k> {
     checks: Vec<RepoCheck>,
 }
 
-fn action(actor: &KeyPair, delegation: Option<Vec<u8>>, client_time: u64) -> ActionRecord {
-    ActionRecord {
-        action_type: ActionType::Land,
-        actor: actor.key_id(),
-        device: b"device".to_vec(),
-        agent_run: delegation.as_ref().map(|_| b"run".to_vec()),
-        delegation,
-        scope: ActionScope {
-            repository: REPO.to_vec(),
-            paths: vec![format!("src/{client_time}.rs").into_bytes()],
-        },
-        base: None,
-        inputs: vec![],
-        outputs: vec![],
-        intent: None,
-        client_time,
-    }
-}
-
 /// Builds a repo log from `ops`, each with a time offset and an
 /// Identity_Position choice, against the Identity_Log described by `tl`
 /// (length `len`) and its model.
@@ -495,7 +462,7 @@ fn build_repo<'k>(
                     expiry,
                 };
                 let s = sign(&rec, k, profile);
-                let id = digest_by_name(spec_name(alg), &s.payload);
+                let id = digest_by_name(alg_name(alg), &s.payload);
                 delegations[agent] = Some((id, d, not_before, expiry, rec.agent_run));
                 (s, k, RepoCheck::Device(d), T0 + offset, position(d, idx))
             }
@@ -590,7 +557,7 @@ struct EnvelopeLayout {
 
 impl EnvelopeLayout {
     fn new(alg: HashAlgorithm) -> Self {
-        let hash = digest_by_name(spec_name(alg), b"").len();
+        let hash = digest_by_name(alg_name(alg), b"").len();
         let server_time = b"pqvcs/envelope/v1\0".len() + 8 + 3 * (4 + hash);
         Self {
             server_time,
@@ -748,7 +715,7 @@ proptest! {
         id_mutations in prop::collection::vec((any::<Index>(), mutation()), 6),
         repo_mutations in prop::collection::vec((any::<Index>(), mutation()), 6),
     ) {
-        with_keys(profile, |keys| -> Result<(), TestCaseError> {
+        with_keys(&POOLS, profile, |keys| -> Result<(), TestCaseError> {
             let v = Verifier::new(profile, alg);
             let layout = EnvelopeLayout::new(alg);
 
@@ -841,7 +808,7 @@ fn build_chain(
     alg: HashAlgorithm,
     bodies: &[LocalOperationRecord],
 ) -> Vec<(LocalOperationRecord, SignedRecord<LocalOperationRecord>)> {
-    let name = spec_name(alg);
+    let name = alg_name(alg);
     let mut previous = vec![0u8; digest_by_name(name, b"").len()];
     let mut out = Vec::new();
     for body in bodies {
@@ -871,7 +838,7 @@ proptest! {
         how in alter(),
         resign_altered in any::<bool>(),
     ) {
-        with_keys(profile, |keys| -> Result<(), TestCaseError> {
+        with_keys(&POOLS, profile, |keys| -> Result<(), TestCaseError> {
             let key = &keys.devices[0];
             let v = Verifier::new(profile, alg);
             let chain = build_chain(key, profile, alg, &bodies);
@@ -899,7 +866,7 @@ proptest! {
                     let i = at.index(previous.len());
                     previous[i] ^= xor;
                 }
-                Alter::OtherHash(bytes) => previous = digest_by_name(spec_name(alg), bytes),
+                Alter::OtherHash(bytes) => previous = digest_by_name(alg_name(alg), bytes),
                 Alter::Extend(b) => previous.push(*b),
                 Alter::Zero => previous.iter_mut().for_each(|b| *b = 0),
             }

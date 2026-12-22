@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ordinality — Core Workflow Prototype Suite (1280px)</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Shared Flat 1280px Top Navigation Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <a class="brand" href="#conflict-resolver">Ordinality</a>
+        <nav aria-label="Primary" class="primary-nav">
+          <button type="button" class="nav-tab" data-view="action-log">Action Log</button>
+          <button type="button" class="nav-tab" data-view="conflict-resolver" aria-current="page">Conflict Resolver</button>
+          <button type="button" class="nav-tab" data-view="offline-proofs">Offline Proofs</button>
+          <button type="button" class="nav-tab" data-view="git-bridge">Git Bridge</button>
+        </nav>
+      </div>
+      <div class="topbar-right">
+        <div class="repo-pill" title="Active colocated repository">
+          <svg class="icon-svg-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <circle cx="4" cy="3.5" r="1.5"></circle>
+            <circle cx="12" cy="5.5" r="1.5"></circle>
+            <circle cx="4" cy="12.5" r="1.5"></circle>
+            <path d="M4 5v6M4 8.5h4.5a3.5 3.5 0 0 0 3.5-1.5"></path>
+          </svg>
+          <span>my-team/app-repo @ main</span>
+        </div>
+        <button type="button" class="icon-btn" id="toggle-cli-btn" aria-label="Toggle ord CLI command log" aria-expanded="false" title="Open ord CLI command log">
+          <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <rect x="1.5" y="2.5" width="13" height="11" rx="1"></rect>
+            <path d="M4.5 6l2.5 2-2.5 2M8.5 10h3"></path>
+          </svg>
+        </button>
+        <button type="button" class="icon-btn" id="toggle-settings-btn" aria-label="Workbench settings and preview info" aria-expanded="false" title="Workbench info">
+          <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <circle cx="8" cy="8" r="2.2"></circle>
+            <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Preview Honesty / Settings Popover -->
+    <div class="settings-popover" id="settings-popover" role="region" aria-label="Prototype scope and preview info">
+      <div class="section-label mb-2">LOCAL-FIRST PREVIEW SCOPE</div>
+      <div class="notice-bar">
+        Interactive static prototype backed by local JSON fixtures modeled on <code class="mono">ord</code> CLI output. No remote daemon or server is required. Formats are early developer preview drafts.
+      </div>
+      <div class="action-row-end">
+        <button type="button" class="btn btn-sm" id="reset-fixtures-btn">Reset Fixtures</button>
+        <button type="button" class="btn btn-sm btn-primary" id="close-settings-btn">Close</button>
+      </div>
+    </div>
+
+    <!-- Main Workbench Views -->
+    <main>
+      <!-- VIEW 1: 3-Way Conflict Resolver & Offline Proof Inspector -->
+      <section class="view-panel is-active" id="view-conflict-resolver" data-view-panel="conflict-resolver" aria-label="3-Way Conflict Resolver">
+        <div class="resolver-workbench">
+          <!-- 1. Left Conflict Queue Rail (220px) -->
+          <aside class="resolver-left" aria-label="Conflict Queue">
+            <div>
+              <div class="rail-header">
+                <h2 class="section-label">CONFLICT QUEUE</h2>
+                <span class="code-chip" id="conflict-queue-count">2</span>
+              </div>
+              <ul class="queue-list" id="conflict-queue-list"></ul>
+            </div>
+            <div class="rail-footer">
+              <div class="section-label">.git Bridge</div>
+              <div class="rail-footer-status">
+                <svg class="icon-svg-sm text-accent" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <circle cx="8" cy="8" r="6"></circle>
+                  <path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path>
+                </svg>
+                <span id="resolver-bridge-status">0 parked, .git synced</span>
+              </div>
+            </div>
+          </aside>
+
+          <!-- 2. Center 3-Way Conflict Resolution Pane -->
+          <section class="resolver-center" aria-label="3-Way Diff and Resolution">
+            <div class="file-header">
+              <div class="file-header-left">
+                <span class="file-header-path" id="resolver-file-path">src/auth/token.rs</span>
+                <span class="code-chip">ord resolve --3way</span>
+              </div>
+              <div class="file-header-right">
+                <span id="resolver-hunk-indicator">Hunk 1 of 2</span>
+                <span>|</span>
+                <span id="resolver-hunk-lines">Lines 42–56</span>
+                <button type="button" class="hunk-nav-btn" id="prev-hunk-btn" title="Previous hunk">Prev</button>
+                <button type="button" class="hunk-nav-btn" id="next-hunk-btn" title="Next hunk">Next</button>
+              </div>
+            </div>
+
+            <!-- 3-Way Code Comparison Grid -->
+            <div class="diff-grid" id="resolver-diff-grid"></div>
+
+            <!-- Per-Hunk Direct Manipulation Toolbar -->
+            <div class="hunk-toolbar">
+              <span class="section-label" id="hunk-toolbar-label">Hunk 1 Resolution:</span>
+              <div class="hunk-toolbar-actions" id="hunk-actions">
+                <button type="button" class="btn btn-primary" data-choice="ours">Keep Ours</button>
+                <button type="button" class="btn" data-choice="theirs">Keep Theirs</button>
+                <button type="button" class="btn" data-choice="both">Combine Both</button>
+              </div>
+            </div>
+
+            <!-- Editable Resolved Output Preview -->
+            <div class="resolved-pane">
+              <div class="resolved-header">
+                <div class="file-header-left">
+                  <span class="section-label">RESOLVED OUTPUT PREVIEW</span>
+                  <span class="mono text-muted" style="font-size: 11px;">(editable)</span>
+                </div>
+                <div class="hunk-toolbar-actions" id="resolved-status-badges"></div>
+              </div>
+              <div class="resolved-body" id="resolved-hunks-container"></div>
+            </div>
+          </section>
+
+          <!-- 3. Right Offline Proof & Receipt Pane (340px) -->
+          <aside class="resolver-right" aria-label="Offline Proof and Receipt">
+            <div>
+              <div class="rail-header">
+                <h2 class="section-label">OFFLINE PROOF &amp; RECEIPT</h2>
+              </div>
+              <div class="proof-cmd-strip">
+                <span class="code-chip">ord proof verify --offline</span>
+              </div>
+              <div class="kv-table">
+                <div class="kv-row">
+                  <span class="kv-label">PCC Bundle ID</span>
+                  <span class="kv-val" id="resolver-proof-id">pcc_8f2a9c41</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-label">Ed25519 signature check</span>
+                  <span class="badge badge-accent badge-mono" id="resolver-proof-sig">PASS</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-label">BLAKE3 tree hash match</span>
+                  <span class="badge badge-accent badge-mono" id="resolver-proof-hash">PASS</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-label">Local warrant scope</span>
+                  <span class="kv-val" id="resolver-proof-scope">src/auth/*</span>
+                </div>
+              </div>
+              <div class="attestation-box">
+                <div class="section-label">ATTESTATION SUMMARY</div>
+                <div class="attestation-card">
+                  <div class="attestation-row"><span>Signer:</span><strong id="resolver-proof-signer">agent-runner-04</strong></div>
+                  <div class="attestation-row"><span>Parent:</span><strong id="resolver-proof-parent">4a91e0c..8f2a</strong></div>
+                  <div class="attestation-row"><span>Mode:</span><strong id="resolver-proof-mode">airgapped / offline</strong></div>
+                </div>
+              </div>
+            </div>
+            <div class="resolver-right-footer">
+              <button type="button" class="btn btn-primary btn-full" id="mark-resolved-save-btn">Mark Resolved &amp; Run ord save</button>
+              <div class="save-feedback" id="resolver-save-feedback" aria-live="polite"></div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- VIEW 2: Colocated Git Bridge & Drift Inspector -->
+      <section class="view-panel" id="view-git-bridge" data-view-panel="git-bridge" aria-label="Colocated Git Bridge and Drift Inspector">
+        <div class="workbench-container">
+          <div class="bridge-grid">
+            <!-- 1. Left Sync Rail (260px) -->
+            <aside class="card" aria-label="Colocation Status">
+              <div class="card-header">
+                <h2 class="panel-heading">Colocation Status</h2>
+                <span class="mono text-muted" style="font-size: 11px;">ord status</span>
+              </div>
+              <div class="card-section">
+                <div class="sync-pill-row">
+                  <span class="mono" style="font-size: 12px; font-weight: 500;">.ord &lt;-&gt; .git</span>
+                  <span class="badge badge-accent" id="bridge-colocation-badge">synced</span>
+                </div>
+                <div class="stat-grid-2">
+                  <div class="stat-box">
+                    <div class="stat-box-label">Parked</div>
+                    <div class="stat-box-val" id="bridge-parked-count">1 revision</div>
+                  </div>
+                  <div class="stat-box">
+                    <div class="stat-box-label">Uncommitted</div>
+                    <div class="stat-box-val" id="bridge-drift-count">0 drift</div>
+                  </div>
+                </div>
+              </div>
+              <div class="card-section">
+                <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
+                  <span class="section-label">REF MAPPINGS</span>
+                  <span class="mono text-muted" style="font-size: 11px;" id="bridge-ref-count">2 active</span>
+                </div>
+                <div id="bridge-ref-list"></div>
+              </div>
+              <div class="card-section">
+                <button type="button" class="btn btn-primary btn-full" id="run-sync-btn">
+                  <svg class="icon-svg-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                    <path d="M13 8a5 5 0 0 1-8.5 3.5M3 8a5 5 0 0 1 8.5-3.5M11.5 2v2.5H9M4.5 14v-2.5H7"></path>
+                  </svg>
+                  <span>Run ord git sync</span>
+                </button>
+                <p class="text-muted mt-2" style="margin-bottom: 0; font-size: 12px;" id="sync-rail-feedback">Last verified: 14s ago via <code class="mono">ord status</code></p>
+              </div>
+            </aside>
+
+            <!-- 2. Center Parked & Diverged Revisions Table -->
+            <section class="card" aria-label="Parked and Diverged Revisions">
+              <div class="card-header">
+                <div class="file-header-left">
+                  <h2 class="panel-heading">Parked &amp; Diverged Revisions</h2>
+                  <span class="badge" id="bridge-revisions-count">3 revisions</span>
+                </div>
+                <span class="mono text-muted" style="font-size: 11px;">ord log --bridge</span>
+              </div>
+              <div style="overflow-x: auto;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Change ID</th>
+                      <th>Git Commit SHA</th>
+                      <th>Status</th>
+                      <th class="text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="bridge-revisions-tbody"></tbody>
+                </table>
+              </div>
+              <div class="card-footer">
+                <span id="bridge-table-summary">Showing 3 of 3 tracked bridge revisions</span>
+                <span>Click any row to inspect tree &amp; ref state</span>
+              </div>
+            </section>
+
+            <!-- 3. Right Side-by-Side Ref & Tree Inspector (420px) -->
+            <aside class="card" aria-label="Ref and Tree Inspector">
+              <div class="card-header">
+                <div>
+                  <h2 class="panel-heading">Ref &amp; Tree Inspector</h2>
+                  <div class="mono text-accent" style="font-size: 11px; margin-top: 2px;" id="inspector-subtitle">ord-change-7c1b (a4f9d21)</div>
+                </div>
+                <span class="badge badge-warn" id="inspector-badge">Parked</span>
+              </div>
+              <div class="card-section">
+                <div class="section-label mb-2">.GIT VS .ORD TREE COMPARISON</div>
+                <div class="stat-grid-2">
+                  <div class="tree-card">
+                    <div class="tree-card-head">
+                      <span style="font-weight: 500;">.git tree</span>
+                      <span class="text-muted">HEAD</span>
+                    </div>
+                    <div class="tree-hash text-muted" id="git-tree-hash">tree 9f2e10a4c8b1</div>
+                    <div class="tree-ref" id="git-tree-ref">refs/heads/main</div>
+                  </div>
+                  <div class="tree-card">
+                    <div class="tree-card-head">
+                      <span class="text-accent" style="font-weight: 500;">.ord tree</span>
+                      <span class="text-muted">working</span>
+                    </div>
+                    <div class="tree-hash" id="ord-tree-hash">tree 4c8b19f2e10a</div>
+                    <div class="tree-ref" id="ord-tree-ref">refs/ord/heads/main</div>
+                  </div>
+                </div>
+              </div>
+              <div class="card-section">
+                <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
+                  <span class="section-label">AFFECTED FILE PATHS</span>
+                  <span class="mono text-muted" style="font-size: 11px;" id="affected-files-count">2 files</span>
+                </div>
+                <div id="affected-files-list"></div>
+              </div>
+              <div class="card-section">
+                <div class="card-header" style="padding: 0 0 6px; border-bottom: none;">
+                  <span class="section-label" id="inspector-preview-label">DRY-RUN PREVIEW</span>
+                  <span class="mono text-muted" style="font-size: 11px;">ord git sync</span>
+                </div>
+                <div class="dry-run-box">
+                  <div class="dry-run-cmd" id="dry-run-cmd">$ ord git sync --dry-run</div>
+                  <div class="dry-run-out" id="dry-run-output"></div>
+                </div>
+                <div class="action-row-end">
+                  <button type="button" class="btn" id="refresh-dry-run-btn">Refresh</button>
+                  <button type="button" class="btn btn-primary" id="apply-sync-btn">Apply Sync</button>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: Offline Proofs Inspector (ord proof show / ord proof verify --offline) -->
+      <section class="view-panel" id="view-offline-proofs" data-view-panel="offline-proofs" aria-label="Offline Proofs Inspector">
+        <div class="workbench-container">
+          <div class="proofs-grid">
+            <!-- Left Bundle Queue -->
+            <aside class="card" aria-label="Local Proof Bundles">
+              <div class="card-header">
+                <h2 class="panel-heading">Local .ocp Bundles</h2>
+                <span class="code-chip" id="proof-bundles-count">3</span>
+              </div>
+              <ul class="queue-list" id="proof-bundles-list"></ul>
+              <div class="card-section">
+                <div class="notice-bar">
+                  Local-first offline verification only. Evaluates canonical <code class="mono">.ocp</code> digests, Ed25519 signatures, and local ACW scopes without network access.
+                </div>
+              </div>
+            </aside>
+
+            <!-- Center Verification Table -->
+            <section class="card" aria-label="Offline Verification Checks">
+              <div class="card-header">
+                <div class="file-header-left">
+                  <h2 class="panel-heading" id="proof-detail-title">pcc_8f2a9c41</h2>
+                  <span class="code-chip">ord proof verify --offline</span>
+                </div>
+                <span class="badge badge-accent badge-mono" id="proof-detail-verdict">VERIFIED (OFFLINE)</span>
+              </div>
+              <div class="kv-table" id="proof-detail-meta"></div>
+              <div class="card-section">
+                <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
+                  <span class="section-label">VERIFICATION CHECKLIST</span>
+                  <button type="button" class="btn btn-sm btn-primary" id="rerun-proof-verify-btn">Re-verify Offline</button>
+                </div>
+                <div id="proof-checks-list"></div>
+                <div class="save-feedback" id="proof-verify-feedback" aria-live="polite"></div>
+              </div>
+            </section>
+
+            <!-- Right Diagnostic JSON Projection (ord proof show --json) -->
+            <aside class="card" aria-label="Diagnostic Proof Projection">
+              <div class="card-header">
+                <h2 class="panel-heading">Diagnostic Projection</h2>
+                <span class="mono text-muted" style="font-size: 11px;">ord proof show --json</span>
+              </div>
+              <div class="card-section">
+                <pre class="json-viewer" id="proof-json-viewer"></pre>
+              </div>
+              <div class="card-footer">
+                <span>Draft schema (not frozen)</span>
+                <span class="mono">airgapped / offline</span>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: Action Log & Working Copy Timeline (ord log / ord undo) -->
+      <section class="view-panel" id="view-action-log" data-view-panel="action-log" aria-label="Action Log and Operation Timeline">
+        <div class="workbench-container">
+          <div class="log-grid">
+            <!-- Left Filter Rail -->
+            <aside class="card" aria-label="Operation Filters">
+              <div class="card-header">
+                <h2 class="panel-heading">Operation Scope</h2>
+                <span class="mono text-muted" style="font-size: 11px;">ord log</span>
+              </div>
+              <div class="card-section">
+                <div class="section-label mb-2">FILTER BY ACTOR</div>
+                <div class="filter-pill-list" id="log-filter-list">
+                  <button type="button" class="filter-btn is-active" data-actor="all"><span>All operations</span><span class="mono" id="count-actor-all">4</span></button>
+                  <button type="button" class="filter-btn" data-actor="human"><span>Human (#4092)</span><span class="mono" id="count-actor-human">1</span></button>
+                  <button type="button" class="filter-btn" data-actor="agent"><span>Agent Runs</span><span class="mono" id="count-actor-agent">1</span></button>
+                  <button type="button" class="filter-btn" data-actor="bridge"><span>Git Bridge</span><span class="mono" id="count-actor-bridge">2</span></button>
+                </div>
+              </div>
+              <div class="card-section">
+                <div class="section-label mb-2">WORKING COPY</div>
+                <div class="notice-bar">
+                  Tracked in <code class="mono">.ord/</code>. Signed operations verify local history; Git author fields remain unverified claims.
+                </div>
+              </div>
+            </aside>
+
+            <!-- Center Timeline Table -->
+            <section class="card" aria-label="Signed Operation Timeline">
+              <div class="card-header">
+                <div class="file-header-left">
+                  <h2 class="panel-heading">Operation History</h2>
+                  <span class="badge" id="log-visible-count">4 operations</span>
+                </div>
+                <span class="mono text-muted" style="font-size: 11px;">ord log --limit 20</span>
+              </div>
+              <div style="overflow-x: auto;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Op ID</th>
+                      <th>Change ID</th>
+                      <th>Actor</th>
+                      <th>Status</th>
+                      <th class="text-right">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody id="action-log-tbody"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <!-- Right Operation Inspector -->
+            <aside class="card" aria-label="Operation Details">
+              <div class="card-header">
+                <div>
+                  <h2 class="panel-heading" id="log-detail-op">op_91f4c2</h2>
+                  <div class="mono text-accent" style="font-size: 11px;" id="log-detail-change">ord-change-3e90</div>
+                </div>
+                <span class="badge" id="log-detail-status">2 conflicts</span>
+              </div>
+              <div class="card-section">
+                <div class="section-label mb-2">RECORDED COMMAND</div>
+                <div class="dry-run-box">
+                  <div class="dry-run-cmd" id="log-detail-cmd">$ ord agent run --warrant acw_4092_8f2a</div>
+                  <div class="dry-run-out" id="log-detail-summary"></div>
+                </div>
+              </div>
+              <div class="card-section">
+                <div class="section-label mb-2">TOUCHED PATHS</div>
+                <div id="log-detail-paths"></div>
+              </div>
+              <div class="card-section">
+                <div class="action-row-end" style="margin-top: 0;">
+                  <button type="button" class="btn" id="log-inspect-proof-btn">Inspect Proof</button>
+                  <button type="button" class="btn btn-primary" id="log-undo-preview-btn">Preview ord undo</button>
+                </div>
+                <div class="save-feedback" id="log-undo-feedback" aria-live="polite"></div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Interactive CLI Command Log Drawer -->
+    <aside class="cli-drawer" id="cli-drawer" aria-label="ord CLI command log">
+      <div class="cli-drawer-head">
+        <div class="file-header-left">
+          <span class="section-label">ORD CLI COMMAND LOG</span>
+          <span class="code-chip">local-first</span>
+        </div>
+        <button type="button" class="btn btn-sm" id="close-cli-btn">Close</button>
+      </div>
+      <div class="cli-drawer-body" id="cli-log-entries"></div>
+    </aside>
+  </div>
+
+  <script src="./fixtures.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

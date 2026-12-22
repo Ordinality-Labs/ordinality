@@ -1,7 +1,7 @@
 use pqvcs_server_core::{
-    FiniteResource, HeadroomCharge, LaneResource, ObligationId, ObligationInput, ObligationKind,
-    ResolutionOutcome, StorageFs, StoragePath, UnpublishedWorkError, UnpublishedWorkLedger,
-    UnpublishedWorkLimits, WorkCharge, WorkLane, HARD_MAX_JOURNAL_EVENTS,
+    FiniteResource, HeadroomCharge, LaneResource, ObligationId, ObligationKind, ResolutionOutcome,
+    StorageFs, StoragePath, UnpublishedWorkError, UnpublishedWorkLedger, UnpublishedWorkLimits,
+    WorkCharge, WorkLane, HARD_MAX_JOURNAL_EVENTS,
 };
 use pqvcs_server_sim::SimFs;
 use std::collections::BTreeMap;
@@ -11,66 +11,12 @@ fn path(text: &str) -> StoragePath {
     StoragePath::parse(text.as_bytes()).expect("valid test path")
 }
 
+use crate::common::unpublished_work::{
+    input, latch_input, open_latched, open_ledger, open_with_limits, small_finite_limits,
+};
+
 fn ledger_event_path(sequence: u64) -> StoragePath {
     path(&format!("unpublished/ledger/{sequence:016x}"))
-}
-
-fn input(
-    id: u64,
-    kind: ObligationKind,
-    direct: WorkCharge,
-    headroom: HeadroomCharge,
-) -> ObligationInput {
-    ObligationInput {
-        id: ObligationId::from_u64(id),
-        domain: [1u8; 16],
-        account: [2u8; 16],
-        generation: id,
-        kind,
-        direct,
-        headroom,
-    }
-}
-
-fn latch_input() -> ObligationInput {
-    input(
-        1,
-        ObligationKind::ClosedLatch,
-        charge(1, 64, 0, 0, 128),
-        HeadroomCharge::ZERO,
-    )
-}
-
-fn open_ledger() -> UnpublishedWorkLedger<SimFs> {
-    UnpublishedWorkLedger::recover(
-        SimFs::new(),
-        UnpublishedWorkLimits::finite_domain(),
-        BTreeMap::new(),
-    )
-    .expect("empty ledger opens")
-    .0
-}
-
-fn open_latched() -> UnpublishedWorkLedger<SimFs> {
-    let mut ledger = open_ledger();
-    let latch = ledger.reserve(latch_input()).expect("latch preallocates");
-    ledger
-        .commit(latch.id, 3, HeadroomCharge::ZERO)
-        .expect("preallocated latch becomes durable");
-    ledger
-}
-
-fn open_with_limits(limits: UnpublishedWorkLimits) -> UnpublishedWorkLedger<SimFs> {
-    UnpublishedWorkLedger::recover(SimFs::new(), limits, BTreeMap::new())
-        .expect("empty ledger opens")
-        .0
-}
-
-fn small_finite_limits(events: u64) -> UnpublishedWorkLimits {
-    UnpublishedWorkLimits {
-        max_journal_events: events,
-        ..UnpublishedWorkLimits::finite_domain()
-    }
 }
 
 #[test]
