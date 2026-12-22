@@ -171,7 +171,7 @@ pub mod git {
     /// Initializes the scratch Git repository and sets its local `core.autocrlf`.
     pub fn init_git(sor: &Sor, autocrlf: &str) {
         for args in [
-            &["init", "--quiet", "--template="][..],
+            &["init", "--quiet", "--template=", "-b", "main"][..],
             &["config", "--local", "core.autocrlf", autocrlf],
         ] {
             let out = run_git(sor, args);

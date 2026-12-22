@@ -747,7 +747,7 @@ fn render_git_head(
                     &format!("  branch: {}", style.branch_badge(&escape(branch))),
                 );
             }
-            match state.refs.get(name) {
+            match state.head_commit() {
                 Some(id) => line(
                     out,
                     &format!("  HEAD: {}", style.revision_id_unique(&git_prefix(id))),

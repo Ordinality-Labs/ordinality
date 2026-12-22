@@ -1,0 +1,63 @@
+use std::collections::BTreeMap;
+
+use pqvcs_kernel::git::GitId;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{EntryKind, Tree};
+
+use super::{available_commit_tree, flatten_git_tree, load, GitTreeShape, TreeBudgetCache};
+use crate::error::CliError;
+use crate::git::config::GitConfig;
+use crate::git::objects::CatFile;
+use crate::repo::Repo;
+use crate::wc::state::Entry;
+
+fn checkout_entries(repo: &Repo, tree: &ObjectId) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
+    let root: Tree = load(repo, tree)?;
+    let mut out = BTreeMap::new();
+    crate::wc::tree::flatten(
+        repo.store(),
+        &root,
+        &mut out,
+        None,
+        crate::wc::tree::EmptyDirs::Keep,
+    )?;
+    Ok(out)
+}
+
+pub(super) fn checkout_tree_for_unborn(
+    repo: &Repo,
+    cfg: &GitConfig,
+    reader: &mut CatFile,
+    old_commit: Option<&GitId>,
+    old_working_tree: &ObjectId,
+    empty_tree: &ObjectId,
+    budget_cache: &mut TreeBudgetCache,
+) -> Result<ObjectId, CliError> {
+    let old_git_tree = match old_commit {
+        None => None,
+        Some(commit) => {
+            let Some(tree) = available_commit_tree(reader, commit)? else {
+                return Ok(empty_tree.clone());
+            };
+            Some(tree)
+        }
+    };
+    let mut hybrid = checkout_entries(repo, old_working_tree)?;
+    let mut old_shape = GitTreeShape::default();
+    if let Some(tree) = old_git_tree.as_ref() {
+        flatten_git_tree(
+            reader,
+            cfg.object_format,
+            tree,
+            b"",
+            true,
+            budget_cache,
+            &mut old_shape,
+        )?;
+    }
+    for path in old_shape.leaves.keys() {
+        hybrid.remove(path);
+    }
+    hybrid.retain(|_, entry| entry.kind != EntryKind::Directory);
+    crate::wc::tree::build_tree(repo.store(), &hybrid)
+}
