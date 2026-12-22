@@ -33,6 +33,7 @@ use crate::keys::AGENT_RUN_VAR;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::term::{shortest_unique_prefixes, Presentation, Style, MIN_UNIQUE_PREFIX};
+use crate::trust::TrustStore;
 
 /// Arguments of `ord who`.
 #[derive(Debug, Args)]
@@ -79,11 +80,20 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn key_report(repo: &Repo, style: Style) -> Result<String, CliError> {
     let store = KeyStore::device_default()?;
     let config = repo.config();
-    let (key_id, alg) = match device_key(repo, &store)? {
-        Some((id, alg)) => (style.revision_id_unique(&hex::encode(id.as_bytes())), alg),
+    let (key_id, alg, label) = match device_key(repo, &store)? {
+        Some((id, alg)) => {
+            let trust = TrustStore::load_merged(Some(repo), Some(&store))?;
+            let label = trust.label(&id).map(str::to_owned);
+            (
+                style.revision_id_unique(&hex::encode(id.as_bytes())),
+                alg,
+                label,
+            )
+        }
         None => (
             style.dim("none yet (ord creates it when it first records a change)"),
             device_algorithm(config.profile),
+            None,
         ),
     };
     let profile = match config.profile {
@@ -92,6 +102,14 @@ fn key_report(repo: &Repo, style: Style) -> Result<String, CliError> {
     };
     let mut out = String::new();
     let _ = writeln!(out, "{}    {key_id}", style.header("Key_ID:"));
+    if let Some(label) = label {
+        let _ = writeln!(
+            out,
+            "{}     {}",
+            style.header("Label:"),
+            escape(label.as_bytes())
+        );
+    }
     let _ = writeln!(out, "{}   {profile}", style.header("Profile:"));
     let _ = writeln!(out, "{} {}", style.header("Algorithm:"), escape(alg.id()));
     let _ = writeln!(out, "{} {}", style.header("Key store:"), store.describe());
