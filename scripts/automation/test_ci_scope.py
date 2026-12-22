@@ -475,7 +475,7 @@ class CiScopeTest(unittest.TestCase):
             (
                 "scripts/naming-guard.py",
                 {
-                    "rust": "true",
+                    "rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -492,7 +492,7 @@ class CiScopeTest(unittest.TestCase):
             (
                 "scripts/naming-guard-baseline.json",
                 {
-                    "rust": "true",
+                    "rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
