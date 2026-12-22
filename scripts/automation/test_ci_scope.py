@@ -2820,27 +2820,25 @@ elif "files" in payload:
                     ),
                 )
 
-        # Verify doctest-enabled crates and their dev-dependencies still enter the E5 closure.
-        git(repo, "checkout", "-B", "doctest-enabled-base", base)
+    def test_check_mode_pr_doctest_enabled_crate_and_dev_dep_trigger_e5(self) -> None:
+        repo, _ = self.init_workspace_repo()
         hosted_manifest = repo / "crates" / "pqvcs-hosted-service" / "Cargo.toml"
         hosted_manifest.write_text(
-            hosted_manifest.read_text(encoding="utf-8").replace("doctest = false", "doctest = true"),
+            hosted_manifest.read_text(encoding="utf-8").replace("doctest = false\n", ""),
             encoding="utf-8",
         )
         git(repo, "add", "crates/pqvcs-hosted-service/Cargo.toml")
-        git(repo, "commit", "-m", "enable hosted service doctests")
-        doctest_base = git(repo, "rev-parse", "HEAD")
+        git(repo, "commit", "-m", "enable doctests on pqvcs-hosted-service")
+        base = git(repo, "rev-parse", "HEAD")
 
-        for idx, (label, rel_path) in enumerate(
-            (
-                ("hosted_service_doctest_enabled", "crates/pqvcs-hosted-service/src/lib.rs"),
-                ("sim_lib_dev_dep_of_doctest", "crates/pqvcs-server-sim/src/lib.rs"),
-            )
-        ):
+        cases = (
+            ("hosted_service_doctest", "crates/pqvcs-hosted-service/src/lib.rs"),
+            ("sim_lib_dev_dep_of_doctest", "crates/pqvcs-server-sim/src/lib.rs"),
+        )
+        for idx, (label, rel_path) in enumerate(cases):
             with self.subTest(case=label):
-                git(repo, "checkout", "-B", f"pr-doctest-{idx}", doctest_base)
+                git(repo, "checkout", "-B", f"doctest-{idx}", base)
                 target = repo / rel_path
-                target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(f"// change {label}\n", encoding="utf-8")
                 git(repo, "add", rel_path)
                 git(repo, "commit", "-m", label)
@@ -2850,7 +2848,7 @@ elif "files" in payload:
                     repo,
                     {
                         "EVENT_NAME": "pull_request",
-                        "BASE_SHA": doctest_base,
+                        "BASE_SHA": base,
                         "HEAD_SHA": head,
                     },
                     mode="check",
