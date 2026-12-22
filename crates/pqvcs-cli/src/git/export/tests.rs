@@ -421,7 +421,7 @@ mod export {
         assert_eq!(blocked.commits[0].revision, independent);
         assert!(blocked.head.is_none());
         assert_eq!(blocked.updates.len(), 1);
-        assert_eq!(blocked.updates[0].name, b"refs/sor/parked/other/topic/2");
+        assert_eq!(blocked.updates[0].name, b"refs/sor/parked/other%2Ftopic/2");
         assert!(blocked
             .warnings
             .iter()
