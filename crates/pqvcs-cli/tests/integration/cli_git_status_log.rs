@@ -259,7 +259,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn init_git_does_not_spawn_duplicate_rev_parse_or_config_list() {
-        let sor = Sor::new("git-init-spawn-budget");
+        let sor = OrdHarness::new("git-init-spawn-budget");
         init_git(&sor, "false");
         fs::write(sor.work().join("a.txt"), b"hello\n").unwrap();
         assert!(git(&sor, ["add", "a.txt"]).status.success());
@@ -269,7 +269,7 @@ mod tests {
 
         let log_path = sor.dir().join("init-git-spawns.log");
         let wrapper = make_counting_git_wrapper(sor.dir(), &log_path);
-        let mut cmd = sor_command(&sor, &["init", "--git"]);
+        let mut cmd = ord_command(&sor, &["init", "--git"]);
         cmd.env("ORD_GIT", &wrapper);
         ok(cmd);
 
@@ -309,7 +309,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn clean_reftable_status_spawns_at_most_two_git_processes() {
-        let sor = Sor::new("git-reftable-status-spawn-budget");
+        let sor = OrdHarness::new("git-reftable-status-spawn-budget");
         let init_reftable = git(&sor, ["init", "-q", "--ref-format=reftable"]);
         if !init_reftable.status.success() {
             // Git older than 2.45 does not support reftable; skip cleanly.
@@ -325,19 +325,19 @@ mod tests {
             .status
             .success());
 
-        ok(sor_command(&sor, &["init", "--git"]));
+        ok(ord_command(&sor, &["init", "--git"]));
 
         let log_path = sor.dir().join("status-reftable-spawns.log");
         let wrapper = make_counting_git_wrapper(sor.dir(), &log_path);
 
         // Warm config-cache with wrapper path once.
-        let mut warm = sor_command(&sor, &["status"]);
+        let mut warm = ord_command(&sor, &["status"]);
         warm.env("ORD_GIT", &wrapper);
         ok(warm);
         fs::write(&log_path, b"").unwrap();
 
         // Clean warm status on Reftable must spawn at most 2 Git processes.
-        let mut status = sor_command(&sor, &["status"]);
+        let mut status = ord_command(&sor, &["status"]);
         status.env("ORD_GIT", &wrapper);
         ok(status);
 
