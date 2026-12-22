@@ -144,8 +144,8 @@ fn foreign_item(entry: &ForeignEntry) -> Vec<Field> {
     ]
 }
 
-/// A Git_Commit_Record's encoding with foreign entries in the order given
-/// (for malformed cases).
+/// A Git_Commit_Record's encoding with foreign entries and boundary parents in
+/// the order given (for malformed cases).
 pub fn git_commit_in_order(
     format: ObjectFormat,
     id: &[u8],
@@ -153,6 +153,7 @@ pub fn git_commit_in_order(
     revision: &[Field],
     origin: u64,
     foreign: &[ForeignEntry],
+    boundary_parents: &[Vec<u8>],
 ) -> Vec<u8> {
     let mut fields = vec![
         Field::U64(format.code()),
@@ -162,11 +163,17 @@ pub fn git_commit_in_order(
     fields.extend(revision.iter().cloned());
     fields.push(Field::U64(origin));
     fields.push(Field::List(foreign.iter().map(foreign_item).collect()));
+    fields.push(Field::List(
+        boundary_parents
+            .iter()
+            .map(|parent| vec![Field::Bytes(parent.clone())])
+            .collect(),
+    ));
     encode_record(TAG_GIT_COMMIT, &fields)
 }
 
-/// A Git_Commit_Record's encoding: foreign entries sorted by path bytes, as
-/// the format requires.
+/// A Git_Commit_Record's encoding: foreign entries sorted by path bytes and
+/// boundary parents sorted by Git_ID bytes, as the format requires.
 pub fn git_commit(
     format: ObjectFormat,
     id: &[u8],
@@ -174,10 +181,13 @@ pub fn git_commit(
     revision: &[Field],
     origin: u64,
     foreign: &[ForeignEntry],
+    boundary_parents: &[Vec<u8>],
 ) -> Vec<u8> {
     let mut sorted = foreign.to_vec();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
-    git_commit_in_order(format, id, body, revision, origin, &sorted)
+    let mut sorted_parents = boundary_parents.to_vec();
+    sorted_parents.sort();
+    git_commit_in_order(format, id, body, revision, origin, &sorted, &sorted_parents)
 }
 
 /// Git's `HEAD` state, in reference vocabulary.

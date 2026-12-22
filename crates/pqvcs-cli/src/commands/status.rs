@@ -9,14 +9,15 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Conflict, EntryKind, Tree, View};
+use pqvcs_kernel::history::{Conflict, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use super::RunContext;
+use super::integrate::load_change;
+use super::{BridgeContext, RunContext};
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::git::attributes::Attributes;
@@ -25,6 +26,7 @@ use crate::git::config::{self, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
 use crate::git::{colocate, index, MAX_EXPORT_MARKER_BYTES};
+use crate::helpers::{load_view, write_warning};
 use crate::keys::{current_signer, ensure_key_store_outside_repo};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
@@ -54,8 +56,8 @@ pub fn status(ctx: &RunContext) -> Result<(), CliError> {
     } else {
         idx.ops().last().map(|op| op.op_id.clone())
     };
-    let report = match snapshot {
-        Ok(report) => report,
+    let (report, mut bridge) = match snapshot {
+        Ok(prepared) => prepared,
         Err(source) => {
             return Err(match snapshot_op {
                 Some(op) => CliError::RecordedThenFailed {
@@ -72,10 +74,12 @@ pub fn status(ctx: &RunContext) -> Result<(), CliError> {
                 write_warning(&warning.to_string());
             }
         }
-        let state = WcState::load(&repo)?;
-        let text = render_status(&repo, &idx, &report, &state)?;
+        if bridge.wc_state().is_none() {
+            bridge.set_wc_state(WcState::load(&repo)?);
+        }
+        let text = render_status(&repo, &idx, &report, &mut bridge)?;
         write_stdout(&text)?;
-        super::finish(&repo, &mut idx, &signer)
+        super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
     })();
     if let Err(source) = result {
         return Err(match snapshot_op {
@@ -93,12 +97,12 @@ fn render_status(
     repo: &Repo,
     idx: &OpIndex,
     report: &scan::SnapshotReport,
-    state: &WcState,
+    bridge: &mut BridgeContext,
 ) -> Result<String, CliError> {
     let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "status needs the init operation first",
     ))?;
-    let view = load_view(repo, view_id)?;
+    let view = load_view(repo.store(), view_id)?;
     let change = load_change(repo, &view.working_copy)?;
     let current_tree = load_tree(repo, &change.tree)?;
     let (parent_revision, parent_tree) = match change.parents.first() {
@@ -124,20 +128,22 @@ fn render_status(
         None,
         EmptyDirs::Omit,
     )?;
-    let git = observe_git(repo)?;
-    let attrs = match &git {
+    let git = observe_git(repo, idx, bridge)?;
+    let mut lazy_attrs = match &git {
         Some(GitObservation::Active { config, .. }) => {
-            status_attributes(repo, &change.tree, config)?
+            Some(LazyStatusAttributes::new(repo, &change.tree, config))
         }
         _ => None,
     };
-    let git_line_endings = match (&git, attrs.as_ref()) {
-        (Some(GitObservation::Active { config, .. }), Some(attrs)) => {
-            Some((attrs, config.as_ref()))
+    let changes = changed_paths(repo, &parent_entries, &current_entries, lazy_attrs.as_mut())?;
+    let loaded_state;
+    let state = match bridge.wc_state() {
+        Some(state) => state,
+        None => {
+            loaded_state = WcState::load(repo)?;
+            &loaded_state
         }
-        _ => None,
     };
-    let changes = changed_paths(repo, &parent_entries, &current_entries, git_line_endings);
     let conflicts: Vec<(&Vec<u8>, &Entry)> = current_entries
         .iter()
         .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
@@ -256,6 +262,37 @@ fn render_status(
     Ok(out)
 }
 
+/// Lazily loads Git attributes for line-ending-only status annotations so
+/// clean working copies and non-line-ending edits avoid full tree walks.
+struct LazyStatusAttributes<'a> {
+    repo: &'a Repo,
+    tree: &'a ObjectId,
+    config: &'a GitConfig,
+    loaded: Option<Option<Attributes>>,
+}
+
+impl<'a> LazyStatusAttributes<'a> {
+    fn new(repo: &'a Repo, tree: &'a ObjectId, config: &'a GitConfig) -> Self {
+        Self {
+            repo,
+            tree,
+            config,
+            loaded: None,
+        }
+    }
+
+    fn get(&mut self) -> Result<Option<(&Attributes, &GitConfig)>, CliError> {
+        if self.loaded.is_none() {
+            self.loaded = Some(status_attributes(self.repo, self.tree, self.config)?);
+        }
+        Ok(self
+            .loaded
+            .as_ref()
+            .and_then(|opt| opt.as_ref())
+            .map(|attrs| (attrs, self.config)))
+    }
+}
+
 /// Git attributes for the line-ending annotation, or `None` when an attribute
 /// file cannot be read (for example `core.attributesFile` naming a
 /// directory, which Git itself ignores). Status then keeps the plain
@@ -270,14 +307,6 @@ fn status_attributes(
         Err(CliError::Io { .. }) => Ok(None),
         Err(other) => Err(other),
     }
-}
-
-fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
-    Ok(View::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    Ok(Change::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
 fn load_tree(repo: &Repo, id: &ObjectId) -> Result<Tree, CliError> {
@@ -305,31 +334,71 @@ enum GitObservation {
     OwnershipRefused(String),
 }
 
-/// Reads the live colocated Git state for display, without writing anything.
-fn observe_git(repo: &Repo) -> Result<Option<GitObservation>, CliError> {
+/// Reads the live colocated Git state for display, without writing anything,
+/// reusing cached Git handles, config, ref state, and bridge marks from
+/// `bridge` when already populated during `prepare`.
+fn observe_git(
+    repo: &Repo,
+    idx: &OpIndex,
+    bridge: &mut BridgeContext,
+) -> Result<Option<GitObservation>, CliError> {
     if !colocate::is_colocated(repo) {
         return Ok(None);
     }
-    let git = match Git::find(repo.root()) {
-        Ok(git) => git,
-        Err(unavailable) => return Ok(Some(GitObservation::Unavailable(unavailable.0))),
+    let git = match bridge.take_git() {
+        Some(git) => git,
+        None => match Git::find(repo.root()) {
+            Ok(git) => git,
+            Err(unavailable) => return Ok(Some(GitObservation::Unavailable(unavailable.0))),
+        },
     };
-    let config = match config::read(&git, repo) {
-        Ok(config) => config,
-        Err(CliError::GitOwnershipRefused(message)) => {
-            return Ok(Some(GitObservation::OwnershipRefused(message)));
+    let config = match bridge.take_config() {
+        Some(config) => config,
+        None => match config::read(&git, repo) {
+            Ok(config) => config,
+            Err(CliError::GitOwnershipRefused(message)) => {
+                bridge.set_git(git);
+                return Ok(Some(GitObservation::OwnershipRefused(message)));
+            }
+            Err(error) => {
+                bridge.set_git(git);
+                return Err(error);
+            }
+        },
+    };
+    let state = match bridge.git_state() {
+        Some(state) => state.clone(),
+        None => {
+            if bridge.mapping(idx).is_none() {
+                let loaded = crate::git::mapping::load(repo, idx)?;
+                bridge.set_mapping(idx, loaded);
+            }
+            let mapping = bridge.mapping(idx);
+            let state = refs::read_state_with_mapping(git.git_dir(), &config, &git, mapping)?;
+            bridge.set_git_state(state.clone());
+            state
         }
-        Err(error) => return Err(error),
     };
-    let state = refs::read_state(git.git_dir(), &config, &git)?;
     let operation = index::in_progress(git.git_dir())?;
-    let bridge_marked = index::bridge_marked(repo)?;
+    let loaded_marked;
+    let bridge_marked = match bridge.bridge_marked() {
+        Some(marked) => marked,
+        None => {
+            loaded_marked = index::bridge_marked(repo)?;
+            &loaded_marked
+        }
+    };
     let mut sparse: Vec<Vec<u8>> = index::sparse_paths(&git, &config)?
         .into_iter()
         .filter(|path| !bridge_marked.contains(path))
         .collect();
     sparse.sort();
+    if bridge.bridge_marked().is_none() {
+        bridge.set_bridge_marked(bridge_marked.clone());
+    }
     let pending_index = pending_index_update(repo)?;
+    bridge.set_git(git);
+    bridge.set_config(config.clone());
     Ok(Some(GitObservation::Active {
         config: Box::new(config),
         state,
@@ -529,8 +598,8 @@ fn changed_paths(
     repo: &Repo,
     parent: &BTreeMap<Vec<u8>, Entry>,
     current: &BTreeMap<Vec<u8>, Entry>,
-    git: Option<(&Attributes, &GitConfig)>,
-) -> Vec<PathChange> {
+    mut git: Option<&mut LazyStatusAttributes<'_>>,
+) -> Result<Vec<PathChange>, CliError> {
     let paths: BTreeSet<Vec<u8>> = parent.keys().chain(current.keys()).cloned().collect();
     let mut out = Vec::new();
     for path in paths {
@@ -544,7 +613,7 @@ fn changed_paths(
                 to: new.kind,
             }),
             (Some(old), Some(new)) if old.target != new.target => Some(PathChangeKind::Modified {
-                line_endings: line_endings(repo, &path, old, new, git),
+                line_endings: line_endings(repo, &path, old, new, git.as_deref_mut())?,
             }),
             _ => None,
         };
@@ -552,7 +621,7 @@ fn changed_paths(
             out.push(PathChange { path, kind });
         }
     }
-    out
+    Ok(out)
 }
 
 fn line_endings(
@@ -560,27 +629,29 @@ fn line_endings(
     path: &[u8],
     old: &Entry,
     new: &Entry,
-    git: Option<(&Attributes, &GitConfig)>,
-) -> LineEndings {
+    git: Option<&mut LazyStatusAttributes<'_>>,
+) -> Result<LineEndings, CliError> {
     let file_kind = |kind| matches!(kind, EntryKind::File | EntryKind::Executable);
     if !file_kind(old.kind) || !file_kind(new.kind) {
-        return LineEndings::No;
+        return Ok(LineEndings::No);
     }
     let Ok(before) = read_file(repo.store(), &old.target) else {
-        return LineEndings::No;
+        return Ok(LineEndings::No);
     };
     let Ok(after) = read_file(repo.store(), &new.target) else {
-        return LineEndings::No;
+        return Ok(LineEndings::No);
     };
     if before == after || normalize_crlf(&before) != normalize_crlf(&after) {
-        return LineEndings::No;
+        return Ok(LineEndings::No);
     }
-    if let Some((attrs, config)) = git {
-        if clean_removes_difference(attrs, config, path, &before, &after) == Some(true) {
-            return LineEndings::GitIgnoresOnly;
+    if let Some(lazy) = git {
+        if let Some((attrs, config)) = lazy.get()? {
+            if clean_removes_difference(attrs, config, path, &before, &after) == Some(true) {
+                return Ok(LineEndings::GitIgnoresOnly);
+            }
         }
     }
-    LineEndings::Only
+    Ok(LineEndings::Only)
 }
 
 /// Whether Git's clean conversion makes the before and after blobs equal.
@@ -638,7 +709,7 @@ fn rescue_lines(repo: &Repo, idx: &OpIndex) -> Result<Vec<String>, CliError> {
             let change = load_change(repo, revision)?;
             let count = match &op.input_view {
                 Some(input_view) => {
-                    let before_view = load_view(repo, input_view)?;
+                    let before_view = load_view(repo.store(), input_view)?;
                     let before_change = load_change(repo, &before_view.working_copy)?;
                     let before_tree = load_tree(repo, &before_change.tree)?;
                     let rescue_tree = load_tree(repo, &change.tree)?;
@@ -708,11 +779,6 @@ fn write_stdout(text: &str) -> Result<(), CliError> {
         })
 }
 
-fn write_warning(text: &str) {
-    let mut err = io::stderr().lock();
-    let _ = writeln!(err, "ord: warning: {text}");
-}
-
 #[cfg(test)]
 mod tests {
     use pqvcs_kernel::git::{GitId, ObjectFormat};
@@ -758,8 +824,8 @@ mod tests {
         current.insert(path, file_entry(repo, after));
         let config = test_config(autocrlf);
         let tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-        let attrs = Attributes::from_tree(repo, &tree, &config).unwrap();
-        let changes = changed_paths(repo, &parent, &current, Some((&attrs, &config)));
+        let mut lazy = LazyStatusAttributes::new(repo, &tree, &config);
+        let changes = changed_paths(repo, &parent, &current, Some(&mut lazy)).unwrap();
         assert_eq!(changes.len(), 1);
         changes[0].render()
     }
@@ -801,8 +867,8 @@ mod tests {
         parent.insert(path.clone(), file_entry(&f.repo, b"a\n"));
         let mut current = BTreeMap::new();
         current.insert(path, file_entry(&f.repo, b"a\r\n"));
-        let git_line_endings = attrs.as_ref().map(|attrs| (attrs, &config));
-        let changes = changed_paths(&f.repo, &parent, &current, git_line_endings);
+        let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
+        let changes = changed_paths(&f.repo, &parent, &current, Some(&mut lazy)).unwrap();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].render(), "  modified a.txt (line endings only)");
     }
@@ -827,6 +893,7 @@ mod tests {
             state: GitState {
                 head: HeadState::Attached(branch),
                 refs,
+                raw_tag_oids: BTreeMap::new(),
             },
             operation: Some("rebase"),
             sparse: vec![b"sparse\x1bpath".to_vec()],
@@ -886,5 +953,56 @@ mod tests {
             ));
             std::fs::remove_file(&path).unwrap();
         }
+    }
+
+    #[test]
+    fn lazy_status_attributes_skips_tree_walk_unless_line_ending_only_change() {
+        let f = fixture();
+        let config = test_config(AutoCrlf::True);
+        let tree = f
+            .repo
+            .store()
+            .put(&Tree::empty().encode().unwrap())
+            .unwrap();
+
+        // Clean working copy: no changes -> attributes are never loaded.
+        let empty = BTreeMap::new();
+        let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
+        let changes = changed_paths(&f.repo, &empty, &empty, Some(&mut lazy)).unwrap();
+        assert!(changes.is_empty());
+        assert!(
+            lazy.loaded.is_none(),
+            "clean status must not load Git attributes"
+        );
+
+        // Non-line-ending modification -> attributes are still never loaded.
+        let path = b"a.txt".to_vec();
+        let mut parent = BTreeMap::new();
+        parent.insert(path.clone(), file_entry(&f.repo, b"hello\n"));
+        let mut current = BTreeMap::new();
+        current.insert(path.clone(), file_entry(&f.repo, b"world\n"));
+        let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
+        let changes = changed_paths(&f.repo, &parent, &current, Some(&mut lazy)).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].render(), "  modified a.txt");
+        assert!(
+            lazy.loaded.is_none(),
+            "non-line-ending edits must not load Git attributes"
+        );
+
+        // Line-ending-only modification -> attributes are loaded lazily.
+        let mut crlf_current = BTreeMap::new();
+        crlf_current.insert(path, file_entry(&f.repo, b"hello\r\n"));
+        let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
+        let changes = changed_paths(&f.repo, &parent, &crlf_current, Some(&mut lazy)).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            changes[0].render(),
+            "  modified a.txt (line endings only (Git sees no change))"
+        );
+        assert!(
+            lazy.loaded.is_some(),
+            "line-ending-only edit should load Git attributes lazily"
+        );
     }
 }

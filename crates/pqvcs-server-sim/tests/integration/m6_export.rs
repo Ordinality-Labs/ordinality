@@ -11,6 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
 
 use crate::common::m6_signed_proof::{load_repo_trust_anchors, scope_from_proof};
 use pqvcs_server_core::change_proof::{
@@ -22,8 +23,8 @@ use pqvcs_server_core::hosted_archive::{
     HostedArchiveError, HostedArchiveService, ProofSetInput,
 };
 use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    RetentionTerms, TransferChoices, TransferKind,
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, RetentionTerms, TransferChoices,
+    TransferKind,
 };
 use pqvcs_server_core::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
@@ -162,32 +163,10 @@ pub(crate) struct ProducedProof {
 }
 
 fn ord_in(work: &Path, keys: &Path, sign_keys: &Path, args: &[&str]) -> Output {
-    Command::new(ord_binary())
-        .args(args)
-        .current_dir(work)
-        .env("PQVCS_KEY_DIR", keys)
-        .env("PQVCS_SIGN_KEY_DIR", sign_keys)
-        .env_remove("ORD_AGENT_RUN")
-        .env_remove("ORD_AGENT_KEY")
-        .output()
-        .unwrap()
+    crate::common::hosted::ord_in(&ord_binary(), work, keys, sign_keys, args)
 }
 
-fn run_git(work: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(work)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .expect("run git");
-    assert!(
-        output.status.success(),
-        "git {:?} failed: {}{}",
-        args,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
+use crate::common::hosted::{python_executable, run_git, scope};
 
 fn proof_path(output: &[u8]) -> String {
     serde_json::from_slice::<serde_json::Value>(output)
@@ -341,29 +320,13 @@ pub(crate) fn produce_real_proof() -> ProducedProof {
     }
 }
 
+pub(crate) fn cached_real_proof() -> &'static ProducedProof {
+    static PROOF: LazyLock<ProducedProof> = LazyLock::new(produce_real_proof);
+    &PROOF
+}
+
 fn digest(fill: u8) -> [u8; 48] {
     [fill; 48]
-}
-
-fn repository(repo: u8) -> HostedRepositoryIdentity {
-    HostedRepositoryIdentity::new(
-        [repo; 16],
-        1,
-        b"sha384".to_vec(),
-        b"pqvcs-profile-strict-v1".to_vec(),
-    )
-    .unwrap()
-}
-
-fn scope(team: u8, repo: u8) -> HostedScope {
-    HostedScope::new(
-        [team; 16],
-        repository(repo),
-        [team.wrapping_add(30); 16],
-        [repo.wrapping_add(60); 16],
-        b"refs/heads/main".to_vec(),
-    )
-    .unwrap()
 }
 
 const ADMIN_A: [u8; 16] = [10; 16];
@@ -513,9 +476,9 @@ struct RetainedExport {
 }
 
 fn retain_and_export() -> RetainedExport {
-    let produced = produce_real_proof();
-    let fixture = archive_fixture_for(Some(&produced));
-    let input = proof_input(&fixture.alpha, &produced);
+    let produced = cached_real_proof();
+    let fixture = archive_fixture_for(Some(produced));
+    let input = proof_input(&fixture.alpha, produced);
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
     let receipt = retain_proof(&mut archive, &fixture, &mut store, &input);
@@ -528,6 +491,7 @@ fn retain_and_export() -> RetainedExport {
             &selected,
             SVC_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     let HostOutcome::Accepted(artifact) = created else {
@@ -537,7 +501,7 @@ fn retain_and_export() -> RetainedExport {
         artifact,
         input,
         receipt,
-        original_verify_stdout: produced.original_verify_stdout,
+        original_verify_stdout: produced.original_verify_stdout.clone(),
     }
 }
 
@@ -592,16 +556,6 @@ pub(crate) fn executable_on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&paths)
         .map(|directory| directory.join(name))
         .find(|candidate| candidate.is_file())
-}
-
-fn python_executable() -> String {
-    std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".to_owned()
-        } else {
-            "python3".to_owned()
-        }
-    })
 }
 
 pub(crate) fn offline_runner_setting() -> Option<String> {
@@ -994,8 +948,8 @@ fn m6_export_positive_replays_frozen_export_disconnected_without_writes() {
 
 #[test]
 fn m6_export_missing_or_mutated_object_is_incomplete_in_disconnected_replay() {
+    let retained = retain_and_export();
     for mutate in [false, true] {
-        let retained = retain_and_export();
         let replay = TestDir::new(if mutate {
             "mutated-object-replay"
         } else {
@@ -1046,15 +1000,14 @@ fn m6_export_missing_or_mutated_object_is_incomplete_in_disconnected_replay() {
 
 #[test]
 fn m6_export_mutated_embedded_policy_or_witness_evidence_is_refused() {
+    let retained = retain_and_export();
     for (kind, field_id, expected_code) in [
         (RecordKind::Policy, 4, "ERR_PCC_POLICY_MISMATCH"),
         (RecordKind::Publication, 8, "ERR_PCC_PUBLICATION_MISMATCH"),
     ] {
-        let retained = retain_and_export();
         let replay = TestDir::new("mutated-evidence-replay");
         materialize_export(&retained.artifact, replay.path());
-        let original = retained.input.proof_bytes;
-        let mutated = mutated_embedded_evidence(&original, kind, field_id);
+        let mutated = mutated_embedded_evidence(&retained.input.proof_bytes, kind, field_id);
         fs::write(replay.path().join("change.ocp"), mutated).unwrap();
         let output = verify_in(replay.path(), true);
         assert_eq!(
@@ -1073,10 +1026,10 @@ fn m6_export_mutated_embedded_policy_or_witness_evidence_is_refused() {
 
 #[test]
 fn m6_export_refuses_incomplete_inventory_and_unsafe_portable_names_before_storage() {
-    let produced = produce_real_proof();
-    let fixture = archive_fixture_for(Some(&produced));
+    let produced = cached_real_proof();
+    let fixture = archive_fixture_for(Some(produced));
 
-    let mut missing = proof_input(&fixture.alpha, &produced);
+    let mut missing = proof_input(&fixture.alpha, produced);
     let index = missing
         .objects
         .iter()
@@ -1107,7 +1060,7 @@ fn m6_export_refuses_incomplete_inventory_and_unsafe_portable_names_before_stora
         ("dotdot-segment", "objects/../dotdot.bin".to_owned()),
         ("overlong-segment", overlong_segment),
     ] {
-        let mut unsafe_input = proof_input(&fixture.alpha, &produced);
+        let mut unsafe_input = proof_input(&fixture.alpha, produced);
         let index = unsafe_input
             .objects
             .iter()
@@ -1137,7 +1090,7 @@ fn m6_export_refuses_incomplete_inventory_and_unsafe_portable_names_before_stora
         ("duplicate-proof-name", "change.ocp".to_owned()),
         ("case-conflicting-name", "CHANGE.OCP".to_owned()),
     ] {
-        let mut duplicate_input = proof_input(&fixture.alpha, &produced);
+        let mut duplicate_input = proof_input(&fixture.alpha, produced);
         let index = duplicate_input
             .objects
             .iter()
@@ -1169,6 +1122,7 @@ fn m6_export_refuses_incomplete_inventory_and_unsafe_portable_names_before_stora
 fn m6_export_refuses_oversized_selection_before_freeze() {
     let fixture = archive_fixture_for(None);
     let mut archive = HostedArchiveService::new();
+    let mut store = SimArchiveStore::new();
     let mut selected = BTreeSet::new();
     for index in 0..33_u8 {
         let mut proof_id = [0_u8; 48];
@@ -1183,6 +1137,7 @@ fn m6_export_refuses_oversized_selection_before_freeze() {
             &selected,
             SVC_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap_err();
     assert!(
@@ -1193,9 +1148,9 @@ fn m6_export_refuses_oversized_selection_before_freeze() {
 
 #[test]
 fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
-    let produced = produce_real_proof();
-    let fixture = archive_fixture_for(Some(&produced));
-    let input = proof_input(&fixture.alpha, &produced);
+    let produced = cached_real_proof();
+    let fixture = archive_fixture_for(Some(produced));
+    let input = proof_input(&fixture.alpha, produced);
     let mut archive = HostedArchiveService::new();
     let mut store = SimArchiveStore::new();
     let receipt = retain_proof(&mut archive, &fixture, &mut store, &input);
@@ -1209,6 +1164,7 @@ fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
             &selected,
             SVC_CANCEL_MS - 1,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     let HostOutcome::Accepted(frozen_artifact) = before_cancel else {
@@ -1239,6 +1195,7 @@ fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
             &selected,
             cancellation.export_cutoff_ms,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     assert!(matches!(new_export_at_cutoff, HostOutcome::DenyScope));
@@ -1249,6 +1206,7 @@ fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
         &export_request,
         cancellation.export_cutoff_ms,
         &fixture.scopes,
+        &mut store,
     );
     let HostOutcome::InertRetry(downloaded_at_cutoff) = download_at_cutoff else {
         panic!("frozen export at cutoff must download: {download_at_cutoff:?}");
@@ -1263,6 +1221,7 @@ fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
             &selected,
             cancellation.export_cutoff_ms + 1,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     assert!(matches!(late, HostOutcome::DenyScope));
@@ -1272,6 +1231,7 @@ fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
         &export_request,
         cancellation.export_cutoff_ms + 1,
         &fixture.scopes,
+        &mut store,
     );
     assert!(matches!(late_download, HostOutcome::DenyScope));
 }

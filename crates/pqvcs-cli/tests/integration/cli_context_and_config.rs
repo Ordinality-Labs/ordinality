@@ -6,7 +6,7 @@ use std::path::Path;
 
 use pqvcs_cli::repo::{Config, DEFAULT_MAX_NEW_FILE_SIZE};
 
-use crate::common::{Sor, TestDir};
+use crate::common::{OrdHarness, TestDir};
 
 fn stdout(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
@@ -16,8 +16,8 @@ fn stderr(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-fn run_in(sor: &Sor, cwd: &Path, args: &[&str]) -> std::process::Output {
-    let mut cmd = sor.command(args);
+fn run_in(ord: &OrdHarness, cwd: &Path, args: &[&str]) -> std::process::Output {
+    let mut cmd = ord.command(args);
     cmd.current_dir(cwd);
     cmd.output().unwrap()
 }
@@ -33,35 +33,35 @@ fn assert_no_config_temps(repo_root: &Path) {
 
 #[test]
 fn c_and_r_cannot_be_combined_and_exit_2() {
-    let sor = Sor::new("ctx-conflict");
-    let out = sor.run(["-C", ".", "-R", ".", "status"]);
+    let ord = OrdHarness::new("ctx-conflict");
+    let out = ord.run(["-C", ".", "-R", ".", "status"]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
 
-    let out = sor.run(["-C", ".", "--repository", ".", "status"]);
+    let out = ord.run(["-C", ".", "--repository", ".", "status"]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
 }
 
 #[test]
 fn chained_c_flags_resolve_relative_to_previous_directory() {
-    let sor = Sor::new("ctx-chain-c");
-    let target = sor.work().join("a").join("b");
+    let ord = OrdHarness::new("ctx-chain-c");
+    let target = ord.work().join("a").join("b");
     fs::create_dir_all(&target).unwrap();
 
-    let init = run_in(&sor, &target, &["init", "--no-git"]);
+    let init = run_in(&ord, &target, &["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    let out = sor.run(["-C", "a", "-C", "b", "status"]);
+    let out = ord.run(["-C", "a", "-C", "b", "status"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(stdout(&out).contains("working copy"), "{}", stdout(&out));
 }
 
 #[test]
 fn nonexistent_or_file_c_and_r_do_not_walk_up_to_ancestor_repo() {
-    let sor = Sor::new("ctx-no-walk");
-    let init = sor.run(["init", "--no-git"]);
+    let ord = OrdHarness::new("ctx-no-walk");
+    let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    let file = sor.work().join("not-a-dir.txt");
+    let file = ord.work().join("not-a-dir.txt");
     fs::write(&file, b"hello").unwrap();
 
     for args in [
@@ -70,7 +70,7 @@ fn nonexistent_or_file_c_and_r_do_not_walk_up_to_ancestor_repo() {
         ["-R", "missing-subdir", "status"],
         ["-R", "not-a-dir.txt", "status"],
     ] {
-        let out = sor.run(args);
+        let out = ord.run(args);
         assert_eq!(
             out.status.code(),
             Some(1),
@@ -82,55 +82,62 @@ fn nonexistent_or_file_c_and_r_do_not_walk_up_to_ancestor_repo() {
 
 #[test]
 fn init_with_directory_creates_parents_and_rejects_non_directory() {
-    let sor = Sor::new("init-path");
-    let nested = sor.work().join("nested").join("new-repo");
+    let ord = OrdHarness::new("init-path");
+    let nested = ord.work().join("nested").join("new-repo");
 
-    let out = sor.run(["init", "--no-git", "nested/new-repo"]);
+    let out = ord.run(["init", "--no-git", "nested/new-repo"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(stdout(&out), "initialized ord repository\n");
+    assert_eq!(
+        stdout(&out),
+        concat!(
+            "initialized ord repository\n",
+            "git colocation: off (skipped with --no-git)\n",
+            "next: ord status, ord save -m \"<message>\", ord verify\n",
+        )
+    );
     assert!(nested.join(".sor").is_dir());
     assert!(nested.join(".sor/config").is_file());
     assert!(
-        !sor.work().join(".sor").exists(),
+        !ord.work().join(".sor").exists(),
         "caller directory must not be initialized"
     );
 
-    let verify = sor.run(["-R", "nested/new-repo", "verify"]);
+    let verify = ord.run(["-R", "nested/new-repo", "verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", stderr(&verify));
 
     // -C parent init child initializes parent/child.
-    let parent = sor.work().join("parent");
+    let parent = ord.work().join("parent");
     fs::create_dir_all(&parent).unwrap();
-    let out = sor.run(["-C", "parent", "init", "--no-git", "child"]);
+    let out = ord.run(["-C", "parent", "init", "--no-git", "child"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(parent.join("child").join(".sor").is_dir());
 
     // Reject a regular file target.
-    let file = sor.work().join("blocking-file");
+    let file = ord.work().join("blocking-file");
     fs::write(&file, b"not a directory").unwrap();
-    let fail = sor.run(["init", "--no-git", "blocking-file"]);
+    let fail = ord.run(["init", "--no-git", "blocking-file"]);
     assert_eq!(fail.status.code(), Some(1));
     assert!(!stderr(&fail).is_empty());
 }
 
 #[test]
 fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
-    let sor = Sor::new("ctx-all-cmds");
+    let ord = OrdHarness::new("ctx-all-cmds");
     let caller = TestDir::new("ctx-caller");
-    let repo_dir = sor.work().join("target-repo");
+    let repo_dir = ord.work().join("target-repo");
     let sub_dir = repo_dir.join("sub");
     let repo_str = repo_dir.to_str().unwrap();
     let sub_str = sub_dir.to_str().unwrap();
 
     // Initialize repo via positional directory from caller dir.
-    let init = run_in(&sor, caller.path(), &["init", "--no-git", repo_str]);
+    let init = run_in(&ord, caller.path(), &["init", "--no-git", repo_str]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
     fs::create_dir_all(&sub_dir).unwrap();
     fs::write(sub_dir.join("note.txt"), b"v1\n").unwrap();
 
     for (flag_name, flag) in [("C", "-C"), ("R", "-R")] {
         // 1. status
-        let out = run_in(&sor, caller.path(), &[flag, repo_str, "status"]);
+        let out = run_in(&ord, caller.path(), &[flag, repo_str, "status"]);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -141,7 +148,7 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
         // 2. save
         fs::write(sub_dir.join("note.txt"), format!("v-{flag_name}\n")).unwrap();
         let out = run_in(
-            &sor,
+            &ord,
             caller.path(),
             &[
                 flag,
@@ -159,7 +166,7 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
         );
 
         // 3. log (including repo-relative path from subdir)
-        let out = run_in(&sor, caller.path(), &[flag, sub_str, "log", "note.txt"]);
+        let out = run_in(&ord, caller.path(), &[flag, sub_str, "log", "note.txt"]);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -173,7 +180,7 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
         );
 
         // 4. who (including repo-relative path from subdir)
-        let out = run_in(&sor, caller.path(), &[flag, sub_str, "who", "note.txt"]);
+        let out = run_in(&ord, caller.path(), &[flag, sub_str, "who", "note.txt"]);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -187,7 +194,7 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
         );
 
         // 5. verify --json
-        let out = run_in(&sor, caller.path(), &[flag, repo_str, "verify", "--json"]);
+        let out = run_in(&ord, caller.path(), &[flag, repo_str, "verify", "--json"]);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -198,7 +205,7 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
 
         // 6. restore
         fs::write(sub_dir.join("note.txt"), b"dirty\n").unwrap();
-        let out = run_in(&sor, caller.path(), &[flag, sub_str, "restore", "note.txt"]);
+        let out = run_in(&ord, caller.path(), &[flag, sub_str, "restore", "note.txt"]);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -211,7 +218,7 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
         );
 
         // 7. resolve --list
-        let out = run_in(&sor, caller.path(), &[flag, repo_str, "resolve", "--list"]);
+        let out = run_in(&ord, caller.path(), &[flag, repo_str, "resolve", "--list"]);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -222,9 +229,9 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
 
         // 8. undo
         fs::write(sub_dir.join("temp.txt"), b"undo me\n").unwrap();
-        let snap = run_in(&sor, caller.path(), &[flag, repo_str, "status"]);
+        let snap = run_in(&ord, caller.path(), &[flag, repo_str, "status"]);
         assert_eq!(snap.status.code(), Some(0), "{}", stderr(&snap));
-        let out = run_in(&sor, caller.path(), &[flag, repo_str, "undo"]);
+        let out = run_in(&ord, caller.path(), &[flag, repo_str, "undo"]);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -235,7 +242,7 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
 
         // 9. git mapping --json
         let out = run_in(
-            &sor,
+            &ord,
             caller.path(),
             &[flag, repo_str, "git", "mapping", "--json"],
         );
@@ -250,7 +257,7 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
         let hex16 = "01".repeat(16);
         let hex48 = "02".repeat(48);
         let out = run_in(
-            &sor,
+            &ord,
             caller.path(),
             &[
                 flag,
@@ -297,7 +304,7 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
         };
         let mut agent_args = vec![flag, repo_str, "agent", "--name", "bot", "--"];
         agent_args.extend(agent_script);
-        let out = run_in(&sor, caller.path(), &agent_args);
+        let out = run_in(&ord, caller.path(), &agent_args);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -305,7 +312,7 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
             stderr(&out)
         );
 
-        let ops_out = run_in(&sor, caller.path(), &[flag, repo_str, "log", "--ops"]);
+        let ops_out = run_in(&ord, caller.path(), &[flag, repo_str, "log", "--ops"]);
         assert_eq!(ops_out.status.code(), Some(0), "{}", stderr(&ops_out));
         let run_prefix = stdout(&ops_out)
             .lines()
@@ -315,7 +322,7 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
             })
             .expect("agent run in log --ops");
         let undo_run = run_in(
-            &sor,
+            &ord,
             caller.path(),
             &[flag, repo_str, "undo", "--run", &run_prefix, "--yes"],
         );
@@ -334,7 +341,7 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
         .unwrap();
         let bundle_name = format!("bundle-{flag_name}.ocp");
         let out = run_in(
-            &sor,
+            &ord,
             caller.path(),
             &[
                 flag,
@@ -368,7 +375,7 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
         }
 
         // 14. config list
-        let out = run_in(&sor, caller.path(), &[flag, repo_str, "config", "list"]);
+        let out = run_in(&ord, caller.path(), &[flag, repo_str, "config", "list"]);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -381,7 +388,7 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
 
 #[test]
 fn relative_pqvcs_key_dir_resolves_against_caller_cwd_under_c_and_r() {
-    let sor = Sor::new("ctx-rel-keydir");
+    let ord = OrdHarness::new("ctx-rel-keydir");
     let caller = TestDir::new("ctx-key-caller");
     let rel_keys = caller.path().join("my-keys");
     fs::create_dir_all(&rel_keys).unwrap();
@@ -391,11 +398,11 @@ fn relative_pqvcs_key_dir_resolves_against_caller_cwd_under_c_and_r() {
         fs::set_permissions(&rel_keys, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
-    let repo_dir = sor.work().join("external-repo");
+    let repo_dir = ord.work().join("external-repo");
     let repo_str = repo_dir.to_str().unwrap();
 
     // Initialize repo using relative PQVCS_KEY_DIR from caller cwd.
-    let mut init_cmd = sor.command(["init", "--no-git", repo_str]);
+    let mut init_cmd = ord.command(["init", "--no-git", repo_str]);
     init_cmd
         .current_dir(caller.path())
         .env("PQVCS_KEY_DIR", "my-keys");
@@ -405,7 +412,7 @@ fn relative_pqvcs_key_dir_resolves_against_caller_cwd_under_c_and_r() {
     // Running -C and -R with relative PQVCS_KEY_DIR must still find caller/my-keys,
     // not repo_dir/my-keys.
     for flag in ["-C", "-R"] {
-        let mut cmd = sor.command([flag, repo_str, "status"]);
+        let mut cmd = ord.command([flag, repo_str, "status"]);
         cmd.current_dir(caller.path())
             .env("PQVCS_KEY_DIR", "my-keys");
         let out = cmd.output().unwrap();
@@ -419,12 +426,12 @@ fn relative_pqvcs_key_dir_resolves_against_caller_cwd_under_c_and_r() {
 
 #[test]
 fn config_list_get_set_unset_path_and_json_contract() {
-    let sor = Sor::new("config-crud");
-    let init = sor.run(["init", "--no-git"]);
+    let ord = OrdHarness::new("config-crud");
+    let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     // list text matches Config::parse round-trip.
-    let list = sor.run(["config", "list"]);
+    let list = ord.run(["config", "list"]);
     assert_eq!(list.status.code(), Some(0), "{}", stderr(&list));
     let parsed = Config::parse(&list.stdout).unwrap();
     assert_eq!(parsed.format, 1);
@@ -440,15 +447,15 @@ fn config_list_get_set_unset_path_and_json_contract() {
         "normalization",
         "max_new_file_size",
     ] {
-        let out = sor.run(["config", "get", key]);
+        let out = ord.run(["config", "get", key]);
         assert_eq!(out.status.code(), Some(0), "get {key}: {}", stderr(&out));
         assert!(!stdout(&out).trim().is_empty(), "empty value for {key}");
     }
-    let size = sor.run(["config", "get", "max_new_file_size"]);
+    let size = ord.run(["config", "get", "max_new_file_size"]);
     assert_eq!(stdout(&size), "1048576\n");
 
     // path prints .sor/config.
-    let path_out = sor.run(["config", "path"]);
+    let path_out = ord.run(["config", "path"]);
     assert_eq!(path_out.status.code(), Some(0), "{}", stderr(&path_out));
     assert!(
         stdout(&path_out).trim().ends_with(".sor/config")
@@ -458,20 +465,20 @@ fn config_list_get_set_unset_path_and_json_contract() {
     );
 
     // set max_new_file_size 0 and verify on disk + round-trip.
-    let set = sor.run(["config", "set", "max_new_file_size", "0"]);
+    let set = ord.run(["config", "set", "max_new_file_size", "0"]);
     assert_eq!(set.status.code(), Some(0), "{}", stderr(&set));
     assert_eq!(stdout(&set), "max_new_file_size = 0\n");
-    assert_no_config_temps(&sor.work());
-    let disk = fs::read(sor.work().join(".sor/config")).unwrap();
+    assert_no_config_temps(&ord.work());
+    let disk = fs::read(ord.work().join(".sor/config")).unwrap();
     let parsed_after_set = Config::parse(&disk).unwrap();
     assert_eq!(parsed_after_set.max_new_file_size, 0);
 
     // unset max_new_file_size restores DEFAULT_MAX_NEW_FILE_SIZE.
-    let unset = sor.run(["config", "unset", "max_new_file_size"]);
+    let unset = ord.run(["config", "unset", "max_new_file_size"]);
     assert_eq!(unset.status.code(), Some(0), "{}", stderr(&unset));
     assert_eq!(stdout(&unset), "max_new_file_size = 1048576\n");
-    assert_no_config_temps(&sor.work());
-    let disk = fs::read(sor.work().join(".sor/config")).unwrap();
+    assert_no_config_temps(&ord.work());
+    let disk = fs::read(ord.work().join(".sor/config")).unwrap();
     let parsed_after_unset = Config::parse(&disk).unwrap();
     assert_eq!(
         parsed_after_unset.max_new_file_size,
@@ -479,7 +486,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
     );
 
     // JSON envelopes for list and get.
-    let list_json = sor.run(["config", "list", "--json"]);
+    let list_json = ord.run(["config", "list", "--json"]);
     assert_eq!(list_json.status.code(), Some(0), "{}", stderr(&list_json));
     let list_text = stdout(&list_json);
     assert!(
@@ -501,7 +508,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
     }
     assert!(list_text.ends_with("}}\n"), "{list_text}");
 
-    let get_json = sor.run(["config", "get", "max_new_file_size", "--json"]);
+    let get_json = ord.run(["config", "get", "max_new_file_size", "--json"]);
     assert_eq!(get_json.status.code(), Some(0), "{}", stderr(&get_json));
     assert_eq!(
         stdout(&get_json),
@@ -511,11 +518,11 @@ fn config_list_get_set_unset_path_and_json_contract() {
 
 #[test]
 fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
-    let sor = Sor::new("config-reject");
-    let init = sor.run(["init", "--no-git"]);
+    let ord = OrdHarness::new("config-reject");
+    let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    let before = fs::read(sor.work().join(".sor/config")).unwrap();
+    let before = fs::read(ord.work().join(".sor/config")).unwrap();
 
     for (key, value) in [
         ("format", "2"),
@@ -525,7 +532,7 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
         ("case_insensitive", "true"),
         ("normalization", "hfs"),
     ] {
-        let out = sor.run(["config", "set", key, value]);
+        let out = ord.run(["config", "set", key, value]);
         assert_eq!(out.status.code(), Some(1), "set {key}={value}");
         assert!(
             stderr(&out).contains("cannot be changed after repository initialization"),
@@ -533,12 +540,12 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
             stderr(&out)
         );
 
-        let unset = sor.run(["config", "unset", key]);
+        let unset = ord.run(["config", "unset", key]);
         assert_eq!(unset.status.code(), Some(1), "unset {key}");
     }
 
     for bad_value in ["-1", "abc", "", "99999999999999999999999999999"] {
-        let out = sor.run(["config", "set", "max_new_file_size", bad_value]);
+        let out = ord.run(["config", "set", "max_new_file_size", bad_value]);
         assert_eq!(
             out.status.code(),
             Some(1),
@@ -548,7 +555,7 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
     }
 
     // Unknown key in JSON mode returns ordinality.cli.v1 error envelope.
-    let unknown = sor.run(["config", "get", "does_not_exist", "--json"]);
+    let unknown = ord.run(["config", "get", "does_not_exist", "--json"]);
     assert_eq!(unknown.status.code(), Some(1));
     assert!(unknown.stdout.is_empty());
     assert!(
@@ -559,7 +566,71 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
         stderr(&unknown)
     );
 
-    let after = fs::read(sor.work().join(".sor/config")).unwrap();
+    let after = fs::read(ord.work().join(".sor/config")).unwrap();
     assert_eq!(before, after, ".sor/config must remain unchanged on errors");
-    assert_no_config_temps(&sor.work());
+    assert_no_config_temps(&ord.work());
+}
+
+#[test]
+fn config_supports_mutable_hook_keys_and_validates_values() {
+    let ord = OrdHarness::new("config-hooks");
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    // Defaults: pre_save_hook is null/empty, git_pre_commit_hook is false.
+    let get_git = ord.run(["config", "get", "git_pre_commit_hook"]);
+    assert_eq!(get_git.status.code(), Some(0), "{}", stderr(&get_git));
+    assert_eq!(stdout(&get_git), "false\n");
+
+    let get_hook_json = ord.run(["config", "get", "pre_save_hook", "--json"]);
+    assert_eq!(
+        get_hook_json.status.code(),
+        Some(0),
+        "{}",
+        stderr(&get_hook_json)
+    );
+    assert_eq!(
+        stdout(&get_hook_json),
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"config get\",\"ok\":true,\"data\":{\"key\":\"pre_save_hook\",\"value\":null,\"mutable\":true}}\n"
+    );
+
+    // Set and read back both keys.
+    let set_hook = ord.run(["config", "set", "pre_save_hook", "echo ok"]);
+    assert_eq!(set_hook.status.code(), Some(0), "{}", stderr(&set_hook));
+    assert_eq!(stdout(&set_hook), "pre_save_hook = echo ok\n");
+
+    let set_git = ord.run(["config", "set", "git_pre_commit_hook", "true"]);
+    assert_eq!(set_git.status.code(), Some(0), "{}", stderr(&set_git));
+    assert_eq!(stdout(&set_git), "git_pre_commit_hook = true\n");
+
+    let list_json = ord.run(["config", "list", "--json"]);
+    assert_eq!(list_json.status.code(), Some(0), "{}", stderr(&list_json));
+    let list_text = stdout(&list_json);
+    assert!(
+        list_text.contains("\"pre_save_hook\":\"echo ok\""),
+        "{list_text}"
+    );
+    assert!(
+        list_text.contains("\"git_pre_commit_hook\":true"),
+        "{list_text}"
+    );
+
+    // Invalid values are rejected without corrupting config.
+    let bad_bool = ord.run(["config", "set", "git_pre_commit_hook", "yes"]);
+    assert_eq!(bad_bool.status.code(), Some(1));
+    let bad_cmd = ord.run(["config", "set", "pre_save_hook", "   "]);
+    assert_eq!(bad_cmd.status.code(), Some(1));
+
+    // Unset restores defaults and omits optional lines from rendered config.
+    let unset_hook = ord.run(["config", "unset", "pre_save_hook"]);
+    assert_eq!(unset_hook.status.code(), Some(0), "{}", stderr(&unset_hook));
+    let unset_git = ord.run(["config", "unset", "git_pre_commit_hook"]);
+    assert_eq!(unset_git.status.code(), Some(0), "{}", stderr(&unset_git));
+    assert_eq!(stdout(&unset_git), "git_pre_commit_hook = false\n");
+
+    let disk = fs::read(ord.work().join(".sor/config")).unwrap();
+    let parsed = Config::parse(&disk).unwrap();
+    assert_eq!(parsed.pre_save_hook, None);
+    assert!(!parsed.git_pre_commit_hook);
+    assert_no_config_temps(&ord.work());
 }

@@ -78,7 +78,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
 
-    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
@@ -320,7 +320,7 @@ fn compute_rebase(
             (name.clone(), updated)
         })
         .collect();
-    let next_view = View::new(next_wc.clone(), next_branches)?;
+    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
     let new_wc_change = load_change(repo, &next_wc)?;
 
     conflicted_paths.sort();

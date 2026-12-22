@@ -13,16 +13,15 @@
 //! once.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Output;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use proptest::prelude::*;
 
-use crate::common::{self, assert_checked_action, Sor};
+use crate::common::git::git_stdin;
+use crate::common::{self, assert_checked_action, OrdHarness};
 use crate::git_common::{git, init_git, isolate_git};
 
 const CASES: u32 = 100;
@@ -332,45 +331,22 @@ fn holds_kept(path: &str, kept: &[String]) -> bool {
 
 /// Runs `ord` in the scratch repository's work tree, with Git's configuration
 /// isolated exactly as the Git commands below see it.
-fn run_sor(sor: &Sor, args: &[&str]) -> Output {
-    let mut command = sor.command(args);
-    isolate_git(&mut command, sor);
+fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
+    let mut command = ord.command(args);
+    isolate_git(&mut command, ord);
     command.output().expect("run ord in the scratch repository")
-}
-
-fn git_stdin<I, S>(sor: &Sor, args: I, input: &[u8]) -> Output
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let mut command = Command::new("git");
-    command
-        .current_dir(sor.work())
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    isolate_git(&mut command, sor);
-    let mut child = command.spawn().expect("spawn Git with piped input");
-    child
-        .stdin
-        .take()
-        .expect("Git stdin")
-        .write_all(input)
-        .expect("write Git stdin");
-    child.wait_with_output().expect("wait for Git")
 }
 
 /// Git's answer for every path at once: with `--stdin -z` it reads and writes
 /// NUL-separated paths, and exits 1 when none of them is ignored.
-fn git_check_ignore(sor: &Sor, paths: &[String]) -> BTreeSet<String> {
+fn git_check_ignore(ord: &OrdHarness, paths: &[String]) -> BTreeSet<String> {
     let mut input = Vec::new();
     for path in paths {
         input.extend_from_slice(path.as_bytes());
         input.push(0);
     }
     let args = ["check-ignore", "--no-index", "--stdin", "-z"];
-    let output = git_stdin(sor, args, &input);
+    let output = git_stdin(ord, args, &input);
     let code = output.status.code();
     let answered = matches!(code, Some(0) | Some(1));
     assert!(answered, "git check-ignore: {output:?}");
@@ -422,51 +398,51 @@ fn write_patterns(path: &Path, lines: &[String], endings: Endings) {
 
 /// Git's default `core.excludesFile`: `isolate_git` sets `XDG_CONFIG_HOME` to
 /// `<dir>/.config` (see `git_common`).
-fn default_excludes(sor: &Sor) -> PathBuf {
-    sor.dir().join(".config").join("git").join("ignore")
+fn default_excludes(ord: &OrdHarness) -> PathBuf {
+    ord.dir().join(".config").join("git").join("ignore")
 }
 
-fn set_excludes(sor: &Sor, scope: &str, file: &Path) {
+fn set_excludes(ord: &OrdHarness, scope: &str, file: &Path) {
     let value = file.to_string_lossy().into_owned();
-    let output = git(sor, ["config", scope, "core.excludesFile", value.as_str()]);
+    let output = git(ord, ["config", scope, "core.excludesFile", value.as_str()]);
     assert_checked_action(&output, "set core.excludesFile");
 }
 
 /// Points `core.excludesFile` in `scope` at a file beside the work tree, so
 /// that the Snapshot never sees the file itself, and fills that file.
-fn write_scoped(sor: &Sor, scope: &str, name: &str, lines: &[String], endings: Endings) {
-    let file = sor.dir().join(format!("{name}-excludes"));
+fn write_scoped(ord: &OrdHarness, scope: &str, name: &str, lines: &[String], endings: Endings) {
+    let file = ord.dir().join(format!("{name}-excludes"));
     write_patterns(&file, lines, endings);
-    set_excludes(sor, scope, &file);
+    set_excludes(ord, scope, &file);
 }
 
-fn write_ignore_files(sor: &Sor, case: &Case) {
+fn write_ignore_files(ord: &OrdHarness, case: &Case) {
     let endings = case.endings;
-    let root = sor.work().join(".gitignore");
+    let root = ord.work().join(".gitignore");
     write_patterns(&root, &case.root, endings);
     for (dir, lines) in &case.nested {
-        let file = sor.work().join(dir).join(".gitignore");
+        let file = ord.work().join(dir).join(".gitignore");
         write_patterns(&file, lines, endings);
     }
     // `git init --template=` makes neither `.git/info/` nor the file: Git reads
     // them only when they are there, so `write_patterns` makes them.
-    let info = sor.work().join(GIT_DIR).join("info").join("exclude");
+    let info = ord.work().join(GIT_DIR).join("info").join("exclude");
     write_patterns(&info, &case.info, endings);
     match &case.excludes {
         Excludes::Absent => {}
-        Excludes::Default(lines) => write_patterns(&default_excludes(sor), lines, endings),
-        Excludes::Local(lines) => write_scoped(sor, "--local", "local", lines, endings),
-        Excludes::Global(lines) => write_scoped(sor, "--global", "global", lines, endings),
+        Excludes::Default(lines) => write_patterns(&default_excludes(ord), lines, endings),
+        Excludes::Local(lines) => write_scoped(ord, "--local", "local", lines, endings),
+        Excludes::Global(lines) => write_scoped(ord, "--global", "global", lines, endings),
         Excludes::Off(lines) => {
-            write_patterns(&default_excludes(sor), lines, endings);
-            let off = git(sor, ["config", "--local", "core.excludesFile", ""]);
+            write_patterns(&default_excludes(ord), lines, endings);
+            let off = git(ord, ["config", "--local", "core.excludesFile", ""]);
             assert_checked_action(&off, "turn core.excludesFile off");
         }
     }
 }
 
-fn write_file(sor: &Sor, path: &str) {
-    let full = sor.work().join(path);
+fn write_file(ord: &OrdHarness, path: &str) {
+    let full = ord.work().join(path);
     if let Some(parent) = full.parent() {
         fs::create_dir_all(parent).expect("create a test file's directory");
     }
@@ -475,37 +451,37 @@ fn write_file(sor: &Sor, path: &str) {
 
 fn run_case(
     case: &Case,
-    keys: &Sor,
+    keys: &OrdHarness,
     ignored_count: &AtomicUsize,
     recorded_count: &AtomicUsize,
 ) -> Result<(), TestCaseError> {
-    let sor = Sor::sharing_keys("git-ignore-prop", keys);
-    init_git(&sor, "false");
+    let ord = OrdHarness::sharing_keys("git-ignore-prop", keys);
+    init_git(&ord, "false");
     // Pin case folding off, so that neither side's answer can depend on the
     // disk; every generated name is lower case, so this changes no name.
-    let folding = git(&sor, ["config", "--local", "core.ignorecase", "false"]);
+    let folding = git(&ord, ["config", "--local", "core.ignorecase", "false"]);
     assert_checked_action(&folding, "set core.ignorecase");
 
-    let init = run_sor(&sor, &["init"]);
+    let init = run_ord(&ord, &["init"]);
     assert_checked_action(&init, "ord init");
 
-    let mark = sor.work().join(".sor").join("git");
+    let mark = ord.work().join(".sor").join("git");
     fs::create_dir_all(&mark).expect("create .sor/git");
     fs::write(mark.join("config"), MARK_CONFIG).expect("write .sor/git/config");
 
-    write_ignore_files(&sor, case);
+    write_ignore_files(&ord, case);
     for path in &case.paths {
-        write_file(&sor, path);
+        write_file(&ord, path);
     }
     // `.sor` holding files of its own is the one place the CLI must differ from
     // Git, whose "no pattern matches" answer would record them; that half of
     // the property is Requirement 5.2, checked after the comparison.
     for path in SOR_PATHS {
-        write_file(&sor, path);
+        write_file(&ord, path);
     }
 
-    let from_git = git_check_ignore(&sor, &case.paths);
-    let status = run_sor(&sor, &["status"]);
+    let from_git = git_check_ignore(&ord, &case.paths);
+    let status = run_ord(&ord, &["status"]);
     assert_checked_action(&status, "ord status");
     let stdout = String::from_utf8_lossy(&status.stdout).into_owned();
     let from_cli = recorded_paths(&stdout);
@@ -520,7 +496,7 @@ fn run_case(
         counter.fetch_add(1, Ordering::Relaxed);
         prop_assert!(
             ignored == from_git.contains(path),
-            "the CLI {} {:?}, so Property 17 fails:\n{case:#?}\nsor status:\n{stdout}",
+            "the CLI {} {:?}, so Property 17 fails:\n{case:#?}\nord status:\n{stdout}",
             if ignored { "ignored" } else { "recorded" },
             path
         );
@@ -555,15 +531,23 @@ const IGNORE_SHARD_SEEDS: [u64; 8] = [
     0xc06e_9731_d58b_4a12,
 ];
 
+const IGNORE_SHARD_OFFSET: usize = 4;
+
 fn ignore_rules_match_git_shard(shard: usize) {
     let count = u32::try_from(
-        common::shard_indices(common::cases(CASES), shard, IGNORE_SHARD_SEEDS.len()).len(),
+        common::shard_indices_with_offset(
+            common::cases(CASES),
+            shard,
+            IGNORE_SHARD_SEEDS.len(),
+            IGNORE_SHARD_OFFSET,
+        )
+        .len(),
     )
     .expect("shard case count fits in u32");
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let keys = Sor::key_holder("git-ignore-keys");
+    let keys = OrdHarness::key_holder("git-ignore-keys");
     let ignored = AtomicUsize::new(0);
     let recorded = AtomicUsize::new(0);
     common::run_property_shard(count, IGNORE_SHARD_SEEDS[shard], case, |case| {

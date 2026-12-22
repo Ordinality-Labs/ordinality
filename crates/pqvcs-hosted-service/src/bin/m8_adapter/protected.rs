@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -6,13 +6,13 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pqvcs_server_core::change_proof::{self, RecordKind};
+use pqvcs_server_proofs::change_proof::{self, RecordKind};
 use serde_json::{json, Value};
 
 use super::common::{
-    array, digest_text, error, hex_lower, perform_channel_probe, probe_postgres,
-    profile_identity_digest, string, topology_refs, CaseExecution, ChannelObservation,
-    PostgresObservation, RuntimeConfig,
+    array, digest_text, error, hex_lower, probe_postgres, probe_topology_channels, string,
+    topology_refs, validate_distinct_endpoint_identities, validate_required_topology_refs,
+    CaseExecution, ChannelObservation, PostgresObservation, RuntimeConfig,
 };
 use super::unsupported;
 
@@ -26,60 +26,6 @@ const REQUIRED_TOPOLOGY_REFS: &[&str] = &[
 ];
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-fn validate_required_topology_refs(refs: &[String]) -> Result<(), String> {
-    for required in REQUIRED_TOPOLOGY_REFS {
-        if !refs.iter().any(|logical| logical == required) {
-            return error(
-                "ERR_M8_ADAPTER_CASE",
-                format!("protected case is missing required topology ref {required}"),
-            );
-        }
-    }
-    Ok(())
-}
-
-fn validate_distinct_endpoint_identities(request: &Value, refs: &[String]) -> Result<(), String> {
-    let mut endpoint_identities = BTreeSet::new();
-    for logical in refs {
-        if !endpoint_identities.insert(profile_identity_digest(request, logical)?) {
-            return error(
-                "ERR_M8_ADAPTER_CASE",
-                "endpoint identities are not distinct across the pinned topology",
-            );
-        }
-    }
-    Ok(())
-}
-
-fn probe_topology_channels(
-    runtime: &RuntimeConfig,
-    request: &Value,
-    case_id: &str,
-    refs: &[String],
-) -> Result<Vec<ChannelObservation>, String> {
-    let mut channels = Vec::new();
-    for logical in refs {
-        if logical == "STORE-PG-01" {
-            continue;
-        }
-        let binding = runtime
-            .client_bindings
-            .iter()
-            .find(|binding| &binding.logical_id == logical && !binding.negative_control)
-            .ok_or_else(|| {
-                format!("ERR_M8_ADAPTER_PREREQUISITE: no pinned client TLS binding for {logical}")
-            })?;
-        channels.push(perform_channel_probe(runtime, request, case_id, binding)?);
-    }
-    if channels.is_empty() {
-        return error(
-            "ERR_M8_ADAPTER_CASE",
-            "protected case selected no TLS channel",
-        );
-    }
-    Ok(channels)
-}
 
 fn resolve_ord_binary(request: &Value) -> Result<PathBuf, String> {
     if let Some(pin_path) = request
@@ -610,10 +556,10 @@ fn execute_prot_001(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let refs = topology_refs(case)?;
-    validate_required_topology_refs(&refs)?;
+    validate_required_topology_refs(&refs, "protected", REQUIRED_TOPOLOGY_REFS)?;
     validate_distinct_endpoint_identities(request, &refs)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "protected")?;
 
     let ws = ProtectedWorkspace::new(
         &case_id,
@@ -709,10 +655,10 @@ fn execute_prot_002(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let refs = topology_refs(case)?;
-    validate_required_topology_refs(&refs)?;
+    validate_required_topology_refs(&refs, "protected", REQUIRED_TOPOLOGY_REFS)?;
     validate_distinct_endpoint_identities(request, &refs)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "protected")?;
 
     let ws = ProtectedWorkspace::new(
         &case_id,
@@ -836,10 +782,10 @@ fn execute_prot_003(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let refs = topology_refs(case)?;
-    validate_required_topology_refs(&refs)?;
+    validate_required_topology_refs(&refs, "protected", REQUIRED_TOPOLOGY_REFS)?;
     validate_distinct_endpoint_identities(request, &refs)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "protected")?;
 
     let ws = ProtectedWorkspace::new(
         &case_id,
@@ -974,10 +920,10 @@ fn execute_prot_004(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let refs = topology_refs(case)?;
-    validate_required_topology_refs(&refs)?;
+    validate_required_topology_refs(&refs, "protected", REQUIRED_TOPOLOGY_REFS)?;
     validate_distinct_endpoint_identities(request, &refs)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "protected")?;
 
     let ws = ProtectedWorkspace::new(
         &case_id,
@@ -1037,10 +983,10 @@ fn execute_prot_005(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let refs = topology_refs(case)?;
-    validate_required_topology_refs(&refs)?;
+    validate_required_topology_refs(&refs, "protected", REQUIRED_TOPOLOGY_REFS)?;
     validate_distinct_endpoint_identities(request, &refs)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "protected")?;
 
     let ws = ProtectedWorkspace::new(
         &case_id,
@@ -1140,25 +1086,10 @@ pub(crate) fn execute(
 mod tests {
     use serde_json::json;
 
+    use super::super::test_support::{
+        digest_with_byte, empty_runtime, full_refs, request_with_pins,
+    };
     use super::*;
-
-    fn empty_runtime() -> RuntimeConfig {
-        RuntimeConfig {
-            services: Vec::new(),
-            scope: None,
-            core_scope: None,
-            postgres: None,
-            client_bindings: Vec::new(),
-            revoked_worker_binding_id: None,
-        }
-    }
-
-    fn full_refs() -> Vec<String> {
-        REQUIRED_TOPOLOGY_REFS
-            .iter()
-            .map(|id| (*id).to_owned())
-            .collect()
-    }
 
     fn test_case(case_id: &str) -> Value {
         json!({
@@ -1168,18 +1099,6 @@ mod tests {
             "assertions": [
                 {"id": "positive-exact-effect", "expect": "exact positive effect"}
             ]
-        })
-    }
-
-    fn digest_with_byte(hex_pair: &str) -> String {
-        format!("sha384:{}", hex_pair.repeat(48))
-    }
-
-    fn request_with_pins(pins: Vec<Value>) -> Value {
-        json!({
-            "profile": {
-                "endpointPins": pins
-            }
         })
     }
 
@@ -1238,27 +1157,30 @@ mod tests {
 
     #[test]
     fn required_topology_refs_accepts_full_and_rejects_missing() {
-        let refs = full_refs();
-        validate_required_topology_refs(&refs).expect("full topology should pass");
+        let refs = full_refs(REQUIRED_TOPOLOGY_REFS);
+        validate_required_topology_refs(&refs, "protected", REQUIRED_TOPOLOGY_REFS)
+            .expect("full topology should pass");
 
         let mut missing_witness = refs.clone();
         missing_witness.retain(|id| id != "WITNESS-OP-04");
-        let err = validate_required_topology_refs(&missing_witness)
-            .expect_err("missing witness operator must fail");
+        let err =
+            validate_required_topology_refs(&missing_witness, "protected", REQUIRED_TOPOLOGY_REFS)
+                .expect_err("missing witness operator must fail");
         assert!(err.starts_with("ERR_M8_ADAPTER_CASE"));
         assert!(err.contains("WITNESS-OP-04"));
 
         let mut missing_hosted = refs;
         missing_hosted.retain(|id| id != "SVC-HOSTED-01");
-        let err = validate_required_topology_refs(&missing_hosted)
-            .expect_err("missing hosted service must fail");
+        let err =
+            validate_required_topology_refs(&missing_hosted, "protected", REQUIRED_TOPOLOGY_REFS)
+                .expect_err("missing hosted service must fail");
         assert!(err.starts_with("ERR_M8_ADAPTER_CASE"));
         assert!(err.contains("SVC-HOSTED-01"));
     }
 
     #[test]
     fn distinct_endpoint_identities_accepts_unique_and_rejects_duplicates() {
-        let refs = full_refs();
+        let refs = full_refs(REQUIRED_TOPOLOGY_REFS);
         let unique_pins = vec![
             json!({"logicalId": "SVC-HOSTED-01", "identityDigest": digest_with_byte("01")}),
             json!({"logicalId": "STORE-PG-01", "identityDigest": digest_with_byte("02")}),
