@@ -40,7 +40,7 @@ use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, Conflict, EntryKind, Tree, View};
+use pqvcs_kernel::history::{Change, ChangeId, EntryKind, MultiConflict, Tree, View};
 use pqvcs_kernel::object::ObjectKind;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
@@ -404,7 +404,20 @@ pub fn retry_pending_report(
     idx: &mut OpIndex,
     signer: &Signer,
 ) -> Result<CheckoutReport, CliError> {
-    let old = WcState::load(repo)?;
+    retry_pending_with_state(repo, idx, signer).map(|(report, _)| report)
+}
+
+/// [`retry_pending_report`], also returning the effective [`WcState`] so the
+/// caller can pass it to the following scan without decoding `.sor/wc-state`
+/// a second time.
+pub(crate) fn retry_pending_with_state(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+) -> Result<(CheckoutReport, Option<WcState>), CliError> {
+    let Some(old) = WcState::load_optional(repo)? else {
+        return Ok((CheckoutReport::default(), None));
+    };
     let mut pending_removals: Vec<(Vec<u8>, ObjectId)> = Vec::new();
     let mut pending_writes: Vec<(Vec<u8>, Entry, ObjectId)> = Vec::new();
     for (p, r) in &old.records {
@@ -416,10 +429,10 @@ pub fn retry_pending_report(
         }
     }
     let Some(view) = idx.current_view().cloned() else {
-        return Ok(CheckoutReport::default());
+        return Ok((CheckoutReport::default(), Some(old)));
     };
     if pending_removals.is_empty() && pending_writes.is_empty() {
-        return Ok(CheckoutReport::default());
+        return Ok((CheckoutReport::default(), Some(old)));
     }
     pending_removals.sort_by(|a, b| depth(&b.0).cmp(&depth(&a.0)).then_with(|| b.0.cmp(&a.0)));
     pending_writes.sort_by(|a, b| depth(&a.0).cmp(&depth(&b.0)).then_with(|| a.0.cmp(&b.0)));
@@ -520,7 +533,7 @@ pub fn retry_pending_report(
     }
 
     ctx.next.save(repo)?;
-    Ok(ctx.report)
+    Ok((ctx.report, Some(ctx.next)))
 }
 
 /// The Tree of the Working_Copy_Change in the View `view`.
@@ -1012,38 +1025,31 @@ fn is_real_dir(m: &Metadata) -> bool {
     m.file_type().is_dir() && !m.file_type().is_symlink()
 }
 
-/// Whether `name` in the directory `parent` is another entry's 8.3 short
-/// name (Requirement 10.2): it holds `~` and a digit, something answers to
-/// it, and `read_dir` lists no entry of that long name.
-#[cfg(windows)]
-fn is_short_alias(parent: &Path, name: &[u8]) -> io::Result<bool> {
-    if !name
-        .windows(2)
+/// Whether `name` contains an 8.3 short-name tilde-digit pattern (`~[0-9]`).
+#[cfg(any(windows, test))]
+fn has_short_name_pattern(name: &[u8]) -> bool {
+    name.windows(2)
         .any(|w| matches!(w, [b'~', d] if d.is_ascii_digit()))
-    {
-        return Ok(false);
-    }
-    let Some(os) = os_name(name) else {
-        return Ok(false);
-    };
-    match fs::symlink_metadata(parent.join(os)) {
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e),
-    }
-    // NTFS folds case on the original spelling, without normalizing.
-    let key = crate::wc::portable::fold_key(name);
-    for e in fs::read_dir(parent)? {
-        if os_bytes(&e?.file_name()).is_some_and(|n| crate::wc::portable::fold_key(&n) == key) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
-#[cfg(all(not(unix), not(windows)))]
-fn is_short_alias(_parent: &Path, _name: &[u8]) -> io::Result<bool> {
-    Ok(false)
+/// Whether `listing` contains any entry matching `name` under NTFS case folding
+/// (`portable::fold_key`, which folds case on the original spelling without
+/// normalizing).
+#[cfg(any(windows, test))]
+fn listing_has_folded_name(listing: &Listing, folding: NameFolding, name: &[u8]) -> bool {
+    let key = crate::wc::portable::fold_key(name);
+    if folding.case && !folding.normalization.insensitive() {
+        // `folding.key` is identical to `portable::fold_key`, so `listing` is
+        // already indexed by `key`.
+        return listing.get(&key).is_some_and(|names| !names.is_empty());
+    }
+    // On volumes with per-directory case sensitivity or normalization
+    // differences, `folding.key` does not match `portable::fold_key`; scan the
+    // cached listing entries in memory.
+    listing
+        .values()
+        .flatten()
+        .any(|n| crate::wc::portable::fold_key(n) == key)
 }
 
 /// Access denied or a sharing violation (Requirement 9.5).
@@ -1201,6 +1207,9 @@ impl Disk {
 /// One directory's listed names, grouped by fold key.
 type Listing = HashMap<Vec<u8>, Vec<Vec<u8>>>;
 
+/// Result of staging a symlink: `(temp_path, is_dir_link, fallback_pending_sync)`.
+type StagedLink = (PathBuf, bool, PendingSync);
+
 /// One Checkout's working state.
 struct Ctx<'a> {
     repo: &'a Repo,
@@ -1245,6 +1254,10 @@ struct Ctx<'a> {
     /// Active `.sor/checkout-pending` marker while Step 4 runs, so a directory
     /// recreated after planning persists its parent before `create_dir`.
     marker: Option<Marker>,
+    #[cfg(test)]
+    listing_reads: usize,
+    #[cfg(test)]
+    force_link_fallback: bool,
     /// Reusable bounded worker pool for fallback/non-Linux file and directory
     /// syncs, lazily initialized only when needed and joined on drop.
     sync_pool: SyncPool,
@@ -1323,6 +1336,10 @@ impl<'a> Ctx<'a> {
             temp_seq: 0,
             dirty_dirs: BTreeSet::new(),
             marker: None,
+            #[cfg(test)]
+            listing_reads: 0,
+            #[cfg(test)]
+            force_link_fallback: false,
             sync_pool: SyncPool::new(),
             #[cfg(target_os = "linux")]
             syncfs_enabled: true,
@@ -1436,11 +1453,9 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
-    /// The name the disk lists for `path` on a disk that folds names, when it
-    /// differs from the last component of `path` but has the same fold key.
-    /// `None` when the disk lists the exact name.
-    fn other_case_name(&mut self, path: &[u8]) -> Result<Option<Vec<u8>>, CliError> {
-        let (parent, name) = split_last(path);
+    /// Returns the cached directory listing for `parent`, reading it from disk
+    /// at most once and keeping it indexed by `self.folding.key`.
+    fn ensure_listing(&mut self, parent: &[u8]) -> Result<Option<&Listing>, CliError> {
         if !self.listings.contains_key(parent) {
             let root = self.root();
             let abs = if parent.is_empty() {
@@ -1450,6 +1465,10 @@ impl<'a> Ctx<'a> {
             };
             let mut names = HashMap::new();
             if let Some(abs) = abs {
+                #[cfg(test)]
+                {
+                    self.listing_reads += 1;
+                }
                 match fs::read_dir(&abs) {
                     Ok(rd) => {
                         for e in rd {
@@ -1467,10 +1486,16 @@ impl<'a> Ctx<'a> {
             }
             self.listings.insert(parent.to_vec(), names);
         }
-        let listed = self
-            .listings
-            .get(parent)
-            .and_then(|m| m.get(&self.folding.key(name)));
+        Ok(self.listings.get(parent))
+    }
+
+    /// The name the disk lists for `path` on a disk that folds names, when it
+    /// differs from the last component of `path` but has the same fold key.
+    /// `None` when the disk lists the exact name.
+    fn other_case_name(&mut self, path: &[u8]) -> Result<Option<Vec<u8>>, CliError> {
+        let (parent, name) = split_last(path);
+        let key = self.folding.key(name);
+        let listed = self.ensure_listing(parent)?.and_then(|m| m.get(&key));
         Ok(match listed {
             Some(names) if !names.iter().any(|n| n.as_slice() == name) => names.first().cloned(),
             _ => None,
@@ -1599,22 +1624,56 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Whether the existing entry at `path` answers to an 8.3 short name of
-    /// another entry (Windows only).
-    #[cfg(not(unix))]
-    fn is_alias(&self, path: &[u8]) -> Result<bool, CliError> {
+    /// Whether `path` is another entry's 8.3 short name (Requirement 10.2):
+    /// its leaf holds `~` and a digit, something answers to it, and the cached
+    /// directory listing holds no entry with that NTFS-folded long name.
+    #[cfg(any(windows, test))]
+    fn is_short_alias(&mut self, path: &[u8]) -> Result<bool, CliError> {
         let (parent, name) = split_last(path);
-        let Some(parent_abs) = abs_path(self.root(), parent).filter(|_| !parent.is_empty()) else {
-            return is_short_alias(self.root(), name).map_err(|e| io_err(self.root(), e));
+        if !has_short_name_pattern(name) {
+            return Ok(false);
+        }
+        let Some(os) = os_name(name) else {
+            return Ok(false);
         };
-        is_short_alias(&parent_abs, name).map_err(|e| io_err(&parent_abs, e))
+        let parent_abs = if parent.is_empty() {
+            self.root().to_path_buf()
+        } else {
+            let Some(abs) = abs_path(self.root(), parent) else {
+                return Ok(false);
+            };
+            abs
+        };
+        match fs::symlink_metadata(parent_abs.join(os)) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(io_err(&parent_abs, e)),
+        }
+        let folding = self.folding;
+        let found = self
+            .ensure_listing(parent)?
+            .is_some_and(|listing| listing_has_folded_name(listing, folding, name));
+        Ok(!found)
     }
 
+    /// Whether the existing entry at `path` answers to an 8.3 short name of
+    /// another entry (Windows only).
+    #[cfg(windows)]
+    fn is_alias(&mut self, path: &[u8]) -> Result<bool, CliError> {
+        self.is_short_alias(path)
+    }
+
+    /// Whether the existing entry at `path` answers to an 8.3 short name of
+    /// another entry (Windows only).
+    #[cfg(all(not(unix), not(windows)))]
+    fn is_alias(&mut self, _path: &[u8]) -> Result<bool, CliError> {
+        Ok(false)
+    }
     /// The content a conflict entry writes, as stored, or `None` for no file.
     fn conflict_content(&self, target: &ObjectId) -> Result<Option<(ObjectId, Vec<u8>)>, CliError> {
         let store = self.store();
-        let c = Conflict::decode(&store.get(target)?).map_err(KernelError::from)?;
-        match conflict::render(store, &c)? {
+        let c = MultiConflict::decode_any(&store.get(target)?).map_err(KernelError::from)?;
+        match conflict::render_multi(store, &c)? {
             Some(bytes) => {
                 let id = store_file(store, self.repo.config().hash, &bytes, &self.params)?;
                 Ok(Some((id, bytes)))
@@ -1985,7 +2044,9 @@ impl<'a> Ctx<'a> {
     }
 
     /// Stages a symlink at a temporary path next to `abs` holding `target`.
-    /// Returns `(temp_path, is_dir_link, fell_back_to_plain_file)`
+    /// Returns `(temp_path, is_dir_link, fallback_pending_sync)` where a
+    /// non-`None` [`PendingSync`] indicates the link fell back to a plain
+    /// staged file whose durability barrier is queued with the batch
     /// (Requirement 10.5).
     #[cfg(unix)]
     fn stage_link(
@@ -1993,7 +2054,16 @@ impl<'a> Ctx<'a> {
         path: &[u8],
         abs: &Path,
         target: &[u8],
-    ) -> io::Result<(PathBuf, bool, bool)> {
+        use_syncfs: bool,
+    ) -> io::Result<StagedLink> {
+        #[cfg(test)]
+        if self.force_link_fallback {
+            let (temp, pending_sync) =
+                self.stage_regular_file(path, abs, target, false, use_syncfs)?;
+            return Ok((temp, false, pending_sync));
+        }
+        #[cfg(not(test))]
+        let _ = use_syncfs;
         use std::os::unix::ffi::OsStrExt;
         let temp = self.temp_path(abs);
         let temp_name = temp
@@ -2025,7 +2095,7 @@ impl<'a> Ctx<'a> {
             Err(_) => Err(io::Error::other("failed to resolve parent directory")),
         };
         res?;
-        Ok((temp, false, false))
+        Ok((temp, false, PendingSync::None))
     }
 
     #[cfg(windows)]
@@ -2034,10 +2104,18 @@ impl<'a> Ctx<'a> {
         path: &[u8],
         abs: &Path,
         target: &[u8],
-    ) -> io::Result<(PathBuf, bool, bool)> {
+        use_syncfs: bool,
+    ) -> io::Result<StagedLink> {
+        #[cfg(test)]
+        if self.force_link_fallback {
+            let (temp, pending_sync) =
+                self.stage_regular_file(path, abs, target, false, use_syncfs)?;
+            return Ok((temp, false, pending_sync));
+        }
         let Ok(text) = std::str::from_utf8(target) else {
-            let temp = self.stage_file_synced(path, abs, target, false)?;
-            return Ok((temp, false, true));
+            let (temp, pending_sync) =
+                self.stage_regular_file(path, abs, target, false, use_syncfs)?;
+            return Ok((temp, false, pending_sync));
         };
         let is_dir = self.link_names_dir(path, target);
         let temp = self.temp_path(abs);
@@ -2047,10 +2125,11 @@ impl<'a> Ctx<'a> {
             std::os::windows::fs::symlink_file(text, &temp)
         };
         match made {
-            Ok(()) => Ok((temp, is_dir, false)),
+            Ok(()) => Ok((temp, is_dir, PendingSync::None)),
             Err(e) if no_link_privilege(&e) => {
-                let temp = self.stage_file_synced(path, abs, target, false)?;
-                Ok((temp, false, true))
+                let (temp, pending_sync) =
+                    self.stage_regular_file(path, abs, target, false, use_syncfs)?;
+                Ok((temp, false, pending_sync))
             }
             Err(e) => Err(e),
         }
@@ -2062,9 +2141,10 @@ impl<'a> Ctx<'a> {
         path: &[u8],
         abs: &Path,
         target: &[u8],
-    ) -> io::Result<(PathBuf, bool, bool)> {
-        let temp = self.stage_file_synced(path, abs, target, false)?;
-        Ok((temp, false, true))
+        use_syncfs: bool,
+    ) -> io::Result<StagedLink> {
+        let (temp, pending_sync) = self.stage_regular_file(path, abs, target, false, use_syncfs)?;
+        Ok((temp, false, pending_sync))
     }
 
     /// Removes abandoned temporary files/links owned by this checkout's
@@ -2192,8 +2272,9 @@ impl<'a> Ctx<'a> {
         path: &[u8],
         abs: &Path,
         bytes: &[u8],
-    ) -> Result<Result<(PathBuf, bool, bool), PreparedWrite>, CliError> {
-        match self.stage_link(path, abs, bytes) {
+        use_syncfs: bool,
+    ) -> Result<Result<StagedLink, PreparedWrite>, CliError> {
+        match self.stage_link(path, abs, bytes, use_syncfs) {
             Ok(staged) => Ok(Ok(staged)),
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 if let Some(first) = ancestors(path).next() {
@@ -2202,7 +2283,7 @@ impl<'a> Ctx<'a> {
                 if let Err(r) = self.make_parents(path)? {
                     return Ok(Err(PreparedWrite::Unmat(r)));
                 }
-                match self.stage_link(path, abs, bytes) {
+                match self.stage_link(path, abs, bytes, use_syncfs) {
                     Ok(staged) => Ok(Ok(staged)),
                     Err(err) if is_busy(&err) => {
                         Ok(Err(PreparedWrite::Pending(state::reason::IN_USE)))
@@ -2268,12 +2349,12 @@ impl<'a> Ctx<'a> {
                 if cfg!(windows) && std::str::from_utf8(&bytes).is_err() {
                     return Ok(PreparedWrite::Unmat(reason_of(Problem::NotUtf8)));
                 }
-                let (temp, dir_link, as_file) =
-                    match self.stage_link_recreating_parents(path, &abs, &bytes)? {
+                let (temp, dir_link, pending_sync) =
+                    match self.stage_link_recreating_parents(path, &abs, &bytes, use_syncfs)? {
                         Ok(v) => v,
                         Err(early) => return Ok(early),
                     };
-                let state = if as_file {
+                let state = if !matches!(pending_sync, PendingSync::None) {
                     PathState::SymlinkAsFile {
                         target: e.target.clone(),
                     }
@@ -2287,7 +2368,7 @@ impl<'a> Ctx<'a> {
                         dir_link,
                         state,
                     },
-                    pending_sync: PendingSync::None,
+                    pending_sync,
                 })
             }
             EntryKind::Conflict => match self.conflict_content(&e.target)? {
