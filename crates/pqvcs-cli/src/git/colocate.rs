@@ -266,7 +266,7 @@ pub(crate) fn colocate_with_preflight(
     } else {
         let (git, git_config) = match fs::symlink_metadata(&dot_git) {
             Ok(meta) if is_real_dir_metadata(&meta) => match config::find_and_read(repo)? {
-                FoundGitConfig::Ready(git, git_config) => (git, git_config),
+                FoundGitConfig::Ready(git, git_config) => (git, *git_config),
                 FoundGitConfig::Unavailable(unavailable) => {
                     return Err(CliError::NotColocatable(unavailable.0));
                 }

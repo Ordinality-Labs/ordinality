@@ -501,11 +501,17 @@ fn convert_git_file(
     path: &[u8],
     entry_id: &GitId,
 ) -> Result<ObjectId, CliError> {
-    let blob = object(reader, entry_id, GitObjectType::Blob)?;
     let attrs_for_path = attrs.for_path(path)?;
-    let bytes = match convert::smudge(&attrs_for_path, cfg, &blob)? {
-        Smudged::Bytes(bytes) => bytes,
-        Smudged::AskGit => convert::smudge_with_attributes(git, scratch, attrs, path, entry_id)?,
+    let bytes = if convert::asks_git(&attrs_for_path) {
+        convert::smudge_with_attributes(git, scratch, attrs, path, entry_id)?
+    } else {
+        let blob = object(reader, entry_id, GitObjectType::Blob)?;
+        match convert::smudge(&attrs_for_path, cfg, &blob)? {
+            Smudged::Bytes(bytes) => bytes,
+            Smudged::AskGit => {
+                convert::smudge_with_attributes(git, scratch, attrs, path, entry_id)?
+            }
+        }
     };
     Ok(store_file(
         repo.store(),
@@ -582,7 +588,7 @@ struct Conversion<'a> {
     budget_cache: &'a mut TreeBudgetCache,
     /// The first parent's foreign entries, carried into reused directories.
     inherited: &'a [ForeignEntry],
-    scratch: AttributeScratch,
+    scratch: &'a mut AttributeScratch,
     foreign: Vec<ForeignEntry>,
     warnings: Vec<String>,
 }
@@ -628,7 +634,7 @@ impl Conversion<'_> {
             self.cfg,
             self.attrs,
             self.reader,
-            &mut self.scratch,
+            self.scratch,
             path,
             entry,
         )
@@ -751,10 +757,7 @@ impl Conversion<'_> {
                                             true
                                         } else {
                                             let path_attrs = self.attrs.for_path(&path)?;
-                                            if path_attrs.filter
-                                                || path_attrs.ident
-                                                || path_attrs.encoding
-                                            {
+                                            if convert::asks_git(&path_attrs) {
                                                 false
                                             } else if let Some(parent_attrs) = parent_attrs {
                                                 parent_attrs.for_path(&path)? == path_attrs
@@ -1326,6 +1329,7 @@ fn prepare_import(
     let empty_tree = store(repo, &Tree::empty())?;
     let mut probe_cache: ProbeCache = HashMap::new();
     let mut budget_cache: TreeBudgetCache = HashMap::new();
+    let mut scratch = AttributeScratch::new(repo, cfg);
     let mut imported: HashMap<GitId, ObjectId> = HashMap::new();
     let mut imported_foreign: HashMap<GitId, Vec<ForeignEntry>> = HashMap::new();
     let mut latest = latest_revisions(repo, idx)?;
@@ -1462,7 +1466,7 @@ fn prepare_import(
             reader: &mut reader,
             budget_cache: &mut budget_cache,
             inherited: &inherited,
-            scratch: AttributeScratch::new(repo, cfg),
+            scratch: &mut scratch,
             foreign: Vec::new(),
             warnings: Vec::new(),
         };
@@ -1567,6 +1571,7 @@ fn prepare_import(
                 },
                 &mut probe_cache,
                 &mut budget_cache,
+                &mut scratch,
             )?;
             let revision = store(
                 repo,
@@ -1692,7 +1697,7 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
         }
     }
     let (git, cfg) = match config::find_and_read_read_only(repo) {
-        Ok(FoundGitConfig::Ready(git, cfg)) => (git, cfg),
+        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
         Ok(FoundGitConfig::Unavailable(_)) | Err(CliError::GitOwnershipRefused(_)) => {
             return Ok(false);
         }
@@ -1764,16 +1769,18 @@ fn import_impl(
         ctx.as_deref_mut().and_then(|c| c.take_git()),
         ctx.as_deref_mut().and_then(|c| c.take_config()),
     ) {
-        (Some(git), Some(cfg)) => Ok(FoundGitConfig::Ready(git, cfg)),
-        (Some(git), None) => config::read(&git, repo).map(|cfg| FoundGitConfig::Ready(git, cfg)),
+        (Some(git), Some(cfg)) => Ok(FoundGitConfig::Ready(git, Box::new(cfg))),
+        (Some(git), None) => {
+            config::read(&git, repo).map(|cfg| FoundGitConfig::Ready(git, Box::new(cfg)))
+        }
         (None, Some(cfg)) => Ok(match Git::find(repo.root()) {
-            Ok(git) => FoundGitConfig::Ready(git, cfg),
+            Ok(git) => FoundGitConfig::Ready(git, Box::new(cfg)),
             Err(unavailable) => FoundGitConfig::Unavailable(unavailable),
         }),
         (None, None) => config::find_and_read(repo),
     };
     let (git, cfg) = match found {
-        Ok(FoundGitConfig::Ready(git, cfg)) => (git, cfg),
+        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
         Ok(FoundGitConfig::Unavailable(unavailable)) => {
             print_warning(&format!(
                 "Git bridge is off for this command ({}); install or repair Git 2.34 or newer, then run 'ord git sync'",

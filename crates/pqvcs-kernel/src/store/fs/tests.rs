@@ -661,6 +661,63 @@ fn record_missing_parents_walks_up_to_first_existing_ancestor() {
 }
 
 #[test]
+fn fs_store_and_batch_put_get_batch_preserve_integrity_and_cleanup() {
+    let dir = TestDir::new("fs-put-get-batch");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let objects: Vec<Vec<u8>> = (0..20)
+        .map(|i| encoded_blob(format!("batch-fs-{i}").as_bytes()))
+        .collect();
+    let refs: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
+
+    let batch = store.batch();
+    let ids = batch.put_batch(&refs).unwrap();
+    let id_refs: Vec<&ObjectId> = ids.iter().collect();
+    // Readable via get_batch while still staged.
+    assert_eq!(batch.get_batch(&id_refs).unwrap(), objects);
+    batch.finish().unwrap();
+    assert_no_temp_files(dir.path());
+
+    // Readable via FsStore::get_batch after commit.
+    assert_eq!(store.get_batch(&id_refs).unwrap(), objects);
+
+    // Corrupting two objects deterministically reports the lower-indexed one.
+    for idx in [4, 15] {
+        let path = store.object_path(&ids[idx]);
+        let mut corrupt = objects[idx].clone();
+        *corrupt.last_mut().unwrap() ^= 0xFF;
+        fs::write(&path, &corrupt).unwrap();
+    }
+    let err = store.get_batch(&id_refs).unwrap_err();
+    assert!(
+        matches!(err, KernelError::Integrity(ref id) if *id == ids[4]),
+        "expected integrity error for index 4, got {err:?}"
+    );
+}
+
+#[test]
+fn fs_store_put_batch_rename_failure_leaves_no_temp_files() {
+    let dir = TestDir::new("fs-put-batch-rename-failure");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let objects: Vec<Vec<u8>> = (0..8)
+        .map(|i| encoded_blob(format!("put-batch-fail-{i}").as_bytes()))
+        .collect();
+    let blocked_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &objects[3]);
+    let blocked_path = store.object_path(&blocked_id);
+    // Make target a directory so rename fails for index 3; wait: try_exists()
+    // returns true for a directory, so test FsStoreBatch::put_batch + finish()
+    // where the directory is created after staging.
+    let batch = store.batch();
+    let refs: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
+    let ids = batch.put_batch(&refs).unwrap();
+    assert_eq!(ids[3], blocked_id);
+    fs::create_dir_all(&blocked_path).unwrap();
+
+    let err = batch.finish().unwrap_err();
+    assert!(matches!(err, KernelError::Io(_)), "{err:?}");
+    assert_no_temp_files(dir.path());
+}
+
+#[test]
 fn pack_objects_and_transparent_reads_after_removing_loose_copies() {
     let dir = TestDir::new("fs-pack-transparent");
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
@@ -700,6 +757,36 @@ fn pack_objects_and_transparent_reads_after_removing_loose_copies() {
 
     // Re-putting an already-packed object does not recreate a loose copy.
     assert_eq!(store.put(&b1).unwrap(), id1);
+    assert!(store.list_loose_objects().unwrap().is_empty());
+}
+
+#[test]
+fn pack_objects_transparent_batch_reads_and_dedup_writes() {
+    let dir = TestDir::new("fs-pack-batch");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let objects: Vec<Vec<u8>> = (0..6)
+        .map(|i| encoded_blob(format!("packed-batch-{i}").as_bytes()))
+        .collect();
+    let refs: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
+    let ids = store.put_batch(&refs).unwrap();
+    store.pack_objects(&ids).unwrap();
+    store.remove_loose_objects(&ids).unwrap();
+    assert!(store.list_loose_objects().unwrap().is_empty());
+
+    // Batch reads transparently serve packed objects.
+    let id_refs: Vec<&ObjectId> = ids.iter().collect();
+    assert_eq!(store.get_batch(&id_refs).unwrap(), objects);
+
+    // Re-putting packed objects via FsStore::put_batch or FsStoreBatch::put_batch
+    // does not recreate loose copies.
+    assert_eq!(store.put_batch(&refs).unwrap(), ids);
+    assert!(store.list_loose_objects().unwrap().is_empty());
+
+    let batch = store.batch();
+    assert_eq!(batch.put_batch(&refs).unwrap(), ids);
+    assert_eq!(batch.get_batch(&id_refs).unwrap(), objects);
+    batch.finish().unwrap();
     assert!(store.list_loose_objects().unwrap().is_empty());
 }
 

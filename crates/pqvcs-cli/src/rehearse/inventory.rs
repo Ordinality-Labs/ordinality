@@ -275,7 +275,7 @@ fn store_failure(error: &CliError, head: Option<String>, what: &str) -> Probe {
 fn probe_ord(repo: &Repo, id: &ObjectId) -> Probe {
     let head = Some(render_id(id));
     let store = repo.store();
-    let change = match load_change(repo, id) {
+    let change = match load_change(store, id) {
         Ok(change) => change,
         Err(error) => return store_failure(&error, head, "the revision"),
     };

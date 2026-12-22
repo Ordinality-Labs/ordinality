@@ -143,12 +143,12 @@ not block M9a.
   that proves it; tests for any unproven row.
 - **Tests:** `crates/pqvcs-cli/tests/integration/cli_hooks.rs`.
 
-- [ ] Gap list compares jj's documented "Hooks: No" with each hook feature
+- [x] Gap list compares jj's documented "Hooks: No" with each hook feature
       on main.
 - [ ] Every row names a passing test or gets a new one.
 - [ ] Windows `.cmd`, `.bat`, `.exe` and shebang-via-`sh` hooks proven on
       native Windows.
-- [ ] Extras (`post-save`, `commit-msg`, timeout) listed as follow-up, not
+- [x] Extras (`post-save`, `commit-msg`, timeout) listed as follow-up, not
       built, unless D3 says so.
 - [ ] `HOOKS` and `FROZEN` pass.
 - [ ] **Done** on native Linux and native Windows.

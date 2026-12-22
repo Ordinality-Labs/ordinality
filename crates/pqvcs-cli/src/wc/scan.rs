@@ -258,7 +258,7 @@ fn git_wc_rules(
                 Err(error) => return Err(error),
             },
             None => match config::find_and_read(repo) {
-                Ok(config::FoundGitConfig::Ready(git, cfg)) => (git, cfg),
+                Ok(config::FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
                 Ok(config::FoundGitConfig::Unavailable(_))
                 | Err(CliError::GitOwnershipRefused(_)) => return Ok(rules),
                 Err(error) => return Err(error),
