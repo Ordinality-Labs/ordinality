@@ -35,7 +35,7 @@ pub(crate) fn load_current_view(repo: &Repo, idx: &OpIndex) -> Result<View, CliE
 
 /// Loads one [`Change`] object from the store.
 pub(crate) fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    Ok(Change::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+    crate::helpers::load_change_from_store(repo.store(), id)
 }
 
 /// Returns the canonical empty [`Tree`] ID, storing it if needed.

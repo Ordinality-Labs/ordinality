@@ -28,10 +28,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
+use pqvcs_kernel::history::{ChangeId, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use crate::commands::integrate::load_change;
 use crate::commands::tree_path::{self, TreeEntry};
 use crate::display::escape;
 use crate::error::CliError;
@@ -97,13 +98,20 @@ pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliEr
     }
 }
 
-/// Resolves `@` or an exact branch name in `view`.
+/// Resolves `@`, `tag:<name>`, or an exact branch/tag name in `view`.
+/// When a branch and a tag share the same name, the branch takes precedence;
+/// `tag:<name>` always resolves from `view.tags()`.
 fn resolve_exact_base(view: Option<&View>, name: &str) -> Option<ObjectId> {
     let view = view?;
     if name == "@" {
         return Some(view.working_copy.clone());
     }
-    view.branch(name.as_bytes()).cloned()
+    if let Some(tag_name) = name.strip_prefix("tag:") {
+        return view.tag(tag_name.as_bytes()).cloned();
+    }
+    view.branch(name.as_bytes())
+        .or_else(|| view.tag(name.as_bytes()))
+        .cloned()
 }
 
 /// Strips a trailing `~N` offset with `N >= 1` (ASCII digits only).
@@ -260,11 +268,6 @@ fn current_view(repo: &Repo, idx: &OpIndex) -> Result<Option<View>, CliError> {
     };
     let bytes = repo.store().get(id)?;
     Ok(Some(View::decode(&bytes).map_err(KernelError::from)?))
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    let bytes = repo.store().get(id)?;
-    Ok(Change::decode(&bytes).map_err(KernelError::from)?)
 }
 
 /// Metadata lookup used by revset predicates such as `author(...)`, `mine()`,
@@ -595,15 +598,24 @@ fn parse_revset_path(raw: &str) -> Result<Vec<Vec<u8>>, CliError> {
     Ok(parts)
 }
 
-/// All Revisions reachable from `view.working_copy` and every branch in
-/// `View::branches`, following every parent in `Change.parents`.
+/// All Revisions reachable from `view.working_copy`, every branch in
+/// `View::branches`, and every tag in `View::tags`, following every parent in
+/// `Change.parents`.
 pub fn all_reachable(repo: &Repo, idx: &OpIndex) -> Result<HashSet<ObjectId>, CliError> {
     let Some(view) = current_view(repo, idx)? else {
         return Ok(HashSet::new());
     };
-    let mut roots = Vec::with_capacity(view.branches().len().saturating_add(1));
+    let mut roots = Vec::with_capacity(
+        view.branches()
+            .len()
+            .saturating_add(view.tags().len())
+            .saturating_add(1),
+    );
     roots.push(view.working_copy.clone());
     for (_, rev) in view.branches() {
+        roots.push(rev.clone());
+    }
+    for (_, rev) in view.tags() {
         roots.push(rev.clone());
     }
     ancestors_of(repo, roots)
@@ -1510,6 +1522,7 @@ fn cached_tree_lookup(
 /// both builds (the `backend_tests` marker of issue #20).
 #[cfg(test)]
 mod backend_tests {
+    use pqvcs_kernel::history::Change;
     use pqvcs_kernel::record::op_type;
 
     use super::*;
