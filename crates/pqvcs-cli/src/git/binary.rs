@@ -770,5 +770,116 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
-#[path = "binary_tests.rs"]
-mod tests;
+mod tests {
+    use super::test_support::{fake_git, EnvGuard, TestDir};
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn find_caches_verified_version_per_resolved_executable() {
+        let dir = TestDir::new("find-version-cache");
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let count_a = dir.path().join("count-a");
+        let count_b = dir.path().join("count-b");
+        #[cfg(not(windows))]
+        let make_counting_git = |name: &str, version: &str, log: &Path| {
+            let log_quoted = super::test_support::shell_quote(log);
+            fake_git(
+                dir.path(),
+                name,
+                &format!("#!/bin/sh\necho x >> {log_quoted}\necho 'git version {version}'\n"),
+                "",
+            )
+        };
+        #[cfg(windows)]
+        let make_counting_git = |name: &str, version: &str, log: &Path| {
+            let log_str = log.to_string_lossy();
+            fake_git(
+                dir.path(),
+                name,
+                "",
+                &format!("@echo off\r\necho x>>\"{log_str}\"\r\necho git version {version}\r\n"),
+            )
+        };
+        let git_a = make_counting_git("git-a", "2.41.0", &count_a);
+        let git_b = make_counting_git("git-b", "2.42.1", &count_b);
+
+        let mut env = EnvGuard::new();
+        env.set("ORD_GIT", &git_a);
+        let first = Git::find(&root).unwrap();
+        let second = Git::find(&root).unwrap();
+        assert_eq!(first.version(), (2, 41, 0));
+        assert_eq!(second.version(), (2, 41, 0));
+        assert_eq!(
+            fs::read_to_string(&count_a).unwrap().lines().count(),
+            1,
+            "second Git::find for the same executable should hit the in-process cache"
+        );
+
+        env.set("ORD_GIT", &git_b);
+        let other = Git::find(&root).unwrap();
+        assert_eq!(other.version(), (2, 42, 1));
+        assert_eq!(
+            fs::read_to_string(&count_b).unwrap().lines().count(),
+            1,
+            "switching ORD_GIT to a different executable must probe the new binary"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn batch_drop_closes_stdin_before_waiting() {
+        let dir = TestDir::new("batch-drop-eof");
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let marker = dir.path().join("eof.marker");
+        let marker_quoted = super::test_support::shell_quote(&marker);
+        let fake = fake_git(
+            dir.path(),
+            "git-eof",
+            &format!(
+                "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"version\" ]; then\n    echo 'git version 2.40.0'\n    exit 0\n  fi\ndone\ncat >/dev/null\necho eof > {marker_quoted}\nexit 0\n"
+            ),
+            "",
+        );
+        let mut env = EnvGuard::new();
+        env.set("ORD_GIT", &fake);
+        let git = Git::find(&root).unwrap();
+        {
+            let mut batch = git
+                .batch(&[OsStr::new("cat-file"), OsStr::new("--batch")])
+                .unwrap();
+            writeln!(batch, "ping").unwrap();
+            batch.flush().unwrap();
+        }
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap().trim(),
+            "eof",
+            "Batch::drop should close stdin and let the child exit cleanly on EOF"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn path_entry_with_spaces_works() {
+        let dir = TestDir::new("path spaces");
+        let bin = dir.path().join("bin with spaces");
+        fs::create_dir(&bin).unwrap();
+        fake_git(
+            &bin,
+            "git",
+            "#!/bin/sh\necho 'git version 2.34.0'\n",
+            "@echo off\r\necho git version 2.34.0\r\n",
+        );
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let mut env = EnvGuard::new();
+        env.remove("ORD_GIT");
+        env.set("PATH", &bin);
+        env.set("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+
+        let git = Git::find(&root).unwrap();
+        assert_eq!(git.version(), (2, 34, 0));
+    }
+}

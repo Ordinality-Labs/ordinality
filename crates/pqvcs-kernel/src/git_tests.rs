@@ -259,6 +259,8 @@ fn git_sync_record_accepts_only_managed_ref_names() {
         b"refs/sor/parked/HEAD/3",
         b"refs/tags/v1",
         b"refs/tags/release/v1.0.0",
+        b"refs/remotes/origin/main",
+        b"refs/remotes/upstream/feature/x",
     ] {
         let sync = GitSyncRecord::new(
             ObjectFormat::Sha1,
@@ -274,7 +276,12 @@ fn git_sync_record_accepts_only_managed_ref_names() {
         &b"refs/tags/"[..],
         b"HEAD",
         b"refs/heads/",
-        b"refs/remotes/origin/main",
+        b"refs/remotes/",
+        b"refs/remotes/origin",
+        b"refs/remotes/origin/",
+        b"refs/remotes//main",
+        b"refs/remotes/origin/HEAD",
+        b"refs/notes/commits",
         b"refs/sor/other",
         b"refs/sor/parked/main",
         b"refs/sor/parked/main/",

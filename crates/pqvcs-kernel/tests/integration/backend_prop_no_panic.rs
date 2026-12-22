@@ -21,6 +21,7 @@ use crate::strategies;
 
 use std::sync::Arc;
 
+use crate::test_root::TestRootSigner;
 use pqvcs_kernel::clock::FixedClock;
 use pqvcs_kernel::crypto::{
     verify_signature, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
@@ -41,7 +42,7 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_kernel::root::{
     issue_log_key_certificate, log_key_certificate_digest, LogKeyCertificate, RootSignature,
-    RootSigner, SignedLogKeyCertificate, TestRootSigner,
+    RootSigner, SignedLogKeyCertificate,
 };
 use pqvcs_kernel::verify::Verifier;
 use proptest::prelude::*;

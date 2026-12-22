@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     git_object_id, parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType,
@@ -414,34 +413,8 @@ impl Exporter<'_> {
     }
 }
 
-fn replace_tree_and_parents(body: &[u8], tree: &GitId, parents: &[GitId]) -> Vec<u8> {
-    let lines = body.split_inclusive(|&byte| byte == b'\n').skip(1);
-    let mut out = format!("tree {}\n", git_hex(tree)).into_bytes();
-    for parent in parents {
-        out.extend_from_slice(format!("parent {}\n", git_hex(parent)).as_bytes());
-    }
-    for line in lines.skip_while(|line| line.starts_with(b"parent ")) {
-        out.extend_from_slice(line);
-    }
-    out
-}
-
-fn git_hex(id: &GitId) -> String {
-    hex::encode(id.bytes())
-}
-
-fn identity(cfg: &GitConfig, key: KeyId) -> (Vec<u8>, Vec<u8>) {
-    let prefix: String = hex::encode(key.as_bytes()).chars().take(12).collect();
-    let name = cfg
-        .name
-        .clone()
-        .unwrap_or_else(|| format!("ord {prefix}").into_bytes());
-    let email = cfg
-        .email
-        .clone()
-        .unwrap_or_else(|| format!("{prefix}@ord.invalid").into_bytes());
-    (name, email)
-}
+mod format;
+use self::format::{git_hex, identity, replace_tree_and_parents};
 
 struct Objects<'a> {
     repo: &'a Repo,
@@ -601,7 +574,12 @@ impl TreeBuilder<'_, '_> {
         let prefix = join(&path, b"");
         let parent_git = if let Some(parent) = &parent {
             if let Some(body) = self.objects.read(&parent.git, GitObjectType::Tree)? {
-                if sor == parent.sor.as_ref() && foreign == below(self.inherited, &prefix) {
+                if sor == parent.sor.as_ref()
+                    && foreign == below(self.inherited, &prefix)
+                    && self
+                        .parent_attrs
+                        .is_some_and(|p| self.attrs.reusable_with(p))
+                {
                     for entry in foreign {
                         self.objects.require_foreign(entry)?;
                     }
@@ -1088,7 +1066,10 @@ fn plan_refs(
         .observed
         .refs
         .keys()
-        .filter(|name| !desired_refs.contains_key(*name))
+        .filter(|name| {
+            !desired_refs.contains_key(*name)
+                && !pqvcs_kernel::git::is_remote_tracking_ref_name(name)
+        })
         .cloned()
         .collect();
     let mut updates = Vec::new();

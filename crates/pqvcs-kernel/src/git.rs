@@ -407,14 +407,32 @@ fn check_ref_order(refs: &[(Vec<u8>, GitId)]) -> Result<(), DecodeError> {
     }
 }
 
+/// Whether `name` is a remote-tracking ref `refs/remotes/<remote>/<branch>`,
+/// excluding the symbolic default-branch pointer `refs/remotes/<remote>/HEAD`.
+pub fn is_remote_tracking_ref_name(name: &[u8]) -> bool {
+    let Some(rest) = name.strip_prefix(b"refs/remotes/") else {
+        return false;
+    };
+    let Some(slash) = rest.iter().position(|&b| b == b'/') else {
+        return false;
+    };
+    let remote = rest.get(..slash).unwrap_or_default();
+    let branch = rest.get(slash.saturating_add(1)..).unwrap_or_default();
+    !remote.is_empty() && !branch.is_empty() && branch != b"HEAD"
+}
+
 /// Whether `name` is a Managed_Ref other than `HEAD`: `refs/heads/<name>`,
-/// `refs/tags/<name>`, or `refs/sor/parked/<branch>/<n>` with a decimal `<n>`.
+/// `refs/tags/<name>`, `refs/remotes/<remote>/<branch>`, or
+/// `refs/sor/parked/<branch>/<n>` with a decimal `<n>`.
 fn is_managed_ref_name(name: &[u8]) -> bool {
     if let Some(branch) = name.strip_prefix(b"refs/heads/") {
         return !branch.is_empty();
     }
     if let Some(tag) = name.strip_prefix(b"refs/tags/") {
         return !tag.is_empty();
+    }
+    if is_remote_tracking_ref_name(name) {
+        return true;
     }
     let Some(parked) = name.strip_prefix(b"refs/sor/parked/") else {
         return false;
