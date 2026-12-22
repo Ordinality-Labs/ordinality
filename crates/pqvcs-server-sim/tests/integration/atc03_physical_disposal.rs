@@ -13,8 +13,8 @@ use pqvcs_server_core::storage::StorageObjectMetadata;
 use pqvcs_server_core::{
     BackendError, BackendErrorKind, BoundedStorageFs, CopyAcknowledgementSigner,
     CopyDisposalReport, CopyDisposalRequest, FenceToken, ObjectFenceHold, PhysicalDisposalError,
-    PhysicalDisposalFs, PhysicalDisposalStore, PublishMode, PublishReceipt, StorageBounds,
-    StorageFailure, StorageFs, StoragePath, SyncedTombstone, TombstoneStore,
+    PhysicalDisposalFs, PhysicalDisposalStore, PublishMode, StorageBounds, StorageFailure,
+    StorageFs, StoragePath, SyncedTombstone, TombstoneStore,
 };
 use pqvcs_server_sim::{CrashPlan, SimFs, SimStorageFs, SimStorageOperation};
 
@@ -100,14 +100,7 @@ impl StorageFs for TestFs {
         self.inner.create_exclusive(path, bytes)
     }
 
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        self.inner.publish(path, bytes, mode)
-    }
+    crate::common::storage::delegate_storage_fs!(publish => self.inner);
 
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.sync_log.push(path.as_bytes());

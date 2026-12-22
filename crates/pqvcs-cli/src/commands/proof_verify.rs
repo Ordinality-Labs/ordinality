@@ -6,6 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire::change_proof::{
     evaluate_at_with_objects_and_witness, missing_dependencies, sha384, IncompleteProof,
     MissingDependency, PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode,
@@ -49,22 +50,35 @@ const MAX_REPO_CONFIG_BYTES: u64 = 4096;
 
 /// Reads and decodes a bounded canonical `pqvcs/witness-trust-anchors/v1` file.
 pub(crate) fn load_witness_trust_anchors(path: &Path) -> Result<WitnessTrustAnchors, CliError> {
-    let file = fs::File::open(path).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let mut bytes = Vec::new();
-    file.take((MAX_TRUST_ANCHORS_BYTES as u64).saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    if bytes.len() > MAX_TRUST_ANCHORS_BYTES {
-        return Err(CliError::Proof(
-            "witness trust anchors file exceeds maximum byte limit".to_owned(),
-        ));
-    }
+    let bytes = match regular_file::read_bounded(path, MAX_TRUST_ANCHORS_BYTES as u64) {
+        Ok(BoundedFile::Bytes(bytes)) => bytes,
+        Ok(BoundedFile::NotFound) => {
+            return Err(CliError::Io {
+                path: path.to_path_buf(),
+                source: std::io::Error::from(std::io::ErrorKind::NotFound),
+            });
+        }
+        Ok(BoundedFile::NotRegular) => {
+            return Err(CliError::Io {
+                path: path.to_path_buf(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "witness trust anchors path is not a regular file",
+                ),
+            });
+        }
+        Ok(BoundedFile::TooLarge) => {
+            return Err(CliError::Proof(
+                "witness trust anchors file exceeds maximum byte limit".to_owned(),
+            ));
+        }
+        Err(source) => {
+            return Err(CliError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
     WitnessTrustAnchors::decode(&bytes)
         .map_err(|err| CliError::Proof(format!("invalid witness trust anchors: {err:?}")))
 }
@@ -89,9 +103,24 @@ fn validate_read_only(path: &Path) -> Result<(), CliError> {
 
 fn read_repo_config(repo: &Path) -> Result<Option<Config>, CliError> {
     let config_path = repo.join(".sor").join("config");
-    let file = match fs::File::open(&config_path) {
-        Ok(file) => file,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    let bytes = match regular_file::read_bounded(&config_path, MAX_REPO_CONFIG_BYTES) {
+        Ok(BoundedFile::Bytes(bytes)) => bytes,
+        Ok(BoundedFile::NotFound) => return Ok(None),
+        Ok(BoundedFile::NotRegular) => {
+            return Err(CliError::Io {
+                path: config_path,
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "repository config path is not a regular file",
+                ),
+            });
+        }
+        Ok(BoundedFile::TooLarge) => {
+            return Err(CliError::Config {
+                key: "config".to_owned(),
+                value: "too large".to_owned(),
+            });
+        }
         Err(source) => {
             return Err(CliError::Io {
                 path: config_path,
@@ -99,19 +128,6 @@ fn read_repo_config(repo: &Path) -> Result<Option<Config>, CliError> {
             });
         }
     };
-    let mut bytes = Vec::new();
-    file.take(MAX_REPO_CONFIG_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|source| CliError::Io {
-            path: config_path,
-            source,
-        })?;
-    if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_REPO_CONFIG_BYTES) {
-        return Err(CliError::Config {
-            key: "config".to_owned(),
-            value: "too large".to_owned(),
-        });
-    }
     Config::parse(&bytes).map(Some)
 }
 
@@ -138,7 +154,7 @@ fn read_object_root_file(
     total_bytes: u64,
     max_total_bytes: u64,
 ) -> Result<Vec<u8>, CliError> {
-    let file = fs::File::open(path).map_err(|source| CliError::Io {
+    let file = regular_file::open_read_only(path).map_err(|source| CliError::Io {
         path: path.to_path_buf(),
         source,
     })?;
@@ -751,5 +767,77 @@ mod tests {
             err.to_string().contains("file count exceeds budget"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn read_repo_config_returns_none_when_missing_and_rejects_oversized() {
+        let dir = TempDir::new("repo-config");
+        assert!(read_repo_config(&dir.0).unwrap().is_none());
+
+        let sor_dir = dir.0.join(".sor");
+        fs::create_dir_all(&sor_dir).unwrap();
+        fs::write(
+            sor_dir.join("config"),
+            vec![b'a'; (MAX_REPO_CONFIG_BYTES + 1) as usize],
+        )
+        .unwrap();
+        assert!(matches!(
+            read_repo_config(&dir.0),
+            Err(CliError::Config { ref key, ref value }) if key == "config" && value == "too large"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn auxiliary_loaders_reject_fifos_and_symlinks_without_blocking() {
+        use rustix::fs::{mkfifoat, Mode, CWD};
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("unix-nonregular");
+        let regular = dir.0.join("regular");
+        fs::write(&regular, b"data").unwrap();
+
+        let fifo = dir.0.join("input.fifo");
+        mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+        let link = dir.0.join("input.link");
+        symlink(&regular, &link).unwrap();
+
+        // Witness trust anchors reject FIFO and symlink without blocking.
+        assert!(matches!(
+            load_witness_trust_anchors(&fifo),
+            Err(CliError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
+        ));
+        assert!(matches!(
+            load_witness_trust_anchors(&link),
+            Err(CliError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
+        ));
+
+        // Object root reader rejects FIFO and symlink without blocking.
+        assert!(matches!(
+            read_object_root_file(&fifo, 1024, 0, 1024),
+            Err(CliError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
+        ));
+        assert!(matches!(
+            read_object_root_file(&link, 1024, 0, 1024),
+            Err(CliError::Io { .. })
+        ));
+
+        // `.sor/config` rejects FIFO and symlink without blocking.
+        let repo = dir.0.join("repo");
+        let sor_dir = repo.join(".sor");
+        fs::create_dir_all(&sor_dir).unwrap();
+        let cfg = sor_dir.join("config");
+        mkfifoat(CWD, &cfg, Mode::RUSR | Mode::WUSR).unwrap();
+        assert!(matches!(
+            read_repo_config(&repo),
+            Err(CliError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
+        ));
+        fs::remove_file(&cfg).unwrap();
+
+        symlink(&regular, &cfg).unwrap();
+        assert!(matches!(
+            read_repo_config(&repo),
+            Err(CliError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
+        ));
     }
 }

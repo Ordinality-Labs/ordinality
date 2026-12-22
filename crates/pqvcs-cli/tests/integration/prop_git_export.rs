@@ -23,13 +23,14 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{
     Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, TreeEntry, View,
 };
-use pqvcs_kernel::record::{op_type, LocalOperationRecord};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 
+use crate::common::git::{sor_ok, sync_records};
 use crate::common::{self, checked_args, Sor};
-use crate::git_common::{git, isolate_git};
+use crate::git_common::git;
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const MAIN: &str = "refs/heads/main";
@@ -44,13 +45,6 @@ type GitEntries = BTreeMap<String, (u32, GitId)>;
 
 fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
     checked_args(git(sor, args), args)
-}
-
-fn sor_ok(sor: &Sor, args: &[&str]) {
-    let mut command = sor.command(args);
-    isolate_git(&mut command, sor);
-    command.env_remove("ORD_GIT");
-    checked_args(command.output().unwrap(), args);
 }
 
 fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
@@ -458,25 +452,6 @@ fn exportable(repo: &Repo, view: &View, working: &Change) -> HashSet<ObjectId> {
         }
     }
     revisions
-}
-
-fn sync_records<'a>(
-    repo: &'a Repo,
-    index: &'a OpIndex,
-) -> impl Iterator<Item = GitSyncRecord> + 'a {
-    index
-        .ops()
-        .iter()
-        .zip(index.records())
-        .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
-        .map(move |(_, stored)| {
-            let op = stored
-                .to_signed::<LocalOperationRecord>()
-                .unwrap()
-                .decode_record()
-                .unwrap();
-            load(repo, &op.outputs[1])
-        })
 }
 
 fn ref_name(name: &[u8]) -> String {
