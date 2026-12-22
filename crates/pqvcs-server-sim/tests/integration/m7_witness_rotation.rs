@@ -1,9 +1,8 @@
 //! M7-2.3 verified non-zero-epoch witness publication and rotation tests.
 
 use aws_lc_rs::digest;
-use pqvcs_server_core::checkpoint_v2::{self, CheckpointKind, CheckpointPin};
+use pqvcs_server_core::checkpoint_v2::{self, CheckpointKind};
 use pqvcs_server_core::config::Profile;
-use pqvcs_server_core::envelope_v2::NativeHash;
 use pqvcs_server_core::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 use pqvcs_server_core::hosted_witness::{
     HostedWitnessCompletion, HostedWitnessCoordinator, HostedWitnessOutcome, HostedWitnessPaths,
@@ -12,7 +11,6 @@ use pqvcs_server_core::hosted_witness::{
 };
 use pqvcs_server_core::identity_replay::KeyIdDerivation;
 use pqvcs_server_core::note_time::{parse_publication_note, NoteSignatureVerifier};
-use pqvcs_server_core::proof_preimage::NativeHasher;
 use pqvcs_server_core::publication_pair::{
     PublicationCadence, PublicationCause, PublicationOutcome, PublicationPairInput,
     PublicationPairPublisher, PublicationPaths, PublicationPins,
@@ -22,7 +20,7 @@ use pqvcs_server_core::roster_transition::{
     PolicyCommitFacts, PriorAuthorityFacts, RosterEpochScope, RosterPolicyPin, RosterScopePins,
     RosterTransition, RosterTransitionVerifier, VerifiedRosterEpoch,
 };
-use pqvcs_server_core::signer_roster::{Operator, Roster};
+use pqvcs_server_core::signer_roster::Roster;
 use pqvcs_server_core::strict_heads::StrictWitnessSignatureVerifier;
 use pqvcs_server_core::strict_witness::{self, StrictWitnessV1};
 use pqvcs_server_core::time::TimeIntervalMs;
@@ -35,13 +33,23 @@ use pqvcs_server_core::witness_quorum_v2::{
     WitnessQuorumPublisherV2, WitnessQuorumV2Error, WitnessQuorumV2Outcome, WitnessQuorumV2Paths,
     WitnessQuorumV2Pins,
 };
-use pqvcs_server_core::{ProfileSet, PublicationCut, StoragePath};
+use pqvcs_server_core::{ProfileSet, StoragePath};
 use pqvcs_server_sim::SimFs;
 
 use crate::at18_at19_witness_intake_reconciliation::{
     head as reconciliation_head, obligation as reconciliation_obligation,
 };
+use crate::common::encoding::{base64_encode, sha384_array};
+use crate::common::publication::{checkpoint as pub_checkpoint, operator, sh_strict_key};
 use std::collections::BTreeSet;
+
+fn publication_pins() -> PublicationPins {
+    crate::common::publication::publication_pins(DOMAIN, IDENTITY_LOG, JOURNAL_LOG, ORIGIN)
+}
+
+fn verifiers<'a>(notes: &'a Notes) -> WitnessQuorumVerifiers<'a> {
+    crate::common::publication::verifiers(notes, &StrictSignatures, &Hasher, &TestKeys)
+}
 
 const DOMAIN: [u8; 16] = [0xd0; 16];
 const IDENTITY_LOG: [u8; 16] = [0x11; 16];
@@ -51,7 +59,6 @@ const REPO: [u8; 16] = [0x44; 16];
 const TEAM: [u8; 16] = [0x55; 16];
 const TARGET: &[u8] = b"target-alpha";
 const ORIGIN: &[u8] = b"authority.example/private-c2sp";
-const STRICT: &[u8] = b"pqvcs-profile-strict-v1";
 const ALG_STRICT: &[u8] = b"ML-DSA-87";
 const PUBLISHER: &[u8] = b"pub+zzzz";
 const OP1_A: &[u8] = b"n1+aaaa";
@@ -76,15 +83,6 @@ fn b(x: &[u8]) -> Vec<u8> {
 fn u64be(x: u64) -> Vec<u8> {
     x.to_be_bytes().to_vec()
 }
-fn d(x: [u8; 16]) -> Vec<u8> {
-    b(&x)
-}
-fn k(fill: u8) -> Vec<u8> {
-    b(&[fill; 48])
-}
-fn id(fill: u8) -> Vec<u8> {
-    [b(b"sha384"), b(&[fill; 48])].concat()
-}
 fn typed(fill: u8) -> TypedId {
     TypedId {
         alg: HashAlg::Sha384,
@@ -94,59 +92,14 @@ fn typed(fill: u8) -> TypedId {
 fn sha384(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
 }
-fn sha384_array(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 fn sha256(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA256, bytes).as_ref().to_vec()
-}
-fn base64_encode(bytes: &[u8]) -> Vec<u8> {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = Vec::new();
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
-        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
-        let value = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[(value >> 18) as usize & 63]);
-        out.push(ALPHABET[(value >> 12) as usize & 63]);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(value >> 6) as usize & 63]
-        } else {
-            b'='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[value as usize & 63]
-        } else {
-            b'='
-        });
-    }
-    out
-}
-fn sh() -> Vec<u8> {
-    let mut out = b(STRICT);
-    out.extend(b(ALG_STRICT));
-    out.extend((1u32).to_be_bytes());
-    out.extend(b(&[7; 48]));
-    out
 }
 fn path(text: &str) -> StoragePath {
     StoragePath::parse(text.as_bytes()).expect("valid test path")
 }
 
-struct Hasher;
-impl NativeHasher for Hasher {
-    fn hash(&self, alg: HashAlg, bytes: &[u8]) -> Option<Vec<u8>> {
-        let algorithm = match alg {
-            HashAlg::Sha384 => &digest::SHA384,
-            HashAlg::Sha512 => &digest::SHA512,
-        };
-        Some(digest::digest(algorithm, bytes).as_ref().to_vec())
-    }
-}
+use crate::common::RingNativeHasher as Hasher;
 #[derive(Debug)]
 struct TestKeys;
 impl KeyIdDerivation for TestKeys {
@@ -227,19 +180,8 @@ fn strict_signature(payload: &[u8]) -> Vec<u8> {
 fn strict_public(fill: u8) -> Vec<u8> {
     vec![fill; 2_592]
 }
-fn strict_pk(fill: u8) -> Vec<u8> {
-    [b(ALG_STRICT), b(&strict_public(fill))].concat()
-}
 fn operator_key(operator: u8) -> [u8; 48] {
     sha384_array(&[b(ALG_STRICT), b(&strict_public(operator))].concat())
-}
-fn operator(id: u8, note_keys: &[&[u8]]) -> Operator {
-    Operator {
-        id: [id; 16],
-        note_keys: note_keys.iter().map(|key| key.to_vec()).collect(),
-        strict_pk: Some(strict_pk(id)),
-        monitor_pk: strict_pk(id.saturating_add(20)),
-    }
 }
 fn roster(epoch: u64) -> Roster {
     let op4_second = match epoch {
@@ -259,23 +201,6 @@ fn roster(epoch: u64) -> Roster {
             operator(3, &[OP3_A, OP3_B]),
             operator(4, &[OP4_A, op4_second]),
         ],
-    }
-}
-fn publication_pins() -> PublicationPins {
-    PublicationPins {
-        identity: CheckpointPin {
-            domain: DOMAIN,
-            log: IDENTITY_LOG,
-            kind: CheckpointKind::Identity,
-        },
-        dependent: CheckpointPin {
-            domain: DOMAIN,
-            log: JOURNAL_LOG,
-            kind: CheckpointKind::AuthorityJournal,
-        },
-        origin: ORIGIN.to_vec(),
-        native: NativeHash::Sha384,
-        profiles: ProfileSet::all(),
     }
 }
 fn v2_paths() -> WitnessQuorumV2Paths {
@@ -457,58 +382,7 @@ impl RosterTransitionVerifier for FixedVerifier {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn checkpoint(
-    log: [u8; 16],
-    kind: u64,
-    size: u64,
-    root: u8,
-    serial: u64,
-    position: u64,
-    anchor_index: u64,
-    anchor_hash: &[u8],
-    time_ms: u64,
-) -> Vec<u8> {
-    [
-        b"pqvcs/checkpoint/v2\0".to_vec(),
-        sh(),
-        d(DOMAIN),
-        d(log),
-        u64be(kind),
-        b(STRICT),
-        b(b"sha384"),
-        k(0x20),
-        u64be(0),
-        u64be(size),
-        id(root),
-        u64be(40),
-        id(0x31),
-        u64be(7),
-        id(0x32),
-        u64be(serial),
-        u64be(position),
-        b(ORIGIN),
-        u64be(anchor_index),
-        b(anchor_hash),
-        u64be(time_ms),
-        u64be(time_ms.saturating_sub(10)),
-    ]
-    .concat()
-}
-fn cut() -> PublicationCut {
-    PublicationCut {
-        cut_size: 40,
-        cut_root: TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![0x31; 48],
-        },
-        identity_size: 7,
-        identity_root: TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![0x32; 48],
-        },
-    }
-}
+use crate::common::publication::cut;
 #[derive(Clone)]
 struct Frame {
     head: pqvcs_server_core::PublicationHead,
@@ -516,7 +390,9 @@ struct Frame {
     dependent: Vec<u8>,
 }
 fn publish_frame(fs: &mut SimFs, serial: u64, anchor_position: u64) -> Frame {
-    let anchor = checkpoint(
+    let anchor = pub_checkpoint(
+        DOMAIN,
+        ORIGIN,
         IDENTITY_LOG,
         2,
         7,
@@ -528,7 +404,9 @@ fn publish_frame(fs: &mut SimFs, serial: u64, anchor_position: u64) -> Frame {
         serial.saturating_mul(1_000),
     );
     let anchor_hash = sha384(&anchor);
-    let dependent = checkpoint(
+    let dependent = pub_checkpoint(
+        DOMAIN,
+        ORIGIN,
         JOURNAL_LOG,
         3,
         40,
@@ -616,15 +494,6 @@ fn signer_names(ops: &[u8], epoch: u64) -> Vec<&'static str> {
     out
 }
 
-fn sh_strict_key(key: [u8; 48]) -> Vec<u8> {
-    [
-        b(STRICT),
-        b(ALG_STRICT),
-        (1u32).to_be_bytes().to_vec(),
-        b(&key),
-    ]
-    .concat()
-}
 fn typed_id_parts(id: &(Vec<u8>, Vec<u8>)) -> Vec<u8> {
     [b(&id.0), b(&id.1)].concat()
 }
@@ -684,14 +553,6 @@ fn input<'a>(frame: &'a Frame, note: &'a [u8], strict: &'a [&'a [u8]]) -> Witnes
         dependent_payload: &frame.dependent,
         signed_note: note,
         strict_items: strict,
-    }
-}
-fn verifiers<'a>(notes: &'a Notes) -> WitnessQuorumVerifiers<'a> {
-    WitnessQuorumVerifiers {
-        notes,
-        strict_signatures: &StrictSignatures,
-        native: &Hasher,
-        keys: &TestKeys,
     }
 }
 fn publish(

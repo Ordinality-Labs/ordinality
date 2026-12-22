@@ -4,28 +4,22 @@ use aws_lc_rs::digest;
 use aws_lc_rs::signature::{
     KeyPair as _, PqdsaKeyPair, UnparsedPublicKey, ML_DSA_87, ML_DSA_87_SIGNING,
 };
-use pqvcs_server_core::rec_codec::{HashAlg, SignedHeader, TypedId};
+use pqvcs_server_core::rec_codec::{HashAlg, SignedHeader};
 use pqvcs_server_core::signer_roster::{Operator, Roster};
 use pqvcs_server_core::{
     IndependentStopObservation, ObservedStopInput, Profile, ProfileSet, StopObservationPin,
     StopObservationSignFailure, StopObservationSigner, StopObservationVerifier, StoragePath,
     TICKET_CONTEXT,
 };
-use pqvcs_server_core::{
-    PublishMode, PublishReceipt, StorageFailure, StorageFs, StorageObjectMetadata,
-};
 use pqvcs_server_core::{StopObservationLimits, StopObservationPaths};
+use pqvcs_server_core::{StorageFailure, StorageFs, StorageObjectMetadata};
 
 pub const DOMAIN: [u8; 16] = [0xd0; 16];
 pub const ACCOUNT: [u8; 16] = [0xa0; 16];
 pub const LINEAGE: [u8; 16] = [0x11; 16];
 pub const OPERATOR: [u8; 16] = [0x77; 16];
 
-pub fn b(bytes: &[u8]) -> Vec<u8> {
-    let mut out = (bytes.len() as u32).to_be_bytes().to_vec();
-    out.extend_from_slice(bytes);
-    out
-}
+pub use super::b;
 
 pub fn path(text: &str) -> StoragePath {
     StoragePath::parse(text.as_bytes()).expect("valid test path")
@@ -35,14 +29,7 @@ pub fn sha384(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
 }
 
-pub fn native_digest(algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
-    let alg = match algorithm {
-        b"sha384" => &digest::SHA384,
-        b"sha512" => &digest::SHA512,
-        _ => return None,
-    };
-    Some(digest::digest(alg, bytes).as_ref().to_vec())
-}
+pub use super::encoding::native_digest;
 
 pub fn key_id(algorithm: &[u8], public: &[u8]) -> [u8; 48] {
     let digest = sha384(&[b(algorithm), b(public)].concat());
@@ -55,12 +42,7 @@ pub fn typed_strict(public: &[u8]) -> Vec<u8> {
     [b(b"ML-DSA-87"), b(public)].concat()
 }
 
-pub fn id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
+pub use super::fill_id as id;
 
 pub struct MonitorFixture {
     pub pair: PqdsaKeyPair,
@@ -194,14 +176,7 @@ impl<S: StorageFs> StorageFs for CorruptRead<'_, S> {
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
         self.inner.create_exclusive(path, bytes)
     }
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        self.inner.publish(path, bytes, mode)
-    }
+    super::storage::delegate_storage_fs!(publish => self.inner);
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.inner.sync_dir(path)
     }
