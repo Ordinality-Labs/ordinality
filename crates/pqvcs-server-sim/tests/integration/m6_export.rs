@@ -11,6 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use crate::common::m6_signed_proof::{load_repo_trust_anchors, scope_from_proof};
 use pqvcs_server_core::change_proof::{
@@ -724,7 +725,9 @@ os.chdir(root)
 os.execvp(child_command[0], child_command)
 "#;
 
-fn linux_unshare_candidate() -> Option<(Vec<String>, &'static str)> {
+type LinuxUnshareCandidate = Option<(Vec<String>, &'static str)>;
+
+fn probe_linux_unshare_candidate() -> LinuxUnshareCandidate {
     let unshare = executable_on_path("unshare")?;
     let mount = executable_on_path("mount")?;
     for (label, namespace_args) in [
@@ -758,19 +761,30 @@ fn linux_unshare_candidate() -> Option<(Vec<String>, &'static str)> {
     None
 }
 
-pub(crate) fn verify_in_isolated(directory: &Path, object_root: bool) -> (Output, String, String) {
-    let mut verifier_command = vec![ord_binary().to_string_lossy().into_owned()];
-    verifier_command.extend(
-        ["proof", "verify", "change.ocp"]
-            .into_iter()
-            .map(str::to_owned),
-    );
-    if object_root {
-        verifier_command.extend(["--object-root", "objects"].into_iter().map(str::to_owned));
-    }
-    verifier_command.push("--json".to_owned());
+fn cached_linux_unshare_candidate_with<F>(
+    cache: &OnceLock<LinuxUnshareCandidate>,
+    probe: F,
+) -> LinuxUnshareCandidate
+where
+    F: FnOnce() -> LinuxUnshareCandidate,
+{
+    cache.get_or_init(probe).clone()
+}
 
-    let (prefix, label) = if let Some(runner) = offline_runner_setting() {
+fn linux_unshare_candidate() -> LinuxUnshareCandidate {
+    static CACHED_CANDIDATE: OnceLock<LinuxUnshareCandidate> = OnceLock::new();
+    cached_linux_unshare_candidate_with(&CACHED_CANDIDATE, probe_linux_unshare_candidate)
+}
+
+fn resolve_offline_prefix_with<F>(
+    offline_runner: Option<String>,
+    is_linux: bool,
+    linux_candidate: F,
+) -> (Vec<String>, &'static str)
+where
+    F: FnOnce() -> LinuxUnshareCandidate,
+{
+    if let Some(runner) = offline_runner {
         let prefix = split_offline_runner(&runner);
         if prefix.is_empty() {
             panic!(
@@ -783,8 +797,8 @@ pub(crate) fn verify_in_isolated(directory: &Path, object_root: bool) -> (Output
             "caller-supplied"
         };
         (prefix, label)
-    } else if cfg!(target_os = "linux") {
-        linux_unshare_candidate().unwrap_or_else(|| {
+    } else if is_linux {
+        linux_candidate().unwrap_or_else(|| {
             panic!(
                 "ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE: Linux network isolation with unshare is required"
             )
@@ -793,7 +807,26 @@ pub(crate) fn verify_in_isolated(directory: &Path, object_root: bool) -> (Output
         panic!(
             "ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE: no strong network-isolation runner is available; set ORD_M6_OFFLINE_RUNNER"
         )
-    };
+    }
+}
+
+pub(crate) fn verify_in_isolated(directory: &Path, object_root: bool) -> (Output, String, String) {
+    let mut verifier_command = vec![ord_binary().to_string_lossy().into_owned()];
+    verifier_command.extend(
+        ["proof", "verify", "change.ocp"]
+            .into_iter()
+            .map(str::to_owned),
+    );
+    if object_root {
+        verifier_command.extend(["--object-root", "objects"].into_iter().map(str::to_owned));
+    }
+    verifier_command.push("--json".to_owned());
+
+    let (prefix, label) = resolve_offline_prefix_with(
+        offline_runner_setting(),
+        cfg!(target_os = "linux"),
+        linux_unshare_candidate,
+    );
 
     let command_display = prefix
         .iter()
@@ -844,6 +877,101 @@ fn m7_offline_runner_command_line_parsing() {
         split_posix_command_line("python3 '/opt/m7 offline.py' run"),
         ["python3", "/opt/m7 offline.py", "run"]
     );
+}
+
+#[test]
+fn linux_unshare_candidate_cache_probes_once_for_some_and_none() {
+    let some_cache = OnceLock::new();
+    let mut some_probes = 0usize;
+    let first = cached_linux_unshare_candidate_with(&some_cache, || {
+        some_probes += 1;
+        Some((
+            vec!["/usr/bin/unshare".to_owned(), "--net".to_owned()],
+            "linux-unshare-net",
+        ))
+    });
+    let second = cached_linux_unshare_candidate_with(&some_cache, || {
+        some_probes += 1;
+        panic!("probe closure must not run after cache is populated");
+    });
+    assert_eq!(some_probes, 1);
+    assert_eq!(
+        first,
+        Some((
+            vec!["/usr/bin/unshare".to_owned(), "--net".to_owned()],
+            "linux-unshare-net",
+        ))
+    );
+    assert_eq!(second, first);
+
+    let none_cache = OnceLock::new();
+    let mut none_probes = 0usize;
+    assert_eq!(
+        cached_linux_unshare_candidate_with(&none_cache, || {
+            none_probes += 1;
+            None
+        }),
+        None
+    );
+    assert_eq!(
+        cached_linux_unshare_candidate_with(&none_cache, || {
+            none_probes += 1;
+            panic!("failed probe result must stay cached as None");
+        }),
+        None
+    );
+    assert_eq!(none_probes, 1);
+}
+
+#[test]
+fn offline_prefix_resolution_bypasses_probe_cache_for_explicit_runner() {
+    let mut probe_calls = 0usize;
+    let (m7_prefix, m7_label) = resolve_offline_prefix_with(
+        Some("python3 /opt/m7-offline.py run".to_owned()),
+        true,
+        || {
+            probe_calls += 1;
+            None
+        },
+    );
+    assert_eq!(m7_prefix, vec!["python3", "/opt/m7-offline.py", "run"]);
+    assert_eq!(m7_label, "m7-offline-runner");
+
+    let (custom_prefix, custom_label) =
+        resolve_offline_prefix_with(Some("custom-isolate --net".to_owned()), true, || {
+            probe_calls += 1;
+            None
+        });
+    assert_eq!(custom_prefix, vec!["custom-isolate", "--net"]);
+    assert_eq!(custom_label, "caller-supplied");
+    assert_eq!(probe_calls, 0);
+}
+
+#[test]
+fn offline_prefix_resolution_fails_closed_when_cached_linux_probe_is_none() {
+    let cache = OnceLock::new();
+    let probes = AtomicU64::new(0);
+    for _ in 0..2 {
+        let error = std::panic::catch_unwind(|| {
+            resolve_offline_prefix_with(None, true, || {
+                cached_linux_unshare_candidate_with(&cache, || {
+                    probes.fetch_add(1, Ordering::Relaxed);
+                    None
+                })
+            })
+        })
+        .expect_err("failed Linux unshare probe must fail closed");
+        let message = error
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| error.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(
+            message.contains("ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE"),
+            "unexpected panic message: {message}"
+        );
+    }
+    assert_eq!(probes.load(Ordering::Relaxed), 1);
 }
 
 fn set_proof_bytes(
