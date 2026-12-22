@@ -67,14 +67,17 @@ impl Mapping {
     }
 }
 
-/// Loads the mapping from recorded Git sync operations.
-///
-/// shortcut: O(git operations) object reads per command; cache in .sor/git/ if
-/// logs grow past ~10k syncs.
-pub fn load(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
+/// Replays `syncs` in order from `store`, building a [`Mapping`] while invoking
+/// `on_commit` for each decoded `GitCommitRecord` and `on_sync` for each
+/// decoded `GitSyncRecord` alongside the previous sync (if any).
+pub(crate) fn replay_syncs<'a, T, S: ObjectStore>(
+    store: &S,
+    syncs: impl IntoIterator<Item = (T, &'a ObjectId)>,
+    mut on_commit: impl FnMut(&GitSyncRecord, &ObjectId, &GitCommitRecord) -> Result<(), CliError>,
+    mut on_sync: impl FnMut(T, Option<&GitSyncRecord>, &GitSyncRecord) -> Result<(), CliError>,
+) -> Result<Mapping, CliError> {
     let mut mapping = Mapping::empty();
-    let store = repo.store();
-    for sync_id in idx.git_syncs() {
+    for (tag, sync_id) in syncs {
         let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
         for commit_id in &sync.commits {
             let bytes = store.get(commit_id)?;
@@ -88,10 +91,25 @@ pub fn load(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
                 ));
             }
             mapping.add_commit(commit_id, &commit);
+            on_commit(&sync, commit_id, &commit)?;
         }
+        on_sync(tag, mapping.sync_point(), &sync)?;
         mapping.sync_point = Some(sync);
     }
     Ok(mapping)
+}
+
+/// Loads the mapping from recorded Git sync operations.
+///
+/// shortcut: O(git operations) object reads per command; cache in .sor/git/ if
+/// logs grow past ~10k syncs.
+pub fn load(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
+    replay_syncs(
+        repo.store(),
+        idx.git_syncs().iter().map(|id| ((), id)),
+        |_, _, _| Ok(()),
+        |(), _, _| Ok(()),
+    )
 }
 
 #[cfg(test)]
