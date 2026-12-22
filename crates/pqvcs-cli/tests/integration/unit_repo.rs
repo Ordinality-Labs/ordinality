@@ -38,6 +38,8 @@ fn sample() -> Config {
         case_insensitive: false,
         normalization: Normalization::None,
         max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+        pre_save_hook: None,
+        git_pre_commit_hook: false,
     }
 }
 
@@ -227,6 +229,55 @@ fn config_without_normalization_key_reads_as_sensitive() {
         Config::parse(both.as_bytes()),
         "normalization",
         "hfs"
+    ));
+}
+
+#[test]
+fn config_hook_settings_round_trip_and_reject_invalid_values() {
+    let with_hooks = Config {
+        pre_save_hook: Some("cargo fmt --all -- --check".to_owned()),
+        git_pre_commit_hook: true,
+        ..sample()
+    };
+    let rendered = with_hooks.render();
+    assert!(rendered.contains("pre_save_hook = cargo fmt --all -- --check\n"));
+    assert!(rendered.contains("git_pre_commit_hook = true\n"));
+    assert_eq!(Config::parse(rendered.as_bytes()).unwrap(), with_hooks);
+
+    // Explicit git_pre_commit_hook = false parses and normalizes to default.
+    let explicit_false = format!("{}git_pre_commit_hook = false\n", sample().render());
+    assert_eq!(Config::parse(explicit_false.as_bytes()).unwrap(), sample());
+
+    // Invalid boolean value for git_pre_commit_hook is rejected.
+    let bad_bool = format!("{}git_pre_commit_hook = yes\n", sample().render());
+    assert!(is_config_error(
+        Config::parse(bad_bool.as_bytes()),
+        "git_pre_commit_hook",
+        "yes"
+    ));
+
+    // Empty or whitespace-only pre_save_hook is rejected.
+    for bad_cmd in ["", "   "] {
+        let text = format!("{}pre_save_hook = {bad_cmd}\n", sample().render());
+        assert!(is_config_error(
+            Config::parse(text.as_bytes()),
+            "pre_save_hook",
+            bad_cmd
+        ));
+    }
+
+    // Duplicate hook keys are rejected.
+    let dup = format!("{rendered}pre_save_hook = true\n");
+    assert!(is_config_error(
+        Config::parse(dup.as_bytes()),
+        "pre_save_hook",
+        "true"
+    ));
+    let dup_git = format!("{rendered}git_pre_commit_hook = false\n");
+    assert!(is_config_error(
+        Config::parse(dup_git.as_bytes()),
+        "git_pre_commit_hook",
+        "false"
     ));
 }
 

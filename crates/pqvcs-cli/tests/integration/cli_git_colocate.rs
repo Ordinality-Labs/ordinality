@@ -280,6 +280,15 @@ mod tests {
         init.env("TEST_GIT_MODE", "old")
             .env("PATH", env::var_os("PATH").unwrap());
         let out = ok(init);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            stdout,
+            concat!(
+                "initialized ord repository\n",
+                "git colocation: off (git unavailable)\n",
+                "next: ord status, ord save -m \"<message>\", ord verify\n",
+            )
+        );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(stderr.matches("git older than 2.34").count(), 1, "{stderr}");
         assert!(stderr.contains("ord git colocate"), "{stderr}");
@@ -297,6 +306,15 @@ mod tests {
         let mut init = sor_command(&sor, &["init"]);
         init.env("ORD_GIT", sor.dir().join("missing-git"));
         let out = ok(init);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            stdout,
+            concat!(
+                "initialized ord repository\n",
+                "git colocation: off (git unavailable)\n",
+                "next: ord status, ord save -m \"<message>\", ord verify\n",
+            )
+        );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(stderr.matches("git not found").count(), 1, "{stderr}");
         assert!(stderr.contains("ord git colocate"), "{stderr}");

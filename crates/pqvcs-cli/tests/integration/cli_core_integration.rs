@@ -3,6 +3,7 @@
 mod cli_agent_inspect;
 mod cli_context_and_config;
 mod cli_file;
+mod cli_hooks;
 mod cli_hosted;
 mod cli_init;
 mod cli_json;
@@ -17,6 +18,7 @@ mod cli_verify;
 #[path = "../common/mod.rs"]
 mod common;
 mod common_tests;
+mod golden_wc_state;
 #[path = "cli_undo_run.rs"]
 mod undo_run;
 #[cfg(windows)]

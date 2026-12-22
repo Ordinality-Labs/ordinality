@@ -472,18 +472,32 @@ pub fn shard_indices_with_offset(
 /// seed residues (`seed % 8`, `seed % 2`, etc.) within every shard so each
 /// shard exercises every mutation mode.
 pub fn shard_range(total: u32, shard: usize, shards: usize) -> std::ops::Range<u64> {
+    shard_range_with_offset(total, shard, shards, 0)
+}
+
+/// Like [`shard_range`], but rotates the remainder start shard by `offset`
+/// (modulo `shards`) so contiguous-range modules with `total % shards != 0`
+/// can stagger which shards receive the extra case while keeping contiguous
+/// seed residues (`seed % 8`, `seed % 2`, etc.) inside every shard.
+pub fn shard_range_with_offset(
+    total: u32,
+    shard: usize,
+    shards: usize,
+    offset: usize,
+) -> std::ops::Range<u64> {
     assert!(shards > 0, "shard count must be positive");
     assert!(
         shard < shards,
         "shard index {shard} out of range for {shards} shards"
     );
+    let rotated = (shard + shards - (offset % shards)) % shards;
     let total = u64::from(total);
     let shards = u64::try_from(shards).expect("shard count fits in u64");
-    let shard = u64::try_from(shard).expect("shard index fits in u64");
+    let rotated = u64::try_from(rotated).expect("shard index fits in u64");
     let base = total / shards;
     let remainder = total % shards;
-    let start = shard * base + shard.min(remainder);
-    let len = base + u64::from(shard < remainder);
+    let start = rotated * base + rotated.min(remainder);
+    let len = base + u64::from(rotated < remainder);
     start..(start + len)
 }
 

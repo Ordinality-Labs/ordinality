@@ -220,7 +220,7 @@ Building from source with `--no-default-features` gives an **Interim_Build**, wh
 
 A successful `verify` means: the holder of the pinned key signed a statement that names exactly this file's digest, length and name. These limits apply:
 
-- **No log yet, so no time and no completeness.** Until the planned M4 server log exists, there is no witnessed log. A signature proves which key signed, but not when it signed, and not that the key holder signed nothing else under the same name or tag.
+- **No log yet, so no time and no completeness.** Until the planned transparency log exists, there is no witnessed log. A signature proves which key signed, but not when it signed, and not that the key holder signed nothing else under the same name or tag.
 - **Signatures never expire.** An old release's file and its genuine signature still verify. The name check stops a renamed file; pinning the digest, or passing `--tag`, stops an old release being served as a new one.
 - **Claims are only claims.** The signing time, repository, revision, tag and CI run in a signature are written by the signer. Neither GitHub nor anyone else attests to them in a third-party log. `verify` lists `name` (always) and any metadata flags you passed (`--repo`, `--revision`, `--tag`, `--run`) under "claims checked (matched against your inputs; not attested by a third-party log)" and lists the remaining claims and signing time under "unchecked signer claims (not checked by anyone)". `inspect` checks nothing and prints all claims under "claims made by the signer (not checked by anyone)".
 - **Software keys.** The CI key is a software key in a CI secret, and the laptop key is a local file. Both are weaker than a hardware security module. Anyone who can run the repository's workflows with access to its secrets can sign. The tool clears its own copies of key bytes from memory; copies held by the operating system, the CI system or the cryptography library are outside its control.
@@ -230,6 +230,6 @@ A successful `verify` means: the holder of the pinned key signed a statement tha
 - **Supported platforms and tested runners.** CI tests `pqvcs-sign` on Linux and Windows only, and tests the GitHub Action on Linux runners only. macOS is not a supported platform in this preview.
 - **Windows key file.** On Windows the laptop key file inherits the access rules of `%LOCALAPPDATA%`; the tool sets none of its own.
 
-## Planned: recording signatures in the M4 log
+## Planned: recording signatures in a transparency log
 
-This part is planned and not built yet. The signed statement inside each `.pqsig` file uses the same signed-record rules as the rest of Ordinality, so the M4 server log will be able to record existing signature files as they are, without signing again. Once recorded, the log will show when a statement was logged and whether the key holder signed anything else under the same name or tag. The signing time inside the statement stays a claim.
+This part is planned and not built yet. The signed statement inside each `.pqsig` file uses the same signed-record rules as the rest of Ordinality, so the planned transparency log will be able to record existing signature files as they are, without signing again. Once recorded, the log will show when a statement was logged and whether the key holder signed anything else under the same name or tag. The signing time inside the statement stays a claim.
