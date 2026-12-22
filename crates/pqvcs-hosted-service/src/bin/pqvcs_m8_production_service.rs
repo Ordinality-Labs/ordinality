@@ -50,8 +50,8 @@ use pqvcs_hosted_service::{
     hosted_scope_digest, ControlPlaneOperationsAudit, ControlPlaneService, ARCHIVE_STATE_SUBJECT,
 };
 use pqvcs_hosted_store::custody::{
-    cover_journal_entry_before_ack, CoverageCustodian, CoverageReceiptVerifier,
-    CustodyAcknowledgement, CustodyOperator, CustodyOperatorSeparation,
+    cover_journal_entry_before_ack, cover_journal_entry_before_ack_with_digest, CoverageCustodian,
+    CoverageReceiptVerifier, CustodyAcknowledgement, CustodyOperator, CustodyOperatorSeparation,
     PendingCustodyAcknowledgement,
 };
 use pqvcs_hosted_store::recovery::{
@@ -856,6 +856,27 @@ where
     K: RecoveryKeyCustody,
     V: CoverageReceiptVerifier,
 {
+    fn read_single_entry(
+        &mut self,
+        sequence: u64,
+    ) -> Result<Option<SealedJournalEntry>, StorageFailure> {
+        let entries = match self
+            .recovery_store
+            .read_recovery_journal(sequence, sequence)
+        {
+            Ok(entries) => entries,
+            Err(StorageFailure::Corrupted) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let Ok([entry]): Result<[SealedJournalEntry; 1], _> = entries.try_into() else {
+            return Ok(None);
+        };
+        if entry.sequence != sequence {
+            return Ok(None);
+        }
+        Ok(Some(entry))
+    }
+
     fn lookup_covered_entry(
         &mut self,
         local_head: pqvcs_hosted_store::recovery::RecoveryJournalHead,
@@ -864,17 +885,71 @@ where
         if local_head.sequence == 0 {
             return Ok(CoveredEntryLookup::Absent);
         }
+
+        let lookup = self
+            .recovery_store
+            .lookup_recovery_journal_digest(expected_digest)?;
+
+        if let Some(matched_seq) = lookup.matched_sequence {
+            if matched_seq == 0 || matched_seq > local_head.sequence {
+                return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+            }
+            let Some(matched) = self.read_single_entry(matched_seq)? else {
+                return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+            };
+            let Ok(plaintext) = matched.open(&self.scope, &self.keys) else {
+                return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+            };
+            if plaintext.as_slice() != expected_digest.as_slice() {
+                return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+            }
+            let head = if matched_seq == local_head.sequence {
+                if matched.entry_hash != local_head.hash {
+                    return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+                }
+                matched.clone()
+            } else {
+                let Some(head) = self.read_single_entry(local_head.sequence)? else {
+                    return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+                };
+                if head.sequence != local_head.sequence || head.entry_hash != local_head.hash {
+                    return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+                }
+                head
+            };
+            return Ok(CoveredEntryLookup::Found {
+                matched: Box::new(matched),
+                head: Box::new(head),
+            });
+        }
+
+        let unindexed_end = match lookup.lowest_indexed_sequence {
+            Some(1) => return Ok(CoveredEntryLookup::Absent),
+            Some(0) => return Ok(CoveredEntryLookup::CorruptOrUnavailable),
+            Some(min) if min > local_head.sequence => {
+                return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+            }
+            Some(min) => min - 1,
+            None => local_head.sequence,
+        };
+
         const CHUNK: u64 = 64;
-        let mut end = local_head.sequence;
+        let mut end = unindexed_end;
         let mut head_entry: Option<SealedJournalEntry> = None;
         while end > 0 {
             let start = end.saturating_sub(CHUNK - 1).max(1);
-            let entries = self.recovery_store.read_recovery_journal(start, end)?;
+            let entries = match self.recovery_store.read_recovery_journal(start, end) {
+                Ok(entries) => entries,
+                Err(StorageFailure::Corrupted) => {
+                    return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+                }
+                Err(err) => return Err(err),
+            };
             let expected_len = usize::try_from(end - start + 1).unwrap_or(usize::MAX);
             if entries.len() != expected_len {
                 return Ok(CoveredEntryLookup::CorruptOrUnavailable);
             }
-            if head_entry.is_none() {
+            if head_entry.is_none() && end == local_head.sequence {
                 let Some(last) = entries.last() else {
                     return Ok(CoveredEntryLookup::CorruptOrUnavailable);
                 };
@@ -883,13 +958,30 @@ where
                 }
                 head_entry = Some(last.clone());
             }
+            let mut backfill = Vec::with_capacity(entries.len());
             for entry in entries.iter().rev() {
                 let Ok(plaintext) = entry.open(&self.scope, &self.keys) else {
                     return Ok(CoveredEntryLookup::CorruptOrUnavailable);
                 };
+                if let Ok(digest) = <[u8; 48]>::try_from(plaintext.as_slice()) {
+                    backfill.push((digest, entry.sequence));
+                }
                 if plaintext.as_slice() == expected_digest.as_slice() {
-                    let Some(head) = head_entry else {
-                        return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+                    self.recovery_store
+                        .record_recovery_journal_digests(&backfill)?;
+                    let head = match head_entry {
+                        Some(head) => head,
+                        None => {
+                            let Some(head) = self.read_single_entry(local_head.sequence)? else {
+                                return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+                            };
+                            if head.sequence != local_head.sequence
+                                || head.entry_hash != local_head.hash
+                            {
+                                return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+                            }
+                            head
+                        }
                     };
                     return Ok(CoveredEntryLookup::Found {
                         matched: Box::new(entry.clone()),
@@ -897,6 +989,8 @@ where
                     });
                 }
             }
+            self.recovery_store
+                .record_recovery_journal_digests(&backfill)?;
             end = start.saturating_sub(1);
         }
         Ok(CoveredEntryLookup::Absent)
@@ -906,18 +1000,31 @@ where
         &mut self,
         commit: &FencedCommitReceipt,
         entry: &SealedJournalEntry,
+        coverage_digest: Option<&[u8; 48]>,
     ) -> Result<bool, StorageFailure> {
-        let coverage = match cover_journal_entry_before_ack(
-            &mut self.recovery_store,
-            &self.custodian,
-            &self.floor_auth,
-            &self.keys,
-            &self.receipt_verifier,
-            &self.separation,
-            entry,
-        ) {
-            Ok(receipt) => receipt,
-            Err(_) => return Ok(false),
+        let coverage = match coverage_digest {
+            Some(digest) => cover_journal_entry_before_ack_with_digest(
+                &mut self.recovery_store,
+                &self.custodian,
+                &self.floor_auth,
+                &self.keys,
+                &self.receipt_verifier,
+                &self.separation,
+                entry,
+                digest,
+            ),
+            None => cover_journal_entry_before_ack(
+                &mut self.recovery_store,
+                &self.custodian,
+                &self.floor_auth,
+                &self.keys,
+                &self.receipt_verifier,
+                &self.separation,
+                entry,
+            ),
+        };
+        let Ok(coverage) = coverage else {
+            return Ok(false);
         };
         let pending =
             PendingCustodyAcknowledgement::new(entry.scope, entry.sequence, entry.entry_hash);
@@ -960,7 +1067,7 @@ where
                         return Ok(false);
                     }
                 }
-                return self.verify_and_acknowledge(commit, &head);
+                return self.verify_and_acknowledge(commit, &head, None);
             }
             CoveredEntryLookup::CorruptOrUnavailable => return Ok(false),
             CoveredEntryLookup::Absent => {}
@@ -1016,7 +1123,7 @@ where
             .map_err(|_| StorageFailure::Corrupted)?
         };
 
-        self.verify_and_acknowledge(commit, &entry)
+        self.verify_and_acknowledge(commit, &entry, Some(&expected_digest))
     }
 }
 
@@ -3109,12 +3216,39 @@ mod tests {
         #[derive(Clone, Default)]
         struct SharedMemRecoveryStore {
             inner: Arc<Mutex<Vec<SealedJournalEntry>>>,
+            digests: Arc<Mutex<BTreeMap<[u8; 48], u64>>>,
             fail_next_append: Arc<std::sync::atomic::AtomicBool>,
+            read_calls: Arc<std::sync::atomic::AtomicU64>,
+            digest_lookup_calls: Arc<std::sync::atomic::AtomicU64>,
         }
 
         impl SharedMemRecoveryStore {
             fn len(&self) -> usize {
                 self.inner.lock().unwrap().len()
+            }
+
+            fn read_call_count(&self) -> u64 {
+                self.read_calls.load(std::sync::atomic::Ordering::SeqCst)
+            }
+
+            fn digest_lookup_count(&self) -> u64 {
+                self.digest_lookup_calls
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            }
+
+            fn reset_counters(&self) {
+                self.read_calls
+                    .store(0, std::sync::atomic::Ordering::SeqCst);
+                self.digest_lookup_calls
+                    .store(0, std::sync::atomic::Ordering::SeqCst);
+            }
+
+            fn clear_digest_index(&self) {
+                self.digests.lock().unwrap().clear();
+            }
+
+            fn insert_digest_entry(&self, digest: [u8; 48], sequence: u64) {
+                self.digests.lock().unwrap().insert(digest, sequence);
             }
         }
 
@@ -3149,6 +3283,43 @@ mod tests {
                     hash: entry.entry_hash,
                 })
             }
+            fn append_recovery_journal_with_digest(
+                &mut self,
+                entry: &SealedJournalEntry,
+                receipt: &CustodyReceipt,
+                coverage_digest: &[u8; 48],
+            ) -> Result<RecoveryJournalHead, StorageFailure> {
+                let head = self.append_recovery_journal(entry, receipt)?;
+                self.digests
+                    .lock()
+                    .unwrap()
+                    .entry(*coverage_digest)
+                    .or_insert(entry.sequence);
+                Ok(head)
+            }
+            fn lookup_recovery_journal_digest(
+                &mut self,
+                coverage_digest: &[u8; 48],
+            ) -> Result<pqvcs_hosted_store::recovery::RecoveryJournalDigestLookup, StorageFailure>
+            {
+                self.digest_lookup_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let digests = self.digests.lock().unwrap();
+                Ok(pqvcs_hosted_store::recovery::RecoveryJournalDigestLookup {
+                    matched_sequence: digests.get(coverage_digest).copied(),
+                    lowest_indexed_sequence: digests.values().copied().min(),
+                })
+            }
+            fn record_recovery_journal_digests(
+                &mut self,
+                entries: &[([u8; 48], u64)],
+            ) -> Result<(), StorageFailure> {
+                let mut digests = self.digests.lock().unwrap();
+                for (digest, sequence) in entries {
+                    digests.entry(*digest).or_insert(*sequence);
+                }
+                Ok(())
+            }
             fn store_recovery_snapshot(
                 &mut self,
                 snapshot: &SealedSnapshot,
@@ -3167,6 +3338,8 @@ mod tests {
                 first: u64,
                 last: u64,
             ) -> Result<Vec<SealedJournalEntry>, StorageFailure> {
+                self.read_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let guard = self.inner.lock().unwrap();
                 Ok(guard
                     .iter()
@@ -3458,6 +3631,322 @@ mod tests {
                 assert_eq!(recovery_store.len(), 2);
                 assert_eq!(custodian.journal_head(&scope_digest).unwrap().sequence, 2);
             }
+
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        struct CountingKeyCustody {
+            inner: ScopedRecoveryKeyCustody,
+            decrypt_calls: Arc<std::sync::atomic::AtomicU64>,
+        }
+
+        impl RecoveryKeyCustody for CountingKeyCustody {
+            fn active_key_version(
+                &self,
+                scope: &[u8; 48],
+            ) -> Result<u64, pqvcs_hosted_store::recovery::RecoveryError> {
+                self.inner.active_key_version(scope)
+            }
+            fn key_available(&self, scope: &[u8; 48], key_version: u64) -> bool {
+                self.inner.key_available(scope, key_version)
+            }
+            fn encrypt(
+                &self,
+                scope: &[u8; 48],
+                key_version: u64,
+                aad: &[u8],
+                plaintext: &[u8],
+            ) -> Result<Vec<u8>, pqvcs_hosted_store::recovery::RecoveryError> {
+                self.inner.encrypt(scope, key_version, aad, plaintext)
+            }
+            fn decrypt(
+                &self,
+                scope: &[u8; 48],
+                key_version: u64,
+                aad: &[u8],
+                ciphertext: &[u8],
+            ) -> Result<Vec<u8>, pqvcs_hosted_store::recovery::RecoveryError> {
+                self.decrypt_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.inner.decrypt(scope, key_version, aad, ciphertext)
+            }
+            fn rotate_key(
+                &self,
+                scope: &[u8; 48],
+                previous_version: u64,
+                new_version: u64,
+            ) -> Result<WrappedRecoveryKey, pqvcs_hosted_store::recovery::RecoveryError>
+            {
+                self.inner.rotate_key(scope, previous_version, new_version)
+            }
+        }
+
+        #[test]
+        fn indexed_digest_lookup_avoids_full_journal_scan_on_new_commits_and_retries() {
+            let dir = std::env::temp_dir()
+                .join(format!("pqvcs-m8-digest-index-o1-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            let secret = [7u8; 32];
+            let scope_digest = [9u8; 48];
+            let key_bytes = [0x61u8; 32];
+            let wire = WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main")
+                .expect("wire");
+            let daemon = BackupCustodyDaemon::new(dir.clone(), &secret).expect("daemon");
+            let service = Arc::new(BackupCustodyService::new(daemon));
+            seed_test_floors(&service, &wire, scope_digest);
+            let custodian =
+                BackupCustodyCoverageCustodian::new(Arc::clone(&service), wire, "svc".into());
+            let recovery_store = SharedMemRecoveryStore::default();
+            let decrypt_calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let mut coverage = CustodyBeforeAckCoverage {
+                scope: scope_digest,
+                recovery_store: recovery_store.clone(),
+                custodian: custodian.clone(),
+                floor_auth: AcceptFloorAuth,
+                keys: CountingKeyCustody {
+                    inner: ScopedRecoveryKeyCustody::new(scope_digest, 1, &key_bytes).unwrap(),
+                    decrypt_calls: Arc::clone(&decrypt_calls),
+                },
+                receipt_verifier: BackupCustodyReceiptVerifier::new(&secret).unwrap(),
+                separation: test_separation(),
+                key_version: 1,
+                floors: SafetyFloors::zero(),
+                last_acknowledgement: None,
+                last_covered_receipt: None,
+            };
+
+            let commit_1 = sample_receipt(1, b"req-0001");
+            assert!(coverage.covers_commit(&commit_1).unwrap());
+            for seq in 2..=256u64 {
+                let tag = format!("req-{seq:04}");
+                let commit = sample_receipt(seq, tag.as_bytes());
+                assert!(coverage.covers_commit(&commit).unwrap());
+            }
+            assert_eq!(recovery_store.len(), 256);
+
+            // Measure a fresh commit (seq 257): must perform 1 digest lookup, 0 journal reads, 0 decryptions.
+            recovery_store.reset_counters();
+            decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+            let commit_257 = sample_receipt(257, b"req-0257");
+            assert!(coverage.covers_commit(&commit_257).unwrap());
+            assert_eq!(recovery_store.len(), 257);
+            assert_eq!(recovery_store.digest_lookup_count(), 1);
+            assert_eq!(recovery_store.read_call_count(), 0);
+            assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+            // Measure an interleaved retry of sequence 1: at most 2 single-entry reads and 1 decryption.
+            recovery_store.reset_counters();
+            decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+            assert!(coverage.covers_commit(&commit_1).unwrap());
+            assert_eq!(recovery_store.len(), 257);
+            assert_eq!(recovery_store.digest_lookup_count(), 1);
+            assert!(
+                recovery_store.read_call_count() <= 2,
+                "expected <= 2 single-entry reads, got {}",
+                recovery_store.read_call_count()
+            );
+            assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+            // Measure retry of the current head (seq 257): only 1 single-entry read and 1 decryption.
+            recovery_store.reset_counters();
+            decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+            assert!(coverage.covers_commit(&commit_257).unwrap());
+            assert_eq!(recovery_store.len(), 257);
+            assert_eq!(recovery_store.digest_lookup_count(), 1);
+            assert_eq!(recovery_store.read_call_count(), 1);
+            assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn legacy_unindexed_journal_backfills_on_retry_then_resolves_in_o1() {
+            let dir =
+                std::env::temp_dir().join(format!("pqvcs-m8-digest-legacy-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            let secret = [7u8; 32];
+            let scope_digest = [9u8; 48];
+            let key_bytes = [0x62u8; 32];
+            let wire = WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main")
+                .expect("wire");
+            let daemon = BackupCustodyDaemon::new(dir.clone(), &secret).expect("daemon");
+            let service = Arc::new(BackupCustodyService::new(daemon));
+            seed_test_floors(&service, &wire, scope_digest);
+            let custodian =
+                BackupCustodyCoverageCustodian::new(Arc::clone(&service), wire, "svc".into());
+            let recovery_store = SharedMemRecoveryStore::default();
+            let decrypt_calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let mut coverage = CustodyBeforeAckCoverage {
+                scope: scope_digest,
+                recovery_store: recovery_store.clone(),
+                custodian: custodian.clone(),
+                floor_auth: AcceptFloorAuth,
+                keys: CountingKeyCustody {
+                    inner: ScopedRecoveryKeyCustody::new(scope_digest, 1, &key_bytes).unwrap(),
+                    decrypt_calls: Arc::clone(&decrypt_calls),
+                },
+                receipt_verifier: BackupCustodyReceiptVerifier::new(&secret).unwrap(),
+                separation: test_separation(),
+                key_version: 1,
+                floors: SafetyFloors::zero(),
+                last_acknowledgement: None,
+                last_covered_receipt: None,
+            };
+
+            let commit_1 = sample_receipt(1, b"legacy-1");
+            let commit_5 = sample_receipt(5, b"legacy-5");
+            for seq in 1..=10u64 {
+                let tag = format!("legacy-{seq}");
+                let commit = sample_receipt(seq, tag.as_bytes());
+                assert!(coverage.covers_commit(&commit).unwrap());
+            }
+            assert_eq!(recovery_store.len(), 10);
+
+            // Simulate upgrade from a pre-existing unindexed recovery journal.
+            recovery_store.clear_digest_index();
+            recovery_store.reset_counters();
+            decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+
+            // First retry of legacy entry 5 scans unindexed tail (10..=5) and backfills it.
+            assert!(coverage.covers_commit(&commit_5).unwrap());
+            assert_eq!(recovery_store.len(), 10);
+            assert!(recovery_store.read_call_count() >= 1);
+
+            // Subsequent retry of legacy entry 5 resolves in O(1) via the backfilled index.
+            recovery_store.reset_counters();
+            decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+            assert!(coverage.covers_commit(&commit_5).unwrap());
+            assert_eq!(recovery_store.digest_lookup_count(), 1);
+            assert_eq!(recovery_store.read_call_count(), 2);
+            assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+            // Retrying legacy entry 1 scans only the remaining unindexed range (4..=1) and backfills to seq 1.
+            recovery_store.reset_counters();
+            decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+            assert!(coverage.covers_commit(&commit_1).unwrap());
+            assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 4);
+
+            // Now lowest_indexed_sequence == Some(1), so a fresh commit performs 0 reads and 0 decryptions.
+            recovery_store.reset_counters();
+            decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+            let commit_11 = sample_receipt(11, b"post-upgrade-11");
+            assert!(coverage.covers_commit(&commit_11).unwrap());
+            assert_eq!(recovery_store.len(), 11);
+            assert_eq!(recovery_store.digest_lookup_count(), 1);
+            assert_eq!(recovery_store.read_call_count(), 0);
+            assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn tampered_digest_index_fails_closed() {
+            let dir =
+                std::env::temp_dir().join(format!("pqvcs-m8-digest-tamper-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            let secret = [7u8; 32];
+            let scope_digest = [9u8; 48];
+            let key_bytes = [0x63u8; 32];
+            let wire = WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main")
+                .expect("wire");
+            let daemon = BackupCustodyDaemon::new(dir.clone(), &secret).expect("daemon");
+            let service = Arc::new(BackupCustodyService::new(daemon));
+            seed_test_floors(&service, &wire, scope_digest);
+            let custodian =
+                BackupCustodyCoverageCustodian::new(Arc::clone(&service), wire, "svc".into());
+            let recovery_store = SharedMemRecoveryStore::default();
+            let mut coverage = CustodyBeforeAckCoverage {
+                scope: scope_digest,
+                recovery_store: recovery_store.clone(),
+                custodian,
+                floor_auth: AcceptFloorAuth,
+                keys: ScopedRecoveryKeyCustody::new(scope_digest, 1, &key_bytes).unwrap(),
+                receipt_verifier: BackupCustodyReceiptVerifier::new(&secret).unwrap(),
+                separation: test_separation(),
+                key_version: 1,
+                floors: SafetyFloors::zero(),
+                last_acknowledgement: None,
+                last_covered_receipt: None,
+            };
+
+            let commit_1 = sample_receipt(1, b"commit-1");
+            let commit_2 = sample_receipt(2, b"commit-2");
+            assert!(coverage.covers_commit(&commit_1).unwrap());
+            assert!(coverage.covers_commit(&commit_2).unwrap());
+
+            // Tamper index: point commit_1's digest to sequence 2 (wrong plaintext).
+            let digest_1 = commit_coverage_digest(&commit_1);
+            recovery_store.insert_digest_entry(digest_1, 2);
+            assert!(!coverage.covers_commit(&commit_1).unwrap());
+
+            // Tamper index: point commit_1's digest beyond local_head.sequence.
+            recovery_store.insert_digest_entry(digest_1, 99);
+            assert!(!coverage.covers_commit(&commit_1).unwrap());
+
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn n512_100_consecutive_commits_run_in_o1_with_zero_decryptions() {
+            let dir = std::env::temp_dir()
+                .join(format!("pqvcs-m8-digest-bench-n512-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            let secret = [7u8; 32];
+            let scope_digest = [9u8; 48];
+            let key_bytes = [0x64u8; 32];
+            let wire = WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main")
+                .expect("wire");
+            let daemon = BackupCustodyDaemon::new(dir.clone(), &secret).expect("daemon");
+            let service = Arc::new(BackupCustodyService::new(daemon));
+            seed_test_floors(&service, &wire, scope_digest);
+            let custodian =
+                BackupCustodyCoverageCustodian::new(Arc::clone(&service), wire, "svc".into());
+            let recovery_store = SharedMemRecoveryStore::default();
+            let decrypt_calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let mut coverage = CustodyBeforeAckCoverage {
+                scope: scope_digest,
+                recovery_store: recovery_store.clone(),
+                custodian,
+                floor_auth: AcceptFloorAuth,
+                keys: CountingKeyCustody {
+                    inner: ScopedRecoveryKeyCustody::new(scope_digest, 1, &key_bytes).unwrap(),
+                    decrypt_calls: Arc::clone(&decrypt_calls),
+                },
+                receipt_verifier: BackupCustodyReceiptVerifier::new(&secret).unwrap(),
+                separation: test_separation(),
+                key_version: 1,
+                floors: SafetyFloors::zero(),
+                last_acknowledgement: None,
+                last_covered_receipt: None,
+            };
+
+            // Seed N = 512 existing journal entries.
+            for seq in 1..=512u64 {
+                let tag = format!("seed-{seq:04}");
+                let commit = sample_receipt(seq, tag.as_bytes());
+                assert!(coverage.covers_commit(&commit).unwrap());
+            }
+            assert_eq!(recovery_store.len(), 512);
+
+            // Measure 100 consecutive commits starting at N = 512.
+            recovery_store.reset_counters();
+            decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+            let started = std::time::Instant::now();
+            for seq in 513..=612u64 {
+                let tag = format!("bench-{seq:04}");
+                let commit = sample_receipt(seq, tag.as_bytes());
+                assert!(coverage.covers_commit(&commit).unwrap());
+            }
+            let elapsed = started.elapsed();
+
+            assert_eq!(recovery_store.len(), 612);
+            assert_eq!(recovery_store.digest_lookup_count(), 100);
+            assert_eq!(recovery_store.read_call_count(), 0);
+            assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+            eprintln!(
+                "BENCH_N512_100_COMMITS: elapsed_ms={:.2} digest_lookups=100 journal_reads=0 decryptions=0",
+                elapsed.as_secs_f64() * 1000.0
+            );
 
             let _ = fs::remove_dir_all(&dir);
         }
