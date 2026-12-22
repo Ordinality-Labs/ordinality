@@ -955,7 +955,7 @@ fn try_merge_text_sides(
                 target,
             }))
         }
-        MergeOutcome::Conflict(_) => Ok(None),
+        MergeOutcome::Conflict { .. } => Ok(None),
     }
 }
 

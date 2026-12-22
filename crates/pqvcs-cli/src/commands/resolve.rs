@@ -109,27 +109,36 @@ impl ConflictSideArg {
     }
 }
 
+/// Default number of surrounding context lines shown around each diff3 conflict
+/// hunk in `ord resolve --show` and the interactive wizard preview.
+const PREVIEW_CONTEXT_LINES: usize = 3;
+
 /// Arguments of `ord resolve`.
 #[derive(Debug, Args)]
 #[command(group(
     ArgGroup::new("mode")
-        .args(["list", "extract", "take", "mark_resolved", "tool"])
+        .required(false)
+        .args(["list", "show", "extract", "take", "mark_resolved", "tool"])
 ))]
 pub struct ResolveArgs {
     /// Target revision to inspect or resolve (defaults to the working copy `@`).
     #[arg(short = 'r', long, value_name = "REV")]
     pub revision: Option<String>,
 
-    /// List all conflicted paths with their conflict kind and sides.
-    #[arg(long, conflicts_with_all = ["extract", "side", "take", "mark_resolved", "tool", "all", "paths"])]
+    /// List all conflicted paths with their conflict kind, hunk counts, and sides.
+    #[arg(long, conflicts_with_all = ["show", "extract", "side", "take", "mark_resolved", "tool", "all", "paths"])]
     pub list: bool,
+
+    /// Show bounded inline diff3 conflict hunks (or non-text summaries) for conflicted paths.
+    #[arg(long, conflicts_with_all = ["list", "extract", "side", "take", "mark_resolved", "tool"])]
+    pub show: bool,
 
     /// Write one side of a conflicted path to this destination without changing repository state.
     #[arg(
         long,
         value_name = "DEST",
         requires = "side",
-        conflicts_with_all = ["take", "mark_resolved", "tool", "all"]
+        conflicts_with_all = ["list", "show", "take", "mark_resolved", "tool", "all"]
     )]
     pub extract: Option<PathBuf>,
 
@@ -138,22 +147,24 @@ pub struct ResolveArgs {
     pub side: Option<ConflictSideArg>,
 
     /// Resolve the given conflicted paths by taking this side (current/ours, after/base, before/theirs, side-<N>, or base-<N>).
-    #[arg(long, value_name = "SIDE", conflicts_with_all = ["extract", "side", "mark_resolved", "tool"])]
+    #[arg(long, value_name = "SIDE", conflicts_with_all = ["list", "show", "extract", "side", "mark_resolved", "tool"])]
     pub take: Option<ConflictSideArg>,
 
     /// Resolve the given conflicted paths using their current on-disk state.
-    #[arg(long, conflicts_with_all = ["extract", "side", "take", "tool"])]
+    #[arg(long, conflicts_with_all = ["list", "show", "extract", "side", "take", "tool"])]
     pub mark_resolved: bool,
 
     /// Allow --mark-resolved when a text file still contains Ordinality conflict markers.
     #[arg(long, requires = "mark_resolved")]
     pub allow_markers: bool,
 
-    /// Launch an external 3-way merge tool (presets: vimdiff, meld, kdiff3, code, smerge, opendiff; or custom/env via $ORD_MERGETOOL).
+    /// Launch an external 3-way merge tool (defaults to configured mergetool, $ORD_MERGETOOL, or installed preset in PATH).
     #[arg(
         long,
         value_name = "TOOL",
-        conflicts_with_all = ["extract", "side", "take", "mark_resolved"]
+        num_args = 0..=1,
+        default_missing_value = "",
+        conflicts_with_all = ["list", "show", "extract", "side", "take", "mark_resolved"]
     )]
     pub tool: Option<String>,
 
@@ -161,7 +172,7 @@ pub struct ResolveArgs {
     #[arg(long, conflicts_with_all = ["list", "extract", "side", "paths"])]
     pub all: bool,
 
-    /// Allow resolve during a Git operation (reserved for the Git bridge).
+    /// Allow resolve during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
 
@@ -174,6 +185,9 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let rev_expr = args.revision.as_deref();
     if args.list {
         return list_conflicts(ctx, rev_expr);
+    }
+    if args.show {
+        return show_conflicts(ctx, rev_expr, args.all, &args.paths);
     }
     if let (Some(dest), Some(side)) = (&args.extract, args.side) {
         return extract_side(ctx, rev_expr, dest, side, &args.paths);
@@ -200,66 +214,64 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             },
         );
     }
-    let repo_dir = Repo::discover_dir(ctx.repo_dir())?;
-    let prefs = LayeredPreferences::load(repo_dir.as_deref())?;
-    let configured_cmd = prefs
-        .configured_get(&PrefKey::MergeToolCmd)
-        .map(|(v, _)| v.to_owned());
+    if let Some(raw_tool) = args.tool.as_deref() {
+        let (explicit_tool, effective_paths) =
+            disambiguate_tool_arg(raw_tool, args.all, &args.paths);
+        return apply_tool_workflow(
+            ctx,
+            rev_expr,
+            args.force,
+            args.all,
+            &effective_paths,
+            explicit_tool,
+        );
+    }
+    if args.all {
+        let repo_dir = Repo::discover_dir(ctx.repo_dir())?;
+        let prefs = LayeredPreferences::load(repo_dir.as_deref())?;
+        let configured_cmd = prefs
+            .configured_get(&PrefKey::MergeToolCmd)
+            .map(|(v, _)| v.to_owned());
+        let env_template = crate::env::var(mergetool::MERGETOOL_ENV)
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        if env_template.is_some()
+            || prefs.configured_get(&PrefKey::MergeTool).is_some()
+            || configured_cmd.is_some()
+        {
+            return apply_tool_workflow(ctx, rev_expr, args.force, args.all, &args.paths, None);
+        }
+        return Err(CliError::Resolve(
+            "choose one of --list, --show, --extract, --take, --mark-resolved, or --tool (or configure merge.tool / merge.tool_cmd)".to_owned(),
+        ));
+    }
+    if rev_expr.is_some() {
+        let out = render_conflict_list(ctx, rev_expr, &args.paths)?;
+        return write_stdout(&out);
+    }
+    resolve_interactive(ctx, args.force, &args.paths)
+}
 
-    if let Some(tool) = args.tool.as_deref() {
-        return apply_tool_workflow(
-            ctx,
-            rev_expr,
-            args.force,
-            args.all,
-            &args.paths,
-            tool,
-            configured_cmd.as_deref(),
-        );
+/// Disambiguates `ord resolve --tool <path>` from `ord resolve --tool <TOOL> <path>`.
+///
+/// With `num_args = 0..=1`, clap consumes the first token after `--tool` as its
+/// value. When `--all` is not set, `paths` is empty, and the captured token is
+/// not a known merge tool selector (`PRESET_NAMES`, `custom`, or `env`), that
+/// token is treated as the conflicted path and the merge tool is resolved from
+/// config, `$ORD_MERGETOOL`, or `PATH`.
+fn disambiguate_tool_arg<'a>(
+    raw_tool: &'a str,
+    all: bool,
+    paths: &[PathBuf],
+) -> (Option<&'a str>, Vec<PathBuf>) {
+    let trimmed = raw_tool.trim();
+    if trimmed.is_empty() {
+        return (None, paths.to_vec());
     }
-
-    // Precedence when no explicit mode flag is passed:
-    // $ORD_MERGETOOL > merge.tool (local > global) > merge.tool_cmd (local > global).
-    let env_template = crate::env::var(mergetool::MERGETOOL_ENV)
-        .ok()
-        .filter(|s| !s.trim().is_empty());
-    if env_template.is_some() {
-        return apply_tool_workflow(
-            ctx,
-            rev_expr,
-            args.force,
-            args.all,
-            &args.paths,
-            "env",
-            configured_cmd.as_deref(),
-        );
+    if !all && paths.is_empty() && !mergetool::is_valid_tool_selector(trimmed) {
+        return (None, vec![PathBuf::from(raw_tool)]);
     }
-    if let Some((tool, _)) = prefs.configured_get(&PrefKey::MergeTool) {
-        return apply_tool_workflow(
-            ctx,
-            rev_expr,
-            args.force,
-            args.all,
-            &args.paths,
-            tool,
-            configured_cmd.as_deref(),
-        );
-    }
-    if let Some(cmd) = configured_cmd.as_deref() {
-        return apply_tool_workflow(
-            ctx,
-            rev_expr,
-            args.force,
-            args.all,
-            &args.paths,
-            "custom",
-            Some(cmd),
-        );
-    }
-
-    Err(CliError::Resolve(
-        "choose one of --list, --extract, --take, --mark-resolved, or --tool (or configure merge.tool / merge.tool_cmd)".to_owned(),
-    ))
+    (Some(trimmed), paths.to_vec())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,61 +310,108 @@ struct PreparedResolution {
     rewrite: RewritePlan,
 }
 
-fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>) -> Result<(), CliError> {
+fn format_conflict_entry(
+    path: &[u8],
+    summary: &conflict::ConflictSummary,
+    modified: bool,
+) -> String {
+    let status = if modified { " (modified on disk)" } else { "" };
+    let kind_desc = match conflict::origin_label(summary.origin) {
+        Some(origin) => format!("{}, {origin}", summary.kind.as_str()),
+        None => summary.kind.as_str().to_owned(),
+    };
+    let mut out = if summary.is_multi_sided() {
+        format!(
+            "{} [{kind_desc}, {} sides]{status}\n",
+            escape(path),
+            summary.adds.len(),
+        )
+    } else {
+        format!("{} [{kind_desc}]{status}\n", escape(path))
+    };
+    if let Some(hunks) = summary.hunk_count {
+        let word = if hunks == 1 { "hunk" } else { "hunks" };
+        out.push_str(&format!("  hunks:   {hunks} conflicting {word}\n"));
+    }
+    if summary.is_multi_sided() {
+        for (idx, side) in summary.adds.iter().enumerate() {
+            let prefix = format!("side {}:", idx.saturating_add(1));
+            out.push_str(&format!("  {prefix:<8} {}\n", side.render_detailed()));
+        }
+        for (idx, base) in summary.bases.iter().enumerate() {
+            let prefix = format!("base {}:", idx.saturating_add(1));
+            out.push_str(&format!("  {prefix:<8} {}\n", base.render_detailed()));
+        }
+    } else {
+        let (cur_label, base_label, oth_label) = conflict::side_labels(summary.origin);
+        let cur_prefix = format!("{cur_label}:");
+        let base_prefix = format!("{base_label}:");
+        let oth_prefix = format!("{oth_label}:");
+        out.push_str(&format!(
+            "  {cur_prefix:<8} {}\n  {base_prefix:<8} {}\n  {oth_prefix:<8} {}\n",
+            summary.current.render_detailed(),
+            summary.after.render_detailed(),
+            summary.before.render_detailed(),
+        ));
+    }
+    out
+}
+
+fn render_conflict_list(
+    ctx: &RunContext,
+    rev_expr: Option<&str>,
+    raw_paths: &[PathBuf],
+) -> Result<String, CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let (idx, _) = OpIndex::open(&repo)?;
     let target = load_target_revision(&repo, &idx, rev_expr)?;
     let conflicts = conflict_entries(&target.flat);
     if conflicts.is_empty() {
-        return write_stdout("no conflicts\n");
+        return Ok("no conflicts\n".to_owned());
     }
+    let target_paths = if raw_paths.is_empty() {
+        conflicts.keys().cloned().collect::<Vec<_>>()
+    } else {
+        let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
+        let case_insensitive = repo.config().case_insensitive;
+        let mut out = Vec::with_capacity(paths.len());
+        let mut seen = BTreeSet::new();
+        for req in &paths {
+            let resolved = resolve_conflict_path(&conflicts, req, case_insensitive)?;
+            if seen.insert(resolved.clone()) {
+                out.push(resolved);
+            }
+        }
+        out
+    };
     let wc_state = if target.is_wc {
         Some(WcState::load(&repo)?)
     } else {
         None
     };
     let mut out = String::new();
-    for (path, entry) in conflicts {
+    for path in target_paths {
+        let Some(entry) = conflicts.get(&path) else {
+            continue;
+        };
         let conflict = load_conflict(&repo, &entry.target)?;
         let summary = conflict::summarize_multi(repo.store(), &conflict)?;
         let modified = match &wc_state {
             Some(state) => is_conflict_modified_on_disk(&repo, state, &path, &conflict)?,
             None => false,
         };
-        let status = if modified { " (modified on disk)" } else { "" };
-        let kind_desc = match conflict::origin_label(summary.origin) {
-            Some(origin) => format!("{}, {origin}", summary.kind.as_str()),
-            None => summary.kind.as_str().to_owned(),
-        };
-        if summary.is_multi_sided() {
-            out.push_str(&format!(
-                "{} [{kind_desc}, {} sides]{status}\n",
-                escape(&path),
-                summary.adds.len(),
-            ));
-            for (idx, side) in summary.adds.iter().enumerate() {
-                let prefix = format!("side {}:", idx.saturating_add(1));
-                out.push_str(&format!("  {prefix:<8} {}\n", side.render_detailed()));
-            }
-            for (idx, base) in summary.bases.iter().enumerate() {
-                let prefix = format!("base {}:", idx.saturating_add(1));
-                out.push_str(&format!("  {prefix:<8} {}\n", base.render_detailed()));
-            }
-        } else {
-            let (cur_label, base_label, oth_label) = conflict::side_labels(summary.origin);
-            let cur_prefix = format!("{cur_label}:");
-            let base_prefix = format!("{base_label}:");
-            let oth_prefix = format!("{oth_label}:");
-            out.push_str(&format!(
-                "{} [{kind_desc}]{status}\n  {cur_prefix:<8} {}\n  {base_prefix:<8} {}\n  {oth_prefix:<8} {}\n",
-                escape(&path),
-                summary.current.render_detailed(),
-                summary.after.render_detailed(),
-                summary.before.render_detailed(),
-            ));
-        }
+        out.push_str(&format_conflict_entry(&path, &summary, modified));
     }
+    Ok(out)
+}
+
+fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>) -> Result<(), CliError> {
+    let out = render_conflict_list(ctx, rev_expr, &[])?;
     write_stdout(&out)
+}
+
+fn load_working_copy(repo: &Repo, idx: &OpIndex) -> Result<TargetRevision, CliError> {
+    load_target_revision(repo, idx, None)
 }
 
 fn is_conflict_modified_on_disk(
@@ -444,7 +503,6 @@ fn extract_side(
     let conflict = load_conflict(&repo, &entry.target)?;
     let side = select_side(&conflict, side_arg, &resolved)?;
     let side_label = side_arg.label_for_origin(conflict.origin);
-
     let dest_abs = normalize_extract_path(ctx.external_dir(), dest);
     let trusted_anchor = extract_trusted_anchor(ctx.external_dir(), dest, &dest_abs);
     match (side.kind, &side.target) {
@@ -611,13 +669,12 @@ fn apply_resolution(
             let entry = conflicts
                 .get(path)
                 .ok_or_else(|| not_conflicted_error(path, &conflicts))?;
-            match mode {
+            let how = match mode {
                 ResolutionMode::Take(side_arg) => {
                     let conflict = load_conflict(&repo, &entry.target)?;
                     let side = select_side(&conflict, side_arg, path)?;
-                    let how = format!("took {}", side_arg.label_for_origin(conflict.origin));
                     apply_conflict_side(repo.store(), &mut target_flat, path, side)?;
-                    resolved_details.push((path.clone(), how));
+                    format!("took {}", side_arg.label_for_origin(conflict.origin))
                 }
                 ResolutionMode::MarkResolved { allow_markers } => {
                     let conflict = load_conflict(&repo, &entry.target)?;
@@ -629,9 +686,10 @@ fn apply_resolution(
                         &wc_state,
                         allow_markers,
                     )?;
-                    resolved_details.push((path.clone(), "marked resolved".to_owned()));
+                    "marked resolved".to_owned()
                 }
-            }
+            };
+            resolved_details.push((path.clone(), how));
         }
 
         let target_tree = build_tree(repo.store(), &target_flat)?;
@@ -695,7 +753,7 @@ fn apply_resolution(
         None
     };
 
-    let text = render_resolved_details(&resolved_details, checkout_report.as_ref());
+    let text = render_resolved(&resolved_details, checkout_report.as_ref());
     write_stdout(&text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -704,14 +762,58 @@ fn apply_resolution(
         })
 }
 
+fn resolve_configured_tool(
+    ctx: &RunContext,
+    explicit_tool: Option<&str>,
+) -> Result<(String, Option<String>), CliError> {
+    let repo_dir = Repo::discover_dir(ctx.repo_dir())?;
+    let prefs = LayeredPreferences::load(repo_dir.as_deref())?;
+    let configured_cmd = prefs
+        .configured_get(&PrefKey::MergeToolCmd)
+        .map(|(v, _)| v.to_owned());
+
+    if let Some(name) = explicit_tool.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok((name.to_owned(), configured_cmd));
+    }
+
+    let config_mergetool = {
+        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        repo.config().mergetool.clone()
+    };
+    if let Some(name) = config_mergetool
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok((name.to_owned(), configured_cmd));
+    }
+
+    let env_template = crate::env::var(mergetool::MERGETOOL_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    if env_template.is_some() {
+        return Ok(("env".to_owned(), configured_cmd));
+    }
+
+    if let Some((tool, _)) = prefs.configured_get(&PrefKey::MergeTool) {
+        return Ok((tool.to_owned(), configured_cmd));
+    }
+
+    if configured_cmd.is_some() {
+        return Ok(("custom".to_owned(), configured_cmd));
+    }
+
+    let tool = mergetool::resolve_tool_name(None, None, None)?;
+    Ok((tool, configured_cmd))
+}
+
 fn apply_tool_workflow(
     ctx: &RunContext,
     rev_expr: Option<&str>,
     force: bool,
     all: bool,
     raw_paths: &[PathBuf],
-    tool: &str,
-    configured_cmd: Option<&str>,
+    explicit_tool: Option<&str>,
 ) -> Result<(), CliError> {
     if all && !raw_paths.is_empty() {
         return Err(CliError::Resolve(
@@ -724,9 +826,11 @@ fn apply_tool_workflow(
         ));
     }
 
-    // Validate tool selection and $ORD_MERGETOOL / merge.tool_cmd before opening or
-    // snapshotting the repository so mistyped tool names fail fast with zero history mutations.
-    mergetool::validate_tool(tool, configured_cmd)?;
+    // Resolve and validate tool selection and $ORD_MERGETOOL / merge.tool_cmd
+    // before opening for writing or snapshotting the repository so mistyped or
+    // missing tools fail fast with zero history mutations.
+    let (tool, configured_cmd) = resolve_configured_tool(ctx, explicit_tool)?;
+    mergetool::validate_tool(&tool, configured_cmd.as_deref())?;
 
     let key_store = KeyStore::device_default()?;
     let (mut current_target_rev, is_wc, resolved_paths, snapshot_op) = {
@@ -808,8 +912,8 @@ fn apply_tool_workflow(
             write_stdout(&progress)?;
 
             let merged_bytes = mergetool::run_merge_tool(
-                tool,
-                configured_cmd,
+                &tool,
+                configured_cmd.as_deref(),
                 path,
                 &prepared.base_bytes,
                 &prepared.current_bytes,
@@ -829,7 +933,7 @@ fn apply_tool_workflow(
                 &merged_bytes,
             )?;
 
-            let text = render_resolved(std::slice::from_ref(path), &how, checkout_report.as_ref());
+            let text = render_resolved(&[(path.clone(), how.clone())], checkout_report.as_ref());
             write_stdout(&text)?;
             Ok(new_target_rev)
         })();
@@ -2035,18 +2139,7 @@ fn bytes_to_os(bytes: &[u8]) -> Option<&OsStr> {
     std::str::from_utf8(bytes).ok().map(OsStr::new)
 }
 
-fn render_resolved(paths: &[Vec<u8>], how: &str, report: Option<&CheckoutReport>) -> String {
-    let details: Vec<(Vec<u8>, String)> = paths
-        .iter()
-        .map(|path| (path.clone(), how.to_owned()))
-        .collect();
-    render_resolved_details(&details, report)
-}
-
-fn render_resolved_details(
-    resolved: &[(Vec<u8>, String)],
-    report: Option<&CheckoutReport>,
-) -> String {
+fn render_resolved(resolved: &[(Vec<u8>, String)], report: Option<&CheckoutReport>) -> String {
     let mut out = String::new();
     for (path, how) in resolved {
         out.push_str(&format!("resolved {} ({how})\n", escape(path)));
@@ -2072,6 +2165,12 @@ fn render_resolved_details(
     }
     out
 }
+
+#[path = "resolve_interactive.rs"]
+mod interactive;
+#[cfg(test)]
+use interactive::resolve_interactive_in;
+use interactive::{resolve_interactive, show_conflicts};
 
 #[cfg(test)]
 #[path = "resolve_tests.rs"]
