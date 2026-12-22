@@ -11,6 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
+# Resolve bash through PATH: on Windows a bare "bash" resolves to System32 (WSL), which cannot read C:/ paths.
+BASH = shutil.which("bash") or "bash"
 GRAPH_HELPER = ROOT / "scripts" / "ci-scope-graph.py"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 CODEQL_WORKFLOW = ROOT / ".github" / "workflows" / "codeql.yml"
@@ -133,7 +135,7 @@ class CiScopeTest(unittest.TestCase):
         mode: str | None = None,
         include_metadata: bool = False,
     ) -> dict[str, str]:
-        cmd = ["bash", str(SCRIPT)]
+        cmd = [BASH, SCRIPT.as_posix()]
         if mode is not None:
             cmd.extend(["--mode", mode])
         cmd.append("--classify-stdin")
@@ -166,7 +168,7 @@ class CiScopeTest(unittest.TestCase):
         env["GITHUB_OUTPUT"] = str(output_file)
         env.update(env_overrides)
         result = subprocess.run(
-            ["bash", str(SCRIPT), "--mode", mode],
+            [BASH, SCRIPT.as_posix(), "--mode", mode],
             cwd=cwd,
             env=env,
             capture_output=True,
@@ -2396,7 +2398,7 @@ elif "files" in payload:
                     env.update(env_overrides)
                     env["GITHUB_OUTPUT"] = str(gh_output)
                     proc = subprocess.run(
-                        ["bash", "-e", "-c", gate_script],
+                        [BASH, "-e", "-c", gate_script],
                         env=env,
                         text=True,
                         capture_output=True,
@@ -2929,7 +2931,7 @@ elif "files" in payload:
                     env.update(env_overrides)
                     env["GITHUB_OUTPUT"] = str(gh_output)
                     proc = subprocess.run(
-                        ["bash", "-e", "-c", linux_gate_script],
+                        [BASH, "-e", "-c", linux_gate_script],
                         env=env,
                         text=True,
                         capture_output=True,
@@ -3123,7 +3125,7 @@ elif "files" in payload:
                 env = os.environ.copy()
                 env.update(env_overrides)
                 proc = subprocess.run(
-                    ["bash", "-e", "-c", windows_gate_script],
+                    [BASH, "-e", "-c", windows_gate_script],
                     env=env,
                     text=True,
                     capture_output=True,
