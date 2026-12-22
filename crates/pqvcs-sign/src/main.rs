@@ -63,7 +63,7 @@ enum Command {
     Key(KeyArgs),
     /// Create a CI signing key and save it as a GitHub Actions secret.
     SetupCi(SetupCiArgs),
-    /// Write a new CI signing key to a new file.
+    /// Generate a new local or CI signing key and write it to a new file.
     Keygen(KeygenArgs),
 }
 

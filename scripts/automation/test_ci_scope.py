@@ -2371,7 +2371,7 @@ elif "files" in payload:
             "run: scripts/ci-scope.sh",
         )
 
-        for job_name in ("linux_scope", "windows_scope"):
+        for job_name in ("scope",):
             with self.subTest(job=job_name):
                 job_match = re.search(
                     rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
@@ -2427,19 +2427,20 @@ elif "files" in payload:
             assert match is not None
             return match.group(1)
 
+        scope_block = job_block("scope")
         self.assertIn(
             "linux_rust: ${{ steps.scope.outputs.linux_rust }}",
-            job_block("linux_scope"),
+            scope_block,
         )
         self.assertIn(
             "windows_rust: ${{ steps.scope.outputs.windows_rust }}",
-            job_block("windows_scope"),
+            scope_block,
         )
 
         for job_name in ("linux_build", "linux_static", "linux_secondary", "linux_shard"):
             with self.subTest(linux_job=job_name):
                 self.assertIn(
-                    "if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true'",
+                    "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
                     job_block(job_name),
                 )
 
@@ -2453,26 +2454,31 @@ elif "files" in payload:
         ):
             with self.subTest(windows_job=job_name):
                 self.assertIn(
-                    "if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true'",
+                    "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'",
                     job_block(job_name),
                 )
 
         linux_gate = job_block("linux")
         self.assertIn(
-            "LINUX_SCOPE_LINUX_RUST: ${{ needs.linux_scope.outputs.linux_rust }}",
+            "SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}",
             linux_gate,
         )
-        self.assertNotIn("needs.linux_scope.outputs.rust", linux_gate)
+        self.assertNotIn("needs.scope.outputs.rust", linux_gate)
 
         windows_gate = job_block("windows")
         self.assertIn(
-            "WINDOWS_SCOPE_WINDOWS_RUST: ${{ needs.windows_scope.outputs.windows_rust }}",
+            "SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}",
             windows_gate,
         )
-        self.assertNotIn("needs.windows_scope.outputs.rust", windows_gate)
+        self.assertNotIn("needs.scope.outputs.rust", windows_gate)
 
-    def test_check_workflow_runs_linux_automation_in_parallel_with_linux_scope(self) -> None:
+    def test_check_workflow_runs_linux_automation_in_parallel_with_scope(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        self.assertIsNone(
+            re.search(r"^  (linux_scope|windows_scope):\n", workflow_text, flags=re.MULTILINE),
+            "check.yml should not define duplicate linux_scope or windows_scope jobs",
+        )
 
         def job_body(job_name: str) -> str:
             match = re.search(
@@ -2484,7 +2490,7 @@ elif "files" in payload:
             assert match is not None
             return match.group(1)
 
-        scope_body = job_body("linux_scope")
+        scope_body = job_body("scope")
         for omitted_step in (
             "Test worker helpers",
             "Test M8 lab harness",
@@ -2493,7 +2499,7 @@ elif "files" in payload:
             self.assertNotIn(
                 omitted_step,
                 scope_body,
-                f"linux_scope must not run {omitted_step!r}",
+                f"scope must not run {omitted_step!r}",
             )
         self.assertIn("fetch-depth: 1", scope_body)
         self.assertNotIn(
@@ -2512,7 +2518,7 @@ elif "files" in payload:
         )
         self.assertIsNone(
             re.search(r"^    needs:", auto_body, flags=re.MULTILINE),
-            "linux_automation must not declare needs so it runs in parallel with linux_scope",
+            "linux_automation must not declare needs so it runs in parallel with scope",
         )
         self.assertIn(
             "fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}",
@@ -2545,10 +2551,17 @@ elif "files" in payload:
         self.assertIsNotNone(needs_match, "missing needs list in linux job")
         assert needs_match is not None
         needs_jobs = [item.strip() for item in needs_match.group(1).split(",")]
+        self.assertIn("scope", needs_jobs)
         self.assertIn("linux_automation", needs_jobs)
         self.assertIn(
             "LINUX_AUTOMATION_RESULT: ${{ needs.linux_automation.result }}",
             {line.strip() for line in linux_body.splitlines()},
+        )
+
+        windows_body = job_body("windows")
+        self.assertIn(
+            "needs: [scope, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard]",
+            windows_body,
         )
 
         gate_run_match = re.search(
@@ -2568,11 +2581,11 @@ elif "files" in payload:
             (
                 "draft_pr_skips_automation_and_rust",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "true",
-                    "LINUX_SCOPE_LINUX_RUST": "",
-                    "LINUX_SCOPE_ACTIONS": "",
-                    "LINUX_SCOPE_SIGN_ACTION": "",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "true",
+                    "SCOPE_LINUX_RUST": "",
+                    "SCOPE_ACTIONS": "",
+                    "SCOPE_SIGN_ACTION": "",
                     "LINUX_AUTOMATION_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
@@ -2586,11 +2599,11 @@ elif "files" in payload:
             (
                 "non_rust_ready_pr_passes_when_automation_succeeds",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "false",
-                    "LINUX_SCOPE_ACTIONS": "false",
-                    "LINUX_SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
@@ -2604,11 +2617,11 @@ elif "files" in payload:
             (
                 "non_rust_sign_action_pr_passes_when_sign_action_succeeds",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "false",
-                    "LINUX_SCOPE_ACTIONS": "true",
-                    "LINUX_SCOPE_SIGN_ACTION": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "true",
+                    "SCOPE_SIGN_ACTION": "true",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
@@ -2622,11 +2635,11 @@ elif "files" in payload:
             (
                 "non_rust_sign_action_pr_fails_when_sign_action_skipped",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "false",
-                    "LINUX_SCOPE_ACTIONS": "true",
-                    "LINUX_SCOPE_SIGN_ACTION": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "true",
+                    "SCOPE_SIGN_ACTION": "true",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
@@ -2640,11 +2653,11 @@ elif "files" in payload:
             (
                 "non_rust_sign_action_pr_fails_when_sign_action_fails",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "false",
-                    "LINUX_SCOPE_ACTIONS": "false",
-                    "LINUX_SCOPE_SIGN_ACTION": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "true",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
@@ -2658,11 +2671,11 @@ elif "files" in payload:
             (
                 "non_rust_ready_pr_fails_when_automation_fails",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "false",
-                    "LINUX_SCOPE_ACTIONS": "false",
-                    "LINUX_SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "failure",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
@@ -2676,11 +2689,11 @@ elif "files" in payload:
             (
                 "non_rust_ready_pr_fails_when_automation_cancelled",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "false",
-                    "LINUX_SCOPE_ACTIONS": "false",
-                    "LINUX_SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "cancelled",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
@@ -2694,11 +2707,11 @@ elif "files" in payload:
             (
                 "non_rust_ready_pr_fails_when_automation_skipped",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "false",
-                    "LINUX_SCOPE_ACTIONS": "false",
-                    "LINUX_SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
@@ -2712,14 +2725,14 @@ elif "files" in payload:
             (
                 "rust_ready_pr_passes_when_all_succeed_and_sign_action_skipped",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_ACTIONS": "false",
-                    "LINUX_SCOPE_SIGN_ACTION": "false",
-                    "LINUX_SCOPE_FAULT": "true",
-                    "LINUX_SCOPE_NO_DEFAULT": "true",
-                    "LINUX_SCOPE_E5": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "true",
+                    "SCOPE_E5": "true",
                     "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection","E5"]',
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
@@ -2734,14 +2747,14 @@ elif "files" in payload:
             (
                 "rust_and_sign_action_pr_passes_when_all_succeed",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_ACTIONS": "false",
-                    "LINUX_SCOPE_SIGN_ACTION": "true",
-                    "LINUX_SCOPE_FAULT": "true",
-                    "LINUX_SCOPE_NO_DEFAULT": "true",
-                    "LINUX_SCOPE_E5": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "true",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "true",
+                    "SCOPE_E5": "true",
                     "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection","E5"]',
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
@@ -2756,14 +2769,14 @@ elif "files" in payload:
             (
                 "rust_and_sign_action_pr_fails_when_sign_action_fails",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_ACTIONS": "false",
-                    "LINUX_SCOPE_SIGN_ACTION": "true",
-                    "LINUX_SCOPE_FAULT": "true",
-                    "LINUX_SCOPE_NO_DEFAULT": "true",
-                    "LINUX_SCOPE_E5": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "true",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "true",
+                    "SCOPE_E5": "true",
                     "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection","E5"]',
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
@@ -2778,14 +2791,14 @@ elif "files" in payload:
             (
                 "rust_ready_pr_fails_when_automation_fails",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_ACTIONS": "false",
-                    "LINUX_SCOPE_SIGN_ACTION": "false",
-                    "LINUX_SCOPE_FAULT": "true",
-                    "LINUX_SCOPE_NO_DEFAULT": "true",
-                    "LINUX_SCOPE_E5": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "true",
+                    "SCOPE_E5": "true",
                     "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection","E5"]',
                     "LINUX_AUTOMATION_RESULT": "failure",
                     "LINUX_BUILD_RESULT": "success",
@@ -2838,7 +2851,7 @@ elif "files" in payload:
             assert match is not None
             return match.group(1)
 
-        scope_body = job_body("linux_scope")
+        scope_body = job_body("scope")
         self.assertIn("actions: ${{ steps.scope.outputs.actions }}", scope_body)
         self.assertIn("sign_action: ${{ steps.scope.outputs.sign_action }}", scope_body)
 
@@ -2846,7 +2859,7 @@ elif "files" in payload:
         sign_lines = {line.strip() for line in sign_body.splitlines()}
         self.assertIn("runs-on: ubuntu-latest", sign_lines)
         self.assertIn(
-            "if: needs.linux_scope.outputs.skip != 'true' && (needs.linux_scope.outputs.actions == 'true' || needs.linux_scope.outputs.sign_action == 'true')",
+            "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.actions == 'true' || needs.scope.outputs.sign_action == 'true')",
             sign_lines,
         )
         self.assertNotIn("contents: write", sign_body)
@@ -3228,47 +3241,39 @@ elif "files" in payload:
             assert match is not None
             return match.group(1)
 
-        linux_scope = job_body("linux_scope")
+        scope_body = job_body("scope")
         for expected in (
             "fault: ${{ steps.scope.outputs.fault }}",
             "no_default: ${{ steps.scope.outputs.no_default }}",
             "e5: ${{ steps.scope.outputs.e5 }}",
             "linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}",
-        ):
-            self.assertIn(expected, linux_scope)
-
-        windows_scope = job_body("windows_scope")
-        for expected in (
-            "fault: ${{ steps.scope.outputs.fault }}",
-            "no_default: ${{ steps.scope.outputs.no_default }}",
-            "e5: ${{ steps.scope.outputs.e5 }}",
             "windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}",
         ):
-            self.assertIn(expected, windows_scope)
+            self.assertIn(expected, scope_body)
 
         linux_secondary = job_body("linux_secondary")
         self.assertIn(
-            "if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true' && (needs.linux_scope.outputs.fault == 'true' || needs.linux_scope.outputs.no_default == 'true' || needs.linux_scope.outputs.e5 == 'true')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
             linux_secondary,
         )
         self.assertIn(
-            "lane: ${{ fromJSON(needs.linux_scope.outputs.linux_secondary_lanes || '[]') }}",
+            "lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}",
             linux_secondary,
         )
 
         windows_secondary = job_body("windows_secondary")
         self.assertIn(
-            "if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && (needs.windows_scope.outputs.no_default == 'true' || needs.windows_scope.outputs.e5 == 'true')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
             windows_secondary,
         )
         self.assertIn(
-            "lane: ${{ fromJSON(needs.windows_scope.outputs.windows_secondary_lanes || '[]') }}",
+            "lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_lanes || '[]') }}",
             windows_secondary,
         )
 
         for job_name in ("windows_fault_build", "windows_fault"):
             self.assertIn(
-                "if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && needs.windows_scope.outputs.fault == 'true'",
+                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true'",
                 job_body(job_name),
             )
 
@@ -3289,14 +3294,14 @@ elif "files" in payload:
             (
                 "all_secondary_disabled_and_skipped_passes_without_verify",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_ACTIONS": "false",
-                    "LINUX_SCOPE_SIGN_ACTION": "false",
-                    "LINUX_SCOPE_FAULT": "false",
-                    "LINUX_SCOPE_NO_DEFAULT": "false",
-                    "LINUX_SCOPE_E5": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
                     "LINUX_SECONDARY_LANES": "[]",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
@@ -3311,14 +3316,14 @@ elif "files" in payload:
             (
                 "e5_only_succeeds_without_four_lane_verify",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_ACTIONS": "false",
-                    "LINUX_SCOPE_SIGN_ACTION": "false",
-                    "LINUX_SCOPE_FAULT": "false",
-                    "LINUX_SCOPE_NO_DEFAULT": "false",
-                    "LINUX_SCOPE_E5": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "true",
                     "LINUX_SECONDARY_LANES": '["E5"]',
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
@@ -3333,14 +3338,14 @@ elif "files" in payload:
             (
                 "e5_enabled_but_secondary_skipped_fails",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_ACTIONS": "false",
-                    "LINUX_SCOPE_SIGN_ACTION": "false",
-                    "LINUX_SCOPE_FAULT": "false",
-                    "LINUX_SCOPE_NO_DEFAULT": "false",
-                    "LINUX_SCOPE_E5": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "true",
                     "LINUX_SECONDARY_LANES": '["E5"]',
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
@@ -3355,14 +3360,14 @@ elif "files" in payload:
             (
                 "fault_and_no_default_enabled_verifies_evidence",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_ACTIONS": "false",
-                    "LINUX_SCOPE_SIGN_ACTION": "false",
-                    "LINUX_SCOPE_FAULT": "true",
-                    "LINUX_SCOPE_NO_DEFAULT": "true",
-                    "LINUX_SCOPE_E5": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "true",
+                    "SCOPE_E5": "false",
                     "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection"]',
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
@@ -3377,14 +3382,14 @@ elif "files" in payload:
             (
                 "missing_scope_flags_fail_closed",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_ACTIONS": "false",
-                    "LINUX_SCOPE_SIGN_ACTION": "false",
-                    "LINUX_SCOPE_FAULT": "",
-                    "LINUX_SCOPE_NO_DEFAULT": "",
-                    "LINUX_SCOPE_E5": "",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "",
+                    "SCOPE_NO_DEFAULT": "",
+                    "SCOPE_E5": "",
                     "LINUX_SECONDARY_LANES": "",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
@@ -3441,12 +3446,12 @@ elif "files" in payload:
             (
                 "all_secondary_disabled_and_skipped_passes",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "false",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "false",
-                    "WINDOWS_SCOPE_E5": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_FAULT_BUILD_RESULT": "skipped",
@@ -3460,12 +3465,12 @@ elif "files" in payload:
             (
                 "e5_only_with_fault_skipped_passes",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "false",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "false",
-                    "WINDOWS_SCOPE_E5": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "true",
                     "WINDOWS_SECONDARY_LANES": '["E5"]',
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_FAULT_BUILD_RESULT": "skipped",
@@ -3479,12 +3484,12 @@ elif "files" in payload:
             (
                 "e5_enabled_but_windows_secondary_skipped_fails",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "false",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "false",
-                    "WINDOWS_SCOPE_E5": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "true",
                     "WINDOWS_SECONDARY_LANES": '["E5"]',
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_FAULT_BUILD_RESULT": "skipped",
@@ -3498,12 +3503,12 @@ elif "files" in payload:
             (
                 "fault_enabled_but_fault_jobs_skipped_fails",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "true",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "true",
-                    "WINDOWS_SCOPE_E5": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "true",
+                    "SCOPE_E5": "true",
                     "WINDOWS_SECONDARY_LANES": '["NoDefaultTests","E5"]',
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_FAULT_BUILD_RESULT": "skipped",
@@ -3517,12 +3522,12 @@ elif "files" in payload:
             (
                 "fault_disabled_but_fault_job_failed_fails",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "false",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "false",
-                    "WINDOWS_SCOPE_E5": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_FAULT_BUILD_RESULT": "skipped",
@@ -3536,12 +3541,12 @@ elif "files" in payload:
             (
                 "pr_without_full_ci_allows_skipped_windows_shard",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "false",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "false",
-                    "WINDOWS_SCOPE_E5": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "EVENT_NAME": "pull_request",
                     "FULL_CI": "false",
@@ -3557,12 +3562,12 @@ elif "files" in payload:
             (
                 "push_with_skipped_windows_shard_fails",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "false",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "false",
-                    "WINDOWS_SCOPE_E5": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "EVENT_NAME": "push",
                     "FULL_CI": "false",
@@ -3578,12 +3583,12 @@ elif "files" in payload:
             (
                 "missing_scope_flags_fail_closed",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "",
-                    "WINDOWS_SCOPE_E5": "",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "",
+                    "SCOPE_NO_DEFAULT": "",
+                    "SCOPE_E5": "",
                     "WINDOWS_SECONDARY_LANES": "",
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_FAULT_BUILD_RESULT": "skipped",
@@ -3611,6 +3616,54 @@ elif "files" in payload:
                     proc.returncode,
                     expected_rc,
                     f"{label}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
+                )
+
+
+    def test_static_jobs_check_preinstalled_cargo_deny_before_cache(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        for job_name in ("linux_static", "windows_static"):
+            with self.subTest(job=job_name):
+                job_match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    workflow_text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+                assert job_match is not None
+                job_body = job_match.group(1)
+
+                preinstalled_pos = job_body.find("- name: Check preinstalled cargo-deny")
+                cache_pos = job_body.find("- name: Cache cargo-deny")
+                install_pos = job_body.find("- name: Install cargo-deny")
+                self.assertGreater(preinstalled_pos, -1)
+                self.assertGreater(cache_pos, preinstalled_pos)
+                self.assertGreater(install_pos, cache_pos)
+
+                cache_step = re.search(
+                    r"^      - name: Cache cargo-deny\n(.*?)(?=^      - |\Z)",
+                    job_body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(cache_step)
+                assert cache_step is not None
+                cache_lines = {line.strip() for line in cache_step.group(1).splitlines()}
+                self.assertIn("id: cargo_deny_cache", cache_lines)
+                self.assertIn(
+                    "if: runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'",
+                    cache_lines,
+                )
+
+                install_step = re.search(
+                    r"^      - name: Install cargo-deny\n(.*?)(?=^      - |\Z)",
+                    job_body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(install_step)
+                assert install_step is not None
+                install_lines = {line.strip() for line in install_step.group(1).splitlines()}
+                self.assertIn(
+                    "if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'",
+                    install_lines,
                 )
 
 
