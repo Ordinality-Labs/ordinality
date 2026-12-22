@@ -259,28 +259,30 @@ pub(crate) fn builtin_administrators_sid() -> io::Result<Sid> {
     Ok(Sid { words })
 }
 
-/// Checks whether the current process token is an enabled member of
-/// `BUILTIN\Administrators`.
-pub(crate) fn current_token_is_admin_member() -> io::Result<bool> {
+/// Checks whether the current process token is an enabled member of `sid`.
+pub(crate) fn current_token_is_member_of(sid: &Sid) -> io::Result<bool> {
     let process_token = OwnedHandle::open_current_process_token(TOKEN_QUERY | TOKEN_DUPLICATE)?;
     let impersonation_token = process_token.duplicate_impersonation()?;
-    let administrators = builtin_administrators_sid()?;
     let mut is_member: BOOL = 0;
 
     // SAFETY: `impersonation_token` is an open impersonation token handle,
-    // `administrators` is a valid initialized SID, and `is_member` is a valid
-    // writable `BOOL` out-parameter.
+    // `sid` is a valid initialized SID, and `is_member` is a valid writable
+    // `BOOL` out-parameter.
     let ok = unsafe {
-        CheckTokenMembership(
-            impersonation_token.as_raw(),
-            administrators.as_psid(),
-            &mut is_member,
-        )
+        CheckTokenMembership(impersonation_token.as_raw(), sid.as_psid(), &mut is_member)
     };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(is_member != 0)
+}
+
+/// Checks whether the current process token is an enabled member of
+/// `BUILTIN\Administrators`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn current_token_is_admin_member() -> io::Result<bool> {
+    let administrators = builtin_administrators_sid()?;
+    current_token_is_member_of(&administrators)
 }
 
 /// Reads the owner SID from an open file or directory handle opened with

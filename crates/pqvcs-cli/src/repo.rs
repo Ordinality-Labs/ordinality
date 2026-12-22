@@ -276,9 +276,9 @@ impl Repo {
             require_owner(path, metadata, rustix::process::geteuid().as_raw())
         };
         #[cfg(windows)]
-        let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(cwd, e))?;
+        let checker = WindowsOwnerChecker::for_current_process(cwd)?;
         #[cfg(windows)]
-        let check_owner = |path: &Path, _: &fs::Metadata| require_owner(path, &user);
+        let check_owner = |path: &Path, _: &fs::Metadata| checker.require_owner(path);
         #[cfg(not(any(unix, windows)))]
         let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
         Self::open_checked(cwd, mode, wait, check_owner)
@@ -445,9 +445,9 @@ pub(crate) fn validate_repo_owner(dir: &Path) -> Result<(), CliError> {
         require_owner(path, metadata, rustix::process::geteuid().as_raw())
     };
     #[cfg(windows)]
-    let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(dir, e))?;
+    let checker = WindowsOwnerChecker::for_current_process(dir)?;
     #[cfg(windows)]
-    let check_owner = |path: &Path, _: &fs::Metadata| require_owner(path, &user);
+    let check_owner = |path: &Path, _: &fs::Metadata| checker.require_owner(path);
     #[cfg(not(any(unix, windows)))]
     let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
     check_layout_owner(dir, &metadata, check_owner)
@@ -522,12 +522,43 @@ fn owner_is_trusted(
     Ok(false)
 }
 
+#[cfg(any(windows, test))]
+struct CachedOwnerCheck<S, F> {
+    user: S,
+    administrators: S,
+    admin_member: std::cell::Cell<Option<bool>>,
+    check_admin_member: F,
+}
+
+#[cfg(any(windows, test))]
+impl<S: PartialEq, F: Fn(&S) -> io::Result<bool>> CachedOwnerCheck<S, F> {
+    fn new(user: S, administrators: S, check_admin_member: F) -> Self {
+        Self {
+            user,
+            administrators,
+            admin_member: std::cell::Cell::new(None),
+            check_admin_member,
+        }
+    }
+
+    fn matches(&self, owner: &S) -> io::Result<bool> {
+        owner_is_trusted(*owner == self.user, *owner == self.administrators, || {
+            if let Some(cached) = self.admin_member.get() {
+                return Ok(cached);
+            }
+            let is_member = (self.check_admin_member)(&self.administrators)?;
+            self.admin_member.set(Some(is_member));
+            Ok(is_member)
+        })
+    }
+}
+
 #[cfg(windows)]
 fn builtin_administrators_sid() -> io::Result<crate::windows_owner::Sid> {
     crate::windows_owner::builtin_administrators_sid()
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn current_token_is_admin_member() -> io::Result<bool> {
     crate::windows_owner::current_token_is_admin_member()
 }
@@ -545,36 +576,68 @@ fn owner_sid_is(path: &Path, user: &crate::windows_owner::Sid) -> Result<bool, C
     Ok(read_owner(path)?.is_some_and(|owner| owner == *user))
 }
 
+/// Per-call Windows owner checker that hoists the current user SID and
+/// `BUILTIN\Administrators` SID once and lazily caches the process token's
+/// Administrators group membership across all metadata entries checked in one
+/// `Repo::open` or `validate_repo_owner` call.
 #[cfg(windows)]
-fn owner_matches(path: &Path, user: &crate::windows_owner::Sid) -> Result<bool, CliError> {
-    let Some(owner) = read_owner(path)? else {
-        return Ok(false);
-    };
-    let administrators = builtin_administrators_sid().map_err(|e| io_err(path, e))?;
-    owner_is_trusted(
-        owner == *user,
-        owner == administrators,
-        current_token_is_admin_member,
-    )
-    .map_err(|e| io_err(path, e))
+struct WindowsOwnerChecker {
+    inner: CachedOwnerCheck<
+        crate::windows_owner::Sid,
+        fn(&crate::windows_owner::Sid) -> io::Result<bool>,
+    >,
 }
 
-/// The Windows owner check follows Git's narrow rule: the security
-/// descriptor's owner SID must be the current process token's user SID, or
-/// BUILTIN\Administrators only when CheckTokenMembership says the current
-/// process token is a member of that group. There are no broader exceptions.
 #[cfg(windows)]
-fn require_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliError> {
-    if !owner_matches(path, user)? {
-        return Err(io_err(
-            path,
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "repository metadata is not owned by the current user; use a repository you own",
+impl WindowsOwnerChecker {
+    fn for_current_process(context_path: &Path) -> Result<Self, CliError> {
+        let user =
+            crate::windows_owner::current_process_sid().map_err(|e| io_err(context_path, e))?;
+        let administrators = builtin_administrators_sid().map_err(|e| io_err(context_path, e))?;
+        Ok(Self {
+            inner: CachedOwnerCheck::new(
+                user,
+                administrators,
+                crate::windows_owner::current_token_is_member_of,
             ),
-        ));
+        })
     }
-    Ok(())
+
+    #[cfg(test)]
+    fn with_user(user: crate::windows_owner::Sid, context_path: &Path) -> Result<Self, CliError> {
+        let administrators = builtin_administrators_sid().map_err(|e| io_err(context_path, e))?;
+        Ok(Self {
+            inner: CachedOwnerCheck::new(
+                user,
+                administrators,
+                crate::windows_owner::current_token_is_member_of,
+            ),
+        })
+    }
+
+    fn owner_matches(&self, path: &Path) -> Result<bool, CliError> {
+        let Some(owner) = read_owner(path)? else {
+            return Ok(false);
+        };
+        self.inner.matches(&owner).map_err(|e| io_err(path, e))
+    }
+
+    /// The Windows owner check follows Git's narrow rule: the security
+    /// descriptor's owner SID must be the current process token's user SID, or
+    /// BUILTIN\Administrators only when CheckTokenMembership says the current
+    /// process token is a member of that group. There are no broader exceptions.
+    fn require_owner(&self, path: &Path) -> Result<(), CliError> {
+        if !self.owner_matches(path)? {
+            return Err(io_err(
+                path,
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "repository metadata is not owned by the current user; use a repository you own",
+                ),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
@@ -1259,6 +1322,59 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::Other);
     }
 
+    #[test]
+    fn cached_owner_check_evaluates_admin_membership_at_most_once() {
+        use std::cell::Cell;
+
+        let calls = Cell::new(0);
+        let checker = CachedOwnerCheck::new("user", "admins", |sid| {
+            assert_eq!(*sid, "admins");
+            calls.set(calls.get() + 1);
+            Ok(true)
+        });
+
+        // User-owned and untrusted entries never query token membership.
+        assert!(checker.matches(&"user").unwrap());
+        assert!(!checker.matches(&"other").unwrap());
+        assert_eq!(calls.get(), 0);
+
+        // Multiple Administrators-owned entries (e.g. .ord, config, lock, oplog)
+        // evaluate admin membership only once per checker instance.
+        for _ in 0..4 {
+            assert!(checker.matches(&"admins").unwrap());
+        }
+        assert_eq!(calls.get(), 1);
+        assert!(!checker.matches(&"other").unwrap());
+        assert_eq!(calls.get(), 1);
+
+        // Negative membership result is also cached per checker instance.
+        let non_admin_calls = Cell::new(0);
+        let non_admin = CachedOwnerCheck::new("user", "admins", |_| {
+            non_admin_calls.set(non_admin_calls.get() + 1);
+            Ok(false)
+        });
+        for _ in 0..4 {
+            assert!(!non_admin.matches(&"admins").unwrap());
+        }
+        assert_eq!(non_admin_calls.get(), 1);
+
+        // Token probe errors are propagated and not cached.
+        let err_calls = Cell::new(0);
+        let failing = CachedOwnerCheck::new("user", "admins", |_| {
+            err_calls.set(err_calls.get() + 1);
+            Err(io::Error::other("token query failed"))
+        });
+        assert_eq!(
+            failing.matches(&"admins").unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
+        assert_eq!(
+            failing.matches(&"admins").unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
+        assert_eq!(err_calls.get(), 2);
+    }
+
     #[cfg(unix)]
     #[test]
     fn discovery_refuses_a_parent_repository_owned_by_another_user() {
@@ -1290,8 +1406,9 @@ mod tests {
         let inner = dir.0.join("inner");
         fs::create_dir(&inner).unwrap();
         let wrong_user = wrong_user_sid();
+        let checker = WindowsOwnerChecker::with_user(wrong_user, &inner).unwrap();
         let result = Repo::open_checked(&inner, LockMode::Write, Duration::ZERO, |path, _| {
-            require_owner(path, &wrong_user)
+            checker.require_owner(path)
         });
         assert!(matches!(
             result,

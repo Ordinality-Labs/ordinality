@@ -507,7 +507,8 @@ pub fn retry_pending_report(
             )
         })
     };
-    ctx.to_dirs = dirs_of(ctx.from.keys().filter(|p| !is_unmat(p)));
+    let to_dirs = dirs_of(ctx.from.keys().filter(|p| !is_unmat(p)));
+    ctx.set_to_dirs(to_dirs);
 
     let mut removed_pending: Vec<Vec<u8>> = Vec::new();
     for (path, disk_id) in pending_removals {
@@ -1089,38 +1090,31 @@ fn is_real_dir(m: &Metadata) -> bool {
     m.file_type().is_dir() && !m.file_type().is_symlink()
 }
 
-/// Whether `name` in the directory `parent` is another entry's 8.3 short
-/// name (Requirement 10.2): it holds `~` and a digit, something answers to
-/// it, and `read_dir` lists no entry of that long name.
-#[cfg(windows)]
-fn is_short_alias(parent: &Path, name: &[u8]) -> io::Result<bool> {
-    if !name
-        .windows(2)
+/// Whether `name` contains an 8.3 short-name tilde-digit pattern (`~[0-9]`).
+#[cfg(any(windows, test))]
+fn has_short_name_pattern(name: &[u8]) -> bool {
+    name.windows(2)
         .any(|w| matches!(w, [b'~', d] if d.is_ascii_digit()))
-    {
-        return Ok(false);
-    }
-    let Some(os) = os_name(name) else {
-        return Ok(false);
-    };
-    match fs::symlink_metadata(parent.join(os)) {
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e),
-    }
-    // NTFS folds case on the original spelling, without normalizing.
-    let key = crate::wc::portable::fold_key(name);
-    for e in fs::read_dir(parent)? {
-        if os_bytes(&e?.file_name()).is_some_and(|n| crate::wc::portable::fold_key(&n) == key) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
-#[cfg(not(windows))]
-fn is_short_alias(_parent: &Path, _name: &[u8]) -> io::Result<bool> {
-    Ok(false)
+/// Whether `listing` contains any entry matching `name` under NTFS case folding
+/// (`portable::fold_key`, which folds case on the original spelling without
+/// normalizing).
+#[cfg(any(windows, test))]
+fn listing_has_folded_name(listing: &Listing, folding: NameFolding, name: &[u8]) -> bool {
+    let key = crate::wc::portable::fold_key(name);
+    if folding.case && !folding.normalization.insensitive() {
+        // `folding.key` is identical to `portable::fold_key`, so `listing` is
+        // already indexed by `key`.
+        return listing.get(&key).is_some_and(|names| !names.is_empty());
+    }
+    // On volumes with per-directory case sensitivity or normalization
+    // differences, `folding.key` does not match `portable::fold_key`; scan the
+    // cached listing entries in memory.
+    listing
+        .values()
+        .flatten()
+        .any(|n| crate::wc::portable::fold_key(n) == key)
 }
 
 /// Access denied or a sharing violation (Requirement 9.5).
@@ -1307,6 +1301,8 @@ struct Ctx<'a> {
     from: BTreeMap<Vec<u8>, Entry>,
     /// Directories of the target Tree, for Windows directory links.
     to_dirs: BTreeSet<Vec<u8>>,
+    /// Folded directory keys of `to_dirs` when `folding.any()` is true.
+    to_dirs_folded: HashSet<Vec<u8>>,
     /// Whether to wait and retry on access denied and sharing violations.
     retry: bool,
     report: CheckoutReport,
@@ -1329,6 +1325,10 @@ struct Ctx<'a> {
     /// Active `.sor/checkout-pending` marker while Step 4 runs, so a directory
     /// recreated after planning persists its parent before `create_dir`.
     marker: Option<Marker>,
+    #[cfg(test)]
+    listing_reads: usize,
+    #[cfg(test)]
+    force_link_fallback: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -1368,6 +1368,7 @@ impl<'a> Ctx<'a> {
             parent,
             from,
             to_dirs: BTreeSet::new(),
+            to_dirs_folded: HashSet::new(),
             retry,
             report: CheckoutReport::default(),
             done: 0,
@@ -1378,7 +1379,20 @@ impl<'a> Ctx<'a> {
             temp_seq: 0,
             dirty_dirs: BTreeSet::new(),
             marker: None,
+            #[cfg(test)]
+            listing_reads: 0,
+            #[cfg(test)]
+            force_link_fallback: false,
         })
+    }
+
+    fn set_to_dirs(&mut self, dirs: BTreeSet<Vec<u8>>) {
+        self.to_dirs_folded = if self.folding.any() {
+            dirs.iter().map(|d| self.folding.key(d)).collect()
+        } else {
+            HashSet::new()
+        };
+        self.to_dirs = dirs;
     }
 
     fn root(&self) -> &Path {
@@ -1548,11 +1562,9 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
-    /// The name the disk lists for `path` on a disk that folds names, when it
-    /// differs from the last component of `path` but has the same fold key.
-    /// `None` when the disk lists the exact name.
-    fn other_case_name(&mut self, path: &[u8]) -> Result<Option<Vec<u8>>, CliError> {
-        let (parent, name) = split_last(path);
+    /// Returns the cached directory listing for `parent`, reading it from disk
+    /// at most once and keeping it indexed by `self.folding.key`.
+    fn ensure_listing(&mut self, parent: &[u8]) -> Result<Option<&Listing>, CliError> {
         if !self.listings.contains_key(parent) {
             let root = self.root();
             let abs = if parent.is_empty() {
@@ -1562,6 +1574,10 @@ impl<'a> Ctx<'a> {
             };
             let mut names = HashMap::new();
             if let Some(abs) = abs {
+                #[cfg(test)]
+                {
+                    self.listing_reads += 1;
+                }
                 match fs::read_dir(&abs) {
                     Ok(rd) => {
                         for e in rd {
@@ -1579,10 +1595,16 @@ impl<'a> Ctx<'a> {
             }
             self.listings.insert(parent.to_vec(), names);
         }
-        let listed = self
-            .listings
-            .get(parent)
-            .and_then(|m| m.get(&self.folding.key(name)));
+        Ok(self.listings.get(parent))
+    }
+
+    /// The name the disk lists for `path` on a disk that folds names, when it
+    /// differs from the last component of `path` but has the same fold key.
+    /// `None` when the disk lists the exact name.
+    fn other_case_name(&mut self, path: &[u8]) -> Result<Option<Vec<u8>>, CliError> {
+        let (parent, name) = split_last(path);
+        let key = self.folding.key(name);
+        let listed = self.ensure_listing(parent)?.and_then(|m| m.get(&key));
         Ok(match listed {
             Some(names) if !names.iter().any(|n| n.as_slice() == name) => names.first().cloned(),
             _ => None,
@@ -1698,20 +1720,56 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Whether `path` is another entry's 8.3 short name (Requirement 10.2):
+    /// its leaf holds `~` and a digit, something answers to it, and the cached
+    /// directory listing holds no entry with that NTFS-folded long name.
+    #[cfg(any(windows, test))]
+    fn is_short_alias(&mut self, path: &[u8]) -> Result<bool, CliError> {
+        let (parent, name) = split_last(path);
+        if !has_short_name_pattern(name) {
+            return Ok(false);
+        }
+        let Some(os) = os_name(name) else {
+            return Ok(false);
+        };
+        let parent_abs = if parent.is_empty() {
+            self.root().to_path_buf()
+        } else {
+            let Some(abs) = abs_path(self.root(), parent) else {
+                return Ok(false);
+            };
+            abs
+        };
+        match fs::symlink_metadata(parent_abs.join(os)) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(io_err(&parent_abs, e)),
+        }
+        let folding = self.folding;
+        let found = self
+            .ensure_listing(parent)?
+            .is_some_and(|listing| listing_has_folded_name(listing, folding, name));
+        Ok(!found)
+    }
+
     /// Whether the existing entry at `path` answers to an 8.3 short name of
     /// another entry (Windows only).
-    fn is_alias(&self, path: &[u8]) -> Result<bool, CliError> {
-        let (parent, name) = split_last(path);
-        let Some(parent_abs) = abs_path(self.root(), parent).filter(|_| !parent.is_empty()) else {
-            return is_short_alias(self.root(), name).map_err(|e| io_err(self.root(), e));
-        };
-        is_short_alias(&parent_abs, name).map_err(|e| io_err(&parent_abs, e))
+    #[cfg(windows)]
+    fn is_alias(&mut self, path: &[u8]) -> Result<bool, CliError> {
+        self.is_short_alias(path)
+    }
+
+    /// Whether the existing entry at `path` answers to an 8.3 short name of
+    /// another entry (Windows only).
+    #[cfg(not(windows))]
+    fn is_alias(&mut self, _path: &[u8]) -> Result<bool, CliError> {
+        Ok(false)
     }
 
     /// Looks at the disk at `path`, walking its parents without following
     /// any link. `with_content` also stores what a file or link holds.
-    fn inspect(&self, path: &[u8], with_content: bool) -> Result<Disk, CliError> {
-        let root = self.root();
+    fn inspect(&mut self, path: &[u8], with_content: bool) -> Result<Disk, CliError> {
+        let root = self.repo.root();
         for a in ancestors(path) {
             let Some(abs) = abs_path(root, a) else {
                 return Ok(Disk::Absent);
@@ -2293,18 +2351,6 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    #[cfg(not(unix))]
-    fn stage_file_synced(&mut self, abs: &Path, bytes: &[u8], exec: bool) -> io::Result<PathBuf> {
-        let (temp, file) = self.stage_file(abs, bytes, exec)?;
-        let res = file.sync_all();
-        drop(file);
-        if let Err(e) = res {
-            let _ = fs::remove_file(&temp);
-            return Err(e);
-        }
-        Ok(temp)
-    }
-
     /// Whether the link at `path` with target text `target` names a
     /// directory of the target Tree.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -2337,29 +2383,32 @@ impl<'a> Ctx<'a> {
         if self.to_dirs.contains(&want) {
             return true;
         }
-        self.folding.any() && {
-            let key = self.folding.key(&want);
-            self.to_dirs.iter().any(|d| self.folding.key(d) == key)
-        }
+        self.folding.any() && self.to_dirs_folded.contains(&self.folding.key(&want))
     }
 
     /// Stages a symlink at a temporary path next to `abs` holding `target`.
-    /// Returns `(temp_path, is_dir_link, fell_back_to_plain_file)`
-    /// (Requirement 10.5).
+    /// Returns `(temp_path, is_dir_link, fallback_pending_sync)` where
+    /// `Some(file)` indicates the link fell back to a plain staged file whose
+    /// `File::sync_all()` is queued with the batch (Requirement 10.5).
     #[cfg(unix)]
     fn stage_link(
         &mut self,
         _path: &[u8],
         abs: &Path,
         target: &[u8],
-    ) -> io::Result<(PathBuf, bool, bool)> {
+    ) -> io::Result<(PathBuf, bool, Option<File>)> {
+        #[cfg(test)]
+        if self.force_link_fallback {
+            let (temp, file) = self.stage_file(abs, target, false)?;
+            return Ok((temp, false, Some(file)));
+        }
         use std::os::unix::ffi::OsStrExt;
         let temp = self.temp_path(abs);
         if let Err(e) = std::os::unix::fs::symlink(OsStr::from_bytes(target), &temp) {
             let _ = fs::remove_file(&temp);
             return Err(e);
         }
-        Ok((temp, false, false))
+        Ok((temp, false, None))
     }
 
     #[cfg(windows)]
@@ -2368,10 +2417,15 @@ impl<'a> Ctx<'a> {
         path: &[u8],
         abs: &Path,
         target: &[u8],
-    ) -> io::Result<(PathBuf, bool, bool)> {
+    ) -> io::Result<(PathBuf, bool, Option<File>)> {
+        #[cfg(test)]
+        if self.force_link_fallback {
+            let (temp, file) = self.stage_file(abs, target, false)?;
+            return Ok((temp, false, Some(file)));
+        }
         let Ok(text) = std::str::from_utf8(target) else {
-            let temp = self.stage_file_synced(abs, target, false)?;
-            return Ok((temp, false, true));
+            let (temp, file) = self.stage_file(abs, target, false)?;
+            return Ok((temp, false, Some(file)));
         };
         let is_dir = self.link_names_dir(path, target);
         let temp = self.temp_path(abs);
@@ -2381,10 +2435,10 @@ impl<'a> Ctx<'a> {
             std::os::windows::fs::symlink_file(text, &temp)
         };
         match made {
-            Ok(()) => Ok((temp, is_dir, false)),
+            Ok(()) => Ok((temp, is_dir, None)),
             Err(e) if no_link_privilege(&e) => {
-                let temp = self.stage_file_synced(abs, target, false)?;
-                Ok((temp, false, true))
+                let (temp, file) = self.stage_file(abs, target, false)?;
+                Ok((temp, false, Some(file)))
             }
             Err(e) => Err(e),
         }
@@ -2396,9 +2450,9 @@ impl<'a> Ctx<'a> {
         _path: &[u8],
         abs: &Path,
         target: &[u8],
-    ) -> io::Result<(PathBuf, bool, bool)> {
-        let temp = self.stage_file_synced(abs, target, false)?;
-        Ok((temp, false, true))
+    ) -> io::Result<(PathBuf, bool, Option<File>)> {
+        let (temp, file) = self.stage_file(abs, target, false)?;
+        Ok((temp, false, Some(file)))
     }
 
     /// Removes abandoned temporary files/links owned by this checkout's
@@ -2522,14 +2576,14 @@ impl<'a> Ctx<'a> {
                 if cfg!(windows) && std::str::from_utf8(&bytes).is_err() {
                     return Ok(PreparedWrite::Unmat(reason_of(Problem::NotUtf8)));
                 }
-                let (temp, dir_link, as_file) = match self.stage_link(path, &abs, &bytes) {
+                let (temp, dir_link, pending_sync) = match self.stage_link(path, &abs, &bytes) {
                     Ok(v) => v,
                     Err(err) if is_busy(&err) => {
                         return Ok(PreparedWrite::Pending(state::reason::IN_USE));
                     }
                     Err(err) => return Err(io_err(&abs, err)),
                 };
-                let state = if as_file {
+                let state = if pending_sync.is_some() {
                     PathState::SymlinkAsFile {
                         target: e.target.clone(),
                     }
@@ -2543,7 +2597,7 @@ impl<'a> Ctx<'a> {
                         dir_link,
                         state,
                     },
-                    pending_sync: None,
+                    pending_sync,
                 })
             }
             EntryKind::Conflict => match self.conflict_content(&e.target)? {
@@ -3073,7 +3127,7 @@ fn run(
         true,
         marker_nonce.clone(),
     )?;
-    ctx.to_dirs = dirs_of(to_all.keys().filter(|p| !unmat_here(p)));
+    ctx.set_to_dirs(dirs_of(to_all.keys().filter(|p| !unmat_here(p))));
 
     // Step 1: the changes. A source leaf goes when the target has another
     // entry there that isn't written (none, or one that can't be), or when
@@ -5211,7 +5265,7 @@ mod tests {
         )
         .unwrap();
         let (_, flat) = load_flat(f.repo.store(), &to).unwrap();
-        ctx.to_dirs = dirs_of(flat.keys());
+        ctx.set_to_dirs(dirs_of(flat.keys()));
         assert!(ctx.link_names_dir(b"x/l", b"../d"));
         assert!(ctx.link_names_dir(b"l", b"d/e"));
         assert!(ctx.link_names_dir(b"d/l", b"e\\"));
@@ -5955,7 +6009,7 @@ mod tests {
             None,
         )
         .unwrap();
-        ctx.to_dirs = dirs_of(to_all.keys().filter(|p| !unmat_here(p)));
+        ctx.set_to_dirs(dirs_of(to_all.keys().filter(|p| !unmat_here(p))));
         assert!(plan.unmat.contains_key(b"docs".as_slice()));
         assert!(!ctx.link_names_dir(b"l", b"DOCS"));
         assert!(!ctx.link_names_dir(b"l", b"docs"));
@@ -5995,7 +6049,7 @@ mod tests {
             None,
         )
         .unwrap();
-        ctx2.to_dirs = dirs_of(to_all2.keys().filter(|p| !unmat_here2(p)));
+        ctx2.set_to_dirs(dirs_of(to_all2.keys().filter(|p| !unmat_here2(p))));
         assert!(plan2.unmat.contains_key(b"docs".as_slice()));
         assert_eq!(
             ctx2.link_names_dir(b"l", b"DOCS"),
@@ -6119,6 +6173,205 @@ mod tests {
         }
         assert!(!snap(&mut f));
         assert_eq!(current_tree(&f), to_v3);
+    }
+
+    #[test]
+    fn short_alias_reuses_cached_listings_and_handles_folding_mismatch() {
+        let mut f = setup();
+        write(&f, "dir/PROGRA~1", b"a");
+        write(&f, "dir/ANOTHE~1", b"b");
+        write(&f, "dir/plain", b"c");
+
+        let from = current_tree(&f);
+        let parent = f.idx.ops()[0].output_view.clone();
+        let mut ctx = Ctx::new(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            WcState::default(),
+            parent,
+            &from,
+            false,
+            None,
+        )
+        .unwrap();
+        ctx.folding = NameFolding {
+            case: true,
+            normalization: Normalization::None,
+        };
+
+        // Non-short-name paths do not touch the directory listing cache.
+        assert!(!ctx.is_short_alias(b"dir/plain").unwrap());
+        assert_eq!(ctx.listing_reads, 0);
+
+        // Multiple `~[0-9]` probes in the same parent read the directory once.
+        assert!(!ctx.is_short_alias(b"dir/PROGRA~1").unwrap());
+        assert!(!ctx.is_short_alias(b"dir/ANOTHE~1").unwrap());
+        assert!(!ctx.is_short_alias(b"dir/PROGRA~1").unwrap());
+        assert_eq!(ctx.listing_reads, 1);
+
+        // When `note_listing` removes the listed name while the path still
+        // answers to `symlink_metadata` (modeling an 8.3 short alias), the
+        // cached listing reports an alias without re-reading the directory.
+        ctx.note_listing(b"dir/PROGRA~1", false);
+        assert!(ctx.is_short_alias(b"dir/PROGRA~1").unwrap());
+        assert_eq!(ctx.listing_reads, 1);
+
+        // Re-adding via `note_listing` updates the cache in place.
+        ctx.note_listing(b"dir/PROGRA~1", true);
+        assert!(!ctx.is_short_alias(b"dir/PROGRA~1").unwrap());
+        assert_eq!(ctx.listing_reads, 1);
+
+        // When `folding` does not match `portable::fold_key` (for example, a
+        // case-sensitive directory or a normalizing volume), `listing_has_folded_name`
+        // still finds case-folded matches in memory without assuming identical keys.
+        let cs_folding = NameFolding {
+            case: false,
+            normalization: Normalization::None,
+        };
+        let mut cs_listing: Listing = HashMap::new();
+        cs_listing.insert(b"PROGRA~1".to_vec(), vec![b"PROGRA~1".to_vec()]);
+        assert!(listing_has_folded_name(
+            &cs_listing,
+            cs_folding,
+            b"progra~1"
+        ));
+        assert!(!listing_has_folded_name(
+            &cs_listing,
+            cs_folding,
+            b"OTHER~1"
+        ));
+
+        let norm_folding = NameFolding {
+            case: true,
+            normalization: Normalization::Canonical,
+        };
+        let mut norm_listing: Listing = HashMap::new();
+        let key = norm_folding.key(b"PROGRA~1");
+        norm_listing.insert(key, vec![b"PROGRA~1".to_vec()]);
+        assert!(listing_has_folded_name(
+            &norm_listing,
+            norm_folding,
+            b"progra~1"
+        ));
+        assert!(!listing_has_folded_name(
+            &norm_listing,
+            norm_folding,
+            b"OTHER~1"
+        ));
+    }
+
+    #[test]
+    fn link_names_dir_uses_folded_index_when_folding_is_enabled() {
+        let mut f = setup();
+        let map = with(BTreeMap::new(), "d/e/f", Some(file(&f, b"x")));
+        let to = tree_of(&f, &map);
+        let from = current_tree(&f);
+        let parent = f.idx.ops()[0].output_view.clone();
+        let mut ctx = Ctx::new(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            WcState::default(),
+            parent,
+            &from,
+            false,
+            None,
+        )
+        .unwrap();
+        ctx.folding = NameFolding {
+            case: true,
+            normalization: Normalization::None,
+        };
+        let (_, flat) = load_flat(f.repo.store(), &to).unwrap();
+        ctx.set_to_dirs(dirs_of(flat.keys()));
+
+        assert!(ctx.to_dirs_folded.contains(&ctx.folding.key(b"d")));
+        assert!(ctx.to_dirs_folded.contains(&ctx.folding.key(b"d/e")));
+        assert!(ctx.link_names_dir(b"l", b"D/E"));
+        assert!(ctx.link_names_dir(b"x/l", b"../D"));
+        assert!(!ctx.link_names_dir(b"l", b"D/E/F"));
+        assert!(!ctx.link_names_dir(b"l", b"MISSING"));
+    }
+
+    #[test]
+    fn stage_link_fallback_queues_pending_sync_and_commits_in_batch() {
+        let mut f = setup();
+        let from = current_tree(&f);
+        let parent = f.idx.ops()[0].output_view.clone();
+        let sym_a = Entry {
+            kind: EntryKind::Symlink,
+            target: blob(&f, b"target_a"),
+        };
+        let sym_b = Entry {
+            kind: EntryKind::Symlink,
+            target: blob(&f, b"target_b"),
+        };
+
+        let wc_root = root(&f);
+        let mut ctx = Ctx::new(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            WcState::default(),
+            parent,
+            &from,
+            false,
+            None,
+        )
+        .unwrap();
+        ctx.force_link_fallback = true;
+
+        // `stage_write` returns `pending_sync: Some(file)` instead of syncing
+        // synchronously inside `stage_link`.
+        let mut prepared = ctx.stage_write(b"link_a", &sym_a).unwrap();
+        match &prepared {
+            PreparedWrite::Staged {
+                staged:
+                    Staged::Temp {
+                        dir_link,
+                        state: PathState::SymlinkAsFile { target },
+                        ..
+                    },
+                pending_sync,
+                ..
+            } => {
+                assert!(!dir_link);
+                assert_eq!(target, &sym_a.target);
+                assert!(
+                    pending_sync.is_some(),
+                    "fallback link should queue its file handle in pending_sync"
+                );
+            }
+            _ => panic!("expected Staged fallback symlink with pending_sync"),
+        }
+        prepared.cleanup();
+        assert_no_temp_files(&wc_root);
+
+        // `write_batch` syncs and commits fallback links alongside the batch.
+        let batch = vec![
+            (b"link_a".to_vec(), sym_a.clone()),
+            (b"link_b".to_vec(), sym_b.clone()),
+        ];
+        let actions = HashMap::from([
+            (b"link_a".to_vec(), Action::Proceed),
+            (b"link_b".to_vec(), Action::Proceed),
+        ]);
+        ctx.write_batch(&batch, &actions).unwrap();
+
+        assert!(matches!(
+            ctx.next.records.get(b"link_a".as_slice()).map(|r| &r.state),
+            Some(PathState::SymlinkAsFile { target }) if target == &sym_a.target
+        ));
+        assert!(matches!(
+            ctx.next.records.get(b"link_b".as_slice()).map(|r| &r.state),
+            Some(PathState::SymlinkAsFile { target }) if target == &sym_b.target
+        ));
+        drop(ctx);
+
+        assert_no_temp_files(&wc_root);
+        assert_eq!(read(&f, "link_a").unwrap(), b"target_a");
+        assert_eq!(read(&f, "link_b").unwrap(), b"target_b");
     }
 
     /// Signature-dependent tests for the M3 submodule checkout rules: they
