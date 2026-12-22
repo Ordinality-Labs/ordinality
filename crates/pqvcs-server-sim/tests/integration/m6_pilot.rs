@@ -716,6 +716,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
         &BTreeSet::from([archive_receipt.proof_id]),
         pilot_intake_ms,
         &scopes,
+        &mut archive_store,
     );
     assert!(matches!(beta_export, Ok(HostOutcome::DenyScope)));
 
@@ -729,6 +730,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
             &selected,
             SVC_CANCEL_MS - 1,
             &scopes,
+            &mut archive_store,
         )
         .expect("pre-cancellation export evaluates");
     let HostOutcome::Accepted(export_artifact) = exported else {
@@ -749,6 +751,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
             &selected,
             cancellation.export_cutoff_ms,
             &scopes,
+            &mut archive_store,
         )
         .expect("post-cancellation export evaluates");
     assert!(matches!(post_cancel_create, HostOutcome::DenyScope));
@@ -758,6 +761,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
         &export_request,
         cancellation.export_cutoff_ms,
         &scopes,
+        &mut archive_store,
     );
     let HostOutcome::InertRetry(downloaded_at_cutoff) = cutoff_download else {
         panic!("frozen export at cutoff must download: {cutoff_download:?}");
@@ -771,6 +775,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
             &selected,
             cancellation.export_cutoff_ms + 1,
             &scopes,
+            &mut archive_store,
         )
         .expect("late export evaluates");
     assert!(matches!(late_export, HostOutcome::DenyScope));
@@ -780,6 +785,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
         &export_request,
         cancellation.export_cutoff_ms + 1,
         &scopes,
+        &mut archive_store,
     );
     assert!(matches!(late_download, HostOutcome::DenyScope));
 

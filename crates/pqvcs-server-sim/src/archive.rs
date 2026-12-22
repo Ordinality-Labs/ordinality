@@ -29,6 +29,12 @@ pub enum SimArchiveOperation {
     ReadPublished,
     /// Expiry deletion.
     Delete,
+    /// Atomic no-replace export publication.
+    PublishExport,
+    /// Independent read of a published export package.
+    ReadExport,
+    /// Expiry deletion of an export package.
+    DeleteExport,
 }
 
 /// Operation counts observed at the archive-store boundary.
@@ -48,6 +54,12 @@ pub struct SimArchiveCounts {
     pub read_published: u64,
     /// Expiry deletion calls.
     pub delete: u64,
+    /// Export publication calls.
+    pub publish_export: u64,
+    /// Export read calls.
+    pub read_export: u64,
+    /// Export deletion calls.
+    pub delete_export: u64,
 }
 
 impl SimArchiveCounts {
@@ -68,6 +80,15 @@ impl SimArchiveCounts {
                 self.read_published = self.read_published.saturating_add(1);
             }
             SimArchiveOperation::Delete => self.delete = self.delete.saturating_add(1),
+            SimArchiveOperation::PublishExport => {
+                self.publish_export = self.publish_export.saturating_add(1);
+            }
+            SimArchiveOperation::ReadExport => {
+                self.read_export = self.read_export.saturating_add(1);
+            }
+            SimArchiveOperation::DeleteExport => {
+                self.delete_export = self.delete_export.saturating_add(1);
+            }
         }
     }
 }
@@ -78,6 +99,7 @@ impl SimArchiveCounts {
 pub struct SimArchiveStore {
     staged: BTreeMap<(HostedScope, [u8; 48]), Vec<u8>>,
     published: BTreeMap<(HostedScope, [u8; 48]), Vec<u8>>,
+    exports: BTreeMap<(HostedScope, [u8; 48]), Vec<u8>>,
     faults: BTreeMap<SimArchiveOperation, StorageFailure>,
     counts: SimArchiveCounts,
 }
@@ -113,6 +135,36 @@ impl SimArchiveStore {
         self.published
             .get(&(scope.clone(), proof_id))
             .map(Vec::as_slice)
+    }
+
+    /// Mutable access to published package bytes for tamper-detection tests.
+    pub fn published_bytes_mut(
+        &mut self,
+        scope: &HostedScope,
+        proof_id: [u8; 48],
+    ) -> Option<&mut Vec<u8>> {
+        self.published.get_mut(&(scope.clone(), proof_id))
+    }
+
+    /// Whether a published export package exists. Test observation only.
+    pub fn is_export_published(&self, scope: &HostedScope, export_digest: [u8; 48]) -> bool {
+        self.exports.contains_key(&(scope.clone(), export_digest))
+    }
+
+    /// Exact published export package bytes. Test observation only.
+    pub fn export_bytes(&self, scope: &HostedScope, export_digest: [u8; 48]) -> Option<&[u8]> {
+        self.exports
+            .get(&(scope.clone(), export_digest))
+            .map(Vec::as_slice)
+    }
+
+    /// Mutable access to published export bytes for tamper-detection tests.
+    pub fn export_bytes_mut(
+        &mut self,
+        scope: &HostedScope,
+        export_digest: [u8; 48],
+    ) -> Option<&mut Vec<u8>> {
+        self.exports.get_mut(&(scope.clone(), export_digest))
     }
 
     /// Restores this store from a cloned snapshot.
@@ -216,6 +268,43 @@ impl HostedArchiveStore for SimArchiveStore {
         let key = (scope.clone(), *proof_id);
         self.staged.remove(&key);
         self.published.remove(&key);
+        Ok(())
+    }
+
+    fn publish_export_no_replace(
+        &mut self,
+        scope: &HostedScope,
+        export_digest: &[u8; 48],
+        bytes: &[u8],
+    ) -> Result<bool, StorageFailure> {
+        self.fault(SimArchiveOperation::PublishExport)?;
+        let key = (scope.clone(), *export_digest);
+        if let Some(existing) = self.exports.get(&key) {
+            return Ok(existing == bytes);
+        }
+        self.exports.insert(key, bytes.to_vec());
+        Ok(true)
+    }
+
+    fn read_export_package(
+        &mut self,
+        scope: &HostedScope,
+        export_digest: &[u8; 48],
+    ) -> Result<Vec<u8>, StorageFailure> {
+        self.fault(SimArchiveOperation::ReadExport)?;
+        self.exports
+            .get(&(scope.clone(), *export_digest))
+            .cloned()
+            .ok_or(StorageFailure::NotFound)
+    }
+
+    fn delete_export_package(
+        &mut self,
+        scope: &HostedScope,
+        export_digest: &[u8; 48],
+    ) -> Result<(), StorageFailure> {
+        self.fault(SimArchiveOperation::DeleteExport)?;
+        self.exports.remove(&(scope.clone(), *export_digest));
         Ok(())
     }
 }
