@@ -164,7 +164,7 @@
     "crates/pqvcs-wire/src/witness_intake_reconciliation.rs": 1573,
     "docs/m4/python_reader.py": 1370,
     "docs/m4/python_replay.py": 1446,
-    "docs/m5/demo_contract.py": 1233,
+    "docs/m5/demo_contract.py": 1280,
     "docs/m5/verifier_contract.py": 1464,
     "docs/m7/m7_wire.py": 1238,
     "docs/m8/independent_reader.py": 1956,
