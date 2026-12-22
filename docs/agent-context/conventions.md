@@ -16,6 +16,7 @@
 ## Prerequisites
 
 - Pinned Rust toolchain from `rust-toolchain.toml` (`rustup toolchain install`)
+- Python 3 (`python3` or `python`) for validation scripts, unittest suites, and tracked Git hooks
 - `cargo-deny` (required): `cargo install --locked cargo-deny --version 0.22.3`
 - `cargo-nextest` (optional; scripts fall back to `cargo test`): `cargo install --locked cargo-nextest --version 0.9.152`
 
@@ -25,9 +26,8 @@
 cargo fmt --all -- --check
 cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings
-cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --all-targets --no-default-features -- -D warnings
-cargo clippy --locked -p pqvcs-cli --lib --features hosted-client -- -D warnings
+cargo clippy --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection,hosted-client -- -D warnings
+cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
 cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
 cargo deny --locked --all-features check
 python3 scripts/privacy-guard.py

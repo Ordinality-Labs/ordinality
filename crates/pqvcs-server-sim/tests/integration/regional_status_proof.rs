@@ -1,10 +1,19 @@
-use super::*;
 use pqvcs_kernel::crypto::{KeyPair, Profile as KernelProfile};
-use pqvcs_server_foundation::config::Profile;
-use pqvcs_server_foundation::rec_codec::{put_b, put_id, put_u64, Ctx, SignedHeader};
-use pqvcs_server_identity::action_v2::ActionV2;
-use pqvcs_server_identity::authority_event;
-use pqvcs_server_ops::redaction::CopyRow;
+use pqvcs_server_core::action_v2::ActionV2;
+use pqvcs_server_core::authority_event::{self, EventType};
+use pqvcs_server_core::config::{Profile, ProfileSet};
+use pqvcs_server_core::legal_hold_order::{
+    EventPrestate, HumanAuthorizationFacts, LegalHoldOrderError, PurgeStatusFacts,
+};
+use pqvcs_server_core::marker_verifier::{
+    MarkerVerifierPins, OriginalCommitmentEvidence, WitnessedPayload,
+};
+use pqvcs_server_core::object_role_closure::MarkerSignatureVerifier;
+use pqvcs_server_core::proof_preimage::NativeHasher;
+use pqvcs_server_core::rec_codec::{put_b, put_id, put_u64, Ctx, HashAlg, SignedHeader, TypedId};
+use pqvcs_server_core::redacted::{CapsuleItem, CapsuleVariant, Redacted};
+use pqvcs_server_core::redaction::{CopyRow, Redaction};
+use pqvcs_server_core::regional_status_proof::*;
 use pqvcs_wire_test_support::rec_codec as e;
 
 const DOMAIN: [u8; 16] = [0x11; 16];
@@ -223,7 +232,7 @@ fn action_payload(header: &SignedHeader, original: &TypedId) -> Vec<u8> {
         device_or_workload: b"device".to_vec(),
         delegation: Vec::new(),
         run: Vec::new(),
-        scope: pqvcs_server_identity::action_v2::Scope {
+        scope: pqvcs_server_core::action_v2::Scope {
             repo_id: REPO,
             paths: Vec::new(),
         },
@@ -410,7 +419,7 @@ fn legal_hold_payload(
     hold_id: [u8; 16],
     target_cut: u64,
 ) -> Vec<u8> {
-    let mut out = pqvcs_server_ops::legal_hold::TAG.to_vec();
+    let mut out = pqvcs_server_core::legal_hold::TAG.to_vec();
     header.encode(&mut out).unwrap();
     ctx().encode(&mut out).unwrap();
     put_u64(&mut out, 1);
