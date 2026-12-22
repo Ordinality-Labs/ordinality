@@ -68,11 +68,11 @@ fn load_view(repo: &Repo, id: &ObjectId) -> View {
     View::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
-fn agent_for(repo: &Repo, device: &Signer, run: [u8; 16]) -> (Signer, SecretKey) {
+fn agent_for(repo: &Repo, device: &Signer, agent_secret: &SecretKey, run: [u8; 16]) -> Signer {
     let Signer::Device(device_key) = device else {
         panic!("the fixture signer is the device key");
     };
-    let (key, secret) = KeyPair::generate_exportable(repo.config().profile).unwrap();
+    let key = agent_secret.key_pair().unwrap();
     let now = SystemClock.now();
     let delegation = DelegationRecord {
         delegator: device_key.key_id(),
@@ -90,15 +90,12 @@ fn agent_for(repo: &Repo, device: &Signer, run: [u8; 16]) -> (Signer, SecretKey)
     let delegation = SignedRecord::sign(&delegation, device_key, repo.config().profile).unwrap();
     publish_delegation(repo, &run, &delegation, device_key.public()).unwrap();
     let delegation_id = delegation.entry_id(repo.config().hash);
-    (
-        Signer::Agent {
-            key,
-            delegation,
-            delegation_id,
-            run,
-        },
-        secret,
-    )
+    Signer::Agent {
+        key,
+        delegation,
+        delegation_id,
+        run,
+    }
 }
 
 fn record_boundary(repo: &Repo, idx: &mut OpIndex, agent: &Signer, kind: u64) {
@@ -395,9 +392,9 @@ impl Scenario {
     }
 }
 
-fn run_case(case: u64) {
+fn run_case(case: u64, holder: &Sor, agent_secret: &SecretKey, agent_secret_text: &str) {
     let scenario = Scenario::generate(case);
-    let sor = Sor::new(&format!("prop-undo-run-{case}"));
+    let sor = Sor::sharing_keys(&format!("prop-undo-run-{case}"), holder);
     init_repo(&sor);
     let initial = sync_model(&sor, &FileState::new(), "init");
     let [init] = initial.as_slice() else {
@@ -409,10 +406,10 @@ fn run_case(case: u64) {
 
     let run = u128::from(case).to_le_bytes();
     let run_hex = hex::encode(run);
-    let (agent, secret, active) = with_write_repo(&sor, |repo, idx, device| {
+    let (agent, active) = with_write_repo(&sor, |repo, idx, device| {
         edit_work(&sor, &FileState::new(), &scenario.before);
         assert!(scan::snapshot(repo, idx, device).unwrap().is_some());
-        let (agent, secret) = agent_for(repo, device, run);
+        let agent = agent_for(repo, device, agent_secret, run);
         let active = OpenOptions::new()
             .read(true)
             .write(true)
@@ -423,7 +420,7 @@ fn run_case(case: u64) {
         record_boundary(repo, idx, &agent, op_type::RUN_START);
         edit_work(&sor, &scenario.before, &scenario.first_agent);
         assert!(scan::snapshot(repo, idx, &agent).unwrap().is_some());
-        (agent, secret, active)
+        (agent, active)
     });
     let agent_key = agent.key().key_id();
     let agent_run = Some(run.as_slice());
@@ -450,17 +447,14 @@ fn run_case(case: u64) {
     assert_op(snapshot, op_type::SNAPSHOT, device_key, None, None, 1);
 
     edit_work(&sor, &scenario.device, &scenario.saved);
-    let secret_text = secret.to_text().unwrap();
     run_ok(
         sor.command(["save", "--allow-empty", "-m", "undo run property"])
             .env(AGENT_RUN_VAR, &run_hex)
-            .env(AGENT_KEY_VAR, secret_text.as_str())
+            .env(AGENT_KEY_VAR, agent_secret_text)
             .output()
             .unwrap(),
         "agent-signed ord save",
     );
-    drop(secret_text);
-    drop(secret);
     model.record(OpKind::Agent, &scenario.saved);
     let saved = sync_model(&sor, &scenario.saved, "agent save");
     let [snapshot, save] = appended(&interleaved, &saved) else {
@@ -580,11 +574,17 @@ fn run_case(case: u64) {
 
 fn undo_by_agent_run_reverts_exactly_the_run_shard(shard: usize) {
     let cases = common::shard_indices(common::cases(100), shard, 8);
+    if cases.is_empty() {
+        return;
+    }
+    let holder = Sor::key_holder(&format!("prop-undo-run-keys-s{shard}"));
+    let (_, agent_secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    let agent_secret_text = agent_secret.to_text().unwrap();
     common::run_parallel(
         &cases,
         |case| format!("undo-by-run property case seed {case} failed"),
         |&case| {
-            run_case(case);
+            run_case(case, &holder, &agent_secret, agent_secret_text.as_str());
             Ok(())
         },
     )

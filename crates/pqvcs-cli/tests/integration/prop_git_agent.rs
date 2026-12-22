@@ -21,7 +21,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::{disk_files as read_disk_files, DiskSkip};
+use crate::common::fixture::{copy_dir_linking_objects, disk_files as read_disk_files, DiskSkip};
 use crate::common::{binary, checked, inspect_read_only_clean, run_ok, Rng, Sor};
 use crate::git_common::{git, git_executable, init_git, isolate_git};
 use crate::prop_undo_run::tree_in_view;
@@ -399,46 +399,6 @@ fn template() -> &'static Template {
     &TEMPLATE
 }
 
-fn copy_contents(source: &Path, target: &Path) {
-    for entry in fs::read_dir(source).unwrap() {
-        let entry = entry.unwrap();
-        let source_path = entry.path();
-        let target_path = target.join(entry.file_name());
-        let file_type = entry.file_type().unwrap();
-        if file_type.is_dir() {
-            fs::create_dir_all(&target_path).unwrap();
-            copy_contents(&source_path, &target_path);
-        } else if file_type.is_file() {
-            fs::copy(&source_path, &target_path).unwrap();
-        } else {
-            panic!("unexpected non-file template entry: {source_path:?}");
-        }
-    }
-}
-
-#[cfg(unix)]
-fn make_private_key_copy(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_type().unwrap().is_file() {
-            fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o600)).unwrap();
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn make_private_key_copy(_dir: &Path) {}
-
-fn copy_template(template: &Template, sor: &Sor) {
-    copy_contents(&template.sor.work(), &sor.work());
-    copy_contents(&template.sor.key_dir(), &sor.key_dir());
-    copy_contents(&template.sor.sign_key_dir(), &sor.sign_key_dir());
-    make_private_key_copy(&sor.key_dir());
-    make_private_key_copy(&sor.sign_key_dir());
-}
-
 fn agent_command(sor: &Sor, plan: &Path) -> Command {
     let helper = std::env::current_exe().unwrap();
     let mut args: Vec<std::ffi::OsString> = ["agent", "--name", "prop14", "--hours", "1", "--"]
@@ -605,8 +565,8 @@ fn validate_undo(sor: &Sor, start: &IndexedOp, expected: &ResultTree) {
 
 fn run_case(case: u64, template: &Template) {
     let scenario = Scenario::generate(case);
-    let sor = Sor::new(&format!("prop-git-agent-{case}"));
-    copy_template(template, &sor);
+    let sor = Sor::sharing_keys(&format!("prop-git-agent-{case}"), &template.sor);
+    copy_dir_linking_objects(&template.sor.work(), &sor.work());
     let steps = plan_steps(case, &scenario);
     let plan = sor.dir().join("prop14-plan");
     write_plan(&plan, &steps);

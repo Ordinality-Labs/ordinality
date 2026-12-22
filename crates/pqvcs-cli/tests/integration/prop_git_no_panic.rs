@@ -288,31 +288,9 @@ struct Template {
     commit_hex: String,
 }
 
-fn copy_any(from: &Path, to: &Path) {
-    if from.is_dir() {
-        fixture::copy_dir(from, to);
-    } else {
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::copy(from, to).unwrap();
-    }
-}
-
 fn instantiate(template: &Template, seed: u64) -> Sor {
-    let sor = Sor::new(&format!("git-no-panic-case-{seed}"));
-    fixture::copy_dir(&template.sor.work().join(".sor"), &sor.work().join(".sor"));
-    fixture::copy_dir(&template.sor.work().join(".git"), &sor.work().join(".git"));
-    fixture::copy_dir(&template.sor.key_dir(), &sor.key_dir());
-    fixture::copy_dir(&template.sor.sign_key_dir(), &sor.sign_key_dir());
-    for entry in fs::read_dir(template.sor.work()).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        if name == ".sor" || name == ".git" {
-            continue;
-        }
-        copy_any(&entry.path(), &sor.work().join(name));
-    }
+    let sor = Sor::sharing_keys(&format!("git-no-panic-case-{seed}"), &template.sor);
+    fixture::copy_dir_linking_objects(&template.sor.work(), &sor.work());
     sor
 }
 
@@ -561,6 +539,11 @@ fn write_raw_loose_object(sor: &Sor, hex: &str, bytes: &[u8]) {
         .join(".git/objects")
         .join(&hex[..2])
         .join(&hex[2..]);
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("unlink loose object {path:?}: {error}"),
+    }
     write_file(&path, bytes);
 }
 

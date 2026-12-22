@@ -21,7 +21,7 @@ use pqvcs_kernel::history::View;
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
-use crate::cli_verify::fixture::copy_dir;
+use crate::cli_verify::fixture::copy_dir_linking_objects;
 use crate::common::{checked, Sor};
 use crate::git_common::{git, init_git, isolate_git};
 use crate::reference::drift_model::{
@@ -217,10 +217,8 @@ fn template() -> Template {
 }
 
 fn copy_template(template: &Template, seed: u64) -> Sor {
-    let sor = Sor::new(&format!("git-drift-case-{seed:016x}"));
-    copy_dir(&template.sor.work(), &sor.work());
-    copy_dir(&template.sor.key_dir(), &sor.key_dir());
-    copy_dir(&template.sor.sign_key_dir(), &sor.sign_key_dir());
+    let sor = Sor::sharing_keys(&format!("git-drift-case-{seed:016x}"), &template.sor);
+    copy_dir_linking_objects(&template.sor.work(), &sor.work());
     sor
 }
 

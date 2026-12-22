@@ -25,7 +25,7 @@ use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::{disk_files as read_disk_files, DiskSkip};
+use crate::common::fixture::{copy_dir_linking_objects, disk_files as read_disk_files, DiskSkip};
 use crate::common::{checked, inspect_read_only_clean, join, write_work, Rng, Sor};
 use crate::git_common::{git, init_git, isolate_git};
 use crate::reference::undo_model::{FileState, OpKind, UndoModel};
@@ -55,19 +55,6 @@ fn remove_work(sor: &Sor, path: &str) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => panic!("remove {path}: {error}"),
-    }
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), &target).unwrap();
-        }
     }
 }
 
@@ -208,10 +195,8 @@ fn build_template() -> Sor {
 }
 
 fn clone_template(template: &Sor, seed: u64) -> Sor {
-    let sor = Sor::new(&format!("git-undo-case-{seed:016x}"));
-    copy_dir(&template.work(), &sor.work());
-    copy_dir(&template.key_dir(), &sor.key_dir());
-    copy_dir(&template.sign_key_dir(), &sor.sign_key_dir());
+    let sor = Sor::sharing_keys(&format!("git-undo-case-{seed:016x}"), template);
+    copy_dir_linking_objects(&template.work(), &sor.work());
     sor
 }
 
