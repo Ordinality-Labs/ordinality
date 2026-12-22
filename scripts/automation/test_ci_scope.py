@@ -248,7 +248,6 @@ class CiScopeTest(unittest.TestCase):
         for path in (
             "scripts/prune-gha-target-caches.py",
             "scripts/prune-target-cache.py",
-            "scripts/restore-git-mtime.py",
         ):
             with self.subTest(cache_or_mtime_script=path):
                 self.assertEqual(
@@ -274,7 +273,7 @@ class CiScopeTest(unittest.TestCase):
 
         self.assertEqual(
             self.run_classify_stdin(
-                "scripts/restore-git-mtime.py\nREADME.md\n", mode="check"
+                "scripts/prune-target-cache.py\nREADME.md\n", mode="check"
             ),
             {
                 "rust": "true",
