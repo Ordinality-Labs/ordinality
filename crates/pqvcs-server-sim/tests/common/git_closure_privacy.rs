@@ -144,3 +144,17 @@ impl PromotionState {
         self.installed = true;
     }
 }
+
+pub fn finish(
+    request: &GitClosurePrivacyInput<'_>,
+) -> (
+    Result<pqvcs_server_core::GitClosureAdmission, pqvcs_server_core::GitClosurePrivacyError>,
+    PromotionState,
+) {
+    let result = pqvcs_server_core::admit_git_closure_privacy(request);
+    let mut promotion = PromotionState::default();
+    if let Ok(admission) = result.as_ref() {
+        promotion.promote(admission);
+    }
+    (result, promotion)
+}

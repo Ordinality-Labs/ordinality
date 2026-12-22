@@ -19,9 +19,11 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::integrate::load_change;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::helpers::load_view;
 use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
 use crate::proof::{self, AuthorityScope, CaptureInput};
@@ -41,14 +43,39 @@ pub struct SaveArgs {
     /// Save even when nothing changed.
     #[arg(long)]
     pub allow_empty: bool,
+    /// Skip pre-save hooks (allowed for human device signers only; refused in `ord agent` runs).
+    #[arg(long)]
+    pub no_verify: bool,
 }
 
 /// Describes the working-copy change and starts a new one.
 pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let key_store = KeyStore::device_default()?;
+    let (repo_root, config, colocated, signer) = {
+        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+        (
+            repo.root().to_path_buf(),
+            repo.config().clone(),
+            crate::git::colocate::is_colocated(&repo),
+            signer,
+        )
+    };
+    let signer_kind = match &signer {
+        crate::keys::Signer::Device(_) => crate::hooks::SignerKind::Device,
+        crate::keys::Signer::Agent { .. } => crate::hooks::SignerKind::Agent,
+    };
+    if args.no_verify {
+        if signer_kind == crate::hooks::SignerKind::Agent {
+            return Err(CliError::AgentNoVerify);
+        }
+        eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
+    } else {
+        crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+    }
+
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
     let (proof_path, report) = match &signer {
         crate::keys::Signer::Agent { .. } => {
@@ -89,7 +116,7 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
         .ok_or(KernelError::InvalidParams(
             "save needs the init operation first",
         ))?;
-    let view = load_view(&repo, &view_id)?;
+    let view = load_view(repo.store(), &view_id)?;
     let current = load_change(&repo, &view.working_copy)?;
     let parent_tree = match current.parents.first() {
         Some(parent) => Some(load_change(&repo, parent)?.tree),
@@ -327,7 +354,7 @@ pub(super) fn record_saved_revision(
         branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
         branches.push((branch, saved_revision.clone()));
     }
-    let next_view = View::new(next.clone(), branches)?;
+    let next_view = View::new_with_tags(next.clone(), branches, view.tags().to_vec())?;
     batch.put(&next_view.encode()?)?;
     batch.finish()?;
     let op = record(
@@ -385,14 +412,6 @@ pub(crate) fn branch_to_move(
     } else {
         None
     }
-}
-
-fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
-    Ok(View::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    Ok(Change::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
 fn empty_tree_id(repo: &Repo) -> Result<ObjectId, CliError> {

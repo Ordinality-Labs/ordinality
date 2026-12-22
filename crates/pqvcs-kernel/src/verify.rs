@@ -829,8 +829,8 @@ mod backend_tests {
     use crate::identity::MAX_DELEGATION_MS;
     use crate::log::{ActionLog, LogConfig, LogKind, LogStorage, MemoryLogStorage};
     use crate::record::{
-        ActionRecord, ActionScope, ActionType, ApprovalRecord, ApproverRole, DelegationScope,
-        IdentityChange, IdentityRecord, Signable,
+        ActionRecord, ActionScope, ActionType, ApproverRole, DelegationScope, IdentityChange,
+        Signable,
     };
 
     const P: Profile = Profile::Default;
@@ -868,25 +868,10 @@ mod backend_tests {
         )
     }
 
+    use crate::test_helpers::{approval, identity_rec};
+
     fn entries<S: LogStorage>(log: &ActionLog<S>) -> Vec<StoredEntry> {
         (0..log.len()).map(|i| log.get(i).unwrap()).collect()
-    }
-
-    fn identity_rec(account: &[u8], subject: &KeyPair, change: IdentityChange) -> IdentityRecord {
-        IdentityRecord {
-            account: account.to_vec(),
-            subject: subject.key_id(),
-            change,
-            client_time: 0,
-        }
-    }
-
-    fn approval(entry_id: &[u8], role: ApproverRole) -> ApprovalRecord {
-        ApprovalRecord {
-            approved: entry_id.to_vec(),
-            role,
-            client_time: 0,
-        }
     }
 
     fn action(actor: KeyId, delegation: Option<Vec<u8>>, path: &[u8], t: u64) -> ActionRecord {
