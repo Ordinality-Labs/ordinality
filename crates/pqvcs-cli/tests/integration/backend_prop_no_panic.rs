@@ -613,21 +613,11 @@ fn check_output(seed: u64, target: Target, command: Command, input: &[u8], out: 
     );
 }
 
-fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_owned()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "non-string panic payload".to_owned()
-    }
-}
-
 fn no_decoder_panic(seed: u64, decoder: &'static str, input: &[u8], f: impl FnOnce() + Send) {
     if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
         panic!(
             "seed {seed}: decoder {decoder} panicked: {}; input hex {}",
-            panic_message(payload),
+            crate::common::panic_text(payload.as_ref()),
             hex::encode(input)
         );
     }
@@ -711,12 +701,18 @@ fn run_case(seed: u64) {
 }
 
 const NO_PANIC_SHARDS: usize = 8;
+const NO_PANIC_SHARD_OFFSET: usize = 6;
 
 fn run_no_panic_shard(shard: usize) {
     // Contiguous balanced ranges keep every `seed % 8` mutation mode present
     // in every shard while partitioning all 100 deterministic cases with zero
     // overlap, respecting `ORD_TEST_WORKERS` and `NEXTEST` concurrency.
-    let range = crate::common::shard_range(cases(), shard, NO_PANIC_SHARDS);
+    let range = crate::common::shard_range_with_offset(
+        cases(),
+        shard,
+        NO_PANIC_SHARDS,
+        NO_PANIC_SHARD_OFFSET,
+    );
     if range.is_empty() {
         return;
     }
