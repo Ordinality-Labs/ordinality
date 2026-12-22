@@ -88,9 +88,6 @@ pub struct OpIndex {
     /// Process-local notice that export recovery just preserved Git-side
     /// interference. Never persisted; a crash or a new command clears it.
     git_recovery_interference: bool,
-    /// Process-local Git ref and HEAD state observed by the pre-snapshot import
-    /// boundary so the command's export step can reuse it without rescanning.
-    git_observed_state: Option<crate::git::refs::GitState>,
 }
 
 impl IndexData {
@@ -220,17 +217,6 @@ impl OpIndex {
         std::mem::take(&mut self.git_recovery_interference)
     }
 
-    /// Stores the Git ref and HEAD state observed at the pre-snapshot import
-    /// boundary for reuse by this command's export step.
-    pub(crate) fn set_git_observed_state(&mut self, state: Option<crate::git::refs::GitState>) {
-        self.git_observed_state = state;
-    }
-
-    /// Takes the cached Git ref and HEAD state observed earlier in this command.
-    pub(crate) fn take_git_observed_state(&mut self) -> Option<crate::git::refs::GitState> {
-        self.git_observed_state.take()
-    }
-
     /// Builds the index from the already decoded Operations of `log`, then
     /// attaches the log that owns their stored records.
     fn replay(
@@ -261,7 +247,6 @@ impl OpIndex {
             log,
             index,
             git_recovery_interference: false,
-            git_observed_state: None,
         })
     }
 
