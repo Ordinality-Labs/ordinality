@@ -2,11 +2,11 @@
 //! repository preferences.
 //!
 //! Repository storage configuration in `.sor/config` remains strict: only the
-//! seven initialization keys are accepted and only `max_new_file_size` is
-//! mutable. User preferences (`merge.tool`, `merge.tool_cmd`,
-//! `log.default_revset`, `log.template`, `alias.<name>`,
-//! `revset-alias.<name>`) live in separate user-global and repository-local
-//! preference files written atomically.
+//! initialization and hook keys are accepted and only `max_new_file_size`,
+//! `pre_save_hook`, and `git_pre_commit_hook` are mutable. User preferences
+//! (`merge.tool`, `merge.tool_cmd`, `log.default_revset`, `log.template`,
+//! `alias.<name>`, `revset-alias.<name>`) live in separate user-global and
+//! repository-local preference files written atomically.
 
 use clap::{Args, Subcommand};
 use pqvcs_kernel::crypto::keys::Profile;
@@ -19,7 +19,10 @@ use crate::prefs::{
     tokenize_alias_value, write_preferences, LayeredPreferences, LogTemplate, PrefKey, PrefScope,
     Preferences,
 };
-use crate::repo::{bad, parse_size, Config, LockMode, Repo, DEFAULT_MAX_NEW_FILE_SIZE};
+use crate::repo::{
+    bad, parse_bool_setting, parse_hook_command, parse_size, Config, LockMode, Repo,
+    DEFAULT_MAX_NEW_FILE_SIZE,
+};
 
 /// Subcommands of `ord config`.
 #[derive(Debug, Subcommand)]
@@ -144,9 +147,11 @@ enum ConfigKey {
     CaseInsensitive,
     Normalization,
     MaxNewFileSize,
+    PreSaveHook,
+    GitPreCommitHook,
 }
 
-const ALL_STORAGE_KEYS: [ConfigKey; 7] = [
+const ALL_STORAGE_KEYS: [ConfigKey; 9] = [
     ConfigKey::Format,
     ConfigKey::Repository,
     ConfigKey::Hash,
@@ -154,6 +159,8 @@ const ALL_STORAGE_KEYS: [ConfigKey; 7] = [
     ConfigKey::CaseInsensitive,
     ConfigKey::Normalization,
     ConfigKey::MaxNewFileSize,
+    ConfigKey::PreSaveHook,
+    ConfigKey::GitPreCommitHook,
 ];
 
 impl ConfigKey {
@@ -166,6 +173,8 @@ impl ConfigKey {
             "case_insensitive" => Some(Self::CaseInsensitive),
             "normalization" => Some(Self::Normalization),
             "max_new_file_size" => Some(Self::MaxNewFileSize),
+            "pre_save_hook" => Some(Self::PreSaveHook),
+            "git_pre_commit_hook" => Some(Self::GitPreCommitHook),
             _ => None,
         }
     }
@@ -179,11 +188,16 @@ impl ConfigKey {
             Self::CaseInsensitive => "case_insensitive",
             Self::Normalization => "normalization",
             Self::MaxNewFileSize => "max_new_file_size",
+            Self::PreSaveHook => "pre_save_hook",
+            Self::GitPreCommitHook => "git_pre_commit_hook",
         }
     }
 
     fn is_mutable(self) -> bool {
-        matches!(self, Self::MaxNewFileSize)
+        matches!(
+            self,
+            Self::MaxNewFileSize | Self::PreSaveHook | Self::GitPreCommitHook
+        )
     }
 
     fn immutability_reason(self) -> Option<&'static str> {
@@ -202,7 +216,7 @@ impl ConfigKey {
             Self::Normalization => Some(
                 "filesystem Unicode normalization is probed from the working copy disk at initialization",
             ),
-            Self::MaxNewFileSize => None,
+            Self::MaxNewFileSize | Self::PreSaveHook | Self::GitPreCommitHook => None,
         }
     }
 
@@ -215,6 +229,8 @@ impl ConfigKey {
             Self::CaseInsensitive => config.case_insensitive.to_string(),
             Self::Normalization => config.normalization.as_str().to_owned(),
             Self::MaxNewFileSize => config.max_new_file_size.to_string(),
+            Self::PreSaveHook => config.pre_save_hook.clone().unwrap_or_default(),
+            Self::GitPreCommitHook => config.git_pre_commit_hook.to_string(),
         }
     }
 
@@ -227,6 +243,8 @@ impl ConfigKey {
             Self::CaseInsensitive => Json::Bool(config.case_insensitive),
             Self::Normalization => Json::text(config.normalization.as_str()),
             Self::MaxNewFileSize => Json::Number(config.max_new_file_size),
+            Self::PreSaveHook => Json::opt_text(config.pre_save_hook.as_deref()),
+            Self::GitPreCommitHook => Json::Bool(config.git_pre_commit_hook),
         }
     }
 }
@@ -316,6 +334,11 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                         "max_new_file_size",
                         ConfigKey::MaxNewFileSize.json_value(cfg),
                     ),
+                    ("pre_save_hook", ConfigKey::PreSaveHook.json_value(cfg)),
+                    (
+                        "git_pre_commit_hook",
+                        ConfigKey::GitPreCommitHook.json_value(cfg),
+                    ),
                     ("entries", Json::Array(entries)),
                     ("scope", Json::text(PrefScope::Local.as_str())),
                 ]);
@@ -362,6 +385,11 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                     (
                         "max_new_file_size",
                         ConfigKey::MaxNewFileSize.json_value(cfg),
+                    ),
+                    ("pre_save_hook", ConfigKey::PreSaveHook.json_value(cfg)),
+                    (
+                        "git_pre_commit_hook",
+                        ConfigKey::GitPreCommitHook.json_value(cfg),
                     ),
                     ("entries", Json::Array(entries)),
                     ("scope", Json::text("merged")),
@@ -456,6 +484,12 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 }
 
+enum ParsedUpdate {
+    MaxNewFileSize(u64),
+    PreSaveHook(String),
+    GitPreCommitHook(bool),
+}
+
 fn validate_pref_value(
     key: &PrefKey,
     value: &str,
@@ -504,10 +538,16 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 reason,
             });
         }
-        let parsed_size = match key {
-            ConfigKey::MaxNewFileSize => {
-                parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?
-            }
+        let update = match key {
+            ConfigKey::MaxNewFileSize => ParsedUpdate::MaxNewFileSize(
+                parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
+            ConfigKey::PreSaveHook => ParsedUpdate::PreSaveHook(
+                parse_hook_command(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
+            ConfigKey::GitPreCommitHook => ParsedUpdate::GitPreCommitHook(
+                parse_bool_setting(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
             _ => {
                 return Err(CliError::ConfigImmutable {
                     key: key.as_str(),
@@ -518,7 +558,11 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
 
         let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
         let mut updated = repo.config().clone();
-        updated.max_new_file_size = parsed_size;
+        match update {
+            ParsedUpdate::MaxNewFileSize(size) => updated.max_new_file_size = size,
+            ParsedUpdate::PreSaveHook(command) => updated.pre_save_hook = Some(command),
+            ParsedUpdate::GitPreCommitHook(enabled) => updated.git_pre_commit_hook = enabled,
+        }
         repo.write_config(updated)?;
 
         if args.json {
@@ -592,7 +636,12 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
 
         let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
         let mut updated = repo.config().clone();
-        updated.max_new_file_size = DEFAULT_MAX_NEW_FILE_SIZE;
+        match key {
+            ConfigKey::MaxNewFileSize => updated.max_new_file_size = DEFAULT_MAX_NEW_FILE_SIZE,
+            ConfigKey::PreSaveHook => updated.pre_save_hook = None,
+            ConfigKey::GitPreCommitHook => updated.git_pre_commit_hook = false,
+            _ => {}
+        }
         repo.write_config(updated)?;
 
         if args.json {
