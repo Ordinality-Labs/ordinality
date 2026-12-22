@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree};
@@ -31,8 +32,8 @@ use super::file_diff::match_lines;
 use super::file_search::{is_binary_content, PatternMatcher};
 use super::integrate::load_change;
 use super::log::{
-    format_time, hex_prefix, io_err, open_index, prefix, print, warn_unreadable_key, Listing,
-    CHANGE_PREFIX, HEX_PREFIX,
+    format_time, hex_prefix, io_err, open_index, prefix, print, print_paged, warn_unreadable_key,
+    Listing, CHANGE_PREFIX, HEX_PREFIX,
 };
 use super::tree_path;
 use super::RunContext;
@@ -41,6 +42,7 @@ use crate::error::CliError;
 use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
+use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 use crate::wc::state::Entry;
 use crate::wc::tree::{flatten, EmptyDirs};
 
@@ -139,26 +141,57 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     let names = tree_path::repo_names(repo.root(), ctx.work_dir(), &args.path)?;
     let idx = open_index(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
-    let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
-    let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
+    let mut listing =
+        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
+    let out = annotate_with_listing(
+        &repo,
+        &idx,
+        &mut listing,
+        &names,
+        args.revision.as_deref(),
+        range,
+        args.json,
+    )?;
+    if args.json {
+        print(&out)
+    } else {
+        print_paged(&out, ctx)
+    }
+}
+
+pub(crate) fn annotate_with_listing<S: ObjectStore>(
+    repo: &Repo,
+    idx: &crate::ops::OpIndex,
+    listing: &mut Listing<'_, S>,
+    names: &[Vec<u8>],
+    revision: Option<&str>,
+    range: Option<(usize, usize)>,
+    as_json: bool,
+) -> Result<String, CliError> {
+    let rev_id = resolve_revision(repo, idx, revision)?;
     let target_change = listing.change(&rev_id)?;
 
-    let Some((kind, target_blob_id)) = tree_path::lookup(&repo, &target_change.tree, &names)?
-    else {
-        return Err(CliError::PathNotFound(join_names(&names)));
+    let Some((kind, target_blob_id)) = tree_path::lookup(repo, &target_change.tree, names)? else {
+        return Err(CliError::PathNotFound(join_names(names)));
     };
+    if kind == EntryKind::Conflict {
+        return Err(CliError::PathConflicted(join_names(names)));
+    }
     if !matches!(kind, EntryKind::File | EntryKind::Executable) {
         return Err(KernelError::InvalidParams("path is not a regular file").into());
     }
 
     let target_bytes = read_file(repo.store(), &target_blob_id)?;
+    if is_binary_content(&target_bytes) {
+        return Err(CliError::BinaryFile(join_names(names)));
+    }
     let target_lines = split_lines(&target_bytes);
     let total_lines = target_lines.len();
 
     let attributed = if total_lines == 0 {
         Vec::new()
     } else {
-        blame_dag(&repo, &listing, &rev_id, &names, total_lines)?
+        blame_dag(repo, listing, &rev_id, names, total_lines)?
     };
 
     // Determine inclusive 0-based index slice from optional 1-based `-L START,END`.
@@ -201,8 +234,8 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         rows.push((idx_0.saturating_add(1), origin_id, line_bytes));
     }
 
-    let path_bytes = join_names(&names);
-    if args.json {
+    let path_bytes = join_names(names);
+    if as_json {
         let rev_hex = hex::encode(rev_id.digest());
         let path_str = bytes_to_json_str(&path_bytes);
         let content_bytes: usize = rows
@@ -235,9 +268,29 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
                 });
             });
         });
-        return print(&out);
+        return Ok(out);
     }
 
+    let presentation = listing.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
+    let change_unique = shortest_unique_prefixes(
+        rev_meta.values().map(|m| m.change_id.as_str()),
+        MIN_UNIQUE_PREFIX,
+    );
+    let rev_unique = shortest_unique_prefixes(
+        rev_meta.values().map(|m| m.revision_hex.as_str()),
+        MIN_UNIQUE_PREFIX,
+    );
+    let formatted_times: HashMap<&ObjectId, String> = rev_meta
+        .iter()
+        .map(|(id, meta)| (id, format_timestamp(meta.time, presentation.time, now_ms)))
+        .collect();
+    let max_time_width = rows
+        .iter()
+        .filter_map(|(_, origin_id, _)| formatted_times.get(origin_id).map(String::len))
+        .max()
+        .unwrap_or(0);
     let max_signer_width = rows
         .iter()
         .filter_map(|(_, origin_id, _)| rev_meta.get(origin_id).map(|m| m.signer.len()))
@@ -250,20 +303,37 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         let Some(meta) = rev_meta.get(origin_id) else {
             continue;
         };
+        let change_u = change_unique
+            .get(&meta.change_id)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let rev_u = rev_unique
+            .get(&meta.revision_hex)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let change_styled = style.format_unique_prefix(
+            prefix(&meta.change_id, CHANGE_PREFIX),
+            change_u,
+            Style::change_id_unique,
+        );
+        let rev_styled =
+            style.format_unique_prefix(&meta.revision_prefix, rev_u, Style::revision_id_unique);
+        let time_plain = formatted_times
+            .get(origin_id)
+            .map_or(meta.timestamp.as_str(), String::as_str);
+        let time_padded = format!("{time_plain:<max_time_width$}");
+        let time_styled = style.timestamp(&time_padded);
+        let signer_padded = format!("{:<max_signer_width$}", meta.signer);
+        let signer_styled = style.signer(&signer_padded);
+        let line_no_padded = format!("{line_no:>line_no_width$}");
+        let line_no_styled = style.line_number(&line_no_padded);
         let _ = writeln!(
             out,
-            "{} {} {} {:<signer_w$} {:>line_w$}: {}",
-            prefix(&meta.change_id, CHANGE_PREFIX),
-            meta.revision_prefix,
-            meta.timestamp,
-            meta.signer,
-            line_no,
+            "{change_styled} {rev_styled} {time_styled} {signer_styled} {line_no_styled}: {}",
             escape(line_bytes),
-            signer_w = max_signer_width,
-            line_w = line_no_width,
         );
     }
-    print(&out)
+    Ok(out)
 }
 
 /// Prints the verified raw bytes of a file at a revision to stdout.
@@ -273,11 +343,14 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let idx = open_index(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
-    let change = load_change(&repo, &rev_id)?;
+    let change = load_change(repo.store(), &rev_id)?;
 
     let Some((kind, target_id)) = tree_path::lookup(&repo, &change.tree, &names)? else {
         return Err(CliError::PathNotFound(join_names(&names)));
     };
+    if kind == EntryKind::Conflict {
+        return Err(CliError::PathConflicted(join_names(&names)));
+    }
     if !matches!(
         kind,
         EntryKind::File | EntryKind::Executable | EntryKind::Symlink
@@ -296,18 +369,19 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let idx = open_index(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
-    let change = load_change(&repo, &rev_id)?;
+    let change = load_change(repo.store(), &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
+    validate_path_filters(&entries, &filters)?;
 
-    let matched_paths: Vec<&[u8]> = entries
-        .keys()
-        .map(Vec::as_slice)
-        .filter(|path| matches_any_filter(path, &filters))
+    let matched_entries: Vec<(&[u8], &Entry)> = entries
+        .iter()
+        .filter(|(path, _)| matches_any_filter(path, &filters))
+        .map(|(path, entry)| (path.as_slice(), entry))
         .collect();
 
     if args.json {
         let rev_hex = hex::encode(rev_id.digest());
-        let paths_bytes: usize = matched_paths.iter().fold(0usize, |acc, p| {
+        let paths_bytes: usize = matched_entries.iter().fold(0usize, |acc, (p, _)| {
             acc.saturating_add(p.len()).saturating_add(3)
         });
         let capacity = 256usize.saturating_add(paths_bytes);
@@ -315,9 +389,17 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
             w.object(|data| {
                 data.field_str("revision", &rev_hex);
                 data.field_array("files", |arr| {
-                    for path in &matched_paths {
+                    for (path, _) in &matched_entries {
                         let path_str = bytes_to_json_str(path);
                         arr.str(&path_str);
+                    }
+                });
+                data.field_array("conflicted", |arr| {
+                    for (path, entry) in &matched_entries {
+                        if entry.kind == EntryKind::Conflict {
+                            let path_str = bytes_to_json_str(path);
+                            arr.str(&path_str);
+                        }
                     }
                 });
             });
@@ -326,8 +408,12 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let mut out = String::new();
-    for path in matched_paths {
-        let _ = writeln!(out, "{}", escape(path));
+    for (path, entry) in matched_entries {
+        if entry.kind == EntryKind::Conflict {
+            let _ = writeln!(out, "{} (conflicted)", escape(path));
+        } else {
+            let _ = writeln!(out, "{}", escape(path));
+        }
     }
     print(&out)
 }
@@ -340,19 +426,25 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let idx = open_index(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
-    let change = load_change(&repo, &rev_id)?;
+    let change = load_change(repo.store(), &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
+    validate_path_filters(&entries, &filters)?;
 
     if args.json {
         let rev_hex = hex::encode(rev_id.digest());
         let capacity = 4096usize.saturating_add(args.pattern.len());
+        let mut skipped_conflicted: Vec<&[u8]> = Vec::new();
         let out = json::try_success_stream("file search", capacity, |w| {
-            w.object(|data| {
+            w.object(|data| -> Result<(), CliError> {
                 data.field_str("revision", &rev_hex);
                 data.field_str("pattern", &args.pattern);
                 data.field_array("matches", |arr| -> Result<(), CliError> {
                     for (path, entry) in &entries {
                         if !matches_any_filter(path, &filters) {
+                            continue;
+                        }
+                        if entry.kind == EntryKind::Conflict {
+                            skipped_conflicted.push(path.as_slice());
                             continue;
                         }
                         if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
@@ -376,15 +468,33 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
                         }
                     }
                     Ok(())
-                })
+                })?;
+                data.field_array("skipped_conflicted", |arr| {
+                    for path in &skipped_conflicted {
+                        let path_str = bytes_to_json_str(path);
+                        arr.str(&path_str);
+                    }
+                });
+                Ok(())
             })
         })?;
+        for path in &skipped_conflicted {
+            eprintln!(
+                "ord: warning: skipping conflicted path {}; run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
+                escape(path)
+            );
+        }
         return print(&out);
     }
 
     let mut matches: Vec<(Vec<u8>, usize, Vec<u8>)> = Vec::new();
+    let mut skipped_conflicted: Vec<&[u8]> = Vec::new();
     for (path, entry) in &entries {
         if !matches_any_filter(path, &filters) {
+            continue;
+        }
+        if entry.kind == EntryKind::Conflict {
+            skipped_conflicted.push(path.as_slice());
             continue;
         }
         if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
@@ -401,11 +511,24 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
 
+    for path in &skipped_conflicted {
+        eprintln!(
+            "ord: warning: skipping conflicted path {}; run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
+            escape(path)
+        );
+    }
+    let style = ctx.presentation().style();
     let mut out = String::new();
     for (path, line_no, line) in &matches {
-        let _ = writeln!(out, "{}:{}:{}", escape(path), line_no, escape(line));
+        let _ = writeln!(
+            out,
+            "{}:{}:{}",
+            style.path(&escape(path)),
+            style.line_number(&line_no.to_string()),
+            escape(line)
+        );
     }
-    print(&out)
+    print_paged(&out, ctx)
 }
 
 struct RevisionMeta {
@@ -425,9 +548,9 @@ struct BlameNode {
 /// Walks the revision DAG in reverse topological order (children before parents)
 /// to attribute every line `0..line_count` of `names` at `target_rev` to the
 /// revision that introduced it.
-fn blame_dag(
+fn blame_dag<S: ObjectStore>(
     repo: &Repo,
-    listing: &Listing<'_>,
+    listing: &Listing<'_, S>,
     target_rev: &ObjectId,
     names: &[Vec<u8>],
     line_count: usize,
@@ -450,18 +573,12 @@ fn blame_dag(
         if !matches!(kind, EntryKind::File | EntryKind::Executable) {
             continue;
         }
-        let mut valid_parents = Vec::new();
-        for parent_id in &change.parents {
-            let parent_change = listing.change(parent_id)?;
-            if let Some((p_kind, _)) = tree_path::lookup(repo, &parent_change.tree, names)? {
-                if matches!(p_kind, EntryKind::File | EntryKind::Executable) {
-                    valid_parents.push(parent_id.clone());
-                    let deg = in_degree.entry(parent_id.clone()).or_insert(0);
-                    *deg = deg.saturating_add(1);
-                    if seen.insert(parent_id.clone()) {
-                        discover_queue.push_back(parent_id.clone());
-                    }
-                }
+        let valid_parents = resolve_file_parents(repo, listing, &rev_id, &change.parents, names)?;
+        for parent_id in &valid_parents {
+            let deg = in_degree.entry(parent_id.clone()).or_insert(0);
+            *deg = deg.saturating_add(1);
+            if seen.insert(parent_id.clone()) {
+                discover_queue.push_back(parent_id.clone());
             }
         }
         in_degree.entry(rev_id.clone()).or_insert(0);
@@ -546,9 +663,15 @@ fn blame_dag(
                 let Some(child_bytes) = blob_cache.get(&node.blob_id) else {
                     continue;
                 };
+                if is_binary_content(child_bytes) {
+                    break;
+                }
                 let Some(parent_bytes) = blob_cache.get(&p_node.blob_id) else {
                     continue;
                 };
+                if is_binary_content(parent_bytes) {
+                    continue;
+                }
                 let parent_lines = split_lines(parent_bytes);
                 let child_lines = split_lines(child_bytes);
                 let matched = match_lines(&parent_lines, &child_lines);
@@ -586,6 +709,49 @@ fn blame_dag(
     Ok(blame)
 }
 
+/// Resolves the nearest ancestor revisions where `names` is a regular or
+/// executable file, bridging transparently through `EntryKind::Conflict`
+/// ancestors while deduplicating parent edges.
+fn resolve_file_parents<S: ObjectStore>(
+    repo: &Repo,
+    listing: &Listing<'_, S>,
+    child_rev: &ObjectId,
+    direct_parents: &[ObjectId],
+    names: &[Vec<u8>],
+) -> Result<Vec<ObjectId>, CliError> {
+    let mut valid_parents = Vec::new();
+    let mut added_parents: HashSet<ObjectId> = HashSet::new();
+    let mut visited_conflicts: HashSet<ObjectId> = HashSet::new();
+    let mut queue: VecDeque<ObjectId> = direct_parents.iter().cloned().collect();
+
+    while let Some(cand_id) = queue.pop_front() {
+        if &cand_id == child_rev {
+            continue;
+        }
+        let cand_change = listing.change(&cand_id)?;
+        let Some((p_kind, _)) = tree_path::lookup(repo, &cand_change.tree, names)? else {
+            continue;
+        };
+        match p_kind {
+            EntryKind::File | EntryKind::Executable => {
+                if added_parents.insert(cand_id.clone()) {
+                    valid_parents.push(cand_id);
+                }
+            }
+            EntryKind::Conflict => {
+                if visited_conflicts.insert(cand_id) {
+                    for gp in &cand_change.parents {
+                        queue.push_back(gp.clone());
+                    }
+                }
+            }
+            EntryKind::Directory | EntryKind::Symlink | EntryKind::Submodule => {}
+        }
+    }
+
+    Ok(valid_parents)
+}
+
 fn resolve_revision(
     repo: &Repo,
     idx: &crate::ops::OpIndex,
@@ -616,15 +782,29 @@ fn normalize_path_filters(
         .collect()
 }
 
+fn matches_filter(path: &[u8], prefix: &[u8]) -> bool {
+    prefix.is_empty()
+        || path == prefix
+        || (path.starts_with(prefix) && path.get(prefix.len()) == Some(&b'/'))
+}
+
 fn matches_any_filter(path: &[u8], filters: &[Vec<u8>]) -> bool {
     if filters.is_empty() {
         return true;
     }
-    filters.iter().any(|prefix| {
-        prefix.is_empty()
-            || path == prefix.as_slice()
-            || (path.starts_with(prefix) && path.get(prefix.len()) == Some(&b'/'))
-    })
+    filters.iter().any(|prefix| matches_filter(path, prefix))
+}
+
+fn validate_path_filters(
+    entries: &BTreeMap<Vec<u8>, Entry>,
+    filters: &[Vec<u8>],
+) -> Result<(), CliError> {
+    for filter in filters {
+        if !filter.is_empty() && !entries.keys().any(|path| matches_filter(path, filter)) {
+            return Err(CliError::PathNotFound(filter.clone()));
+        }
+    }
+    Ok(())
 }
 
 fn join_names(names: &[Vec<u8>]) -> Vec<u8> {

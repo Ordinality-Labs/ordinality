@@ -38,6 +38,8 @@ fn sample() -> Config {
         case_insensitive: false,
         normalization: Normalization::None,
         max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+        git_provenance_trailers: DEFAULT_GIT_PROVENANCE_TRAILERS,
+        mergetool: None,
         pre_save_hook: None,
         git_pre_commit_hook: false,
     }
@@ -90,7 +92,7 @@ fn config_text_is_exact_and_round_trips() {
         format!(
             "format = 1\nrepository = {}\nhash = sha384\nprofile = default\n\
              case_insensitive = false\nnormalization = none\n\
-             max_new_file_size = 1048576\n",
+             max_new_file_size = 1048576\ngit_provenance_trailers = false\n",
             "ab".repeat(16)
         )
     );
@@ -101,9 +103,33 @@ fn config_text_is_exact_and_round_trips() {
         case_insensitive: true,
         normalization: Normalization::Canonical,
         max_new_file_size: 0,
+        git_provenance_trailers: true,
         ..sample()
     };
     assert_eq!(Config::parse(strict.render().as_bytes()).unwrap(), strict);
+    // Configs written before git_provenance_trailers existed default to false.
+    let legacy = format!(
+        "format = 1\nrepository = {}\nhash = sha384\nprofile = default\n\
+         case_insensitive = false\nnormalization = none\n\
+         max_new_file_size = 1048576\n",
+        "ab".repeat(16)
+    );
+    assert_eq!(Config::parse(legacy.as_bytes()).unwrap(), sample());
+    let with_tool = Config {
+        mergetool: Some("meld".to_owned()),
+        ..sample()
+    };
+    assert!(with_tool.render().ends_with("mergetool = meld\n"));
+    assert_eq!(
+        Config::parse(with_tool.render().as_bytes()).unwrap(),
+        with_tool
+    );
+    let bad_tool = format!("{}mergetool = invalid_tool\n", sample().render());
+    assert!(is_config_error(
+        Config::parse(bad_tool.as_bytes()),
+        "mergetool",
+        "invalid_tool"
+    ));
 }
 
 #[test]

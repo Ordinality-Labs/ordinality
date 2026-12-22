@@ -24,44 +24,12 @@ name = "aws-lc-sys"
 version = "0.47.0"
 
 [[package]]
-name = "anstream"
-version = "1.0.1"
-kind = "registry"
-checksum = "85c097ce94629611e0a15ef1078a2fe2ce3b4a0f4b44708e85eeb09dd5f188eb"
-license = "MIT OR Apache-2.0"
-features = ["auto", "default", "wincon"]
-
-[[package]]
 name = "anstyle"
 version = "1.0.15"
 kind = "registry"
 checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 license = "MIT OR Apache-2.0"
 features = ["default", "std"]
-
-[[package]]
-name = "anstyle-parse"
-version = "1.0.1"
-kind = "registry"
-checksum = "a0571a23d2188b4aae7adc1df454cc81d6232cf37674fa717ac119f6c74d0dc1"
-license = "MIT OR Apache-2.0"
-features = ["default", "utf8"]
-
-[[package]]
-name = "anstyle-query"
-version = "1.1.6"
-kind = "registry"
-checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
-license = "MIT OR Apache-2.0"
-features = []
-
-[[package]]
-name = "anstyle-wincon"
-version = "3.0.12"
-kind = "registry"
-checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
-license = "MIT OR Apache-2.0"
-features = []
 
 [[package]]
 name = "async-trait"
@@ -173,7 +141,7 @@ version = "4.6.10"
 kind = "registry"
 checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 license = "MIT OR Apache-2.0"
-features = ["color", "default", "derive", "error-context", "help", "std", "suggestions", "usage"]
+features = ["derive", "error-context", "help", "std", "usage"]
 
 [[package]]
 name = "clap_builder"
@@ -181,7 +149,7 @@ version = "4.6.10"
 kind = "registry"
 checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 license = "MIT OR Apache-2.0"
-features = ["color", "error-context", "help", "std", "suggestions", "usage"]
+features = ["error-context", "help", "std", "usage"]
 
 [[package]]
 name = "clap_derive"
@@ -213,14 +181,6 @@ version = "0.5.4"
 kind = "registry"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 license = "Apache-2.0 OR MIT"
-features = []
-
-[[package]]
-name = "colorchoice"
-version = "1.0.6"
-kind = "registry"
-checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
-license = "MIT OR Apache-2.0"
 features = []
 
 [[package]]
@@ -456,14 +416,6 @@ license = "MIT OR Apache-2.0"
 features = []
 
 [[package]]
-name = "is_terminal_polyfill"
-version = "1.70.2"
-kind = "registry"
-checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
-license = "MIT OR Apache-2.0"
-features = ["default"]
-
-[[package]]
 name = "itoa"
 version = "1.0.19"
 kind = "registry"
@@ -528,6 +480,14 @@ license = "MIT OR Apache-2.0"
 features = []
 
 [[package]]
+name = "lz4_flex"
+version = "0.14.2"
+kind = "registry"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
+license = "MIT"
+features = ["alloc", "checked-decode", "safe-decode", "safe-encode", "std"]
+
+[[package]]
 name = "md-5"
 version = "0.11.0"
 kind = "registry"
@@ -590,14 +550,6 @@ kind = "registry"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 license = "MIT OR Apache-2.0"
 features = ["alloc", "race", "std"]
-
-[[package]]
-name = "once_cell_polyfill"
-version = "1.70.2"
-kind = "registry"
-checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
-license = "MIT OR Apache-2.0"
-features = ["default"]
 
 [[package]]
 name = "openssl"
@@ -746,7 +698,7 @@ name = "pqvcs-cli"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "fault-injection", "hosted-client", "mldsa-context", "test-utils"]
+features = ["default", "fault-injection", "hosted-client", "mldsa-context"]
 
 [[package]]
 name = "pqvcs-dev-feature-unify"
@@ -802,7 +754,7 @@ name = "pqvcs-kernel"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "mldsa-context", "test-utils"]
+features = ["default", "mldsa-context"]
 
 [[package]]
 name = "pqvcs-keystore"
@@ -908,6 +860,13 @@ version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
 features = ["default", "mldsa-context"]
+
+[[package]]
+name = "pqvcs-test-git-shim"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
 
 [[package]]
 name = "pqvcs-wire"
@@ -1156,14 +1115,6 @@ license = "MIT/Apache-2.0"
 features = []
 
 [[package]]
-name = "strsim"
-version = "0.11.1"
-kind = "registry"
-checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
-license = "MIT"
-features = []
-
-[[package]]
 name = "syn"
 version = "2.0.119"
 kind = "registry"
@@ -1290,14 +1241,6 @@ kind = "registry"
 checksum = "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833"
 license = "(MIT OR Apache-2.0) AND Unicode-3.0"
 features = ["default", "emoji", "general-category"]
-
-[[package]]
-name = "utf8parse"
-version = "0.2.2"
-kind = "registry"
-checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
-license = "Apache-2.0 OR MIT"
-features = ["default"]
 
 [[package]]
 name = "vcpkg"
