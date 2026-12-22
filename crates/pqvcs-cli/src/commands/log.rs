@@ -21,23 +21,26 @@
 //! a signer it was not signed by, and `ord verify` is what finds that.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
 use clap::Args;
+use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitSyncRecord, Origin};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::{op_type, DelegationRecord, LocalOperationRecord, StoredRecord};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
+use super::file_diff;
 use super::log_graph::{self, GraphNode};
 use super::tree_path::{self, TreeEntry};
 use super::RunContext;
@@ -47,7 +50,9 @@ use crate::git::mapping::{self, Mapping};
 use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
-use crate::revset::{self, RevsetContext};
+use crate::revset::{self, DateBound, RevsetContext};
+use crate::wc::state::Entry;
+use crate::wc::tree::{self, EmptyDirs};
 
 /// Hex digits of a Revision, Op_ID or Key_ID prefix. Longer than the shortest
 /// prefix `ord` accepts (Requirements 11.6, 12.3), so a shown prefix resolves.
@@ -58,6 +63,10 @@ pub(crate) const CHANGE_PREFIX: usize = 8;
 pub(crate) const RUN_PREFIX: usize = 8;
 /// Largest Delegation file read. A composite Delegation is about 6 KB.
 const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
+/// Largest blob read for line-level `--stat` diffing before reporting `Bin`.
+const MAX_STAT_BLOB_BYTES: usize = 1024 * 1024;
+/// Maximum width of the `+/-` bar in `--stat` output.
+const MAX_STAT_BAR_WIDTH: usize = 20;
 
 /// Arguments of `ord log`.
 #[derive(Debug, Args)]
@@ -85,9 +94,27 @@ pub struct LogArgs {
     /// Show only revisions whose description contains TEXT.
     #[arg(long, value_name = "TEXT", conflicts_with = "ops")]
     pub grep: Option<String>,
-    /// Show only revisions whose signer or Git author contains TEXT.
-    #[arg(long, value_name = "TEXT", conflicts_with = "ops")]
+    /// Show only revisions or operations whose signer (or Git author) contains TEXT.
+    #[arg(long, value_name = "TEXT")]
     pub author: Option<String>,
+    /// With `--ops`, show only operations of this type (e.g. `rebase`, `save`, `run start`).
+    #[arg(long = "op-type", value_name = "TYPE", requires = "ops")]
+    pub op_type: Option<String>,
+    /// Show only entries at or after this UTC date/time or relative duration (e.g. `2026-12-01`, `7d`).
+    #[arg(long, value_name = "DATE")]
+    pub since: Option<String>,
+    /// Show only entries at or before this UTC date/time or relative duration.
+    #[arg(long, value_name = "DATE")]
+    pub until: Option<String>,
+    /// Show per-revision changed-file statistics.
+    #[arg(long, conflicts_with = "ops")]
+    pub stat: bool,
+    /// Show per-revision changed paths with status codes (A/M/D/C).
+    #[arg(long = "name-status", conflicts_with = "ops")]
+    pub name_status: bool,
+    /// Reverse output order (oldest first).
+    #[arg(long)]
+    pub reverse: bool,
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
@@ -101,13 +128,36 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         .iter()
         .map(|path| tree_path::repo_names(repo.root(), ctx.work_dir(), path))
         .collect::<Result<_, _>>()?;
+    let now_ms = SystemClock.now();
+    let since_ms = args
+        .since
+        .as_deref()
+        .map(|raw| {
+            Ok::<_, CliError>(revset::parse_date_spec(raw)?.to_millis(now_ms, DateBound::Start))
+        })
+        .transpose()?;
+    let until_ms = args
+        .until
+        .as_deref()
+        .map(|raw| {
+            Ok::<_, CliError>(revset::parse_date_spec(raw)?.to_millis(now_ms, DateBound::End))
+        })
+        .transpose()?;
     let idx = open_index(&repo)?;
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
     let text = if args.ops {
-        listing.operations(limit)
+        let query = OpsQuery {
+            limit,
+            op_type: args.op_type.as_deref(),
+            author: args.author.as_deref(),
+            since_ms,
+            until_ms,
+            reverse: args.reverse,
+        };
+        listing.operations(&query)
     } else {
         let query = RevisionQuery {
             limit,
@@ -116,6 +166,11 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             no_graph: args.no_graph,
             grep: args.grep.as_deref(),
             author: args.author.as_deref(),
+            since_ms,
+            until_ms,
+            stat: args.stat,
+            name_status: args.name_status,
+            reverse: args.reverse,
             paths: &paths,
         };
         listing.revisions(&query)?
@@ -130,7 +185,21 @@ struct RevisionQuery<'a> {
     no_graph: bool,
     grep: Option<&'a str>,
     author: Option<&'a str>,
+    since_ms: Option<u64>,
+    until_ms: Option<u64>,
+    stat: bool,
+    name_status: bool,
+    reverse: bool,
     paths: &'a [Vec<Vec<u8>>],
+}
+
+struct OpsQuery<'a> {
+    limit: usize,
+    op_type: Option<&'a str>,
+    author: Option<&'a str>,
+    since_ms: Option<u64>,
+    until_ms: Option<u64>,
+    reverse: bool,
 }
 
 /// Replays the Operation_Log for a listing without changing it, so it works
@@ -413,6 +482,14 @@ impl<'a> Listing<'a> {
             selected = kept;
         }
 
+        if let Some(since) = query.since_ms {
+            selected.retain(|id| changes.get(id).is_some_and(|change| change.time >= since));
+        }
+
+        if let Some(until) = query.until_ms {
+            selected.retain(|id| changes.get(id).is_some_and(|change| change.time <= until));
+        }
+
         if !query.paths.is_empty() && !selected.is_empty() {
             let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
             let mut kept = HashSet::with_capacity(selected.len());
@@ -479,6 +556,29 @@ impl<'a> Listing<'a> {
             working_copy.as_ref(),
         );
         ordered.truncate(query.limit);
+        if query.reverse {
+            ordered.reverse();
+        }
+
+        let want_details = query.stat || query.name_status;
+        let mut flat_cache: HashMap<ObjectId, BTreeMap<Vec<u8>, Entry>> = HashMap::new();
+        let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        if want_details {
+            for id in &ordered {
+                let Some(change) = changes.get(id).cloned() else {
+                    continue;
+                };
+                let details = revision_file_details(
+                    self.repo,
+                    &change,
+                    &mut changes,
+                    &mut flat_cache,
+                    query.name_status,
+                    query.stat,
+                )?;
+                details_map.insert(id.clone(), details);
+            }
+        }
 
         if query.no_graph {
             let mut out = String::new();
@@ -493,6 +593,11 @@ impl<'a> Listing<'a> {
                 };
                 let row = self.revision_row(id, change);
                 let _ = writeln!(out, "{marker} {row}");
+                if let Some(details) = details_map.get(id) {
+                    for line in details {
+                        let _ = writeln!(out, "  {line}");
+                    }
+                }
             }
             return Ok(out);
         }
@@ -512,6 +617,22 @@ impl<'a> Listing<'a> {
         }
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
+        let mut effective_children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+        if query.reverse {
+            for id in &ordered {
+                if let Some(ps) = effective_parents.get(id) {
+                    for p in ps {
+                        if displayed_set.contains(p) {
+                            effective_children
+                                .entry(p.clone())
+                                .or_default()
+                                .push(id.clone());
+                        }
+                    }
+                }
+            }
+        }
+
         let mut nodes = Vec::with_capacity(ordered.len());
         for id in &ordered {
             let Some(change) = changes.get(id) else {
@@ -520,28 +641,66 @@ impl<'a> Listing<'a> {
             let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
             let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
             let row = self.revision_row_with_branches(id, change, branches, tags);
-            let parents = effective_parents.get(id).map_or_else(Vec::new, |ps| {
-                ps.iter()
-                    .filter(|p| displayed_set.contains(*p))
-                    .cloned()
-                    .collect()
-            });
+            let parents = if query.reverse {
+                effective_children.get(id).cloned().unwrap_or_default()
+            } else {
+                effective_parents.get(id).map_or_else(Vec::new, |ps| {
+                    ps.iter()
+                        .filter(|p| displayed_set.contains(*p))
+                        .cloned()
+                        .collect()
+                })
+            };
+            let details = details_map.remove(id).unwrap_or_default();
             nodes.push(GraphNode {
                 id: id.clone(),
                 parents,
                 is_working_copy: working_copy.as_ref() == Some(id),
                 row,
+                details,
             });
         }
         Ok(log_graph::render(&nodes))
     }
 
-    /// Every Operation, newest first, at most `limit`.
-    fn operations(&mut self, limit: usize) -> String {
-        let mut out = String::new();
-        for op in self.idx.ops().iter().rev().take(limit) {
+    /// Matching Operations, newest first (or oldest first with `--reverse`),
+    /// at most `query.limit`.
+    fn operations(&mut self, query: &OpsQuery<'_>) -> String {
+        let want_op_type = query.op_type.map(normalize_op_type);
+        let author_needle = query.author.map(str::to_lowercase);
+        let mut rows: Vec<String> = Vec::new();
+        for op in self.idx.ops().iter().rev() {
+            if rows.len() >= query.limit {
+                break;
+            }
+            let op_type_label = type_name(op.op_type);
+            if let Some(ref want) = want_op_type {
+                if normalize_op_type(&op_type_label) != *want {
+                    continue;
+                }
+            }
             let time = self.time(op);
+            if let Some(since) = query.since_ms {
+                if time < since {
+                    continue;
+                }
+            }
+            if let Some(until) = query.until_ms {
+                if time > until {
+                    continue;
+                }
+            }
             let signer = self.signer(op);
+            if let Some(ref needle) = author_needle {
+                let signer_matches = signer.to_lowercase().contains(needle);
+                let run_matches = op
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| hex::encode(run).contains(needle));
+                if !signer_matches && !run_matches {
+                    continue;
+                }
+            }
             let git = self
                 .git_operations
                 .get(&op.position)
@@ -549,16 +708,22 @@ impl<'a> Listing<'a> {
                     format!("  {}", render_git_operation(op.op_type, info))
                 });
             let undone = if op.undone { "  (undone)" } else { "" };
-            let _ = writeln!(
-                out,
+            rows.push(format!(
                 "{}  {}  {:<10}  {}{}{}",
                 hex_prefix(op.op_id.digest(), HEX_PREFIX),
                 format_time(time),
-                type_name(op.op_type),
+                op_type_label,
                 signer,
                 git,
                 undone
-            );
+            ));
+        }
+        if query.reverse {
+            rows.reverse();
+        }
+        let mut out = String::new();
+        for row in rows {
+            let _ = writeln!(out, "{row}");
         }
         out
     }
@@ -722,6 +887,292 @@ impl RevsetContext for Listing<'_> {
         }
         Ok(fields)
     }
+
+    fn is_mine(&mut self, id: &ObjectId) -> Result<bool, CliError> {
+        let Some(op) = self.idx.creator(id) else {
+            return Ok(false);
+        };
+        Ok(op.run.is_none() && self.you.as_ref() == Some(&op.signer))
+    }
+
+    fn agent_fields(&mut self, id: &ObjectId) -> Result<Option<Vec<String>>, CliError> {
+        let Some(op) = self.idx.creator(id) else {
+            return Ok(None);
+        };
+        let Some(run) = op.run.clone() else {
+            return Ok(None);
+        };
+        let mut fields = vec![hex::encode(&run), self.signer(op)];
+        if let Some(workload) = self.workload(op, &run) {
+            fields.push(escape(&workload));
+        }
+        Ok(Some(fields))
+    }
+}
+
+fn normalize_op_type(raw: &str) -> String {
+    raw.trim()
+        .to_ascii_lowercase()
+        .replace(['_', '-'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[derive(Clone, Copy)]
+enum ChangeStatus {
+    Added,
+    Modified,
+    Deleted,
+    Conflicted,
+}
+
+impl ChangeStatus {
+    fn code(self) -> char {
+        match self {
+            Self::Added => 'A',
+            Self::Modified => 'M',
+            Self::Deleted => 'D',
+            Self::Conflicted => 'C',
+        }
+    }
+}
+
+enum StatCounts {
+    Text { insertions: usize, deletions: usize },
+    Binary,
+}
+
+fn cached_flatten_tree(
+    repo: &Repo,
+    tree_id: &ObjectId,
+    cache: &mut HashMap<ObjectId, BTreeMap<Vec<u8>, Entry>>,
+) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
+    if let Some(flat) = cache.get(tree_id) {
+        return Ok(flat.clone());
+    }
+    let bytes = repo.store().get(tree_id)?;
+    let tree = Tree::decode(&bytes).map_err(KernelError::from)?;
+    let mut flat = BTreeMap::new();
+    tree::flatten(repo.store(), &tree, &mut flat, None, EmptyDirs::Omit)?;
+    cache.insert(tree_id.clone(), flat.clone());
+    Ok(flat)
+}
+
+fn read_text_lines(repo: &Repo, entry: Option<&Entry>) -> Result<Option<Vec<Vec<u8>>>, CliError> {
+    let Some(entry) = entry else {
+        return Ok(Some(Vec::new()));
+    };
+    if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
+        return Ok(None);
+    }
+    let bytes = read_file(repo.store(), &entry.target)?;
+    if bytes.len() > MAX_STAT_BLOB_BYTES
+        || bytes.contains(&0)
+        || std::str::from_utf8(&bytes).is_err()
+    {
+        return Ok(None);
+    }
+    if bytes.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let lines = bytes
+        .split_inclusive(|&b| b == b'\n')
+        .map(<[u8]>::to_vec)
+        .collect();
+    Ok(Some(lines))
+}
+
+fn compute_stat_counts(
+    repo: &Repo,
+    before: Option<&Entry>,
+    after: Option<&Entry>,
+) -> Result<StatCounts, CliError> {
+    let Some(old_lines) = read_text_lines(repo, before)? else {
+        return Ok(StatCounts::Binary);
+    };
+    let Some(new_lines) = read_text_lines(repo, after)? else {
+        return Ok(StatCounts::Binary);
+    };
+    let old_refs: Vec<&[u8]> = old_lines.iter().map(Vec::as_slice).collect();
+    let new_refs: Vec<&[u8]> = new_lines.iter().map(Vec::as_slice).collect();
+    let matched = file_diff::match_lines(&old_refs, &new_refs).len();
+    let deletions = old_refs.len().saturating_sub(matched);
+    let insertions = new_refs.len().saturating_sub(matched);
+    Ok(StatCounts::Text {
+        insertions,
+        deletions,
+    })
+}
+
+fn format_stat_bar(insertions: usize, deletions: usize) -> String {
+    let total = insertions.saturating_add(deletions);
+    if total == 0 {
+        return String::new();
+    }
+    let (plus_count, minus_count) = if total <= MAX_STAT_BAR_WIDTH {
+        (insertions, deletions)
+    } else {
+        let mut plus = insertions
+            .saturating_mul(MAX_STAT_BAR_WIDTH)
+            .checked_div(total)
+            .unwrap_or(0);
+        let mut minus = deletions
+            .saturating_mul(MAX_STAT_BAR_WIDTH)
+            .checked_div(total)
+            .unwrap_or(0);
+        if insertions > 0 && plus == 0 {
+            plus = 1;
+            minus = minus.saturating_sub(1);
+        }
+        if deletions > 0 && minus == 0 {
+            minus = 1;
+            plus = plus.saturating_sub(1);
+        }
+        (plus, minus)
+    };
+    let mut bar = String::with_capacity(plus_count.saturating_add(minus_count));
+    for _ in 0..plus_count {
+        bar.push('+');
+    }
+    for _ in 0..minus_count {
+        bar.push('-');
+    }
+    bar
+}
+
+/// Computes read-only `--name-status` and/or `--stat` summary lines for `change`,
+/// comparing against its first parent (or an empty tree for root revisions).
+fn revision_file_details(
+    repo: &Repo,
+    change: &Change,
+    changes: &mut HashMap<ObjectId, Change>,
+    flat_cache: &mut HashMap<ObjectId, BTreeMap<Vec<u8>, Entry>>,
+    show_name_status: bool,
+    show_stat: bool,
+) -> Result<Vec<String>, CliError> {
+    let before = if let Some(parent_id) = change.parents.first() {
+        let parent_tree = if let Some(parent) = changes.get(parent_id) {
+            parent.tree.clone()
+        } else {
+            let bytes = repo.store().get(parent_id)?;
+            let parent = Change::decode(&bytes).map_err(KernelError::from)?;
+            let tree = parent.tree.clone();
+            changes.insert(parent_id.clone(), parent);
+            tree
+        };
+        if parent_tree == change.tree {
+            return Ok(Vec::new());
+        }
+        cached_flatten_tree(repo, &parent_tree, flat_cache)?
+    } else {
+        BTreeMap::new()
+    };
+
+    let after = cached_flatten_tree(repo, &change.tree, flat_cache)?;
+    let all_paths: BTreeSet<&[u8]> = before
+        .keys()
+        .chain(after.keys())
+        .map(Vec::as_slice)
+        .collect();
+
+    struct ChangedFile<'a> {
+        path: &'a [u8],
+        status: ChangeStatus,
+        before: Option<&'a Entry>,
+        after: Option<&'a Entry>,
+    }
+
+    let mut changed: Vec<ChangedFile<'_>> = Vec::new();
+    for path in all_paths {
+        let b = before.get(path);
+        let a = after.get(path);
+        if b == a {
+            continue;
+        }
+        let status = match (b, a) {
+            (None, Some(entry)) if entry.kind == EntryKind::Conflict => ChangeStatus::Conflicted,
+            (None, Some(_)) => ChangeStatus::Added,
+            (Some(_), None) => ChangeStatus::Deleted,
+            (Some(_), Some(entry)) if entry.kind == EntryKind::Conflict => ChangeStatus::Conflicted,
+            (Some(_), Some(_)) => ChangeStatus::Modified,
+            (None, None) => continue,
+        };
+        changed.push(ChangedFile {
+            path,
+            status,
+            before: b,
+            after: a,
+        });
+    }
+
+    if changed.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut lines = Vec::new();
+    if show_name_status {
+        for item in &changed {
+            lines.push(format!("{} {}", item.status.code(), escape(item.path)));
+        }
+    }
+
+    if show_stat {
+        let mut entries_stat: Vec<(String, StatCounts)> = Vec::with_capacity(changed.len());
+        let mut max_name_len = 0usize;
+        let mut total_ins = 0usize;
+        let mut total_del = 0usize;
+        for item in &changed {
+            let escaped = escape(item.path);
+            max_name_len = max_name_len.max(escaped.len()).min(60);
+            let counts = compute_stat_counts(repo, item.before, item.after)?;
+            if let StatCounts::Text {
+                insertions,
+                deletions,
+            } = counts
+            {
+                total_ins = total_ins.saturating_add(insertions);
+                total_del = total_del.saturating_add(deletions);
+            }
+            entries_stat.push((escaped, counts));
+        }
+        for (escaped, counts) in entries_stat {
+            match counts {
+                StatCounts::Text {
+                    insertions,
+                    deletions,
+                } => {
+                    let total = insertions.saturating_add(deletions);
+                    let bar = format_stat_bar(insertions, deletions);
+                    if bar.is_empty() {
+                        lines.push(format!("{escaped:<max_name_len$} | {total}"));
+                    } else {
+                        lines.push(format!("{escaped:<max_name_len$} | {total} {bar}"));
+                    }
+                }
+                StatCounts::Binary => {
+                    lines.push(format!("{escaped:<max_name_len$} | Bin"));
+                }
+            }
+        }
+        let file_count = changed.len();
+        let file_word = if file_count == 1 { "file" } else { "files" };
+        let ins_word = if total_ins == 1 {
+            "insertion"
+        } else {
+            "insertions"
+        };
+        let del_word = if total_del == 1 {
+            "deletion"
+        } else {
+            "deletions"
+        };
+        lines.push(format!(
+            "{file_count} {file_word} changed, {total_ins} {ins_word}(+), {total_del} {del_word}(-)"
+        ));
+    }
+
+    Ok(lines)
 }
 
 /// Finds nearest ancestors of `id` that belong to `selected`, preserving
@@ -1163,7 +1614,14 @@ mod git_tests {
         record_sync(&mut f, op_type::GIT_EXPORT, &imported_view, &exported);
 
         let mut listing = Listing::open(&f.repo, &f.idx, |_| None).unwrap();
-        let rows = listing.operations(10);
+        let rows = listing.operations(&OpsQuery {
+            limit: 10,
+            op_type: None,
+            author: None,
+            since_ms: None,
+            until_ms: None,
+            reverse: false,
+        });
         assert!(rows.contains("git import  other device"), "{rows}");
         assert!(
             rows.contains(
@@ -1209,6 +1667,11 @@ mod git_tests {
                 no_graph: true,
                 grep: None,
                 author: None,
+                since_ms: None,
+                until_ms: None,
+                stat: false,
+                name_status: false,
+                reverse: false,
                 paths: &[],
             })
             .unwrap();
@@ -1223,6 +1686,11 @@ mod git_tests {
                 no_graph: true,
                 grep: None,
                 author: Some("bad@example.invalid"),
+                since_ms: None,
+                until_ms: None,
+                stat: false,
+                name_status: false,
+                reverse: false,
                 paths: &[],
             })
             .unwrap();
@@ -1237,6 +1705,11 @@ mod git_tests {
                 no_graph: true,
                 grep: None,
                 author: None,
+                since_ms: None,
+                until_ms: None,
+                stat: false,
+                name_status: false,
+                reverse: false,
                 paths: &[],
             })
             .unwrap();
