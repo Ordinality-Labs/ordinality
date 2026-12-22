@@ -14,16 +14,16 @@ use pqvcs_hosted_store::recovery::{
     SealedJournalEntry, SealedSnapshot,
 };
 use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateSnapshot};
-use pqvcs_server_core::change_proof::sha384;
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_archive::{ArchiveObjectKind, ProofSetInput};
-use pqvcs_server_core::hosted_enrollment::{
+use pqvcs_server_error::StorageFailure;
+use pqvcs_server_foundation::storage::FenceToken;
+use pqvcs_server_hosted::hosted_archive::{ArchiveObjectKind, ProofSetInput};
+use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller, HostedScopeService};
+use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_sim::{SimArchiveOperation, SimArchiveStore};
+use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, RetentionTerms, TransferChoices,
     TransferKind,
 };
-use pqvcs_server_core::hosted_scope::{HostOutcome, HostedCaller, HostedScopeService};
-use pqvcs_server_core::storage::FenceToken;
-use pqvcs_server_sim::{SimArchiveOperation, SimArchiveStore};
 
 #[path = "support/real_proof.rs"]
 mod real_proof;
@@ -124,7 +124,7 @@ fn retain(
     fixture: &Fixture,
     id: &str,
     input: &ProofSetInput,
-) -> HostOutcome<pqvcs_server_core::hosted_archive::ArchiveReceipt> {
+) -> HostOutcome<pqvcs_server_hosted::hosted_archive::ArchiveReceipt> {
     worker
         .retain_proof_set(
             fixture.client,

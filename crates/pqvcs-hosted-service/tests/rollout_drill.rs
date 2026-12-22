@@ -8,38 +8,38 @@ use std::time::{Duration, Instant};
 
 use pqvcs_hosted_service::LifecycleWorker;
 use pqvcs_hosted_store::HostedStateStore;
-use pqvcs_server_core::change_proof::canonical_policy_digest;
-use pqvcs_server_core::config::ProfileSet;
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_archive::ProofSetInput;
-use pqvcs_server_core::hosted_enrollment::{HostedGrant, HostedScope};
-use pqvcs_server_core::hosted_exit::{
+use pqvcs_server_error::StorageFailure;
+use pqvcs_server_foundation::config::ProfileSet;
+use pqvcs_server_foundation::rec_codec::{HashAlg, SignedHeader, TypedId};
+use pqvcs_server_foundation::storage::FenceToken;
+use pqvcs_server_hosted::hosted_archive::ProofSetInput;
+use pqvcs_server_hosted::hosted_exit::{
     evaluate_exit_access, exit_deadlines, verify_export_portable, CustodyCopyLedger, ExitAccess,
     HostedCopyClass, TrustedServiceTime,
 };
-use pqvcs_server_core::hosted_incident::{
+use pqvcs_server_hosted::hosted_review::{
+    ProofIngest, QueueFilter, ServiceProjection, SharedExceptionQueue,
+};
+use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller, ScopedPolicyRelease};
+use pqvcs_server_ops::hosted_incident::{
     evaluate_promotion_control, select_recovery_strategy, DeploymentCutoverState, EvidenceState,
     HostedIncidentError, PromotionDecision, PromotionHaltReason, PromotionStage,
     RecoveryChecklistInput, RecoveryStrategy, RecoveryStrategyDecision,
 };
-use pqvcs_server_core::hosted_operations::{
+use pqvcs_server_ops::hosted_operations::{
     evaluate_saturation, summarize_availability, AlarmDetector, AlarmKind, AlarmTransition,
     CanaryKind, CanaryObservation, CanaryResult, Deployment, DetectorConfig, FairProgress,
     MetricPhase, OperationLatencyMeasurement, OperationOutcome, SampleWindow, SaturationLimits,
     SaturationMeasurement, ServiceOperation, ServiceReadiness,
 };
-use pqvcs_server_core::hosted_review::{
-    ProofIngest, QueueFilter, ServiceProjection, SharedExceptionQueue,
-};
-use pqvcs_server_core::hosted_scope::{HostOutcome, HostedCaller, ScopedPolicyRelease};
-use pqvcs_server_core::hosted_witness::WitnessRosterPin;
-use pqvcs_server_core::rec_codec::{HashAlg, SignedHeader, TypedId};
-use pqvcs_server_core::roster_transition::{
+use pqvcs_server_proofs::change_proof::canonical_policy_digest;
+use pqvcs_server_proofs::hosted_witness::WitnessRosterPin;
+use pqvcs_wire::hosted_enrollment::{HostedGrant, HostedScope};
+use pqvcs_wire::roster_transition::{
     verify_witness_roster_pin, PolicyCommitFacts, PriorAuthorityFacts, RosterEpochScope,
     RosterPolicyPin, RosterScopePins, RosterTransition, RosterTransitionCut,
     RosterTransitionVerifier, VerifiedRosterEpoch,
 };
-use pqvcs_server_core::storage::FenceToken;
 use serde_json::json;
 
 #[path = "support/exit_harness.rs"]
@@ -121,12 +121,12 @@ fn measure_operation(
         black_box(scope.encode_vec().unwrap());
     });
     let (storage_ms, _) = timed(|| {
-        black_box(pqvcs_server_core::change_proof::sha384(
+        black_box(pqvcs_server_proofs::change_proof::sha384(
             &produced().proof_bytes,
         ));
     });
     let (witness_ms, _) = timed(|| {
-        black_box(pqvcs_server_core::change_proof::sha384(
+        black_box(pqvcs_server_proofs::change_proof::sha384(
             b"m7-rollout-witness-pin",
         ));
     });
@@ -181,7 +181,7 @@ fn canary_observation(result: CanaryResult, seed: u8) -> CanaryObservation {
         result,
         correlation_id: [seed; 16],
         proof_digest: if result == CanaryResult::Pass {
-            pqvcs_server_core::change_proof::sha384(&produced().proof_bytes)
+            pqvcs_server_proofs::change_proof::sha384(&produced().proof_bytes)
         } else {
             [0; 48]
         },
@@ -301,8 +301,7 @@ fn verify_roster_rotation() -> (VerifiedRosterEpoch, WitnessRosterPin) {
     };
     let genesis = VerifiedRosterEpoch::genesis(&genesis_bytes, &pins).unwrap();
     let package =
-        pqvcs_server_core::roster_transition::SignedTransitionPackage::decode(&package_bytes)
-            .unwrap();
+        pqvcs_wire::roster_transition::SignedTransitionPackage::decode(&package_bytes).unwrap();
     let verifier = VectorVerifier {
         transition: package.transition.clone(),
         prior_policy,
@@ -423,7 +422,7 @@ fn retain_once(
     fixture: &Fixture,
     input: &ProofSetInput,
     request_text: &str,
-) -> pqvcs_server_core::hosted_archive::ArchiveReceipt {
+) -> pqvcs_server_hosted::hosted_archive::ArchiveReceipt {
     let outcome = worker
         .retain_proof_set(
             fixture.client,
@@ -445,7 +444,7 @@ fn export_once(
     fixture: &Fixture,
     proof_id: [u8; 48],
     request_text: &str,
-) -> pqvcs_server_core::hosted_archive::ExportArtifact {
+) -> pqvcs_server_hosted::hosted_archive::ExportArtifact {
     let outcome = worker
         .create_export(
             fixture.client,
@@ -1136,14 +1135,14 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
 
     // Complete the ordered recovery checklist and dual approval before a manual routing switch.
     let permit =
-        pqvcs_server_core::hosted_incident::evaluate_recovery_checklist(RecoveryChecklistInput {
+        pqvcs_server_ops::hosted_incident::evaluate_recovery_checklist(RecoveryChecklistInput {
             items: &recovery_harness::checklist(50),
             scope_digest: [72; 48],
             incident_digest: [71; 48],
             recovery_plan_digest: [73; 48],
             dual_approvals: &[
                 recovery_harness::approval(
-                    pqvcs_server_core::hosted_incident::IncidentRole::RecoveryOwner,
+                    pqvcs_server_ops::hosted_incident::IncidentRole::RecoveryOwner,
                     21,
                     [71; 48],
                     [72; 48],
@@ -1151,7 +1150,7 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
                     41,
                 ),
                 recovery_harness::approval(
-                    pqvcs_server_core::hosted_incident::IncidentRole::SecurityCustodyOwner,
+                    pqvcs_server_ops::hosted_incident::IncidentRole::SecurityCustodyOwner,
                     22,
                     [71; 48],
                     [72; 48],
@@ -1233,7 +1232,7 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
     };
-    let digest = |bytes: &[u8]| hex(&pqvcs_server_core::change_proof::sha384(bytes));
+    let digest = |bytes: &[u8]| hex(&pqvcs_server_proofs::change_proof::sha384(bytes));
     let family_counts = json!({
         "enrollment": 40,
         "policy-publish": 160,
