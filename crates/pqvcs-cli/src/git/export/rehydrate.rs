@@ -1,4 +1,6 @@
-use pqvcs_kernel::git::{git_object_id, parse_commit_body, GitCommitRecord, GitObjectType};
+use std::collections::HashMap;
+
+use pqvcs_kernel::git::{git_object_id, parse_commit_body, GitCommitRecord, GitId, GitObjectType};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Change;
 use pqvcs_kernel::KernelError;
@@ -36,9 +38,12 @@ pub(crate) fn rehydrate_commits(
         checker: None,
     };
     let mut scratch = AttributeScratch::new(repo, cfg);
+    let mut written_commits: HashMap<GitId, GitId> = HashMap::new();
     for record_id in commit_records {
         let record: GitCommitRecord = load(repo, record_id)?;
-        if objects.read(&record.id, GitObjectType::Commit)?.is_some() {
+        if written_commits.contains_key(&record.id)
+            || objects.exists(&record.id, GitObjectType::Commit)?
+        {
             continue;
         }
         let parsed =
@@ -50,18 +55,29 @@ pub(crate) fn rehydrate_commits(
             ));
         }
         let mut missing_parent = None;
-        let mut first_parent_body = None;
+        let mut first_parent_git_tree = None;
         for (index, parent) in parsed.parents.iter().enumerate() {
-            match objects.read(parent, GitObjectType::Commit)? {
-                Some(body) => {
-                    if index == 0 {
-                        first_parent_body = Some(body);
+            if let Some(tree) = written_commits.get(parent) {
+                if index == 0 {
+                    first_parent_git_tree = Some(tree.clone());
+                }
+                continue;
+            }
+            if index == 0 {
+                match objects.read(parent, GitObjectType::Commit)? {
+                    Some(body) => {
+                        let parsed_parent =
+                            parse_commit_body(parent.format(), &body).map_err(KernelError::from)?;
+                        first_parent_git_tree = Some(parsed_parent.tree);
+                    }
+                    None => {
+                        missing_parent = Some(parent.clone());
+                        break;
                     }
                 }
-                None => {
-                    missing_parent = Some(parent.clone());
-                    break;
-                }
+            } else if !objects.exists(parent, GitObjectType::Commit)? {
+                missing_parent = Some(parent.clone());
+                break;
             }
         }
         if let Some(parent) = missing_parent {
@@ -84,16 +100,6 @@ pub(crate) fn rehydrate_commits(
             }
             Err(err) => return Err(err),
         };
-        let first_parent_git_tree = parsed
-            .parents
-            .first()
-            .zip(first_parent_body.as_deref())
-            .map(|(parent, body)| {
-                parse_commit_body(parent.format(), body)
-                    .map(|parsed_parent| parsed_parent.tree)
-                    .map_err(KernelError::from)
-            })
-            .transpose()?;
         let parent_sor = match change.parents.first() {
             Some(id) => match load::<Change>(repo, id) {
                 Ok(parent_change) => Some(parent_change.tree),
@@ -140,10 +146,7 @@ pub(crate) fn rehydrate_commits(
                     continue;
                 }
                 objects.writer.write(GitObjectType::Commit, &record.body)?;
-                // Reset cat-file so subsequent parent/target checks see the
-                // newly written loose commit immediately.
-                objects.reader = None;
-                objects.checker = None;
+                written_commits.insert(record.id, parsed.tree);
             }
             Err(BuildError::Missing(reason)) => {
                 warnings.push(format!(
