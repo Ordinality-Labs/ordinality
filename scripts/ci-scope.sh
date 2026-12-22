@@ -2,9 +2,10 @@
 # Path-scoping classifier shared by GitHub Actions and local Git hooks.
 # Decides whether changed files can affect Rust checks (rust), dependency /
 # build-firewall / policy checks (deps), GitHub Actions workflows/actions
-# (actions), action SHA pin validation (action_pins), or automation / hook
-# scripts (automation). Fails open when the diff cannot be read or classified
-# so a checkout or history problem never becomes a silent skipped check.
+# (actions), action SHA pin validation (action_pins), automation / hook
+# scripts (automation), or the M8 local lab harness (m8_lab). Fails open when
+# the diff cannot be read or classified so a checkout or history problem never
+# becomes a silent skipped check.
 #
 # Modes:
 #   scripts/ci-scope.sh [--mode check|codeql]
@@ -21,7 +22,7 @@
 #                                       Reads newline-delimited paths from stdin and prints
 #                                       rust=<bool>, linux_rust=<bool>, windows_rust=<bool>,
 #                                       deps=<bool>, actions=<bool>, action_pins=<bool>,
-#                                       automation=<bool>, tier=<tier>, and
+#                                       automation=<bool>, m8_lab=<bool>, tier=<tier>, and
 #                                       affected_crates=<csv> to stdout.
 set -euo pipefail
 
@@ -100,6 +101,7 @@ classify_paths() {
     actions=true
     action_pins=true
     automation=true
+    m8_lab=true
     tier=high-risk-core
     affected_crates=""
 
@@ -116,6 +118,7 @@ classify_paths() {
     actions=false
     action_pins=false
     automation=false
+    m8_lab=false
     tier=docs
     while IFS= read -r path; do
         path="${path%$'\r'}"
@@ -135,9 +138,14 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|.githooks/*|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check-cli-docs-coverage.py|scripts/check-file-size-ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/windows-shard-partition.py|.config/windows-shard-weights.json|.config/nextest.toml|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/repro.yml|.github/workflows/bencher.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml)
+            scripts/automation/*|scripts/ci-runner/*|.githooks/*|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check-cli-docs-coverage.py|scripts/check-file-size-ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/windows-shard-partition.py|.config/windows-shard-weights.json|.config/nextest.toml|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/repro.yml|.github/workflows/bencher.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml)
                 automation=true
                 path_automation=true
+                ;;
+        esac
+        case "$path" in
+            scripts/m8-lab/*)
+                m8_lab=true
                 ;;
         esac
         if [[ "$mode" == "codeql" ]]; then
@@ -242,6 +250,7 @@ classify_paths() {
         actions=true
         action_pins=true
         automation=true
+        m8_lab=true
         tier=high-risk-core
         affected_crates=""
     fi
@@ -258,11 +267,12 @@ if [[ "$classify_stdin" == true ]]; then
         actions=true
         action_pins=true
         automation=true
+        m8_lab=true
         tier=high-risk-core
         affected_crates=""
     fi
-    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\ntier=%s\naffected_crates=%s\n' \
-        "$rust" "$linux_rust" "$windows_rust" "$deps" "$actions" "$action_pins" "$automation" "$tier" "$affected_crates"
+    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ntier=%s\naffected_crates=%s\n' \
+        "$rust" "$linux_rust" "$windows_rust" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$tier" "$affected_crates"
     exit 0
 fi
 
