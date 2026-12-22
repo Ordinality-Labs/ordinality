@@ -92,7 +92,7 @@ enum Command {
     /// Inspect or update repository configuration in `.sor/config`.
     #[command(subcommand)]
     Config(ConfigCommand),
-    /// Inspect or verify a proof bundle.
+    /// Create, warrant, verify, protect, or show proof bundles.
     #[command(subcommand)]
     Proof(ProofCommand),
     /// Identify this Ordinality binary.

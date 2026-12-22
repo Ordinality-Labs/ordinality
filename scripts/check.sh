@@ -202,14 +202,65 @@ if [[ -n "${CI:-}" ]]; then
     nextest+=(--profile ci)
 fi
 
-step() {
-    local name="$1"
+step_rc() {
+    local name="$1" rc=0
     shift
     printf '\033[36m==> %s\033[0m\n' "$name"
-    if ! "$@"; then
+    if "$@"; then
+        return 0
+    else
+        rc=$?
         printf '\033[31mFAILED: %s\033[0m\n' "$name"
+        return "$rc"
+    fi
+}
+
+step() {
+    if ! step_rc "$@"; then
         exit 1
     fi
+}
+
+restore_sparse_registry_config() {
+    # Swatinem/rust-cache removes config.json from sparse registry indices.
+    # Restore it before the first Cargo command so warm caches skip fetching.
+    local cargo_home registry_index_root index_dir
+    cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+    registry_index_root="$cargo_home/registry/index"
+    if [[ -d "$registry_index_root" ]]; then
+        for index_dir in "$registry_index_root"/index.crates.io-*; do
+            if [[ -d "$index_dir/.cache" && ! -f "$index_dir/config.json" ]]; then
+                printf '{"dl":"https://static.crates.io/crates","api":"https://crates.io"}\n' > "$index_dir/config.json"
+            fi
+        done
+    fi
+}
+
+run_bg_step() {
+    local prefix="$1" rc=0
+    shift
+    if "$@" >"${prefix}.log" 2>&1; then
+        rc=0
+    else
+        rc=$?
+    fi
+    printf '%s\n' "$rc" > "${prefix}.rc"
+}
+
+flush_bg_step() {
+    local name="$1" prefix="$2" rc=1
+    printf '\033[36m==> %s\033[0m\n' "$name"
+    if [[ -f "${prefix}.log" ]]; then
+        cat "${prefix}.log"
+    fi
+    if [[ -f "${prefix}.rc" ]]; then
+        rc="$(cat "${prefix}.rc")"
+    fi
+    if [[ "$rc" -ne 0 ]]; then
+        printf '\033[31mFAILED: %s\033[0m\n' "$name"
+        return "$rc"
+    fi
+    return 0
 }
 
 run_cargo_deny() {
@@ -217,8 +268,9 @@ run_cargo_deny() {
     for attempt in 1 2 3; do
         if cargo deny --locked --all-features check; then
             return 0
+        else
+            rc=$?
         fi
-        rc=$?
         if (( attempt < 3 )); then
             printf 'cargo deny check failed (attempt %d/3, exit %d); retrying in %d seconds...\n' \
                 "$attempt" "$rc" "$((attempt * 5))" >&2
@@ -303,10 +355,10 @@ run_onramp_action_tests() {
 # exits zero for a mistyped filter that matches nothing, and older nextest
 # configurations could be told to pass empty selections; both failure modes
 # must not become silent check-script success. Output still streams live.
-step_tests() {
+step_tests_rc() {
     local name="$1" log rc total line
     shift
-    log="$(mktemp)" || exit 1
+    log="$(mktemp)" || return 1
     printf '\033[36m==> %s\033[0m\n' "$name"
     if "$@" 2>&1 | tee "$log"; then
         rc=0
@@ -326,11 +378,20 @@ step_tests() {
 
     if [[ "$rc" -ne 0 ]]; then
         printf '\033[31mFAILED: %s\033[0m\n' "$name"
-        exit "$rc"
+        return "$rc"
     fi
     if [[ "$total" -eq 0 ]]; then
         printf '\033[31mFAILED: %s (no tests passed; empty filter or skipped run)\033[0m\n' "$name"
-        exit 1
+        return 1
+    fi
+    return 0
+}
+
+step_tests() {
+    local rc=0
+    if ! step_tests_rc "$@"; then
+        rc=$?
+        exit "$rc"
     fi
 }
 
@@ -360,11 +421,57 @@ if [[ -n "$ci_build" ]]; then
 fi
 
 if [[ -n "$ci_static" ]]; then
-    step "cargo fmt --check" "$python" scripts/check_fmt.py
-    step "no #[path] attributes" "$python" scripts/check-no-path-attrs.py
-    step "file-size ratchet" "$python" scripts/check-file-size-ratchet.py
-    step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
-    step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
+    restore_sparse_registry_config
+
+    static_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+    static_tmp="$(mktemp -d "${static_tmp_base%/}/ord-ci-static-XXXXXX")"
+    pid_a=""
+    pid_b=""
+    pid_onramp_default=""
+    pid_onramp_strict=""
+    cleanup_ci_static() {
+        local pid
+        for pid in "${pid_a:-}" "${pid_b:-}" "${pid_onramp_default:-}" "${pid_onramp_strict:-}"; do
+            if [[ -n "$pid" ]]; then
+                kill "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+            fi
+        done
+        if [[ -n "${static_tmp:-}" ]]; then
+            rm -rf "$static_tmp"
+        fi
+    }
+    trap cleanup_ci_static EXIT
+
+    target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
+    step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall --no-default-features
+    firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"
+
+    # Worker A: formatting and cargo-deny policy checks (do not lock target/).
+    (
+        run_bg_step "$static_tmp/fmt" "$python" scripts/check_fmt.py
+        run_bg_step "$static_tmp/deny" run_cargo_deny
+    ) &
+    pid_a=$!
+
+    # Worker B: prebuilt firewall binary, Python suites, and experiment-2 selftest.
+    (
+        run_bg_step "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
+        run_bg_step "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py
+        run_bg_step "$static_tmp/firewall" "$firewall_bin" .
+        run_bg_step "$static_tmp/m4" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
+        run_bg_step "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
+        run_bg_step "$static_tmp/m5_m7" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
+        run_bg_step "$static_tmp/m8_lab" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+        run_bg_step "$static_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py
+        run_bg_step "$static_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
+        run_bg_step "$static_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
+        run_bg_step "$static_tmp/experiment2" bash scripts/experiment-2/selftest.sh
+    ) &
+    pid_b=$!
+
+    fg_rc=0
+    step_rc "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || fg_rc=$?
     # The default pass above already lints every workspace target. Secondary
     # feature passes only lint targets affected by each feature configuration:
     # - fault-injection,hosted-client: additive optional features on pqvcs-cli
@@ -374,19 +481,73 @@ if [[ -n "$ci_static" ]]; then
     #   in one Cargo invocation so dependency features remain unified).
     # Extend these target lists if new fault-injection, hosted-client, or
     # interim-backend binaries, crates, or integration tests are added.
-    step "cargo clippy (fault-injection, hosted-client)" cargo clippy --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection,hosted-client -- -D warnings
-    step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
-    step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
-    step "CLI user-guide documentation coverage" "$python" scripts/check-cli-docs-coverage.py
-    step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
-    step "M8 lab harness unit tests" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
-    step "artifact JSON Schema validation" "$python" -m unittest scripts/test_artifact_schemas.py
-    step "parallel rustfmt helper unit tests" "$python" -m unittest scripts/test_check_fmt.py
-    step "documentation honesty check" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
-    step_tests "cargo test (hosted-client)" cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
-    step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
-    run_onramp_action_tests
-    step "cargo deny check" run_cargo_deny
+    if [[ "$fg_rc" -eq 0 ]]; then
+        step_rc "cargo clippy (fault-injection, hosted-client)" cargo clippy --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection,hosted-client -- -D warnings || fg_rc=$?
+    fi
+    if [[ "$fg_rc" -eq 0 ]]; then
+        step_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings || fg_rc=$?
+    fi
+
+    onramp_launched=0
+    if [[ "$fg_rc" -eq 0 && "$(uname -s)" == Linux ]]; then
+        sign_bin="${PQVCS_SIGN_BIN:-}"
+        if [[ -z "$sign_bin" ]]; then
+            step_rc "cargo build (pqvcs-sign)" cargo build --locked -q -p pqvcs-sign || fg_rc=$?
+            sign_bin="${target_dir%/}/debug/pqvcs-sign"
+        fi
+        if [[ "$fg_rc" -eq 0 ]]; then
+            (
+                run_bg_step "$static_tmp/onramp_default" env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh default
+            ) &
+            pid_onramp_default=$!
+            (
+                run_bg_step "$static_tmp/onramp_strict" env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh strict
+            ) &
+            pid_onramp_strict=$!
+            onramp_launched=1
+        fi
+    fi
+
+    if [[ "$fg_rc" -eq 0 ]]; then
+        step_tests_rc "cargo test (hosted-client)" cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport || fg_rc=$?
+    fi
+
+    wait "$pid_a" || true
+    pid_a=""
+    wait "$pid_b" || true
+    pid_b=""
+    if [[ "$onramp_launched" -eq 1 ]]; then
+        wait "$pid_onramp_default" || true
+        pid_onramp_default=""
+        wait "$pid_onramp_strict" || true
+        pid_onramp_strict=""
+    fi
+
+    bg_rc=0
+    flush_bg_step "cargo fmt --check" "$static_tmp/fmt" || bg_rc=$?
+    flush_bg_step "no #[path] attributes" "$static_tmp/no_path_attrs" || bg_rc=$?
+    flush_bg_step "file-size ratchet" "$static_tmp/file_size_ratchet" || bg_rc=$?
+    flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?
+    flush_bg_step "standalone format publication conformance" "$static_tmp/m4" || bg_rc=$?
+    flush_bg_step "CLI user-guide documentation coverage" "$static_tmp/cli_docs" || bg_rc=$?
+    flush_bg_step "M5/M6 mutation, refusal, demo, and baseline corpus" "$static_tmp/m5_m7" || bg_rc=$?
+    flush_bg_step "M8 lab harness unit tests" "$static_tmp/m8_lab" || bg_rc=$?
+    flush_bg_step "artifact JSON Schema validation" "$static_tmp/artifact_schemas" || bg_rc=$?
+    flush_bg_step "parallel rustfmt helper unit tests" "$static_tmp/check_fmt_tests" || bg_rc=$?
+    flush_bg_step "documentation honesty check" "$static_tmp/doc_honesty" || bg_rc=$?
+    flush_bg_step "experiment-2 harness self-test" "$static_tmp/experiment2" || bg_rc=$?
+    if [[ "$onramp_launched" -eq 1 ]]; then
+        flush_bg_step "signing action tests (default profile)" "$static_tmp/onramp_default" || bg_rc=$?
+        flush_bg_step "signing action tests (strict profile)" "$static_tmp/onramp_strict" || bg_rc=$?
+    fi
+    flush_bg_step "cargo deny check" "$static_tmp/deny" || bg_rc=$?
+
+    if [[ "$fg_rc" -ne 0 ]]; then
+        exit "$fg_rc"
+    fi
+    if [[ "$bg_rc" -ne 0 ]]; then
+        exit "$bg_rc"
+    fi
     printf '\033[32mLinux CI static checks passed.\033[0m\n'
     exit 0
 fi
@@ -439,17 +600,7 @@ if [[ -n "$ci_shard" ]]; then
         extract_dir="$(mktemp -d "${extract_base%/}/nextest-extract-XXXXXX")"
         trap 'rm -rf "$extract_dir"' EXIT
     fi
-    # Swatinem/rust-cache removes config.json from sparse registry indices.
-    # Restore it before probing offline metadata so warm shard caches skip fetching.
-    cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-    registry_index_root="$cargo_home/registry/index"
-    if [[ -d "$registry_index_root" ]]; then
-        for index_dir in "$registry_index_root"/index.crates.io-*; do
-            if [[ -d "$index_dir/.cache" && ! -f "$index_dir/config.json" ]]; then
-                printf '{"dl":"https://static.crates.io/crates","api":"https://crates.io"}\n' > "$index_dir/config.json"
-            fi
-        done
-    fi
+    restore_sparse_registry_config
     # Offline AT-C20 firewall tests read the full locked crate graph.
     # Probe offline metadata first so warm shard caches skip fetching.
     if cargo metadata --format-version 1 --locked --all-features --offline >/dev/null 2>&1; then
