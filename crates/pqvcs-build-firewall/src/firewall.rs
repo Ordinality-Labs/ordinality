@@ -1156,27 +1156,29 @@ fn check_test_doubles(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violat
 
 fn check_server_sim(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
     let mut out = Vec::new();
-    let Some(sim) = workspace_package(metadata, "pqvcs-server-sim") else {
-        return out;
-    };
-    for package in workspace_packages(metadata) {
-        if package.name == "pqvcs-server-sim" {
+    for dev_only_name in ["pqvcs-server-sim", "pqvcs-wire-test-utils"] {
+        let Some(dev_only) = workspace_package(metadata, dev_only_name) else {
             continue;
+        };
+        for package in workspace_packages(metadata) {
+            if package.name == dev_only_name {
+                continue;
+            }
+            if reachable_normal_build(metadata, &package.id).contains(&dev_only.id) {
+                out.push(Violation::ServerSimInProduction {
+                    dependent: package.name.clone(),
+                });
+            }
         }
-        if reachable_normal_build(metadata, &package.id).contains(&sim.id) {
-            out.push(Violation::ServerSimInProduction {
-                dependent: package.name.clone(),
+        let has_release_refusal = crate_source_files(dev_only, sources).iter().any(|source| {
+            source.text.contains("not(debug_assertions)") && source.text.contains("compile_error!")
+        });
+        if !has_release_refusal {
+            out.push(Violation::MissingReleaseRefusal {
+                package: dev_only.name.clone(),
+                double: dev_only_name.to_owned(),
             });
         }
-    }
-    let has_release_refusal = crate_source_files(sim, sources).iter().any(|source| {
-        source.text.contains("not(debug_assertions)") && source.text.contains("compile_error!")
-    });
-    if !has_release_refusal {
-        out.push(Violation::MissingReleaseRefusal {
-            package: sim.name.clone(),
-            double: "pqvcs-server-sim".to_owned(),
-        });
     }
     out
 }
@@ -1756,31 +1758,33 @@ mod tests {
 
     #[test]
     fn at_c20_mutant_server_sim_release_path_is_typed_but_dev_edges_are_allowed() {
-        for (kind, expect_violation) in [(KIND_NORMAL, true), (KIND_DEV, false)] {
-            let mut metadata = fixture();
-            let sim_id = add_workspace(&mut metadata, "pqvcs-server-sim");
-            add_edge(&mut metadata, "pqvcs-sign", &sim_id, kind);
-            let violations = analyze(&metadata, &[]);
-            assert_eq!(
-                violations
-                    .iter()
-                    .any(|v| matches!(v, Violation::ServerSimInProduction { .. })),
-                expect_violation
-            );
-            if expect_violation {
-                assert_has(
-                    &violations,
-                    Violation::ServerSimInProduction {
-                        dependent: "pqvcs-sign".to_owned(),
-                    },
+        for dev_only in ["pqvcs-server-sim", "pqvcs-wire-test-utils"] {
+            for (kind, expect_violation) in [(KIND_NORMAL, true), (KIND_DEV, false)] {
+                let mut metadata = fixture();
+                let dev_id = add_workspace(&mut metadata, dev_only);
+                add_edge(&mut metadata, "pqvcs-sign", &dev_id, kind);
+                let violations = analyze(&metadata, &[]);
+                assert_eq!(
+                    violations
+                        .iter()
+                        .any(|v| matches!(v, Violation::ServerSimInProduction { .. })),
+                    expect_violation
                 );
-                assert_has(
-                    &violations,
-                    Violation::MissingReleaseRefusal {
-                        package: "pqvcs-server-sim".to_owned(),
-                        double: "pqvcs-server-sim".to_owned(),
-                    },
-                );
+                if expect_violation {
+                    assert_has(
+                        &violations,
+                        Violation::ServerSimInProduction {
+                            dependent: "pqvcs-sign".to_owned(),
+                        },
+                    );
+                    assert_has(
+                        &violations,
+                        Violation::MissingReleaseRefusal {
+                            package: dev_only.to_owned(),
+                            double: dev_only.to_owned(),
+                        },
+                    );
+                }
             }
         }
     }

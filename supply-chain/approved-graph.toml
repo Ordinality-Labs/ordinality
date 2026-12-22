@@ -926,6 +926,13 @@ license = "Apache-2.0"
 features = ["test-utils"]
 
 [[package]]
+name = "pqvcs-wire-test-utils"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 kind = "registry"

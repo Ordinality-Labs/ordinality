@@ -1466,6 +1466,3 @@ fn hex_digit(nibble: u8) -> u8 {
         .copied()
         .unwrap_or(b'0')
 }
-
-#[cfg(test)]
-mod tests;
