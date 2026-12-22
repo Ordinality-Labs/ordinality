@@ -873,4 +873,5 @@ fn write_stdout(text: &str) -> Result<(), CliError> {
 }
 
 #[cfg(test)]
+#[path = "status_tests.rs"]
 mod tests;
