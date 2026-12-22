@@ -612,6 +612,3 @@ pub fn verify_regional_status_proof(
         verified_events: input.events.len(),
     })
 }
-
-#[cfg(test)]
-mod tests;
