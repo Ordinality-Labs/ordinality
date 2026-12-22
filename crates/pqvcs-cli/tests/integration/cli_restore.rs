@@ -15,27 +15,27 @@ use pqvcs_keystore::KeyStore;
 
 use crate::common::{
     init_repo_with_snapshot as init_repo, inspect, ok_output as ok, set_case_insensitive,
-    write_work as write, Sor,
+    write_work as write, OrdHarness,
 };
 
-fn read(sor: &Sor, path: &str) -> Vec<u8> {
-    fs::read(sor.work().join(path)).unwrap()
+fn read(ord: &OrdHarness, path: &str) -> Vec<u8> {
+    fs::read(ord.work().join(path)).unwrap()
 }
 
 fn stdout(out: &Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
 }
 
-fn save(sor: &Sor, message: &str) {
-    ok(sor.run(["save", "-m", message]));
+fn save(ord: &OrdHarness, message: &str) {
+    ok(ord.run(["save", "-m", message]));
 }
 
 fn get<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
     T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
-fn saved_revisions(sor: &Sor) -> Vec<(ObjectId, Change)> {
-    inspect(sor, |repo, idx| {
+fn saved_revisions(ord: &OrdHarness) -> Vec<(ObjectId, Change)> {
+    inspect(ord, |repo, idx| {
         idx.ops()
             .iter()
             .filter(|op| op.op_type == op_type::SAVE)
@@ -56,10 +56,10 @@ fn root_target(repo: &Repo, tree_id: &ObjectId, name: &[u8]) -> Option<ObjectId>
         .map(|entry| entry.target.clone())
 }
 
-fn object_path(sor: &Sor, id: &ObjectId) -> std::path::PathBuf {
+fn object_path(ord: &OrdHarness, id: &ObjectId) -> std::path::PathBuf {
     let hex = hex::encode(id.digest());
     let (shard, rest) = hex.split_at(2);
-    sor.work()
+    ord.work()
         .join(".sor")
         .join("objects")
         .join(id.alg().name())
@@ -67,8 +67,8 @@ fn object_path(sor: &Sor, id: &ObjectId) -> std::path::PathBuf {
         .join(rest)
 }
 
-fn last_restore(sor: &Sor) -> IndexedOp {
-    inspect(sor, |_, idx| {
+fn last_restore(ord: &OrdHarness) -> IndexedOp {
+    inspect(ord, |_, idx| {
         idx.ops()
             .iter()
             .rev()
@@ -78,41 +78,41 @@ fn last_restore(sor: &Sor) -> IndexedOp {
     })
 }
 
-fn two_save_history(sor: &Sor) -> Vec<(ObjectId, Change)> {
-    init_repo(sor);
-    write(sor, "a", b"one");
-    write(sor, "b", b"one");
-    save(sor, "one");
-    write(sor, "a", b"two");
-    write(sor, "b", b"two");
-    save(sor, "two");
-    saved_revisions(sor)
+fn two_save_history(ord: &OrdHarness) -> Vec<(ObjectId, Change)> {
+    init_repo(ord);
+    write(ord, "a", b"one");
+    write(ord, "b", b"one");
+    save(ord, "one");
+    write(ord, "a", b"two");
+    write(ord, "b", b"two");
+    save(ord, "two");
+    saved_revisions(ord)
 }
 
 #[test]
 fn restore_defaults_to_parent_restores_everything_and_records_one_revision() {
-    let sor = Sor::new("restore-default-all");
-    two_save_history(&sor);
-    write(&sor, "a", b"bad");
-    write(&sor, "extra", b"extra");
-    fs::remove_file(sor.work().join("b")).unwrap();
+    let ord = OrdHarness::new("restore-default-all");
+    two_save_history(&ord);
+    write(&ord, "a", b"bad");
+    write(&ord, "extra", b"extra");
+    fs::remove_file(ord.work().join("b")).unwrap();
 
-    let target_tree = saved_revisions(&sor)[1].1.tree.clone();
-    let before = inspect(&sor, |_, idx| idx.ops().len());
-    let out = ok(sor.run(["restore"]));
+    let target_tree = saved_revisions(&ord)[1].1.tree.clone();
+    let before = inspect(&ord, |_, idx| idx.ops().len());
+    let out = ok(ord.run(["restore"]));
     assert_eq!(stdout(&out), "restored all paths\n");
-    assert_eq!(read(&sor, "a"), b"two");
-    assert_eq!(read(&sor, "b"), b"two");
-    assert!(!sor.work().join("extra").exists());
-    assert!(!sor.work().join(".sor/checkout-pending").exists());
+    assert_eq!(read(&ord, "a"), b"two");
+    assert_eq!(read(&ord, "b"), b"two");
+    assert!(!ord.work().join("extra").exists());
+    assert!(!ord.work().join(".sor/checkout-pending").exists());
 
-    let op = last_restore(&sor);
+    let op = last_restore(&ord);
     assert_eq!(op.created.len(), 1);
     assert_eq!(
-        inspect(&sor, |_, idx| idx.ops().len()),
+        inspect(&ord, |_, idx| idx.ops().len()),
         before.checked_add(2).unwrap()
     );
-    inspect(&sor, |repo, _| {
+    inspect(&ord, |repo, _| {
         let input_view: View = get(repo, op.input_view.as_ref().unwrap());
         let input_change: Change = get(repo, &input_view.working_copy);
         let restored: Change = get(repo, &op.created[0]);
@@ -128,66 +128,66 @@ fn restore_defaults_to_parent_restores_everything_and_records_one_revision() {
 
 #[test]
 fn restore_named_path_leaves_other_paths_alone() {
-    let sor = Sor::new("restore-one-path");
-    two_save_history(&sor);
-    write(&sor, "a", b"bad a");
-    write(&sor, "b", b"bad b");
-    let out = ok(sor.run(["restore", "a"]));
+    let ord = OrdHarness::new("restore-one-path");
+    two_save_history(&ord);
+    write(&ord, "a", b"bad a");
+    write(&ord, "b", b"bad b");
+    let out = ok(ord.run(["restore", "a"]));
     assert_eq!(stdout(&out), "restored a\n");
-    assert_eq!(read(&sor, "a"), b"two");
-    assert_eq!(read(&sor, "b"), b"bad b");
+    assert_eq!(read(&ord, "a"), b"two");
+    assert_eq!(read(&ord, "b"), b"bad b");
 }
 
 #[test]
 fn restore_directory_from_a_change_prefix_replaces_that_subtree() {
-    let sor = Sor::new("restore-directory-change");
-    init_repo(&sor);
-    write(&sor, "dir/a", b"one");
-    write(&sor, "dir/sub/b", b"one");
-    write(&sor, "other", b"one");
-    save(&sor, "one");
-    let first = saved_revisions(&sor)[0].clone();
-    write(&sor, "dir/a", b"two");
-    write(&sor, "dir/new", b"new");
-    write(&sor, "other", b"two");
-    save(&sor, "two");
+    let ord = OrdHarness::new("restore-directory-change");
+    init_repo(&ord);
+    write(&ord, "dir/a", b"one");
+    write(&ord, "dir/sub/b", b"one");
+    write(&ord, "other", b"one");
+    save(&ord, "one");
+    let first = saved_revisions(&ord)[0].clone();
+    write(&ord, "dir/a", b"two");
+    write(&ord, "dir/new", b"new");
+    write(&ord, "other", b"two");
+    save(&ord, "two");
 
     let prefix: String = first.1.id.render().chars().take(8).collect();
-    ok(sor.run(["restore", "--from", &prefix, "dir"]));
-    assert_eq!(read(&sor, "dir/a"), b"one");
-    assert_eq!(read(&sor, "dir/sub/b"), b"one");
-    assert!(!sor.work().join("dir/new").exists());
-    assert_eq!(read(&sor, "other"), b"two");
+    ok(ord.run(["restore", "--from", &prefix, "dir"]));
+    assert_eq!(read(&ord, "dir/a"), b"one");
+    assert_eq!(read(&ord, "dir/sub/b"), b"one");
+    assert!(!ord.work().join("dir/new").exists());
+    assert_eq!(read(&ord, "other"), b"two");
 }
 
 #[test]
 fn restore_accepts_at_at_minus_main_and_revision_digest_prefixes() {
-    let sor = Sor::new("restore-revision-syntax");
-    let saved = two_save_history(&sor);
+    let ord = OrdHarness::new("restore-revision-syntax");
+    let saved = two_save_history(&ord);
     for expr in ["@", "@-", "main"] {
-        ok(sor.run(["restore", "--from", expr, "a"]));
-        assert_eq!(read(&sor, "a"), b"two");
+        ok(ord.run(["restore", "--from", expr, "a"]));
+        assert_eq!(read(&ord, "a"), b"two");
     }
 
     let hex = hex::encode(saved[0].0.digest());
     for expr in [hex[..8].to_owned(), format!("sha384:{}", &hex[..8])] {
-        ok(sor.run(["restore", "--from", &expr, "a"]));
-        assert_eq!(read(&sor, "a"), b"one");
-        ok(sor.run(["restore", "--from", "main", "a"]));
-        assert_eq!(read(&sor, "a"), b"two");
+        ok(ord.run(["restore", "--from", &expr, "a"]));
+        assert_eq!(read(&ord, "a"), b"one");
+        ok(ord.run(["restore", "--from", "main", "a"]));
+        assert_eq!(read(&ord, "a"), b"two");
     }
 }
 
 #[test]
 fn restore_output_escapes_printed_path_names() {
-    let sor = Sor::new("restore-escaped-path");
-    init_repo(&sor);
-    write(&sor, "caf\u{e9}.txt", b"one");
-    save(&sor, "one");
-    let out = ok(sor.run(["restore", "caf\u{e9}.txt"]));
+    let ord = OrdHarness::new("restore-escaped-path");
+    init_repo(&ord);
+    write(&ord, "caf\u{e9}.txt", b"one");
+    save(&ord, "one");
+    let out = ok(ord.run(["restore", "caf\u{e9}.txt"]));
     assert_eq!(stdout(&out), "restored caf\\xc3\\xa9.txt\n");
 
-    let missing = sor.run(["restore", "line\nfeed"]);
+    let missing = ord.run(["restore", "line\nfeed"]);
     assert_eq!(missing.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&missing.stderr);
     assert!(
@@ -199,43 +199,43 @@ fn restore_output_escapes_printed_path_names() {
 
 #[test]
 fn restore_path_is_relative_to_the_command_directory() {
-    let sor = Sor::new("restore-relative-subdir");
-    init_repo(&sor);
-    write(&sor, "dir/a", b"one");
-    save(&sor, "one");
-    write(&sor, "dir/a", b"bad");
-    let cwd = sor.work().join("dir");
-    ok(sor.command_in(&cwd, ["restore", "a"]).output().unwrap());
-    assert_eq!(read(&sor, "dir/a"), b"one");
+    let ord = OrdHarness::new("restore-relative-subdir");
+    init_repo(&ord);
+    write(&ord, "dir/a", b"one");
+    save(&ord, "one");
+    write(&ord, "dir/a", b"bad");
+    let cwd = ord.work().join("dir");
+    ok(ord.command_in(&cwd, ["restore", "a"]).output().unwrap());
+    assert_eq!(read(&ord, "dir/a"), b"one");
 }
 
 #[test]
 fn restore_unknown_from_revision_is_refused_without_recording_or_checking_out() {
-    let sor = Sor::new("restore-unknown-from");
-    two_save_history(&sor);
-    let before = inspect(&sor, |_, idx| idx.ops().len());
+    let ord = OrdHarness::new("restore-unknown-from");
+    two_save_history(&ord);
+    let before = inspect(&ord, |_, idx| idx.ops().len());
 
-    let out = sor.run(["restore", "--from", "deadbeef0000", "a"]);
+    let out = ord.run(["restore", "--from", "deadbeef0000", "a"]);
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("deadbeef0000"), "stderr: {stderr}");
-    assert_eq!(inspect(&sor, |_, idx| idx.ops().len()), before);
-    assert_eq!(read(&sor, "a"), b"two");
+    assert_eq!(inspect(&ord, |_, idx| idx.ops().len()), before);
+    assert_eq!(read(&ord, "a"), b"two");
 }
 
 #[test]
 fn a_restore_checkout_failure_after_recording_reports_the_operation() {
-    let sor = Sor::new("restore-recorded-then-failed");
-    let saved = two_save_history(&sor);
-    let missing = inspect(&sor, |repo, _| {
+    let ord = OrdHarness::new("restore-recorded-then-failed");
+    let saved = two_save_history(&ord);
+    let missing = inspect(&ord, |repo, _| {
         root_target(repo, &saved[0].1.tree, b"a").unwrap()
     });
-    fs::remove_file(object_path(&sor, &missing)).unwrap();
+    fs::remove_file(object_path(&ord, &missing)).unwrap();
     let from = hex::encode(saved[0].0.digest());
     let from = &from[..12];
 
-    let out = sor.run(["restore", "--from", from, "a"]);
+    let out = ord.run(["restore", "--from", from, "a"]);
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -247,7 +247,7 @@ fn a_restore_checkout_failure_after_recording_reports_the_operation() {
         stderr.contains("run 'ord undo' to take it back"),
         "stderr: {stderr}"
     );
-    inspect(&sor, |_, idx| {
+    inspect(&ord, |_, idx| {
         assert_eq!(idx.ops().last().unwrap().op_type, op_type::RESTORE);
     });
 }
@@ -255,15 +255,15 @@ fn a_restore_checkout_failure_after_recording_reports_the_operation() {
 #[cfg(unix)]
 #[test]
 fn restore_case_ambiguity_is_refused_without_recording() {
-    let sor = Sor::new("restore-case-ambiguity");
-    init_repo(&sor);
-    write(&sor, "Notes.txt", b"upper");
-    write(&sor, "notes.txt", b"lower");
-    save(&sor, "case spellings");
-    set_case_insensitive(&sor, true);
-    let before = inspect(&sor, |_, idx| idx.ops().len());
+    let ord = OrdHarness::new("restore-case-ambiguity");
+    init_repo(&ord);
+    write(&ord, "Notes.txt", b"upper");
+    write(&ord, "notes.txt", b"lower");
+    save(&ord, "case spellings");
+    set_case_insensitive(&ord, true);
+    let before = inspect(&ord, |_, idx| idx.ops().len());
 
-    let out = sor.run(["restore", "NOTES.txt"]);
+    let out = ord.run(["restore", "NOTES.txt"]);
 
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -271,9 +271,9 @@ fn restore_case_ambiguity_is_refused_without_recording() {
         stderr.contains("pass the exact spelling"),
         "stderr: {stderr}"
     );
-    assert_eq!(inspect(&sor, |_, idx| idx.ops().len()), before);
-    assert_eq!(read(&sor, "Notes.txt"), b"upper");
-    assert_eq!(read(&sor, "notes.txt"), b"lower");
+    assert_eq!(inspect(&ord, |_, idx| idx.ops().len()), before);
+    assert_eq!(read(&ord, "Notes.txt"), b"upper");
+    assert_eq!(read(&ord, "notes.txt"), b"lower");
 }
 
 /// On an NTFS-like volume (case-insensitive, normalization-sensitive), a
@@ -281,48 +281,48 @@ fn restore_case_ambiguity_is_refused_without_recording() {
 /// beside it alone: the disk keeps the two spellings apart.
 #[test]
 fn restore_keeps_an_ignored_normalization_equivalent_sibling() {
-    let sor = Sor::new("restore-nfd-sibling");
-    init_repo(&sor);
+    let ord = OrdHarness::new("restore-nfd-sibling");
+    init_repo(&ord);
     let (nfc, nfd) = ("caf\u{e9}.txt", "cafe\u{301}.txt");
-    write(&sor, ".gitignore", format!("{nfd}\n").as_bytes());
-    write(&sor, nfc, b"saved");
-    save(&sor, "initial");
-    write(&sor, nfd, b"ignored");
-    if fs::read_dir(sor.work()).unwrap().count() < 4 || read(&sor, nfc) != b"saved" {
+    write(&ord, ".gitignore", format!("{nfd}\n").as_bytes());
+    write(&ord, nfc, b"saved");
+    save(&ord, "initial");
+    write(&ord, nfd, b"ignored");
+    if fs::read_dir(ord.work()).unwrap().count() < 4 || read(&ord, nfc) != b"saved" {
         // This disk folds the two spellings into one name.
         return;
     }
-    write(&sor, nfc, b"edited");
-    set_case_insensitive(&sor, true);
-    let config = fs::read_to_string(sor.work().join(".sor/config")).unwrap();
+    write(&ord, nfc, b"edited");
+    set_case_insensitive(&ord, true);
+    let config = fs::read_to_string(ord.work().join(".sor/config")).unwrap();
     assert!(config.contains("normalization = none"), "{config}");
 
-    let out = ok(sor.run(["restore", nfc]));
+    let out = ok(ord.run(["restore", nfc]));
 
     assert_eq!(stdout(&out), "restored caf\\xc3\\xa9.txt\n");
-    assert_eq!(read(&sor, nfc), b"saved");
-    assert_eq!(read(&sor, nfd), b"ignored");
+    assert_eq!(read(&ord, nfc), b"saved");
+    assert_eq!(read(&ord, nfd), b"ignored");
 }
 
 #[test]
 fn restore_case_alias_follows_repo_case_sensitivity() {
-    let sor = Sor::new("restore-case-alias");
-    init_repo(&sor);
-    write(&sor, "Notes.txt", b"original");
-    write(&sor, "Dir/Item.txt", b"dir-original");
-    save(&sor, "initial");
+    let ord = OrdHarness::new("restore-case-alias");
+    init_repo(&ord);
+    write(&ord, "Notes.txt", b"original");
+    write(&ord, "Dir/Item.txt", b"dir-original");
+    save(&ord, "initial");
 
-    write(&sor, "Notes.txt", b"edited");
-    write(&sor, "Dir/Item.txt", b"dir-edited");
+    write(&ord, "Notes.txt", b"edited");
+    write(&ord, "Dir/Item.txt", b"dir-edited");
 
-    set_case_insensitive(&sor, false);
-    let restore_count_before = inspect(&sor, |_, idx| {
+    set_case_insensitive(&ord, false);
+    let restore_count_before = inspect(&ord, |_, idx| {
         idx.ops()
             .iter()
             .filter(|op| op.op_type == op_type::RESTORE)
             .count()
     });
-    let out = sor.run(["restore", "notes.txt"]);
+    let out = ord.run(["restore", "notes.txt"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -330,7 +330,7 @@ fn restore_case_alias_follows_repo_case_sensitivity() {
         "stderr: {stderr}"
     );
     assert_eq!(
-        inspect(&sor, |_, idx| {
+        inspect(&ord, |_, idx| {
             idx.ops()
                 .iter()
                 .filter(|op| op.op_type == op_type::RESTORE)
@@ -338,54 +338,54 @@ fn restore_case_alias_follows_repo_case_sensitivity() {
         }),
         restore_count_before
     );
-    assert_eq!(read(&sor, "Notes.txt"), b"edited");
+    assert_eq!(read(&ord, "Notes.txt"), b"edited");
 
-    set_case_insensitive(&sor, true);
-    let out = ok(sor.run(["restore", "notes.txt"]));
+    set_case_insensitive(&ord, true);
+    let out = ok(ord.run(["restore", "notes.txt"]));
     assert_eq!(stdout(&out), "restored Notes.txt\n");
-    assert_eq!(read(&sor, "Notes.txt"), b"original");
+    assert_eq!(read(&ord, "Notes.txt"), b"original");
 
-    fs::remove_file(sor.work().join("Notes.txt")).unwrap();
-    let out = ok(sor.run(["restore", "notes.txt"]));
+    fs::remove_file(ord.work().join("Notes.txt")).unwrap();
+    let out = ok(ord.run(["restore", "notes.txt"]));
     assert_eq!(stdout(&out), "restored Notes.txt\n");
-    assert_eq!(read(&sor, "Notes.txt"), b"original");
+    assert_eq!(read(&ord, "Notes.txt"), b"original");
 
-    let out = ok(sor.run(["restore", "dir"]));
+    let out = ok(ord.run(["restore", "dir"]));
     assert_eq!(stdout(&out), "restored Dir\n");
-    assert_eq!(read(&sor, "Dir/Item.txt"), b"dir-original");
+    assert_eq!(read(&ord, "Dir/Item.txt"), b"dir-original");
 }
 
 #[cfg(windows)]
 #[test]
 fn restore_case_alias_works_on_ntfs_by_default() {
-    let sor = Sor::new("restore-ntfs-case-alias");
-    init_repo(&sor);
-    write(&sor, "Notes.txt", b"saved");
-    save(&sor, "initial");
+    let ord = OrdHarness::new("restore-ntfs-case-alias");
+    init_repo(&ord);
+    write(&ord, "Notes.txt", b"saved");
+    save(&ord, "initial");
 
-    write(&sor, "Notes.txt", b"dirty");
-    let out = ok(sor.run(["restore", "notes.txt"]));
+    write(&ord, "Notes.txt", b"dirty");
+    let out = ok(ord.run(["restore", "notes.txt"]));
     assert_eq!(stdout(&out), "restored Notes.txt\n");
-    assert_eq!(read(&sor, "Notes.txt"), b"saved");
+    assert_eq!(read(&ord, "Notes.txt"), b"saved");
 }
 
 #[test]
 fn restore_resolves_non_main_branches_and_ancestor_offsets() {
-    let sor = Sor::new("restore-non-main-branch");
-    init_repo(&sor);
-    write(&sor, "a", b"v1");
-    save(&sor, "v1");
-    write(&sor, "a", b"v2");
-    save(&sor, "v2");
-    write(&sor, "a", b"v3");
-    save(&sor, "v3");
-    let saved = saved_revisions(&sor);
+    let ord = OrdHarness::new("restore-non-main-branch");
+    init_repo(&ord);
+    write(&ord, "a", b"v1");
+    save(&ord, "v1");
+    write(&ord, "a", b"v2");
+    save(&ord, "v2");
+    write(&ord, "a", b"v3");
+    save(&ord, "v3");
+    let saved = saved_revisions(&ord);
 
     // Record a view with non-main branches (including hyphenated and parked names).
     {
-        let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
         let (mut idx, _) = OpIndex::open(&repo).unwrap();
-        let key_store = KeyStore::file(sor.key_dir());
+        let key_store = KeyStore::file(ord.key_dir());
         let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
         let current_view: View = get(&repo, idx.current_view().unwrap());
         let mut branches = current_view.branches().to_vec();
@@ -405,88 +405,88 @@ fn restore_resolves_non_main_branches_and_ancestor_offsets() {
         .unwrap();
     }
 
-    write(&sor, "a", b"dirty");
-    ok(sor.run(["restore", "--from", "topic~2", "a"]));
-    assert_eq!(read(&sor, "a"), b"v1");
+    write(&ord, "a", b"dirty");
+    ok(ord.run(["restore", "--from", "topic~2", "a"]));
+    assert_eq!(read(&ord, "a"), b"v1");
 
-    ok(sor.run(["restore", "--from", "fix-auth", "a"]));
-    assert_eq!(read(&sor, "a"), b"v2");
+    ok(ord.run(["restore", "--from", "fix-auth", "a"]));
+    assert_eq!(read(&ord, "a"), b"v2");
 
-    ok(sor.run(["restore", "--from", "parked:HEAD:1", "a"]));
-    assert_eq!(read(&sor, "a"), b"v1");
+    ok(ord.run(["restore", "--from", "parked:HEAD:1", "a"]));
+    assert_eq!(read(&ord, "a"), b"v1");
 
-    ok(sor.run(["restore", "--from", "topic", "a"]));
-    assert_eq!(read(&sor, "a"), b"v3");
+    ok(ord.run(["restore", "--from", "topic", "a"]));
+    assert_eq!(read(&ord, "a"), b"v3");
 }
 
 #[test]
 fn restore_missing_path_fails_without_recording_and_preserves_undo_target() {
-    let sor = Sor::new("restore-missing-preserves-undo");
-    two_save_history(&sor);
-    write(&sor, "a", b"edited");
-    ok(sor.run(["restore", "a"]));
-    assert_eq!(read(&sor, "a"), b"two");
+    let ord = OrdHarness::new("restore-missing-preserves-undo");
+    two_save_history(&ord);
+    write(&ord, "a", b"edited");
+    ok(ord.run(["restore", "a"]));
+    assert_eq!(read(&ord, "a"), b"two");
 
-    let undo_before = inspect(&sor, |_, idx| idx.undo_target().map(|op| op.position));
-    let ops_before = inspect(&sor, |_, idx| idx.ops().len());
+    let undo_before = inspect(&ord, |_, idx| idx.undo_target().map(|op| op.position));
+    let ops_before = inspect(&ord, |_, idx| idx.ops().len());
 
-    let out = sor.run(["restore", "does-not-exist.txt"]);
+    let out = ord.run(["restore", "does-not-exist.txt"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("path not found: does-not-exist.txt"),
         "stderr: {stderr}"
     );
-    assert_eq!(inspect(&sor, |_, idx| idx.ops().len()), ops_before);
+    assert_eq!(inspect(&ord, |_, idx| idx.ops().len()), ops_before);
     assert_eq!(
-        inspect(&sor, |_, idx| idx.undo_target().map(|op| op.position)),
+        inspect(&ord, |_, idx| idx.undo_target().map(|op| op.position)),
         undo_before
     );
 
     // `ord undo` still undoes the real `restore a` rather than a no-op restore.
-    ok(sor.run(["undo"]));
-    assert_eq!(read(&sor, "a"), b"edited");
+    ok(ord.run(["undo"]));
+    assert_eq!(read(&ord, "a"), b"edited");
 }
 
 #[test]
 fn restore_missing_path_fails_on_case_insensitive_repo_without_recording() {
-    let sor = Sor::new("restore-missing-case-insensitive");
-    two_save_history(&sor);
-    set_case_insensitive(&sor, true);
-    let ops_before = inspect(&sor, |_, idx| idx.ops().len());
+    let ord = OrdHarness::new("restore-missing-case-insensitive");
+    two_save_history(&ord);
+    set_case_insensitive(&ord, true);
+    let ops_before = inspect(&ord, |_, idx| idx.ops().len());
 
-    let out = sor.run(["restore", "missing.txt"]);
+    let out = ord.run(["restore", "missing.txt"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("path not found: missing.txt"),
         "stderr: {stderr}"
     );
-    assert_eq!(inspect(&sor, |_, idx| idx.ops().len()), ops_before);
+    assert_eq!(inspect(&ord, |_, idx| idx.ops().len()), ops_before);
 }
 
 #[test]
 fn restore_multi_path_with_missing_is_atomic() {
-    let sor = Sor::new("restore-multi-path-missing");
-    two_save_history(&sor);
-    write(&sor, "a", b"dirty");
-    let restore_count_before = inspect(&sor, |_, idx| {
+    let ord = OrdHarness::new("restore-multi-path-missing");
+    two_save_history(&ord);
+    write(&ord, "a", b"dirty");
+    let restore_count_before = inspect(&ord, |_, idx| {
         idx.ops()
             .iter()
             .filter(|op| op.op_type == op_type::RESTORE)
             .count()
     });
 
-    let out = sor.run(["restore", "a", "missing.txt"]);
+    let out = ord.run(["restore", "a", "missing.txt"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("path not found: missing.txt"),
         "stderr: {stderr}"
     );
-    assert_eq!(read(&sor, "a"), b"dirty");
+    assert_eq!(read(&ord, "a"), b"dirty");
     assert_eq!(
-        inspect(&sor, |_, idx| {
+        inspect(&ord, |_, idx| {
             idx.ops()
                 .iter()
                 .filter(|op| op.op_type == op_type::RESTORE)
@@ -498,10 +498,10 @@ fn restore_multi_path_with_missing_is_atomic() {
 
 #[test]
 fn restore_dot_restores_all_paths() {
-    let sor = Sor::new("restore-dot");
-    two_save_history(&sor);
-    write(&sor, "a", b"dirty");
-    let out = ok(sor.run(["restore", "."]));
+    let ord = OrdHarness::new("restore-dot");
+    two_save_history(&ord);
+    write(&ord, "a", b"dirty");
+    let out = ok(ord.run(["restore", "."]));
     assert_eq!(stdout(&out), "restored .\n");
-    assert_eq!(read(&sor, "a"), b"two");
+    assert_eq!(read(&ord, "a"), b"two");
 }
