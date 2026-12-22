@@ -65,6 +65,8 @@ use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, Repo};
 use crate::wc::conflict;
+#[cfg(not(target_os = "linux"))]
+use crate::wc::file_kind;
 use crate::wc::portable::{is_hfs_repository_alias, windows_name_problem, NameFolding, Problem};
 #[cfg(unix)]
 use crate::wc::state::FAST_PATH_MARGIN_NS;
@@ -1315,19 +1317,6 @@ fn set_exec(_f: &File, _exec: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether the regular file `m` has its owner execute bit.
-#[cfg(unix)]
-#[cfg_attr(target_os = "linux", allow(dead_code))]
-fn exec_bit(m: &Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    m.permissions().mode() & 0o100 != 0
-}
-
-#[cfg(not(unix))]
-fn exec_bit(_m: &Metadata) -> bool {
-    false
-}
-
 /// Whether the link `m` is a Windows directory link (or junction), which
 /// `remove_dir` removes; the link itself, never its target.
 #[cfg(windows)]
@@ -2325,7 +2314,7 @@ impl<'a> Ctx<'a> {
                 } else {
                     None
                 },
-                exec: exec_bit(&m),
+                exec: file_kind::owner_exec_bit(&m),
             }
         } else {
             Disk::Other(stat)
