@@ -5,60 +5,134 @@
 [![Reproducible build](https://github.com/danielrwhitaker/ordinality/actions/workflows/repro.yml/badge.svg?branch=main)](https://github.com/danielrwhitaker/ordinality/actions/workflows/repro.yml)
 [![License: Apache-2.0](.github/badges/license-apache-2.0.svg)](LICENSE)
 
-**Early developer preview.** Ordinality is under active development. This is a
-source-only preview for developers who want to build, inspect, and evaluate the
-implementation. It is not a numbered release, not a production-readiness claim,
-and not a compatibility promise.
+> **Early developer preview.** Ordinality is local-first preview software under
+> active development—no server, no daemon, and no production hosted service.
+> This is a source-only preview for building, inspecting, and evaluating the
+> implementation; it is not a numbered release, a production-readiness claim,
+> or a compatibility promise.
 
-Ordinality is a local-first version-control system with a signed, append-only
-operation history. Its trust kernel writes canonical objects and operations,
-signs state transitions, and verifies the resulting history offline. The
-current default signature profile combines ML-DSA-87 with ECDSA P-384 using the
-RFC 10073 composite algorithm identifier; a strict ML-DSA-87-only profile is
-also implemented. These are implementation facts, not cryptographic
-certification or compliance claims.
+Ordinality lets a team turn coding agents loose in parallel without giving up
+control of Git. It sits alongside an ordinary `.git` repository—without
+replacing GitHub, GitLab, or CI—and gives every accepted change a portable,
+offline-verifiable proof receipt: what changed, what the agent was allowed to
+touch, which rules were applied, how the merge came out, when the result was
+safely written, and where it landed in Git.
 
-Ordinality is also a Git-compatible working environment. A repository can keep
-Ordinality's signed history in `.sor` next to an ordinary Git repository in
-`.git`. The bridge imports Git-side commits and exports saved Ordinality
-revisions as ordinary Git commits, so existing Git tools, IDEs, hooks, and
-local workflows can inspect the same working copy. The default `ord` preview
-has no daemon and no server component.
+If an agent steps outside its lane, Ordinality refuses the change before the
+authoritative history or Git moves. Because Ordinality tracks each agent run
+and its before/after state as signed operations, a bad agent run can be rolled
+back in one command with `ord undo --run <run-prefix>` instead of making a
+human reconstruct it from pull requests.
 
-> The names `.sor`, `refs/sor/`, `sor-change`, and `pqvcs-*` are intentionally
-> preserved format and compatibility identifiers from before the Ordinality
-> rename. They are wire- or fixture-reserved names, not leftover branding.
+## How it works
 
-## Implemented in this preview
+```mermaid
+flowchart LR
+    A["Parallel Coding Agents<br/>(ord agent --name ...)"] --> S["Signed Operation History<br/>& Path-Scoped Checks"]
+    S -->|"In-scope change"| P["Portable Proof Bundle<br/>(ord proof create / verify)"]
+    S -->|"Out-of-scope edit"| X["Refused Before<br/>History or Git Moves"]
+    P --> G["Colocated Git Repo<br/>(.git via ord git sync)"]
+    S -.->|"Bad agent run"| U["One-Command Rollback<br/>(ord undo --run ...)"]
+    U -.-> G
+```
 
-- `ord`: local repository initialization, status, save, restore, undo,
-  undo-by-run, agent-scoped attribution, history inspection, signer inspection,
-  verification, version identification, and stable JSON output for selected
-  commands.
-- Git colocation: `ord git colocate`, import/export synchronization, drift
-  handling, parked revisions, Git commit-to-Revision mapping, and verification
-  of the signed bridge records.
-- `pqvcs-sign`: generation and use of software signing keys, artifact signing,
-  signature inspection, pinned-key verification, CI secret setup, and a
-  source-available composite GitHub Action under `actions/sign`.
-- `pqvcs-kernel`: canonical encodings, object IDs, chunking, signed records,
-  operation logs, Merkle proofs, signature verification, and byte-exact golden
-  vectors.
-- `pqvcs-bench`: a benchmark harness used during kernel development.
+## Quick terminal walkthrough
 
-The source tree also contains optional M7/M8 `pqvcs-hosted-service` service,
-adapter, and daemon binaries (`pqvcs-m8-production-service`,
-`pqvcs-m8-production-adapter`, `backup_custody`, `telemetry_server`, and
-`witness_operator`) for synthetic, local-only hosted-transport qualification.
-They are not part of the default `ord` preview or a production service;
-G1 remains closed and no external tenant data is in scope.
+The excerpt below was captured directly from a compiled `ord` binary in a
+disposable Git repository. It initializes Ordinality beside Git, runs a scoped
+coding agent, creates and verifies a portable proof bundle offline, and rolls
+back the agent run in one command:
+
+```console
+$ ord init
+initialized ord repository
+$ ord agent --name coder -- sh -c 'printf "fn add(a: i32, b: i32) -> i32 { a + b }\n" > lib.rs && ord save -m "add helper"'
+saved urnnqrypyxvknszzvwynvmxopowrvomn: add helper
+proof /tmp/ord-demo.E8U0hU/repo/.sor/objects/sha384/04/e547fd741e629f5932f8b35548281ea637ce978bc013e0e4a30e62aaf367b156dfa46d02c4636ce687663e9c8dd181
+$ printf 'release notes\n' > NOTES.md && ord proof create -m "add notes" --output notes.ocp
+proof /tmp/ord-demo.E8U0hU/repo/notes.ocp
+$ ord proof verify notes.ocp
+proof accepted
+$ ord agent list
+dc1b867b  ended   2026-12-22T00:07:23Z  2026-12-22T00:07:24Z  5 ops  local:coder
+$ ord undo --run dc1b867b --yes
+remove lib.rs
+1 path to undo: 0 revert, 1 remove, 0 restore, 0 conflict
+undid agent run dc1b867b08551005a822c134434a93e6
+```
+
+Want to see the full positive and negative path—including an out-of-scope agent
+refusal with zero Git mutations and network-isolated proof verification? Run
+the automated five-minute demo in [`scripts/m5-demo-contract.sh`](scripts/m5-demo-contract.sh)
+and follow the talk track in [`docs/m5/demand-test-kit.md`](docs/m5/demand-test-kit.md):
+
+```console
+cargo build --locked -p pqvcs-cli
+bash scripts/m5-demo-contract.sh --ord target/debug/ord
+```
+
+## How Ordinality compares
+
+Ordinality is designed to colocate with your existing Git workflow rather than
+replace Git, your forge, or your artifact-signing pipeline.
+
+| Capability | Ordinality (`ord`) | Git | Jujutsu (`jj`) | Sigstore |
+| --- | --- | --- | --- | --- |
+| **Colocates beside `.git`** | Yes (`ord init` / `ord git colocate`) without replacing GitHub, GitLab, or CI | Native `.git` repository | Yes (colocated `.jj` + `.git`) | No (artifact & identity signing, not a VCS) |
+| **Signed operation history** | Every operation is signed and append-only in the local trust kernel | Optional per-commit GPG/SSH signatures; no signed operation log | Operation log for undo, not cryptographically signed | Signs build artifacts/attestations, not VCS operations |
+| **Agent-run rollback** | Built-in per-run tracking and `ord undo --run <prefix>` | Manual `git revert` / `git reset` across commits | Operation undo (`jj op undo`), no per-agent-run scope | Not applicable |
+| **Offline proof receipts** | Portable `.ocp` bundles verified offline without repo or network access | No portable authorization/merge/durability receipt | No portable proof receipt | Online Rekor transparency log by default (offline bundles require separate setup) |
+
+## Command reference
+
+The `ord` CLI ships 19 local commands covering everyday version control,
+history editing, agent attribution, portable proofs, and Git colocation.
+
+### Repository and everyday workflow
+
+| Command | Description |
+| --- | --- |
+| `ord init` | Create an Ordinality repository in the current or target directory (colocated with Git by default, or standalone with `--no-git`). |
+| `ord status` | Show what changed in the working copy. |
+| `ord save` | Describe the current change and start a new one. |
+| `ord restore` | Take files back from another revision. |
+| `ord undo` | Take back the last operation—or an entire agent run via `ord undo --run <prefix>`—files included. |
+| `ord config` | Inspect or update repository configuration. |
+| `ord version` | Identify this Ordinality binary (supports `--json`). |
+
+### History editing and conflict resolution
+
+| Command | Description |
+| --- | --- |
+| `ord rebase` | Rebase revisions onto a new destination, preserving conflicts. |
+| `ord merge` | Merge two or more revisions into a multi-parent change. |
+| `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
+| `ord resolve` | Inspect and resolve working-copy conflicts. |
+
+### Agent control, proofs, and verification
+
+| Command | Description |
+| --- | --- |
+| `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect recorded runs (`list`, `show`). |
+| `ord proof` | Create, warrant, inspect, or offline-verify portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
+| `ord verify` | Verify the entire repository history and Git bridge records offline. |
+| `ord who` | Show this computer's device key, or who changed a path. |
+
+### Inspection and Git colocation
+
+| Command | Description |
+| --- | --- |
+| `ord log` | List revisions or signed operations. |
+| `ord file` | Inspect files at any revision without modifying the working copy (`list`, `search`, `annotate`). |
+| `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
+| `ord git` | Set up or sync a colocated Git repository (`colocate`, `sync`, `mapping`, and drift handling). |
 
 ## Important limitations
 
-- The default `ord` preview has no server, network sync, multi-user landing
-  service, or numbered release. The optional M7/M8 hosted-service binaries
-  remain synthetic/local-only qualification artifacts, not a production
-  service or release.
+- The default `ord` preview has no server, daemon, network sync, multi-user
+  landing service, or numbered release. Optional hosted-service binaries in the
+  source tree remain synthetic, local-only qualification artifacts, not a
+  production service or release.
 - The file formats are drafts and are not frozen; do not rely on forward or
   backward compatibility yet.
 - Git author and committer identities are unverified claims inside Git commit
@@ -261,8 +335,41 @@ it; use `ordinality` or the exact binary path. On native Windows, copying the
 executables into a `PATH` directory is the simple install path; the POSIX
 installer script does not apply.
 
+## Technical architecture
+
+Ordinality's trust kernel (`pqvcs-kernel`) writes canonical objects, chunked
+blobs, signed records, operation logs, and Merkle proofs, then verifies the
+resulting history offline against byte-exact golden vectors.
+
+- **Signature profiles:** The current default signature profile combines
+  ML-DSA-87 with ECDSA P-384 using the RFC 10073 composite algorithm
+  identifier; a strict ML-DSA-87-only profile is also implemented. These are
+  implementation facts, not cryptographic certification or compliance claims.
+- **Git colocation bridge:** The bridge imports Git-side commits and exports
+  saved Ordinality revisions as ordinary Git commits, keeping signed bridge
+  records verifiable alongside `.git` so existing Git tools, IDEs, hooks, and
+  local workflows inspect the same working copy.
+- **Standalone artifact signing (`pqvcs-sign`):** Generates and uses software
+  signing keys for artifact signing, signature inspection, pinned-key
+  verification, CI secret setup, and a source-available composite GitHub Action
+  under `actions/sign`.
+- **Kernel benchmarks (`pqvcs-bench`):** A benchmark harness used during kernel
+  development.
+- **Synthetic hosted-transport qualification binaries:** The source tree also
+  contains optional `pqvcs-hosted-service` service, adapter, and daemon
+  binaries (`pqvcs-m8-production-service`, `pqvcs-m8-production-adapter`,
+  `backup_custody`, `telemetry_server`, and `witness_operator`) for synthetic,
+  local-only hosted-transport qualification. They are not part of the default
+  `ord` preview or a production service, and no external tenant data is in
+  scope.
+
+> The names `.sor`, `refs/sor/`, `sor-change`, and `pqvcs-*` are intentionally
+> preserved format and compatibility identifiers from before the Ordinality
+> rename. They are wire- or fixture-reserved names, not leftover branding.
+
 ## Technical documentation
 
+- [Five-minute proof demo and demand-test kit](docs/m5/demand-test-kit.md)
 - [Local CLI user guide](docs/m2/README.md)
 - [Git colocation user guide](docs/m3/README.md)
 - [Signing CLI user guide](docs/onramp/README.md)

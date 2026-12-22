@@ -28,25 +28,13 @@ pub fn paths(prefix: &str) -> MonitorF3Paths {
     .expect("distinct monitor-f3 test paths")
 }
 
-pub fn native_digest(algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
-    let alg = match algorithm {
-        b"sha384" => &digest::SHA384,
-        b"sha512" => &digest::SHA512,
-        _ => return None,
-    };
-    Some(digest::digest(alg, bytes).as_ref().to_vec())
-}
+pub use super::encoding::native_digest;
 
 pub fn sha384(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
 }
 
-pub fn id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
+pub use super::fill_id as id;
 
 pub fn typed_id(bytes: &[u8]) -> TypedId {
     TypedId {
@@ -55,11 +43,7 @@ pub fn typed_id(bytes: &[u8]) -> TypedId {
     }
 }
 
-pub fn b(bytes: &[u8]) -> Vec<u8> {
-    let mut out = (bytes.len() as u32).to_be_bytes().to_vec();
-    out.extend_from_slice(bytes);
-    out
-}
+pub use super::b;
 
 pub fn key_id(algorithm: &[u8], public: &[u8]) -> [u8; 48] {
     sha384(&[b(algorithm), b(public)].concat())
