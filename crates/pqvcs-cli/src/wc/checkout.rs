@@ -43,10 +43,10 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, Conflict, EntryKind, Tree, View};
-use pqvcs_kernel::object::{check_object, ObjectKind};
+use pqvcs_kernel::object::ObjectKind;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
-use pqvcs_kernel::{DecodeError, KernelError};
+use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::keys::Signer;
@@ -55,7 +55,9 @@ use crate::repo::{flush_dir, Repo};
 use crate::wc::conflict;
 use crate::wc::portable::{is_hfs_repository_alias, windows_name_problem, NameFolding, Problem};
 use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
-use crate::wc::tree::{build_tree, flatten, join, EmptyDirs, TreeBudget};
+#[cfg(test)]
+use crate::wc::tree::{build_tree, flatten};
+use crate::wc::tree::{join, CachedObject, EmptyDirs, TreeBudget, TreeCache, TreePatch};
 
 /// The marker's file name in `.sor` (Requirement 9.7).
 pub const MARKER: &str = "checkout-pending";
@@ -501,16 +503,16 @@ pub fn retry_pending_report(
         .map_err(KernelError::from)?
         .working_copy;
     let tree = working_copy_tree(store, &view)?;
-    let mut ctx = Ctx::new(repo, idx, signer, old, parent, &tree, false, None)?;
-    let is_unmat = |p: &[u8]| {
-        std::iter::once(p).chain(ancestors(p)).any(|a| {
-            matches!(
-                ctx.old.records.get(a).map(|r| &r.state),
-                Some(PathState::Unmaterialized { .. })
-            )
-        })
-    };
-    ctx.to_dirs = dirs_of(ctx.from.keys().filter(|p| !is_unmat(p)));
+    let to_unmat: BTreeSet<Vec<u8>> = old
+        .records
+        .iter()
+        .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
+        .map(|(p, _)| p.clone())
+        .collect();
+    let cache = TreeCache::new(store);
+    let mut ctx = Ctx::new(
+        repo, idx, signer, old, parent, &tree, &tree, to_unmat, cache, false, None,
+    )?;
 
     let mut removed_pending: Vec<Vec<u8>> = Vec::new();
     for (path, disk_id) in pending_removals {
@@ -535,10 +537,12 @@ pub fn retry_pending_report(
     }
 
     if !removed_pending.is_empty() {
-        let mut empty_dirs: Vec<Vec<u8>> = dirs_of(removed_pending.iter())
-            .into_iter()
-            .filter(|d| !ctx.to_dirs.contains(d))
-            .collect();
+        let mut empty_dirs: Vec<Vec<u8>> = Vec::new();
+        for d in dirs_of(removed_pending.iter()) {
+            if !ctx.has_materialized_to_dir(&d)? {
+                empty_dirs.push(d);
+            }
+        }
         empty_dirs.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| b.cmp(a)));
         for dir in &empty_dirs {
             if let (Disk::Dir(_), Some(abs)) =
@@ -635,17 +639,6 @@ fn reason_of(p: Problem) -> Vec<u8> {
     p.reason().as_bytes().to_vec()
 }
 
-/// The kind of the object `id`, or `None` when its tag is no object kind
-/// this build reads (Requirement 3.4).
-fn target_kind(store: &dyn ObjectStore, id: &ObjectId) -> Result<Option<ObjectKind>, CliError> {
-    let bytes = store.get(id)?;
-    match check_object(&bytes) {
-        Ok(k) => Ok(Some(k)),
-        Err(DecodeError::UnknownRecord { .. }) => Ok(None),
-        Err(e) => Err(KernelError::from(e).into()),
-    }
-}
-
 /// Whether `set` contains `path` or any path strictly below `path`.
 fn has_at_or_below(set: &BTreeSet<Vec<u8>>, path: &[u8]) -> bool {
     if set.is_empty() {
@@ -670,7 +663,7 @@ fn has_at_or_below(set: &BTreeSet<Vec<u8>>, path: &[u8]) -> bool {
 /// that may now be materializable.
 #[allow(clippy::too_many_arguments)]
 fn plan_tree(
-    store: &dyn ObjectStore,
+    cache: &mut TreeCache<'_>,
     tree: &Tree,
     from: Option<&Tree>,
     prefix: &[u8],
@@ -711,58 +704,58 @@ fn plan_tree(
         if !revisit && had.is_some_and(|h| h.kind == e.kind && h.target == e.target) {
             continue;
         }
-        let kind = target_kind(store, &e.target)?;
-        // A submodule checkout belongs to Git: Checkout never materializes,
-        // replaces or removes it (Requirement 11.2). A non-Git_Link target is
-        // still the kind mismatch of Requirement 3.6 below.
-        if e.kind == EntryKind::Submodule && kind == Some(ObjectKind::GitLink) {
-            continue;
-        }
-        let fits = match (e.kind, kind) {
-            (_, None) => {
+        match cache.inspect_object(&e.target)? {
+            CachedObject::Other(None) => {
                 plan.unmat
                     .insert(path, (entry, state::reason::UNSUPPORTED_KIND.to_vec()));
-                continue;
             }
-            (EntryKind::Directory, Some(ObjectKind::Tree)) => {
-                let sub = Tree::decode(&store.get(&e.target)?).map_err(KernelError::from)?;
+            // A submodule checkout belongs to Git: Checkout never materializes,
+            // replaces or removes it (Requirement 11.2). A non-Git_Link target is
+            // still the kind mismatch of Requirement 3.6 below.
+            CachedObject::Other(Some(ObjectKind::GitLink)) if e.kind == EntryKind::Submodule => {}
+            CachedObject::Tree(sub) if e.kind == EntryKind::Directory => {
                 let had_sub = match had {
-                    Some(h) if h.kind == EntryKind::Directory => {
-                        Tree::decode(&store.get(&h.target)?).ok()
-                    }
+                    Some(h) if h.kind == EntryKind::Directory => cache.try_load(&h.target)?,
                     _ => None,
                 };
                 let child_in_unmat = in_unmat || prior_unmat.contains(&path);
                 plan_tree(
-                    store,
+                    cache,
                     &sub,
-                    had_sub.as_ref(),
+                    had_sub.as_deref(),
                     &path,
                     folding,
                     prior_unmat,
                     child_in_unmat,
                     plan,
                 )?;
-                continue;
             }
-            (
-                EntryKind::File | EntryKind::Executable,
-                Some(ObjectKind::Blob | ObjectKind::FileManifest),
-            )
-            | (EntryKind::Symlink, Some(ObjectKind::Blob))
-            | (EntryKind::Conflict, Some(ObjectKind::Conflict)) => true,
-            _ => false,
-        };
-        if fits {
-            plan.wanted.insert(path, entry);
-        } else {
-            plan.unmat
-                .insert(path, (entry, state::reason::KIND_MISMATCH.to_vec()));
+            CachedObject::Other(Some(kind)) => {
+                let fits = matches!(
+                    (e.kind, kind),
+                    (
+                        EntryKind::File | EntryKind::Executable,
+                        ObjectKind::Blob | ObjectKind::FileManifest
+                    ) | (EntryKind::Symlink, ObjectKind::Blob)
+                        | (EntryKind::Conflict, ObjectKind::Conflict)
+                );
+                if fits {
+                    plan.wanted.insert(path, entry);
+                } else {
+                    plan.unmat
+                        .insert(path, (entry, state::reason::KIND_MISMATCH.to_vec()));
+                }
+            }
+            CachedObject::Tree(_) => {
+                plan.unmat
+                    .insert(path, (entry, state::reason::KIND_MISMATCH.to_vec()));
+            }
         }
     }
     Ok(())
 }
 
+#[cfg(test)]
 fn load_flat(
     store: &dyn ObjectStore,
     tree: &ObjectId,
@@ -774,8 +767,13 @@ fn load_flat(
 }
 
 /// Puts `entry` at `path`, removing entries below it and leaf entries above it.
+#[cfg(test)]
 fn put_path(map: &mut BTreeMap<Vec<u8>, Entry>, path: Vec<u8>, entry: Entry) {
-    let below: Vec<Vec<u8>> = map.keys().filter(|k| is_below(k, &path)).cloned().collect();
+    let (start, end) = descendant_bounds(&path);
+    let below: Vec<Vec<u8>> = map
+        .range((Included(start), Excluded(end)))
+        .map(|(k, _)| k.clone())
+        .collect();
     for k in below {
         map.remove(&k);
     }
@@ -1306,10 +1304,14 @@ struct Ctx<'a> {
     known: HashMap<Vec<u8>, ObjectId>,
     /// The Rescue_Revisions' parent.
     parent: ObjectId,
-    /// The source Tree by path: the base of every Rescue_Revision.
-    from: BTreeMap<Vec<u8>, Entry>,
-    /// Directories of the target Tree, for Windows directory links.
-    to_dirs: BTreeSet<Vec<u8>>,
+    /// The source Tree root: the base of every Rescue_Revision.
+    from_root: ObjectId,
+    /// The target Tree root.
+    to_root: ObjectId,
+    /// Unmaterialized target prefixes excluded from target directory queries.
+    to_unmat: BTreeSet<Vec<u8>>,
+    /// Shared TreeCache for diff-scoped tree queries and incremental rescue splicing.
+    cache: TreeCache<'a>,
     /// Whether to wait and retry on access denied and sharing violations.
     retry: bool,
     report: CheckoutReport,
@@ -1350,10 +1352,12 @@ impl<'a> Ctx<'a> {
         old: WcState,
         parent: ObjectId,
         from: &ObjectId,
+        to: &ObjectId,
+        to_unmat: BTreeSet<Vec<u8>>,
+        cache: TreeCache<'a>,
         retry: bool,
         temp_nonce: Option<String>,
     ) -> Result<Self, CliError> {
-        let (_, from) = load_flat(repo.store(), from)?;
         let folding = repo.config().name_folding();
         let mut folded: HashMap<Vec<u8>, Vec<ObjectId>> = HashMap::new();
         if folding.any() {
@@ -1376,8 +1380,10 @@ impl<'a> Ctx<'a> {
             old,
             known: HashMap::new(),
             parent,
-            from,
-            to_dirs: BTreeSet::new(),
+            from_root: from.clone(),
+            to_root: to.clone(),
+            to_unmat,
+            cache,
             retry,
             report: CheckoutReport::default(),
             done: 0,
@@ -1392,6 +1398,11 @@ impl<'a> Ctx<'a> {
             #[cfg(target_os = "linux")]
             syncfs_unavailable: false,
         })
+    }
+
+    fn has_materialized_to_dir(&mut self, dir: &[u8]) -> Result<bool, CliError> {
+        self.cache
+            .has_descendant_not_under(&self.to_root, dir, EmptyDirs::Omit, &self.to_unmat)
     }
 
     fn root(&self) -> &Path {
@@ -1944,7 +1955,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// The entry a rescue records for what the disk holds at `path`.
-    fn disk_entry(&self, path: &[u8], disk: &Disk) -> Option<Entry> {
+    fn disk_entry(&mut self, path: &[u8], disk: &Disk) -> Option<Entry> {
         match disk {
             Disk::Link {
                 content: Some(id), ..
@@ -1957,11 +1968,14 @@ impl<'a> Ctx<'a> {
                 exec,
                 ..
             } => {
-                let was_exec = self
-                    .from
-                    .get(path)
-                    .is_some_and(|e| e.kind == EntryKind::Executable);
-                let kind = if *exec || (!cfg!(unix) && was_exec) {
+                let was_exec = !cfg!(unix)
+                    && self
+                        .cache
+                        .entry_at(&self.from_root, path)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|e| e.kind == EntryKind::Executable);
+                let kind = if *exec || was_exec {
                     EntryKind::Executable
                 } else {
                     EntryKind::File
@@ -2023,11 +2037,11 @@ impl<'a> Ctx<'a> {
             batch.finish()?;
             return Ok(());
         }
-        let mut tree = self.from.clone();
-        for (p, e) in &items {
-            put_path(&mut tree, p.clone(), e.clone());
-        }
-        let root = build_tree(&batch, &tree)?;
+        let patches: Vec<(Vec<u8>, TreePatch)> = items
+            .iter()
+            .map(|(p, e)| (p.clone(), TreePatch::Set(e.clone())))
+            .collect();
+        let root = self.cache.splice_into(&batch, &self.from_root, &patches)?;
         let paths: Vec<Vec<u8>> = items.iter().map(|(p, _)| p.clone()).collect();
         if let Some(mut rescued) = self.recorded_rescue(&root)? {
             batch.finish()?;
@@ -2440,7 +2454,7 @@ impl<'a> Ctx<'a> {
     /// Whether the link at `path` with target text `target` names a
     /// directory of the target Tree.
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn link_names_dir(&self, path: &[u8], target: &[u8]) -> bool {
+    fn link_names_dir(&mut self, path: &[u8], target: &[u8]) -> bool {
         if target.first().is_some_and(|b| matches!(b, b'/' | b'\\')) || target.contains(&b':') {
             return false;
         }
@@ -2466,13 +2480,20 @@ impl<'a> Ctx<'a> {
             return !target.is_empty();
         }
         let want = parts.join(&b'/');
-        if self.to_dirs.contains(&want) {
+        if self.has_materialized_to_dir(&want).unwrap_or(false) {
             return true;
         }
-        self.folding.any() && {
-            let key = self.folding.key(&want);
-            self.to_dirs.iter().any(|d| self.folding.key(d) == key)
-        }
+        self.folding.any()
+            && self
+                .cache
+                .has_folded_descendant_not_under(
+                    &self.to_root,
+                    &parts,
+                    EmptyDirs::Omit,
+                    &self.to_unmat,
+                    self.folding,
+                )
+                .unwrap_or(false)
     }
 
     /// Stages a symlink at a temporary path next to `abs` holding `target`.
@@ -2539,14 +2560,17 @@ impl<'a> Ctx<'a> {
     /// directory there that can't be read fails recovery. The root and the
     /// other target directories are cleaned as far as they can be read.
     fn cleanup_abandoned_temps(
-        &self,
+        &mut self,
         nonce: &str,
         staging: &BTreeSet<Vec<u8>>,
     ) -> Result<(), CliError> {
         let tag = format!(".sor-tmp-{nonce}-");
-        let root = self.root();
+        let root = self.root().to_path_buf();
+        let to_dirs =
+            self.cache
+                .collect_dirs_not_under(&self.to_root, EmptyDirs::Omit, &self.to_unmat)?;
         let dirs: BTreeSet<Vec<u8>> = std::iter::once(Vec::new())
-            .chain(self.to_dirs.iter().cloned())
+            .chain(to_dirs)
             .chain(staging.iter().cloned())
             .collect();
         'dirs: for dir in dirs {
@@ -3466,11 +3490,12 @@ fn run(
         .map(|(p, _)| p.clone())
         .collect();
     let parent = rescue_parent(store, idx)?;
-    let (to_root, to_all) = load_flat(store, to)?;
-    let from_root = Tree::decode(&store.get(from)?).map_err(KernelError::from)?;
+    let mut cache = TreeCache::new(store);
+    let to_root = cache.load(to)?;
+    let from_root = cache.load(from)?;
     let mut plan = Plan::default();
     plan_tree(
-        store,
+        &mut cache,
         &to_root,
         Some(&from_root),
         b"",
@@ -3479,11 +3504,8 @@ fn run(
         false,
         &mut plan,
     )?;
-    let unmat_here = |p: &[u8]| {
-        std::iter::once(p)
-            .chain(ancestors(p))
-            .any(|a| plan.unmat.contains_key(a))
-    };
+    let diff = cache.diff_trees_with(from, to, EmptyDirs::Omit)?;
+    let to_unmat: BTreeSet<Vec<u8>> = plan.unmat.keys().cloned().collect();
     let mut ctx = Ctx::new(
         repo,
         idx,
@@ -3491,46 +3513,59 @@ fn run(
         old,
         parent,
         from,
+        to,
+        to_unmat,
+        cache,
         true,
         marker_nonce.clone(),
     )?;
-    ctx.to_dirs = dirs_of(to_all.keys().filter(|p| !unmat_here(p)));
 
     // Step 1: the changes. A source leaf goes when the target has another
     // entry there that isn't written (none, or one that can't be), or when
     // it is now at or below an Unmaterialized_Path (such as a new case clash).
     // Whether the source or target Tree has a Submodule_Entry at or above a
     // path, Checkout leaves that whole path to Git (Requirement 11.2).
-    let submodule_paths: BTreeSet<Vec<u8>> = to_all
+    let mut removal_candidates: BTreeSet<Vec<u8>> = diff
         .iter()
-        .chain(ctx.from.iter())
-        .filter(|(_, entry)| entry.kind == EntryKind::Submodule)
-        .map(|(path, _)| path.clone())
-        .collect();
-    let at_submodule = |path: &[u8]| {
-        std::iter::once(path)
-            .chain(ancestors(path))
-            .any(|ancestor| submodule_paths.contains(ancestor))
-    };
-    let mut removals: Vec<Vec<u8>> = ctx
-        .from
-        .iter()
-        .filter(|(p, e)| {
-            !at_submodule(p)
-                && ctx.was_materialized(p)
-                && !plan.wanted.contains_key(*p)
-                && (to_all.get(*p) != Some(*e) || unmat_here(p))
-        })
+        .filter(|(_, d)| d.old.is_some())
         .map(|(p, _)| p.clone())
         .collect();
-    let mut writes: Vec<(Vec<u8>, Entry)> = plan
-        .wanted
-        .iter()
-        .filter(|(p, e)| {
-            !at_submodule(p) && (ctx.from.get(*p) != Some(e) || !ctx.was_materialized(p))
-        })
-        .map(|(p, e)| (p.clone(), e.clone()))
-        .collect();
+    if !plan.unmat.is_empty() {
+        let mut unmat_from = BTreeMap::new();
+        for u in plan.unmat.keys() {
+            ctx.cache
+                .collect_leaves_at_or_below(from, u, EmptyDirs::Omit, &mut unmat_from)?;
+        }
+        removal_candidates.extend(unmat_from.into_keys());
+    }
+    let mut removals: Vec<Vec<u8>> = Vec::new();
+    for p in removal_candidates {
+        let at_sub = ctx
+            .cache
+            .has_entry_kind_at_or_above(from, &p, EntryKind::Submodule)?
+            || ctx
+                .cache
+                .has_entry_kind_at_or_above(to, &p, EntryKind::Submodule)?;
+        if !at_sub && ctx.was_materialized(&p) && !plan.wanted.contains_key(&p) {
+            removals.push(p);
+        }
+    }
+    let mut writes: Vec<(Vec<u8>, Entry)> = Vec::new();
+    for (p, e) in &plan.wanted {
+        let at_sub = ctx
+            .cache
+            .has_entry_kind_at_or_above(from, p, EntryKind::Submodule)?
+            || ctx
+                .cache
+                .has_entry_kind_at_or_above(to, p, EntryKind::Submodule)?;
+        if at_sub {
+            continue;
+        }
+        let changed = diff.get(p).is_some_and(|d| d.old.as_ref() != Some(e));
+        if changed || !ctx.was_materialized(p) {
+            writes.push((p.clone(), e.clone()));
+        }
+    }
     // The write plan is a function of the Trees and the WC_State saved
     // before the interrupted run, so its parents are where that run staged.
     if mode == Mode::Resume {
@@ -3544,10 +3579,12 @@ fn run(
     }
     removals.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| b.cmp(a)));
     writes.sort_by(|a, b| depth(&a.0).cmp(&depth(&b.0)).then_with(|| a.0.cmp(&b.0)));
-    let mut empty_dirs: Vec<Vec<u8>> = dirs_of(removals.iter())
-        .into_iter()
-        .filter(|d| !ctx.to_dirs.contains(d))
-        .collect();
+    let mut empty_dirs: Vec<Vec<u8>> = Vec::new();
+    for d in dirs_of(removals.iter()) {
+        if !ctx.has_materialized_to_dir(&d)? {
+            empty_dirs.push(d);
+        }
+    }
     empty_dirs.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| b.cmp(a)));
 
     // Step 3: the rescue pre-pass.
@@ -3566,11 +3603,11 @@ fn run(
         } else {
             None
         };
-        let had = ctx
-            .from
-            .get(path)
-            .filter(|_| ctx.was_materialized(path))
-            .cloned();
+        let had = if ctx.was_materialized(path) {
+            ctx.cache.flat_entry_at_with(from, path, EmptyDirs::Omit)?
+        } else {
+            None
+        };
         let mut action = match (&other_case_path, want) {
             // A differently-cased entry on disk means `path` itself is absent:
             // never delete another spelling on removal.
@@ -3615,8 +3652,12 @@ fn run(
                     Some(Action::Proceed) => false,
                     _ => {
                         let in_way = ctx.inspect_with_store(&rescue_batch, &a, true)?;
-                        let had_a = ctx.from.get(&a).filter(|_| ctx.was_materialized(&a));
-                        !ctx.holds_with_store(&rescue_batch, &in_way, had_a, false)?
+                        let had_a = if ctx.was_materialized(&a) {
+                            ctx.cache.flat_entry_at_with(from, &a, EmptyDirs::Omit)?
+                        } else {
+                            None
+                        };
+                        !ctx.holds_with_store(&rescue_batch, &in_way, had_a.as_ref(), false)?
                     }
                 };
                 if leave_blocker {
@@ -3709,13 +3750,35 @@ fn run(
         ctx.unmat(path, entry, why);
     }
     let left: HashSet<Vec<u8>> = ctx.report.left.iter().cloned().collect();
-    ctx.next.records.retain(|p, r| {
-        to_all.contains_key(p.as_slice())
-            || ctx.to_dirs.contains(p.as_slice())
-            || plan.unmat.contains_key(p.as_slice())
-            || matches!(r.state, PathState::Pending { .. })
-            || left.contains(p)
-    });
+    let mut prune_candidates: BTreeSet<Vec<u8>> = BTreeSet::new();
+    for p in diff
+        .keys()
+        .chain(prior_unmat.iter())
+        .chain(plan.unmat.keys())
+    {
+        prune_candidates.insert(p.clone());
+        for a in ancestors(p) {
+            prune_candidates.insert(a.to_vec());
+        }
+    }
+    for p in prune_candidates {
+        let Some(r) = ctx.next.records.get(&p) else {
+            continue;
+        };
+        if matches!(r.state, PathState::Pending { .. })
+            || left.contains(&p)
+            || plan.unmat.contains_key(&p)
+        {
+            continue;
+        }
+        let in_to = ctx
+            .cache
+            .flat_entry_at_with(to, &p, EmptyDirs::Omit)?
+            .is_some();
+        if !in_to && !ctx.has_materialized_to_dir(&p)? {
+            ctx.next.records.remove(&p);
+        }
+    }
     if mode == Mode::Resume {
         match ctx.marker.take().map(|m| m.dirty) {
             Some(MarkerDirty::Planned(dirs)) => {
@@ -5070,8 +5133,19 @@ mod tests {
         let from = current_tree(&f);
         let parent = rescue_parent(f.repo.store(), &f.idx).unwrap();
         let entry = file(&f, b"local bytes");
+        let cache = TreeCache::new(f.repo.store());
         let mut ctx = Ctx::new(
-            &f.repo, &mut f.idx, &f.device, state, parent, &from, true, None,
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            state,
+            parent,
+            &from,
+            &from,
+            BTreeSet::new(),
+            cache,
+            true,
+            None,
         )
         .unwrap();
         let items = vec![(b"a.txt".to_vec(), entry)];
@@ -5629,12 +5703,21 @@ mod tests {
         let from = current_tree(&f);
         let old = WcState::default();
         let parent = f.idx.ops()[0].output_view.clone();
+        let cache = TreeCache::new(f.repo.store());
         let mut ctx = Ctx::new(
-            &f.repo, &mut f.idx, &f.device, old, parent, &from, false, None,
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            old,
+            parent,
+            &from,
+            &to,
+            BTreeSet::new(),
+            cache,
+            false,
+            None,
         )
         .unwrap();
-        let (_, flat) = load_flat(f.repo.store(), &to).unwrap();
-        ctx.to_dirs = dirs_of(flat.keys());
         assert!(ctx.link_names_dir(b"x/l", b"../d"));
         assert!(ctx.link_names_dir(b"l", b"d/e"));
         assert!(ctx.link_names_dir(b"d/l", b"e\\"));
@@ -6348,10 +6431,11 @@ mod tests {
         let map = with(map, "docs/index", Some(file(&f, b"dir leaf")));
         let to = tree_of(&f, &map);
         let from = current_tree(&f);
-        let (to_root, to_all) = load_flat(f.repo.store(), &to).unwrap();
+        let mut cache = TreeCache::new(f.repo.store());
+        let to_root = cache.load(&to).unwrap();
         let mut plan = Plan::default();
         plan_tree(
-            f.repo.store(),
+            &mut cache,
             &to_root,
             None,
             b"",
@@ -6361,11 +6445,6 @@ mod tests {
             &mut plan,
         )
         .unwrap();
-        let unmat_here = |p: &[u8]| {
-            std::iter::once(p)
-                .chain(ancestors(p))
-                .any(|a| plan.unmat.contains_key(a))
-        };
         let parent = f.idx.ops()[0].output_view.clone();
         let mut ctx = Ctx::new(
             &f.repo,
@@ -6374,11 +6453,13 @@ mod tests {
             WcState::default(),
             parent,
             &from,
+            &to,
+            plan.unmat.keys().cloned().collect(),
+            cache,
             false,
             None,
         )
         .unwrap();
-        ctx.to_dirs = dirs_of(to_all.keys().filter(|p| !unmat_here(p)));
         assert!(plan.unmat.contains_key(b"docs".as_slice()));
         assert!(!ctx.link_names_dir(b"l", b"DOCS"));
         assert!(!ctx.link_names_dir(b"l", b"docs"));
@@ -6388,10 +6469,11 @@ mod tests {
         let map = with(BTreeMap::new(), "Docs/index", Some(file(&f, b"dir leaf")));
         let map = with(map, "docs", Some(file(&f, b"file")));
         let to2 = tree_of(&f, &map);
-        let (to_root2, to_all2) = load_flat(f.repo.store(), &to2).unwrap();
+        let mut cache2 = TreeCache::new(f.repo.store());
+        let to_root2 = cache2.load(&to2).unwrap();
         let mut plan2 = Plan::default();
         plan_tree(
-            f.repo.store(),
+            &mut cache2,
             &to_root2,
             None,
             b"",
@@ -6401,11 +6483,6 @@ mod tests {
             &mut plan2,
         )
         .unwrap();
-        let unmat_here2 = |p: &[u8]| {
-            std::iter::once(p)
-                .chain(ancestors(p))
-                .any(|a| plan2.unmat.contains_key(a))
-        };
         let parent2 = f.idx.ops()[0].output_view.clone();
         let mut ctx2 = Ctx::new(
             &f.repo,
@@ -6414,17 +6491,131 @@ mod tests {
             WcState::default(),
             parent2,
             &from,
+            &to2,
+            plan2.unmat.keys().cloned().collect(),
+            cache2,
             false,
             None,
         )
         .unwrap();
-        ctx2.to_dirs = dirs_of(to_all2.keys().filter(|p| !unmat_here2(p)));
         assert!(plan2.unmat.contains_key(b"docs".as_slice()));
         assert_eq!(
             ctx2.link_names_dir(b"l", b"DOCS"),
             f.repo.config().case_insensitive
         );
         assert!(ctx2.link_names_dir(b"l", b"Docs"));
+    }
+
+    #[test]
+    fn plan_tree_reads_each_changed_directory_once_and_skips_unchanged_subtrees() {
+        use std::cell::RefCell;
+
+        struct CountingStore<'a> {
+            inner: &'a dyn ObjectStore,
+            gets: RefCell<Vec<ObjectId>>,
+        }
+        impl ObjectStore for CountingStore<'_> {
+            fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+                self.inner.put(encoded)
+            }
+            fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+                self.gets.borrow_mut().push(id.clone());
+                self.inner.get(id)
+            }
+            fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+                self.inner.contains(id)
+            }
+        }
+
+        let store =
+            pqvcs_kernel::store::MemoryStore::new(pqvcs_kernel::hash::HashAlgorithm::Sha384);
+        let mk_file = |content: &[u8]| {
+            let blob = pqvcs_kernel::object::Blob {
+                content: content.to_vec(),
+            };
+            Entry {
+                kind: EntryKind::File,
+                target: store.put(&blob.encode().unwrap()).unwrap(),
+            }
+        };
+
+        let mut from_map = BTreeMap::new();
+        for d in 0..20 {
+            for f in 0..5 {
+                let p = format!("pkg_{d:02}/sub/f_{f:02}.txt").into_bytes();
+                from_map.insert(p.clone(), mk_file(&p));
+            }
+        }
+        let from_id = build_tree(&store, &from_map).unwrap();
+
+        let mut to_map = from_map.clone();
+        to_map.insert(b"pkg_00/sub/f_00.txt".to_vec(), mk_file(b"edited"));
+        let to_id = build_tree(&store, &to_map).unwrap();
+
+        let counting = CountingStore {
+            inner: &store,
+            gets: RefCell::new(Vec::new()),
+        };
+        let mut cache = TreeCache::new(&counting);
+        let to_root = cache.load(&to_id).unwrap();
+        let from_root = cache.load(&from_id).unwrap();
+        let mut plan = Plan::default();
+        plan_tree(
+            &mut cache,
+            &to_root,
+            Some(&from_root),
+            b"",
+            NameFolding::default(),
+            &BTreeSet::new(),
+            false,
+            &mut plan,
+        )
+        .unwrap();
+        let diff = cache
+            .diff_trees_with(&from_id, &to_id, EmptyDirs::Omit)
+            .unwrap();
+        assert_eq!(plan.wanted.len(), 1);
+        assert_eq!(diff.len(), 1);
+
+        let gets = counting.gets.borrow();
+        let unique: HashSet<ObjectId> = gets.iter().cloned().collect();
+        assert_eq!(
+            gets.len(),
+            unique.len(),
+            "no object should be read more than once across plan_tree and diff_trees_with"
+        );
+        // At most: to_root, from_root, to pkg_00, from pkg_00, to pkg_00/sub, from pkg_00/sub, edited blob (7 reads).
+        assert!(
+            gets.len() <= 7,
+            "unchanged sibling subtrees must not be read (got {} reads)",
+            gets.len()
+        );
+    }
+
+    #[test]
+    fn put_path_removes_descendants_and_ancestors_without_touching_neighbors() {
+        let mk = |tag: &[u8]| Entry {
+            kind: EntryKind::File,
+            target: ObjectId::of_encoded(pqvcs_kernel::hash::HashAlgorithm::Sha384, tag),
+        };
+        let mut map = BTreeMap::new();
+        map.insert(b"a-1".to_vec(), mk(b"a-1"));
+        map.insert(b"a.txt".to_vec(), mk(b"a.txt"));
+        map.insert(b"a/x".to_vec(), mk(b"ax"));
+        map.insert(b"a/y/z".to_vec(), mk(b"ayz"));
+        map.insert(b"a0".to_vec(), mk(b"a0"));
+
+        put_path(&mut map, b"a".to_vec(), mk(b"file-a"));
+        assert_eq!(map.get(b"a".as_slice()), Some(&mk(b"file-a")));
+        assert!(!map.contains_key(b"a/x".as_slice()));
+        assert!(!map.contains_key(b"a/y/z".as_slice()));
+        assert!(map.contains_key(b"a-1".as_slice()));
+        assert!(map.contains_key(b"a.txt".as_slice()));
+        assert!(map.contains_key(b"a0".as_slice()));
+
+        put_path(&mut map, b"a/new".to_vec(), mk(b"anew"));
+        assert!(!map.contains_key(b"a".as_slice()));
+        assert_eq!(map.get(b"a/new".as_slice()), Some(&mk(b"anew")));
     }
 
     #[test]
@@ -6689,7 +6880,17 @@ mod tests {
             let old = WcState::load(&f.repo).unwrap();
             let parent = rescue_parent(f.repo.store(), &f.idx).unwrap();
             let mut ctx = Ctx::new(
-                &f.repo, &mut f.idx, &f.device, old, parent, &from_tree, true, None,
+                &f.repo,
+                &mut f.idx,
+                &f.device,
+                old,
+                parent,
+                &from_tree,
+                &from_tree,
+                BTreeSet::new(),
+                TreeCache::new(f.repo.store()),
+                true,
+                None,
             )
             .unwrap();
 
