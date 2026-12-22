@@ -11,8 +11,7 @@ mod common {
     use std::process::{Command, Output};
 
     #[cfg(unix)]
-    pub use pqvcs_sign::test_utils::StandInGh;
-    pub use pqvcs_sign::test_utils::TestDir;
+    pub use pqvcs_sign::test_utils::{StandInGh, TestDir};
 
     /// The `pqvcs-sign` binary Cargo built for this test run.
     pub fn binary() -> PathBuf {
