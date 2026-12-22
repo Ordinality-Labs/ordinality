@@ -288,6 +288,23 @@ class GitHooksTest(unittest.TestCase):
                     "automation": "true",
                 },
             )
+        for ci_runner_path in (
+            "scripts/ci-runner/Containerfile",
+            "scripts/ci-runner/entrypoint.sh",
+            "scripts/ci-runner/run.sh",
+            "scripts/ci-runner/runner_staleness.py",
+            "scripts/ci-runner/warm-cache.sh",
+        ):
+            self.assertEqual(
+                classify(f"{ci_runner_path}\n"),
+                {
+                    "rust": "false",
+                    "deps": "false",
+                    "actions": "false",
+                    "action_pins": "false",
+                    "automation": "true",
+                },
+            )
         self.assertEqual(
             classify(".githooks/pre-commit\n")["automation"],
             "true",
@@ -397,6 +414,34 @@ class GitHooksTest(unittest.TestCase):
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("FAILED [pre-commit]: M8 lab unit tests", failed.stderr)
+        self.assertFalse(cargo_log.exists())
+
+    def test_pre_commit_ci_runner_only_runs_automation_tests_without_cargo(self):
+        self.init_hook_repo(cargo_env_fails=True)
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+
+        # Passing ci-runner edit runs automation unit tests and skips Cargo.
+        write_text(
+            self.repo / "scripts" / "ci-runner" / "runner_staleness.py",
+            "# runner staleness change\n",
+        )
+        git(self.repo, "add", "scripts/ci-runner/runner_staleness.py")
+        passed = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+        self.assertIn("automation unit tests", passed.stdout)
+        self.assertNotIn("GitHub Actions SHA pinning", passed.stdout)
+        self.assertFalse(cargo_log.exists())
+
+        # Failing automation test fails pre-commit on a ci-runner-only diff without invoking Cargo.
+        write_text(
+            self.repo / "scripts" / "automation" / "test_sample.py",
+            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_broken_ci_runner_case(self):\n        self.assertEqual(1, 2)\n",
+        )
+        failed = self.run_hook(".githooks/pre-commit", env)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("FAILED [pre-commit]: automation unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_python_fallback_and_missing_python_failure(self):
@@ -576,6 +621,52 @@ class GitHooksTest(unittest.TestCase):
         )
         self.assertNotEqual(res_bad_m8_lab.returncode, 0)
         self.assertIn("FAILED [pre-push]: M8 lab unit tests", res_bad_m8_lab.stderr)
+        self.assertFalse(check_log.exists())
+
+    def test_pre_push_ci_runner_only_runs_automation_tests_without_check_sh(self):
+        base_sha = self.init_hook_repo()
+        bin_dir = self.tmp_root / "ci_runner_push_bin"
+        bin_dir.mkdir()
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        check_log = self.tmp_root / "check.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+
+        write_text(
+            self.repo / "scripts" / "ci-runner" / "runner_staleness.py",
+            "# runner staleness push\n",
+        )
+        git(self.repo, "add", "scripts/ci-runner/runner_staleness.py")
+        git(self.repo, "commit", "-m", "update ci-runner script")
+        runner_sha = git(self.repo, "rev-parse", "HEAD")
+
+        res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {runner_sha} refs/heads/main {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("automation unit tests", res.stdout)
+        self.assertNotIn("GitHub Actions SHA pinning", res.stdout)
+        self.assertIn("skipping full check suite", res.stdout)
+        self.assertFalse(check_log.exists())
+
+        # Failing automation test fails pre-push on a ci-runner-only push without invoking check.sh.
+        write_text(
+            self.repo / "scripts" / "automation" / "test_sample.py",
+            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_fail(self):\n        self.assertTrue(False)\n",
+        )
+        res_fail = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {runner_sha} refs/heads/main {base_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(res_fail.returncode, 0)
+        self.assertIn("FAILED [pre-push]: automation unit tests", res_fail.stderr)
         self.assertFalse(check_log.exists())
 
     def test_pre_push_mixed_and_multi_ref_runs_python_checks_before_check_sh(self):
