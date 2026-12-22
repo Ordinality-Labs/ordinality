@@ -1,16 +1,18 @@
 # shellcheck shell=bash
 # Resolve this file while it is being sourced; scenario timeout children source
-# it again even when a unit test did not export E2E_ROOT.
-E2E_LIB_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+# helpers.sh even when a unit test did not export E2E_ROOT.
+E2E_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+E2E_LIB_PATH="$E2E_LIB_DIR/$(basename "${BASH_SOURCE[0]}")"
+E2E_HELPERS_PATH="$E2E_LIB_DIR/helpers.sh"
+# shellcheck source=scripts/experiment-2/helpers.sh
+source "$E2E_HELPERS_PATH"
 # Shared machinery for scripts/experiment-2.sh. The harness uses only bash,
 # Git, a built ord binary, and ordinary POSIX userland tools available in Git
 # for Windows' bash. Scenario and drift steps are trusted, repository-checked
 # shell fragments; they are eval'd inside scratch repositories so one fragment
 # can hold the several Git commands a real scenario needs.
 
-# The exit status of an injected crash (ORD_TEST_FAULT in the
-# fault-injection ord build; crates/pqvcs-cli/src/git/sync.rs).
-E2E_FAULT_EXIT=86
+E2E_ACTIVE_PIDS=()
 
 e2e_log() {
     printf 'experiment-2: %s\n' "$*"
@@ -18,16 +20,6 @@ e2e_log() {
 
 e2e_error() {
     printf 'experiment-2: %s\n' "$*" >&2
-}
-
-e2e_is_windows() {
-    case "${OS:-}" in
-        Windows_NT) return 0 ;;
-    esac
-    case "$(uname -s 2>/dev/null || printf unknown)" in
-        MINGW*|MSYS*|CYGWIN*) return 0 ;;
-    esac
-    return 1
 }
 
 e2e_platform() {
@@ -60,7 +52,10 @@ e2e_command_available() {
     if [ -z "${E2E_GIT_INVENTORY:-}" ]; then
         E2E_GIT_INVENTORY="$(e2e_git_commands)" || return 1
     fi
-    printf '%s\n' "$E2E_GIT_INVENTORY" | grep -qxF -- "$1"
+    case $'\n'"$E2E_GIT_INVENTORY"$'\n' in
+        *$'\n'"$1"$'\n'*) return 0 ;;
+    esac
+    return 1
 }
 
 e2e_validate_tables() {
@@ -242,17 +237,6 @@ e2e_build_base_fixture() {
     ) >"$E2E_WORK/base-fixture.log" 2>&1
 }
 
-# Helpers available to trusted setup, scenario, drift and IDE fragments.
-# The matrix's --git choice is used by every direct Git invocation here and is
-# exported as ORD_GIT so the bridge uses the same binary.
-git() {
-    command "$E2E_GIT_BIN" "$@"
-}
-
-ord() {
-    "$E2E_SOR_BIN" "$@"
-}
-
 # Single-quote one value for a generated POSIX shell script.
 e2e_shell_single_quote() {
     printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
@@ -349,183 +333,6 @@ e2e_launcher_for_script() {
     else
         printf '%s' "$script"
     fi
-}
-
-# Runs a command that a fragment expects to end with a given exit status; any
-# other status fails the fragment. Under the fragment's errexit this is how a
-# deliberately unsuccessful intermediate step is written.
-expect_exit() {
-    local want="$1" got=0
-    shift
-    "$@" || got=$?
-    if [ "$got" != "$want" ]; then
-        printf 'expect_exit: expected exit %s, got %s: %s\n' "$want" "$got" "$*" >&2
-        return 1
-    fi
-}
-
-# Asks the command for its usage text. Exit 0, or exit 1 or 129 with a usage
-# message, means Git dispatched the command and parsed -h; anything else, such
-# as "not a git command" or a helper that cannot start, keeps its status.
-git_help() {
-    local out code=0
-    out="$(git "$EXPERIMENT_COMMAND" -h 2>&1)" || code=$?
-    case "$code" in
-        0) printf '%s\n' "$out"; return 0 ;;
-        1|129) case "$out" in *[Uu]sage:*) printf '%s\n' "$out"; return 0 ;; esac ;;
-    esac
-    printf '%s\n' "$out" >&2
-    return "$code"
-}
-
-git_p4_clone_help() {
-    local out code=0
-    out="$(git p4 clone -h 2>&1)" || code=$?
-    # Git for Windows 2.47 lists p4 but ships the helper with a python2
-    # shebang and no python2 executable. If that packaging failure is what
-    # happened, run the same helper with the available Python so the row still
-    # exercises the command implementation instead of only the broken shebang.
-    if [ "$code" != 0 ] && printf '%s' "$out" | grep -q "appears to be a git command"; then
-        local p4_script python_bin fallback_out fallback_code=0
-        p4_script="$(git --exec-path)/git-p4"
-        if command -v python >/dev/null 2>&1 && [ -f "$p4_script" ]; then
-            python_bin="$(command -v python)"
-            fallback_out="$("$python_bin" "$p4_script" clone -h 2>&1)" || fallback_code=$?
-            if [ "$fallback_code" -eq 0 ]; then
-                out="$fallback_out"
-                code=0
-            fi
-        fi
-    fi
-    printf '%s\n' "$out"
-    [ "$code" -eq 0 ] || return "$code"
-    case "$out" in
-        *'Usage: git-p4 clone'*|*'Usage: git-p4.py clone'*) return 0 ;;
-    esac
-    return 1
-}
-
-# Runs a remote helper's capabilities exchange, which needs no network.
-git_remote_capabilities() {
-    printf 'capabilities\n\n' | git "$EXPERIMENT_COMMAND" origin "$1"
-}
-
-# Writes a pack holding one blob this repository does not have yet to $1 and
-# prints the blob id, so pack-reading commands get a real, non-empty pack.
-foreign_blob_pack() {
-    local source blob
-    source="$EXPERIMENT_ROW/foreign-$(basename "$PWD").git"
-    git init -q --bare "$source"
-    blob="$(printf 'foreign blob\n' | git --git-dir="$source" hash-object -w --stdin)"
-    printf '%s\n' "$blob" | git --git-dir="$source" pack-objects -q --stdout > "$1"
-    printf '%s\n' "$blob"
-}
-
-git_no_args() {
-    git "$EXPERIMENT_COMMAND"
-}
-
-prepare_untracked() {
-    printf 'matrix edit\n' >> README.md
-    printf 'new file\n' > new-file.txt
-}
-
-prepare_staged() {
-    prepare_untracked
-    git add README.md new-file.txt
-}
-
-prepare_topic() {
-    git branch topic HEAD
-    git checkout -q topic
-    printf 'topic\n' > topic.txt
-    git add topic.txt
-    git commit -q -m 'topic commit'
-    git checkout -q main
-}
-
-prepare_diverged() {
-    prepare_topic
-    printf 'main\n' > main.txt
-    git add main.txt
-    git commit -q -m 'main commit'
-}
-
-prepare_conflict() {
-    git checkout -q -b topic
-    printf 'topic side\n' > conflict.txt
-    git add conflict.txt
-    git commit -q -m 'topic conflict'
-    git checkout -q main
-    printf 'main side\n' > conflict.txt
-    git add conflict.txt
-    git commit -q -m 'main conflict'
-}
-
-prepare_tag() {
-    git tag -a -m 'release v1' v1 HEAD
-}
-
-prepare_patch() {
-    printf 'patch line\n' >> README.md
-    git add README.md
-    git commit -q -m 'patch commit'
-    git format-patch -1 --stdout HEAD > change.patch
-    git reset --hard -q HEAD~1
-}
-
-# Leaves change.mbox, a format-patch mail for a commit that is not on any branch.
-prepare_mail_patch() {
-    git checkout -q -b mail-patch
-    printf 'patch line\n' >> README.md
-    git commit -q -a -m 'mailed change'
-    git format-patch -1 --stdout > change.mbox
-    git checkout -q main
-    git branch -q -D mail-patch
-}
-
-prepare_pack() {
-    git repack -a -d -q
-}
-
-prepare_sor_undo() {
-    printf 'undone\n' > undone.txt
-    ord save -m 'experiment: undone commit'
-    ord undo
-}
-
-prepare_sor_paths_source() {
-    local source="$EXPERIMENT_ROW/sor-path-source"
-    git init -q --template= -b main "$source"
-    (
-        cd "$source" || exit 1
-        mkdir -p .sor
-        printf 'hostile\n' > .sor/poison.txt
-        git add .sor/poison.txt
-        git commit -q -m 'commit holding ord paths'
-    )
-}
-
-dr_commit_file() {
-    local path="$1" text="$2" message="$3"
-    printf '%s\n' "$text" > "$path"
-    git add "$path"
-    git commit -q -m "$message"
-}
-
-dr_make_parked_ref() {
-    dr_commit_file parked.txt 'parked commit' 'git parked candidate'
-    local commit
-    commit="$(git rev-parse HEAD)"
-    git reset --hard -q HEAD~1
-    git update-ref refs/sor/parked/main/1 "$commit"
-}
-
-dr_capture_commit_for_retention() {
-    local commit
-    commit="$(git rev-parse "${1:-HEAD}")" || return 1
-    [ -n "${EXPERIMENT_ROW:-}" ] || return 1
-    printf '%s\n' "$commit" >> "$EXPERIMENT_ROW/commits-explicit"
 }
 
 create_export_fault_wrapper() {
@@ -660,87 +467,6 @@ e2e_wait_for_kill_result() {
     done
 }
 
-e2e_native_path() {
-    # Paths handed to the native ord binary through the environment: Git Bash
-    # converts arguments but not arbitrary variables.
-    if e2e_is_windows && command -v cygpath >/dev/null 2>&1; then
-        cygpath -w "$1"
-    else
-        printf '%s' "$1"
-    fi
-}
-
-sor_fault() {
-    # Run the fault-injection ord build (feature `fault-injection`) with
-    # ORD_TEST_FAULT=<spec>. The fault fires inside ord at the named export
-    # point, so it lands at the same code boundary on every platform and Git
-    # runs unwrapped. `<point>.reached` in <dir> proves the point was hit.
-    local spec="$1" dir="$2"
-    shift 2
-    if [ -z "${E2E_SOR_FAULT_BIN:-}" ] || [ ! -x "$E2E_SOR_FAULT_BIN" ]; then
-        printf 'no fault-injection ord binary (set ORD_EXPERIMENT_2_FAULT_BIN or let the harness build it)\n' >&2
-        return 90
-    fi
-    mkdir -p "$dir" || return 90
-    ORD_TEST_FAULT="$spec" ORD_TEST_FAULT_DIR="$(e2e_native_path "$dir")" "$E2E_SOR_FAULT_BIN" "$@"
-}
-
-run_export_fault_case() {
-    # Stop ord with an injected crash (a process exit that skips all cleanup)
-    # at one export fault point. The following explicit sync in the drift row
-    # is the recovery under test.
-    local point="$1"
-    local dir="$EXPERIMENT_ROW/export-fault-$point" code=0 head
-    if [ "$point" = head-written ]; then
-        # Undoing the import of a Git-side HEAD move exports a return to main.
-        # An ordinary save on fault-feature moves fault-feature itself, so it
-        # no longer exercises the HEAD write.
-        git checkout -q -b fault-feature HEAD~1 || return 90
-        ord git sync || return 90
-        # Plain `ord undo` is deliberate: the import must not be shadowed by
-        # a line-endings-only snapshot when checkout conversion is enabled.
-    else
-        printf 'fault trigger\n' > "fault-$point.txt"
-    fi
-    if [ "$point" = rescue-recorded ]; then
-        git add "fault-$point.txt"
-        # Leave a working-copy version that differs from the staged one, so
-        # the staged tree is distinct from the saved target tree and index
-        # capture has a staged version to rescue.
-        printf 'fault trigger (unstaged)\n' > "fault-$point.txt"
-    fi
-    if [ "$point" = head-written ]; then
-        sor_fault "$point" "$dir" undo || code=$?
-    else
-        sor_fault "$point" "$dir" save -m "fault injection at $point" || code=$?
-    fi
-    if [ ! -f "$dir/$point.reached" ] || [ "$code" != "$E2E_FAULT_EXIT" ]; then
-        printf 'ord did not stop at export point %s (reached=%s exit=%s)\n' "$point" "$([ -f "$dir/$point.reached" ] && printf yes || printf no)" "$code" >&2
-        return 90
-    fi
-    if [ ! -f .sor/git/export-pending ]; then
-        printf 'ord stopped at %s but left no export marker to recover from\n' "$point" >&2
-        return 90
-    fi
-    case "$point" in
-        head-written)
-            head="$(git symbolic-ref -q HEAD)" || head=
-            if [ "$head" != refs/heads/main ]; then
-                printf 'the HEAD write did not happen before the crash (HEAD is %s)\n' "${head:-detached}" >&2
-                return 90
-            fi
-            ;;
-        index-done)
-            if ! git ls-files --error-unmatch "fault-$point.txt" >/dev/null 2>&1 \
-                || [ "$(git write-tree)" != "$(git rev-parse 'HEAD^{tree}')" ]; then
-                printf 'the replacement index was not installed before the crash\n' >&2
-                return 90
-            fi
-            ;;
-    esac
-    return 0
-}
-
 create_ref_injection_wrapper() {
     # Return a shim that behaves as Git except that, the first time the bridge
     # reaches its update-ref transaction, it first creates a Git-side commit.
@@ -772,40 +498,6 @@ EOF
     e2e_launcher_for_script "$script"
 }
 
-run_ref_transaction_injection() {
-    # Pause ord right after the export marker is written, which is after the
-    # bridge's import/read phase and before its ref transaction, then make a
-    # Git-side commit and let ord continue. ord's save may fail on the moved
-    # ref; the drift row's sync and retention checks decide the outcome.
-    local dir="$EXPERIMENT_ROW/ref-injection" pid code=0 waited=0
-    mkdir -p "$dir" || return 90
-    printf 'trigger\n' > injected-trigger.txt
-    sor_fault marker-written:pause "$dir" save -m 'injected sync race' &
-    pid=$!
-    while [ ! -f "$dir/marker-written.reached" ]; do
-        if ! kill -0 "$pid" 2>/dev/null || [ "$waited" -ge 6000 ]; then
-            kill "$pid" 2>/dev/null || true
-            wait "$pid" || code=$?
-            printf 'ord never paused before the ref transaction (exit %s)\n' "$code" >&2
-            return 90
-        fi
-        sleep 0.01 2>/dev/null || sleep 1
-        waited=$((waited + 1))
-    done
-    printf 'injected\n' > injected-during-sync.txt
-    git add injected-during-sync.txt || code=$?
-    git commit -q -m 'injected during ref transaction' || code=$?
-    : > "$dir/marker-written.release"
-    if [ "$code" != 0 ]; then
-        wait "$pid" || true
-        printf 'the injected Git commit failed\n' >&2
-        return 90
-    fi
-    wait "$pid" || code=$?
-    printf 'ord save exited %s after the injected commit\n' "$code"
-    : > "$dir/injected"
-}
-
 e2e_strip_sor_from_plain() {
     local plain="$1"
     rm -rf "$plain/.sor" || return 1
@@ -815,34 +507,161 @@ e2e_strip_sor_from_plain() {
     fi
 }
 
+# Succeeds when a command or drift row touches the local bare remote (`origin`
+# or `$EXPERIMENT_REMOTE`). The other 195 rows skip bare remote creation.
+e2e_needs_remote() {
+    local name="$1" setup="${2:-}" script="${3:-}"
+    case "$name" in
+        remote) return 0 ;;
+    esac
+    case "$setup $script" in
+        *EXPERIMENT_REMOTE*|*origin*) return 0 ;;
+    esac
+    return 1
+}
+
 e2e_prepare_pair() {
-    local row="$1" setup="$2"
+    local row="$1" setup="$2" needs_remote="${3:-1}"
     local colocated="$row/colocated" plain="$row/plain"
     local remote_colocated="$row/remote-colocated.git" remote_plain="$row/remote-plain.git"
     mkdir -p "$row" || return 1
     cp -a "$E2E_BASE_COLOCATED" "$colocated" || return 1
-    if [ "$setup" != "-" ]; then
-        local code
-        code="$(e2e_run_eval "$colocated" "$setup" "$row/setup.out" "$row/setup.err" "" "$row" "")"
-        if [ "$code" != 0 ]; then
-            return 1
+    if [ "$setup" = "-" ] && [ -n "${E2E_BASE_PLAIN:-}" ] && [ -d "$E2E_BASE_PLAIN" ]; then
+        cp -a "$E2E_BASE_PLAIN" "$plain" || return 1
+    else
+        if [ "$setup" != "-" ]; then
+            local code
+            code="$(e2e_run_eval "$colocated" "$setup" "$row/setup.out" "$row/setup.err" "" "$row" "")"
+            if [ "$code" != 0 ]; then
+                return 1
+            fi
         fi
+        cp -a "$colocated" "$plain" || return 1
+        e2e_strip_sor_from_plain "$plain" || return 1
     fi
-    cp -a "$colocated" "$plain" || return 1
-    e2e_strip_sor_from_plain "$plain" || return 1
-    git clone -q --bare "$colocated" "$remote_colocated" || return 1
-    cp -a "$remote_colocated" "$remote_plain" || return 1
-    git -C "$colocated" remote add origin "$remote_colocated" || return 1
-    git -C "$plain" remote add origin "$remote_plain" || return 1
+    if [ "$needs_remote" = 1 ]; then
+        if [ "$setup" = "-" ] && [ -n "${E2E_BASE_REMOTE:-}" ] && [ -d "$E2E_BASE_REMOTE" ]; then
+            cp -a "$E2E_BASE_REMOTE" "$remote_colocated" || return 1
+        else
+            git clone -q --bare "$colocated" "$remote_colocated" || return 1
+        fi
+        cp -a "$remote_colocated" "$remote_plain" || return 1
+        git -C "$colocated" remote add origin "$remote_colocated" || return 1
+        git -C "$plain" remote add origin "$remote_plain" || return 1
+    fi
 }
 
 e2e_prepare_drift_repo() {
-    local row="$1"
+    local row="$1" needs_remote="${2:-1}"
     local repo="$row/colocated" remote="$row/remote.git"
     mkdir -p "$row" || return 1
     cp -a "$E2E_BASE_COLOCATED" "$repo" || return 1
-    git clone -q --bare "$repo" "$remote" || return 1
-    git -C "$repo" remote add origin "$remote" || return 1
+    if [ "$needs_remote" = 1 ]; then
+        if [ -n "${E2E_BASE_REMOTE:-}" ] && [ -d "$E2E_BASE_REMOTE" ]; then
+            cp -a "$E2E_BASE_REMOTE" "$remote" || return 1
+        else
+            git clone -q --bare "$repo" "$remote" || return 1
+        fi
+        git -C "$repo" remote add origin "$remote" || return 1
+    fi
+}
+
+e2e_default_jobs() {
+    local n=""
+    if command -v nproc >/dev/null 2>&1; then
+        n="$(nproc 2>/dev/null || true)"
+    elif command -v getconf >/dev/null 2>&1; then
+        n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+    elif [ -n "${NUMBER_OF_PROCESSORS:-}" ]; then
+        n="$NUMBER_OF_PROCESSORS"
+    fi
+    case "$n" in
+        ''|*[!0-9]*) n=4 ;;
+        *)
+            case "$n" in
+                *[!0]*) ;;
+                *) n=4 ;;
+            esac
+            ;;
+    esac
+    printf '%s' "$n"
+}
+
+e2e_validate_jobs() {
+    local jobs="${1:-${E2E_JOBS:-}}"
+    if [ -z "$jobs" ]; then
+        jobs="$(e2e_default_jobs)"
+    fi
+    case "$jobs" in
+        ''|*[!0-9]*)
+            e2e_error "E2E_JOBS / --jobs must be a positive integer, not '$jobs'"
+            return 2
+            ;;
+    esac
+    case "$jobs" in
+        *[!0]*) ;;
+        *)
+            e2e_error "E2E_JOBS / --jobs must be at least 1, not '$jobs'"
+            return 2
+            ;;
+    esac
+    E2E_JOBS=$((10#$jobs))
+    export E2E_JOBS
+}
+
+e2e_terminate_pid_tree() {
+    local pid="$1" child
+    if command -v pgrep >/dev/null 2>&1; then
+        while IFS= read -r child; do
+            [ -n "$child" ] || continue
+            e2e_terminate_pid_tree "$child"
+        done < <(pgrep -P "$pid" 2>/dev/null || true)
+    fi
+    kill -TERM "$pid" 2>/dev/null || true
+}
+
+e2e_cleanup_workers() {
+    local pid
+    [ "${#E2E_ACTIVE_PIDS[@]}" -gt 0 ] || return 0
+    for pid in "${E2E_ACTIVE_PIDS[@]}"; do
+        e2e_terminate_pid_tree "$pid"
+    done
+    sleep 0.1 2>/dev/null || true
+    for pid in "${E2E_ACTIVE_PIDS[@]}"; do
+        kill -KILL "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    done
+    E2E_ACTIVE_PIDS=()
+}
+
+e2e_prune_active_pids() {
+    local alive=() pid
+    for pid in "${E2E_ACTIVE_PIDS[@]}"; do
+        if kill -0 "$pid" 2>/dev/null; then
+            alive+=("$pid")
+        fi
+    done
+    E2E_ACTIVE_PIDS=("${alive[@]}")
+}
+
+e2e_wait_for_worker_slot() {
+    local max_jobs="$1"
+    while [ "${#E2E_ACTIVE_PIDS[@]}" -ge "$max_jobs" ]; do
+        if [ "${BASH_VERSINFO[0]:-0}" -gt 4 ] || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 3 ]; }; then
+            wait -n 2>/dev/null || true
+        else
+            wait "${E2E_ACTIVE_PIDS[0]}" 2>/dev/null || true
+        fi
+        e2e_prune_active_pids
+    done
+}
+
+e2e_wait_all_workers() {
+    local pid
+    for pid in "${E2E_ACTIVE_PIDS[@]}"; do
+        wait "$pid" 2>/dev/null || true
+    done
+    E2E_ACTIVE_PIDS=()
 }
 
 e2e_validate_supervisor() {
@@ -909,7 +728,7 @@ e2e_run_eval() {
             # step that is meant to fail uses `expect_exit <status> ...`.
             set -eo pipefail
             eval "$2"
-        ' experiment-eval "$repo" "$script" "$remote" "$row" "$command_name" "$side" "$E2E_LIB_PATH" "$started" <"$E2E_NULL_INPUT" >"$out" 2>"$err"
+        ' experiment-eval "$repo" "$script" "$remote" "$row" "$command_name" "$side" "$E2E_HELPERS_PATH" "$started" <"$E2E_NULL_INPUT" >"$out" 2>"$err"
         code=$?
     else
         (
@@ -961,39 +780,76 @@ e2e_run_capture() {
     printf '%s\n' "$code"
 }
 
+# Pure-bash sed BRE pattern escaping for delimiter `|`; sets E2E_SED_ESCAPED
+# without spawning a subshell.
+e2e_sed_escape_var() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//|/\\|}"
+    s="${s//./\\.}"
+    s="${s//\*/\\*}"
+    s="${s//[/\\[}"
+    s="${s//^/\\^}"
+    s="${s//$/\\$}"
+    E2E_SED_ESCAPED="$s"
+}
+
 e2e_sed_replacement_escape() {
-    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/|/\\|/g' -e 's/&/\\&/g'
+    e2e_sed_escape_var "$1"
+    printf '%s' "$E2E_SED_ESCAPED"
 }
 
 e2e_replace_in_file() {
-    local file="$1" needle="$2" replacement="$3" escaped tmp
+    local file="$1" needle="$2" replacement="$3" tmp
     [ -n "$needle" ] || return 0
-    escaped="$(e2e_sed_replacement_escape "$needle")"
+    e2e_sed_escape_var "$needle"
     tmp="$file.normalize"
-    sed "s|$escaped|$replacement|g" "$file" > "$tmp" && mv "$tmp" "$file"
+    sed "s|$E2E_SED_ESCAPED|$replacement|g" "$file" > "$tmp" && mv "$tmp" "$file"
+}
+
+e2e_append_sed_replace() {
+    local needle="$1" replacement="$2"
+    [ -n "$needle" ] || return 0
+    e2e_sed_escape_var "$needle"
+    E2E_SED_ARGS+=(-e "s|$E2E_SED_ESCAPED|$replacement|g")
 }
 
 e2e_normalize_file() {
     local input="$1" output="$2" repo="$3" remote="$4" work="$5"
-    cp "$input" "$output"
+    [ -e "$input" ] || return 1
+    if [ ! -s "$input" ]; then
+        : > "$output"
+        return 0
+    fi
+    E2E_SED_ARGS=()
     # Longer paths first. On Git Bash also normalize the Windows and
-    # Windows-forward-slash spellings of the same paths.
-    e2e_replace_in_file "$output" "$repo" '<repo>'
-    e2e_replace_in_file "$output" "$remote" '<remote>'
+    # Windows-forward-slash spellings of the same paths in the same pass.
+    e2e_append_sed_replace "$repo" '<repo>'
+    e2e_append_sed_replace "$remote" '<remote>'
     # Git names a local remote without its .git suffix in fetch output.
-    e2e_replace_in_file "$output" "${remote%.git}" '<remote>'
-    e2e_replace_in_file "$output" "$work" '<work>'
+    if [ "${remote%.git}" != "$remote" ]; then
+        e2e_append_sed_replace "${remote%.git}" '<remote>'
+    fi
+    e2e_append_sed_replace "$work" '<work>'
     if command -v cygpath >/dev/null 2>&1; then
         local win_repo win_remote win_work
         win_repo="$(cygpath -w "$repo" 2>/dev/null || true)"
         win_remote="$(cygpath -w "$remote" 2>/dev/null || true)"
         win_work="$(cygpath -w "$work" 2>/dev/null || true)"
-        e2e_replace_in_file "$output" "$win_repo" '<repo>'
-        e2e_replace_in_file "$output" "${win_repo//\\//}" '<repo>'
-        e2e_replace_in_file "$output" "$win_remote" '<remote>'
-        e2e_replace_in_file "$output" "${win_remote//\\//}" '<remote>'
-        e2e_replace_in_file "$output" "$win_work" '<work>'
-        e2e_replace_in_file "$output" "${win_work//\\//}" '<work>'
+        e2e_append_sed_replace "$win_repo" '<repo>'
+        e2e_append_sed_replace "${win_repo//\\//}" '<repo>'
+        e2e_append_sed_replace "$win_remote" '<remote>'
+        e2e_append_sed_replace "${win_remote//\\//}" '<remote>'
+        e2e_append_sed_replace "$win_work" '<work>'
+        e2e_append_sed_replace "${win_work//\\//}" '<work>'
+    fi
+    if [ "${#E2E_SED_ARGS[@]}" -eq 0 ]; then
+        [ "$input" = "$output" ] || cp "$input" "$output"
+    elif [ "$input" = "$output" ]; then
+        local tmp="$output.normalize"
+        sed "${E2E_SED_ARGS[@]}" "$input" > "$tmp" && mv "$tmp" "$output"
+    else
+        sed "${E2E_SED_ARGS[@]}" "$input" > "$output"
     fi
 }
 
@@ -1001,24 +857,90 @@ e2e_file_manifest() {
     local root="$1"
     (
         cd "$root" || exit 1
-        find . \( -name .git -o -name .sor \) -prune -o -print0 2>/dev/null \
-            | LC_ALL=C sort -z \
-            | while IFS= read -r -d '' path; do
-                local_rel="${path#./}"
-                [ "$local_rel" = "." ] && continue
-                if [ -L "$path" ]; then
-                    target="$(readlink "$path")" || exit 1
-                    printf 'L %s -> %s\n' "$local_rel" "$target"
-                elif [ -f "$path" ]; then
-                    mode="$(stat -c '%a' -- "$path" 2>/dev/null || printf '?')" || exit 1
-                    hash="$(sha256sum -- "$path" 2>/dev/null | awk 'NR == 1 { print $1 }')" || exit 1
-                    printf 'F %s %s %s\n' "$mode" "$hash" "$local_rel"
-                elif [ -d "$path" ]; then
-                    printf 'D %s\n' "$local_rel"
-                else
-                    printf 'O %s\n' "$local_rel"
+        local all_paths=() all_rels=() all_kinds=() reg_paths=()
+        local path local_rel
+        while IFS= read -r -d '' path; do
+            local_rel="${path#./}"
+            [ "$local_rel" = "." ] && continue
+            all_paths+=("$path")
+            all_rels+=("$local_rel")
+            if [ -L "$path" ]; then
+                all_kinds+=("L")
+            elif [ -f "$path" ]; then
+                all_kinds+=("F")
+                reg_paths+=("$path")
+            elif [ -d "$path" ]; then
+                all_kinds+=("D")
+            else
+                all_kinds+=("O")
+            fi
+        done < <(find . \( -name .git -o -name .sor \) -prune -o -print0 2>/dev/null | LC_ALL=C sort -z)
+
+        local modes=() hashes=()
+        local reg_count="${#reg_paths[@]}"
+        if [ "$reg_count" -gt 0 ]; then
+            local chunk_size=500 offset=0 chunk_end chunk_len line
+            local chunk=() chunk_modes=() chunk_hashes=()
+            while [ "$offset" -lt "$reg_count" ]; do
+                chunk_end=$((offset + chunk_size))
+                if [ "$chunk_end" -gt "$reg_count" ]; then
+                    chunk_end="$reg_count"
                 fi
+                chunk_len=$((chunk_end - offset))
+                chunk=("${reg_paths[@]:offset:chunk_len}")
+
+                chunk_modes=()
+                while IFS= read -r line; do
+                    chunk_modes+=("${line%$'\r'}")
+                done < <(stat -c '%a' -- "${chunk[@]}" 2>/dev/null)
+                if [ "${#chunk_modes[@]}" -ne "$chunk_len" ]; then
+                    chunk_modes=()
+                    local p m
+                    for p in "${chunk[@]}"; do
+                        m="$(stat -c '%a' -- "$p" 2>/dev/null || printf '?')" || exit 1
+                        chunk_modes+=("${m%$'\r'}")
+                    done
+                fi
+                modes+=("${chunk_modes[@]}")
+
+                chunk_hashes=()
+                while IFS= read -r line; do
+                    chunk_hashes+=("${line%% *}")
+                done < <(sha256sum -- "${chunk[@]}" 2>/dev/null)
+                if [ "${#chunk_hashes[@]}" -ne "$chunk_len" ]; then
+                    chunk_hashes=()
+                    local p h
+                    for p in "${chunk[@]}"; do
+                        h="$(sha256sum -- "$p" 2>/dev/null | awk 'NR == 1 { print $1 }')" || exit 1
+                        chunk_hashes+=("$h")
+                    done
+                fi
+                hashes+=("${chunk_hashes[@]}")
+
+                offset="$chunk_end"
             done
+        fi
+
+        local i reg_i=0 kind target
+        for ((i = 0; i < ${#all_paths[@]}; i++)); do
+            kind="${all_kinds[i]}"
+            case "$kind" in
+                L)
+                    target="$(readlink "${all_paths[i]}")" || exit 1
+                    printf 'L %s -> %s\n' "${all_rels[i]}" "$target"
+                    ;;
+                F)
+                    printf 'F %s %s %s\n' "${modes[reg_i]}" "${hashes[reg_i]}" "${all_rels[i]}"
+                    reg_i=$((reg_i + 1))
+                    ;;
+                D)
+                    printf 'D %s\n' "${all_rels[i]}"
+                    ;;
+                *)
+                    printf 'O %s\n' "${all_rels[i]}"
+                    ;;
+            esac
+        done
     )
 }
 
@@ -1149,7 +1071,7 @@ e2e_join_notes() {
 
 e2e_run_command_row() {
     local line="$1" index="$2"
-    local cmd category setup scenario expected guide row colocated plain remote_colocated remote_plain
+    local cmd category setup scenario expected guide row colocated plain remote_colocated remote_plain needs_remote=0
     IFS=$'\t' read -r cmd category setup scenario expected guide <<< "$line"
     row="$E2E_WORK/rows/commands/$(printf '%03d' "$index")-$cmd"
     colocated="$row/colocated"
@@ -1159,8 +1081,12 @@ e2e_run_command_row() {
     E2E_ROW_PROBLEMS=()
     E2E_ROW_NOTES=()
 
+    if e2e_needs_remote "$cmd" "$setup" "$scenario"; then
+        needs_remote=1
+    fi
+
     mkdir -p "$row" || e2e_problem "could not create row directory $row"
-    if ! e2e_prepare_pair "$row" "$setup" >"$row/prepare.log" 2>&1; then
+    if ! e2e_prepare_pair "$row" "$setup" "$needs_remote" >"$row/prepare.log" 2>&1; then
         e2e_problem "fixture setup failed: $(e2e_first_line "$row/setup.err")"
     else
         local code_c code_p
@@ -1198,7 +1124,7 @@ e2e_run_command_row() {
         fi
     fi
 
-    local result evidence notes
+    local result evidence notes row_status record
     if [ "${#E2E_ROW_PROBLEMS[@]}" -eq 0 ]; then
         notes="$(e2e_join_notes)"
         if [ "$guide" != "-" ]; then
@@ -1208,27 +1134,79 @@ e2e_run_command_row() {
             result='same as plain Git'
             evidence="exit status $expected as expected; output, refs, index and files matched${notes:+; $notes}"
         fi
+        row_status=ok
         E2E_COMMAND_SAME_OR_DOCUMENTED=$((E2E_COMMAND_SAME_OR_DOCUMENTED + 1))
     else
         result='failure'
         evidence="$(e2e_join_problems)"
+        row_status=fail
         E2E_COMMAND_FAILURES=$((E2E_COMMAND_FAILURES + 1))
     fi
-    E2E_COMMAND_RESULTS+=("$cmd|$category|$result|$evidence")
+    record="$cmd|$category|$result|$evidence"
+    printf '%s\n' "$record" > "$row/result.line"
+    printf '%s\n' "$row_status" > "$row/result.status"
+    E2E_COMMAND_RESULTS+=("$record")
 }
 
 e2e_run_command_matrix() {
-    local commands_file line index=0
+    local commands_file line cmd category index=0 jobs="${E2E_JOBS:-1}"
+    local planned_lines=() planned_cmds=() planned_cats=() planned_rows=()
     commands_file="$(e2e_commands_file)"
     while IFS= read -r line; do
         case "$line" in
             command$'\t'category$'\t'setup$'\t'scenario$'\t'expected$'\t'guide) continue ;;
         esac
-        e2e_command_available "$(printf '%s' "$line" | cut -f1)" || continue
+        cmd="${line%%$'\t'*}"
+        e2e_command_available "$cmd" || continue
         index=$((index + 1))
-        e2e_log "command row $index: $(printf '%s' "$line" | cut -f1)"
-        e2e_run_command_row "$line" "$index"
+        local rest="${line#*$'\t'}"
+        category="${rest%%$'\t'*}"
+        planned_lines+=("$line")
+        planned_cmds+=("$cmd")
+        planned_cats+=("$category")
+        planned_rows+=("$E2E_WORK/rows/commands/$(printf '%03d' "$index")-$cmd")
     done < "$commands_file"
+
+    local i row_index
+    if [ "$jobs" -le 1 ]; then
+        for ((i = 0; i < ${#planned_lines[@]}; i++)); do
+            row_index=$((i + 1))
+            e2e_log "command row $row_index: ${planned_cmds[i]}"
+            e2e_run_command_row "${planned_lines[i]}" "$row_index"
+        done
+        return 0
+    fi
+
+    for ((i = 0; i < ${#planned_lines[@]}; i++)); do
+        row_index=$((i + 1))
+        e2e_wait_for_worker_slot "$jobs"
+        e2e_log "command row $row_index: ${planned_cmds[i]}"
+        (
+            trap - EXIT INT TERM
+            E2E_ACTIVE_PIDS=()
+            e2e_run_command_row "${planned_lines[i]}" "$row_index"
+        ) &
+        E2E_ACTIVE_PIDS+=("$!")
+    done
+    e2e_wait_all_workers
+
+    local row result_line row_status
+    for ((i = 0; i < ${#planned_rows[@]}; i++)); do
+        row="${planned_rows[i]}"
+        if [ -f "$row/result.line" ] && [ -f "$row/result.status" ]; then
+            IFS= read -r result_line < "$row/result.line"
+            IFS= read -r row_status < "$row/result.status"
+            E2E_COMMAND_RESULTS+=("$result_line")
+            if [ "$row_status" = ok ]; then
+                E2E_COMMAND_SAME_OR_DOCUMENTED=$((E2E_COMMAND_SAME_OR_DOCUMENTED + 1))
+            else
+                E2E_COMMAND_FAILURES=$((E2E_COMMAND_FAILURES + 1))
+            fi
+        else
+            E2E_COMMAND_RESULTS+=("${planned_cmds[i]}|${planned_cats[i]}|failure|worker exited abnormally before writing row result")
+            E2E_COMMAND_FAILURES=$((E2E_COMMAND_FAILURES + 1))
+        fi
+    done
 }
 
 # The commits either side has: Git's refs, HEAD and reflogs, and every commit
@@ -1427,18 +1405,56 @@ e2e_file_state_ledger() {
             read -r mode blob _ <<< "$meta"
             printf 'I %s %s\n' "$blob" "$path"
         done || exit 1
-        { git ls-files -z && git ls-files -z -o --exclude-standard; } \
-            | LC_ALL=C sort -zu \
-            | while IFS= read -r -d '' path; do
-                if [ -L "$path" ]; then
-                    blob="$(printf '%s' "$(readlink -- "$path")" | git hash-object --stdin)" || exit 1
-                elif [ -f "$path" ]; then
-                    blob="$(git hash-object -- "$path")" || exit 1
+
+        local wt_paths=() wt_kinds=() reg_paths=() reg_blobs=()
+        local path wt_pid hash_pid blob_line
+        exec 3< <( { git ls-files -z && git ls-files -z -o --exclude-standard; } | LC_ALL=C sort -zu )
+        wt_pid=$!
+        while IFS= read -r -d '' path <&3; do
+            if [ -L "$path" ]; then
+                wt_paths+=("$path")
+                wt_kinds+=("L")
+            elif [ -f "$path" ]; then
+                wt_paths+=("$path")
+                if [[ "$path" == *$'\n'* ]]; then
+                    wt_kinds+=("F1")
                 else
-                    continue
+                    wt_kinds+=("F")
+                    reg_paths+=("$path")
                 fi
-                printf 'W %s %s\n' "$blob" "$path"
+            fi
+        done
+        exec 3<&-
+        wait "$wt_pid" || exit 1
+
+        if [ "${#reg_paths[@]}" -gt 0 ]; then
+            exec 3< <(printf '%s\n' "${reg_paths[@]}" | git hash-object --stdin-paths)
+            hash_pid=$!
+            while IFS= read -r blob_line <&3; do
+                reg_blobs+=("${blob_line%$'\r'}")
             done
+            exec 3<&-
+            wait "$hash_pid" || exit 1
+            [ "${#reg_blobs[@]}" -eq "${#reg_paths[@]}" ] || exit 1
+        fi
+
+        local i reg_i=0 blob
+        for ((i = 0; i < ${#wt_paths[@]}; i++)); do
+            path="${wt_paths[i]}"
+            case "${wt_kinds[i]}" in
+                L)
+                    blob="$(printf '%s' "$(readlink -- "$path")" | git hash-object --stdin)" || exit 1
+                    ;;
+                F)
+                    blob="${reg_blobs[reg_i]}"
+                    reg_i=$((reg_i + 1))
+                    ;;
+                F1)
+                    blob="$(git hash-object -- "$path")" || exit 1
+                    ;;
+            esac
+            printf 'W %s %s\n' "$blob" "$path"
+        done
     )
 }
 
@@ -1550,7 +1566,7 @@ e2e_check_file_state_retention() {
 
 e2e_run_drift_row() {
     local line="$1" index="$2"
-    local case_name expected steps row repo remote code union result evidence states
+    local case_name expected steps row repo remote code union result evidence states needs_remote=0
     IFS=$'\t' read -r case_name expected steps <<< "$line"
     row="$E2E_WORK/rows/drift/$(printf '%03d' "$index")-$case_name"
     repo="$row/colocated"
@@ -1558,8 +1574,12 @@ e2e_run_drift_row() {
     E2E_ROW_PROBLEMS=()
     E2E_ROW_NOTES=()
 
+    if e2e_needs_remote "$case_name" "" "$steps"; then
+        needs_remote=1
+    fi
+
     mkdir -p "$row" || e2e_problem "could not create row directory $row"
-    if ! e2e_prepare_drift_repo "$row" >"$row/prepare.log" 2>&1; then
+    if ! e2e_prepare_drift_repo "$row" "$needs_remote" >"$row/prepare.log" 2>&1; then
         e2e_problem "fixture setup failed"
     else
         e2e_collect_commit_ledger "$repo" "$row/commits-before"
@@ -1590,29 +1610,80 @@ e2e_run_drift_row() {
         e2e_check_file_state_retention "$repo" "$row"
     fi
 
+    local row_status record
     if [ "${#E2E_ROW_PROBLEMS[@]}" -eq 0 ]; then
         result='pass'
         states="$(wc -l < "$row/file-states-union" 2>/dev/null | tr -d ' ')"
         evidence="commit ledger retained; all $states working and staged file states from before and after the drift retained; ord verify and git fsck --strict passed"
+        row_status=ok
     else
         result='failure'
         evidence="$(e2e_join_problems)"
+        row_status=fail
         E2E_DRIFT_FAILURES=$((E2E_DRIFT_FAILURES + 1))
     fi
-    E2E_DRIFT_RESULTS+=("$case_name|$expected|$result|$evidence")
+    record="$case_name|$expected|$result|$evidence"
+    printf '%s\n' "$record" > "$row/result.line"
+    printf '%s\n' "$row_status" > "$row/result.status"
+    E2E_DRIFT_RESULTS+=("$record")
 }
 
 e2e_run_drift_matrix() {
-    local drift_file line index=0
+    local drift_file line case_name expected index=0 jobs="${E2E_JOBS:-1}"
+    local planned_lines=() planned_cases=() planned_expected=() planned_rows=()
     drift_file="$(e2e_drift_file)"
     while IFS= read -r line; do
         case "$line" in
             case$'\t'expected$'\t'steps) continue ;;
         esac
         index=$((index + 1))
-        e2e_log "drift row $index: $(printf '%s' "$line" | cut -f1)"
-        e2e_run_drift_row "$line" "$index"
+        case_name="${line%%$'\t'*}"
+        local rest="${line#*$'\t'}"
+        expected="${rest%%$'\t'*}"
+        planned_lines+=("$line")
+        planned_cases+=("$case_name")
+        planned_expected+=("$expected")
+        planned_rows+=("$E2E_WORK/rows/drift/$(printf '%03d' "$index")-$case_name")
     done < "$drift_file"
+
+    local i row_index
+    if [ "$jobs" -le 1 ]; then
+        for ((i = 0; i < ${#planned_lines[@]}; i++)); do
+            row_index=$((i + 1))
+            e2e_log "drift row $row_index: ${planned_cases[i]}"
+            e2e_run_drift_row "${planned_lines[i]}" "$row_index"
+        done
+        return 0
+    fi
+
+    for ((i = 0; i < ${#planned_lines[@]}; i++)); do
+        row_index=$((i + 1))
+        e2e_wait_for_worker_slot "$jobs"
+        e2e_log "drift row $row_index: ${planned_cases[i]}"
+        (
+            trap - EXIT INT TERM
+            E2E_ACTIVE_PIDS=()
+            e2e_run_drift_row "${planned_lines[i]}" "$row_index"
+        ) &
+        E2E_ACTIVE_PIDS+=("$!")
+    done
+    e2e_wait_all_workers
+
+    local row result_line row_status
+    for ((i = 0; i < ${#planned_rows[@]}; i++)); do
+        row="${planned_rows[i]}"
+        if [ -f "$row/result.line" ] && [ -f "$row/result.status" ]; then
+            IFS= read -r result_line < "$row/result.line"
+            IFS= read -r row_status < "$row/result.status"
+            E2E_DRIFT_RESULTS+=("$result_line")
+            if [ "$row_status" != ok ]; then
+                E2E_DRIFT_FAILURES=$((E2E_DRIFT_FAILURES + 1))
+            fi
+        else
+            E2E_DRIFT_RESULTS+=("${planned_cases[i]}|${planned_expected[i]}|failure|worker exited abnormally before writing row result")
+            E2E_DRIFT_FAILURES=$((E2E_DRIFT_FAILURES + 1))
+        fi
+    done
 }
 
 e2e_prepare_ide_pair() {
@@ -1894,6 +1965,7 @@ e2e_run_all() {
     E2E_IDE_FAILURES=0
     E2E_COMMAND_SAME_OR_DOCUMENTED=0
     e2e_validate_supervisor || return 2
+    e2e_validate_jobs "${E2E_JOBS:-}" || return 2
     mkdir -p "$E2E_WORK/rows/commands" "$E2E_WORK/rows/drift" "$E2E_WORK/rows/ide"
     e2e_prepare_environment "$E2E_WORK"
     e2e_log 'building the deterministic colocated fixture'
@@ -1906,9 +1978,14 @@ e2e_run_all() {
         return 1
     fi
     E2E_BASE_COLOCATED="$E2E_WORK/base-colocated"
-    e2e_log 'running the command matrix'
+    E2E_BASE_PLAIN="$E2E_WORK/base-plain"
+    E2E_BASE_REMOTE="$E2E_WORK/base-remote.git"
+    cp -a "$E2E_BASE_COLOCATED" "$E2E_BASE_PLAIN"
+    e2e_strip_sor_from_plain "$E2E_BASE_PLAIN"
+    git clone -q --bare "$E2E_BASE_COLOCATED" "$E2E_BASE_REMOTE"
+    e2e_log "running the command matrix (jobs=$E2E_JOBS)"
     e2e_run_command_matrix
-    e2e_log 'running the drift matrix'
+    e2e_log "running the drift matrix (jobs=$E2E_JOBS)"
     e2e_run_drift_matrix
     e2e_log 'running the IDE replay'
     e2e_run_ide_replay

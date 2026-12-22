@@ -10,3 +10,15 @@ condition = "AND"
 commits = ["78722bb0348794bec062ef55e02685144e2b1f81"]
 paths = ['''^docs/m7/test_m7_operations_contract\.py$''']
 regexes = ['''abcdef0123456789''']
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic golden vector Key_IDs and use_key digests in commit 535c0f5"
+condition = "AND"
+commits = ["535c0f583aca776680d68cbb750d72f9ea8c0bba"]
+paths = ['''^crates/pqvcs-kernel/vectors/records/agent-change-warrant\.txt$''']
+regexes = [
+  '''^4e5859bce2977f8937d496d48484c197d85ba17dd7b9aa1a3ec2c8ee78786101464b43d30069b63847b96ae8ac363394$''',
+  '''^102888b4ce720ccb88dbe1bb63896d0c77504ff27911573a5cebd0482d6ed88faccfa67cbc0bb3cd472c5adaf68022b6$''',
+  '''^d9e3d1bd26bda50475a32e8ecc5466b8a3c1d00686069418aef94f8d3f1e8511d97fbb20207d93a4103ba30acb380a14$''',
+  '''^fe6890668ac2df742036e9b51bf88e0e4c5bc4328f1526bd59538ce0e357fdf4628aa5af6c92c4bfd269e65259c66c7765c8688ec05cf7c1c7d946aef0d0219a$''',
+]
