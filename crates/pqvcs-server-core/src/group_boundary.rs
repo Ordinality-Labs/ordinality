@@ -117,27 +117,61 @@ fn end_fits(count: u64, end: u64, hdr: u64) -> bool {
         .is_some_and(|least| end >= least)
 }
 
-/// Checks the shape rules of one tuple against its role and hash width.
-fn tuple_error(t: &Tuple, role: StorageRole, hash: NativeHash) -> Option<&'static str> {
-    if t.root.len() != width(hash) {
+/// Checks the shape rules of one tuple's parts against its role and hash width.
+fn tuple_parts_error(
+    count: u64,
+    end: u64,
+    root: &[u8],
+    role: StorageRole,
+    hash: NativeHash,
+) -> Option<&'static str> {
+    if root.len() != width(hash) {
         return Some("root");
     }
-    if t.count == 0 {
-        if t.end != role.header_len() {
+    if count == 0 {
+        if end != role.header_len() {
             return Some("end");
         }
-        if t.root.iter().any(|b| *b != 0) {
+        if root.iter().any(|b| *b != 0) {
             return Some("root");
         }
     } else {
-        if !end_fits(t.count, t.end, role.header_len()) {
+        if !end_fits(count, end, role.header_len()) {
             return Some("end");
         }
-        if t.root.iter().all(|b| *b == 0) {
+        if root.iter().all(|b| *b == 0) {
             return Some("root");
         }
     }
     None
+}
+
+/// Checks the shape rules of one tuple against its role and hash width.
+fn tuple_error(t: &Tuple, role: StorageRole, hash: NativeHash) -> Option<&'static str> {
+    tuple_parts_error(t.count, t.end, &t.root, role, hash)
+}
+
+impl Tuple {
+    /// Validates the shape rules of this tuple against its storage role and
+    /// native hash width without allocating or encoding an HWM.
+    pub fn validate_shape(&self, role: StorageRole, hash: NativeHash) -> Result<(), WireError> {
+        Self::validate_shape_parts(self.count, self.end, &self.root, role, hash)
+    }
+
+    /// Validates the shape rules of tuple components against a storage role and
+    /// native hash width without allocating or encoding an HWM.
+    pub fn validate_shape_parts(
+        count: u64,
+        end: u64,
+        root: &[u8],
+        role: StorageRole,
+        hash: NativeHash,
+    ) -> Result<(), WireError> {
+        if let Some(field) = tuple_parts_error(count, end, root, role, hash) {
+            return Err(at(WireErrorKind::InvalidValue, field, 0));
+        }
+        Ok(())
+    }
 }
 
 fn put_u(out: &mut Vec<u8>, v: u64) {
@@ -160,9 +194,7 @@ impl Hwm {
     /// The canonical `hwm.bin` bytes. Refuses a tuple that breaks the shape
     /// rules, so an encoder bug cannot write a mark the decoder would refuse.
     pub fn encode(&self, role: StorageRole, hash: NativeHash) -> Result<Vec<u8>, WireError> {
-        if let Some(field) = tuple_error(&self.tuple, role, hash) {
-            return Err(at(WireErrorKind::InvalidValue, field, 0));
-        }
+        self.tuple.validate_shape(role, hash)?;
         let mut out = HWM_MAGIC.to_vec();
         put_u(&mut out, self.tuple.count);
         put_u(&mut out, self.tuple.end);
@@ -629,5 +661,170 @@ mod tests {
         };
         assert_eq!(kind(accept_boundary(Some(&other), Some(&d), 4)), s);
         assert_eq!(kind(accept_boundary(Some(&hwm), Some(&d), 5)), s);
+    }
+
+    #[test]
+    fn tuple_validate_shape_matches_hwm_encode_across_roles_and_hashes() {
+        for role in [StorageRole::A, StorageRole::B] {
+            let hdr = role.header_len();
+            let other_hdr = match role {
+                StorageRole::A => StorageRole::B.header_len(),
+                StorageRole::B => StorageRole::A.header_len(),
+            };
+            for hash in [SHA384, SHA512] {
+                let w = hash.width();
+                let zero_root = vec![0u8; w];
+                let nonzero_root = vec![0x42u8; w];
+                let cases = [
+                    // Valid empty tuple.
+                    (
+                        "valid empty",
+                        Tuple {
+                            count: 0,
+                            end: hdr,
+                            root: zero_root.clone(),
+                        },
+                        true,
+                    ),
+                    // Valid non-empty tuple at exact minimum end and above.
+                    (
+                        "valid non-empty min",
+                        Tuple {
+                            count: 1,
+                            end: hdr + MIN_FRAME_BYTES,
+                            root: nonzero_root.clone(),
+                        },
+                        true,
+                    ),
+                    (
+                        "valid non-empty larger",
+                        Tuple {
+                            count: 5,
+                            end: hdr + 5 * MIN_FRAME_BYTES + 128,
+                            root: nonzero_root.clone(),
+                        },
+                        true,
+                    ),
+                    // Wrong-width root (short, long, empty).
+                    (
+                        "short root",
+                        Tuple {
+                            count: 1,
+                            end: hdr + MIN_FRAME_BYTES,
+                            root: vec![0x42; w - 1],
+                        },
+                        false,
+                    ),
+                    (
+                        "long root",
+                        Tuple {
+                            count: 1,
+                            end: hdr + MIN_FRAME_BYTES,
+                            root: vec![0x42; w + 1],
+                        },
+                        false,
+                    ),
+                    (
+                        "empty root bytes",
+                        Tuple {
+                            count: 0,
+                            end: hdr,
+                            root: Vec::new(),
+                        },
+                        false,
+                    ),
+                    // Zero non-empty root.
+                    (
+                        "zero non-empty root",
+                        Tuple {
+                            count: 1,
+                            end: hdr + MIN_FRAME_BYTES,
+                            root: zero_root.clone(),
+                        },
+                        false,
+                    ),
+                    // Non-zero empty root.
+                    (
+                        "non-zero empty root",
+                        Tuple {
+                            count: 0,
+                            end: hdr,
+                            root: nonzero_root.clone(),
+                        },
+                        false,
+                    ),
+                    // Wrong header offset (empty and non-empty).
+                    (
+                        "empty wrong role header",
+                        Tuple {
+                            count: 0,
+                            end: other_hdr,
+                            root: zero_root.clone(),
+                        },
+                        false,
+                    ),
+                    (
+                        "empty end zero",
+                        Tuple {
+                            count: 0,
+                            end: 0,
+                            root: zero_root.clone(),
+                        },
+                        false,
+                    ),
+                    (
+                        "non-empty end below minimum",
+                        Tuple {
+                            count: 2,
+                            end: hdr + 2 * MIN_FRAME_BYTES - 1,
+                            root: nonzero_root.clone(),
+                        },
+                        false,
+                    ),
+                    // Overflowing end computation: count * 8 overflows or count * 8 + hdr overflows.
+                    (
+                        "overflow mul",
+                        Tuple {
+                            count: u64::MAX,
+                            end: u64::MAX,
+                            root: nonzero_root.clone(),
+                        },
+                        false,
+                    ),
+                    (
+                        "overflow add",
+                        Tuple {
+                            count: u64::MAX / MIN_FRAME_BYTES,
+                            end: u64::MAX,
+                            root: nonzero_root.clone(),
+                        },
+                        false,
+                    ),
+                ];
+
+                for (label, t, expected_ok) in cases {
+                    let via_shape = t.validate_shape(role, hash);
+                    let via_parts =
+                        Tuple::validate_shape_parts(t.count, t.end, &t.root, role, hash);
+                    let via_hwm = Hwm { tuple: t }.encode(role, hash);
+                    assert_eq!(
+                        via_shape.is_ok(),
+                        expected_ok,
+                        "{label} ({role:?}, {hash:?})"
+                    );
+                    assert_eq!(via_parts, via_shape, "{label} ({role:?}, {hash:?})");
+                    assert_eq!(
+                        via_shape.is_ok(),
+                        via_hwm.is_ok(),
+                        "{label} ({role:?}, {hash:?})"
+                    );
+                    assert_eq!(
+                        via_shape.err(),
+                        via_hwm.err(),
+                        "{label} error parity ({role:?}, {hash:?})"
+                    );
+                }
+            }
+        }
     }
 }
