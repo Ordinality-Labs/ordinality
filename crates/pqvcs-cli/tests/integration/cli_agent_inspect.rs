@@ -467,11 +467,11 @@ fn agent_wrapper_invocation_and_usage_errors_still_work() {
 
 #[test]
 fn agent_show_displays_active_scope_and_deny_patterns_in_text_and_json() {
-    let sor = Sor::new("agent-show-scopes");
-    init_repo(&sor);
+    let ord = OrdHarness::new("agent-show-scopes");
+    init_repo(&ord);
 
     let run = [0xbc; 16];
-    with_write_repo(&sor, |repo, idx, device| {
+    with_write_repo(&ord, |repo, idx, device| {
         let Signer::Device(device_key) = device else {
             panic!("fixture signer is not a device");
         };
@@ -510,7 +510,7 @@ fn agent_show_displays_active_scope_and_deny_patterns_in_text_and_json() {
         record(repo, idx, &agent, op_type::RUN_END, &v, &[], None).unwrap();
     });
 
-    let show = sor.run(["agent", "show", "bcbcbcbc"]);
+    let show = ord.run(["agent", "show", "bcbcbcbc"]);
     assert_eq!(
         show.status.code(),
         Some(0),
@@ -524,7 +524,7 @@ fn agent_show_displays_active_scope_and_deny_patterns_in_text_and_json() {
         "{text}"
     );
 
-    let json = sor.run(["agent", "show", "bcbcbcbc", "--json"]);
+    let json = ord.run(["agent", "show", "bcbcbcbc", "--json"]);
     assert_eq!(
         json.status.code(),
         Some(0),

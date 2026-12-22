@@ -1224,7 +1224,12 @@ fn agent_save_reuses_proof_scan_and_preserves_invariants() {
     assert!(types.contains(&op_type::SAVE));
 }
 
-fn scoped_agent_command(sor: &Sor, mode: &str, scopes: &[&str], deny_paths: &[&str]) -> Command {
+fn scoped_agent_command(
+    ord: &OrdHarness,
+    mode: &str,
+    scopes: &[&str],
+    deny_paths: &[&str],
+) -> Command {
     let helper = std::env::current_exe().unwrap();
     let mut args: Vec<OsString> = ["agent", "--name", "scoped", "--hours", "1"]
         .into_iter()
@@ -1248,11 +1253,11 @@ fn scoped_agent_command(sor: &Sor, mode: &str, scopes: &[&str], deny_paths: &[&s
     ] {
         args.push(OsString::from(arg));
     }
-    let mut command = sor.command(args);
+    let mut command = ord.command(args);
     command
         .env("ORD_AGENT_CHILD_MODE", mode)
-        .env("ORD_AGENT_CHILD_WORK", sor.work())
-        .env("ORD_AGENT_CHILD_SCAN", sor.dir());
+        .env("ORD_AGENT_CHILD_WORK", ord.work())
+        .env("ORD_AGENT_CHILD_SCAN", ord.dir());
     command
 }
 
@@ -1323,9 +1328,9 @@ fn scope_deny_save_and_exit_child(work: &Path) {
 
 #[test]
 fn agent_rejects_invalid_scope_and_deny_path_arguments_before_creating_run() {
-    let sor = sor_with_private_key_dir("agent-bad-scope-args");
-    init_repository(&sor);
-    let ops_before = operation_records(&sor.work()).len();
+    let ord = ord_with_private_key_dir("agent-bad-scope-args");
+    init_repository(&ord);
+    let ops_before = operation_records(&ord.work()).len();
 
     for (flag, bad) in [
         ("--scope", ""),
@@ -1337,7 +1342,7 @@ fn agent_rejects_invalid_scope_and_deny_path_arguments_before_creating_run() {
         ("--deny-path", "../outside"),
         ("--deny-path", "/etc/passwd"),
     ] {
-        let out = sor.run(["agent", flag, bad, "--", "true"]);
+        let out = ord.run(["agent", flag, bad, "--", "true"]);
         assert_eq!(
             out.status.code(),
             Some(1),
@@ -1351,8 +1356,8 @@ fn agent_rejects_invalid_scope_and_deny_path_arguments_before_creating_run() {
             "unexpected stderr for {flag} {bad:?}: {stderr}"
         );
     }
-    assert_eq!(operation_records(&sor.work()).len(), ops_before);
-    let runs_dir = sor.work().join(".sor/runs");
+    assert_eq!(operation_records(&ord.work()).len(), ops_before);
+    let runs_dir = ord.work().join(".sor/runs");
     if runs_dir.exists() {
         assert_eq!(fs::read_dir(&runs_dir).unwrap().count(), 0);
     }
@@ -1360,10 +1365,10 @@ fn agent_rejects_invalid_scope_and_deny_path_arguments_before_creating_run() {
 
 #[test]
 fn agent_scope_allows_in_scope_save_and_refuses_out_of_scope_edits() {
-    let sor = sor_with_private_key_dir("agent-scope-docs");
-    init_repository(&sor);
+    let ord = ord_with_private_key_dir("agent-scope-docs");
+    init_repository(&ord);
 
-    let out = scoped_agent_command(&sor, "scope-docs-only", &["docs/**"], &[])
+    let out = scoped_agent_command(&ord, "scope-docs-only", &["docs/**"], &[])
         .output()
         .unwrap();
     assert_eq!(
@@ -1374,7 +1379,7 @@ fn agent_scope_allows_in_scope_save_and_refuses_out_of_scope_edits() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let verify = sor.run(["verify"]);
+    let verify = ord.run(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -1385,11 +1390,11 @@ fn agent_scope_allows_in_scope_save_and_refuses_out_of_scope_edits() {
 
 #[test]
 fn agent_deny_path_refuses_save_and_end_run_snapshot() {
-    let sor = sor_with_private_key_dir("agent-deny-path");
-    init_repository(&sor);
+    let ord = ord_with_private_key_dir("agent-deny-path");
+    init_repository(&ord);
 
     let out = scoped_agent_command(
-        &sor,
+        &ord,
         "scope-deny-save-and-exit",
         &["crates/**"],
         &["crates/Cargo.lock"],
@@ -1407,7 +1412,7 @@ fn agent_deny_path_refuses_save_and_end_run_snapshot() {
     assert!(stderr.contains("crates/Cargo.lock"), "{stderr}");
     assert!(stderr.contains("ord restore crates/Cargo.lock"), "{stderr}");
 
-    let types: Vec<u64> = indexed_ops(&sor.work())
+    let types: Vec<u64> = indexed_ops(&ord.work())
         .iter()
         .map(|op| op.op_type)
         .collect();
