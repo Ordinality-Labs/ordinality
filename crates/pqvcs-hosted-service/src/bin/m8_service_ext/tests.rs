@@ -1,5 +1,27 @@
 use super::*;
+use pqvcs_hosted_store::transaction::ImmutableWriteReceipt;
+use pqvcs_server_core::storage::StoragePath;
 use serde_json::json;
+
+fn stub_write_no_replace(
+    _path: &StoragePath,
+    bytes: &[u8],
+) -> Result<ImmutableWriteReceipt, StorageFailure> {
+    Ok(ImmutableWriteReceipt {
+        digest: sha384(bytes),
+        generation: 1,
+        fence: FenceToken::new(1),
+        existed: false,
+    })
+}
+
+fn stub_delete_no_replace(
+    _path: &StoragePath,
+    _generation: u64,
+    _fence: FenceToken,
+) -> Result<(), StorageFailure> {
+    Ok(())
+}
 
 #[test]
 fn extractor_reads_policy_scope() {
@@ -265,23 +287,18 @@ mod gate_tests {
         }
         fn write_no_replace(
             &mut self,
-            _path: &StoragePath,
+            path: &StoragePath,
             bytes: &[u8],
         ) -> Result<ImmutableWriteReceipt, StorageFailure> {
-            Ok(ImmutableWriteReceipt {
-                digest: sha384(bytes),
-                generation: 1,
-                fence: FenceToken::new(1),
-                existed: false,
-            })
+            stub_write_no_replace(path, bytes)
         }
         fn delete_no_replace(
             &mut self,
-            _path: &StoragePath,
-            _generation: u64,
-            _fence: FenceToken,
+            path: &StoragePath,
+            generation: u64,
+            fence: FenceToken,
         ) -> Result<(), StorageFailure> {
-            Ok(())
+            stub_delete_no_replace(path, generation, fence)
         }
         fn commit_operation(
             &mut self,
@@ -1742,24 +1759,19 @@ mod gate_tests {
 
         fn write_no_replace(
             &mut self,
-            _path: &StoragePath,
+            path: &StoragePath,
             bytes: &[u8],
         ) -> Result<ImmutableWriteReceipt, StorageFailure> {
-            Ok(ImmutableWriteReceipt {
-                digest: sha384(bytes),
-                generation: 1,
-                fence: FenceToken::new(1),
-                existed: false,
-            })
+            stub_write_no_replace(path, bytes)
         }
 
         fn delete_no_replace(
             &mut self,
-            _path: &StoragePath,
-            _generation: u64,
-            _fence: FenceToken,
+            path: &StoragePath,
+            generation: u64,
+            fence: FenceToken,
         ) -> Result<(), StorageFailure> {
-            Ok(())
+            stub_delete_no_replace(path, generation, fence)
         }
 
         fn commit_operation(

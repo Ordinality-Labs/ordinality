@@ -237,19 +237,23 @@ fn unmanaged_refs_sor_parked_file_is_ignored() {
 }
 
 #[test]
-fn packed_refs_parser_skips_comments_and_peeled_lines() {
+fn packed_refs_parser_skips_comments_and_peels_tags() {
     let branch = fixed_id(1);
-    let other = fixed_id(2);
+    let tag_obj = fixed_id(2);
+    let commit = fixed_id(3);
     let packed = format!(
-        "# pack-refs with: peeled fully-peeled sorted\n{} refs/heads/topic\n^{}\n{} refs/tags/tag\n",
+        "# pack-refs with: peeled fully-peeled sorted\n{} refs/heads/topic\n{} refs/tags/tag\n^{}\n{} refs/remotes/origin/main\n",
         hex::encode(branch.bytes()),
-        hex::encode(other.bytes()),
-        hex::encode(other.bytes()),
+        hex::encode(tag_obj.bytes()),
+        hex::encode(commit.bytes()),
+        hex::encode(commit.bytes()),
     );
-    let refs = packed_refs(packed.as_bytes(), ObjectFormat::Sha1).unwrap();
+    let (refs, raw_tag_oids) = packed_refs(packed.as_bytes(), ObjectFormat::Sha1).unwrap();
     assert_eq!(ref_get(&refs, b"refs/heads/topic"), Some(&branch));
-    assert_eq!(ref_get(&refs, b"refs/tags/tag"), None);
-    assert_eq!(refs.len(), 1);
+    assert_eq!(ref_get(&refs, b"refs/tags/tag"), Some(&commit));
+    assert_eq!(ref_get(&raw_tag_oids, b"refs/tags/tag"), Some(&tag_obj));
+    assert_eq!(ref_get(&refs, b"refs/remotes/origin/main"), None);
+    assert_eq!(refs.len(), 2);
 }
 
 #[test]
@@ -385,7 +389,7 @@ fn for_each_ref_parser_rejects_malformed_output() {
             format!("refs/heads/main {sha256_id}\n").as_bytes(),
             ObjectFormat::Sha256,
         ),
-        Ok(refs) if refs.len() == 1
+        Ok((refs, _)) if refs.len() == 1
     ));
 }
 
@@ -398,8 +402,8 @@ fn for_each_ref_parser_rejects_repeated_managed_refs_only() {
         Err(CliError::GitData("repeated Git ref output"))
     ));
 
-    let unmanaged = format!("refs/tags/v1 {id}\nrefs/tags/v1 {id}\n");
-    let refs = parse_for_each_ref(unmanaged.as_bytes(), ObjectFormat::Sha1).unwrap();
+    let unmanaged = format!("refs/notes/commits {id}\nrefs/notes/commits {id}\n");
+    let (refs, _) = parse_for_each_ref(unmanaged.as_bytes(), ObjectFormat::Sha1).unwrap();
     assert!(refs.is_empty());
 }
 
@@ -439,10 +443,11 @@ fn transaction_rejects_updates_outside_managed_refs_before_writing() {
     };
     let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
     for name in [
-        &b"refs/tags/v1"[..],
+        &b"refs/notes/commits"[..],
         b"HEAD",
         b"refs/remotes/origin/main",
         b"refs/heads/",
+        b"refs/tags/",
         b"refs/heads/a..b",
     ] {
         let updates = [RefUpdate {
@@ -469,7 +474,7 @@ fn transaction_rejects_updates_outside_managed_refs_before_writing() {
             old: None,
         },
         RefUpdate {
-            name: b"refs/tags/v1".to_vec(),
+            name: b"refs/notes/commits".to_vec(),
             new: Some(id),
             old: None,
         },

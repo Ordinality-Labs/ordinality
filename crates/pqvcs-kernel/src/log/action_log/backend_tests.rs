@@ -8,8 +8,8 @@ use crate::error::{DecodeError, DelegationError, SigError};
 use crate::identity::MAX_DELEGATION_MS;
 use crate::log::{FileLogStorage, MemoryLogStorage};
 use crate::record::{
-    ActionRecord, ActionScope, ActionType, ApprovalRecord, ApproverRole, DelegationRecord,
-    DelegationScope, IdentityChange, IdentityRecord, Signable,
+    ActionRecord, ActionScope, ActionType, ApproverRole, DelegationRecord, DelegationScope,
+    IdentityChange, IdentityRecord, Signable,
 };
 use crate::store::test_dir::TestDir;
 
@@ -35,17 +35,10 @@ fn key() -> KeyPair {
     KeyPair::generate(P).unwrap()
 }
 
+use crate::test_helpers::{approval, identity_rec};
+
 fn signed<T: Signable>(rec: &T, k: &KeyPair) -> SignedRecord<T> {
     SignedRecord::sign(rec, k, P).unwrap()
-}
-
-fn identity_rec(account: &[u8], subject: &KeyPair, change: IdentityChange) -> IdentityRecord {
-    IdentityRecord {
-        account: account.to_vec(),
-        subject: subject.key_id(),
-        change,
-        client_time: 0,
-    }
 }
 
 fn enrollment(k: &KeyPair) -> IdentityRecord {
@@ -66,14 +59,6 @@ fn addition(account: &[u8], k: &KeyPair) -> IdentityRecord {
             public_key: k.public().clone(),
         },
     )
-}
-
-fn approval(entry_id: &[u8], role: ApproverRole) -> ApprovalRecord {
-    ApprovalRecord {
-        approved: entry_id.to_vec(),
-        role,
-        client_time: 0,
-    }
 }
 
 /// An identity log with two admins (threshold 2) and alice enrolled at

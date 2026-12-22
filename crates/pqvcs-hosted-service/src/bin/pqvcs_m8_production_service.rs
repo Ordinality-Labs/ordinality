@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aws_lc_rs::aead::{Aad, Nonce, RandomizedNonceKey, AES_256_GCM};
-use aws_lc_rs::digest::{digest, SHA384};
 use aws_lc_rs::hmac;
 use pqvcs_hosted_net::tls::{PeerPin, TlsIdentityMaterial, TlsServiceConfig, TlsTrust};
 use pqvcs_hosted_net::{
@@ -40,8 +39,9 @@ use pqvcs_hosted_service::daemon_backup::{
     ACTION_PUT_KEY, BACKUP_RESPONSE_TAG,
 };
 use pqvcs_hosted_service::ingress::{
-    EncryptedIntakeListener, IngressContextProvider, IngressError, IngressEvaluationSnapshot,
-    IngressEvaluationView, PayloadScopeError, PayloadScopeExtractor, ProductionDispatcher,
+    with_control_plane_scope_admission, ControlPlaneAdmissionContext, EncryptedIntakeListener,
+    IngressContextProvider, IngressError, IngressEvaluationSnapshot, IngressEvaluationView,
+    PayloadScopeError, PayloadScopeExtractor, ProductionDispatcher,
 };
 use pqvcs_hosted_service::operations::{FileOperationsSink, ServiceOperationsAdapter};
 use pqvcs_hosted_service::operators::{IndependentOperatorBinding, IndependentOperatorBindings};
@@ -66,6 +66,7 @@ use pqvcs_hosted_store::transaction::{
 use pqvcs_hosted_store::{HostedAuditReplay, HostedStateStore, PgHostedStore, StoreConfig};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
+use pqvcs_server_core::change_proof::sha384;
 use pqvcs_server_core::error::StorageFailure;
 use pqvcs_server_core::hosted_enrollment::{
     EnrollmentPreview, HostedRepositoryIdentity, HostedScope as CoreScope,
@@ -87,13 +88,6 @@ const AUDIT_HEAD_TAG: &[u8] = b"pqvcs/hosted-service-operations-audit/v2\0";
 fn audit_journal_head(entry_count: u64) -> Vec<u8> {
     let mut out = AUDIT_HEAD_TAG.to_vec();
     put_u64(&mut out, entry_count);
-    out
-}
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
     out
 }
 
@@ -1524,30 +1518,17 @@ impl<S: HostedStateStore + Send + 'static> IngressContextProvider
         wire_scope: &WireScope,
         f: impl FnOnce(&IngressEvaluationView<'_>) -> Result<R, IngressError>,
     ) -> Result<R, IngressError> {
-        self.service
-            .with_admission_scope(wire_scope, |scope_service, replayed_core| {
-                let core_scope = match (self.configured_scopes.get(wire_scope), replayed_core) {
-                    (Some(configured), Some(replayed)) if configured != replayed => {
-                        return Err(IngressError::InternalError);
-                    }
-                    (Some(configured), _) => configured,
-                    (None, Some(replayed)) => replayed,
-                    (None, None) => return Err(IngressError::UnknownScope),
-                };
-                let view = IngressEvaluationView {
-                    scope_service,
-                    core_scope,
-                    credential: self.credential,
-                    tenant_id: self.tenant_id,
-                    terms_revision: self.terms_revision,
-                    terms_digest: Some(self.terms_digest),
-                    build_digest: self.build_digest,
-                    trusted_time: Some(self.trusted_time),
-                    revoked_signer_keys: &self.revoked_signer_keys,
-                };
-                f(&view)
-            })
-            .map_err(|_| IngressError::InternalError)?
+        let ctx = ControlPlaneAdmissionContext {
+            configured_scopes: &self.configured_scopes,
+            credential: self.credential,
+            tenant_id: self.tenant_id,
+            terms_revision: self.terms_revision,
+            terms_digest: Some(self.terms_digest),
+            build_digest: self.build_digest,
+            trusted_time: Some(self.trusted_time),
+            revoked_signer_keys: &self.revoked_signer_keys,
+        };
+        with_control_plane_scope_admission(&self.service, &ctx, wire_scope, f)
     }
 }
 

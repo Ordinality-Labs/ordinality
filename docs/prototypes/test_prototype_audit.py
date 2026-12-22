@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Unit tests for docs/prototypes/prototype_audit.py."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+PROTOTYPES_DIR = Path(__file__).resolve().parent
+if str(PROTOTYPES_DIR) not in sys.path:
+    sys.path.insert(0, str(PROTOTYPES_DIR))
+
+from prototype_audit import audit, audit_html_text, main, run_audit
+
+
+class PrototypeAuditTest(unittest.TestCase):
+    def test_shipped_1280px_prototypes_have_zero_clutter_and_zero_sor(self) -> None:
+        results, total_clutter, total_sor, total_unshipped = run_audit([PROTOTYPES_DIR])
+        names = [res.path.name for res in results]
+        self.assertEqual(names, ["Home.html", "HowItWorks.html", "TryIt.html", "index.html"])
+        self.assertEqual(total_clutter, 0)
+        self.assertEqual(total_sor, 0)
+        self.assertEqual(total_unshipped, 0)
+        self.assertEqual(main([str(PROTOTYPES_DIR)]), 0)
+
+    def test_core_workflow_prototype_suite_passes_audit(self) -> None:
+        report = audit()
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 5)
+        self.assertEqual(report["core_view_prototype_coverage"]["total"], 5)
+        self.assertEqual(report["legacy_naming_count"], 0)
+        self.assertEqual(report["honesty_violation_count"], 0)
+        self.assertEqual(report["decorative_clutter_count"], 0)
+        self.assertEqual(report["a11y_error_count"], 0)
+        self.assertEqual(main(["--json"]), 0)
+
+    def test_rejects_each_decorative_clutter_class(self) -> None:
+        cases = [
+            ("backdrop-blur", '<header class="bg-white/80 backdrop-blur-xl"></header>'),
+            ("animate-pulse-dot", '<span class="animate-pulse-dot"></span>'),
+            ("bg-hero-aura", '<section class="bg-hero-aura"></section>'),
+            ("shadow-2xl", '<div class="shadow-2xl"></div>'),
+        ]
+        for key, snippet in cases:
+            with self.subTest(clutter=key):
+                res = audit_html_text(Path("sample.html"), snippet)
+                self.assertEqual(res.clutter_counts[key], 1)
+                self.assertEqual(res.clutter_total, 1)
+
+    def test_rejects_legacy_sor_and_unshipped_claims(self) -> None:
+        snippet = """
+        <code>sor init</code>
+        <code>sor forge --port 8080</code>
+        <h3>CNSA 2.0 Strict</h3>
+        """
+        res = audit_html_text(Path("legacy.html"), snippet)
+        self.assertEqual(res.legacy_sor, 2)
+        self.assertEqual(res.unshipped_counts["forge-server"], 1)
+        self.assertEqual(res.unshipped_counts["unverified-compliance"], 1)
+
+    def test_main_raises_assertion_error_when_clutter_or_sor_present(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad = Path(tmpdir) / "Bad.html"
+            bad.write_text(
+                '<div class="backdrop-blur-md shadow-2xl">sor status</div>',
+                encoding="utf-8",
+            )
+            with self.assertRaises(AssertionError):
+                main([str(bad)])
+
+
+if __name__ == "__main__":
+    unittest.main()
