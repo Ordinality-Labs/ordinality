@@ -250,7 +250,8 @@ impl WcState {
                 .map_err(|(path, source)| io_err(&path, source))?;
         let written = file.write_all(&bytes).and_then(|()| file.sync_all());
         drop(file);
-        let renamed = written.and_then(|()| fs::rename(&temp, &target));
+        let renamed =
+            written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
         if let Err(e) = renamed {
             // Best effort: the temporary file is ours and useless now.
             let _ = fs::remove_file(&temp);

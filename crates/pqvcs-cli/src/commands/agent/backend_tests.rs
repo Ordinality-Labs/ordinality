@@ -343,6 +343,9 @@ fn assert_run_index_parity(repo: &Repo, idx: &OpIndex) {
         assert_eq!(indexed_status, legacy_status);
 
         let indexed_ops = run_index.operation_count(entry.start, indexed_end);
+        let indexed_undone = run_index.is_undone(entry.start);
+        let legacy_undone = run_is_undone(idx, &legacy_start.op_id);
+        assert_eq!(indexed_undone, legacy_undone);
         let indexed_summary = summarize_run_with_precomputed(
             repo,
             idx,
@@ -350,6 +353,7 @@ fn assert_run_index_parity(repo: &Repo, idx: &OpIndex) {
             indexed_end,
             indexed_open,
             indexed_ops,
+            indexed_undone,
         )
         .unwrap();
         let legacy_summary = summarize_run(repo, idx, legacy_start, legacy_end).unwrap();
@@ -674,4 +678,367 @@ fn run_list_index_matches_legacy_helpers_on_malformed_logs() {
         .unwrap();
     let same_end = run_index.end_of(same_entry);
     assert_eq!(run_index.operation_count(same_entry.start, same_end), 2);
+}
+
+#[test]
+fn format_duration_handles_open_seconds_minutes_and_hours() {
+    assert_eq!(format_duration(None), "-");
+    assert_eq!(format_duration(Some(0)), "0s");
+    assert_eq!(format_duration(Some(12)), "12s");
+    assert_eq!(format_duration(Some(59)), "59s");
+    assert_eq!(format_duration(Some(60)), "1m 00s");
+    assert_eq!(format_duration(Some(225)), "3m 45s");
+    assert_eq!(format_duration(Some(3_599)), "59m 59s");
+    assert_eq!(format_duration(Some(3_600)), "1h 00m");
+    assert_eq!(format_duration(Some(3_720)), "1h 02m");
+    assert_eq!(format_duration(Some(90_000)), "25h 00m");
+}
+
+#[test]
+fn run_list_index_tracks_undo_run_and_clears_when_undo_run_is_undone() {
+    let mut f = fixture();
+    let wc = init(&mut f);
+    let v0 = current_view(&f.repo, &f.idx).unwrap();
+    let run = [0x61; 16];
+    let agent = agent_within(&f, run, 0, u64::MAX);
+
+    let start_id = record(
+        &f.repo,
+        &mut f.idx,
+        &agent,
+        op_type::RUN_START,
+        &v0,
+        &[],
+        None,
+    )
+    .unwrap();
+    record(
+        &f.repo,
+        &mut f.idx,
+        &agent,
+        op_type::RUN_END,
+        &v0,
+        &[],
+        None,
+    )
+    .unwrap();
+
+    assert_run_index_parity(&f.repo, &f.idx);
+    assert!(!run_is_undone(&f.idx, &start_id));
+
+    // Record UNDO_RUN targeting start_id.
+    let undo_run_id = record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::UNDO_RUN,
+        &v0,
+        std::slice::from_ref(&wc),
+        Some(&start_id),
+    )
+    .unwrap();
+    assert_run_index_parity(&f.repo, &f.idx);
+    assert!(run_is_undone(&f.idx, &start_id));
+
+    // Plain UNDO targeting the UNDO_RUN marks the UNDO_RUN undone, so the run is no longer undone.
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::UNDO,
+        &v0,
+        &[],
+        Some(&undo_run_id),
+    )
+    .unwrap();
+    assert_run_index_parity(&f.repo, &f.idx);
+    assert!(!run_is_undone(&f.idx, &start_id));
+}
+
+#[test]
+fn changed_summary_by_run_aggregates_multi_step_binary_symlink_and_oversized() {
+    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+    use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
+
+    let mut f = fixture();
+    let wc = init(&mut f);
+    let params = ChunkerParams::default();
+    let hash = f.repo.config().hash;
+
+    let make_blob = |bytes: &[u8]| store_file(f.repo.store(), hash, bytes, &params).unwrap();
+    let store_tree = |entries: Vec<TreeEntry>| {
+        let tree = Tree::new(entries).unwrap();
+        f.repo.store().put(&tree.encode().unwrap()).unwrap()
+    };
+    let make_view = |tree_id: ObjectId, parent: &ObjectId, desc: &[u8]| {
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![parent.clone()],
+            predecessors: vec![],
+            tree: tree_id,
+            description: desc.to_vec(),
+            time: SystemClock.now(),
+        };
+        let rev = f.repo.store().put(&change.encode().unwrap()).unwrap();
+        (View::new(rev.clone(), vec![]).unwrap(), rev)
+    };
+
+    // Initial tree with mod.txt, del.txt, revert.txt.
+    let base_mod = make_blob(b"line1\nline2\n");
+    let base_del = make_blob(b"old1\nold2\nold3\n");
+    let base_rev = make_blob(b"same\n");
+    let t0 = store_tree(vec![
+        TreeEntry {
+            name: b"del.txt".to_vec(),
+            kind: EntryKind::File,
+            target: base_del.clone(),
+        },
+        TreeEntry {
+            name: b"mod.txt".to_vec(),
+            kind: EntryKind::File,
+            target: base_mod.clone(),
+        },
+        TreeEntry {
+            name: b"revert.txt".to_vec(),
+            kind: EntryKind::File,
+            target: base_rev.clone(),
+        },
+    ]);
+    let (v0, r0) = make_view(t0, &wc, b"base");
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SNAPSHOT,
+        &v0,
+        std::slice::from_ref(&r0),
+        None,
+    )
+    .unwrap();
+
+    let run = [0x62; 16];
+    let agent = agent_within(&f, run, 0, u64::MAX);
+    record(
+        &f.repo,
+        &mut f.idx,
+        &agent,
+        op_type::RUN_START,
+        &v0,
+        &[],
+        None,
+    )
+    .unwrap();
+
+    // Step 1: add add.txt, ephemeral.txt, bin.dat, invalid_utf8.dat, link.sym, big.txt; modify mod.txt & revert.txt; delete del.txt.
+    let add1 = make_blob(b"a1\n");
+    let eph = make_blob(b"temp\n");
+    let bin = make_blob(b"\x89PNG\x00\x01");
+    let invalid_utf8 = make_blob(b"hello \xff\xfe world\n");
+    let sym = make_blob(b"target");
+    let big = make_blob(&vec![b'a'; (MAX_DIFFSTAT_BYTES as usize) + 64]);
+    let mod1 = make_blob(b"line1\nchanged\n");
+    let rev1 = make_blob(b"different\n");
+    let t1 = store_tree(vec![
+        TreeEntry {
+            name: b"add.txt".to_vec(),
+            kind: EntryKind::File,
+            target: add1,
+        },
+        TreeEntry {
+            name: b"big.txt".to_vec(),
+            kind: EntryKind::File,
+            target: big.clone(),
+        },
+        TreeEntry {
+            name: b"bin.dat".to_vec(),
+            kind: EntryKind::File,
+            target: bin.clone(),
+        },
+        TreeEntry {
+            name: b"ephemeral.txt".to_vec(),
+            kind: EntryKind::File,
+            target: eph,
+        },
+        TreeEntry {
+            name: b"invalid_utf8.dat".to_vec(),
+            kind: EntryKind::File,
+            target: invalid_utf8.clone(),
+        },
+        TreeEntry {
+            name: b"link.sym".to_vec(),
+            kind: EntryKind::Symlink,
+            target: sym.clone(),
+        },
+        TreeEntry {
+            name: b"mod.txt".to_vec(),
+            kind: EntryKind::File,
+            target: mod1,
+        },
+        TreeEntry {
+            name: b"revert.txt".to_vec(),
+            kind: EntryKind::File,
+            target: rev1,
+        },
+    ]);
+    let (v1, r1) = make_view(t1, &r0, b"step one");
+    record(
+        &f.repo,
+        &mut f.idx,
+        &agent,
+        op_type::SNAPSHOT,
+        &v1,
+        std::slice::from_ref(&r1),
+        None,
+    )
+    .unwrap();
+
+    // Step 2: update add.txt (2 lines), update mod.txt (add line3, keep line1, drop line2),
+    // delete ephemeral.txt, revert revert.txt back to base_rev.
+    let add2 = make_blob(b"a1\na2\n");
+    let mod2 = make_blob(b"line1\nline2_new\nline3\n");
+    let t2 = store_tree(vec![
+        TreeEntry {
+            name: b"add.txt".to_vec(),
+            kind: EntryKind::File,
+            target: add2,
+        },
+        TreeEntry {
+            name: b"big.txt".to_vec(),
+            kind: EntryKind::File,
+            target: big,
+        },
+        TreeEntry {
+            name: b"bin.dat".to_vec(),
+            kind: EntryKind::File,
+            target: bin,
+        },
+        TreeEntry {
+            name: b"invalid_utf8.dat".to_vec(),
+            kind: EntryKind::File,
+            target: invalid_utf8,
+        },
+        TreeEntry {
+            name: b"link.sym".to_vec(),
+            kind: EntryKind::Symlink,
+            target: sym,
+        },
+        TreeEntry {
+            name: b"mod.txt".to_vec(),
+            kind: EntryKind::File,
+            target: mod2,
+        },
+        TreeEntry {
+            name: b"revert.txt".to_vec(),
+            kind: EntryKind::File,
+            target: base_rev,
+        },
+    ]);
+    let (v2, r2) = make_view(t2, &r1, b"step two");
+    record(
+        &f.repo,
+        &mut f.idx,
+        &agent,
+        op_type::SNAPSHOT,
+        &v2,
+        std::slice::from_ref(&r2),
+        None,
+    )
+    .unwrap();
+    record(
+        &f.repo,
+        &mut f.idx,
+        &agent,
+        op_type::RUN_END,
+        &v2,
+        &[],
+        None,
+    )
+    .unwrap();
+
+    let start = resolve_run(&f.idx, &hex::encode(run)).unwrap();
+    let end = run_end(&f.idx, start);
+    let summary = changed_summary_by_run(&f.repo, &f.idx, start, end).unwrap();
+    let legacy_paths = changed_by_run(&f.repo, &f.idx, start, end).unwrap();
+    let summary_paths: BTreeSet<Vec<u8>> = summary.iter().map(|s| s.path.clone()).collect();
+    assert_eq!(summary_paths, legacy_paths);
+
+    let by_path: HashMap<&[u8], &FileChangeSummary> =
+        summary.iter().map(|s| (s.path.as_slice(), s)).collect();
+    assert_eq!(
+        by_path[b"add.txt".as_slice()],
+        &FileChangeSummary {
+            path: b"add.txt".to_vec(),
+            action: FileAction::Added,
+            stat: DiffStat::Lines {
+                added: 2,
+                removed: 0
+            },
+        }
+    );
+    assert_eq!(
+        by_path[b"mod.txt".as_slice()],
+        &FileChangeSummary {
+            path: b"mod.txt".to_vec(),
+            action: FileAction::Modified,
+            stat: DiffStat::Lines {
+                added: 2,
+                removed: 1
+            },
+        }
+    );
+    assert_eq!(
+        by_path[b"del.txt".as_slice()],
+        &FileChangeSummary {
+            path: b"del.txt".to_vec(),
+            action: FileAction::Deleted,
+            stat: DiffStat::Lines {
+                added: 0,
+                removed: 3
+            },
+        }
+    );
+    assert_eq!(by_path[b"bin.dat".as_slice()].stat, DiffStat::Binary);
+    assert_eq!(
+        by_path[b"invalid_utf8.dat".as_slice()].stat,
+        DiffStat::Binary
+    );
+    assert_eq!(by_path[b"link.sym".as_slice()].stat, DiffStat::Unavailable);
+    assert_eq!(by_path[b"big.txt".as_slice()].stat, DiffStat::Unavailable);
+    assert_eq!(
+        by_path[b"revert.txt".as_slice()],
+        &FileChangeSummary {
+            path: b"revert.txt".to_vec(),
+            action: FileAction::Modified,
+            stat: DiffStat::Lines {
+                added: 0,
+                removed: 0
+            },
+        }
+    );
+    assert_eq!(
+        by_path[b"ephemeral.txt".as_slice()],
+        &FileChangeSummary {
+            path: b"ephemeral.txt".to_vec(),
+            action: FileAction::Deleted,
+            stat: DiffStat::Lines {
+                added: 0,
+                removed: 0
+            },
+        }
+    );
+
+    let timeline = run_timeline(&f.repo, &f.idx, start, end).unwrap();
+    assert_eq!(timeline.len(), 4);
+    assert_eq!(timeline[0].op_type, op_type::RUN_START);
+    assert_eq!(timeline[1].op_type, op_type::SNAPSHOT);
+    assert_eq!(
+        timeline[1].description.as_deref(),
+        Some(b"step one".as_slice())
+    );
+    assert_eq!(timeline[2].op_type, op_type::SNAPSHOT);
+    assert_eq!(
+        timeline[2].description.as_deref(),
+        Some(b"step two".as_slice())
+    );
+    assert_eq!(timeline[3].op_type, op_type::RUN_END);
 }

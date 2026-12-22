@@ -1,0 +1,858 @@
+//! Working-copy inspection, single-read recheck, parent creation, removal,
+//! and file staging methods on [`Ctx`].
+
+#[cfg(unix)]
+use std::ffi::OsStr;
+use std::fs::{self, File};
+#[cfg(unix)]
+use std::io::Read;
+use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::fd::BorrowedFd;
+use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+#[cfg(unix)]
+use rustix::fs::{
+    fstat, mkdirat, openat, readlinkat, statat, unlinkat, AtFlags, FileType, Mode as FsMode,
+    OFlags, Stat as UnixStat,
+};
+#[cfg(unix)]
+use rustix::io::Errno;
+
+use super::*;
+#[cfg(not(target_os = "linux"))]
+use crate::wc::file_kind;
+#[cfg(unix)]
+use crate::wc::state::FAST_PATH_MARGIN_NS;
+
+impl<'a> Ctx<'a> {
+    /// Path-based fallback for `inspect` on non-Unix platforms (and non-Linux
+    /// Unix when an ancestor directory is search-only).
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn inspect_via_path(
+        &mut self,
+        path: &[u8],
+        with_content: bool,
+    ) -> Result<Disk, CliError> {
+        let root = self.repo.root();
+        for a in ancestors(path) {
+            #[cfg(not(unix))]
+            if self.dir_cache.is_verified(a) {
+                continue;
+            }
+            let Some(abs) = abs_path(root, a) else {
+                return Ok(Disk::Absent);
+            };
+            note_ancestor_lookup();
+            match fs::symlink_metadata(&abs) {
+                Ok(m) if is_real_dir(&m) => {
+                    #[cfg(not(unix))]
+                    {
+                        if self.is_alias(a)? {
+                            return Ok(Disk::Alias);
+                        }
+                        self.dir_cache.mark_verified(a);
+                    }
+                }
+                Ok(_) => return Ok(Disk::Blocked(a.to_vec())),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Disk::Absent),
+                Err(e) => return Err(io_err(&abs, e)),
+            }
+        }
+        let Some(abs) = abs_path(root, path) else {
+            return Ok(Disk::Absent);
+        };
+        let m = match fs::symlink_metadata(&abs) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Disk::Absent),
+            Err(e) => return Err(io_err(&abs, e)),
+        };
+        #[cfg(not(unix))]
+        if self.is_alias(path)? {
+            return Ok(Disk::Alias);
+        }
+        let stat = Stat::of(&m);
+        let ft = m.file_type();
+        Ok(if ft.is_symlink() {
+            Disk::Link {
+                stat,
+                content: if with_content {
+                    self.content(path, &abs, &m, true)?
+                } else {
+                    None
+                },
+                dir_link: is_dir_link(&m),
+            }
+        } else if ft.is_dir() {
+            Disk::Dir(stat)
+        } else if ft.is_file() {
+            Disk::File {
+                stat,
+                content: if with_content {
+                    self.content(path, &abs, &m, false)?
+                } else {
+                    None
+                },
+                exec: file_kind::owner_exec_bit(&m),
+            }
+        } else {
+            Disk::Other(stat)
+        })
+    }
+
+    #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn inspect_unix_stat(
+        repo: &Repo,
+        old: &WcState,
+        params: &ChunkerParams,
+        parent_fd: BorrowedFd<'_>,
+        name_os: &OsStr,
+        path: &[u8],
+        st: &UnixStat,
+        with_content: bool,
+    ) -> Result<Disk, CliError> {
+        let stat = stat_of_unix(st);
+        #[allow(clippy::unnecessary_cast)]
+        let ft = FileType::from_raw_mode(st.st_mode as _);
+        Ok(match ft {
+            FileType::Symlink => {
+                let content = if with_content {
+                    match readlinkat(parent_fd, name_os, Vec::new()) {
+                        Ok(target) => Some(store_file(
+                            repo.store(),
+                            repo.config().hash,
+                            &target.into_bytes(),
+                            params,
+                        )?),
+                        Err(_) => Self::recorded_content_in(old, path, stat.len, stat.mtime, true),
+                    }
+                } else {
+                    None
+                };
+                Disk::Link {
+                    stat,
+                    content,
+                    dir_link: false,
+                }
+            }
+            FileType::Directory => Disk::Dir(stat),
+            FileType::RegularFile => Disk::File {
+                stat,
+                content: if with_content {
+                    Self::recorded_content_in(old, path, stat.len, stat.mtime, false)
+                } else {
+                    None
+                },
+                exec: stat_exec_bit(st),
+            },
+            _ => Disk::Other(stat),
+        })
+    }
+
+    /// Looks at the disk at `path`, walking its parents without following
+    /// any link. `with_content` also stores what a file or link holds.
+    pub(super) fn inspect(&mut self, path: &[u8], with_content: bool) -> Result<Disk, CliError> {
+        #[cfg(not(unix))]
+        {
+            self.inspect_via_path(path, with_content)
+        }
+        #[cfg(unix)]
+        {
+            let (parent, name) = split_last(path);
+            let Some(name_os) = os_name(name) else {
+                return Ok(Disk::Absent);
+            };
+            let repo = self.repo;
+            let root = repo.root();
+            let lookup = self.dir_cache.resolve(root, parent)?;
+            let parent_fd = match lookup {
+                DirLookup::Dir(fd) => fd,
+                DirLookup::Unnameable | DirLookup::Absent => return Ok(Disk::Absent),
+                DirLookup::Blocked(a) => return Ok(Disk::Blocked(a)),
+                #[cfg(not(target_os = "linux"))]
+                DirLookup::SearchOnly => return self.inspect_via_path(path, with_content),
+            };
+
+            if !with_content {
+                return match statat(parent_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) {
+                    Ok(st) => Self::inspect_unix_stat(
+                        repo,
+                        &self.old,
+                        &self.params,
+                        parent_fd,
+                        name_os,
+                        path,
+                        &st,
+                        false,
+                    ),
+                    Err(Errno::NOENT) => Ok(Disk::Absent),
+                    Err(e) => Err(io_err(&abs_path_or_root(root, path), io::Error::from(e))),
+                };
+            }
+
+            // Open regular files once via `openat(O_RDONLY | O_NOFOLLOW | O_CLOEXEC)`
+            // (with `O_NONBLOCK` so FIFOs never block), capture `fstat`, and read
+            // bytes from that same FD.
+            match openat(
+                parent_fd,
+                name_os,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                FsMode::empty(),
+            ) {
+                Ok(fd) => {
+                    let st =
+                        fstat(&fd).map_err(|e| io_err(&abs_path_or_root(root, path), e.into()))?;
+                    #[allow(clippy::unnecessary_cast)]
+                    let ft = FileType::from_raw_mode(st.st_mode as _);
+                    if ft == FileType::RegularFile {
+                        let stat = stat_of_unix(&st);
+                        let exec = stat_exec_bit(&st);
+                        let fp = FileFingerprint::from_stat(&st);
+                        let cap = usize::try_from(st.st_size)
+                            .unwrap_or(0)
+                            .min(MAX_PREALLOC_FILE_BYTES);
+                        let mut buf = Vec::with_capacity(cap);
+                        let mut file = File::from(fd);
+                        note_file_read();
+                        let content = match file.read_to_end(&mut buf) {
+                            Ok(_) => Some(store_file(
+                                repo.store(),
+                                repo.config().hash,
+                                &buf,
+                                &self.params,
+                            )?),
+                            Err(_) => Self::recorded_content_in(
+                                &self.old, path, stat.len, stat.mtime, false,
+                            ),
+                        };
+                        let disk = Disk::File {
+                            stat,
+                            content,
+                            exec,
+                        };
+                        if matches!(
+                            disk,
+                            Disk::File {
+                                content: Some(_),
+                                ..
+                            }
+                        ) {
+                            let observed_ns = self.observed_ns;
+                            self.prepass_files.insert(
+                                path.to_vec(),
+                                PrepassFile {
+                                    fingerprint: fp,
+                                    observed_ns,
+                                    disk: disk.clone(),
+                                },
+                            );
+                        }
+                        Ok(disk)
+                    } else {
+                        drop(fd);
+                        Self::inspect_unix_stat(
+                            repo,
+                            &self.old,
+                            &self.params,
+                            parent_fd,
+                            name_os,
+                            path,
+                            &st,
+                            true,
+                        )
+                    }
+                }
+                Err(Errno::NOENT) => Ok(Disk::Absent),
+                Err(e)
+                    if is_non_dir_errno(e)
+                        || matches!(
+                            e,
+                            Errno::ACCESS
+                                | Errno::PERM
+                                | Errno::NXIO
+                                | Errno::OPNOTSUPP
+                                | Errno::ISDIR
+                        ) =>
+                {
+                    match statat(parent_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) {
+                        Ok(st) => Self::inspect_unix_stat(
+                            repo,
+                            &self.old,
+                            &self.params,
+                            parent_fd,
+                            name_os,
+                            path,
+                            &st,
+                            true,
+                        ),
+                        Err(Errno::NOENT) => Ok(Disk::Absent),
+                        Err(err) => {
+                            Err(io_err(&abs_path_or_root(root, path), io::Error::from(err)))
+                        }
+                    }
+                }
+                Err(e) => Err(io_err(&abs_path_or_root(root, path), io::Error::from(e))),
+            }
+        }
+    }
+
+    /// The pre-pass for one path: stores what the disk holds and says
+    /// whether it must be rescued. `None` when it can't be stored, so the
+    /// path must not be touched.
+    pub(super) fn prepass_content(
+        &mut self,
+        path: &[u8],
+        disk: &Disk,
+        rescue: &mut Vec<(Vec<u8>, Entry)>,
+    ) -> Option<()> {
+        match disk {
+            Disk::Absent | Disk::Blocked(_) | Disk::Alias | Disk::Dir(_) => Some(()),
+            Disk::Other(_) => None,
+            Disk::File { content, .. } | Disk::Link { content, .. } => {
+                let id = content.as_ref()?;
+                if !self.is_stored(path, id) {
+                    rescue.push((path.to_vec(), self.disk_entry(path, disk)?));
+                }
+                self.known.insert(path.to_vec(), id.clone());
+                Some(())
+            }
+        }
+    }
+
+    /// Attempts to reuse the Step 3 regular-file inspection result via
+    /// `statat(SYMLINK_NOFOLLOW)` against the cached parent FD. Succeeds only
+    /// when every fingerprint field matches `(dev, ino, size, mtime_ns,
+    /// ctime_ns, mode)`, `ctime` is strictly older than the racy-clean
+    /// threshold, and the stored content is already known.
+    #[cfg(unix)]
+    pub(super) fn try_reuse_prepass(&mut self, path: &[u8]) -> Result<Option<Disk>, CliError> {
+        let Some(cached) = self.prepass_files.get(path).cloned() else {
+            return Ok(None);
+        };
+        let Some(id) = cached.disk.content() else {
+            return Ok(None);
+        };
+        if !self.is_stored(path, id) {
+            return Ok(None);
+        }
+        let fp = cached.fingerprint;
+        if fp.ctime_ns == 0 || fp.mtime_ns == 0 {
+            return Ok(None);
+        }
+        if !fp
+            .ctime_ns
+            .checked_add(FAST_PATH_MARGIN_NS)
+            .is_some_and(|threshold| threshold < cached.observed_ns)
+        {
+            return Ok(None);
+        }
+        let (parent, name) = split_last(path);
+        let Some(name_os) = os_name(name) else {
+            return Ok(None);
+        };
+        let root = self.repo.root();
+        let parent_fd = match self.dir_cache.resolve(root, parent)? {
+            DirLookup::Dir(fd) => fd,
+            _ => return Ok(None),
+        };
+        let Ok(st) = statat(parent_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) else {
+            return Ok(None);
+        };
+        #[allow(clippy::unnecessary_cast)]
+        if FileType::from_raw_mode(st.st_mode as _) != FileType::RegularFile {
+            return Ok(None);
+        }
+        if FileFingerprint::from_stat(&st) != fp {
+            return Ok(None);
+        }
+        note_recheck_hit();
+        Ok(Some(cached.disk))
+    }
+
+    /// Just before `path` is replaced or removed: verifies the disk entry
+    /// again, and rescues in its own Operation anything that changed since the
+    /// pre-pass and isn't stored (Requirement 9.4). On Unix, non-racy regular
+    /// files whose `statat` fingerprint `(dev, ino, size, mtime_ns, ctime_ns,
+    /// mode)` matches Step 3 reuse the Step 3 read; all other cases force a
+    /// full read and hash. `None` when what is there now can't be stored, so
+    /// it must not be touched. `retrying` is true after a backoff wait
+    /// following a busy error, where the fault point already fired.
+    pub(super) fn recheck_attempt(
+        &mut self,
+        path: &[u8],
+        retrying: bool,
+    ) -> Result<Option<Disk>, CliError> {
+        if !retrying {
+            fault::hit(Point::BeforeReplace(path.to_vec()))?;
+            #[cfg(unix)]
+            if let Some(disk) = self.try_reuse_prepass(path)? {
+                return Ok(Some(disk));
+            }
+        }
+        let disk = self.inspect(path, true)?;
+        match &disk {
+            Disk::File { content, .. } | Disk::Link { content, .. } => {
+                let Some(id) = content.clone() else {
+                    return Ok(None);
+                };
+                if !self.is_stored(path, &id) {
+                    let entry = self.disk_entry(path, &disk);
+                    self.rescue(entry.map(|e| (path.to_vec(), e)).into_iter().collect())?;
+                }
+                self.known.insert(path.to_vec(), id);
+                Ok(Some(disk))
+            }
+            Disk::Other(_) => Ok(None),
+            _ => Ok(Some(disk)),
+        }
+    }
+
+    /// Removes a non-directory entry (or Windows directory link) at `path`
+    /// without following symlinks, routing through the verified parent FD on
+    /// Unix.
+    pub(super) fn unlink_entry(
+        &mut self,
+        path: &[u8],
+        abs: &Path,
+        dir_link: bool,
+    ) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            let _ = dir_link;
+            let (parent, name) = split_last(path);
+            let name_os = os_name(name)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unnameable path"))?;
+            let root = self.repo.root();
+            match self.dir_cache.resolve(root, parent) {
+                Ok(DirLookup::Dir(parent_fd)) => {
+                    unlinkat(parent_fd, name_os, AtFlags::empty()).map_err(io::Error::from)
+                }
+                Ok(DirLookup::Absent | DirLookup::Unnameable | DirLookup::Blocked(_)) => {
+                    Err(io::Error::new(io::ErrorKind::NotFound, "parent absent"))
+                }
+                #[cfg(not(target_os = "linux"))]
+                Ok(DirLookup::SearchOnly) => remove_entry(abs, false),
+                Err(CliError::Io { source, .. }) => Err(source),
+                Err(_) => remove_entry(abs, false),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            remove_entry(abs, dir_link)
+        }
+    }
+
+    /// Removes an empty real directory at `path` without following symlinks,
+    /// routing through the verified parent FD on Unix.
+    pub(super) fn rmdir_entry(&mut self, path: &[u8], abs: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            let (parent, name) = split_last(path);
+            let name_os = os_name(name)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unnameable path"))?;
+            let root = self.repo.root();
+            match self.dir_cache.resolve(root, parent) {
+                Ok(DirLookup::Dir(parent_fd)) => {
+                    unlinkat(parent_fd, name_os, AtFlags::REMOVEDIR).map_err(io::Error::from)
+                }
+                Ok(DirLookup::Absent | DirLookup::Unnameable | DirLookup::Blocked(_)) => {
+                    Err(io::Error::new(io::ErrorKind::NotFound, "parent absent"))
+                }
+                #[cfg(not(target_os = "linux"))]
+                Ok(DirLookup::SearchOnly) => fs::remove_dir(abs),
+                Err(CliError::Io { source, .. }) => Err(source),
+                Err(_) => fs::remove_dir(abs),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            fs::remove_dir(abs)
+        }
+    }
+
+    /// Prunes an empty real directory at `dir` if it exists, matches exact
+    /// disk casing, and is empty. Invalidates cached directory state on
+    /// removal.
+    pub(super) fn remove_empty_dir(&mut self, dir: &[u8]) -> Result<bool, CliError> {
+        let Some(abs) = abs_path(self.root(), dir) else {
+            return Ok(false);
+        };
+        if !matches!(self.inspect(dir, false)?, Disk::Dir(_)) {
+            return Ok(false);
+        }
+        if self.actual_disk_path(dir)?.is_some() {
+            return Ok(false);
+        }
+        if self.rmdir_entry(dir, &abs).is_ok() {
+            self.dir_cache.invalidate(dir);
+            #[cfg(unix)]
+            self.prepass_files.remove(dir);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Removes a file or link the source Tree had at `path` (Requirement 9.12).
+    pub(super) fn remove(&mut self, path: &[u8]) -> Result<(), CliError> {
+        let Some(abs) = abs_path(self.root(), path) else {
+            self.next.records.remove(path);
+            return Ok(());
+        };
+        let mut waits = BACKOFF_MS.iter();
+        let mut retrying = false;
+        loop {
+            let Some(disk) = self.recheck_attempt(path, retrying)? else {
+                self.leave(path);
+                return Ok(());
+            };
+            if !disk.is_absent() && self.actual_disk_path(path)?.is_some() {
+                self.next.records.remove(path);
+                return Ok(());
+            }
+            let (dir_link, readonly) = match &disk {
+                Disk::File { stat, .. } => (false, stat.readonly),
+                Disk::Link { dir_link, .. } => (*dir_link, false),
+                Disk::Other(_) => {
+                    self.leave(path);
+                    return Ok(());
+                }
+                _ => {
+                    self.next.records.remove(path);
+                    return Ok(());
+                }
+            };
+            if readonly {
+                self.pending(path, None, state::reason::READ_ONLY);
+                return Ok(());
+            }
+            match self.unlink_entry(path, &abs, dir_link) {
+                Ok(()) => {
+                    self.dir_cache.invalidate(path);
+                    #[cfg(unix)]
+                    self.prepass_files.remove(path);
+                    self.note_dirty_parent(&abs);
+                    self.next.records.remove(path);
+                    self.note_listing(path, false);
+                    self.report.removed.push(path.to_vec());
+                    return Ok(());
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    self.dir_cache.invalidate(path);
+                    #[cfg(unix)]
+                    self.prepass_files.remove(path);
+                    self.next.records.remove(path);
+                    self.note_listing(path, false);
+                    return Ok(());
+                }
+                Err(e) if is_busy(&e) => {
+                    if self.retry {
+                        if let Some(&ms) = waits.next() {
+                            fault::hit(Point::RetryWait(path.to_vec()))?;
+                            wait_for_retry(ms);
+                            retrying = true;
+                            continue;
+                        }
+                    }
+                    self.pending(path, None, state::reason::IN_USE);
+                    return Ok(());
+                }
+                Err(e) => return Err(io_err(&abs, e)),
+            }
+        }
+    }
+
+    /// Removes the file or link at `path` that is where a directory or a
+    /// differently cased name must go, rescuing it first if it isn't
+    /// stored. `false` when it can't be removed.
+    pub(super) fn clear_in_the_way(&mut self, path: &[u8]) -> Result<bool, CliError> {
+        let Some(abs) = abs_path(self.root(), path) else {
+            return Ok(false);
+        };
+        let mut waits = BACKOFF_MS.iter();
+        let mut retrying = false;
+        loop {
+            let Some(disk) = self.recheck_attempt(path, retrying)? else {
+                return Ok(false);
+            };
+            let dir_link = match &disk {
+                Disk::Absent => return Ok(true),
+                Disk::File { stat, .. } if stat.readonly => return Ok(false),
+                Disk::File { .. } => false,
+                Disk::Link { dir_link, .. } => *dir_link,
+                _ => return Ok(false),
+            };
+            if !self.known.contains_key(path) {
+                return Ok(false);
+            }
+            self.persist_dirty_parent(path)?;
+            match self.unlink_entry(path, &abs, dir_link) {
+                Ok(()) => {
+                    self.dir_cache.invalidate(path);
+                    #[cfg(unix)]
+                    self.prepass_files.remove(path);
+                    self.note_dirty_parent(&abs);
+                    self.next.records.remove(path);
+                    self.note_listing(path, false);
+                    self.report.removed.push(path.to_vec());
+                    return Ok(true);
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    self.dir_cache.invalidate(path);
+                    #[cfg(unix)]
+                    self.prepass_files.remove(path);
+                    self.note_listing(path, false);
+                    return Ok(true);
+                }
+                Err(e) if is_busy(&e) => {
+                    if self.retry {
+                        if let Some(&ms) = waits.next() {
+                            fault::hit(Point::RetryWait(path.to_vec()))?;
+                            wait_for_retry(ms);
+                            retrying = true;
+                            continue;
+                        }
+                    }
+                    return Ok(false);
+                }
+                Err(e) => return Err(io_err(&abs, e)),
+            }
+        }
+    }
+
+    /// Makes every parent of `path` a real directory (Requirement 9.3):
+    /// a missing one is created with `mkdirat`/`create_dir`; anything else is
+    /// removed first, as a link and never through it. `Err(reason)` when it
+    /// can't.
+    pub(super) fn make_parents(&mut self, path: &[u8]) -> Result<Result<(), Vec<u8>>, CliError> {
+        #[cfg(unix)]
+        {
+            let (parent, _) = split_last(path);
+            if parent.is_empty() {
+                return Ok(Ok(()));
+            }
+            let root = self.root().to_path_buf();
+            // Fast path: if the full parent chain is already verified and cached,
+            // no ancestor syscalls are needed.
+            match self.dir_cache.resolve(&root, parent)? {
+                DirLookup::Dir(_) => return Ok(Ok(())),
+                DirLookup::Unnameable => return Ok(Err(reason_of(Problem::NotUtf8))),
+                DirLookup::Absent | DirLookup::Blocked(_) => {}
+                #[cfg(not(target_os = "linux"))]
+                DirLookup::SearchOnly => return Ok(Ok(())),
+            }
+
+            let ancs: Vec<Vec<u8>> = ancestors(path).map(<[u8]>::to_vec).collect();
+            for a in ancs {
+                match self.dir_cache.resolve(&root, &a)? {
+                    DirLookup::Dir(_) => continue,
+                    DirLookup::Unnameable => return Ok(Err(reason_of(Problem::NotUtf8))),
+                    #[cfg(not(target_os = "linux"))]
+                    DirLookup::SearchOnly => continue,
+                    DirLookup::Blocked(blocker) => {
+                        if blocker != a {
+                            return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
+                        }
+                        if !self.clear_in_the_way(&a)? {
+                            return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
+                        }
+                    }
+                    DirLookup::Absent => {}
+                }
+                let Some(abs) = abs_path(&root, &a) else {
+                    return Ok(Err(reason_of(Problem::NotUtf8)));
+                };
+                self.persist_dirty_parent(&a)?;
+                let (anc_parent, comp) = split_last(&a);
+                let Some(comp_os) = os_name(comp) else {
+                    return Ok(Err(reason_of(Problem::NotUtf8)));
+                };
+                let mk_res = match self.dir_cache.resolve(&root, anc_parent)? {
+                    DirLookup::Dir(parent_fd) => mkdirat(
+                        parent_fd,
+                        comp_os,
+                        FsMode::RWXU | FsMode::RWXG | FsMode::RWXO,
+                    )
+                    .map_err(io::Error::from),
+                    #[cfg(not(target_os = "linux"))]
+                    DirLookup::SearchOnly => fs::create_dir(&abs),
+                    DirLookup::Unnameable => return Ok(Err(reason_of(Problem::NotUtf8))),
+                    DirLookup::Absent | DirLookup::Blocked(_) => {
+                        return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
+                    }
+                };
+                match mk_res {
+                    Ok(()) => {
+                        self.note_dirty_parent(&abs);
+                        self.note_listing(&a, true);
+                        // Cache the newly created directory FD immediately.
+                        let _ = self.dir_cache.resolve(&root, &a)?;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        match self.dir_cache.resolve(&root, &a)? {
+                            DirLookup::Dir(_) => {}
+                            #[cfg(not(target_os = "linux"))]
+                            DirLookup::SearchOnly => {}
+                            _ => return Ok(Err(reason::PATH_IN_THE_WAY.to_vec())),
+                        }
+                    }
+                    Err(e) => return Err(io_err(&abs, e)),
+                }
+            }
+            Ok(Ok(()))
+        }
+        #[cfg(not(unix))]
+        {
+            let root = self.root().to_path_buf();
+            let ancs: Vec<Vec<u8>> = ancestors(path).map(<[u8]>::to_vec).collect();
+            for a in ancs {
+                if self.dir_cache.is_verified(&a) {
+                    continue;
+                }
+                let Some(abs) = abs_path(&root, &a) else {
+                    return Ok(Err(reason_of(Problem::NotUtf8)));
+                };
+                note_ancestor_lookup();
+                match fs::symlink_metadata(&abs) {
+                    Ok(m) if is_real_dir(&m) => {
+                        if self.is_alias(&a)? {
+                            return Ok(Err(reason_of(Problem::ShortNameAlias)));
+                        }
+                        self.dir_cache.mark_verified(&a);
+                        continue;
+                    }
+                    Ok(_) => {
+                        if !self.clear_in_the_way(&a)? {
+                            return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(io_err(&abs, e)),
+                }
+                self.persist_dirty_parent(&a)?;
+                match fs::create_dir(&abs) {
+                    Ok(()) => {
+                        self.dir_cache.mark_verified(&a);
+                        self.note_dirty_parent(&abs);
+                        self.note_listing(&a, true);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        if !fs::symlink_metadata(&abs).is_ok_and(|m| is_real_dir(&m)) {
+                            return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
+                        }
+                        self.dir_cache.mark_verified(&a);
+                    }
+                    Err(e) => return Err(io_err(&abs, e)),
+                }
+            }
+            Ok(Ok(()))
+        }
+    }
+
+    /// Stages `bytes` into a temporary file next to `abs` without calling
+    /// `sync_all()` yet, returning the temporary path and open `File` handle
+    /// so the caller can flush a batch concurrently before renaming
+    /// (Requirements 9.2, 9.9). Removes the temporary file if staging fails.
+    pub(super) fn stage_file(
+        &mut self,
+        path: &[u8],
+        abs: &Path,
+        bytes: &[u8],
+        exec: bool,
+    ) -> io::Result<(PathBuf, File)> {
+        let temp = self.temp_path(abs);
+        #[cfg(unix)]
+        {
+            let (parent, _) = split_last(path);
+            let temp_name = temp
+                .file_name()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing temp name"))?;
+            let root = self.repo.root();
+            let opened = match self.dir_cache.resolve(root, parent) {
+                Ok(DirLookup::Dir(parent_fd)) => {
+                    let create_res = openat(
+                        parent_fd,
+                        temp_name,
+                        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+                        FsMode::RUSR
+                            | FsMode::WUSR
+                            | FsMode::RGRP
+                            | FsMode::WGRP
+                            | FsMode::ROTH
+                            | FsMode::WOTH,
+                    )
+                    .map_err(io::Error::from)
+                    .and_then(|fd| {
+                        let mut f = File::from(fd);
+                        f.write_all(bytes)?;
+                        if exec {
+                            set_exec(&f, true)?;
+                        }
+                        Ok(f)
+                    });
+                    if create_res.is_err() {
+                        let _ = unlinkat(parent_fd, temp_name, AtFlags::empty());
+                    }
+                    create_res
+                }
+                Ok(DirLookup::Absent | DirLookup::Unnameable | DirLookup::Blocked(_)) => {
+                    Err(io::Error::new(io::ErrorKind::NotFound, "parent absent"))
+                }
+                #[cfg(not(target_os = "linux"))]
+                Ok(DirLookup::SearchOnly) => {
+                    let result = File::create_new(&temp).and_then(|mut f| {
+                        f.write_all(bytes)?;
+                        set_exec(&f, exec)?;
+                        Ok(f)
+                    });
+                    if result.is_err() {
+                        let _ = fs::remove_file(&temp);
+                    }
+                    result
+                }
+                Err(CliError::Io { source, .. }) => Err(source),
+                Err(_) => Err(io::Error::other("failed to resolve parent directory")),
+            };
+            opened.map(|file| (temp, file))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            let result = File::create_new(&temp).and_then(|mut f| {
+                f.write_all(bytes)?;
+                set_exec(&f, exec)?;
+                Ok(f)
+            });
+            match result {
+                Ok(file) => Ok((temp, file)),
+                Err(e) => {
+                    let _ = fs::remove_file(&temp);
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn stage_file_synced(
+        &mut self,
+        path: &[u8],
+        abs: &Path,
+        bytes: &[u8],
+        exec: bool,
+    ) -> io::Result<PathBuf> {
+        let (temp, file) = self.stage_file(path, abs, bytes, exec)?;
+        let res = file.sync_all();
+        drop(file);
+        if let Err(e) = res {
+            let _ = fs::remove_file(&temp);
+            return Err(e);
+        }
+        Ok(temp)
+    }
+}

@@ -20,8 +20,8 @@ use super::convert::{self, AttributeScratch, Cleaned};
 use super::drift::{branch_for_ref, ref_for_tag, tag_for_ref};
 use super::mapping::Mapping;
 use super::objects::{
-    commit_body, parse_tree, read_blob_source, tree_body, CatFile, CatFileCheck, GitTreeEntry,
-    LooseWriter, NewCommit,
+    commit_body, loose_object_exists, parse_tree, read_blob_source, tree_body, CatFile,
+    CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
 };
 use super::refs::{self, GitState, RefUpdate};
 use crate::display::escape;
@@ -207,9 +207,7 @@ impl Exporter<'_> {
                         continue;
                     }
                     if let Some(git) = self.mapping.git_for_revision(&id) {
-                        if loose_object_exists(self.objects.git, git)
-                            || self.objects.read(git, GitObjectType::Commit)?.is_some()
-                        {
+                        if self.objects.exists(git, GitObjectType::Commit)? {
                             self.resolved.insert(id, Ok(git.clone()));
                             continue;
                         }
@@ -394,9 +392,7 @@ impl Exporter<'_> {
                     .mapping
                     .revision_for_git(parent)
                     .is_some_and(|id| revisions.contains(id));
-            if (keep_exact || !mapped)
-                && self.objects.read(parent, GitObjectType::Commit)?.is_none()
-            {
+            if (keep_exact || !mapped) && !self.objects.exists(parent, GitObjectType::Commit)? {
                 if !mapped {
                     return Err(BuildError::Missing(format!(
                         "boundary commit {} is missing from Git",
@@ -418,7 +414,7 @@ impl Exporter<'_> {
 }
 
 mod format;
-use self::format::{git_hex, identity, loose_object_exists, replace_tree_and_parents};
+use self::format::{git_hex, identity, replace_tree_and_parents};
 
 struct Objects<'a> {
     repo: &'a Repo,
@@ -497,14 +493,14 @@ impl Objects<'_> {
             if !visited.insert((kind, id.clone())) {
                 continue;
             }
-            let Some(body) = self.read(&id, kind)? else {
-                return Err(BuildError::Missing(format!(
-                    "Git object {} for foreign entry {} is missing",
-                    git_hex(&id),
-                    escape(&entry.path)
-                )));
-            };
             if kind == GitObjectType::Tree {
+                let Some(body) = self.read(&id, GitObjectType::Tree)? else {
+                    return Err(BuildError::Missing(format!(
+                        "Git object {} for foreign entry {} is missing",
+                        git_hex(&id),
+                        escape(&entry.path)
+                    )));
+                };
                 let entries = parse_tree(self.cfg.object_format, &body)?;
                 budget.enter_raw(
                     depth,
@@ -517,6 +513,12 @@ impl Objects<'_> {
                     let child_prefix_len = sep_prefix_len.saturating_add(child.name.len());
                     work.push((child_depth, child_prefix_len, child.mode, child.id));
                 }
+            } else if !self.exists(&id, kind)? {
+                return Err(BuildError::Missing(format!(
+                    "Git object {} for foreign entry {} is missing",
+                    git_hex(&id),
+                    escape(&entry.path)
+                )));
             }
         }
         Ok(())
@@ -1136,9 +1138,12 @@ pub(crate) fn rehydrate_commits(
         reader: None,
         checker: None,
     };
+    let mut written_commits: HashMap<GitId, GitId> = HashMap::new();
     for record_id in commit_records {
         let record: GitCommitRecord = load(repo, record_id)?;
-        if objects.read(&record.id, GitObjectType::Commit)?.is_some() {
+        if written_commits.contains_key(&record.id)
+            || objects.exists(&record.id, GitObjectType::Commit)?
+        {
             continue;
         }
         let parsed =
@@ -1150,18 +1155,29 @@ pub(crate) fn rehydrate_commits(
             ));
         }
         let mut missing_parent = None;
-        let mut first_parent_body = None;
+        let mut first_parent_git_tree = None;
         for (index, parent) in parsed.parents.iter().enumerate() {
-            match objects.read(parent, GitObjectType::Commit)? {
-                Some(body) => {
-                    if index == 0 {
-                        first_parent_body = Some(body);
+            if let Some(tree) = written_commits.get(parent) {
+                if index == 0 {
+                    first_parent_git_tree = Some(tree.clone());
+                }
+                continue;
+            }
+            if index == 0 {
+                match objects.read(parent, GitObjectType::Commit)? {
+                    Some(body) => {
+                        let parsed_parent =
+                            parse_commit_body(parent.format(), &body).map_err(KernelError::from)?;
+                        first_parent_git_tree = Some(parsed_parent.tree);
+                    }
+                    None => {
+                        missing_parent = Some(parent.clone());
+                        break;
                     }
                 }
-                None => {
-                    missing_parent = Some(parent.clone());
-                    break;
-                }
+            } else if !objects.exists(parent, GitObjectType::Commit)? {
+                missing_parent = Some(parent.clone());
+                break;
             }
         }
         if let Some(parent) = missing_parent {
@@ -1184,16 +1200,6 @@ pub(crate) fn rehydrate_commits(
             }
             Err(err) => return Err(err),
         };
-        let first_parent_git_tree = parsed
-            .parents
-            .first()
-            .zip(first_parent_body.as_deref())
-            .map(|(parent, body)| {
-                parse_commit_body(parent.format(), body)
-                    .map(|parsed_parent| parsed_parent.tree)
-                    .map_err(KernelError::from)
-            })
-            .transpose()?;
         let parent_sor = match change.parents.first() {
             Some(id) => match load::<Change>(repo, id) {
                 Ok(parent_change) => Some(parent_change.tree),
@@ -1239,10 +1245,7 @@ pub(crate) fn rehydrate_commits(
                     continue;
                 }
                 objects.writer.write(GitObjectType::Commit, &record.body)?;
-                // Reset cat-file so subsequent parent/target checks see the
-                // newly written loose commit immediately.
-                objects.reader = None;
-                objects.checker = None;
+                written_commits.insert(record.id, parsed.tree);
             }
             Err(BuildError::Missing(reason)) => {
                 warnings.push(format!(

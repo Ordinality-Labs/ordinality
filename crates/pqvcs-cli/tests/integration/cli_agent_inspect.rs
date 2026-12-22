@@ -275,11 +275,16 @@ fn agent_show_displays_metadata_changed_files_and_errors() {
     let text = String::from_utf8(show.stdout).unwrap();
     assert!(text.contains(&hex::encode(run_a)), "{text}");
     assert!(text.contains("workload:   local:inspector"), "{text}");
-    assert!(text.contains("status:     ended"), "{text}");
+    assert!(text.contains("status:     ended\n"), "{text}");
+    assert!(text.contains("duration:   "), "{text}");
     assert!(text.contains("operations: 3"), "{text}");
-    assert!(text.contains("  added.txt\n"), "{text}");
-    assert!(text.contains("  modified.txt\n"), "{text}");
-    assert!(text.contains("  removed.txt\n"), "{text}");
+    assert!(text.contains("  A  added.txt  (+1/-0)\n"), "{text}");
+    assert!(text.contains("  M  modified.txt  (+1/-1)\n"), "{text}");
+    assert!(text.contains("  D  removed.txt  (+0/-1)\n"), "{text}");
+    assert!(text.contains("timeline (3):\n"), "{text}");
+    assert!(text.contains("run start"), "{text}");
+    assert!(text.contains("snapshot"), "{text}");
+    assert!(text.contains("run end"), "{text}");
     assert!(!text.contains("device_only.txt"), "{text}");
 
     // JSON output.
@@ -298,10 +303,18 @@ fn agent_show_displays_metadata_changed_files_and_errors() {
         ),
         "{json_text}"
     );
-    assert!(
-        json_text.contains("\"changed_paths\":[\"added.txt\",\"modified.txt\",\"removed.txt\"]"),
-        "{json_text}"
-    );
+    for needle in [
+        "\"undone\":false",
+        "\"duration_secs\":",
+        "\"changed_paths\":[\"added.txt\",\"modified.txt\",\"removed.txt\"]",
+        "\"changes\":[{\"path\":\"added.txt\",\"action\":\"added\",\"added_lines\":1,\"removed_lines\":0,\"binary\":false},{\"path\":\"modified.txt\",\"action\":\"modified\",\"added_lines\":1,\"removed_lines\":1,\"binary\":false},{\"path\":\"removed.txt\",\"action\":\"deleted\",\"added_lines\":0,\"removed_lines\":1,\"binary\":false}]",
+        "\"timeline\":[",
+        "\"op_type\":\"run start\"",
+        "\"op_type\":\"snapshot\"",
+        "\"op_type\":\"run end\"",
+    ] {
+        assert!(json_text.contains(needle), "missing {needle}: {json_text}");
+    }
 
     // Unknown prefix (human + JSON).
     let unknown = ord.run(["agent", "show", "deadbeef"]);
@@ -468,5 +481,170 @@ fn agent_wrapper_invocation_and_usage_errors_still_work() {
             text.contains("local:test") && text.contains("ended"),
             "{text}"
         );
+    }
+}
+
+#[test]
+fn agent_list_and_show_display_undone_badge_after_undo_run_and_clear_on_redo() {
+    let ord = OrdHarness::new("agent-undo-badge");
+    init_repo(&ord);
+
+    let run = [0xbb; 16];
+    with_write_repo(&ord, |repo, idx, device| {
+        let agent = agent_signer(repo, device, run, b"local:undo-bot");
+        let v = current_view(repo, idx);
+        record(repo, idx, &agent, op_type::RUN_START, &v, &[], None).unwrap();
+        fs::write(ord.work().join("note.txt"), b"from agent\n").unwrap();
+        snapshot_work(repo, idx, &agent);
+        let v = current_view(repo, idx);
+        record(repo, idx, &agent, op_type::RUN_END, &v, &[], None).unwrap();
+    });
+
+    // Before undo: no [undone] badge.
+    let list_before = ord.run(["agent", "list"]);
+    assert_eq!(list_before.status.code(), Some(0));
+    let list_before_text = String::from_utf8(list_before.stdout).unwrap();
+    assert!(!list_before_text.contains("[undone]"), "{list_before_text}");
+
+    // Undo the run via `ord undo --run`.
+    let undo = ord.run(["undo", "--run", "bbbbbbbb", "--yes"]);
+    assert_eq!(
+        undo.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&undo.stderr)
+    );
+
+    // After undo: [undone] appears in both list and show, and JSON has undone:true.
+    let list_after = ord.run(["agent", "list"]);
+    assert_eq!(list_after.status.code(), Some(0));
+    let list_after_text = String::from_utf8(list_after.stdout).unwrap();
+    assert!(
+        list_after_text.contains("bbbbbbbb") && list_after_text.contains("[undone]"),
+        "{list_after_text}"
+    );
+
+    let list_json = ord.run(["agent", "list", "--json"]);
+    assert_eq!(list_json.status.code(), Some(0));
+    let list_json_text = String::from_utf8(list_json.stdout).unwrap();
+    assert!(
+        list_json_text.contains("\"undone\":true"),
+        "{list_json_text}"
+    );
+
+    let show_after = ord.run(["agent", "show", "bbbbbbbb"]);
+    assert_eq!(show_after.status.code(), Some(0));
+    let show_after_text = String::from_utf8(show_after.stdout).unwrap();
+    assert!(
+        show_after_text.contains("status:     ended [undone]"),
+        "{show_after_text}"
+    );
+
+    let show_json = ord.run(["agent", "show", "bbbbbbbb", "--json"]);
+    assert_eq!(show_json.status.code(), Some(0));
+    let show_json_text = String::from_utf8(show_json.stdout).unwrap();
+    assert!(
+        show_json_text.contains("\"undone\":true"),
+        "{show_json_text}"
+    );
+
+    // Undoing the `undo --run` operation (redo) clears the [undone] badge.
+    let redo = ord.run(["undo"]);
+    assert_eq!(
+        redo.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&redo.stderr)
+    );
+
+    let list_redo = ord.run(["agent", "list"]);
+    assert_eq!(list_redo.status.code(), Some(0));
+    let list_redo_text = String::from_utf8(list_redo.stdout).unwrap();
+    assert!(!list_redo_text.contains("[undone]"), "{list_redo_text}");
+
+    let show_redo = ord.run(["agent", "show", "bbbbbbbb"]);
+    assert_eq!(show_redo.status.code(), Some(0));
+    let show_redo_text = String::from_utf8(show_redo.stdout).unwrap();
+    assert!(
+        show_redo_text.contains("status:     ended\n"),
+        "{show_redo_text}"
+    );
+}
+
+#[test]
+fn agent_show_renders_binary_symlink_and_escaped_timeline_descriptions() {
+    let ord = OrdHarness::new("agent-show-binary-symlink-desc");
+    init_repo(&ord);
+
+    let run = [0xcc; 16];
+    with_write_repo(&ord, |repo, idx, device| {
+        let agent = agent_signer(repo, device, run, b"local:media-bot");
+        let view = current_view(repo, idx);
+        record(repo, idx, &agent, op_type::RUN_START, &view, &[], None).unwrap();
+
+        let params = pqvcs_kernel::chunk::ChunkerParams::default();
+        let hash = repo.config().hash;
+        let bin_blob =
+            pqvcs_kernel::chunk::store_file(repo.store(), hash, b"\x89PNG\x00\x01", &params)
+                .unwrap();
+        let sym_blob =
+            pqvcs_kernel::chunk::store_file(repo.store(), hash, b"dest.txt", &params).unwrap();
+        let tree = Tree::new(vec![
+            TreeEntry {
+                name: b"img.png".to_vec(),
+                kind: EntryKind::File,
+                target: bin_blob,
+            },
+            TreeEntry {
+                name: b"link.sym".to_vec(),
+                kind: EntryKind::Symlink,
+                target: sym_blob,
+            },
+        ])
+        .unwrap();
+        let tree_id = repo.store().put(&tree.encode().unwrap()).unwrap();
+        let wc = view.default_working_copy().unwrap().clone();
+        let cur_change = Change::decode(&repo.store().get(&wc).unwrap()).unwrap();
+        let next_change = Change {
+            id: cur_change.id,
+            parents: cur_change.parents,
+            predecessors: vec![wc],
+            tree: tree_id,
+            description: b"add assets\x1b[31m\nnext".to_vec(),
+            time: SystemClock.now(),
+        };
+        let rev = repo.store().put(&next_change.encode().unwrap()).unwrap();
+        let next_view = View::new(rev.clone(), vec![]).unwrap();
+        record(
+            repo,
+            idx,
+            &agent,
+            op_type::SNAPSHOT,
+            &next_view,
+            &[rev],
+            None,
+        )
+        .unwrap();
+        record(repo, idx, &agent, op_type::RUN_END, &next_view, &[], None).unwrap();
+    });
+
+    let show = ord.run(["agent", "show", "cccccccc"]);
+    assert_eq!(show.status.code(), Some(0));
+    let text = String::from_utf8(show.stdout).unwrap();
+    assert!(!text.contains('\x1b'), "{text}");
+    assert!(text.contains("  A  img.png  (binary)\n"), "{text}");
+    assert!(text.contains("  A  link.sym\n"), "{text}");
+    assert!(text.contains(r"add assets\x1b[31m\x0anext"), "{text}");
+
+    let json = ord.run(["agent", "show", "cccccccc", "--json"]);
+    assert_eq!(json.status.code(), Some(0));
+    let json_text = String::from_utf8(json.stdout).unwrap();
+    for needle in [
+        "{\"path\":\"img.png\",\"action\":\"added\",\"added_lines\":null,\"removed_lines\":null,\"binary\":true}",
+        "{\"path\":\"link.sym\",\"action\":\"added\",\"added_lines\":null,\"removed_lines\":null,\"binary\":false}",
+        "\"op_type\":\"snapshot\"",
+        "\"description\":\"add assets\\\\x1b[31m\\\\x0anext\"",
+    ] {
+        assert!(json_text.contains(needle), "missing {needle}: {json_text}");
     }
 }

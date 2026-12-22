@@ -412,7 +412,7 @@ fn concurrent_isolated_agent_runs_have_zero_cross_attribution_and_cleanup() {
         &run_ord_in(&sor, &sor.work(), &["agent", "show", &run_a_prefix]),
         "agent show a",
     );
-    assert!(show_a.contains("  a_only.txt\n"), "{show_a}");
+    assert!(show_a.contains("  A  a_only.txt"), "{show_a}");
     assert!(
         !show_a.contains("b_only.txt"),
         "cross-attribution in a: {show_a}"
@@ -423,7 +423,7 @@ fn concurrent_isolated_agent_runs_have_zero_cross_attribution_and_cleanup() {
         &run_ord_in(&sor, &sor.work(), &["agent", "show", &run_b_prefix]),
         "agent show b",
     );
-    assert!(show_b.contains("  b_only.txt\n"), "{show_b}");
+    assert!(show_b.contains("  A  b_only.txt"), "{show_b}");
     assert!(
         !show_b.contains("a_only.txt"),
         "cross-attribution in b: {show_b}"
