@@ -2,21 +2,23 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::group_boundary::{crc32c, Descriptor, Hwm, StorageRole, Tuple};
+use pqvcs_server_core::group_boundary::{Descriptor, Hwm, StorageRole, Tuple};
 use pqvcs_server_core::group_install::{
-    GroupInstallInput, GroupInstaller, GroupPaths, JournalRootVerifier, MerkleFrontier,
-    Rfc9162FrontierVerifier,
+    GroupInstallInput, GroupInstaller, JournalRootVerifier, MerkleFrontier, Rfc9162FrontierVerifier,
 };
-use pqvcs_server_core::log_bootstrap::{LogBootstrap, LogBootstrapPaths};
 use pqvcs_server_core::{
-    CasStore, DomainError, IdempotentStatusError, IdempotentStatusIndex, PublishMode,
-    PublishReceipt, RequestIndex, RequestIntent, RequestScope, RequestToken, StorageFailure,
-    StorageFs, StorageObjectMetadata, StoragePath,
+    CasStore, DomainError, IdempotentStatusError, IdempotentStatusIndex, PublishMode, RequestIndex,
+    RequestIntent, RequestToken, StorageFailure, StorageFs, StorageObjectMetadata, StoragePath,
     IDEMPOTENT_STATUS_TOKEN_PAYLOAD_MISMATCH_HTTP_STATUS,
 };
 use pqvcs_server_sim::{SimFs, SimStorageFs};
 
+use crate::common::delivery::{frame, intent, paths};
 use crate::common::{root_of, scope, FoldHasher};
+
+fn bootstrap_fs() -> SimFs {
+    crate::common::delivery::bootstrap_fs(StorageRole::A)
+}
 type RaceWinner = (RequestIntent, GroupInstallInput, Vec<u8>, SimFs);
 
 /// Shared ownership of the status-index filesystem lets independently built
@@ -75,14 +77,7 @@ impl SharedStorage {
 }
 
 impl StorageFs for SharedStorage {
-    fn read_at(
-        &mut self,
-        path: &StoragePath,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        self.inner.borrow_mut().read_at(path, offset, buf)
-    }
+    crate::common::storage::delegate_storage_fs!(read_at => self.inner.borrow_mut());
 
     fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
         self.inner.borrow_mut().stat(path)
@@ -105,14 +100,7 @@ impl StorageFs for SharedStorage {
         self.inner.borrow_mut().create_exclusive(path, bytes)
     }
 
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        self.inner.borrow_mut().publish(path, bytes, mode)
-    }
+    crate::common::storage::delegate_storage_fs!(publish => self.inner.borrow_mut());
 
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         if path.as_bytes() == b"idempotent-status" && self.fail_status_link_sync_once.replace(false)
@@ -129,25 +117,6 @@ impl StorageFs for SharedStorage {
 
 fn path(text: &str) -> StoragePath {
     StoragePath::parse(text.as_bytes()).expect("valid test path")
-}
-
-fn paths() -> GroupPaths {
-    GroupPaths::new(
-        path("authority/test/journal.log"),
-        path("authority/test/hwm.bin"),
-        path("authority/test/descriptors"),
-        path("authority/test/quarantine"),
-    )
-    .expect("valid group paths")
-}
-
-fn bootstrap_fs() -> SimFs {
-    let boot_paths =
-        LogBootstrapPaths::new(&path("authority/test"), &path("staging/test-bootstrap"))
-            .expect("bootstrap paths");
-    let mut boot = LogBootstrap::new(SimFs::new(), boot_paths, StorageRole::A, NativeHash::Sha384);
-    boot.install_empty().expect("install empty log");
-    boot.into_storage()
 }
 
 struct Rfc9162Roots(Rfc9162FrontierVerifier);
@@ -178,14 +147,6 @@ impl JournalRootVerifier for Rfc9162Roots {
     fn root(&self) -> Option<Vec<u8>> {
         self.0.root()
     }
-}
-
-fn frame(payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    out.extend_from_slice(payload);
-    out.extend_from_slice(&crc32c(payload).to_be_bytes());
-    out
 }
 
 fn group_input(payloads: &[&[u8]]) -> GroupInstallInput {
@@ -235,16 +196,6 @@ fn installed_group() -> (GroupInstaller<SimFs, Rfc9162Roots>, GroupInstallInput)
 
 fn status_index(storage: SharedStorage) -> IdempotentStatusIndex<SharedStorage, FoldHasher> {
     IdempotentStatusIndex::new(RequestIndex::new(CasStore::new(storage, FoldHasher)))
-}
-
-fn intent(scope: RequestScope, token: u64, payload: &[u8], signed: &[u8]) -> RequestIntent {
-    RequestIntent::new(
-        scope,
-        RequestToken::from_u64(token),
-        payload.to_vec(),
-        signed.to_vec(),
-    )
-    .expect("valid request intent")
 }
 
 fn response(tag: &[u8]) -> Vec<u8> {
