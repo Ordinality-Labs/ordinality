@@ -9,12 +9,13 @@ use pqvcs_kernel::history::{Change, ConflictOrigin, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use crate::commands::log::{warn_unreadable_key, Listing};
 use crate::commands::save::id_prefix;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
-use crate::revset::{self, NoAuthorContext};
+use crate::revset;
 use crate::wc::tree_merge::{self, TreeMergeResult};
 
 /// Maximum recursion depth for virtual merge-base construction during
@@ -70,7 +71,7 @@ pub(crate) fn resolve_revisions(
 ) -> Result<Vec<ObjectId>, CliError> {
     let mut ordered = Vec::new();
     let mut seen = HashSet::new();
-    let mut ctx = NoAuthorContext;
+    let mut ctx: Option<Listing<'_>> = None;
     for expr in exprs {
         // Prefer direct single-revision resolution first when the expression
         // resolves to one revision, preserving the user's argument order.
@@ -80,7 +81,11 @@ pub(crate) fn resolve_revisions(
             }
             continue;
         }
-        let set = revset::resolve_set(repo, idx, expr, &mut ctx)?;
+        let listing = match &mut ctx {
+            Some(listing) => listing,
+            None => ctx.insert(Listing::open(repo, idx, warn_unreadable_key)?),
+        };
+        let set = revset::resolve_set(repo, idx, expr, listing)?;
         if set.is_empty() {
             return Err(CliError::UnknownRevision(expr.clone()));
         }
@@ -100,7 +105,7 @@ pub(crate) fn resolve_single(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<O
     if let Ok(single) = revset::resolve(repo, idx, expr) {
         return Ok(single);
     }
-    let mut ctx = NoAuthorContext;
+    let mut ctx = Listing::open(repo, idx, warn_unreadable_key)?;
     let set = revset::resolve_set(repo, idx, expr, &mut ctx)?;
     let mut iter = set.into_iter();
     match (iter.next(), iter.next()) {
