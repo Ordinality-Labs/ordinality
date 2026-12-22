@@ -1215,3 +1215,131 @@ fn agent_save_reuses_proof_scan_and_preserves_invariants() {
     assert!(types.contains(&op_type::SNAPSHOT));
     assert!(types.contains(&op_type::SAVE));
 }
+
+#[test]
+fn agent_launches_extensionless_shim_on_path() {
+    let sor = sor_with_private_key_dir("agent-shim");
+    init_repository(&sor);
+
+    let bin_dir = sor.dir().join("shim-bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let args_file = sor.dir().join("shim-args.txt");
+
+    #[cfg(windows)]
+    {
+        // Include an extensionless POSIX sibling script (matching npm's Windows
+        // shim layout) to ensure PATHEXT selects `ord-agent-shim.cmd`.
+        fs::write(bin_dir.join("ord-agent-shim"), "#!/bin/sh\nexit 99\n").unwrap();
+        fs::write(
+            bin_dir.join("ord-agent-shim.cmd"),
+            format!(
+                "@echo off\r\n\
+                 if not defined {AGENT_RUN_VAR} exit /b 2\r\n\
+                 if not defined {AGENT_KEY_VAR} exit /b 3\r\n\
+                 > \"{}\" echo %~1^|%~2\r\n\
+                 > \"shim-output.txt\" echo from-shim\r\n",
+                args_file.display()
+            ),
+        )
+        .unwrap();
+    }
+    #[cfg(not(windows))]
+    {
+        let script = bin_dir.join("ord-agent-shim");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nset -e\n\
+                 test -n \"${AGENT_RUN_VAR}\"\n\
+                 test -n \"${AGENT_KEY_VAR}\"\n\
+                 printf '%s|%s\\n' \"$1\" \"$2\" > '{}'\n\
+                 printf 'from-shim\\n' > shim-output.txt\n",
+                args_file.display()
+            ),
+        )
+        .unwrap();
+        set_mode(&script, 0o755);
+    }
+
+    let mut path_entries = vec![bin_dir];
+    if let Some(existing) = std::env::var_os("PATH") {
+        path_entries.extend(std::env::split_paths(&existing));
+    }
+    let joined_path = std::env::join_paths(path_entries).unwrap();
+
+    let out = sor
+        .command([
+            "agent",
+            "--name",
+            "shim-tester",
+            "--hours",
+            "1",
+            "--",
+            "ord-agent-shim",
+            "alpha",
+            "beta gamma",
+        ])
+        .env("PATH", &joined_path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    assert_eq!(
+        fs::read_to_string(&args_file).unwrap().trim(),
+        "alpha|beta gamma"
+    );
+    assert_eq!(
+        fs::read_to_string(sor.work().join("shim-output.txt"))
+            .unwrap()
+            .trim(),
+        "from-shim"
+    );
+
+    let types: Vec<u64> = indexed_ops(&sor.work())
+        .iter()
+        .map(|op| op.op_type)
+        .collect();
+    assert_eq!(types.first(), Some(&op_type::INIT));
+    assert!(types.contains(&op_type::RUN_START));
+    assert_eq!(types.last(), Some(&op_type::RUN_END));
+}
+
+#[test]
+fn agent_missing_command_fails_without_recording_unlaunched_run() {
+    let sor = sor_with_private_key_dir("agent-missing-cmd");
+    init_repository(&sor);
+
+    let missing = "ord-no-such-command-9f8e7d";
+    let out = sor.run([
+        "agent",
+        "--name",
+        "missing-tester",
+        "--hours",
+        "1",
+        "--",
+        missing,
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(missing), "stderr: {stderr}");
+    assert!(stderr.contains("command not found"), "stderr: {stderr}");
+
+    let ops = indexed_ops(&sor.work());
+    assert_eq!(ops.len(), 1, "expected only INIT op, got: {ops:?}");
+    assert_eq!(ops[0].op_type, op_type::INIT);
+
+    let runs_dir = sor.work().join(".sor/runs");
+    let run_entries = fs::read_dir(&runs_dir)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(
+        run_entries, 0,
+        "missing command must not create delegation or active lock under .sor/runs"
+    );
+}
