@@ -1075,7 +1075,7 @@ fn prepend_to_path(dir: &std::path::Path) -> std::ffi::OsString {
 
 #[test]
 fn resolve_tool_code_preset_launches_shim_on_path() {
-    let sor = Sor::new("resolve-tool-code-shim");
+    let sor = OrdHarness::new("resolve-tool-code-shim");
     create_two_text_conflicts(&sor);
 
     let bin_dir = TestDir::new("resolve-tool-code-bin");
@@ -1130,7 +1130,7 @@ fn resolve_tool_code_preset_launches_shim_on_path() {
 
 #[test]
 fn resolve_tool_custom_extensionless_mergetool_launches_shim() {
-    let sor = Sor::new("resolve-tool-custom-shim");
+    let sor = OrdHarness::new("resolve-tool-custom-shim");
     create_two_text_conflicts(&sor);
 
     let bin_dir = TestDir::new("resolve-tool-custom-bin");

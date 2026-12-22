@@ -1218,7 +1218,7 @@ fn agent_save_reuses_proof_scan_and_preserves_invariants() {
 
 #[test]
 fn agent_launches_extensionless_shim_on_path() {
-    let sor = sor_with_private_key_dir("agent-shim");
+    let sor = ord_with_private_key_dir("agent-shim");
     init_repository(&sor);
 
     let bin_dir = sor.dir().join("shim-bin");
@@ -1312,7 +1312,7 @@ fn agent_launches_extensionless_shim_on_path() {
 
 #[test]
 fn agent_missing_command_fails_without_recording_unlaunched_run() {
-    let sor = sor_with_private_key_dir("agent-missing-cmd");
+    let sor = ord_with_private_key_dir("agent-missing-cmd");
     init_repository(&sor);
 
     let missing = "ord-no-such-command-9f8e7d";

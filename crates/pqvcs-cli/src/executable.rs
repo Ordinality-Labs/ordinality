@@ -13,7 +13,9 @@ use std::ffi::OsStr;
 #[cfg(any(windows, test))]
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 
 /// Default Windows `PATHEXT` extensions used when `PATHEXT` is unset or empty.
 #[cfg(any(windows, test))]
@@ -45,6 +47,50 @@ pub(crate) fn resolve_executable(program: &OsStr, current_dir: Option<&Path>) ->
     };
 
     probe_path(&base_path)
+}
+
+/// Resolves `program` to an executable file path, returning a descriptive
+/// `io::Error` (`PermissionDenied` for an existing non-executable or directory
+/// explicit path, or `NotFound` otherwise) if resolution fails.
+pub(crate) fn resolve_executable_or_error(
+    program: &OsStr,
+    current_dir: Option<&Path>,
+) -> io::Result<PathBuf> {
+    if let Some(resolved) = resolve_executable(program, current_dir) {
+        return Ok(resolved);
+    }
+    if !is_bare_program(program) {
+        let path = Path::new(program);
+        let candidate = if path.is_absolute() {
+            path.to_path_buf()
+        } else if let Some(dir) = current_dir {
+            dir.join(path)
+        } else {
+            path.to_path_buf()
+        };
+        if let Ok(metadata) = fs::metadata(&candidate) {
+            let detail = if metadata.is_dir() {
+                "is a directory"
+            } else {
+                "not executable"
+            };
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, detail));
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::NotFound, "command not found"))
+}
+
+/// Builds a [`Command`] for `program` resolved against `current_dir`, applying
+/// thread-local environment overrides and setting `current_dir` when provided.
+pub(crate) fn command_for(program: &OsStr, current_dir: Option<&Path>) -> Command {
+    let resolved =
+        resolve_executable(program, current_dir).unwrap_or_else(|| PathBuf::from(program));
+    let mut command = Command::new(&resolved);
+    crate::env::apply_to_command(&mut command);
+    if let Some(dir) = current_dir {
+        command.current_dir(dir);
+    }
+    command
 }
 
 /// Finds a bare program name on `PATH`, applying Windows `PATHEXT` lookup when
