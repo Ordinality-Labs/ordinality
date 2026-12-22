@@ -167,6 +167,7 @@ pub(crate) fn type_name(t: u64) -> String {
         op_type::REBASE => "rebase",
         op_type::MERGE => "merge",
         op_type::DUPLICATE => "duplicate",
+        op_type::TAG => "tag",
         other => return format!("type {other}"),
     }
     .to_owned()
@@ -535,19 +536,23 @@ impl<'a> Listing<'a> {
                     .and_then(|s| rev_unique.get(s))
                     .copied()
                     .unwrap_or(MIN_UNIQUE_PREFIX);
-                let row = self.revision_row_with_prefixes(id, change, &[], change_u, rev_u);
+                let row = self.revision_row_with_prefixes(id, change, &[], &[], change_u, rev_u);
                 let _ = writeln!(out, "{marker} {row}");
             }
             return Ok(out);
         }
 
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         if let Some(view) = &view {
             for (name, rev) in view.branches() {
                 branch_map
                     .entry(rev.clone())
                     .or_default()
                     .push(escape(name));
+            }
+            for (name, rev) in view.tags() {
+                tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
 
@@ -558,6 +563,7 @@ impl<'a> Listing<'a> {
                 continue;
             };
             let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
+            let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
             let change_u = change_id_strings
                 .get(id)
                 .and_then(|s| change_unique.get(s))
@@ -568,7 +574,7 @@ impl<'a> Listing<'a> {
                 .and_then(|s| rev_unique.get(s))
                 .copied()
                 .unwrap_or(MIN_UNIQUE_PREFIX);
-            let row = self.revision_row_with_prefixes(id, change, branches, change_u, rev_u);
+            let row = self.revision_row_with_prefixes(id, change, branches, tags, change_u, rev_u);
             let parents = effective_parents.get(id).map_or_else(Vec::new, |ps| {
                 ps.iter()
                     .filter(|p| displayed_set.contains(*p))
@@ -635,16 +641,18 @@ impl<'a> Listing<'a> {
     /// for a Revision.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn revision_row(&mut self, id: &ObjectId, change: &Change) -> String {
-        self.revision_row_with_prefixes(id, change, &[], MIN_UNIQUE_PREFIX, MIN_UNIQUE_PREFIX)
+        self.revision_row_with_prefixes(id, change, &[], &[], MIN_UNIQUE_PREFIX, MIN_UNIQUE_PREFIX)
     }
 
-    /// Formats a revision row with optional escaped branch decorations from
-    /// `View::branches` and precomputed shortest-unique prefix lengths.
+    /// Formats a revision row with optional escaped branch and tag decorations
+    /// from `View::branches` and `View::tags` and precomputed shortest-unique
+    /// prefix lengths.
     pub(crate) fn revision_row_with_prefixes(
         &mut self,
         id: &ObjectId,
         change: &Change,
         branches: &[String],
+        tags: &[String],
         change_unique_len: usize,
         rev_unique_len: usize,
     ) -> String {
@@ -687,8 +695,13 @@ impl<'a> Listing<'a> {
                 style.branch_badge(&format!("[{}]", branches.join(", ")))
             )
         };
+        let tag_badge = if tags.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", style.branch_badge(&format!("[{}]", tags.join(", "))))
+        };
         let mut row = format!(
-            "{change_styled} {rev_styled}{git} {time_styled} {signer_styled}{tag_styled}{branch_badge}",
+            "{change_styled} {rev_styled}{git} {time_styled} {signer_styled}{tag_styled}{branch_badge}{tag_badge}",
         );
         if let Some(identity) = self.observed.get(id) {
             row.push_str("  git author ");

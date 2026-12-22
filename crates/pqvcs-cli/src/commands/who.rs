@@ -199,7 +199,8 @@ fn path_report(
             .get(rev_hex)
             .copied()
             .unwrap_or(MIN_UNIQUE_PREFIX);
-        let row = listing.revision_row_with_prefixes(&rev_id, &rev_change, &[], change_u, rev_u);
+        let row =
+            listing.revision_row_with_prefixes(&rev_id, &rev_change, &[], &[], change_u, rev_u);
         let _ = writeln!(out, "{label} {row}");
     }
     if out.is_empty() {
