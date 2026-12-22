@@ -49,23 +49,46 @@ pub struct FileManifest {
     pub chunks: Vec<(ObjectId, u64)>,
 }
 
-fn encode_content(tag: DomainTag, content: &[u8]) -> Result<Vec<u8>, KernelError> {
-    let mut e = Encoder::new(tag);
+/// Exact encoded size for a single-bytes record (`tag`, NUL, 4-byte length, `content`),
+/// or `0` if `content_len` exceeds `u32::MAX` (so `Encoder::bytes` reports
+/// [`KernelError::InvalidParams`] without an oversized allocation).
+fn content_encoded_capacity(tag: DomainTag, content_len: usize) -> usize {
+    if u32::try_from(content_len).is_ok() {
+        tag.name()
+            .len()
+            .checked_add(5)
+            .and_then(|n| n.checked_add(content_len))
+            .unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+pub(crate) fn encode_content(tag: DomainTag, content: &[u8]) -> Result<Vec<u8>, KernelError> {
+    let mut e = Encoder::with_capacity(tag, content_encoded_capacity(tag, content.len()));
     e.bytes(content);
     e.finish()
 }
 
-fn decode_content(bytes: &[u8], tag: DomainTag) -> Result<Vec<u8>, DecodeError> {
+pub(crate) fn decode_content_slice(bytes: &[u8], tag: DomainTag) -> Result<&[u8], DecodeError> {
     let mut d = Decoder::new(bytes, tag)?;
-    let content = d.bytes()?.to_vec();
+    let content = d.bytes()?;
     d.finish()?;
     Ok(content)
 }
 
+fn decode_content(bytes: &[u8], tag: DomainTag) -> Result<Vec<u8>, DecodeError> {
+    decode_content_slice(bytes, tag).map(<[u8]>::to_vec)
+}
+
+pub(crate) fn has_tag(encoded: &[u8], tag: DomainTag) -> bool {
+    encoded
+        .strip_prefix(tag.name().as_bytes())
+        .is_some_and(|rest| rest.first() == Some(&0))
+}
+
 fn inspect_content_len(bytes: &[u8], tag: DomainTag) -> Result<u64, DecodeError> {
-    let mut d = Decoder::new(bytes, tag)?;
-    let content = d.bytes()?;
-    d.finish()?;
+    let content = decode_content_slice(bytes, tag)?;
     u64::try_from(content.len()).map_err(|_| DecodeError::LengthExceedsInput)
 }
 
@@ -234,11 +257,7 @@ impl InspectedObject {
 /// they are a cut-off blob tag). [`Blob`] and [`Chunk`] payloads are validated
 /// in place without copying their bytes.
 pub fn inspect_object(encoded: &[u8]) -> Result<InspectedObject, DecodeError> {
-    let has_tag = |tag: DomainTag| {
-        encoded
-            .strip_prefix(tag.name().as_bytes())
-            .is_some_and(|rest| rest.first() == Some(&0))
-    };
+    let has_tag = |tag: DomainTag| has_tag(encoded, tag);
     if has_tag(Chunk::TAG) {
         inspect_content_len(encoded, Chunk::TAG).map(|len| InspectedObject::Chunk { len })
     } else if has_tag(FileManifest::TAG) {
@@ -432,6 +451,79 @@ mod tests {
             Err(DecodeError::InvalidValue {
                 field: "chunker id"
             })
+        );
+    }
+
+    #[test]
+    fn encode_content_pre_sizes_and_matches_canonical_wire_format() {
+        for payload in [vec![], b"hello".to_vec(), vec![0xAB; 65_536]] {
+            for tag in [Blob::TAG, Chunk::TAG] {
+                let encoded = encode_content(tag, &payload).unwrap();
+                let expected_len = tag.name().len() + 1 + 4 + payload.len();
+                assert_eq!(encoded.len(), expected_len);
+                assert_eq!(encoded.capacity(), expected_len);
+
+                let mut expected = Vec::with_capacity(expected_len);
+                expected.extend_from_slice(tag.name().as_bytes());
+                expected.push(0);
+                expected.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+                expected.extend_from_slice(&payload);
+                assert_eq!(encoded, expected);
+                assert_eq!(
+                    decode_content_slice(&encoded, tag).unwrap(),
+                    payload.as_slice()
+                );
+            }
+        }
+        assert_eq!(content_encoded_capacity(Blob::TAG, usize::MAX), 0);
+        if usize::BITS > 32 {
+            assert_eq!(
+                content_encoded_capacity(Chunk::TAG, (u32::MAX as usize) + 1),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn decode_content_slice_and_check_object_reject_malformed_inputs() {
+        // Cut-off blob tag.
+        for truncated in [&b""[..], b"pqvcs", b"pqvcs/blob/v1"] {
+            assert_eq!(check_object(truncated), Err(DecodeError::Truncated));
+            assert_eq!(
+                decode_content_slice(truncated, Blob::TAG),
+                Err(DecodeError::Truncated)
+            );
+        }
+
+        // Truncated 4-byte length prefix.
+        for truncated_len in [
+            &b"pqvcs/blob/v1\0"[..],
+            b"pqvcs/blob/v1\0\x00\x00",
+            b"pqvcs/chunk/v1\0\x00\x00\x01",
+        ] {
+            assert_eq!(check_object(truncated_len), Err(DecodeError::Truncated));
+        }
+
+        // Oversized length prefix.
+        for oversized in [
+            &b"pqvcs/blob/v1\0\xff\xff\xff\xff"[..],
+            b"pqvcs/blob/v1\0\x00\x00\x00\x05abc",
+            b"pqvcs/chunk/v1\0\xff\xff\xff\xff",
+            b"pqvcs/chunk/v1\0\x00\x00\x00\x04xyz",
+        ] {
+            assert_eq!(
+                check_object(oversized),
+                Err(DecodeError::LengthExceedsInput)
+            );
+        }
+
+        // Trailing bytes on chunk and blob.
+        let mut chunk_extra = encode_content(Chunk::TAG, b"abc").unwrap();
+        chunk_extra.push(0x42);
+        assert_eq!(check_object(&chunk_extra), Err(DecodeError::TrailingBytes));
+        assert_eq!(
+            decode_content_slice(&chunk_extra, Chunk::TAG),
+            Err(DecodeError::TrailingBytes)
         );
     }
 
