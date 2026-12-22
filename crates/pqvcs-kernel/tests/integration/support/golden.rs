@@ -1,8 +1,7 @@
 //! Shared helpers for golden vector tests and vector writers.
 //!
-//! Test crates include it with `#[path = "support/golden.rs"] mod golden;` (or
-//! `#[path = "../support/golden.rs"] mod golden;`) next to `mod reference;` and
-//! `mod vector_file;`.
+//! Exposed through `tests/integration/support/mod.rs` alongside `crate::reference`
+//! and `crate::vector_file`.
 
 #![allow(dead_code)]
 

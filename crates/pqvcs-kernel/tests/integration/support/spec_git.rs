@@ -1,7 +1,6 @@
 //! Maps M3 Git bridge kernel enums into the reference encoder's vocabulary.
 //!
-//! Test crates include it with `#[path = "support/spec_git.rs"] mod spec_git;`
-//! next to `mod reference;`.
+//! Exposed through `tests/integration/support/mod.rs` alongside `crate::reference`.
 
 #![allow(dead_code)]
 

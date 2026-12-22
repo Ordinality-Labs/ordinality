@@ -42,19 +42,15 @@ use pqvcs_server_core::roster_transition::{
 use pqvcs_server_core::storage::FenceToken;
 use serde_json::json;
 
-#[path = "support/exit_harness.rs"]
-mod exit_harness;
-#[path = "support/real_proof.rs"]
-mod real_proof;
-#[path = "support/recovery_harness.rs"]
-mod recovery_harness;
-#[path = "support/test_store.rs"]
-mod test_store;
+mod support;
 
-use exit_harness::{
+use support::exit_harness::{
     exit_enrollment, exit_fixture, EXIT_CANCEL_EXPORT_LONG, EXIT_EXPORTER, EXIT_NOW, EXIT_RETENTION,
 };
-use test_store::{expected, input, produced, request, worker, Fixture, TestStore, ADMIN, CLIENT};
+use support::recovery_harness;
+use support::test_store::{
+    expected, input, produced, request, worker, Fixture, TestStore, ADMIN, CLIENT,
+};
 
 fn rollout_client_grants() -> BTreeSet<HostedGrant> {
     BTreeSet::from([

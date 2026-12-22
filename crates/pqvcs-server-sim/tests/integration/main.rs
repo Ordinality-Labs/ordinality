@@ -77,7 +77,6 @@ mod atc21_at13_operations_guide;
 mod atc21_atc11_profile_promotion;
 mod atc21_evidence_operations_checkpoint;
 mod closure_checkpoint;
-#[path = "../common/mod.rs"]
 mod common;
 mod core_storage;
 mod df02_storage_performance;

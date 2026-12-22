@@ -49,12 +49,9 @@ use pqvcs_server_core::hosted_terms::{
 use pqvcs_server_core::storage::{FenceToken, StoragePath};
 use pqvcs_server_core::time::TimeIntervalMs;
 
-#[path = "support/real_proof.rs"]
-mod real_proof;
-#[path = "support/test_store.rs"]
-mod test_store;
+mod support;
 
-use test_store::TestStore;
+use support::test_store::{self, TestStore};
 
 const BUILD: [u8; 48] = [0xBB; 48];
 const TENANT: [u8; 16] = [0xAA; 16];

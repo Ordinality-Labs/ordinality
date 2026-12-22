@@ -1412,5 +1412,4 @@ fn publication_error(error: StorageFailure) -> ClosureBackupError {
 }
 
 #[cfg(test)]
-#[path = "closure_backup/tests.rs"]
 mod tests;

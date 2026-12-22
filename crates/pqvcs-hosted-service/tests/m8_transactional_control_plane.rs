@@ -27,14 +27,10 @@ use pqvcs_server_core::hosted_enrollment::{HostedRepositoryIdentity, HostedScope
 use pqvcs_server_core::hosted_operations::{AuditAction, AuditEvent, AuditOutcome};
 use pqvcs_server_core::storage::{FenceToken, StoragePath};
 
-#[path = "support/control_plane_harness.rs"]
-mod control_plane_harness;
-#[path = "support/real_proof.rs"]
-mod real_proof;
-#[path = "support/test_store.rs"]
-mod test_store;
+mod support;
 
-use control_plane_harness::{preview, wire};
+use support::control_plane_harness::{preview, wire};
+use support::test_store;
 
 fn unavailable() -> StorageFailure {
     StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable))

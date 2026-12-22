@@ -8,18 +8,13 @@ use pqvcs_server_core::hosted_exit::{verify_export_portable, TrustedServiceTime}
 use pqvcs_server_core::hosted_scope::{HostOutcome, HostedCaller};
 use pqvcs_server_core::time::TimeIntervalMs;
 
-#[path = "support/exit_harness.rs"]
-mod exit_harness;
-#[path = "support/real_proof.rs"]
-mod real_proof;
-#[path = "support/test_store.rs"]
-mod test_store;
+mod support;
 
-use exit_harness::{
+use support::exit_harness::{
     admitted_exit_terms, artifact_from, default_exit_client_grants, exit_fixture, retain_at,
     EXIT_CANCEL_EXPORT_LONG, EXIT_CANCEL_EXPORT_SHORT, EXIT_EXPORTER, EXIT_NOW,
 };
-use test_store::{expected, input, produced, request, worker, CLIENT};
+use support::test_store::{self, expected, input, produced, request, worker, CLIENT};
 
 fn interval(lo_ms: u64, hi_ms: u64) -> TrustedServiceTime {
     TrustedServiceTime::Known(TimeIntervalMs::new(lo_ms, hi_ms).unwrap())

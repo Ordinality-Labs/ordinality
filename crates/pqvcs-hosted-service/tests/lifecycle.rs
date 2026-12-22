@@ -25,18 +25,13 @@ use pqvcs_server_core::hosted_scope::{HostOutcome, HostedCaller, HostedScopeServ
 use pqvcs_server_core::storage::FenceToken;
 use pqvcs_server_sim::{SimArchiveOperation, SimArchiveStore};
 
-#[path = "support/real_proof.rs"]
-mod real_proof;
-#[path = "support/recovery_harness.rs"]
-mod recovery_harness;
-#[path = "support/test_store.rs"]
-mod test_store;
+mod support;
 
-use recovery_harness::{
+use support::recovery_harness::{
     sign_floors, AllowAccess, MemoryCustodian, MemoryRecoveryStore, TestFloorAuth, TestKeys,
     TestManifestAuth,
 };
-use test_store::{
+use support::test_store::{
     expected, input, produced, proof_scope, request, worker, Fixture, TestStore, ADMIN, CLIENT,
 };
 

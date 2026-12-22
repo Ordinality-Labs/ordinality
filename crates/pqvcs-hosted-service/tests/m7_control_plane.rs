@@ -22,15 +22,13 @@ use pqvcs_server_core::hosted_enrollment::HostedScope;
 use pqvcs_server_core::hosted_scope::{HostedCaller, HostedOperation};
 use pqvcs_server_core::rec_codec::Reader;
 
-#[path = "support/control_plane_harness.rs"]
-mod control_plane_harness;
-#[path = "support/real_proof.rs"]
-mod real_proof;
+mod support;
 
-use control_plane_harness::{
+use support::control_plane_harness::{
     client, enroll, exchange, preview, scope_for_proof, start, start_with_service, wire, FileStore,
     Server, SharedControlPlane,
 };
+use support::real_proof;
 
 const PROOF: &[u8] = include_bytes!("../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
 

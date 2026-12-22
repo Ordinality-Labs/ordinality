@@ -44,18 +44,13 @@ use pqvcs_server_core::protected_proof::{
 };
 use pqvcs_server_core::rec_codec::{put_b, Reader};
 
-#[path = "support/control_plane_harness.rs"]
-mod control_plane_harness;
-#[path = "support/ord_harness.rs"]
-mod ord_harness;
-#[path = "support/real_proof.rs"]
-mod real_proof;
+mod support;
 
-use control_plane_harness::{
+use support::control_plane_harness::{
     exchange_with_timeout, start as start_control, FileStore, Server as ControlServer,
 };
-use ord_harness::{binary, git as git_test, Sor};
-use real_proof::load_repo_trust_anchors;
+use support::ord_harness::{binary, git as git_test, Sor};
+use support::real_proof::load_repo_trust_anchors;
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     let digest = digest::digest(&digest::SHA256, bytes);

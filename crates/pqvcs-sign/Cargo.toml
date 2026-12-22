@@ -19,6 +19,10 @@ test = false
 # --no-default-features gives the Interim_Build (interim algorithm ID).
 default = ["mldsa-context"]
 mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-keystore/mldsa-context"]
+# Exposes shared test helpers and smoke assertions to this crate's integration
+# tests. Never enable it in a release build; the crate root refuses that
+# combination.
+test-utils = []
 
 [dependencies]
 # A path dependency, not the workspace entry: that one keeps the kernel's
@@ -37,3 +41,6 @@ proptest.workspace = true
 rand.workspace = true
 # Integration and unit tests inject directory-sync faults through these hooks.
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false, features = ["test-hooks"] }
+# Activates `test-utils` only for test builds without turning the default
+# signature backend back on in `--no-default-features` runs.
+pqvcs-sign = { path = ".", default-features = false, features = ["test-utils"] }

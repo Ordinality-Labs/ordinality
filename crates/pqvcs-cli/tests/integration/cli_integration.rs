@@ -22,7 +22,6 @@ mod cli_tag;
 mod cli_undo;
 mod cli_usage;
 mod cli_verify;
-#[path = "../common/mod.rs"]
 mod common;
 mod common_tests;
 mod git_commands;
@@ -55,9 +54,7 @@ mod prop_undo;
 mod prop_undo_run;
 mod prop_unmaterialized;
 mod prop_verify;
-#[path = "../reference/mod.rs"]
 mod reference;
-#[path = "cli_undo_run.rs"]
 mod undo_run;
 #[cfg(windows)]
 mod wc_windows;

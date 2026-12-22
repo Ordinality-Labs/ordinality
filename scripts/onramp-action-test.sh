@@ -27,7 +27,7 @@ trap 'rm -rf "$tmp"' EXIT
 # The Stand_In_Gh, taken from the one copy in the CLI tests' helpers.
 mkdir -p "$tmp/stand-in/bin"
 sed -n '/^pub const STAND_IN_GH_SCRIPT: &str = r#"/,/^"#;$/p' \
-    crates/pqvcs-sign/tests/common/mod.rs | sed '1s/.*r#"//; $d' > "$tmp/stand-in/bin/gh-real"
+    crates/pqvcs-sign/src/test_utils.rs | sed '1s/.*r#"//; $d' > "$tmp/stand-in/bin/gh-real"
 cat > "$tmp/stand-in/bin/gh" <<'EOF'
 #!/bin/sh
 "$(dirname "$0")/gh-real" "$@"

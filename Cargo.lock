@@ -1081,6 +1081,7 @@ dependencies = [
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
+ "pqvcs-sign",
  "proptest",
  "rand",
  "thiserror",
