@@ -28,6 +28,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from collections import defaultdict
@@ -263,10 +264,14 @@ def select_superseded_caches(
     return plan.kept, [action.entry for action in plan.to_delete]
 
 
+def _gh_bin() -> str:
+    return shutil.which("gh") or "gh"
+
+
 def list_caches(repo: str) -> list[dict[str, Any]]:
     proc = subprocess.run(
         [
-            "gh",
+            _gh_bin(),
             "api",
             "--paginate",
             f"repos/{repo}/actions/caches?per_page=100",
@@ -294,7 +299,7 @@ def get_pr_state(repo: str, pr_number: int) -> str | None:
     """Query GitHub API for pull request state (`open`, `closed`, or `None` on unknown)."""
     proc = subprocess.run(
         [
-            "gh",
+            _gh_bin(),
             "api",
             f"repos/{repo}/pulls/{pr_number}",
             "--jq",
@@ -335,7 +340,7 @@ def fetch_pr_states(
 def delete_cache(repo: str, cache_id: int) -> tuple[bool, str]:
     proc = subprocess.run(
         [
-            "gh",
+            _gh_bin(),
             "api",
             "--method",
             "DELETE",

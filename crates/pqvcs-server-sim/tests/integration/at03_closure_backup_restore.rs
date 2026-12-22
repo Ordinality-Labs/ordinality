@@ -1,7 +1,6 @@
 //! AT-03 closure backup install/restore crash and pin coverage (M4 task 3.5).
 
 use crate::common::closure_backup::*;
-use pqvcs_server_core::land_receipt::LandReceiptV1;
 use pqvcs_server_core::rec_codec::TypedId;
 use pqvcs_server_core::{
     BackupInstallOutcome, ClosureBackupError, ClosureBackupStore, ClosureVerificationInput,
@@ -11,35 +10,6 @@ use pqvcs_server_core::{
 use pqvcs_server_sim::{SimFs, SimStorageFs, SimStorageOperation};
 
 use crate::common::AcceptMarkers;
-#[derive(Debug)]
-struct FixtureReceipts {
-    payload: Vec<u8>,
-    accept: bool,
-}
-
-impl ReceiptSignatureVerifier for FixtureReceipts {
-    fn verify_receipt_signature(
-        &self,
-        _receipt: &LandReceiptV1,
-        payload: &[u8],
-        algorithm: &[u8],
-        signature: &[u8],
-    ) -> Option<bool> {
-        Some(
-            self.accept
-                && algorithm == MARKER_SIG_ALG
-                && signature == RECEIPT_SIG
-                && payload == self.payload,
-        )
-    }
-}
-
-fn receipt_verifier(fixture: &ClosureFixture) -> FixtureReceipts {
-    FixtureReceipts {
-        payload: fixture.receipt_item.payload.clone(),
-        accept: true,
-    }
-}
 
 fn input<'a>(
     fixture: &'a ClosureFixture,
