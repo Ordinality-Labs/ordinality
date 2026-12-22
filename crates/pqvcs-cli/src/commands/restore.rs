@@ -48,7 +48,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
-    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
 
     let source_revision = revset::resolve(&repo, &idx, args.from.as_deref().unwrap_or("@-"))?;

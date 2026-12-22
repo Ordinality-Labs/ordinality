@@ -154,8 +154,22 @@ pub fn snapshot_with(
     signer: &Signer,
     include: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
-    let scan = scan_revision_with_preserved(repo, idx, include, &[])?;
+    let scan = scan_revision_with_preserved(repo, idx, include, &[], None)?;
     record_scan(repo, idx, signer, scan)
+}
+
+/// Same as [`snapshot_with`], reusing cached Git config/state from `ctx` and
+/// storing the saved [`WcState`] into `ctx` for downstream reuse in the same
+/// command.
+pub(crate) fn snapshot_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    include: &[Vec<u8>],
+    ctx: &mut crate::commands::BridgeContext,
+) -> Result<SnapshotReport, CliError> {
+    let scan = scan_revision_with_preserved(repo, idx, include, &[], Some(ctx))?;
+    record_scan_with_context(repo, idx, signer, scan, Some(ctx))
 }
 
 /// [`snapshot_with`] that preserves the existing `EntryKind::Conflict` entries
@@ -168,7 +182,7 @@ pub fn snapshot_preserving_conflicts(
     signer: &Signer,
     preserve_conflicts: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
-    let scan = scan_revision_with_preserved(repo, idx, &[], preserve_conflicts)?;
+    let scan = scan_revision_with_preserved(repo, idx, &[], preserve_conflicts, None)?;
     record_scan(repo, idx, signer, scan)
 }
 
@@ -179,6 +193,16 @@ pub fn record_scan(
     idx: &mut OpIndex,
     signer: &Signer,
     scan: RevisionScan,
+) -> Result<SnapshotReport, CliError> {
+    record_scan_with_context(repo, idx, signer, scan, None)
+}
+
+fn record_scan_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    scan: RevisionScan,
+    ctx: Option<&mut crate::commands::BridgeContext>,
 ) -> Result<SnapshotReport, CliError> {
     let RevisionScan {
         changed,
@@ -197,6 +221,9 @@ pub fn record_scan(
         )?);
     }
     state.save(repo)?;
+    if let Some(ctx) = ctx {
+        ctx.set_wc_state(state);
+    }
     Ok(report)
 }
 
@@ -228,7 +255,10 @@ struct GitWcRules {
 /// Repository that isn't colocated, or whose bridge is off because Git is
 /// missing or refused ownership, has only the Windows rule. `sparse_paths`
 /// itself starts no Git process when sparse checkout is off.
-fn git_wc_rules(repo: &Repo) -> Result<GitWcRules, CliError> {
+fn git_wc_rules(
+    repo: &Repo,
+    mut ctx: Option<&mut crate::commands::BridgeContext>,
+) -> Result<GitWcRules, CliError> {
     let mut rules = GitWcRules {
         symlinks_as_files: cfg!(windows),
         sparse: Vec::new(),
@@ -236,7 +266,11 @@ fn git_wc_rules(repo: &Repo) -> Result<GitWcRules, CliError> {
     if !colocate::is_colocated(repo) {
         return Ok(rules);
     }
-    let cached = config::read_cache_valid(repo);
+    let cached = ctx
+        .as_deref()
+        .and_then(crate::commands::BridgeContext::config)
+        .cloned()
+        .or_else(|| config::read_cache_valid(repo));
     let (git, cfg) = if let Some(cfg) = cached {
         rules.symlinks_as_files |= !cfg.symlinks;
         let sparse_file = repo
@@ -245,16 +279,34 @@ fn git_wc_rules(repo: &Repo) -> Result<GitWcRules, CliError> {
             .try_exists()
             .unwrap_or(false);
         if !cfg.sparse_checkout && !sparse_file {
+            if let Some(ctx) = ctx.as_deref_mut() {
+                if ctx.config().is_none() {
+                    ctx.set_config(cfg);
+                }
+            }
             return Ok(rules);
         }
-        match Git::find(repo.root()) {
-            Ok(git) => (git, cfg),
-            Err(_) => return Ok(rules),
-        }
+        let git = match ctx
+            .as_deref_mut()
+            .and_then(crate::commands::BridgeContext::take_git)
+        {
+            Some(git) => git,
+            None => match Git::find(repo.root()) {
+                Ok(git) => git,
+                Err(_) => return Ok(rules),
+            },
+        };
+        (git, cfg)
     } else {
-        let git = match Git::find(repo.root()) {
-            Ok(git) => git,
-            Err(_) => return Ok(rules),
+        let git = match ctx
+            .as_deref_mut()
+            .and_then(crate::commands::BridgeContext::take_git)
+        {
+            Some(git) => git,
+            None => match Git::find(repo.root()) {
+                Ok(git) => git,
+                Err(_) => return Ok(rules),
+            },
         };
         let cfg = match config::read(&git, repo) {
             Ok(cfg) => cfg,
@@ -266,11 +318,25 @@ fn git_wc_rules(repo: &Repo) -> Result<GitWcRules, CliError> {
     };
     let sparse = index::sparse_paths(&git, &cfg)?;
     if !sparse.is_empty() {
-        let bridge = index::bridge_marked(repo)?;
+        let mut newly_loaded_bridge = None;
+        let bridge = match ctx
+            .as_deref()
+            .and_then(crate::commands::BridgeContext::bridge_marked)
+        {
+            Some(marked) => marked,
+            None => newly_loaded_bridge.insert(index::bridge_marked(repo)?),
+        };
         rules.sparse = sparse
             .into_iter()
             .filter(|path| !bridge.contains(path))
             .collect();
+        if let (Some(ctx), Some(marked)) = (ctx.as_deref_mut(), newly_loaded_bridge) {
+            ctx.set_bridge_marked(marked);
+        }
+    }
+    if let Some(ctx) = ctx {
+        ctx.set_git(git);
+        ctx.set_config(cfg);
     }
     Ok(rules)
 }
@@ -283,7 +349,7 @@ pub fn scan_revision(
     idx: &OpIndex,
     include: &[Vec<u8>],
 ) -> Result<RevisionScan, CliError> {
-    scan_revision_with_preserved(repo, idx, include, &[])
+    scan_revision_with_preserved(repo, idx, include, &[], None)
 }
 
 fn scan_revision_with_preserved(
@@ -291,6 +357,7 @@ fn scan_revision_with_preserved(
     idx: &OpIndex,
     include: &[Vec<u8>],
     preserve_conflicts: &[Vec<u8>],
+    ctx: Option<&mut crate::commands::BridgeContext>,
 ) -> Result<RevisionScan, CliError> {
     let batch = repo.store().batch();
     let scan = scan_revision_with_store_and_preserved(
@@ -300,6 +367,7 @@ fn scan_revision_with_preserved(
         preserve_conflicts,
         &batch,
         None,
+        ctx,
     )?;
     batch.finish()?;
     Ok(scan)
@@ -327,7 +395,7 @@ pub(crate) fn scan_revision_with_store_at(
     scan_store: &dyn ObjectStore,
     change_time: Option<u64>,
 ) -> Result<RevisionScan, CliError> {
-    scan_revision_with_store_and_preserved(repo, idx, include, &[], scan_store, change_time)
+    scan_revision_with_store_and_preserved(repo, idx, include, &[], scan_store, change_time, None)
 }
 
 fn scan_revision_with_store_and_preserved(
@@ -337,6 +405,7 @@ fn scan_revision_with_store_and_preserved(
     preserve_conflicts: &[Vec<u8>],
     scan_store: &dyn ObjectStore,
     change_time: Option<u64>,
+    ctx: Option<&mut crate::commands::BridgeContext>,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
     let store = repo.store();
@@ -370,7 +439,7 @@ fn scan_revision_with_store_and_preserved(
     } else {
         include.to_vec()
     };
-    let git_rules = git_wc_rules(repo)?;
+    let git_rules = git_wc_rules(repo, ctx)?;
     let mut skip_paths: BTreeSet<Vec<u8>> = git_rules.sparse.iter().cloned().collect();
     let mut kept = git_rules.sparse;
     for path in preserve_conflicts {

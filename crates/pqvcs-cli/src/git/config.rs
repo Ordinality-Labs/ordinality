@@ -16,7 +16,7 @@ use crate::repo::Repo;
 use crate::CliError;
 
 /// The `core.autocrlf` setting.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum AutoCrlf {
     /// Do not imply line-ending conversion.
     False,
@@ -27,7 +27,7 @@ pub enum AutoCrlf {
 }
 
 /// The line ending requested by Git config or attributes.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Eol {
     /// Use the platform's native line ending.
     Native,
@@ -38,7 +38,7 @@ pub enum Eol {
 }
 
 /// The Git ref storage backend.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum RefStorage {
     /// Loose and packed ref files.
     Files,
@@ -47,7 +47,7 @@ pub enum RefStorage {
 }
 
 /// Effective Git configuration for a colocated repository.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GitConfig {
     /// Automatic line-ending conversion mode.
     pub autocrlf: AutoCrlf,
@@ -87,6 +87,35 @@ pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
         }
     }
 
+    let probed = probe_uncached(git, repo.root())?;
+    write_cache(&cache_path, &probed.cache)?;
+    Ok(probed.cache.config)
+}
+
+/// A validated Git configuration reading and its cache metadata, captured
+/// before `.sor` exists so [`write_probed_cache`] can persist `config-cache`
+/// without invoking Git a second time.
+#[derive(Debug)]
+pub(crate) struct ProbedConfig {
+    cache: Cache,
+}
+
+impl ProbedConfig {
+    /// The parsed effective Git configuration.
+    pub(crate) fn config(&self) -> &GitConfig {
+        &self.cache.config
+    }
+
+    /// Consumes the probe and returns the effective Git configuration.
+    pub(crate) fn into_config(self) -> GitConfig {
+        self.cache.config
+    }
+}
+
+/// Probes Git discovery and effective configuration without reading or writing
+/// `.sor/git/config-cache`, returning the full cache payload for later reuse.
+pub(crate) fn probe_uncached(git: &Git, root: &Path) -> Result<ProbedConfig, CliError> {
+    let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
     // Refuse non-regular or oversized `.git/config` before invoking Git, which
     // would otherwise block indefinitely on a FIFO or read unbounded config.
     check_repo_config_regular(git.git_dir())?;
@@ -104,22 +133,28 @@ pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
         b"",
     )?;
     let entries = parse_config_output(&output)?;
-    let files = config_files(&entries, repo.root())?;
+    let files = config_files(&entries, root)?;
     let candidates = config_candidates(git.exe());
     let config = effective_config(&entries)?;
-    let cache = Cache {
-        version,
-        binary,
-        files,
-        candidates,
-        home: env_bytes("HOME"),
-        xdg_config_home: env_bytes("XDG_CONFIG_HOME"),
-        git_config_nosystem: env_bytes("GIT_CONFIG_NOSYSTEM"),
-        userprofile: env_bytes("USERPROFILE"),
-        config,
-    };
-    write_cache(&cache_path, &cache)?;
-    Ok(cache.config)
+    Ok(ProbedConfig {
+        cache: Cache {
+            version,
+            binary,
+            files,
+            candidates,
+            home: env_bytes("HOME"),
+            xdg_config_home: env_bytes("XDG_CONFIG_HOME"),
+            git_config_nosystem: env_bytes("GIT_CONFIG_NOSYSTEM"),
+            userprofile: env_bytes("USERPROFILE"),
+            config,
+        },
+    })
+}
+
+/// Persists a previously probed configuration to `.sor/git/config-cache`.
+pub(crate) fn write_probed_cache(repo: &Repo, probed: &ProbedConfig) -> Result<(), CliError> {
+    let cache_path = repo.dir().join("git").join("config-cache");
+    write_cache(&cache_path, &probed.cache)
 }
 
 /// The version in a valid configuration cache for `root` and `exe`, without

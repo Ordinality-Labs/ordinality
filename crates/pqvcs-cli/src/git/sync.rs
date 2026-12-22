@@ -726,9 +726,14 @@ fn print_git_ownership_refused(message: &str) {
     ));
 }
 
-/// Whether the Bridge's remembered skip-worktree marks differ from `WcState`.
-pub(crate) fn marks_need_update(repo: &Repo) -> Result<bool, CliError> {
-    Ok(mark_plan(repo)?.changed)
+/// Whether the Bridge's remembered skip-worktree marks differ from `WcState`,
+/// reusing cached `WcState` and `bridge_marked` sets when already loaded.
+pub(crate) fn marks_need_update_with_cache(
+    repo: &Repo,
+    wc_state: Option<&WcState>,
+    bridge_marked: Option<&BTreeSet<Vec<u8>>>,
+) -> Result<bool, CliError> {
+    Ok(mark_plan_with_cache(repo, wc_state, bridge_marked)?.changed)
 }
 
 fn sync_ref_map(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
@@ -1140,7 +1145,22 @@ struct MarkPlan {
 }
 
 fn mark_plan(repo: &Repo) -> Result<MarkPlan, CliError> {
-    let state = WcState::load(repo)?;
+    mark_plan_with_cache(repo, None, None)
+}
+
+fn mark_plan_with_cache(
+    repo: &Repo,
+    cached_state: Option<&WcState>,
+    cached_marked: Option<&BTreeSet<Vec<u8>>>,
+) -> Result<MarkPlan, CliError> {
+    let loaded_state;
+    let state = match cached_state {
+        Some(state) => state,
+        None => {
+            loaded_state = WcState::load(repo)?;
+            &loaded_state
+        }
+    };
     let wanted: BTreeSet<Vec<u8>> = state
         .records
         .iter()
@@ -1152,10 +1172,17 @@ fn mark_plan(repo: &Repo) -> Result<MarkPlan, CliError> {
         })
         .map(|(path, _)| path.clone())
         .collect();
-    let marked = index::bridge_marked(repo)?;
+    let loaded_marked;
+    let marked = match cached_marked {
+        Some(marked) => marked,
+        None => {
+            loaded_marked = index::bridge_marked(repo)?;
+            &loaded_marked
+        }
+    };
     let unmark: Vec<Vec<u8>> = marked.difference(&wanted).cloned().collect();
     let mark: Vec<Vec<u8>> = wanted.iter().cloned().collect();
-    let changed = marked != wanted;
+    let changed = *marked != wanted;
     Ok(MarkPlan {
         mark,
         unmark,
@@ -2474,25 +2501,15 @@ fn recovery_interference_baseline(
     })
 }
 
-/// Imports Git-side changes after export recovery and before the Snapshot.
-/// Task 6.2 grows this seam into the bounded import-and-replan loop used when
-/// a Git ref transaction reports that the observed state moved.
-pub(crate) fn import_before_snapshot(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &Signer,
-) -> Result<(), CliError> {
-    super::import::import(repo, idx, signer)
-}
-
 /// Imports Git-side changes after export recovery and before the Snapshot,
-/// returning a summary of imported commits and parked refs.
-pub(crate) fn import_before_snapshot_with_summary(
+/// populating `ctx` with any Git state read during import.
+pub(crate) fn import_before_snapshot_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
+    ctx: &mut crate::commands::BridgeContext,
 ) -> Result<super::import::ImportSummary, CliError> {
-    super::import::import_with_summary(repo, idx, signer)
+    super::import::import_with_context(repo, idx, signer, ctx)
 }
 
 /// Resumes an interrupted export or pending Git index update before import.
