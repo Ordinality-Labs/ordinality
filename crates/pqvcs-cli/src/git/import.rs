@@ -1752,15 +1752,23 @@ fn prepare_import(
             .ok_or(CliError::GitData("walked commit body missing"))?;
         let parsed = parse_commit_body(git_id.format(), body).map_err(KernelError::from)?;
         let git_parents = effective_parents(git_id, &parsed.parents, &shallow);
+        let is_shallow = shallow.contains(git_id);
         let mut parents = Vec::new();
-        for parent in git_parents {
-            if let Some(revision) = mapping
-                .revision_for_git(parent)
-                .or_else(|| imported.get(parent))
-            {
-                parents.push(revision.clone());
+        let mut boundary_parents = Vec::new();
+        for parent in &parsed.parents {
+            if !is_shallow {
+                if let Some(revision) = mapping
+                    .revision_for_git(parent)
+                    .or_else(|| imported.get(parent))
+                {
+                    parents.push(revision.clone());
+                    continue;
+                }
             }
+            boundary_parents.push(parent.clone());
         }
+        boundary_parents.sort_by(|a, b| a.bytes().cmp(b.bytes()));
+        boundary_parents.dedup();
 
         let first_parent_git = git_parents.first().cloned();
         let first_parent_revision = first_parent_git
@@ -1878,12 +1886,13 @@ fn prepare_import(
             time,
         };
         let revision = store(repo, &change)?;
-        let record = GitCommitRecord::new(
+        let record = GitCommitRecord::with_boundary_parents(
             git_id.clone(),
             body.clone(),
             revision.clone(),
             Origin::Observed,
             conversion.foreign,
+            boundary_parents,
         )?;
         let record_id = store(repo, &record)?;
         imported_foreign.insert(git_id.clone(), record.foreign_entries().to_vec());

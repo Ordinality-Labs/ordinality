@@ -2496,3 +2496,143 @@ fn parse_marker_rejects_oversized_and_non_regular_files() {
         fs::remove_file(&path).unwrap();
     }
 }
+
+#[test]
+fn foreign_staged_index_entry_is_skipped_with_warning_and_export_completes() {
+    let mut scratch = Scratch::new();
+    let root = scratch.fixture.repo.root().to_path_buf();
+    scratch.save_empty(1);
+    scratch.export().unwrap();
+
+    fs::write(root.join("staged.txt"), b"keep me\n").unwrap();
+    scratch.git(&["add", "staged.txt"]);
+    let blob = String::from_utf8(scratch.git(&["hash-object", "-w", "staged.txt"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    // Stage an HFS repository alias path that ord cannot represent alongside a normal file.
+    let alias_cacheinfo = format!("100644,{blob},.git\u{200c}");
+    scratch.git(&["update-index", "--add", "--cacheinfo", &alias_cacheinfo]);
+
+    // Also verify RescueTreeImporter directly records a warning for both invalid names
+    // and unsupported modes without returning CliError::GitData.
+    let staged_tree_hex = String::from_utf8(scratch.git(&["write-tree"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let staged_tree =
+        GitId::new(ObjectFormat::Sha1, &hex::decode(&staged_tree_hex).unwrap()).unwrap();
+    let git = Git::find(&root).unwrap();
+    let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
+    let mut reader = CatFile::start_without_replacements(&git).unwrap();
+    let attrs =
+        Attributes::from_git_tree(&scratch.fixture.repo, &mut reader, &staged_tree, &cfg).unwrap();
+    let mut importer = RescueTreeImporter {
+        repo: &scratch.fixture.repo,
+        git: &git,
+        cfg: &cfg,
+        attrs: &attrs,
+        reader: &mut reader,
+        scratch: AttributeScratch::new(&scratch.fixture.repo, &cfg),
+        warnings: Vec::new(),
+    };
+    let direct_tree = importer.tree(&staged_tree, b"").unwrap();
+    assert_eq!(
+        importer.warnings.len(),
+        1,
+        "expected one warning for the skipped foreign path: {:?}",
+        importer.warnings
+    );
+    assert!(importer.warnings[0].contains("ord cannot represent"));
+    let direct_loaded: Tree = load(&scratch.fixture.repo, &direct_tree).unwrap();
+    assert!(direct_loaded.get(b"staged.txt").is_some());
+    assert!(direct_loaded.get(".git\u{200c}".as_bytes()).is_none());
+
+    // Now run the full export path (mirroring `ord save`) and verify the export marker
+    // is cleared, the representable file is rescued, and subsequent resume/status works.
+    scratch.save_empty(2);
+    scratch.export().unwrap();
+    assert!(
+        !marker_exists(&scratch.fixture.repo),
+        "export marker must not be stranded after rescuing a foreign index entry"
+    );
+    let rescues = rescue_operations(&scratch);
+    assert_eq!(rescues.len(), 1);
+    assert_eq!(
+        rescued_file(&scratch, &rescues[0], b"staged.txt"),
+        b"keep me\n"
+    );
+    let rescued_change: Change = load(&scratch.fixture.repo, &rescues[0]).unwrap();
+    let rescued_tree: Tree = load(&scratch.fixture.repo, &rescued_change.tree).unwrap();
+    assert!(rescued_tree.get(".git\u{200c}".as_bytes()).is_none());
+
+    // A subsequent resume (as run at the start of `ord status`) succeeds cleanly.
+    scratch.resume().unwrap();
+    assert!(!marker_exists(&scratch.fixture.repo));
+}
+
+#[test]
+fn index_rescue_smudges_using_staged_gitattributes_instead_of_working_tree() {
+    let mut scratch = Scratch::new();
+    let root = scratch.fixture.repo.root().to_path_buf();
+    // Working tree starts with `.gitattributes` disabling text conversion and no `ident`.
+    let working_attrs = b"*.txt -text\n";
+    fs::write(root.join(".gitattributes"), working_attrs).unwrap();
+    scratch.git(&["add", ".gitattributes"]);
+    scratch.save_file(1, b".gitattributes", working_attrs);
+    scratch.export().unwrap();
+
+    // Stage a modified `.gitattributes` in `.git/index` enabling CRLF smudging and `ident`,
+    // while keeping the working tree's `.gitattributes` unchanged.
+    let staged_attrs = b"line.txt text eol=crlf\nnotes.txt ident\n";
+    let hash_stdin = |bytes: &[u8]| -> String {
+        let mut child = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(["hash-object", "-w", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let staged_attrs_blob = hash_stdin(staged_attrs);
+    let line_blob = hash_stdin(b"one\ntwo\n");
+    let notes_blob = hash_stdin(b"$Id$\n");
+    scratch.git(&[
+        "update-index",
+        "--cacheinfo",
+        &format!("100644,{staged_attrs_blob},.gitattributes"),
+    ]);
+    scratch.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("100644,{line_blob},line.txt"),
+    ]);
+    scratch.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("100644,{notes_blob},notes.txt"),
+    ]);
+
+    // Advance ord without changing working-tree `.gitattributes`, triggering index rescue.
+    scratch.save_file(2, b".gitattributes", working_attrs);
+    scratch.export().unwrap();
+
+    let rescues = rescue_operations(&scratch);
+    assert_eq!(rescues.len(), 1, "staged index must be rescued");
+    assert_eq!(
+        rescued_file(&scratch, &rescues[0], b"line.txt"),
+        b"one\r\ntwo\r\n",
+        "rescued line.txt must be smudged with staged eol=crlf attributes"
+    );
+    assert_eq!(
+        rescued_file(&scratch, &rescues[0], b"notes.txt"),
+        format!("$Id: {notes_blob} $\n").into_bytes(),
+        "rescued notes.txt must be smudged with staged ident attributes via AttributeScratch"
+    );
+}

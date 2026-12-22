@@ -1316,8 +1316,19 @@ fn repeating_a_rescue_for_the_same_tree_reuses_its_operation() {
     let from = current_tree(&f);
     let parent = rescue_parent(f.repo.store(), &f.idx).unwrap();
     let entry = file(&f, b"local bytes");
+    let cache = TreeCache::new(f.repo.store());
     let mut ctx = Ctx::new(
-        &f.repo, &mut f.idx, &f.device, state, parent, &from, true, None,
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        state,
+        parent,
+        &from,
+        &from,
+        BTreeSet::new(),
+        cache,
+        true,
+        None,
     )
     .unwrap();
     let items = vec![(b"a.txt".to_vec(), entry)];
@@ -1875,12 +1886,21 @@ fn link_targets_naming_tree_directories() {
     let from = current_tree(&f);
     let old = WcState::default();
     let parent = f.idx.ops()[0].output_view.clone();
+    let cache = TreeCache::new(f.repo.store());
     let mut ctx = Ctx::new(
-        &f.repo, &mut f.idx, &f.device, old, parent, &from, false, None,
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        old,
+        parent,
+        &from,
+        &to,
+        BTreeSet::new(),
+        cache,
+        false,
+        None,
     )
     .unwrap();
-    let (_, flat) = load_flat(f.repo.store(), &to).unwrap();
-    ctx.to_dirs = dirs_of(flat.keys());
     assert!(ctx.link_names_dir(b"x/l", b"../d"));
     assert!(ctx.link_names_dir(b"l", b"d/e"));
     assert!(ctx.link_names_dir(b"d/l", b"e\\"));
@@ -2594,10 +2614,11 @@ fn link_names_dir_ignores_case_clash_loser_directories() {
     let map = with(map, "docs/index", Some(file(&f, b"dir leaf")));
     let to = tree_of(&f, &map);
     let from = current_tree(&f);
-    let (to_root, to_all) = load_flat(f.repo.store(), &to).unwrap();
+    let mut cache = TreeCache::new(f.repo.store());
+    let to_root = cache.load(&to).unwrap();
     let mut plan = Plan::default();
     plan_tree(
-        f.repo.store(),
+        &mut cache,
         &to_root,
         None,
         b"",
@@ -2607,11 +2628,6 @@ fn link_names_dir_ignores_case_clash_loser_directories() {
         &mut plan,
     )
     .unwrap();
-    let unmat_here = |p: &[u8]| {
-        std::iter::once(p)
-            .chain(ancestors(p))
-            .any(|a| plan.unmat.contains_key(a))
-    };
     let parent = f.idx.ops()[0].output_view.clone();
     let mut ctx = Ctx::new(
         &f.repo,
@@ -2620,11 +2636,13 @@ fn link_names_dir_ignores_case_clash_loser_directories() {
         WcState::default(),
         parent,
         &from,
+        &to,
+        plan.unmat.keys().cloned().collect(),
+        cache,
         false,
         None,
     )
     .unwrap();
-    ctx.to_dirs = dirs_of(to_all.keys().filter(|p| !unmat_here(p)));
     assert!(plan.unmat.contains_key(b"docs".as_slice()));
     assert!(!ctx.link_names_dir(b"l", b"DOCS"));
     assert!(!ctx.link_names_dir(b"l", b"docs"));
@@ -2634,10 +2652,11 @@ fn link_names_dir_ignores_case_clash_loser_directories() {
     let map = with(BTreeMap::new(), "Docs/index", Some(file(&f, b"dir leaf")));
     let map = with(map, "docs", Some(file(&f, b"file")));
     let to2 = tree_of(&f, &map);
-    let (to_root2, to_all2) = load_flat(f.repo.store(), &to2).unwrap();
+    let mut cache2 = TreeCache::new(f.repo.store());
+    let to_root2 = cache2.load(&to2).unwrap();
     let mut plan2 = Plan::default();
     plan_tree(
-        f.repo.store(),
+        &mut cache2,
         &to_root2,
         None,
         b"",
@@ -2647,11 +2666,6 @@ fn link_names_dir_ignores_case_clash_loser_directories() {
         &mut plan2,
     )
     .unwrap();
-    let unmat_here2 = |p: &[u8]| {
-        std::iter::once(p)
-            .chain(ancestors(p))
-            .any(|a| plan2.unmat.contains_key(a))
-    };
     let parent2 = f.idx.ops()[0].output_view.clone();
     let mut ctx2 = Ctx::new(
         &f.repo,
@@ -2660,17 +2674,130 @@ fn link_names_dir_ignores_case_clash_loser_directories() {
         WcState::default(),
         parent2,
         &from,
+        &to2,
+        plan2.unmat.keys().cloned().collect(),
+        cache2,
         false,
         None,
     )
     .unwrap();
-    ctx2.to_dirs = dirs_of(to_all2.keys().filter(|p| !unmat_here2(p)));
     assert!(plan2.unmat.contains_key(b"docs".as_slice()));
     assert_eq!(
         ctx2.link_names_dir(b"l", b"DOCS"),
         f.repo.config().case_insensitive
     );
     assert!(ctx2.link_names_dir(b"l", b"Docs"));
+}
+
+#[test]
+fn plan_tree_reads_each_changed_directory_once_and_skips_unchanged_subtrees() {
+    use std::cell::RefCell;
+
+    struct CountingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        gets: RefCell<Vec<ObjectId>>,
+    }
+    impl ObjectStore for CountingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.gets.borrow_mut().push(id.clone());
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let store = pqvcs_kernel::store::MemoryStore::new(pqvcs_kernel::hash::HashAlgorithm::Sha384);
+    let mk_file = |content: &[u8]| {
+        let blob = pqvcs_kernel::object::Blob {
+            content: content.to_vec(),
+        };
+        Entry {
+            kind: EntryKind::File,
+            target: store.put(&blob.encode().unwrap()).unwrap(),
+        }
+    };
+
+    let mut from_map = BTreeMap::new();
+    for d in 0..20 {
+        for f in 0..5 {
+            let p = format!("pkg_{d:02}/sub/f_{f:02}.txt").into_bytes();
+            from_map.insert(p.clone(), mk_file(&p));
+        }
+    }
+    let from_id = build_tree(&store, &from_map).unwrap();
+
+    let mut to_map = from_map.clone();
+    to_map.insert(b"pkg_00/sub/f_00.txt".to_vec(), mk_file(b"edited"));
+    let to_id = build_tree(&store, &to_map).unwrap();
+
+    let counting = CountingStore {
+        inner: &store,
+        gets: RefCell::new(Vec::new()),
+    };
+    let mut cache = TreeCache::new(&counting);
+    let to_root = cache.load(&to_id).unwrap();
+    let from_root = cache.load(&from_id).unwrap();
+    let mut plan = Plan::default();
+    plan_tree(
+        &mut cache,
+        &to_root,
+        Some(&from_root),
+        b"",
+        NameFolding::default(),
+        &BTreeSet::new(),
+        false,
+        &mut plan,
+    )
+    .unwrap();
+    let diff = cache
+        .diff_trees_with(&from_id, &to_id, EmptyDirs::Omit)
+        .unwrap();
+    assert_eq!(plan.wanted.len(), 1);
+    assert_eq!(diff.len(), 1);
+
+    let gets = counting.gets.borrow();
+    let unique: HashSet<ObjectId> = gets.iter().cloned().collect();
+    assert_eq!(
+        gets.len(),
+        unique.len(),
+        "no object should be read more than once across plan_tree and diff_trees_with"
+    );
+    // At most: to_root, from_root, to pkg_00, from pkg_00, to pkg_00/sub, from pkg_00/sub, edited blob (7 reads).
+    assert!(
+        gets.len() <= 7,
+        "unchanged sibling subtrees must not be read (got {} reads)",
+        gets.len()
+    );
+}
+
+#[test]
+fn put_path_removes_descendants_and_ancestors_without_touching_neighbors() {
+    let mk = |tag: &[u8]| Entry {
+        kind: EntryKind::File,
+        target: ObjectId::of_encoded(pqvcs_kernel::hash::HashAlgorithm::Sha384, tag),
+    };
+    let mut map = BTreeMap::new();
+    map.insert(b"a-1".to_vec(), mk(b"a-1"));
+    map.insert(b"a.txt".to_vec(), mk(b"a.txt"));
+    map.insert(b"a/x".to_vec(), mk(b"ax"));
+    map.insert(b"a/y/z".to_vec(), mk(b"ayz"));
+    map.insert(b"a0".to_vec(), mk(b"a0"));
+
+    put_path(&mut map, b"a".to_vec(), mk(b"file-a"));
+    assert_eq!(map.get(b"a".as_slice()), Some(&mk(b"file-a")));
+    assert!(!map.contains_key(b"a/x".as_slice()));
+    assert!(!map.contains_key(b"a/y/z".as_slice()));
+    assert!(map.contains_key(b"a-1".as_slice()));
+    assert!(map.contains_key(b"a.txt".as_slice()));
+    assert!(map.contains_key(b"a0".as_slice()));
+
+    put_path(&mut map, b"a/new".to_vec(), mk(b"anew"));
+    assert!(!map.contains_key(b"a".as_slice()));
+    assert_eq!(map.get(b"a/new".as_slice()), Some(&mk(b"anew")));
 }
 
 #[test]

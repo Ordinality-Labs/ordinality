@@ -437,13 +437,14 @@ mod export {
         parents: Vec<GitId>,
         foreign: Vec<ForeignEntry>,
     ) -> GitId {
+        let change: Change = load(&scratch.fixture.repo, revision).unwrap();
         let body = commit_body(&NewCommit {
             tree,
             parents,
             name: b"Original".to_vec(),
             email: b"original@ord.invalid".to_vec(),
             time_ms: 1000,
-            change_id: ChangeId([1; 16]),
+            change_id: change.id,
             message: b"observed\n".to_vec(),
         })
         .unwrap();
@@ -1093,5 +1094,81 @@ mod export {
             &scratch.git,
             &get(&entries2, b"d.bin").id
         ));
+    }
+
+    #[test]
+    fn rehydrate_commits_preserves_crlf_text_auto_parent_context() {
+        let mut scratch = Scratch::new();
+        let repo = &scratch.fixture.repo;
+
+        // Parent commit stores `a.txt` with CRLF in Git (no `text=auto` yet).
+        let tree1 = tree(
+            repo,
+            vec![entry(
+                b"a.txt",
+                EntryKind::File,
+                blob(repo, b"one\r\ntwo\r\n"),
+            )],
+        );
+        let rev1 = scratch.revision(1, &tree1, &[]);
+        let view1 = scratch.save(&rev1, &[(b"main", &rev1)]);
+        let report1 = scratch.plan();
+        assert!(report1.warnings.is_empty());
+        let rec1 = scratch.record_of(&report1.commits[0]);
+        scratch.git(&["update-ref", "refs/heads/main", &git_hex(&rec1.id)]);
+        scratch.remember_export(&view1, &report1);
+
+        // Child commit enables `*.txt text=auto` and edits `a.txt` with CRLF.
+        // Because the parent Git blob has CRLF, Git's `text=auto` preserves CRLF.
+        let repo = &scratch.fixture.repo;
+        let tree2 = tree(
+            repo,
+            vec![
+                entry(
+                    b".gitattributes",
+                    EntryKind::File,
+                    blob(repo, b"*.txt text=auto\n"),
+                ),
+                entry(
+                    b"a.txt",
+                    EntryKind::File,
+                    blob(repo, b"one\r\ntwo\r\nthree\r\n"),
+                ),
+            ],
+        );
+        let rev2 = scratch.revision(2, &tree2, std::slice::from_ref(&rev1));
+        scratch.save(&rev2, &[(b"main", &rev2)]);
+        let report2 = scratch.plan();
+        assert!(report2.warnings.is_empty());
+        let rec2 = scratch.record_of(&report2.commits[0]);
+        let parsed2 = parse_commit_body(FORMAT, &rec2.body).unwrap();
+        let entries2 = scratch.tree_of(&parsed2.tree);
+        assert_eq!(
+            scratch.raw("blob", &get(&entries2, b"a.txt").id),
+            b"one\r\ntwo\r\nthree\r\n",
+            "planned export must preserve CRLF via parent context"
+        );
+
+        // Prune the unreferenced child commit while keeping refs/heads/main at parent.
+        scratch.git(&["gc", "--prune=now", "--quiet"]);
+        let cfg = config::read(&scratch.git, &scratch.fixture.repo).unwrap();
+        let commit_records: Vec<ObjectId> = report2
+            .commits
+            .iter()
+            .map(|exported| exported.record.clone())
+            .collect();
+        let warnings =
+            rehydrate_commits(&scratch.fixture.repo, &scratch.git, &cfg, &commit_records).unwrap();
+        assert!(
+            warnings.is_empty(),
+            "rehydrate_commits should rebuild CRLF text=auto commit without warnings: {warnings:?}"
+        );
+        let rebuilt_tree_hex = String::from_utf8(
+            scratch.git(&["rev-parse", &format!("{}^{{tree}}", git_hex(&rec2.id))]),
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+        assert_eq!(rebuilt_tree_hex, git_hex(&parsed2.tree));
     }
 }

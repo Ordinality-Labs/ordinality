@@ -44,6 +44,11 @@ fn spec_commit(record: &GitCommitRecord) -> Vec<u8> {
         .iter()
         .map(spec_foreign)
         .collect::<Vec<_>>();
+    let boundary_parents = record
+        .boundary_parents()
+        .iter()
+        .map(|id| id.bytes().to_vec())
+        .collect::<Vec<_>>();
     spec::git_commit(
         spec_format(record.id.format()),
         record.id.bytes(),
@@ -51,6 +56,7 @@ fn spec_commit(record: &GitCommitRecord) -> Vec<u8> {
         &object_id_fields(&record.revision),
         spec_origin(record.origin),
         &foreign,
+        &boundary_parents,
     )
 }
 

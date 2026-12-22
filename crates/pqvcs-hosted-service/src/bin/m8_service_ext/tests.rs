@@ -832,12 +832,39 @@ mod gate_tests {
     #[derive(Clone, Default)]
     struct SharedMemRecoveryStore {
         inner: Arc<Mutex<Vec<SealedJournalEntry>>>,
+        digests: Arc<Mutex<BTreeMap<[u8; 48], u64>>>,
         fail_next_append: Arc<std::sync::atomic::AtomicBool>,
+        read_calls: Arc<std::sync::atomic::AtomicU64>,
+        digest_lookup_calls: Arc<std::sync::atomic::AtomicU64>,
     }
 
     impl SharedMemRecoveryStore {
         fn len(&self) -> usize {
             self.inner.lock().unwrap().len()
+        }
+
+        fn read_call_count(&self) -> u64 {
+            self.read_calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn digest_lookup_count(&self) -> u64 {
+            self.digest_lookup_calls
+                .load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn reset_counters(&self) {
+            self.read_calls
+                .store(0, std::sync::atomic::Ordering::SeqCst);
+            self.digest_lookup_calls
+                .store(0, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn clear_digest_index(&self) {
+            self.digests.lock().unwrap().clear();
+        }
+
+        fn insert_digest_entry(&self, digest: [u8; 48], sequence: u64) {
+            self.digests.lock().unwrap().insert(digest, sequence);
         }
     }
 
@@ -872,6 +899,43 @@ mod gate_tests {
                 hash: entry.entry_hash,
             })
         }
+        fn append_recovery_journal_with_digest(
+            &mut self,
+            entry: &SealedJournalEntry,
+            receipt: &CustodyReceipt,
+            coverage_digest: &[u8; 48],
+        ) -> Result<RecoveryJournalHead, StorageFailure> {
+            let head = self.append_recovery_journal(entry, receipt)?;
+            self.digests
+                .lock()
+                .unwrap()
+                .entry(*coverage_digest)
+                .or_insert(entry.sequence);
+            Ok(head)
+        }
+        fn lookup_recovery_journal_digest(
+            &mut self,
+            coverage_digest: &[u8; 48],
+        ) -> Result<pqvcs_hosted_store::recovery::RecoveryJournalDigestLookup, StorageFailure>
+        {
+            self.digest_lookup_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let digests = self.digests.lock().unwrap();
+            Ok(pqvcs_hosted_store::recovery::RecoveryJournalDigestLookup {
+                matched_sequence: digests.get(coverage_digest).copied(),
+                lowest_indexed_sequence: digests.values().copied().min(),
+            })
+        }
+        fn record_recovery_journal_digests(
+            &mut self,
+            entries: &[([u8; 48], u64)],
+        ) -> Result<(), StorageFailure> {
+            let mut digests = self.digests.lock().unwrap();
+            for (digest, sequence) in entries {
+                digests.entry(*digest).or_insert(*sequence);
+            }
+            Ok(())
+        }
         fn store_recovery_snapshot(
             &mut self,
             snapshot: &SealedSnapshot,
@@ -890,6 +954,8 @@ mod gate_tests {
             first: u64,
             last: u64,
         ) -> Result<Vec<SealedJournalEntry>, StorageFailure> {
+            self.read_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let guard = self.inner.lock().unwrap();
             Ok(guard
                 .iter()
@@ -1181,6 +1247,321 @@ mod gate_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    struct CountingKeyCustody {
+        inner: ScopedRecoveryKeyCustody,
+        decrypt_calls: Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    impl RecoveryKeyCustody for CountingKeyCustody {
+        fn active_key_version(
+            &self,
+            scope: &[u8; 48],
+        ) -> Result<u64, pqvcs_hosted_store::recovery::RecoveryError> {
+            self.inner.active_key_version(scope)
+        }
+        fn key_available(&self, scope: &[u8; 48], key_version: u64) -> bool {
+            self.inner.key_available(scope, key_version)
+        }
+        fn encrypt(
+            &self,
+            scope: &[u8; 48],
+            key_version: u64,
+            aad: &[u8],
+            plaintext: &[u8],
+        ) -> Result<Vec<u8>, pqvcs_hosted_store::recovery::RecoveryError> {
+            self.inner.encrypt(scope, key_version, aad, plaintext)
+        }
+        fn decrypt(
+            &self,
+            scope: &[u8; 48],
+            key_version: u64,
+            aad: &[u8],
+            ciphertext: &[u8],
+        ) -> Result<Vec<u8>, pqvcs_hosted_store::recovery::RecoveryError> {
+            self.decrypt_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.decrypt(scope, key_version, aad, ciphertext)
+        }
+        fn rotate_key(
+            &self,
+            scope: &[u8; 48],
+            previous_version: u64,
+            new_version: u64,
+        ) -> Result<WrappedRecoveryKey, pqvcs_hosted_store::recovery::RecoveryError> {
+            self.inner.rotate_key(scope, previous_version, new_version)
+        }
+    }
+
+    #[test]
+    fn indexed_digest_lookup_avoids_full_journal_scan_on_new_commits_and_retries() {
+        let dir =
+            std::env::temp_dir().join(format!("pqvcs-m8-digest-index-o1-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let secret = [7u8; 32];
+        let scope_digest = [9u8; 48];
+        let key_bytes = [0x61u8; 32];
+        let wire =
+            WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main").expect("wire");
+        let daemon = BackupCustodyDaemon::new(dir.clone(), &secret).expect("daemon");
+        let service = Arc::new(BackupCustodyService::new(daemon));
+        seed_test_floors(&service, &wire, scope_digest);
+        let custodian =
+            BackupCustodyCoverageCustodian::new(Arc::clone(&service), wire, "svc".into());
+        let recovery_store = SharedMemRecoveryStore::default();
+        let decrypt_calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut coverage = CustodyBeforeAckCoverage {
+            scope: scope_digest,
+            recovery_store: recovery_store.clone(),
+            custodian: custodian.clone(),
+            floor_auth: AcceptFloorAuth,
+            keys: CountingKeyCustody {
+                inner: ScopedRecoveryKeyCustody::new(scope_digest, 1, &key_bytes).unwrap(),
+                decrypt_calls: Arc::clone(&decrypt_calls),
+            },
+            receipt_verifier: BackupCustodyReceiptVerifier::new(&secret).unwrap(),
+            separation: test_separation(),
+            key_version: 1,
+            floors: SafetyFloors::zero(),
+            last_acknowledgement: None,
+            last_covered_receipt: None,
+        };
+
+        let commit_1 = sample_receipt(1, b"req-0001");
+        assert!(coverage.covers_commit(&commit_1).unwrap());
+        for seq in 2..=256u64 {
+            let tag = format!("req-{seq:04}");
+            let commit = sample_receipt(seq, tag.as_bytes());
+            assert!(coverage.covers_commit(&commit).unwrap());
+        }
+        assert_eq!(recovery_store.len(), 256);
+
+        // Measure a fresh commit (seq 257): must perform 1 digest lookup, 0 journal reads, 0 decryptions.
+        recovery_store.reset_counters();
+        decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+        let commit_257 = sample_receipt(257, b"req-0257");
+        assert!(coverage.covers_commit(&commit_257).unwrap());
+        assert_eq!(recovery_store.len(), 257);
+        assert_eq!(recovery_store.digest_lookup_count(), 1);
+        assert_eq!(recovery_store.read_call_count(), 0);
+        assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Measure an interleaved retry of sequence 1: at most 2 single-entry reads and 1 decryption.
+        recovery_store.reset_counters();
+        decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert!(coverage.covers_commit(&commit_1).unwrap());
+        assert_eq!(recovery_store.len(), 257);
+        assert_eq!(recovery_store.digest_lookup_count(), 1);
+        assert!(
+            recovery_store.read_call_count() <= 2,
+            "expected <= 2 single-entry reads, got {}",
+            recovery_store.read_call_count()
+        );
+        assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Measure retry of the current head (seq 257): only 1 single-entry read and 1 decryption.
+        recovery_store.reset_counters();
+        decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert!(coverage.covers_commit(&commit_257).unwrap());
+        assert_eq!(recovery_store.len(), 257);
+        assert_eq!(recovery_store.digest_lookup_count(), 1);
+        assert_eq!(recovery_store.read_call_count(), 1);
+        assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_unindexed_journal_backfills_on_retry_then_resolves_in_o1() {
+        let dir =
+            std::env::temp_dir().join(format!("pqvcs-m8-digest-legacy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let secret = [7u8; 32];
+        let scope_digest = [9u8; 48];
+        let key_bytes = [0x62u8; 32];
+        let wire =
+            WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main").expect("wire");
+        let daemon = BackupCustodyDaemon::new(dir.clone(), &secret).expect("daemon");
+        let service = Arc::new(BackupCustodyService::new(daemon));
+        seed_test_floors(&service, &wire, scope_digest);
+        let custodian =
+            BackupCustodyCoverageCustodian::new(Arc::clone(&service), wire, "svc".into());
+        let recovery_store = SharedMemRecoveryStore::default();
+        let decrypt_calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut coverage = CustodyBeforeAckCoverage {
+            scope: scope_digest,
+            recovery_store: recovery_store.clone(),
+            custodian: custodian.clone(),
+            floor_auth: AcceptFloorAuth,
+            keys: CountingKeyCustody {
+                inner: ScopedRecoveryKeyCustody::new(scope_digest, 1, &key_bytes).unwrap(),
+                decrypt_calls: Arc::clone(&decrypt_calls),
+            },
+            receipt_verifier: BackupCustodyReceiptVerifier::new(&secret).unwrap(),
+            separation: test_separation(),
+            key_version: 1,
+            floors: SafetyFloors::zero(),
+            last_acknowledgement: None,
+            last_covered_receipt: None,
+        };
+
+        let commit_1 = sample_receipt(1, b"legacy-1");
+        let commit_5 = sample_receipt(5, b"legacy-5");
+        for seq in 1..=10u64 {
+            let tag = format!("legacy-{seq}");
+            let commit = sample_receipt(seq, tag.as_bytes());
+            assert!(coverage.covers_commit(&commit).unwrap());
+        }
+        assert_eq!(recovery_store.len(), 10);
+
+        // Simulate upgrade from a pre-existing unindexed recovery journal.
+        recovery_store.clear_digest_index();
+        recovery_store.reset_counters();
+        decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+
+        // First retry of legacy entry 5 scans unindexed tail (10..=5) and backfills it.
+        assert!(coverage.covers_commit(&commit_5).unwrap());
+        assert_eq!(recovery_store.len(), 10);
+        assert!(recovery_store.read_call_count() >= 1);
+
+        // Subsequent retry of legacy entry 5 resolves in O(1) via the backfilled index.
+        recovery_store.reset_counters();
+        decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert!(coverage.covers_commit(&commit_5).unwrap());
+        assert_eq!(recovery_store.digest_lookup_count(), 1);
+        assert_eq!(recovery_store.read_call_count(), 2);
+        assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Retrying legacy entry 1 scans only the remaining unindexed range (4..=1) and backfills to seq 1.
+        recovery_store.reset_counters();
+        decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert!(coverage.covers_commit(&commit_1).unwrap());
+        assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 4);
+
+        // Now lowest_indexed_sequence == Some(1), so a fresh commit performs 0 reads and 0 decryptions.
+        recovery_store.reset_counters();
+        decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+        let commit_11 = sample_receipt(11, b"post-upgrade-11");
+        assert!(coverage.covers_commit(&commit_11).unwrap());
+        assert_eq!(recovery_store.len(), 11);
+        assert_eq!(recovery_store.digest_lookup_count(), 1);
+        assert_eq!(recovery_store.read_call_count(), 0);
+        assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tampered_digest_index_fails_closed() {
+        let dir =
+            std::env::temp_dir().join(format!("pqvcs-m8-digest-tamper-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let secret = [7u8; 32];
+        let scope_digest = [9u8; 48];
+        let key_bytes = [0x63u8; 32];
+        let wire =
+            WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main").expect("wire");
+        let daemon = BackupCustodyDaemon::new(dir.clone(), &secret).expect("daemon");
+        let service = Arc::new(BackupCustodyService::new(daemon));
+        seed_test_floors(&service, &wire, scope_digest);
+        let custodian =
+            BackupCustodyCoverageCustodian::new(Arc::clone(&service), wire, "svc".into());
+        let recovery_store = SharedMemRecoveryStore::default();
+        let mut coverage = CustodyBeforeAckCoverage {
+            scope: scope_digest,
+            recovery_store: recovery_store.clone(),
+            custodian,
+            floor_auth: AcceptFloorAuth,
+            keys: ScopedRecoveryKeyCustody::new(scope_digest, 1, &key_bytes).unwrap(),
+            receipt_verifier: BackupCustodyReceiptVerifier::new(&secret).unwrap(),
+            separation: test_separation(),
+            key_version: 1,
+            floors: SafetyFloors::zero(),
+            last_acknowledgement: None,
+            last_covered_receipt: None,
+        };
+
+        let commit_1 = sample_receipt(1, b"commit-1");
+        let commit_2 = sample_receipt(2, b"commit-2");
+        assert!(coverage.covers_commit(&commit_1).unwrap());
+        assert!(coverage.covers_commit(&commit_2).unwrap());
+
+        // Tamper index: point commit_1's digest to sequence 2 (wrong plaintext).
+        let digest_1 = commit_coverage_digest(&commit_1);
+        recovery_store.insert_digest_entry(digest_1, 2);
+        assert!(!coverage.covers_commit(&commit_1).unwrap());
+
+        // Tamper index: point commit_1's digest beyond local_head.sequence.
+        recovery_store.insert_digest_entry(digest_1, 99);
+        assert!(!coverage.covers_commit(&commit_1).unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn n512_100_consecutive_commits_run_in_o1_with_zero_decryptions() {
+        let dir =
+            std::env::temp_dir().join(format!("pqvcs-m8-digest-bench-n512-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let secret = [7u8; 32];
+        let scope_digest = [9u8; 48];
+        let key_bytes = [0x64u8; 32];
+        let wire =
+            WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main").expect("wire");
+        let daemon = BackupCustodyDaemon::new(dir.clone(), &secret).expect("daemon");
+        let service = Arc::new(BackupCustodyService::new(daemon));
+        seed_test_floors(&service, &wire, scope_digest);
+        let custodian =
+            BackupCustodyCoverageCustodian::new(Arc::clone(&service), wire, "svc".into());
+        let recovery_store = SharedMemRecoveryStore::default();
+        let decrypt_calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut coverage = CustodyBeforeAckCoverage {
+            scope: scope_digest,
+            recovery_store: recovery_store.clone(),
+            custodian,
+            floor_auth: AcceptFloorAuth,
+            keys: CountingKeyCustody {
+                inner: ScopedRecoveryKeyCustody::new(scope_digest, 1, &key_bytes).unwrap(),
+                decrypt_calls: Arc::clone(&decrypt_calls),
+            },
+            receipt_verifier: BackupCustodyReceiptVerifier::new(&secret).unwrap(),
+            separation: test_separation(),
+            key_version: 1,
+            floors: SafetyFloors::zero(),
+            last_acknowledgement: None,
+            last_covered_receipt: None,
+        };
+
+        // Seed N = 512 existing journal entries.
+        for seq in 1..=512u64 {
+            let tag = format!("seed-{seq:04}");
+            let commit = sample_receipt(seq, tag.as_bytes());
+            assert!(coverage.covers_commit(&commit).unwrap());
+        }
+        assert_eq!(recovery_store.len(), 512);
+
+        // Measure 100 consecutive commits starting at N = 512.
+        recovery_store.reset_counters();
+        decrypt_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        for seq in 513..=612u64 {
+            let tag = format!("bench-{seq:04}");
+            let commit = sample_receipt(seq, tag.as_bytes());
+            assert!(coverage.covers_commit(&commit).unwrap());
+        }
+        let elapsed = started.elapsed();
+
+        assert_eq!(recovery_store.len(), 612);
+        assert_eq!(recovery_store.digest_lookup_count(), 100);
+        assert_eq!(recovery_store.read_call_count(), 0);
+        assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        eprintln!(
+            "BENCH_N512_100_COMMITS: elapsed_ms={:.2} digest_lookups=100 journal_reads=0 decryptions=0",
+            elapsed.as_secs_f64() * 1000.0
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn sev1_write_freeze_blocks_inline_enroll_and_audit_checkpoint_verifies_across_reopen() {
         use pqvcs_hosted_service::payload;
@@ -1202,6 +1583,7 @@ mod gate_tests {
         #[derive(Default)]
         struct InMemCpState {
             state: Option<(u64, u64, Vec<u8>)>,
+            journal: BTreeMap<u64, Vec<u8>>,
             intents: BTreeMap<IntentKey, IntentEntry>,
             audits: Vec<Vec<u8>>,
             commits: usize,
@@ -1249,12 +1631,20 @@ mod gate_tests {
                 &mut self,
                 subject: &[u8],
             ) -> Result<Option<pqvcs_hosted_store::JournalSnapshot>, StorageFailure> {
+                let entries = self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .journal
+                    .iter()
+                    .map(|(sequence, payload)| pqvcs_hosted_store::JournalEntry {
+                        sequence: *sequence,
+                        payload: payload.clone(),
+                    })
+                    .collect();
                 Ok(self
                     .load(subject)?
-                    .map(|head| pqvcs_hosted_store::JournalSnapshot {
-                        head,
-                        entries: Vec::new(),
-                    }))
+                    .map(|head| pqvcs_hosted_store::JournalSnapshot { head, entries }))
             }
             fn append_journal(
                 &mut self,
@@ -1377,6 +1767,12 @@ mod gate_tests {
                 let revision = commit.expected_revision + 1;
                 let fence = commit.expected_fence.get() + 1;
                 inner.state = Some((revision, fence, commit.state.clone()));
+                for (idx, legacy_entry) in commit.journal_backfill.iter().enumerate() {
+                    inner.journal.insert((idx as u64) + 1, legacy_entry.clone());
+                }
+                if let Some(entry) = &commit.journal_entry {
+                    inner.journal.insert(revision, entry.clone());
+                }
                 inner.audits.push(commit.audit.clone());
                 inner.commits += 1;
                 let receipt = FencedCommitReceipt {
@@ -2177,6 +2573,7 @@ mod gate_tests {
         #[derive(Default)]
         struct CpState {
             state: Option<(u64, u64, Vec<u8>)>,
+            journal: BTreeMap<u64, Vec<u8>>,
             intents: BTreeMap<IntentKey, IntentEntry>,
             audits: Vec<Vec<u8>>,
         }
@@ -2214,12 +2611,20 @@ mod gate_tests {
                 &mut self,
                 subject: &[u8],
             ) -> Result<Option<pqvcs_hosted_store::JournalSnapshot>, StorageFailure> {
+                let entries = self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .journal
+                    .iter()
+                    .map(|(sequence, payload)| pqvcs_hosted_store::JournalEntry {
+                        sequence: *sequence,
+                        payload: payload.clone(),
+                    })
+                    .collect();
                 Ok(self
                     .load(subject)?
-                    .map(|head| pqvcs_hosted_store::JournalSnapshot {
-                        head,
-                        entries: Vec::new(),
-                    }))
+                    .map(|head| pqvcs_hosted_store::JournalSnapshot { head, entries }))
             }
             fn append_journal(
                 &mut self,
@@ -2335,6 +2740,12 @@ mod gate_tests {
                 let revision = commit.expected_revision + 1;
                 let fence = commit.expected_fence.get() + 1;
                 inner.state = Some((revision, fence, commit.state.clone()));
+                for (idx, legacy_entry) in commit.journal_backfill.iter().enumerate() {
+                    inner.journal.insert((idx as u64) + 1, legacy_entry.clone());
+                }
+                if let Some(entry) = &commit.journal_entry {
+                    inner.journal.insert(revision, entry.clone());
+                }
                 if !commit.audit.is_empty() {
                     inner.audits.push(commit.audit.clone());
                 }

@@ -59,22 +59,23 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io;
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::authorize::{
-    authorize_repo_entry, check_profile, record_type, IdentityChangeToApply, IdentityState,
-    RecordType,
+    authorize_decoded_delegation, authorize_decoded_direct_action, check_profile,
+    decode_repo_entry, preverify_cached_delegated_action, record_type, verify_stored_delegation,
+    DecodedRepoEntry, DelegationCache, IdentityChangeToApply, IdentityState, VerifiedDelegation,
 };
 use super::checkpoint::Checkpoint;
 use super::{LogStorage, ServerEnvelope, StoredEntry};
 use crate::clock::Clock;
 use crate::crypto::{KeyId, KeyPair, Profile, PublicKey, Signature};
 use crate::encoding::Canonical;
-use crate::error::KernelError;
+use crate::error::{DelegationError, KernelError};
 use crate::hash::HashAlgorithm;
-use crate::identity::{KeyState, KeyStateModel, RecoveryPolicy};
+use crate::identity::{delegation_covers, KeyState, KeyStateModel, RecoveryPolicy};
 use crate::merkle::MerkleTree;
-use crate::record::{ActionRecord, Payload, SignedRecord};
+use crate::record::{ActionRecord, SignedRecord};
 
 /// Where an action log finds signing keys and their state.
 pub trait KeyResolver {
@@ -120,6 +121,10 @@ pub struct LogConfig {
     pub alg: HashAlgorithm,
 }
 
+/// A newly verified delegation `(entry_id, Arc<VerifiedDelegation>)` ready to
+/// sync into [`ConcurrentActionLog`]'s read-mostly cache mirror.
+type CachedDelegation = (Vec<u8>, Arc<VerifiedDelegation>);
+
 /// An append-only, hash-linked log of signed entries (Requirement 9).
 pub struct ActionLog<S: LogStorage> {
     log_id: Vec<u8>,
@@ -139,6 +144,8 @@ struct LogState {
     prev_entry_hash: Vec<u8>,
     /// Present exactly for identity logs.
     identity: Option<IdentityState>,
+    /// Bounded cache of verified delegations keyed by Entry_ID (repo logs).
+    delegations: DelegationCache,
 }
 
 impl LogState {
@@ -232,6 +239,7 @@ impl<S: LogStorage> ActionLog<S> {
             merkle: MerkleTree::new(config.alg),
             prev_entry_hash: config.alg.zero(),
             identity,
+            delegations: DelegationCache::new(),
         };
         let mut index = 0u64;
         for stored in storage.iter() {
@@ -265,48 +273,135 @@ impl<S: LogStorage> ActionLog<S> {
         keys: &dyn KeyResolver,
         identity_position: u64,
     ) -> Result<ServerEnvelope, KernelError> {
+        self.append_inner(payload, sig, keys, identity_position).0
+    }
+
+    /// Core append implementation that also returns any newly verified
+    /// delegation entry `(entry_id, Arc<VerifiedDelegation>)` cached during
+    /// this call (either from a newly persisted delegation or lazy verification
+    /// of a replayed delegation), so [`ConcurrentActionLog`] can sync its
+    /// read-mostly mirror.
+    fn append_inner(
+        &mut self,
+        payload: &[u8],
+        sig: &Signature,
+        keys: &dyn KeyResolver,
+        identity_position: u64,
+    ) -> (
+        Result<ServerEnvelope, KernelError>,
+        Option<CachedDelegation>,
+    ) {
         // 1. Record type and profile.
-        let (kind, tag) = record_type(self.state.identity.is_some(), payload)?;
-        check_profile(payload, tag, self.state.profile)?;
+        let (kind, tag) = match record_type(self.state.identity.is_some(), payload) {
+            Ok(v) => v,
+            Err(e) => return (Err(e.into()), None),
+        };
+        if let Err(e) = check_profile(payload, tag, self.state.profile) {
+            return (Err(e), None);
+        }
         // 2. Duplicates.
         let entry_id = self.state.alg.digest(payload);
         if let Some(&existing) = self.state.entry_ids.get(&entry_id) {
-            return Err(KernelError::DuplicateEntry {
-                entry_id: hex::encode(&entry_id),
-                existing: Box::new(self.envelope(existing)?),
-            });
+            let err = match self.envelope(existing) {
+                Ok(env) => KernelError::DuplicateEntry {
+                    entry_id: hex::encode(&entry_id),
+                    existing: Box::new(env),
+                },
+                Err(e) => e,
+            };
+            return (Err(err), None);
         }
         // 3. One server time for the checks and the envelope.
         let server_time = self.clock.now();
         let index = self.storage.len();
         // 4. Signer and authorization.
         let profile = self.state.profile;
+        let mut replayed_cached: Option<CachedDelegation> = None;
+        let mut pending_delegation: Option<Arc<VerifiedDelegation>> = None;
         let (identity_position, change) = match &self.state.identity {
-            Some(state) => (
-                index,
-                Some(state.check(kind, index, &entry_id, profile, payload, sig, true)?),
-            ),
+            Some(state) => match state.check(kind, index, &entry_id, profile, payload, sig, true) {
+                Ok(c) => (index, Some(c)),
+                Err(e) => return (Err(e), None),
+            },
             None => {
-                let delegation = |id: &[u8]| match self.state.entry_ids.get(id) {
-                    Some(&i) => {
-                        let stored = self.storage.get(i)?;
-                        Ok(Some(SignedRecord::from_parts(
-                            stored.payload,
-                            stored.signature,
-                        )))
-                    }
-                    None => Ok(None),
+                let decoded = match decode_repo_entry(profile, payload) {
+                    Ok(d) => d,
+                    Err(e) => return (Err(e), None),
                 };
-                authorize_repo_entry(
-                    kind,
-                    profile,
-                    payload,
-                    sig,
-                    keys,
-                    identity_position,
-                    server_time,
-                    &delegation,
-                )?;
+                match decoded {
+                    DecodedRepoEntry::Action { header, record } => match &record.delegation {
+                        None => {
+                            if let Err(e) = authorize_decoded_direct_action(
+                                &record,
+                                profile,
+                                payload,
+                                sig,
+                                keys,
+                                identity_position,
+                            ) {
+                                return (Err(e), None);
+                            }
+                        }
+                        Some(delegation_id) => {
+                            let del = match self.state.delegations.get(delegation_id) {
+                                Some(cached) => cached,
+                                None => {
+                                    let Some(&i) = self.state.entry_ids.get(delegation_id) else {
+                                        return (Err(DelegationError::Missing.into()), None);
+                                    };
+                                    let stored = match self.storage.get(i) {
+                                        Ok(s) => s,
+                                        Err(e) => return (Err(e), None),
+                                    };
+                                    let signed =
+                                        SignedRecord::from_parts(stored.payload, stored.signature);
+                                    let verified = match verify_stored_delegation(
+                                        &signed,
+                                        profile,
+                                        keys,
+                                        identity_position,
+                                    ) {
+                                        Ok(v) => v,
+                                        Err(e) => return (Err(e), None),
+                                    };
+                                    self.state
+                                        .delegations
+                                        .insert(delegation_id.clone(), Arc::clone(&verified));
+                                    replayed_cached =
+                                        Some((delegation_id.clone(), Arc::clone(&verified)));
+                                    verified
+                                }
+                            };
+                            if let Err(e) = preverify_cached_delegated_action(
+                                &header,
+                                &record,
+                                &del,
+                                payload,
+                                sig,
+                                keys,
+                                identity_position,
+                            ) {
+                                return (Err(e), replayed_cached);
+                            }
+                            if let Err(e) = delegation_covers(&del.record, &record, server_time) {
+                                return (Err(e.into()), replayed_cached);
+                            }
+                        }
+                    },
+                    DecodedRepoEntry::Delegation { record, .. } => {
+                        match authorize_decoded_delegation(
+                            record,
+                            profile,
+                            payload,
+                            sig,
+                            keys,
+                            identity_position,
+                        ) {
+                            Ok(verified) => pending_delegation = Some(Arc::new(verified)),
+                            Err(e) => return (Err(e), None),
+                        }
+                    }
+                }
                 (identity_position, None)
             }
         };
@@ -320,15 +415,28 @@ impl<S: LogStorage> ActionLog<S> {
             identity_position,
             merge_record: None,
         };
-        let envelope_bytes = envelope.encode()?;
-        self.storage.append(&StoredEntry {
+        let envelope_bytes = match envelope.encode() {
+            Ok(b) => b,
+            Err(e) => return (Err(e), replayed_cached),
+        };
+        if let Err(e) = self.storage.append(&StoredEntry {
             envelope: envelope_bytes.clone(),
             payload: payload.to_vec(),
             signature: sig.clone(),
-        })?;
+        }) {
+            return (Err(e), replayed_cached);
+        }
         self.state
-            .record_accepted(index, entry_id, &envelope_bytes, change);
-        Ok(envelope)
+            .record_accepted(index, entry_id.clone(), &envelope_bytes, change);
+        let newly_cached = if let Some(del) = pending_delegation {
+            self.state
+                .delegations
+                .insert(entry_id.clone(), Arc::clone(&del));
+            Some((entry_id, del))
+        } else {
+            replayed_cached
+        };
+        (Ok(envelope), newly_cached)
     }
 
     /// The number of entries.
@@ -465,6 +573,8 @@ struct VerifiedAppend {
     entry_id: Vec<u8>,
     sig_hash: Vec<u8>,
     identity_position: u64,
+    delegated_action: Option<(ActionRecord, Arc<VerifiedDelegation>)>,
+    verified_delegation: Option<Arc<VerifiedDelegation>>,
 }
 
 type CompletedAppend = (Option<u64>, Result<ServerEnvelope, KernelError>);
@@ -522,21 +632,23 @@ enum BatchItemOutcome {
         envelope: ServerEnvelope,
         envelope_bytes: Vec<u8>,
         entry_id: Vec<u8>,
+        verified_delegation: Option<Arc<VerifiedDelegation>>,
     },
 }
 
 /// Thread-safe leader-follower group-commit wrapper around [`ActionLog`].
 ///
-/// For [`LogKind::Repo`] entries without a delegation reference (direct
-/// actions and delegation records), record-type checking, profile checking,
-/// `entry_id` hashing, and signature verification run outside the commit lock
-/// so multiple threads verify in parallel across CPU cores. Waiting writers
-/// coalesce into one [`LogStorage::append_batch`] flush led by one caller
-/// thread, with no background OS threads.
+/// For [`LogKind::Repo`] entries (direct actions, delegation records, and
+/// delegated actions whose delegation is present in the verified cache),
+/// record decoding, profile checking, `entry_id` hashing, and signature
+/// verification run outside the commit lock so multiple threads verify in
+/// parallel across CPU cores. Waiting writers coalesce into one
+/// [`LogStorage::append_batch`] flush led by one caller thread, with no
+/// background OS threads.
 ///
-/// Delegation-referencing actions, [`LogKind::Identity`] entries, and
-/// [`close_batch`](Self::close_batch) serialize cleanly with committed batches
-/// so they always observe an exact durable prefix.
+/// Delegated actions on a delegation cache miss, [`LogKind::Identity`] entries,
+/// and [`close_batch`](Self::close_batch) serialize cleanly with committed
+/// batches so they always observe an exact durable prefix.
 pub struct ConcurrentActionLog<S: LogStorage> {
     log_id: Vec<u8>,
     is_identity: bool,
@@ -544,6 +656,7 @@ pub struct ConcurrentActionLog<S: LogStorage> {
     alg: HashAlgorithm,
     max_batch_size: usize,
     log: Mutex<ActionLog<S>>,
+    delegation_cache: RwLock<DelegationCache>,
     queue: Mutex<QueueState>,
     queue_cv: Condvar,
 }
@@ -563,6 +676,7 @@ impl<S: LogStorage> fmt::Debug for ConcurrentActionLog<S> {
 impl<S: LogStorage> ConcurrentActionLog<S> {
     /// Wraps `log` with the default group-commit batch limit.
     pub fn new(log: ActionLog<S>) -> Self {
+        let delegation_cache = RwLock::new(log.state.delegations.clone());
         Self {
             log_id: log.log_id.clone(),
             is_identity: log.state.identity.is_some(),
@@ -570,6 +684,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             alg: log.state.alg,
             max_batch_size: DEFAULT_MAX_BATCH_SIZE,
             log: Mutex::new(log),
+            delegation_cache,
             queue: Mutex::new(QueueState::default()),
             queue_cv: Condvar::new(),
         }
@@ -592,34 +707,62 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                 .with_exclusive_log(|log| log.append(payload, sig, keys, identity_position));
         }
 
-        // 1. Record type and profile outside the commit lock.
-        let (kind, tag) = record_type(false, payload)?;
-        check_profile(payload, tag, self.profile)?;
+        // 1. Single-pass tag, profile, header, and record decode outside the commit lock.
+        let decoded = decode_repo_entry(self.profile, payload)?;
 
-        // 2. Delegation-referencing actions must observe exact prior log state
-        //    and server time, so they run in the sequential commit phase.
-        if kind == RecordType::Action {
-            let action = Payload::<ActionRecord>::decode(payload)?.record;
-            if action.delegation.is_some() {
-                return self
-                    .with_exclusive_log(|log| log.append(payload, sig, keys, identity_position));
+        // 2. Signature verification and authorization outside the commit lock.
+        let (delegated_action, verified_delegation) = match decoded {
+            DecodedRepoEntry::Action { header, record } => match &record.delegation {
+                None => {
+                    authorize_decoded_direct_action(
+                        &record,
+                        self.profile,
+                        payload,
+                        sig,
+                        keys,
+                        identity_position,
+                    )?;
+                    (None, None)
+                }
+                Some(delegation_id) => {
+                    let cached = self.read_delegation_cache()?.get(delegation_id);
+                    let Some(del) = cached else {
+                        return self.with_exclusive_log(|log| {
+                            let (res, newly_cached) =
+                                log.append_inner(payload, sig, keys, identity_position);
+                            if let Some((id, verified)) = newly_cached {
+                                self.write_delegation_cache()?.insert(id, verified);
+                            }
+                            res
+                        });
+                    };
+                    preverify_cached_delegated_action(
+                        &header,
+                        &record,
+                        &del,
+                        payload,
+                        sig,
+                        keys,
+                        identity_position,
+                    )?;
+                    (Some((record, del)), None)
+                }
+            },
+            DecodedRepoEntry::Delegation { record, .. } => {
+                let verified = Arc::new(authorize_decoded_delegation(
+                    record,
+                    self.profile,
+                    payload,
+                    sig,
+                    keys,
+                    identity_position,
+                )?);
+                (None, Some(verified))
             }
-        }
+        };
 
-        // 3. Entry_ID hashing, signature hashing, and repo authorization outside
-        //    the commit lock.
+        // 3. Entry_ID hashing and signature hashing outside the commit lock.
         let entry_id = self.alg.digest(payload);
-        let no_delegation = |_: &[u8]| Ok(None);
-        authorize_repo_entry(
-            kind,
-            self.profile,
-            payload,
-            sig,
-            keys,
-            identity_position,
-            0,
-            &no_delegation,
-        )?;
         let sig_hash = self.alg.digest(sig.bytes());
 
         self.submit_verified(VerifiedAppend {
@@ -628,6 +771,8 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             entry_id,
             sig_hash,
             identity_position,
+            delegated_action,
+            verified_delegation,
         })
     }
 
@@ -698,6 +843,14 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
 
     fn lock_log(&self) -> Result<MutexGuard<'_, ActionLog<S>>, KernelError> {
         self.log.lock().map_err(|_| lock_poisoned())
+    }
+
+    fn read_delegation_cache(&self) -> Result<RwLockReadGuard<'_, DelegationCache>, KernelError> {
+        self.delegation_cache.read().map_err(|_| lock_poisoned())
+    }
+
+    fn write_delegation_cache(&self) -> Result<RwLockWriteGuard<'_, DelegationCache>, KernelError> {
+        self.delegation_cache.write().map_err(|_| lock_poisoned())
     }
 
     fn with_exclusive_log<R>(
@@ -851,6 +1004,12 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             };
 
             let server_time = log.clock.now();
+            if let Some((ref action, ref del)) = item.delegated_action {
+                if let Err(err) = delegation_covers(&del.record, action, server_time) {
+                    outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(err.into())));
+                    continue;
+                }
+            }
             let envelope = ServerEnvelope {
                 index: next_index,
                 prev_entry_hash: prev_entry_hash.clone(),
@@ -882,6 +1041,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                     envelope,
                     envelope_bytes,
                     entry_id: item.entry_id,
+                    verified_delegation: item.verified_delegation,
                 },
             ));
         }
@@ -895,13 +1055,21 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         let mut completed = Vec::with_capacity(outcomes.len());
         match persist_result {
             Ok(()) => {
+                let mut newly_cached: Vec<CachedDelegation> = Vec::new();
                 for (id, outcome) in outcomes {
                     let res = match outcome {
                         BatchItemOutcome::Accepted {
                             envelope,
                             envelope_bytes,
                             entry_id,
+                            verified_delegation,
                         } => {
+                            if let Some(del) = verified_delegation {
+                                log.state
+                                    .delegations
+                                    .insert(entry_id.clone(), Arc::clone(&del));
+                                newly_cached.push((entry_id.clone(), del));
+                            }
                             log.state.record_accepted(
                                 envelope.index,
                                 entry_id,
@@ -916,6 +1084,12 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                         BatchItemOutcome::AlreadyCommittedError(err) => Err(err),
                     };
                     completed.push((id, res));
+                }
+                if !newly_cached.is_empty() {
+                    let mut cache = self.write_delegation_cache()?;
+                    for (entry_id, del) in newly_cached {
+                        cache.insert(entry_id, del);
+                    }
                 }
             }
             Err(storage_err) => {

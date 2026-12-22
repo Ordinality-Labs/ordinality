@@ -50,8 +50,8 @@ use pqvcs_hosted_service::{
     hosted_scope_digest, ControlPlaneOperationsAudit, ControlPlaneService, ARCHIVE_STATE_SUBJECT,
 };
 use pqvcs_hosted_store::custody::{
-    cover_journal_entry_before_ack, CoverageCustodian, CoverageReceiptVerifier,
-    CustodyAcknowledgement, CustodyOperator, CustodyOperatorSeparation,
+    cover_journal_entry_before_ack, cover_journal_entry_before_ack_with_digest, CoverageCustodian,
+    CoverageReceiptVerifier, CustodyAcknowledgement, CustodyOperator, CustodyOperatorSeparation,
     PendingCustodyAcknowledgement,
 };
 use pqvcs_hosted_store::recovery::{
@@ -850,6 +850,27 @@ where
     K: RecoveryKeyCustody,
     V: CoverageReceiptVerifier,
 {
+    fn read_single_entry(
+        &mut self,
+        sequence: u64,
+    ) -> Result<Option<SealedJournalEntry>, StorageFailure> {
+        let entries = match self
+            .recovery_store
+            .read_recovery_journal(sequence, sequence)
+        {
+            Ok(entries) => entries,
+            Err(StorageFailure::Corrupted) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let Ok([entry]): Result<[SealedJournalEntry; 1], _> = entries.try_into() else {
+            return Ok(None);
+        };
+        if entry.sequence != sequence {
+            return Ok(None);
+        }
+        Ok(Some(entry))
+    }
+
     fn lookup_covered_entry(
         &mut self,
         local_head: pqvcs_hosted_store::recovery::RecoveryJournalHead,
@@ -858,17 +879,71 @@ where
         if local_head.sequence == 0 {
             return Ok(CoveredEntryLookup::Absent);
         }
+
+        let lookup = self
+            .recovery_store
+            .lookup_recovery_journal_digest(expected_digest)?;
+
+        if let Some(matched_seq) = lookup.matched_sequence {
+            if matched_seq == 0 || matched_seq > local_head.sequence {
+                return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+            }
+            let Some(matched) = self.read_single_entry(matched_seq)? else {
+                return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+            };
+            let Ok(plaintext) = matched.open(&self.scope, &self.keys) else {
+                return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+            };
+            if plaintext.as_slice() != expected_digest.as_slice() {
+                return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+            }
+            let head = if matched_seq == local_head.sequence {
+                if matched.entry_hash != local_head.hash {
+                    return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+                }
+                matched.clone()
+            } else {
+                let Some(head) = self.read_single_entry(local_head.sequence)? else {
+                    return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+                };
+                if head.sequence != local_head.sequence || head.entry_hash != local_head.hash {
+                    return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+                }
+                head
+            };
+            return Ok(CoveredEntryLookup::Found {
+                matched: Box::new(matched),
+                head: Box::new(head),
+            });
+        }
+
+        let unindexed_end = match lookup.lowest_indexed_sequence {
+            Some(1) => return Ok(CoveredEntryLookup::Absent),
+            Some(0) => return Ok(CoveredEntryLookup::CorruptOrUnavailable),
+            Some(min) if min > local_head.sequence => {
+                return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+            }
+            Some(min) => min - 1,
+            None => local_head.sequence,
+        };
+
         const CHUNK: u64 = 64;
-        let mut end = local_head.sequence;
+        let mut end = unindexed_end;
         let mut head_entry: Option<SealedJournalEntry> = None;
         while end > 0 {
             let start = end.saturating_sub(CHUNK - 1).max(1);
-            let entries = self.recovery_store.read_recovery_journal(start, end)?;
+            let entries = match self.recovery_store.read_recovery_journal(start, end) {
+                Ok(entries) => entries,
+                Err(StorageFailure::Corrupted) => {
+                    return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+                }
+                Err(err) => return Err(err),
+            };
             let expected_len = usize::try_from(end - start + 1).unwrap_or(usize::MAX);
             if entries.len() != expected_len {
                 return Ok(CoveredEntryLookup::CorruptOrUnavailable);
             }
-            if head_entry.is_none() {
+            if head_entry.is_none() && end == local_head.sequence {
                 let Some(last) = entries.last() else {
                     return Ok(CoveredEntryLookup::CorruptOrUnavailable);
                 };
@@ -877,13 +952,30 @@ where
                 }
                 head_entry = Some(last.clone());
             }
+            let mut backfill = Vec::with_capacity(entries.len());
             for entry in entries.iter().rev() {
                 let Ok(plaintext) = entry.open(&self.scope, &self.keys) else {
                     return Ok(CoveredEntryLookup::CorruptOrUnavailable);
                 };
+                if let Ok(digest) = <[u8; 48]>::try_from(plaintext.as_slice()) {
+                    backfill.push((digest, entry.sequence));
+                }
                 if plaintext.as_slice() == expected_digest.as_slice() {
-                    let Some(head) = head_entry else {
-                        return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+                    self.recovery_store
+                        .record_recovery_journal_digests(&backfill)?;
+                    let head = match head_entry {
+                        Some(head) => head,
+                        None => {
+                            let Some(head) = self.read_single_entry(local_head.sequence)? else {
+                                return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+                            };
+                            if head.sequence != local_head.sequence
+                                || head.entry_hash != local_head.hash
+                            {
+                                return Ok(CoveredEntryLookup::CorruptOrUnavailable);
+                            }
+                            head
+                        }
                     };
                     return Ok(CoveredEntryLookup::Found {
                         matched: Box::new(entry.clone()),
@@ -891,6 +983,8 @@ where
                     });
                 }
             }
+            self.recovery_store
+                .record_recovery_journal_digests(&backfill)?;
             end = start.saturating_sub(1);
         }
         Ok(CoveredEntryLookup::Absent)
@@ -900,18 +994,31 @@ where
         &mut self,
         commit: &FencedCommitReceipt,
         entry: &SealedJournalEntry,
+        coverage_digest: Option<&[u8; 48]>,
     ) -> Result<bool, StorageFailure> {
-        let coverage = match cover_journal_entry_before_ack(
-            &mut self.recovery_store,
-            &self.custodian,
-            &self.floor_auth,
-            &self.keys,
-            &self.receipt_verifier,
-            &self.separation,
-            entry,
-        ) {
-            Ok(receipt) => receipt,
-            Err(_) => return Ok(false),
+        let coverage = match coverage_digest {
+            Some(digest) => cover_journal_entry_before_ack_with_digest(
+                &mut self.recovery_store,
+                &self.custodian,
+                &self.floor_auth,
+                &self.keys,
+                &self.receipt_verifier,
+                &self.separation,
+                entry,
+                digest,
+            ),
+            None => cover_journal_entry_before_ack(
+                &mut self.recovery_store,
+                &self.custodian,
+                &self.floor_auth,
+                &self.keys,
+                &self.receipt_verifier,
+                &self.separation,
+                entry,
+            ),
+        };
+        let Ok(coverage) = coverage else {
+            return Ok(false);
         };
         let pending =
             PendingCustodyAcknowledgement::new(entry.scope, entry.sequence, entry.entry_hash);
@@ -954,7 +1061,7 @@ where
                         return Ok(false);
                     }
                 }
-                return self.verify_and_acknowledge(commit, &head);
+                return self.verify_and_acknowledge(commit, &head, None);
             }
             CoveredEntryLookup::CorruptOrUnavailable => return Ok(false),
             CoveredEntryLookup::Absent => {}
@@ -1010,7 +1117,7 @@ where
             .map_err(|_| StorageFailure::Corrupted)?
         };
 
-        self.verify_and_acknowledge(commit, &entry)
+        self.verify_and_acknowledge(commit, &entry, Some(&expected_digest))
     }
 }
 
@@ -1278,6 +1385,8 @@ where
                         audit: receipt.audit_digest.to_vec(),
                         outbox: Vec::new(),
                         quota: Vec::new(),
+                        journal_entry: None,
+                        journal_backfill: Vec::new(),
                     },
                 };
                 let transaction = coordinator.execute(retry_request).map_err(map_tx_failure)?;
@@ -1354,6 +1463,8 @@ where
                 audit: committed_audit.audit_event.payload().to_vec(),
                 outbox: Vec::new(),
                 quota: Vec::new(),
+                journal_entry: None,
+                journal_backfill: Vec::new(),
             },
         };
         let transaction = coordinator.execute(tx_request).map_err(map_tx_failure)?;
