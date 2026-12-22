@@ -269,7 +269,7 @@ mod tests {
 
         let log_path = sor.dir().join("init-git-spawns.log");
         let wrapper = make_counting_git_wrapper(sor.dir(), &log_path);
-        let mut cmd = sor_command(&sor, &["init", "--git"]);
+        let mut cmd = ord_command(&sor, &["init", "--git"]);
         cmd.env("ORD_GIT", &wrapper);
         ok(cmd);
 
@@ -325,19 +325,19 @@ mod tests {
             .status
             .success());
 
-        ok(sor_command(&sor, &["init", "--git"]));
+        ok(ord_command(&sor, &["init", "--git"]));
 
         let log_path = sor.dir().join("status-reftable-spawns.log");
         let wrapper = make_counting_git_wrapper(sor.dir(), &log_path);
 
         // Warm config-cache with wrapper path once.
-        let mut warm = sor_command(&sor, &["status"]);
+        let mut warm = ord_command(&sor, &["status"]);
         warm.env("ORD_GIT", &wrapper);
         ok(warm);
         fs::write(&log_path, b"").unwrap();
 
         // Clean warm status on Reftable must spawn at most 2 Git processes.
-        let mut status = sor_command(&sor, &["status"]);
+        let mut status = ord_command(&sor, &["status"]);
         status.env("ORD_GIT", &wrapper);
         ok(status);
 
