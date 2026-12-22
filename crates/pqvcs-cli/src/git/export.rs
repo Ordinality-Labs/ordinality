@@ -89,7 +89,7 @@ pub(crate) fn export_with_config(
     git: &Git,
     cfg: &GitConfig,
 ) -> Result<ExportReport, CliError> {
-    let observed = refs::read_state(git.git_dir(), cfg, git)?;
+    let observed = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
     let mut report = ExportReport {
         observed,
         updates: Vec::new(),
@@ -331,7 +331,7 @@ impl Exporter<'_> {
         };
         let tree = trees.directory(b"", Some(&change.tree), parent, foreign)?;
         let kept = trees.kept;
-        let body = if let Some(old) = old {
+        let (body, boundary_parents) = if let Some(old) = old {
             self.rebuild_body(old, &tree, &change.parents, &parents)?
         } else {
             let key = self
@@ -339,7 +339,7 @@ impl Exporter<'_> {
                 .creator(revision)
                 .map_or_else(|| self.signer.key().key_id(), |op| op.signer);
             let (name, email) = identity(self.objects.cfg, key);
-            commit_body(&NewCommit {
+            let body = commit_body(&NewCommit {
                 tree,
                 parents,
                 name,
@@ -347,7 +347,8 @@ impl Exporter<'_> {
                 time_ms: change.time,
                 change_id: change.id,
                 message: change.description,
-            })?
+            })?;
+            (body, Vec::new())
         };
         let git = git_object_id(self.objects.cfg.object_format, GitObjectType::Commit, &body);
         let existing = self
@@ -358,9 +359,15 @@ impl Exporter<'_> {
             return Err(CliError::GitData("exported commit would map to two Revisions").into());
         }
         self.objects.writer.write(GitObjectType::Commit, &body)?;
-        let record =
-            GitCommitRecord::new(git.clone(), body, revision.clone(), Origin::Exported, kept)
-                .map_err(CliError::from)?;
+        let record = GitCommitRecord::with_boundary_parents(
+            git.clone(),
+            body,
+            revision.clone(),
+            Origin::Exported,
+            kept,
+            boundary_parents,
+        )
+        .map_err(CliError::from)?;
         let record = store(self.objects.repo, &record)?;
         self.written.insert(git.clone(), self.commits.len());
         self.commits.push(ExportedCommit {
@@ -377,16 +384,18 @@ impl Exporter<'_> {
         tree: &GitId,
         revisions: &[ObjectId],
         parents: &[GitId],
-    ) -> BuildResult<Vec<u8>> {
+    ) -> BuildResult<(Vec<u8>, Vec<GitId>)> {
         let parsed = parse_commit_body(old.id.format(), &old.body)
             .map_err(KernelError::from)
             .map_err(CliError::from)?;
         let mut keep_exact = &parsed.tree == tree;
         for parent in &parsed.parents {
-            let mapped = self
-                .mapping
-                .revision_for_git(parent)
-                .is_some_and(|id| revisions.contains(id));
+            let is_boundary = old.boundary_parents().contains(parent);
+            let mapped = !is_boundary
+                && self
+                    .mapping
+                    .revision_for_git(parent)
+                    .is_some_and(|id| revisions.contains(id));
             if (keep_exact || !mapped)
                 && self.objects.read(parent, GitObjectType::Commit)?.is_none()
             {
@@ -400,9 +409,13 @@ impl Exporter<'_> {
             }
         }
         if keep_exact {
-            return Ok(old.body);
+            let boundary_parents = old.boundary_parents().to_vec();
+            return Ok((old.body, boundary_parents));
         }
-        Ok(replace_tree_and_parents(&old.body, tree, parents))
+        Ok((
+            replace_tree_and_parents(&old.body, tree, parents),
+            Vec::new(),
+        ))
     }
 }
 
@@ -1167,10 +1180,18 @@ pub(crate) fn rehydrate_commits(
             ));
         }
         let mut missing_parent = None;
-        for parent in &parsed.parents {
-            if objects.read(parent, GitObjectType::Commit)?.is_none() {
-                missing_parent = Some(parent.clone());
-                break;
+        let mut first_parent_body = None;
+        for (index, parent) in parsed.parents.iter().enumerate() {
+            match objects.read(parent, GitObjectType::Commit)? {
+                Some(body) => {
+                    if index == 0 {
+                        first_parent_body = Some(body);
+                    }
+                }
+                None => {
+                    missing_parent = Some(parent.clone());
+                    break;
+                }
             }
         }
         if let Some(parent) = missing_parent {
@@ -1193,18 +1214,48 @@ pub(crate) fn rehydrate_commits(
             }
             Err(err) => return Err(err),
         };
+        let first_parent_git_tree = parsed
+            .parents
+            .first()
+            .zip(first_parent_body.as_deref())
+            .map(|(parent, body)| {
+                parse_commit_body(parent.format(), body)
+                    .map(|parsed_parent| parsed_parent.tree)
+                    .map_err(KernelError::from)
+            })
+            .transpose()?;
+        let parent_sor = match change.parents.first() {
+            Some(id) => match load::<Change>(repo, id) {
+                Ok(parent_change) => Some(parent_change.tree),
+                Err(CliError::Kernel(KernelError::NotFound(_))) => None,
+                Err(err) => return Err(err),
+            },
+            None => None,
+        };
+        let parent = first_parent_git_tree.map(|git| ParentDir {
+            sor: parent_sor.clone(),
+            git,
+        });
         let attrs = Attributes::from_tree(repo, &change.tree, cfg)?;
+        let parent_attrs = match parent.as_ref().and_then(|parent| parent.sor.as_ref()) {
+            Some(tree) => match Attributes::from_tree(repo, tree, cfg) {
+                Ok(parent_attrs) => Some(parent_attrs),
+                Err(CliError::Kernel(KernelError::NotFound(_))) => None,
+                Err(err) => return Err(err),
+            },
+            None => None,
+        };
         let mut scratch = AttributeScratch::new(repo, cfg);
         let built = {
             let mut trees = TreeBuilder {
                 objects: &mut objects,
                 attrs: &attrs,
-                parent_attrs: None,
+                parent_attrs: parent_attrs.as_ref(),
                 scratch: &mut scratch,
                 inherited: &[],
                 kept: Vec::new(),
             };
-            trees.directory(b"", Some(&change.tree), None, record.foreign_entries())
+            trees.directory(b"", Some(&change.tree), parent, record.foreign_entries())
         };
         match built {
             Ok(rebuilt_tree) => {
@@ -1704,13 +1755,14 @@ mod tests {
             parents: Vec<GitId>,
             foreign: Vec<ForeignEntry>,
         ) -> GitId {
+            let change: Change = load(&scratch.fixture.repo, revision).unwrap();
             let body = commit_body(&NewCommit {
                 tree,
                 parents,
                 name: b"Original".to_vec(),
                 email: b"original@ord.invalid".to_vec(),
                 time_ms: 1000,
-                change_id: ChangeId([1; 16]),
+                change_id: change.id,
                 message: b"observed\n".to_vec(),
             })
             .unwrap();
@@ -2363,6 +2415,83 @@ mod tests {
                 &scratch.git,
                 &get(&entries2, b"d.bin").id
             ));
+        }
+
+        #[test]
+        fn rehydrate_commits_preserves_crlf_text_auto_parent_context() {
+            let mut scratch = Scratch::new();
+            let repo = &scratch.fixture.repo;
+
+            // Parent commit stores `a.txt` with CRLF in Git (no `text=auto` yet).
+            let tree1 = tree(
+                repo,
+                vec![entry(
+                    b"a.txt",
+                    EntryKind::File,
+                    blob(repo, b"one\r\ntwo\r\n"),
+                )],
+            );
+            let rev1 = scratch.revision(1, &tree1, &[]);
+            let view1 = scratch.save(&rev1, &[(b"main", &rev1)]);
+            let report1 = scratch.plan();
+            assert!(report1.warnings.is_empty());
+            let rec1 = scratch.record_of(&report1.commits[0]);
+            scratch.git(&["update-ref", "refs/heads/main", &git_hex(&rec1.id)]);
+            scratch.remember_export(&view1, &report1);
+
+            // Child commit enables `*.txt text=auto` and edits `a.txt` with CRLF.
+            // Because the parent Git blob has CRLF, Git's `text=auto` preserves CRLF.
+            let repo = &scratch.fixture.repo;
+            let tree2 = tree(
+                repo,
+                vec![
+                    entry(
+                        b".gitattributes",
+                        EntryKind::File,
+                        blob(repo, b"*.txt text=auto\n"),
+                    ),
+                    entry(
+                        b"a.txt",
+                        EntryKind::File,
+                        blob(repo, b"one\r\ntwo\r\nthree\r\n"),
+                    ),
+                ],
+            );
+            let rev2 = scratch.revision(2, &tree2, std::slice::from_ref(&rev1));
+            scratch.save(&rev2, &[(b"main", &rev2)]);
+            let report2 = scratch.plan();
+            assert!(report2.warnings.is_empty());
+            let rec2 = scratch.record_of(&report2.commits[0]);
+            let parsed2 = parse_commit_body(FORMAT, &rec2.body).unwrap();
+            let entries2 = scratch.tree_of(&parsed2.tree);
+            assert_eq!(
+                scratch.raw("blob", &get(&entries2, b"a.txt").id),
+                b"one\r\ntwo\r\nthree\r\n",
+                "planned export must preserve CRLF via parent context"
+            );
+
+            // Prune the unreferenced child commit while keeping refs/heads/main at parent.
+            scratch.git(&["gc", "--prune=now", "--quiet"]);
+            let cfg = config::read(&scratch.git, &scratch.fixture.repo).unwrap();
+            let commit_records: Vec<ObjectId> = report2
+                .commits
+                .iter()
+                .map(|exported| exported.record.clone())
+                .collect();
+            let warnings =
+                rehydrate_commits(&scratch.fixture.repo, &scratch.git, &cfg, &commit_records)
+                    .unwrap();
+            assert!(
+                warnings.is_empty(),
+                "rehydrate_commits should rebuild CRLF text=auto commit without warnings: {warnings:?}"
+            );
+            let rebuilt_tree_hex = String::from_utf8(
+                scratch.git(&["rev-parse", &format!("{}^{{tree}}", git_hex(&rec2.id))]),
+            )
+            .unwrap()
+            .trim()
+            .to_owned();
+            assert_eq!(rebuilt_tree_hex, git_hex(&parsed2.tree));
         }
     }
 }

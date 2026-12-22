@@ -36,13 +36,13 @@ resolve_python() {
 }
 
 without_hook_git_environment() {
-    "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
+    "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
 }
 
 without_hook_git_environment_command() {
     python_bin="$1"
     shift
-    "$python_bin" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[2:]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' hook-environment-launcher "$@"
+    "$python_bin" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[2:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' hook-environment-launcher "$@"
 }
 
 is_zero_oid() {
@@ -230,7 +230,11 @@ if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ]; then
         step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
     fi
     if [ "$needs_automation" = "true" ]; then
-        step "automation unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation
+        if [ -f scripts/automation/run_tests.py ]; then
+            step "automation unit tests" without_hook_git_environment "$python_bin" scripts/automation/run_tests.py
+        else
+            step "automation unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation
+        fi
         step "M8 lab unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
     fi
 fi

@@ -22,7 +22,7 @@ const HOOKS_OVERRIDE: &str = r"core.hooksPath=\\.\NUL";
 
 /// Variables that can redirect Git's repository, object or configuration
 /// lookup, plus the agent secret that no Git child needs.
-const REMOVED_ENVIRONMENT: &[&str] = &[
+pub(crate) const REMOVED_ENVIRONMENT: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -41,6 +41,18 @@ const REMOVED_ENVIRONMENT: &[&str] = &[
     "GIT_CONFIG_SYSTEM",
     "ORD_AGENT_KEY",
 ];
+
+/// Effective `core.hooksPath` setting read from Git configuration without
+/// applying [`HOOKS_OVERRIDE`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GitHooksPath {
+    /// `core.hooksPath` is not configured; Git uses `.git/hooks`.
+    Unset,
+    /// `core.hooksPath` is explicitly set to an empty value.
+    Disabled,
+    /// `core.hooksPath` resolved to a concrete directory path.
+    Custom(PathBuf),
+}
 
 /// The Git binary and the repository it is configured to work on.
 #[derive(Debug)]
@@ -263,6 +275,55 @@ impl Git {
         }
     }
 
+    /// Reads effective `core.hooksPath` for this repository without applying
+    /// [`HOOKS_OVERRIDE`], so opt-in `pre-commit` hook bridging honors the
+    /// user's and repository's configured hooks directory while internal Git
+    /// plumbing keeps hooks disabled.
+    pub(crate) fn read_hooks_path(&self) -> Result<GitHooksPath, CliError> {
+        crate::git::config::check_repo_config_regular(&self.git_dir)?;
+        self.check_discovery()?;
+        let mut command = Command::new(&self.exe);
+        command
+            .arg(prefixed_os("--git-dir=", &self.git_dir))
+            .arg(prefixed_os("--work-tree=", &self.work_tree))
+            .args(["config", "--path", "-z", "--get", "core.hooksPath"])
+            .current_dir(&self.work_tree)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        crate::env::apply_to_command(&mut command);
+        scrub_environment(&mut command);
+        let child =
+            spawn_command(&mut command).map_err(|e| git_error("config", None, e.to_string()))?;
+        let output = child
+            .wait_with_output()
+            .map_err(|e| git_error("config", None, e.to_string()))?;
+        if output.status.code() == Some(1) && output.stderr.is_empty() {
+            return Ok(GitHooksPath::Unset);
+        }
+        if !output.status.success() {
+            return Err(git_error(
+                "config",
+                output.status.code(),
+                String::from_utf8_lossy(cut_stderr(&output.stderr)).into_owned(),
+            ));
+        }
+        let raw = output
+            .stdout
+            .strip_suffix(&[0])
+            .unwrap_or(output.stdout.as_slice());
+        if raw.is_empty() {
+            return Ok(GitHooksPath::Disabled);
+        }
+        let path = hooks_path_from_bytes(raw)?;
+        let resolved = if path.is_absolute() {
+            path
+        } else {
+            self.work_tree.join(path)
+        };
+        Ok(GitHooksPath::Custom(resolved))
+    }
+
     /// Runs `git init -q <args> <dir>` with the hook override. Unlike
     /// [`Git::run`], it names no repository, because `init` creates `dir`.
     pub(crate) fn init(&self, args: &[&OsStr], dir: &Path) -> Result<(), CliError> {
@@ -382,6 +443,21 @@ fn cut_stderr(stderr: &[u8]) -> &[u8] {
     stderr
         .get(..STDERR_LIMIT.min(stderr.len()))
         .unwrap_or(stderr)
+}
+
+/// Converts raw Git config path bytes into a [`PathBuf`].
+fn hooks_path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Ok(PathBuf::from(OsString::from_vec(bytes.to_vec())))
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8(bytes.to_vec())
+            .map(PathBuf::from)
+            .map_err(|_| CliError::GitData("non-UTF-8 core.hooksPath"))
+    }
 }
 
 /// Builds one `--option=<path>` argument without requiring the path to be UTF-8.
