@@ -277,6 +277,26 @@ run_onramp_action_tests() {
     step "signing action tests (strict profile)" env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh strict
 }
 
+# Swatinem/rust-cache removes config.json from sparse registry indices.
+# Restore it before Cargo runs in CI modes so warm registry caches skip
+# crates.io index network stalls.
+restore_sparse_registry_config() {
+    local cargo_home="${CARGO_HOME:-${HOME:+$HOME/.cargo}}"
+    if [[ -z "$cargo_home" ]]; then
+        return 0
+    fi
+    local registry_index_root="$cargo_home/registry/index"
+    local index_dir
+    if [[ -d "$registry_index_root" ]]; then
+        for index_dir in "$registry_index_root"/index.crates.io-*; do
+            [[ -d "$index_dir" ]] || continue
+            if [[ -d "$index_dir/.cache" && ! -f "$index_dir/config.json" ]]; then
+                printf '{"dl":"https://static.crates.io/crates","api":"https://crates.io"}\n' > "$index_dir/config.json"
+            fi
+        done
+    fi
+}
+
 # Runs a test command while proving at least one test passed. `cargo test`
 # exits zero for a mistyped filter that matches nothing, and older nextest
 # configurations could be told to pass empty selections; both failure modes
@@ -323,6 +343,10 @@ if [[ -n "${CI:-}" ]]; then
     if [[ -z "${ORD_M5_OFFLINE_RUNNER:-}" ]]; then
         export ORD_M5_OFFLINE_RUNNER="$m7_offline_runner"
     fi
+fi
+
+if [[ "$ci_mode_count" -gt 0 || -n "${CI:-}" ]]; then
+    restore_sparse_registry_config
 fi
 
 if [[ -n "$ci_build" ]]; then
@@ -399,17 +423,6 @@ if [[ -n "$ci_shard" ]]; then
     if [[ -z "$target_evidence_dir" ]]; then
         echo "--ci-shard requires --evidence-dir <dir> or PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR." >&2
         exit 2
-    fi
-    # Swatinem/rust-cache removes config.json from sparse registry indices.
-    # Restore it before probing offline metadata so warm shard caches skip fetching.
-    cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-    registry_index_root="$cargo_home/registry/index"
-    if [[ -d "$registry_index_root" ]]; then
-        for index_dir in "$registry_index_root"/index.crates.io-*; do
-            if [[ -d "$index_dir/.cache" && ! -f "$index_dir/config.json" ]]; then
-                printf '{"dl":"https://static.crates.io/crates","api":"https://crates.io"}\n' > "$index_dir/config.json"
-            fi
-        done
     fi
     # Offline AT-C20 firewall tests read the full locked crate graph.
     # Probe offline metadata first so warm shard caches skip fetching.

@@ -638,19 +638,23 @@ try {
         [IO.File]::WriteAllText($outputPath, $baseConfig + $profileBlock, [Text.UTF8Encoding]::new($false))
     }
 
-    if (Test-StepEnabled "Format") {
-        Step "cargo fmt --check" { cargo fmt --all -- --check }
-    }
-    if (Test-StepEnabled "BuildFirewall") {
-        Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
-        if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-            Record-CargoJsonUnits "record active Cargo units (build firewall)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-build-firewall --no-default-features }
-        }
-    } elseif ($CiShard -ne 0 -and $CiLane -eq "") {
+    function Restore-SparseRegistryConfig {
         # Swatinem/rust-cache removes config.json from sparse registry indices.
-        # Restore it before probing offline metadata so warm shard caches skip fetching.
-        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-        $registryIndexRoot = Join-Path $cargoHome "registry\index"
+        # Restore it before Cargo runs in CI modes so warm registry caches skip
+        # crates.io index network stalls.
+        $cargoHome = if ($env:CARGO_HOME) {
+            $env:CARGO_HOME
+        } elseif ($env:USERPROFILE) {
+            Join-Path $env:USERPROFILE ".cargo"
+        } elseif ($HOME) {
+            Join-Path $HOME ".cargo"
+        } else {
+            $null
+        }
+        if (-not $cargoHome) {
+            return
+        }
+        $registryIndexRoot = Join-Path (Join-Path $cargoHome "registry") "index"
         if (Test-Path -LiteralPath $registryIndexRoot -PathType Container) {
             foreach ($indexDir in (Get-ChildItem -LiteralPath $registryIndexRoot -Directory -Filter "index.crates.io-*" -ErrorAction SilentlyContinue)) {
                 $cacheDir = Join-Path $indexDir.FullName ".cache"
@@ -660,6 +664,21 @@ try {
                 }
             }
         }
+    }
+
+    if ($isCiMode -or $env:CI) {
+        Restore-SparseRegistryConfig
+    }
+
+    if (Test-StepEnabled "Format") {
+        Step "cargo fmt --check" { cargo fmt --all -- --check }
+    }
+    if (Test-StepEnabled "BuildFirewall") {
+        Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
+        if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+            Record-CargoJsonUnits "record active Cargo units (build firewall)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-build-firewall --no-default-features }
+        }
+    } elseif ($CiShard -ne 0 -and $CiLane -eq "") {
         # The offline AT-C20 test reads the full lock graph, including non-Windows
         # crates. Probe offline metadata first so warm shard caches skip fetching.
         $offlineMetadataReady = $false

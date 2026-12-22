@@ -138,8 +138,8 @@ class CiScopeTest(unittest.TestCase):
 
     def test_classify_stdin_scripts_in_codeql_and_check_modes(self) -> None:
         for path, expected_automation in (
-            ("scripts/check.ps1", "false"),
-            ("scripts/check.sh", "false"),
+            ("scripts/check.ps1", "true"),
+            ("scripts/check.sh", "true"),
             ("scripts/ci-scope.sh", "true"),
         ):
             with self.subTest(path=path):
