@@ -778,20 +778,20 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
         ActionType, DelegationRecord, DelegationScope, SignedRecord, StoredRecord,
     };
 
-    let sor = Sor::new("integrate-signer-revsets");
-    assert!(sor.run(["init"]).status.success());
+    let ord = OrdHarness::new("integrate-signer-revsets");
+    assert!(ord.run(["init"]).status.success());
 
-    write_work(&sor, "shared.txt", b"base\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "shared.txt", b"base\n");
+    assert!(ord.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
-    write_work(&sor, "main.txt", b"main work\n");
-    assert!(sor.run(["save", "-m", "main work"]).status.success());
-    let main_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "main.txt", b"main work\n");
+    assert!(ord.run(["save", "-m", "main work"]).status.success());
+    let main_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     // Create an agent-signed revision off `base_id` with workload `run1`.
     let agent_rev = create_commit(
-        &sor,
+        &ord,
         vec![base_id.clone()],
         &[
             (b"shared.txt", EntryKind::File, b"base\n"),
@@ -800,7 +800,7 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
         "agent change",
     );
     let other_rev = create_commit(
-        &sor,
+        &ord,
         vec![base_id],
         &[
             (b"shared.txt", EntryKind::File, b"base\n"),
@@ -810,9 +810,9 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
     );
 
     {
-        let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
         let (mut idx, _) = OpIndex::open(&repo).unwrap();
-        let keys = KeyStore::file(sor.key_dir());
+        let keys = KeyStore::file(ord.key_dir());
         let dev_signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
         let profile = repo.config().profile;
         let run_id = [0x42; 16];
@@ -883,20 +883,20 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
     }
 
     // 1. `ord rebase -s "main.. & agent(run1)" -d main` succeeds instead of UnknownRevision.
-    let rebase_out = sor.run(["rebase", "-s", "main.. & agent(run1)", "-d", "main"]);
+    let rebase_out = ord.run(["rebase", "-s", "main.. & agent(run1)", "-d", "main"]);
     assert!(
         rebase_out.status.success(),
         "rebase with agent(run1) failed: {}",
         text(&rebase_out.stderr)
     );
-    let rebased_agent = load_view(&sor).branch(b"agent-branch").unwrap().clone();
+    let rebased_agent = load_view(&ord).branch(b"agent-branch").unwrap().clone();
     assert_eq!(
-        load_change(&sor, &rebased_agent).parents,
+        load_change(&ord, &rebased_agent).parents,
         vec![main_id.clone()]
     );
 
     // 2. `ord duplicate "author(\"other device\")" -d main` succeeds using shared signer context.
-    let dup_out = sor.run(["duplicate", "author(\"other device\")", "-d", "main"]);
+    let dup_out = ord.run(["duplicate", "author(\"other device\")", "-d", "main"]);
     assert!(
         dup_out.status.success(),
         "duplicate with author(...) failed: {}",
@@ -910,7 +910,7 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
 
     // 3. `ord merge "heads() & mine() & description(\"main work\")" "author(\"other device\")"`
     //    resolves both `mine()` and `author(...)` cleanly.
-    let merge_out = sor.run([
+    let merge_out = ord.run([
         "merge",
         "heads(ancestors(main)) & mine()",
         "author(\"other device\")",
@@ -922,10 +922,10 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
         "merge with mine()/author() failed: {}",
         text(&merge_out.stderr)
     );
-    let wc_after = load_view(&sor).working_copy;
-    let merge_rev = load_change(&sor, &wc_after).parents[0].clone();
-    assert_eq!(load_change(&sor, &merge_rev).parents.len(), 2);
-    assert_eq!(read_work(&sor, "other.txt"), b"from other\n");
-    assert_eq!(read_work(&sor, "main.txt"), b"main work\n");
-    verify_ok(&sor);
+    let wc_after = load_view(&ord).working_copy;
+    let merge_rev = load_change(&ord, &wc_after).parents[0].clone();
+    assert_eq!(load_change(&ord, &merge_rev).parents.len(), 2);
+    assert_eq!(read_work(&ord, "other.txt"), b"from other\n");
+    assert_eq!(read_work(&ord, "main.txt"), b"main work\n");
+    verify_ok(&ord);
 }

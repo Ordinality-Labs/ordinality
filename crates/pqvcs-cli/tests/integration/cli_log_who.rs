@@ -1418,24 +1418,24 @@ fn log_stat_name_status_reverse_and_new_revsets_work_in_graph_and_no_graph() {
         None,
     );
 
-    let sor = b.finish();
-    let before = listing(&sor.work().join(".sor"));
+    let ord = b.finish();
+    let before = listing(&ord.work().join(".sor"));
 
     // 1. `--name-status` in `--no-graph` mode covers root (A), linear (M, D), and merge (A b.txt).
-    let ns_no_graph = text(&ok(sor.run(["log", "--no-graph", "--name-status"])));
+    let ns_no_graph = text(&ok(ord.run(["log", "--no-graph", "--name-status"])));
     assert!(ns_no_graph.contains("  D a.txt\n"), "{ns_no_graph}");
     assert!(ns_no_graph.contains("  A b.txt\n"), "{ns_no_graph}");
     assert!(ns_no_graph.contains("  M a.txt\n"), "{ns_no_graph}");
     assert!(ns_no_graph.contains("  A a.txt\n"), "{ns_no_graph}");
 
     // 2. `--stat` in graph mode renders file statistics and summary line.
-    let stat_graph = text(&ok(sor.run(["log", "--stat"])));
+    let stat_graph = text(&ok(ord.run(["log", "--stat"])));
     assert!(stat_graph.contains("1 file changed"), "{stat_graph}");
     assert!(stat_graph.contains("a.txt"), "{stat_graph}");
     assert!(stat_graph.contains("b.txt"), "{stat_graph}");
 
     // 3. `--reverse` prints oldest-first in both `--no-graph` and graph modes.
-    let rev_no_graph = lines(&ok(sor.run([
+    let rev_no_graph = lines(&ok(ord.run([
         "log",
         "--no-graph",
         "--reverse",
@@ -1456,32 +1456,32 @@ fn log_stat_name_status_reverse_and_new_revsets_work_in_graph_and_no_graph() {
         "expected @ delete a last in --reverse, got: {rev_no_graph:?}"
     );
 
-    let rev_graph = text(&ok(sor.run(["log", "--reverse", "--name-status"])));
+    let rev_graph = text(&ok(ord.run(["log", "--reverse", "--name-status"])));
     let root_pos = rev_graph.find("root rev").unwrap();
     let merge_pos = rev_graph.find("merge feat").unwrap();
     let del_pos = rev_graph.find("delete a").unwrap();
     assert!(root_pos < merge_pos && merge_pos < del_pos, "{rev_graph}");
 
     // 4. New revset predicates work in `ord log -r`: `@-^2`, `merges()`, `agent(run1)`, `mine()`.
-    let second_parent = lines(&ok(sor.run(["log", "--no-graph", "-r", "@-^2"])));
+    let second_parent = lines(&ok(ord.run(["log", "--no-graph", "-r", "@-^2"])));
     assert_eq!(second_parent.len(), 2, "{second_parent:?}");
     assert!(second_parent[0].ends_with("  agent feat"));
     assert!(second_parent[1].ends_with("  root rev"));
 
-    let merges_only = lines(&ok(sor.run(["log", "--no-graph", "-r", "merges()"])));
+    let merges_only = lines(&ok(ord.run(["log", "--no-graph", "-r", "merges()"])));
     assert_eq!(merges_only.len(), 1, "{merges_only:?}");
     assert!(merges_only[0].ends_with("  merge feat"));
 
-    let agent_only = lines(&ok(sor.run(["log", "--no-graph", "-r", "agent(run1)"])));
+    let agent_only = lines(&ok(ord.run(["log", "--no-graph", "-r", "agent(run1)"])));
     assert_eq!(agent_only.len(), 1, "{agent_only:?}");
     assert!(agent_only[0].ends_with("  agent feat"));
 
-    let mine_only = lines(&ok(sor.run(["log", "--no-graph", "-r", "mine()"])));
+    let mine_only = lines(&ok(ord.run(["log", "--no-graph", "-r", "mine()"])));
     assert_eq!(mine_only.len(), 4, "{mine_only:?}");
     assert!(!mine_only.iter().any(|l| l.contains("agent feat")));
 
     // Read-only guarantee: `.sor` is completely untouched.
-    assert_eq!(listing(&sor.work().join(".sor")), before);
+    assert_eq!(listing(&ord.work().join(".sor")), before);
 }
 
 #[test]
@@ -1511,15 +1511,15 @@ fn log_ops_filters_by_type_author_time_reverse_and_rejects_revision_only_flags()
         None,
     );
 
-    let sor = b.finish();
+    let ord = b.finish();
 
     // Filter by `--op-type`.
-    let rebase_ops = lines(&ok(sor.run(["log", "--ops", "--op-type", "rebase"])));
+    let rebase_ops = lines(&ok(ord.run(["log", "--ops", "--op-type", "rebase"])));
     assert_eq!(rebase_ops.len(), 1, "{rebase_ops:?}");
     assert!(rebase_ops[0].contains("rebase"), "{rebase_ops:?}");
 
     // Filter by `--author`.
-    let agent_ops = lines(&ok(sor.run(["log", "--ops", "--author", "worker-1"])));
+    let agent_ops = lines(&ok(ord.run(["log", "--ops", "--author", "worker-1"])));
     assert_eq!(agent_ops.len(), 1, "{agent_ops:?}");
     assert!(
         agent_ops[0].contains("agent 22222222 worker-1"),
@@ -1527,19 +1527,19 @@ fn log_ops_filters_by_type_author_time_reverse_and_rejects_revision_only_flags()
     );
 
     // `--reverse` reverses operation log order (oldest first).
-    let normal_ops = lines(&ok(sor.run(["log", "--ops"])));
-    let reversed_ops = lines(&ok(sor.run(["log", "--ops", "--reverse"])));
+    let normal_ops = lines(&ok(ord.run(["log", "--ops"])));
+    let reversed_ops = lines(&ok(ord.run(["log", "--ops", "--reverse"])));
     assert_eq!(normal_ops.len(), 3, "{normal_ops:?}");
     assert_eq!(reversed_ops.len(), 3, "{reversed_ops:?}");
     assert_eq!(normal_ops[0], reversed_ops[2]);
     assert_eq!(normal_ops[2], reversed_ops[0]);
 
     // `--since` and `--until` filter by operation client timestamp.
-    let all_since_past = lines(&ok(sor.run(["log", "--ops", "--since", "2000-01-01"])));
+    let all_since_past = lines(&ok(ord.run(["log", "--ops", "--since", "2000-01-01"])));
     assert_eq!(all_since_past.len(), 3, "{all_since_past:?}");
-    let none_until_past = lines(&ok(sor.run(["log", "--ops", "--until", "2000-01-01"])));
+    let none_until_past = lines(&ok(ord.run(["log", "--ops", "--until", "2000-01-01"])));
     assert!(none_until_past.is_empty(), "{none_until_past:?}");
-    let none_since_future = lines(&ok(sor.run(["log", "--ops", "--since", "2099-01-01"])));
+    let none_since_future = lines(&ok(ord.run(["log", "--ops", "--since", "2099-01-01"])));
     assert!(none_since_future.is_empty(), "{none_since_future:?}");
 
     // Revision-only flags are still rejected when `--ops` is set.
@@ -1552,7 +1552,7 @@ fn log_ops_filters_by_type_author_time_reverse_and_rejects_revision_only_flags()
         vec!["log", "--ops", "--grep", "init"],
         vec!["log", "--ops", "a.txt"],
     ] {
-        let out = sor.run(&bad_args);
+        let out = ord.run(&bad_args);
         assert!(
             !out.status.success(),
             "expected failure for {bad_args:?}, got success"
