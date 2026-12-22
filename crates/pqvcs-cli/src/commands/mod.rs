@@ -3,6 +3,8 @@
 
 pub mod agent;
 pub mod config;
+pub mod diff;
+pub(crate) mod diff_engine;
 pub mod duplicate;
 pub mod file;
 pub(crate) mod file_diff;
@@ -24,6 +26,7 @@ pub mod rebase;
 pub mod resolve;
 pub mod restore;
 pub mod save;
+pub mod show;
 pub mod status;
 pub(crate) mod tree_path;
 pub mod undo;

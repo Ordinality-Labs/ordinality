@@ -16,6 +16,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::diff_engine::text_line_stats;
 use super::RunContext;
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
@@ -151,6 +152,12 @@ fn render_status(
         &mut out,
         &format!("working copy: {}", change_prefix(&change.id)),
     );
+    if !change.description.is_empty() {
+        line(
+            &mut out,
+            &format!("description: {}", escape(&change.description)),
+        );
+    }
     line(
         &mut out,
         &match parent_revision {
@@ -168,6 +175,7 @@ fn render_status(
         for change in &changes {
             line(&mut out, &change.render());
         }
+        line(&mut out, &render_change_summary(&changes));
     }
     if !conflicts.is_empty() {
         line(&mut out, "conflicts:");
@@ -501,6 +509,9 @@ enum PathChangeKind {
 struct PathChange {
     path: Vec<u8>,
     kind: PathChangeKind,
+    /// Line `(insertions, deletions)` for text file changes, or `None` for
+    /// binary, non-file, or line-endings-only changes.
+    line_stats: Option<(usize, usize)>,
 }
 
 impl PathChange {
@@ -509,7 +520,10 @@ impl PathChange {
         match self.kind {
             PathChangeKind::Added => format!("  added {path}"),
             PathChangeKind::Modified { line_endings } => match line_endings {
-                LineEndings::No => format!("  modified {path}"),
+                LineEndings::No => match self.line_stats {
+                    Some((ins, del)) => format!("  modified {path} (+{ins}/-{del})"),
+                    None => format!("  modified {path}"),
+                },
                 LineEndings::Only => format!("  modified {path} (line endings only)"),
                 LineEndings::GitIgnoresOnly => {
                     format!("  modified {path} (line endings only (Git sees no change))")
@@ -523,6 +537,75 @@ impl PathChange {
             ),
         }
     }
+}
+
+fn render_change_summary(changes: &[PathChange]) -> String {
+    let mut added = 0usize;
+    let mut modified = 0usize;
+    let mut deleted = 0usize;
+    let mut kind_changed = 0usize;
+    let mut total_ins = 0usize;
+    let mut total_del = 0usize;
+    let mut has_text_stats = false;
+
+    for change in changes {
+        match change.kind {
+            PathChangeKind::Added => added = added.saturating_add(1),
+            PathChangeKind::Modified { .. } => modified = modified.saturating_add(1),
+            PathChangeKind::Deleted => deleted = deleted.saturating_add(1),
+            PathChangeKind::KindChanged { .. } => kind_changed = kind_changed.saturating_add(1),
+        }
+        if let Some((ins, del)) = change.line_stats {
+            has_text_stats = true;
+            total_ins = total_ins.saturating_add(ins);
+            total_del = total_del.saturating_add(del);
+        }
+    }
+
+    let mut parts = Vec::new();
+    if added > 0 {
+        parts.push(format!("{added} added"));
+    }
+    if modified > 0 {
+        parts.push(format!("{modified} modified"));
+    }
+    if deleted > 0 {
+        parts.push(format!("{deleted} deleted"));
+    }
+    if kind_changed > 0 {
+        parts.push(format!("{kind_changed} kind changed"));
+    }
+
+    if has_text_stats {
+        format!("summary: {} (+{total_ins}/-{total_del})", parts.join(", "))
+    } else {
+        format!("summary: {}", parts.join(", "))
+    }
+}
+
+fn entry_line_stats(
+    repo: &Repo,
+    before: Option<&Entry>,
+    after: Option<&Entry>,
+) -> Option<(usize, usize)> {
+    let file_kind = |kind| matches!(kind, EntryKind::File | EntryKind::Executable);
+    if !before.is_none_or(|e| file_kind(e.kind)) || !after.is_none_or(|e| file_kind(e.kind)) {
+        return None;
+    }
+    if let (Some(o), Some(n)) = (before, after) {
+        if o.target == n.target {
+            return None;
+        }
+    }
+    let old_bytes = match before {
+        Some(e) => read_file(repo.store(), &e.target).ok()?,
+        None => Vec::new(),
+    };
+    let new_bytes = match after {
+        Some(e) => read_file(repo.store(), &e.target).ok()?,
+        None => Vec::new(),
+    };
+    text_line_stats(&old_bytes, &new_bytes)
 }
 
 fn changed_paths(
@@ -549,7 +632,17 @@ fn changed_paths(
             _ => None,
         };
         if let Some(kind) = kind {
-            out.push(PathChange { path, kind });
+            let line_stats = match kind {
+                PathChangeKind::Modified {
+                    line_endings: LineEndings::Only | LineEndings::GitIgnoresOnly,
+                } => None,
+                _ => entry_line_stats(repo, before, after),
+            };
+            out.push(PathChange {
+                path,
+                kind,
+                line_stats,
+            });
         }
     }
     out
@@ -779,7 +872,7 @@ mod tests {
         );
         assert_eq!(
             modification_render(&f.repo, b"a\nx", b"a\r\ny", AutoCrlf::True),
-            "  modified a.txt"
+            "  modified a.txt (+1/-1)"
         );
     }
 

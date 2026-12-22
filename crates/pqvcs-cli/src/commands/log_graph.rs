@@ -20,6 +20,8 @@ pub(crate) struct GraphNode {
     pub is_working_copy: bool,
     /// Formatted revision metadata line (without leading graph prefix).
     pub row: String,
+    /// Optional multi-line stat or patch lines rendered beneath `row`.
+    pub body: Vec<String>,
 }
 
 /// Renders `nodes` (in topological order, children before parents) with an
@@ -54,6 +56,16 @@ pub(crate) fn render(nodes: &[GraphNode]) -> String {
         let _ = writeln!(out, "{prefix}{}", node.row);
 
         if is_last {
+            if !node.body.is_empty() {
+                let pad = "  ".repeat(lanes.len());
+                for body_line in &node.body {
+                    if body_line.is_empty() {
+                        let _ = writeln!(out);
+                    } else {
+                        let _ = writeln!(out, "{pad}{body_line}");
+                    }
+                }
+            }
             break;
         }
 
@@ -119,6 +131,22 @@ pub(crate) fn render(nodes: &[GraphNode]) -> String {
                     }
                 }
                 collapse_duplicates(&mut out, &mut lanes, first_parent);
+            }
+        }
+
+        if !node.body.is_empty() {
+            let cont_prefix = if lanes.is_empty() {
+                "  ".to_owned()
+            } else {
+                "| ".repeat(lanes.len())
+            };
+            let trimmed_cont = cont_prefix.trim_end();
+            for body_line in &node.body {
+                if body_line.is_empty() {
+                    let _ = writeln!(out, "{trimmed_cont}");
+                } else {
+                    let _ = writeln!(out, "{cont_prefix}{body_line}");
+                }
             }
         }
     }
@@ -229,6 +257,23 @@ mod tests {
             parents: parents.iter().map(|p| id(p)).collect(),
             is_working_copy: wc,
             row: label.to_owned(),
+            body: Vec::new(),
+        }
+    }
+
+    fn node_with_body(
+        name: &[u8],
+        parents: &[&[u8]],
+        wc: bool,
+        label: &str,
+        body: &[&str],
+    ) -> GraphNode {
+        GraphNode {
+            id: id(name),
+            parents: parents.iter().map(|p| id(p)).collect(),
+            is_working_copy: wc,
+            row: label.to_owned(),
+            body: body.iter().map(|line| (*line).to_owned()).collect(),
         }
     }
 
@@ -292,5 +337,27 @@ o root
     #[test]
     fn empty_input_renders_empty_string() {
         assert_eq!(render(&[]), "");
+    }
+
+    #[test]
+    fn body_lines_align_with_active_lanes_in_linear_and_merge_graphs() {
+        let out = render(&[
+            node_with_body(b"m", &[b"a", b"b"], true, "merge", &["a.txt | 1 +"]),
+            node_with_body(b"b", &[b"r0"], false, "branch", &["b.txt | 1 +"]),
+            node(b"a", &[b"r0"], false, "main"),
+            node_with_body(b"r0", &[], false, "root", &["init.txt | 1 +"]),
+        ]);
+        let expected = "\
+@ merge
+|\\
+| | a.txt | 1 +
+| o branch
+| | b.txt | 1 +
+o | main
+|/
+o root
+  init.txt | 1 +
+";
+        assert_eq!(out, expected);
     }
 }

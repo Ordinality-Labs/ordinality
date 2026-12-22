@@ -38,6 +38,9 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
+use super::diff_engine::{
+    diff_trees_with_cache, join_names, render_patch, render_stat, DEFAULT_CONTEXT,
+};
 use super::log_graph::{self, GraphNode};
 use super::tree_path::{self, TreeEntry};
 use super::RunContext;
@@ -48,6 +51,7 @@ use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset::{self, RevsetContext};
+use crate::wc::tree::TreeCache;
 
 /// Hex digits of a Revision, Op_ID or Key_ID prefix. Longer than the shortest
 /// prefix `ord` accepts (Requirements 11.6, 12.3), so a shown prefix resolves.
@@ -88,6 +92,12 @@ pub struct LogArgs {
     /// Show only revisions whose signer or Git author contains TEXT.
     #[arg(long, value_name = "TEXT", conflicts_with = "ops")]
     pub author: Option<String>,
+    /// Show unified diff patch for each revision.
+    #[arg(short = 'p', long = "patch", conflicts_with = "ops")]
+    pub patch: bool,
+    /// Show diffstat summary for each revision.
+    #[arg(long = "stat", conflicts_with = "ops")]
+    pub stat: bool,
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
@@ -116,6 +126,8 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             no_graph: args.no_graph,
             grep: args.grep.as_deref(),
             author: args.author.as_deref(),
+            patch: args.patch,
+            stat: args.stat,
             paths: &paths,
         };
         listing.revisions(&query)?
@@ -130,6 +142,8 @@ struct RevisionQuery<'a> {
     no_graph: bool,
     grep: Option<&'a str>,
     author: Option<&'a str>,
+    patch: bool,
+    stat: bool,
     paths: &'a [Vec<Vec<u8>>],
 }
 
@@ -479,10 +493,13 @@ impl<'a> Listing<'a> {
         );
         ordered.truncate(query.limit);
 
+        let path_filters: Vec<Vec<u8>> = query.paths.iter().map(|p| join_names(p)).collect();
+        let mut tree_cache = (query.patch || query.stat).then(|| TreeCache::new(self.repo.store()));
+
         if query.no_graph {
             let mut out = String::new();
             for id in &ordered {
-                let Some(change) = changes.get(id) else {
+                let Some(change) = changes.get(id).cloned() else {
                     continue;
                 };
                 let marker = if working_copy.as_ref() == Some(id) {
@@ -490,8 +507,25 @@ impl<'a> Listing<'a> {
                 } else {
                     ' '
                 };
-                let row = self.revision_row(id, change);
+                let row = self.revision_row(id, &change);
                 let _ = writeln!(out, "{marker} {row}");
+                if let Some(cache) = tree_cache.as_mut() {
+                    let body = self.revision_diff_body(
+                        &change,
+                        &mut changes,
+                        cache,
+                        &path_filters,
+                        query.stat,
+                        query.patch,
+                    )?;
+                    for body_line in body {
+                        if body_line.is_empty() {
+                            let _ = writeln!(out);
+                        } else {
+                            let _ = writeln!(out, "  {body_line}");
+                        }
+                    }
+                }
             }
             return Ok(out);
         }
@@ -509,22 +543,35 @@ impl<'a> Listing<'a> {
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         let mut nodes = Vec::with_capacity(ordered.len());
         for id in &ordered {
-            let Some(change) = changes.get(id) else {
+            let Some(change) = changes.get(id).cloned() else {
                 continue;
             };
             let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
-            let row = self.revision_row_with_branches(id, change, branches);
+            let row = self.revision_row_with_branches(id, &change, branches);
             let parents = effective_parents.get(id).map_or_else(Vec::new, |ps| {
                 ps.iter()
                     .filter(|p| displayed_set.contains(*p))
                     .cloned()
                     .collect()
             });
+            let body = if let Some(cache) = tree_cache.as_mut() {
+                self.revision_diff_body(
+                    &change,
+                    &mut changes,
+                    cache,
+                    &path_filters,
+                    query.stat,
+                    query.patch,
+                )?
+            } else {
+                Vec::new()
+            };
             nodes.push(GraphNode {
                 id: id.clone(),
                 parents,
                 is_working_copy: working_copy.as_ref() == Some(id),
                 row,
+                body,
             });
         }
         Ok(log_graph::render(&nodes))
@@ -678,6 +725,67 @@ impl<'a> Listing<'a> {
     pub(crate) fn change(&self, id: &ObjectId) -> Result<Change, CliError> {
         let bytes = self.repo.store().get(id)?;
         Ok(Change::decode(&bytes).map_err(KernelError::from)?)
+    }
+
+    /// The mapped Git commit ID for `id`, if any.
+    pub(crate) fn git_for_revision(&self, id: &ObjectId) -> Option<&pqvcs_kernel::git::GitId> {
+        self.mapping.git_for_revision(id)
+    }
+
+    /// Observed Git author and committer claims for `id`, if any.
+    pub(crate) fn observed_identity(&self, id: &ObjectId) -> Option<(Vec<u8>, Vec<u8>)> {
+        self.observed
+            .get(id)
+            .map(|identity| (identity.author.clone(), identity.committer.clone()))
+    }
+
+    /// Renders optional `--stat` and/or `-p` body lines for one revision.
+    fn revision_diff_body(
+        &self,
+        change: &Change,
+        changes: &mut HashMap<ObjectId, Change>,
+        cache: &mut TreeCache<'_>,
+        path_filters: &[Vec<u8>],
+        show_stat: bool,
+        show_patch: bool,
+    ) -> Result<Vec<String>, CliError> {
+        let parent_tree = match change.parents.first() {
+            Some(parent_id) => {
+                if let Some(parent_change) = changes.get(parent_id) {
+                    Some(parent_change.tree.clone())
+                } else {
+                    let parent_change = self.change(parent_id)?;
+                    let tree = parent_change.tree.clone();
+                    changes.insert(parent_id.clone(), parent_change);
+                    Some(tree)
+                }
+            }
+            None => None,
+        };
+        let report = diff_trees_with_cache(
+            self.repo.store(),
+            cache,
+            parent_tree.as_ref(),
+            &change.tree,
+            path_filters,
+            DEFAULT_CONTEXT,
+        )?;
+        if report.files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut lines = Vec::new();
+        if show_stat {
+            let stat = render_stat(&report);
+            lines.extend(stat.lines().map(str::to_owned));
+        }
+        if show_patch {
+            if !lines.is_empty() {
+                lines.push(String::new());
+            }
+            let patch = render_patch(&report);
+            lines.extend(patch.lines().map(str::to_owned));
+        }
+        Ok(lines)
     }
 }
 
@@ -1186,6 +1294,8 @@ mod git_tests {
                 no_graph: true,
                 grep: None,
                 author: None,
+                patch: false,
+                stat: false,
                 paths: &[],
             })
             .unwrap();
@@ -1200,6 +1310,8 @@ mod git_tests {
                 no_graph: true,
                 grep: None,
                 author: Some("bad@example.invalid"),
+                patch: false,
+                stat: false,
                 paths: &[],
             })
             .unwrap();
@@ -1214,6 +1326,8 @@ mod git_tests {
                 no_graph: true,
                 grep: None,
                 author: None,
+                patch: false,
+                stat: false,
                 paths: &[],
             })
             .unwrap();

@@ -5,7 +5,7 @@
 //! pairs for lines unchanged between `parent` and `child`.
 
 /// Maximum Myers edit distance before falling back to prefix/suffix matching.
-const MAX_EDIT_DISTANCE: usize = 4_096;
+pub(crate) const MAX_EDIT_DISTANCE: usize = 4_096;
 
 /// Returns sorted `(parent_idx, child_idx)` pairs of matching lines between
 /// `parent` and `child`.

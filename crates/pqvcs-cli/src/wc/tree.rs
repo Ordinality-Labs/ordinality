@@ -461,16 +461,37 @@ impl<'a> TreeCache<'a> {
         old_root: &ObjectId,
         new_root: &ObjectId,
     ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
+        self.diff_trees_optional_old(Some(old_root), new_root)
+    }
+
+    /// Structurally diffs an optional old root tree (treating `None` as an
+    /// empty tree without writing to the store) against `new_root` under
+    /// [`EmptyDirs::Keep`] semantics.
+    pub(crate) fn diff_trees_optional_old(
+        &mut self,
+        old_root: Option<&ObjectId>,
+        new_root: &ObjectId,
+    ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
         let mut out = BTreeMap::new();
-        if old_root == new_root {
+        if old_root == Some(new_root) {
             return Ok(out);
         }
-        let old = self.load(old_root)?;
         let new = self.load(new_root)?;
         let budget = TreeBudget::default();
-        self.diff_trees_at(&old, &new, b"", 0, &budget, &mut |path, diff| {
-            out.insert(path, diff);
-        })?;
+        match old_root {
+            Some(old_id) => {
+                let old = self.load(old_id)?;
+                self.diff_trees_at(&old, &new, b"", 0, &budget, &mut |path, diff| {
+                    out.insert(path, diff);
+                })?;
+            }
+            None => {
+                let empty = Tree::empty();
+                self.diff_trees_at(&empty, &new, b"", 0, &budget, &mut |path, diff| {
+                    out.insert(path, diff);
+                })?;
+            }
+        }
         Ok(out)
     }
 

@@ -16,6 +16,10 @@ fn usage_errors_exit_2() {
         &["agent", "--name", "a"],
         &["log", "--ops", "-r", "main"],
         &["log", "--ops", "a.txt"],
+        &["log", "--ops", "-p"],
+        &["log", "--ops", "--stat"],
+        &["diff", "-r", "@", "--from", "@-"],
+        &["diff", "--stat", "--name-only"],
         &["who", "-r", "main"],
         &["who", "-n", "1"],
     ] {
@@ -29,6 +33,8 @@ fn commands_outside_a_repository_exit_1() {
     let sor = Sor::new("no-repo");
     for args in [
         &["status"][..],
+        &["diff"],
+        &["show"],
         &["save", "-m", "x", "--allow-empty"],
         &["restore", "--from", "@-", "a"],
         &["undo"],
