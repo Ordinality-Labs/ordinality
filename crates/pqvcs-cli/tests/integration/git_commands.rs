@@ -49,7 +49,7 @@ fn op_count(sor: &Sor) -> usize {
 
 #[test]
 fn restore_refuses_during_git_operation_unless_forced() {
-    let sor = Sor::new("git-restore-in-progress");
+    let sor = Sor::shared("git-restore-in-progress");
     colocated_with_save(&sor);
     merge_in_progress(&sor);
     let before = op_count(&sor);
@@ -63,7 +63,7 @@ fn restore_refuses_during_git_operation_unless_forced() {
 
 #[test]
 fn undo_refuses_during_git_operation_unless_forced() {
-    let sor = Sor::new("git-undo-in-progress");
+    let sor = Sor::shared("git-undo-in-progress");
     colocated_with_save(&sor);
     merge_in_progress(&sor);
     let before = op_count(&sor);
@@ -77,7 +77,7 @@ fn undo_refuses_during_git_operation_unless_forced() {
 
 #[test]
 fn undo_run_refuses_during_git_operation_unless_forced() {
-    let sor = Sor::new("git-undo-run-in-progress");
+    let sor = Sor::shared("git-undo-run-in-progress");
     colocated_with_save(&sor);
     merge_in_progress(&sor);
     let before = op_count(&sor);
@@ -93,7 +93,7 @@ fn undo_run_refuses_during_git_operation_unless_forced() {
 
 #[test]
 fn undo_in_a_noncolocated_repository_ignores_git_markers() {
-    let sor = Sor::new("git-undo-no-git");
+    let sor = Sor::shared("git-undo-no-git");
     init_git(&sor, "false");
     ok(sor_command(&sor, &["init", "--no-git"]));
     assert!(!sor.work().join(".sor/git/config").exists());
@@ -146,7 +146,7 @@ fn add_attached_topic_sync_point(sor: &Sor, first_git: GitId) {
 
 #[test]
 fn save_moves_the_attached_sync_point_branch_instead_of_main() {
-    let sor = Sor::new("git-save-attached-branch");
+    let sor = Sor::shared("git-save-attached-branch");
     colocated_with_save(&sor);
     let first = git_ok(&sor, &["rev-parse", "HEAD"]);
     git_ok(&sor, &["branch", "topic"]);
@@ -209,7 +209,7 @@ fn agent_end_snapshot_child_helper() {
 
 #[test]
 fn colocated_agent_run_finalizes_and_preserves_child_status() {
-    let sor = Sor::new("git-agent-finalizes");
+    let sor = Sor::shared("git-agent-finalizes");
     ok(sor_command(&sor, &["init"]));
 
     let out = idle_agent_command(&sor, "7").output().unwrap();
@@ -268,7 +268,7 @@ fn agent_git_commit_child_helper() {
 
 #[test]
 fn colocated_agent_git_commits_are_imported_as_the_agent_key() {
-    let sor = Sor::new("git-agent-import-warning");
+    let sor = Sor::shared("git-agent-import-warning");
     ok(sor_command(&sor, &["init"]));
 
     let out = agent_command_for_helper(&sor, "git_commands::agent_git_commit_child_helper", "0")
@@ -342,7 +342,7 @@ fn agent_child_helper() {
 
 #[test]
 fn agent_imports_git_work_inside_and_at_end_as_the_agent_key() {
-    let sor = Sor::new("git-agent-import");
+    let sor = Sor::shared("git-agent-import");
     ok(sor_command(&sor, &["init"]));
     let helper = std::env::current_exe().unwrap();
     let mut args: Vec<OsString> = ["agent", "--name", "git import", "--hours", "1", "--"]
@@ -394,7 +394,7 @@ fn status_rejects_leading_hyphen_symbolic_head_in_reftable_repo() {
         return;
     }
 
-    let sor = Sor::new("git-status-reftable-leading-hyphen");
+    let sor = Sor::shared("git-status-reftable-leading-hyphen");
     git_ok(
         &sor,
         &[
