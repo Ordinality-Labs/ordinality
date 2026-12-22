@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-use crate::common::git::{git, isolate_git, RepoTemplate};
+use crate::common::git::{git, isolate_git, sor_ok, RepoTemplate};
 use crate::common::{self, checked_args, Sor};
 use pqvcs_cli::git::{colocate, mapping, sync};
 use pqvcs_cli::keys::device_signer;
@@ -81,13 +81,6 @@ fn isolate_process_environment(sor: &Sor) -> EnvGuard {
 
 fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
     checked_args(git(sor, args), args)
-}
-
-fn sor_ok(sor: &Sor, args: &[&str]) {
-    let mut command = sor.command(args);
-    isolate_git(&mut command, sor);
-    command.env_remove("ORD_GIT");
-    checked_args(command.output().unwrap(), args);
 }
 
 /// Runs a ord command while colocation is configured but Git is temporarily

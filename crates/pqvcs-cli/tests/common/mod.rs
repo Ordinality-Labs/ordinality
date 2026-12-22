@@ -17,8 +17,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pqvcs_cli::ops::OpIndex;
+use pqvcs_cli::keys::{device_signer, Signer};
+use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::wc::scan::snapshot_with;
+use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::crypto::Profile;
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::HashAlgorithm;
+use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_keystore::KeyStore;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -272,6 +282,114 @@ pub fn assert_checked_action(output: &Output, action: &str) {
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// Asserts that `out` exited with code 0 and returns `out`.
+pub fn ok_output(out: Output) -> Output {
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+/// Asserts that `out` exited with code 0 for `command`, reporting stdout and stderr on failure.
+pub fn run_ok(out: Output, command: &str) {
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{command} failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Opens the isolated file [`KeyStore`] for `sor`, ensuring Unix `0o700` permissions.
+pub fn key_store(sor: &Sor) -> KeyStore {
+    let dir = sor.key_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    KeyStore::file(dir)
+}
+
+fn init_repo_inner(sor: &Sor, take_snapshot: bool) {
+    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let keys = key_store(sor);
+    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+    let tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
+    let change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: Vec::new(),
+        predecessors: Vec::new(),
+        tree,
+        description: Vec::new(),
+        time: SystemClock.now(),
+    };
+    let revision = repo.store().put(&change.encode().unwrap()).unwrap();
+    let view = View::new(revision.clone(), Vec::new()).unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::INIT,
+        &view,
+        std::slice::from_ref(&revision),
+        None,
+    )
+    .unwrap();
+    if take_snapshot {
+        snapshot_with(&repo, &mut idx, &signer, &[]).unwrap();
+    }
+    drop(idx);
+    drop(repo);
+}
+
+/// Initializes a repository in `sor.work()` and records its `INIT` Operation.
+pub fn init_repo(sor: &Sor) {
+    init_repo_inner(sor, false);
+}
+
+/// Initializes a repository in `sor.work()`, records its `INIT` Operation, and
+/// takes an initial snapshot.
+pub fn init_repo_with_snapshot(sor: &Sor) {
+    init_repo_inner(sor, true);
+}
+
+/// Opens the repository under a write lock with its [`OpIndex`] and device
+/// [`Signer`], passing all three to `f`.
+pub fn with_write_repo<T>(sor: &Sor, f: impl FnOnce(&Repo, &mut OpIndex, &Signer) -> T) -> T {
+    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let keys = key_store(sor);
+    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+    f(&repo, &mut idx, &signer)
+}
+
+/// Writes `bytes` to `sor.work().join(name)`, creating any missing parent directories.
+pub fn write_work(sor: &Sor, name: &str, bytes: &[u8]) {
+    let path = sor.work().join(name);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// Toggles `case_insensitive` in `sor.work()/.sor/config`.
+pub fn set_case_insensitive(sor: &Sor, ci: bool) {
+    let path = sor.work().join(".sor/config");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let updated = if ci {
+        text.replace("case_insensitive = false", "case_insensitive = true")
+    } else {
+        text.replace("case_insensitive = true", "case_insensitive = false")
+    };
+    std::fs::write(path, updated).unwrap();
 }
 
 /// Joins a byte-slice directory `prefix` and entry `name` with `/`.

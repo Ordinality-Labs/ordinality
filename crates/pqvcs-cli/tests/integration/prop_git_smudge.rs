@@ -14,14 +14,14 @@ use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{GitCommitRecord, GitId, GitSyncRecord, ObjectFormat, Origin};
+use pqvcs_kernel::git::{GitCommitRecord, GitId, ObjectFormat, Origin};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry};
-use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
 use crate::common::fixture::copy_dir;
+use crate::common::git::{sync_records, AutoCrlfSpec, EolSpec};
 use crate::common::{self, checked_action, join, Sor};
 use crate::git_common::{
     append_git_config, init_git, init_git_on_branch, isolate_git, RepoTemplate,
@@ -92,40 +92,6 @@ impl AttrKind {
 
     fn uses_filter(self) -> bool {
         matches!(self, Self::Filter | Self::FilterAuto)
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum AutoCrlfSpec {
-    False,
-    True,
-    Input,
-}
-
-impl AutoCrlfSpec {
-    fn git(self) -> &'static str {
-        match self {
-            Self::False => "false",
-            Self::True => "true",
-            Self::Input => "input",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum EolSpec {
-    Native,
-    Lf,
-    Crlf,
-}
-
-impl EolSpec {
-    fn git(self) -> &'static str {
-        match self {
-            Self::Native => "native",
-            Self::Lf => "lf",
-            Self::Crlf => "crlf",
-        }
     }
 }
 
@@ -545,25 +511,6 @@ fn flat_tree(repo: &Repo, change: &Change) -> SorEntries {
     let mut flat = BTreeMap::new();
     flatten_tree(repo, &change.tree, b"", &mut flat);
     flat
-}
-
-fn sync_records<'a>(
-    repo: &'a Repo,
-    index: &'a OpIndex,
-) -> impl Iterator<Item = GitSyncRecord> + 'a {
-    index
-        .ops()
-        .iter()
-        .zip(index.records())
-        .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
-        .map(move |(_, stored)| {
-            let op = stored
-                .to_signed::<LocalOperationRecord>()
-                .unwrap()
-                .decode_record()
-                .unwrap();
-            load(repo, &op.outputs[1])
-        })
 }
 
 fn imported_record(repo: &Repo, idx: &OpIndex, wanted: &GitId) -> Option<GitCommitRecord> {
