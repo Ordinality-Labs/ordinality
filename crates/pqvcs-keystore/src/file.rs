@@ -54,7 +54,7 @@ use zeroize::Zeroizing;
 use crate::error::KeyStoreError;
 
 /// Which half of a directory synchronization fails in a test.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DirSyncFault {
     /// Opening the directory fails.
@@ -63,7 +63,7 @@ pub(crate) enum DirSyncFault {
     Flush,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod dir_sync_faults {
     use super::DirSyncFault;
     use std::cell::RefCell;
@@ -79,7 +79,6 @@ mod dir_sync_faults {
         FAULTS.with(|faults| faults.borrow_mut().push_back((dir, fault)));
     }
 
-    #[cfg(unix)]
     pub(super) fn take(dir: &std::path::Path) -> Option<DirSyncFault> {
         FAULTS.with(|faults| {
             let mut faults = faults.borrow_mut();
@@ -93,7 +92,7 @@ mod dir_sync_faults {
 /// synchronization of exactly `dir` on this thread fails at the selected
 /// point. These are simulated operating-system failures in disposable
 /// fixtures, not physical power-loss evidence.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn fail_next_dir_sync_for_test(dir: impl Into<PathBuf>, fault: DirSyncFault) {
     dir_sync_faults::push(dir.into(), fault);
 }
@@ -413,7 +412,10 @@ impl KeyStore {
     /// no-replace publish path on caller-supplied paths. `Ok(())` discards
     /// whether the entry was created or already existed; tests use it for
     /// failure mapping.
-    #[cfg(test)]
+    #[cfg(all(
+        test,
+        any(target_os = "linux", target_os = "android", target_vendor = "apple")
+    ))]
     pub(crate) fn publish_no_replace_error_for_test(
         &self,
         entry: &str,

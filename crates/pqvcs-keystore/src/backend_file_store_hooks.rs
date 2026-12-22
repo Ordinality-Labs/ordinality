@@ -11,7 +11,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pqvcs_kernel::crypto::{default_composite_algorithm, Profile};
 
 use crate::file::unsupported_rename_error_for_test;
-#[cfg(unix)]
+#[cfg(all(
+    unix,
+    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+))]
 use crate::file::{fail_next_dir_sync_for_test, DirSyncFault};
 use crate::{device_entry_name, Created, KeyStore, KeyStoreError};
 
