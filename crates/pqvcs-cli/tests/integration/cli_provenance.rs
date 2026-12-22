@@ -16,8 +16,8 @@ use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScop
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use crate::cli_git_colocate::{git_ok, ok, sor_command};
-use crate::common::Sor;
+use crate::cli_git_colocate::{git_ok, ok, ord_command};
+use crate::common::OrdHarness;
 use crate::git_common::init_git;
 
 fn stdout(output: &Output) -> String {
@@ -28,7 +28,7 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn key_store(sor: &Sor) -> KeyStore {
+fn key_store(sor: &OrdHarness) -> KeyStore {
     let dir = sor.key_dir();
     #[cfg(unix)]
     {
@@ -75,7 +75,7 @@ fn agent_signer(repo: &Repo, device: &Signer, run: [u8; 16], workload: &[u8]) ->
 /// Records one saved agent revision modifying `file_name` with `content` and
 /// `message` inside a complete `RUN_START` .. `RUN_END` agent run.
 fn record_agent_save(
-    sor: &Sor,
+    sor: &OrdHarness,
     run: [u8; 16],
     workload: &[u8],
     file_name: &str,
@@ -137,7 +137,7 @@ fn record_agent_save(
 
 #[test]
 fn provenance_summarizes_human_and_agent_revisions_in_text_markdown_and_json() {
-    let sor = Sor::new("provenance-range");
+    let sor = OrdHarness::new("provenance-range");
     let _ = key_store(&sor);
     let init = sor.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
@@ -259,7 +259,7 @@ fn provenance_summarizes_human_and_agent_revisions_in_text_markdown_and_json() {
 
 #[test]
 fn provenance_fails_on_tampered_operation_log() {
-    let sor = Sor::new("provenance-tampered");
+    let sor = OrdHarness::new("provenance-tampered");
     let _ = key_store(&sor);
     let init = sor.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
@@ -298,10 +298,10 @@ fn provenance_fails_on_tampered_operation_log() {
 
 #[test]
 fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
-    let sor = Sor::new("git-trailers");
+    let sor = OrdHarness::new("git-trailers");
     let _ = key_store(&sor);
     init_git(&sor, "false");
-    ok(sor_command(&sor, &["init"]));
+    ok(ord_command(&sor, &["init"]));
 
     // Default config keeps git_provenance_trailers = false.
     let default_get = sor.run(["config", "get", "git_provenance_trailers"]);
@@ -315,7 +315,7 @@ fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
 
     // Export a commit with trailers disabled: no Ord-Signer or Ord-Agent-Run lines.
     fs::write(sor.work().join("plain.txt"), b"plain\n").unwrap();
-    ok(sor_command(&sor, &["save", "-m", "plain human commit"]));
+    ok(ord_command(&sor, &["save", "-m", "plain human commit"]));
     let plain_msg = String::from_utf8(git_ok(&sor, &["log", "-1", "--format=%B"])).unwrap();
     assert_eq!(plain_msg, "plain human commit\n");
     assert!(!plain_msg.contains("Ord-Signer:"));
@@ -335,7 +335,7 @@ fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
 
     // Human commit exported with trailers enabled includes Ord-Signer.
     fs::write(sor.work().join("signed.txt"), b"signed\n").unwrap();
-    ok(sor_command(&sor, &["save", "-m", "human trailer commit"]));
+    ok(ord_command(&sor, &["save", "-m", "human trailer commit"]));
     let human_msg = String::from_utf8(git_ok(&sor, &["log", "-1", "--format=%B"])).unwrap();
     assert_eq!(
         human_msg.trim_end(),
@@ -360,7 +360,7 @@ fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
         b"bot change\n",
         b"agent trailer commit",
     );
-    ok(sor_command(&sor, &["git", "sync"]));
+    ok(ord_command(&sor, &["git", "sync"]));
 
     let agent_msg = String::from_utf8(git_ok(&sor, &["log", "-1", "--format=%B"])).unwrap();
     assert_eq!(
@@ -370,14 +370,14 @@ fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
 
     // Round-trip `ord git sync` keeps commit hash and trailers unchanged without duplication.
     let head_before = String::from_utf8(git_ok(&sor, &["rev-parse", "HEAD"])).unwrap();
-    ok(sor_command(&sor, &["git", "sync"]));
+    ok(ord_command(&sor, &["git", "sync"]));
     let head_after = String::from_utf8(git_ok(&sor, &["rev-parse", "HEAD"])).unwrap();
     assert_eq!(head_before, head_after);
     let agent_msg_after = String::from_utf8(git_ok(&sor, &["log", "-1", "--format=%B"])).unwrap();
     assert_eq!(agent_msg_after, agent_msg);
 
     // Offline verification passes on the colocated repository.
-    ok(sor_command(&sor, &["verify"]));
+    ok(ord_command(&sor, &["verify"]));
 
     // Unsetting restores false.
     let unset = sor.run(["config", "unset", "git_provenance_trailers"]);
