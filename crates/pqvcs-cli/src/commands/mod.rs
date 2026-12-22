@@ -23,6 +23,7 @@ pub mod proof_show;
 pub mod proof_verify;
 pub mod provenance;
 pub mod rebase;
+pub mod rehearse;
 pub mod resolve;
 pub mod restore;
 pub mod save;
