@@ -400,7 +400,8 @@ impl TelemetryDaemon {
     fn audit_event_path(&self, scope: &[u8; 48], index: u64) -> PathBuf {
         self.audit_dir(scope).join(format!("{index:016x}.event"))
     }
-    fn read_audit_chain(&self, scope: &[u8; 48]) -> Result<AuditChain, TransportError> {
+    /// Replays every persisted `.event` file for one scope from genesis to head.
+    pub fn read_audit_chain(&self, scope: &[u8; 48]) -> Result<AuditChain, TransportError> {
         let head_bytes = read_bounded(&self.audit_head_path(scope), 256)
             .map_err(|_| rejected("ERR_M7_AUDIT_UNAVAILABLE"))?;
         let head = AuditHead::decode(&head_bytes)?;
@@ -415,6 +416,29 @@ impl TelemetryDaemon {
             return Err(rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT"));
         }
         Ok(chain)
+    }
+
+    fn load_audit_chain_head(&self, scope: &[u8; 48]) -> Result<AuditChain, TransportError> {
+        let head_bytes = read_bounded(&self.audit_head_path(scope), 256)
+            .map_err(|_| rejected("ERR_M7_AUDIT_UNAVAILABLE"))?;
+        let head = AuditHead::decode(&head_bytes)?;
+        if head.count == 0 {
+            return Err(rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT"));
+        }
+        let tip_bytes = read_bounded(&self.audit_event_path(scope, head.count), 4_096)
+            .map_err(|_| rejected("ERR_M7_AUDIT_UNAVAILABLE"))?;
+        let tip_event = AuditEvent::decode(&tip_bytes).map_err(op_error)?;
+        let expected_genesis_prior = head.count == 1;
+        let actual_genesis_prior = tip_event.prior_event_digest() == &[0u8; 48];
+        if tip_event.digest() != &head.head
+            || tip_event.fact().scope_digest != *scope
+            || tip_event.fact().time_ms != head.last_time
+            || expected_genesis_prior != actual_genesis_prior
+        {
+            return Err(rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT"));
+        }
+        AuditChain::from_verified_head(*scope, head.head, head.last_time, head.count)
+            .map_err(op_error)
     }
 
     fn check_payload_scope(
@@ -487,19 +511,20 @@ impl TelemetryDaemon {
         fact.validate().map_err(op_error)?;
         let scope = fact.scope_digest;
         let head_path = self.audit_head_path(&scope);
-        let chain = if read_bounded(&head_path, 256).is_ok() {
-            self.read_audit_chain(&scope)?
-        } else {
-            AuditChain::new(scope).map_err(op_error)?
+        let mut chain = match head_path.try_exists() {
+            Ok(true) => self.load_audit_chain_head(&scope)?,
+            Ok(false) => AuditChain::new(scope).map_err(op_error)?,
+            Err(_) => return Err(rejected("ERR_M7_AUDIT_UNAVAILABLE")),
         };
         let event = chain.prepare_event(fact).map_err(op_error)?;
-        let next = chain.event_count().saturating_add(1);
+        chain.accept_committed(event.clone()).map_err(op_error)?;
+        let next = chain.event_count();
         write_immutable(&self.audit_event_path(&scope, next), event.payload(), false)
             .map_err(|_| rejected("ERR_M7_AUDIT_UNAVAILABLE"))?;
         let head = AuditHead {
-            head: *event.digest(),
+            head: *chain.head_digest(),
             count: next,
-            last_time: fact.time_ms,
+            last_time: chain.last_time_ms(),
         };
         write_private_atomic(&head_path, &head.encode())
             .map_err(|_| rejected("ERR_M7_AUDIT_UNAVAILABLE"))?;
@@ -520,7 +545,7 @@ impl TelemetryDaemon {
             return Err(TransportError::ScopeDenied);
         }
         let checkpoint_time = ru(reader, "checkpointTime")?;
-        let chain = self.read_audit_chain(&scope)?;
+        let chain = self.load_audit_chain_head(&scope)?;
         let checkpoint = chain.checkpoint(checkpoint_time).map_err(op_error)?;
         verify_audit_checkpoint(&chain, &checkpoint).map_err(op_error)?;
         let path = self
@@ -785,6 +810,286 @@ mod tests {
         );
         // Scope B's audit chain remains untouched (count == 1).
         assert_eq!(daemon.read_audit_chain(&digest_b).unwrap().event_count(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn encode_append_request(scope: &[u8; 48], revision: u64, time_ms: u64) -> Vec<u8> {
+        encode_request(ACTION_APPEND_AUDIT, |out| {
+            encode_key_field(out, scope);
+            let _ = put_b(out, &[2; 16]);
+            encode_key_field(out, &[3; 48]);
+            encode_u64_field(out, AuditAction::Archive.code());
+            encode_key_field(out, &[4; 48]);
+            encode_u64_field(out, revision);
+            encode_u64_field(out, AuditOutcome::Accepted.code());
+            encode_u64_field(out, time_ms);
+        })
+    }
+
+    fn encode_checkpoint_request(scope: &[u8; 48], checkpoint_time_ms: u64) -> Vec<u8> {
+        encode_request(ACTION_CHECKPOINT_AUDIT, |out| {
+            encode_key_field(out, scope);
+            encode_u64_field(out, checkpoint_time_ms);
+        })
+    }
+
+    #[test]
+    fn multi_event_append_and_checkpoint_pass_full_replay_verification() {
+        let dir = std::env::temp_dir().join(format!(
+            "pqvcs-telemetry-multi-event-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let daemon = TelemetryDaemon::new(dir.clone()).unwrap();
+        let scope = [11u8; 48];
+
+        for i in 1..=5u64 {
+            let response = daemon
+                .dispatch(&encode_append_request(&scope, i, 1_000 + i * 10), &scope)
+                .unwrap();
+            let mut reader = Reader::new(&response);
+            reader.tag(TELEMETRY_RESPONSE_TAG).unwrap();
+            assert_eq!(reader.u64().unwrap(), ACTION_APPEND_AUDIT);
+            let _digest = reader.k().unwrap();
+            let _payload = reader.b().unwrap();
+            assert_eq!(reader.u64().unwrap(), i);
+            assert_eq!(reader.pos(), response.len());
+        }
+
+        let cp_response = daemon
+            .dispatch(&encode_checkpoint_request(&scope, 1_100), &scope)
+            .unwrap();
+        let mut reader = Reader::new(&cp_response);
+        reader.tag(TELEMETRY_RESPONSE_TAG).unwrap();
+        assert_eq!(reader.u64().unwrap(), ACTION_CHECKPOINT_AUDIT);
+        let cp_digest = reader.k().unwrap();
+        let cp_payload = reader.b().unwrap().bytes.to_vec();
+        assert_eq!(reader.pos(), cp_response.len());
+
+        let checkpoint =
+            pqvcs_server_core::hosted_operations::AuditCheckpoint::decode(&cp_payload).unwrap();
+        assert_eq!(checkpoint.digest(), &cp_digest);
+        assert_eq!(checkpoint.event_count(), 5);
+
+        let replayed = daemon.read_audit_chain(&scope).unwrap();
+        assert_eq!(replayed.event_count(), 5);
+        assert_eq!(replayed.last_time_ms(), 1_050);
+        verify_audit_checkpoint(&replayed, &checkpoint).unwrap();
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn head_and_tip_tampering_are_rejected_on_append_and_checkpoint() {
+        let dir = std::env::temp_dir().join(format!(
+            "pqvcs-telemetry-tamper-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let daemon = TelemetryDaemon::new(dir.clone()).unwrap();
+        let scope = [22u8; 48];
+
+        // Missing head fails checkpoint with ERR_M7_AUDIT_UNAVAILABLE.
+        assert_eq!(
+            daemon
+                .dispatch(&encode_checkpoint_request(&scope, 1_000), &scope)
+                .unwrap_err(),
+            rejected("ERR_M7_AUDIT_UNAVAILABLE")
+        );
+
+        daemon
+            .dispatch(&encode_append_request(&scope, 1, 1_000), &scope)
+            .unwrap();
+        daemon
+            .dispatch(&encode_append_request(&scope, 2, 2_000), &scope)
+            .unwrap();
+
+        let head_path = daemon.audit_head_path(&scope);
+        let tip_path = daemon.audit_event_path(&scope, 2);
+        let original_head_bytes = fs::read(&head_path).unwrap();
+        let original_head = AuditHead::decode(&original_head_bytes).unwrap();
+        let original_tip_bytes = fs::read(&tip_path).unwrap();
+
+        let next_append = encode_append_request(&scope, 3, 3_000);
+        let checkpoint_req = encode_checkpoint_request(&scope, 3_000);
+
+        // 1. Tampered head digest -> ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT.
+        let mut bad_digest_head = original_head;
+        bad_digest_head.head[0] ^= 0xff;
+        write_private_atomic(&head_path, &bad_digest_head.encode()).unwrap();
+        assert_eq!(
+            daemon.dispatch(&next_append, &scope).unwrap_err(),
+            rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT")
+        );
+        assert_eq!(
+            daemon.dispatch(&checkpoint_req, &scope).unwrap_err(),
+            rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT")
+        );
+
+        // 2. Tampered head last_time -> ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT.
+        let mut bad_time_head = original_head;
+        bad_time_head.last_time += 1;
+        write_private_atomic(&head_path, &bad_time_head.encode()).unwrap();
+        assert_eq!(
+            daemon.dispatch(&next_append, &scope).unwrap_err(),
+            rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT")
+        );
+        assert_eq!(
+            daemon.dispatch(&checkpoint_req, &scope).unwrap_err(),
+            rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT")
+        );
+
+        // 3. Zero head count -> ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT.
+        let zero_count_head = AuditHead {
+            head: [0u8; 48],
+            count: 0,
+            last_time: 0,
+        };
+        write_private_atomic(&head_path, &zero_count_head.encode()).unwrap();
+        assert_eq!(
+            daemon.dispatch(&next_append, &scope).unwrap_err(),
+            rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT")
+        );
+        assert_eq!(
+            daemon.dispatch(&checkpoint_req, &scope).unwrap_err(),
+            rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT")
+        );
+
+        // 4. Head pointing to missing tip event -> ERR_M7_AUDIT_UNAVAILABLE.
+        let mut missing_tip_head = original_head;
+        missing_tip_head.count = 99;
+        write_private_atomic(&head_path, &missing_tip_head.encode()).unwrap();
+        assert_eq!(
+            daemon.dispatch(&next_append, &scope).unwrap_err(),
+            rejected("ERR_M7_AUDIT_UNAVAILABLE")
+        );
+        assert_eq!(
+            daemon.dispatch(&checkpoint_req, &scope).unwrap_err(),
+            rejected("ERR_M7_AUDIT_UNAVAILABLE")
+        );
+
+        // Restore valid head, then tamper the tip event file.
+        write_private_atomic(&head_path, &original_head_bytes).unwrap();
+
+        // 5. Replace tip event with valid event for event #1 (mismatched digest/time/prior).
+        let first_event_bytes = fs::read(daemon.audit_event_path(&scope, 1)).unwrap();
+        fs::write(&tip_path, &first_event_bytes).unwrap();
+        assert_eq!(
+            daemon.dispatch(&next_append, &scope).unwrap_err(),
+            rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT")
+        );
+        assert_eq!(
+            daemon.dispatch(&checkpoint_req, &scope).unwrap_err(),
+            rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT")
+        );
+
+        // 6. Remove tip event file -> ERR_M7_AUDIT_UNAVAILABLE.
+        fs::remove_file(&tip_path).unwrap();
+        assert_eq!(
+            daemon.dispatch(&next_append, &scope).unwrap_err(),
+            rejected("ERR_M7_AUDIT_UNAVAILABLE")
+        );
+        assert_eq!(
+            daemon.dispatch(&checkpoint_req, &scope).unwrap_err(),
+            rejected("ERR_M7_AUDIT_UNAVAILABLE")
+        );
+
+        // 7. Restore tip and verify retention capacity bound is enforced before writing.
+        fs::write(&tip_path, &original_tip_bytes).unwrap();
+        let max_count = pqvcs_server_core::hosted_operations::MAX_AUDIT_EVENTS_PER_SCOPE;
+        let max_tip_path = daemon.audit_event_path(&scope, max_count);
+        fs::write(&max_tip_path, &original_tip_bytes).unwrap();
+        let at_capacity_head = AuditHead {
+            head: original_head.head,
+            count: max_count,
+            last_time: original_head.last_time,
+        };
+        write_private_atomic(&head_path, &at_capacity_head.encode()).unwrap();
+        assert_eq!(
+            daemon.dispatch(&next_append, &scope).unwrap_err(),
+            rejected("ERR_M7_OPERATIONS_CAPACITY")
+        );
+        assert!(
+            !daemon.audit_event_path(&scope, max_count + 1).exists(),
+            "capacity failure must not write a new event file"
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn append_and_checkpoint_do_not_replay_earlier_event_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "pqvcs-telemetry-o1-regression-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let daemon = TelemetryDaemon::new(dir.clone()).unwrap();
+        let scope = [33u8; 48];
+        let prior_count = 500u64;
+
+        // Pre-populate only `head` and the single tip event file at index 500.
+        // Earlier files (1..=499) are intentionally absent; full disk replay would fail.
+        let prior_chain =
+            AuditChain::from_verified_head(scope, [7u8; 48], 5_000, prior_count - 1).unwrap();
+        let tip_event = prior_chain
+            .prepare_event(AuditEventFact {
+                scope_digest: scope,
+                actor_alias: [2u8; 16],
+                request_digest: [3u8; 48],
+                action: AuditAction::Archive,
+                subject_digest: [4u8; 48],
+                revision: prior_count,
+                outcome: AuditOutcome::Accepted,
+                time_ms: 5_010,
+            })
+            .unwrap();
+        write_immutable(
+            &daemon.audit_event_path(&scope, prior_count),
+            tip_event.payload(),
+            false,
+        )
+        .unwrap();
+        let head = AuditHead {
+            head: *tip_event.digest(),
+            count: prior_count,
+            last_time: tip_event.fact().time_ms,
+        };
+        write_private_atomic(&daemon.audit_head_path(&scope), &head.encode()).unwrap();
+
+        // Explicit full replay still requires historical files and fails as expected.
+        assert_eq!(
+            daemon.read_audit_chain(&scope).unwrap_err(),
+            rejected("ERR_M7_AUDIT_UNAVAILABLE")
+        );
+
+        // Both append_audit and checkpoint_audit succeed in O(1) without reading 1..=499.
+        let append_resp = daemon
+            .dispatch(
+                &encode_append_request(&scope, prior_count + 1, 5_020),
+                &scope,
+            )
+            .unwrap();
+        let mut reader = Reader::new(&append_resp);
+        reader.tag(TELEMETRY_RESPONSE_TAG).unwrap();
+        assert_eq!(reader.u64().unwrap(), ACTION_APPEND_AUDIT);
+        let appended_digest = reader.k().unwrap();
+        let _appended_payload = reader.b().unwrap();
+        assert_eq!(reader.u64().unwrap(), prior_count + 1);
+
+        let cp_resp = daemon
+            .dispatch(&encode_checkpoint_request(&scope, 5_030), &scope)
+            .unwrap();
+        let mut cp_reader = Reader::new(&cp_resp);
+        cp_reader.tag(TELEMETRY_RESPONSE_TAG).unwrap();
+        assert_eq!(cp_reader.u64().unwrap(), ACTION_CHECKPOINT_AUDIT);
+        let _cp_digest = cp_reader.k().unwrap();
+        let cp_payload = cp_reader.b().unwrap().bytes.to_vec();
+        let checkpoint =
+            pqvcs_server_core::hosted_operations::AuditCheckpoint::decode(&cp_payload).unwrap();
+        assert_eq!(checkpoint.event_count(), prior_count + 1);
+        assert_eq!(checkpoint.head_digest(), &appended_digest);
+
         let _ = fs::remove_dir_all(dir);
     }
 }

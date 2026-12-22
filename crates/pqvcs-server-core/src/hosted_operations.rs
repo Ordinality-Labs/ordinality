@@ -1023,6 +1023,37 @@ impl AuditChain {
         })
     }
 
+    /// Reconstructs a chain from a verified persisted head without full replay.
+    pub fn from_verified_head(
+        scope_digest: [u8; 48],
+        head_digest: [u8; 48],
+        last_time_ms: u64,
+        event_count: u64,
+    ) -> Result<Self, HostedOperationsError> {
+        nonzero_digest48(&scope_digest, "audit chain scope")?;
+        if event_count == 0 {
+            if !zeroed(&head_digest) || last_time_ms != 0 {
+                return Err(HostedOperationsError::InvalidInput(
+                    "audit chain genesis head",
+                ));
+            }
+        } else {
+            nonzero_digest48(&head_digest, "audit chain head")?;
+            if last_time_ms == 0 {
+                return Err(HostedOperationsError::InvalidInput("audit chain last time"));
+            }
+            if event_count > MAX_AUDIT_EVENTS_PER_SCOPE {
+                return Err(HostedOperationsError::CapacityExceeded("audit retention"));
+            }
+        }
+        Ok(Self {
+            scope_digest,
+            head_digest,
+            last_time_ms,
+            event_count,
+        })
+    }
+
     /// Scope digest for this chain.
     pub const fn scope_digest(&self) -> &[u8; 48] {
         &self.scope_digest
@@ -2869,6 +2900,64 @@ mod tests {
         let tampered = AuditEvent::new(tampered_fact, [0u8; 48]).unwrap();
         let error = AuditChain::replay(&[first, tampered]).unwrap_err();
         assert_eq!(error, HostedOperationsError::AuditChainMismatchAfterCommit);
+    }
+
+    #[test]
+    fn m7sig_audit_chain_from_verified_head_validates_invariants() {
+        // Valid genesis head.
+        let genesis = AuditChain::from_verified_head(d48(1), [0u8; 48], 0, 0).unwrap();
+        assert_eq!(genesis.scope_digest(), &d48(1));
+        assert_eq!(genesis.head_digest(), &[0u8; 48]);
+        assert_eq!(genesis.last_time_ms(), 0);
+        assert_eq!(genesis.event_count(), 0);
+
+        // Valid non-genesis head, including at the retention boundary.
+        let non_genesis = AuditChain::from_verified_head(d48(1), d48(9), 2_500, 42).unwrap();
+        assert_eq!(non_genesis.scope_digest(), &d48(1));
+        assert_eq!(non_genesis.head_digest(), &d48(9));
+        assert_eq!(non_genesis.last_time_ms(), 2_500);
+        assert_eq!(non_genesis.event_count(), 42);
+        let at_limit =
+            AuditChain::from_verified_head(d48(1), d48(9), 2_500, MAX_AUDIT_EVENTS_PER_SCOPE)
+                .unwrap();
+        assert_eq!(at_limit.event_count(), MAX_AUDIT_EVENTS_PER_SCOPE);
+
+        // Zero scope_digest is always rejected.
+        assert_eq!(
+            AuditChain::from_verified_head([0u8; 48], [0u8; 48], 0, 0).unwrap_err(),
+            HostedOperationsError::InvalidInput("audit chain scope")
+        );
+        assert_eq!(
+            AuditChain::from_verified_head([0u8; 48], d48(9), 1_000, 1).unwrap_err(),
+            HostedOperationsError::InvalidInput("audit chain scope")
+        );
+
+        // Genesis head with non-zero head_digest or non-zero last_time_ms is rejected.
+        assert_eq!(
+            AuditChain::from_verified_head(d48(1), d48(9), 0, 0).unwrap_err(),
+            HostedOperationsError::InvalidInput("audit chain genesis head")
+        );
+        assert_eq!(
+            AuditChain::from_verified_head(d48(1), [0u8; 48], 1_000, 0).unwrap_err(),
+            HostedOperationsError::InvalidInput("audit chain genesis head")
+        );
+
+        // Non-genesis head with zero head_digest or zero last_time_ms is rejected.
+        assert_eq!(
+            AuditChain::from_verified_head(d48(1), [0u8; 48], 1_000, 1).unwrap_err(),
+            HostedOperationsError::InvalidInput("audit chain head")
+        );
+        assert_eq!(
+            AuditChain::from_verified_head(d48(1), d48(9), 0, 1).unwrap_err(),
+            HostedOperationsError::InvalidInput("audit chain last time")
+        );
+
+        // Exceeding MAX_AUDIT_EVENTS_PER_SCOPE is rejected.
+        assert_eq!(
+            AuditChain::from_verified_head(d48(1), d48(9), 1_000, MAX_AUDIT_EVENTS_PER_SCOPE + 1)
+                .unwrap_err(),
+            HostedOperationsError::CapacityExceeded("audit retention")
+        );
     }
 
     #[test]
