@@ -3,6 +3,7 @@
 
 pub mod checkout;
 pub mod conflict;
+pub mod file_kind;
 pub mod ignore;
 pub mod merge;
 pub mod overlay;
