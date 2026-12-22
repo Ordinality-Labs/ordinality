@@ -31,7 +31,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use crate::common::{binary, git as git_test, Sor};
+use crate::common::{binary, git as git_test, OrdHarness};
 
 #[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) {
@@ -42,17 +42,17 @@ fn set_mode(path: &Path, mode: u32) {
 #[cfg(not(unix))]
 fn set_mode(_path: &Path, _mode: u32) {}
 
-fn sor_with_private_key_dir(name: &str) -> Sor {
-    let sor = Sor::new(name);
-    set_mode(&sor.key_dir(), 0o700);
-    sor
+fn ord_with_private_key_dir(name: &str) -> OrdHarness {
+    let ord = OrdHarness::new(name);
+    set_mode(&ord.key_dir(), 0o700);
+    ord
 }
 
 /// Builds a repository in `ord`'s working directory. Its init Operation is
 /// signed by the same Device_Key the CLI will load from `PQVCS_KEY_DIR`, as a
 /// real `ord init` leaves it.
-fn init_repository(sor: &Sor) {
-    let keys = KeyStore::file(sor.key_dir());
+fn init_repository(ord: &OrdHarness) {
+    let keys = KeyStore::file(ord.key_dir());
     let (secret, _) = keys
         .load_or_create(
             device_entry_name(default_composite_algorithm()),
@@ -60,7 +60,7 @@ fn init_repository(sor: &Sor) {
         )
         .unwrap();
     let device = secret.key_pair().unwrap();
-    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
     let tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
     let change = Change {
@@ -112,9 +112,9 @@ fn operation_records(work: &Path) -> Vec<LocalOperationRecord> {
 
 #[test]
 fn reading_operation_records_leaves_an_incomplete_tail_untouched() {
-    let sor = sor_with_private_key_dir("agent-log-read");
-    init_repository(&sor);
-    let work = sor.work();
+    let ord = ord_with_private_key_dir("agent-log-read");
+    init_repository(&ord);
+    let work = ord.work();
     let path = work.join(".sor/oplog");
     {
         let _repo = Repo::open(&work, LockMode::Write).unwrap();
@@ -147,7 +147,7 @@ fn read_delegation(work: &Path, run_hex: &str) -> (DelegationRecord, Vec<u8>) {
 /// A command running `ord agent` with this test binary as the child. The
 /// child runs only `backend_agent::child_helper`, normally ignored so it never
 /// runs by itself in the outer test suite.
-fn agent_command(sor: &Sor, mode: &str) -> Command {
+fn agent_command(ord: &OrdHarness, mode: &str) -> Command {
     let helper = std::env::current_exe().unwrap();
     let mut args: Vec<OsString> = ["agent", "--name", "tester", "--hours", "1", "--"]
         .into_iter()
@@ -162,11 +162,11 @@ fn agent_command(sor: &Sor, mode: &str) -> Command {
     ] {
         args.push(OsString::from(arg));
     }
-    let mut command = sor.command(args);
+    let mut command = ord.command(args);
     command
         .env("ORD_AGENT_CHILD_MODE", mode)
-        .env("ORD_AGENT_CHILD_WORK", sor.work())
-        .env("ORD_AGENT_CHILD_SCAN", sor.dir());
+        .env("ORD_AGENT_CHILD_WORK", ord.work())
+        .env("ORD_AGENT_CHILD_SCAN", ord.dir());
     command
 }
 
@@ -701,9 +701,9 @@ fn child_helper() {
 
 #[test]
 fn agent_child_operations_are_agent_signed_and_the_delegation_is_stored() {
-    let sor = sor_with_private_key_dir("agent-run");
-    init_repository(&sor);
-    let out = agent_command(&sor, "work").output().unwrap();
+    let ord = ord_with_private_key_dir("agent-run");
+    init_repository(&ord);
+    let out = agent_command(&ord, "work").output().unwrap();
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -711,7 +711,7 @@ fn agent_child_operations_are_agent_signed_and_the_delegation_is_stored() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let work = sor.work();
+    let work = ord.work();
     let ops = indexed_ops(&work);
     assert_eq!(ops[0].op_type, op_type::INIT);
     assert_eq!(ops[1].op_type, op_type::RUN_START);
@@ -767,13 +767,13 @@ fn agent_child_operations_are_agent_signed_and_the_delegation_is_stored() {
 
 #[test]
 fn agent_exit_status_is_the_childs_and_the_end_is_recorded() {
-    let sor = sor_with_private_key_dir("agent-exit");
-    init_repository(&sor);
-    let mut command = agent_command(&sor, "work");
+    let ord = ord_with_private_key_dir("agent-exit");
+    init_repository(&ord);
+    let mut command = agent_command(&ord, "work");
     command.env("ORD_AGENT_CHILD_EXIT", "7");
     let out = command.output().unwrap();
     assert_eq!(out.status.code(), Some(7));
-    let types: Vec<u64> = indexed_ops(&sor.work())
+    let types: Vec<u64> = indexed_ops(&ord.work())
         .iter()
         .map(|op| op.op_type)
         .collect();
@@ -794,17 +794,17 @@ fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
 
 #[test]
 fn a_live_run_is_left_alone_and_a_dead_run_is_closed_device_signed() {
-    let sor = sor_with_private_key_dir("agent-dead");
-    init_repository(&sor);
-    let write_marker = sor.dir().join("child-write");
-    let release = sor.dir().join("child-release");
-    let mut first_command = agent_command(&sor, "sleep");
+    let ord = ord_with_private_key_dir("agent-dead");
+    init_repository(&ord);
+    let write_marker = ord.dir().join("child-write");
+    let release = ord.dir().join("child-release");
+    let mut first_command = agent_command(&ord, "sleep");
     first_command
         .env("ORD_AGENT_CHILD_WRITE", &write_marker)
         .env("ORD_AGENT_CHILD_RELEASE", &release);
     first_command.stdout(Stdio::null()).stderr(Stdio::null());
     let mut first = first_command.spawn().unwrap();
-    let work = sor.work();
+    let work = ord.work();
     wait_until("the first run start", || {
         operation_records(&work)
             .iter()
@@ -813,7 +813,7 @@ fn a_live_run_is_left_alone_and_a_dead_run_is_closed_device_signed() {
 
     // While the wrapper holds `active`, another writing command leaves the
     // run alone.
-    let second = agent_command(&sor, "idle").output().unwrap();
+    let second = agent_command(&ord, "idle").output().unwrap();
     assert_eq!(
         second.status.code(),
         Some(0),
@@ -832,7 +832,7 @@ fn a_live_run_is_left_alone_and_a_dead_run_is_closed_device_signed() {
     first.wait().unwrap();
 
     fs::write(&release, b"release\n").unwrap();
-    let third = sor.run(vec!["status"]);
+    let third = ord.run(vec!["status"]);
     assert_eq!(
         third.status.code(),
         Some(0),
@@ -861,16 +861,16 @@ fn a_live_run_is_left_alone_and_a_dead_run_is_closed_device_signed() {
 
 #[test]
 fn agent_proof_create_out_of_scope_refuses_before_mutation() {
-    let sor = sor_with_private_key_dir("agent-proof-acw-scope");
-    git_test::init_git(&sor, "false");
-    let init = git_test::sor_command(&sor, &["init"]).output().unwrap();
+    let ord = ord_with_private_key_dir("agent-proof-acw-scope");
+    git_test::init_git(&ord, "false");
+    let init = git_test::ord_command(&ord, &["init"]).output().unwrap();
     assert!(
         init.status.success(),
         "ord init failed: {}",
         String::from_utf8_lossy(&init.stderr)
     );
-    let mut command = agent_command(&sor, "proof-scope");
-    git_test::isolate_git(&mut command, &sor);
+    let mut command = agent_command(&ord, "proof-scope");
+    git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
     assert_eq!(
         out.status.code(),
@@ -880,7 +880,7 @@ stderr: {}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let types: Vec<u64> = indexed_ops(&sor.work())
+    let types: Vec<u64> = indexed_ops(&ord.work())
         .iter()
         .map(|op| op.op_type)
         .collect();
@@ -890,16 +890,16 @@ stderr: {}",
 
 #[test]
 fn agent_proof_create_without_warrant_refuses_before_mutation_and_creates_no_device_key() {
-    let sor = sor_with_private_key_dir("agent-proof-missing-warrant");
-    git_test::init_git(&sor, "false");
-    let init = git_test::sor_command(&sor, &["init"]).output().unwrap();
+    let ord = ord_with_private_key_dir("agent-proof-missing-warrant");
+    git_test::init_git(&ord, "false");
+    let init = git_test::ord_command(&ord, &["init"]).output().unwrap();
     assert!(
         init.status.success(),
         "ord init failed: {}",
         String::from_utf8_lossy(&init.stderr)
     );
-    let mut command = agent_command(&sor, "proof-missing-warrant");
-    git_test::isolate_git(&mut command, &sor);
+    let mut command = agent_command(&ord, "proof-missing-warrant");
+    git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
     assert_eq!(
         out.status.code(),
@@ -908,7 +908,7 @@ fn agent_proof_create_without_warrant_refuses_before_mutation_and_creates_no_dev
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let types: Vec<u64> = indexed_ops(&sor.work())
+    let types: Vec<u64> = indexed_ops(&ord.work())
         .iter()
         .map(|op| op.op_type)
         .collect();
@@ -918,16 +918,16 @@ fn agent_proof_create_without_warrant_refuses_before_mutation_and_creates_no_dev
 
 #[test]
 fn agent_proof_create_rejects_mismatched_delegator_warrant_before_mutation() {
-    let sor = sor_with_private_key_dir("agent-proof-wrong-delegator");
-    git_test::init_git(&sor, "false");
-    let init = git_test::sor_command(&sor, &["init"]).output().unwrap();
+    let ord = ord_with_private_key_dir("agent-proof-wrong-delegator");
+    git_test::init_git(&ord, "false");
+    let init = git_test::ord_command(&ord, &["init"]).output().unwrap();
     assert!(
         init.status.success(),
         "ord init failed: {}",
         String::from_utf8_lossy(&init.stderr)
     );
-    let mut command = agent_command(&sor, "proof-wrong-delegator");
-    git_test::isolate_git(&mut command, &sor);
+    let mut command = agent_command(&ord, "proof-wrong-delegator");
+    git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
     assert_eq!(
         out.status.code(),
@@ -936,7 +936,7 @@ fn agent_proof_create_rejects_mismatched_delegator_warrant_before_mutation() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let types: Vec<u64> = indexed_ops(&sor.work())
+    let types: Vec<u64> = indexed_ops(&ord.work())
         .iter()
         .map(|op| op.op_type)
         .collect();
@@ -946,16 +946,16 @@ fn agent_proof_create_rejects_mismatched_delegator_warrant_before_mutation() {
 
 #[test]
 fn agent_proof_create_rejects_tampered_warrant_signature_before_mutation() {
-    let sor = sor_with_private_key_dir("agent-proof-tampered-sig");
-    git_test::init_git(&sor, "false");
-    let init = git_test::sor_command(&sor, &["init"]).output().unwrap();
+    let ord = ord_with_private_key_dir("agent-proof-tampered-sig");
+    git_test::init_git(&ord, "false");
+    let init = git_test::ord_command(&ord, &["init"]).output().unwrap();
     assert!(
         init.status.success(),
         "ord init failed: {}",
         String::from_utf8_lossy(&init.stderr)
     );
-    let mut command = agent_command(&sor, "proof-tampered-signature");
-    git_test::isolate_git(&mut command, &sor);
+    let mut command = agent_command(&ord, "proof-tampered-signature");
+    git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
     assert_eq!(
         out.status.code(),
@@ -964,7 +964,7 @@ fn agent_proof_create_rejects_tampered_warrant_signature_before_mutation() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let types: Vec<u64> = indexed_ops(&sor.work())
+    let types: Vec<u64> = indexed_ops(&ord.work())
         .iter()
         .map(|op| op.op_type)
         .collect();
@@ -974,8 +974,8 @@ fn agent_proof_create_rejects_tampered_warrant_signature_before_mutation() {
 
 #[test]
 fn nested_agent_is_refused_before_touching_the_repository() {
-    let sor = sor_with_private_key_dir("agent-nested");
-    let mut command = sor.command(vec![
+    let ord = ord_with_private_key_dir("agent-nested");
+    let mut command = ord.command(vec![
         "agent", "--name", "tester", "--hours", "1", "--", "cmd",
     ]);
     command
@@ -992,9 +992,9 @@ fn nested_agent_is_refused_before_touching_the_repository() {
 
 #[test]
 fn empty_agent_placeholders_allow_a_new_run() {
-    let sor = sor_with_private_key_dir("agent-empty-placeholders");
-    init_repository(&sor);
-    let out = agent_command(&sor, "idle")
+    let ord = ord_with_private_key_dir("agent-empty-placeholders");
+    init_repository(&ord);
+    let out = agent_command(&ord, "idle")
         .env(AGENT_RUN_VAR, "")
         .env(AGENT_KEY_VAR, "")
         .output()
@@ -1008,9 +1008,9 @@ fn empty_agent_placeholders_allow_a_new_run() {
 
 #[test]
 fn hours_zero_and_over_one_week_are_refused_before_anything_is_written() {
-    let sor = sor_with_private_key_dir("agent-hours");
+    let ord = ord_with_private_key_dir("agent-hours");
     for hours in ["0", "169"] {
-        let out = sor.run(vec![
+        let out = ord.run(vec![
             "agent".to_string(),
             "--hours".to_string(),
             hours.to_string(),
@@ -1024,7 +1024,7 @@ fn hours_zero_and_over_one_week_are_refused_before_anything_is_written() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    assert_eq!(fs::read_dir(sor.key_dir()).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(ord.key_dir()).unwrap().count(), 0);
 }
 
 fn save_reuse_child(work: &Path) {
@@ -1188,16 +1188,16 @@ fn save_reuse_child(work: &Path) {
 
 #[test]
 fn agent_save_reuses_proof_scan_and_preserves_invariants() {
-    let sor = sor_with_private_key_dir("agent-save-reuse");
-    git_test::init_git(&sor, "false");
-    let init = git_test::sor_command(&sor, &["init"]).output().unwrap();
+    let ord = ord_with_private_key_dir("agent-save-reuse");
+    git_test::init_git(&ord, "false");
+    let init = git_test::ord_command(&ord, &["init"]).output().unwrap();
     assert!(
         init.status.success(),
         "ord init failed: {}",
         String::from_utf8_lossy(&init.stderr)
     );
-    let mut command = agent_command(&sor, "save-reuse");
-    git_test::isolate_git(&mut command, &sor);
+    let mut command = agent_command(&ord, "save-reuse");
+    git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
     assert_eq!(
         out.status.code(),
@@ -1206,7 +1206,7 @@ fn agent_save_reuses_proof_scan_and_preserves_invariants() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let types: Vec<u64> = indexed_ops(&sor.work())
+    let types: Vec<u64> = indexed_ops(&ord.work())
         .iter()
         .map(|op| op.op_type)
         .collect();

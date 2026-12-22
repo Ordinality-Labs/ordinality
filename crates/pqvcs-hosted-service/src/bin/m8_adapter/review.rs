@@ -4,11 +4,11 @@ use pqvcs_hosted_store::transaction::{
     CommitInput, OperationIntent, OperationRequest, TransactionCoordinator,
 };
 use pqvcs_hosted_store::HostedStateStore;
-use pqvcs_server_core::hosted_review::{
+use pqvcs_server_foundation::storage::FenceToken;
+use pqvcs_server_hosted::hosted_review::{
     FailureProjection, HostedReviewError, IngestOutcome, QueueFilter, QueueItemKind, QueueOutcome,
     RefusalReportSubmission, ReviewPolicyPin, ReviewState, ServiceProjection, SharedExceptionQueue,
 };
-use pqvcs_server_core::storage::FenceToken;
 use serde_json::{json, Value};
 
 use super::common::{

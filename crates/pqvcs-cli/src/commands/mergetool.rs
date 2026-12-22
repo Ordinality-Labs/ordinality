@@ -12,8 +12,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use pqvcs_kernel::history::ChangeId;
-
 use crate::display::escape;
 use crate::error::CliError;
 use crate::wc::merge;
@@ -54,7 +52,13 @@ impl TempMergeDir {
     fn create() -> Result<Self, CliError> {
         let base_tmp = std::env::temp_dir();
         for _ in 0..16u8 {
-            let nonce = ChangeId::random()?.render();
+            let mut nonce_bytes = [0u8; 16];
+            getrandom::fill(&mut nonce_bytes).map_err(|err| {
+                CliError::Resolve(format!(
+                    "could not generate random bytes for merge tool directory: {err}"
+                ))
+            })?;
+            let nonce = hex::encode(nonce_bytes);
             let dir_name = format!("ord-merge-{}-{nonce}", std::process::id());
             let candidate = base_tmp.join(dir_name);
             match create_private_dir(&candidate) {
@@ -222,17 +226,34 @@ fn temp_file_name(stem: Option<&str>, role: &str, ext: Option<&str>) -> String {
     }
 }
 
-/// Validates `--tool <tool>` and `$ORD_MERGETOOL` up front without creating
-/// temporary files or mutating repository state.
-pub(crate) fn validate_tool(tool: &str) -> Result<(), CliError> {
-    let env_template = crate::env::var(MERGETOOL_ENV).ok();
+/// Validates `--tool <tool>` and `$ORD_MERGETOOL` (or optional configured
+/// `merge.tool_cmd`) up front without creating temporary files or mutating
+/// repository state.
+pub(crate) fn validate_tool(tool: &str, configured_cmd: Option<&str>) -> Result<(), CliError> {
+    let env_template = crate::env::var(MERGETOOL_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let effective_template = env_template.as_deref().or(configured_cmd);
     let dummy = MergePaths {
         base: PathBuf::from("base"),
         current: PathBuf::from("current"),
         other: PathBuf::from("other"),
         output: PathBuf::from("output"),
     };
-    let _ = build_launch_spec(tool, env_template.as_deref(), &dummy)?;
+    let _ = build_launch_spec(tool, effective_template, &dummy)?;
+    Ok(())
+}
+
+/// Validates a custom merge tool command template (`merge.tool_cmd`) without
+/// requiring `$ORD_MERGETOOL` to be set.
+pub(crate) fn validate_tool_cmd(cmd: &str) -> Result<(), CliError> {
+    let dummy = MergePaths {
+        base: PathBuf::from("base"),
+        current: PathBuf::from("current"),
+        other: PathBuf::from("other"),
+        output: PathBuf::from("output"),
+    };
+    let _ = build_launch_spec("custom", Some(cmd), &dummy)?;
     Ok(())
 }
 
@@ -511,13 +532,17 @@ fn substitute_placeholders(token: &str, paths: &MergePaths) -> (OsString, bool) 
 /// The temporary directory is always removed before this function returns.
 pub(crate) fn run_merge_tool(
     tool: &str,
+    configured_cmd: Option<&str>,
     repo_path: &[u8],
     base_bytes: &[u8],
     current_bytes: &[u8],
     other_bytes: &[u8],
     initial_output: &[u8],
 ) -> Result<Vec<u8>, CliError> {
-    let env_template = crate::env::var(MERGETOOL_ENV).ok();
+    let env_template = crate::env::var(MERGETOOL_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let effective_template = env_template.as_deref().or(configured_cmd);
     let tmp = TempMergeDir::create()?;
     let ext = safe_extension(repo_path);
     let stem = safe_stem(repo_path);
@@ -530,7 +555,7 @@ pub(crate) fn run_merge_tool(
     };
 
     // Validate the tool specification before writing temp files or spawning.
-    let spec = build_launch_spec(tool, env_template.as_deref(), &paths)?;
+    let spec = build_launch_spec(tool, effective_template, &paths)?;
 
     write_private_file(&paths.base, base_bytes)?;
     write_private_file(&paths.current, current_bytes)?;
@@ -706,5 +731,26 @@ mod tests {
             "Makefile.base"
         );
         assert_eq!(temp_file_name(None, "base", Some("rs")), "base.rs");
+    }
+
+    #[test]
+    fn temp_merge_dir_creates_distinct_directories_in_system_temp_and_cleans_up() {
+        let first = TempMergeDir::create().unwrap();
+        let second = TempMergeDir::create().unwrap();
+        assert_ne!(first.path(), second.path());
+        assert!(first.path().is_dir());
+        assert!(second.path().is_dir());
+        assert_eq!(first.path().parent(), Some(std::env::temp_dir().as_path()));
+        let first_path = first.path().to_path_buf();
+        let second_path = second.path().to_path_buf();
+        let prefix = format!("ord-merge-{}-", std::process::id());
+        let name = first_path.file_name().unwrap().to_str().unwrap();
+        let hex_part = name.strip_prefix(&prefix).unwrap();
+        assert_eq!(hex_part.len(), 32);
+        assert!(hex_part.bytes().all(|b| b.is_ascii_hexdigit()));
+        drop(first);
+        drop(second);
+        assert!(!first_path.exists());
+        assert!(!second_path.exists());
     }
 }
