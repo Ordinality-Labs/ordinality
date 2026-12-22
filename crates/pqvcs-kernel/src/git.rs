@@ -344,11 +344,14 @@ fn check_ref_order(refs: &[(Vec<u8>, GitId)]) -> Result<(), DecodeError> {
     }
 }
 
-/// Whether `name` is a Managed_Ref other than `HEAD`: `refs/heads/<name>` or
-/// `refs/sor/parked/<branch>/<n>` with a decimal `<n>`.
+/// Whether `name` is a Managed_Ref other than `HEAD`: `refs/heads/<name>`,
+/// `refs/tags/<name>`, or `refs/sor/parked/<branch>/<n>` with a decimal `<n>`.
 fn is_managed_ref_name(name: &[u8]) -> bool {
     if let Some(branch) = name.strip_prefix(b"refs/heads/") {
         return !branch.is_empty();
+    }
+    if let Some(tag) = name.strip_prefix(b"refs/tags/") {
+        return !tag.is_empty();
     }
     let Some(parked) = name.strip_prefix(b"refs/sor/parked/") else {
         return false;
@@ -910,6 +913,8 @@ mod tests {
             b"refs/sor/parked/main/1",
             b"refs/sor/parked/feature/x/12",
             b"refs/sor/parked/HEAD/3",
+            b"refs/tags/v1",
+            b"refs/tags/release/v1.0.0",
         ] {
             let sync = GitSyncRecord::new(
                 ObjectFormat::Sha1,
@@ -922,7 +927,7 @@ mod tests {
             assert_eq!(GitSyncRecord::decode(&encoded(good)).unwrap(), sync);
         }
         for bad in [
-            &b"refs/tags/v1"[..],
+            &b"refs/tags/"[..],
             b"HEAD",
             b"refs/heads/",
             b"refs/remotes/origin/main",

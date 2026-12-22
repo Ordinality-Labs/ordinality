@@ -1,20 +1,16 @@
 //! M7-2.1 control-plane persistence and transport integration tests.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_net::{
-    AuthenticatedClient, CancellationToken, Deadline, HostedRequest, HostedResponse,
-    HostedScope as WireScope, HostedTransport, OperatorClient, OperatorTransport, PeerCredential,
-    PeerRole, ServiceConfig, ServiceHandler, ServiceListener, TransportError,
+    AuthenticatedClient, CancellationToken, Deadline, HostedRequest, HostedScope as WireScope,
+    HostedTransport, OperatorClient, OperatorTransport, PeerCredential, ServiceConfig,
+    ServiceListener, TransportError,
 };
 use pqvcs_hosted_service::{payload, ControlPlaneService};
-use pqvcs_hosted_store::{
-    HostedStateStore, JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
-};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
@@ -22,426 +18,32 @@ use pqvcs_server_core::change_proof::{
     canonical_policy_digest, decode as proof_decode, encode as proof_encode, evaluate, sha384,
     PccValue, ProofVerdict, RecordKind,
 };
-use pqvcs_server_core::error::{BackendError, BackendErrorKind, StorageFailure};
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    RetentionTerms, TransferChoices, TransferKind,
-};
+use pqvcs_server_core::hosted_enrollment::HostedScope;
 use pqvcs_server_core::hosted_scope::{HostedCaller, HostedOperation};
 use pqvcs_server_core::rec_codec::Reader;
-use pqvcs_server_core::storage::FenceToken;
 
+#[path = "support/control_plane_harness.rs"]
+mod control_plane_harness;
 #[path = "support/real_proof.rs"]
 mod real_proof;
 
+use control_plane_harness::{
+    client, enroll, exchange, preview, scope_for_proof, start, start_with_service, wire, FileStore,
+    Server, SharedControlPlane,
+};
+
 const PROOF: &[u8] = include_bytes!("../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
-
-fn unavailable() -> StorageFailure {
-    StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable))
-}
-
-type PendingFile = ([u8; 48], u8, Vec<u8>);
-
-struct FileStore {
-    path: PathBuf,
-}
-impl FileStore {
-    fn new(path: PathBuf) -> Self {
-        fs::create_dir_all(&path).unwrap();
-        Self { path }
-    }
-    fn state(&self) -> PathBuf {
-        self.path.join("state")
-    }
-    fn journal_dir(&self) -> PathBuf {
-        self.path.join("journal")
-    }
-    fn load_journal_files(&self) -> Result<Vec<JournalEntry>, StorageFailure> {
-        let dir = self.journal_dir();
-        let Ok(read_dir) = fs::read_dir(&dir) else {
-            return Ok(Vec::new());
-        };
-        let mut entries = Vec::new();
-        for entry in read_dir {
-            let entry = entry.map_err(|_| unavailable())?;
-            let name = entry.file_name();
-            let Some(text) = name.to_str() else {
-                continue;
-            };
-            if text.ends_with(".tmp") {
-                continue;
-            }
-            let sequence = text.parse::<u64>().map_err(|_| StorageFailure::Corrupted)?;
-            let payload = fs::read(entry.path()).map_err(|_| unavailable())?;
-            entries.push(JournalEntry { sequence, payload });
-        }
-        entries.sort_by_key(|entry| entry.sequence);
-        Ok(entries)
-    }
-    fn load_file(&self) -> Option<(u64, u64, Vec<u8>)> {
-        let bytes = fs::read(self.state()).ok()?;
-        let mut r = Reader::new(&bytes);
-        let revision = r.u64().unwrap();
-        let fence = r.u64().unwrap();
-        let state = r.b().unwrap().bytes.to_vec();
-        Some((revision, fence, state))
-    }
-    fn pending_path(&self, operation: &[u8], request_id: &[u8]) -> PathBuf {
-        let mut preimage = operation.len().to_be_bytes().to_vec();
-        preimage.extend_from_slice(operation);
-        preimage.extend_from_slice(&request_id.len().to_be_bytes());
-        preimage.extend_from_slice(request_id);
-        let digest = sha384(&preimage);
-        let hex = digest
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        self.path.join(format!("pending-{hex}"))
-    }
-    fn write_pending(
-        &self,
-        path: &Path,
-        digest: &[u8; 48],
-        status: u8,
-        result: &[u8],
-    ) -> Result<(), StorageFailure> {
-        let mut bytes = digest.to_vec();
-        bytes.push(status);
-        bytes.extend_from_slice(&(result.len() as u64).to_be_bytes());
-        bytes.extend_from_slice(result);
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, bytes).map_err(|_| unavailable())?;
-        fs::rename(&tmp, path).map_err(|_| unavailable())
-    }
-    fn read_pending(&self, path: &Path) -> Result<Option<PendingFile>, StorageFailure> {
-        let Ok(bytes) = fs::read(path) else {
-            return Ok(None);
-        };
-        if bytes.len() < 57 {
-            return Err(StorageFailure::Corrupted);
-        }
-        let digest: [u8; 48] = bytes[..48]
-            .try_into()
-            .map_err(|_| StorageFailure::Corrupted)?;
-        let status = bytes[48];
-        let len = u64::from_be_bytes(
-            bytes[49..57]
-                .try_into()
-                .map_err(|_| StorageFailure::Corrupted)?,
-        ) as usize;
-        if bytes.len() != 57 + len {
-            return Err(StorageFailure::Corrupted);
-        }
-        Ok(Some((digest, status, bytes[57..].to_vec())))
-    }
-}
-impl HostedStateStore for FileStore {
-    fn load(&mut self, _subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
-        Ok(self
-            .load_file()
-            .map(|(revision, fence, bytes)| StateSnapshot {
-                bytes,
-                revision,
-                fence: FenceToken::new(fence),
-            }))
-    }
-    fn commit(
-        &mut self,
-        _subject: &[u8],
-        expected_revision: u64,
-        expected_fence: FenceToken,
-        next_fence: FenceToken,
-        state: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
-    ) -> Result<StateCommit, StorageFailure> {
-        let current = self.load_file();
-        let actual_revision = current.as_ref().map_or(0, |x| x.0);
-        let actual_fence = current.as_ref().map_or(0, |x| x.1);
-        if actual_revision != expected_revision {
-            return Err(StorageFailure::GenerationMismatch {
-                expected: expected_revision,
-                actual: actual_revision,
-            });
-        }
-        if actual_fence != expected_fence.get() {
-            return Err(StorageFailure::FenceMismatch {
-                expected: expected_fence.get(),
-                actual: actual_fence,
-            });
-        }
-        let revision = expected_revision
-            .checked_add(1)
-            .ok_or(StorageFailure::BoundsExceeded)?;
-        let mut bytes = revision.to_be_bytes().to_vec();
-        bytes.extend_from_slice(&next_fence.get().to_be_bytes());
-        bytes.extend_from_slice(&(state.len() as u32).to_be_bytes());
-        bytes.extend_from_slice(state);
-        let tmp = self.path.join("state.tmp");
-        fs::write(&tmp, &bytes).map_err(|_| unavailable())?;
-        fs::rename(&tmp, self.state()).map_err(|_| unavailable())?;
-        Ok(StateCommit {
-            revision,
-            fence: next_fence,
-        })
-    }
-    fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure> {
-        let head = self.load(subject)?;
-        let entries = self.load_journal_files()?;
-        let Some(head) = head else {
-            return if entries.is_empty() {
-                Ok(None)
-            } else {
-                Err(StorageFailure::Corrupted)
-            };
-        };
-        Ok(Some(JournalSnapshot { head, entries }))
-    }
-    fn append_journal(
-        &mut self,
-        subject: &[u8],
-        expected_revision: u64,
-        expected_fence: FenceToken,
-        next_fence: FenceToken,
-        head: &[u8],
-        event: &[u8],
-        audit: &[u8],
-        outbox: &[Vec<u8>],
-    ) -> Result<StateCommit, StorageFailure> {
-        let commit = self.commit(
-            subject,
-            expected_revision,
-            expected_fence,
-            next_fence,
-            head,
-            audit,
-            outbox,
-        )?;
-        let dir = self.journal_dir();
-        fs::create_dir_all(&dir).map_err(|_| unavailable())?;
-        let target = dir.join(format!("{:020}", commit.revision));
-        let tmp = dir.join(format!("{:020}.tmp", commit.revision));
-        fs::write(&tmp, event).map_err(|_| unavailable())?;
-        fs::rename(&tmp, &target).map_err(|_| unavailable())?;
-        Ok(commit)
-    }
-    fn reserve_pending(
-        &mut self,
-        operation: &[u8],
-        request_id: &[u8],
-        _subject: &[u8],
-        digest: [u8; 48],
-    ) -> Result<(), StorageFailure> {
-        let path = self.pending_path(operation, request_id);
-        if let Some((existing, _, _)) = self.read_pending(&path)? {
-            return if existing == digest {
-                Ok(())
-            } else {
-                Err(StorageFailure::AlreadyExists)
-            };
-        }
-        self.write_pending(&path, &digest, 0, &[])
-    }
-    fn complete_pending(
-        &mut self,
-        operation: &[u8],
-        request_id: &[u8],
-        digest: [u8; 48],
-        result: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
-    ) -> Result<(), StorageFailure> {
-        let path = self.pending_path(operation, request_id);
-        let Some((existing, _, _)) = self.read_pending(&path)? else {
-            return Err(StorageFailure::NotFound);
-        };
-        if existing != digest {
-            return Err(StorageFailure::Corrupted);
-        }
-        self.write_pending(&path, &digest, 1, result)
-    }
-    fn resolve(
-        &mut self,
-        operation: &[u8],
-        request_id: &[u8],
-    ) -> Result<PendingResolution, StorageFailure> {
-        let Some((request_digest, status, result)) =
-            self.read_pending(&self.pending_path(operation, request_id))?
-        else {
-            return Ok(PendingResolution::Absent);
-        };
-        Ok(if status == 1 {
-            PendingResolution::Completed {
-                request_digest,
-                result,
-            }
-        } else {
-            PendingResolution::Pending { request_digest }
-        })
-    }
-}
 
 fn scope() -> HostedScope {
     scope_for_proof(PROOF)
 }
 
-fn scope_for_proof(proof_bytes: &[u8]) -> HostedScope {
-    let envelope = proof_decode(proof_bytes).unwrap();
-    let header = envelope.record(RecordKind::Header).unwrap();
-    let repository = envelope.record(RecordKind::Repository).unwrap();
-    HostedScope::new(
-        [1; 16],
-        HostedRepositoryIdentity::new(
-            repository.bytes(2).unwrap().try_into().unwrap(),
-            header.uint(4).unwrap(),
-            header.bytes(5).unwrap().to_vec(),
-            header.bytes(6).unwrap().to_vec(),
-        )
-        .unwrap(),
-        repository.bytes(3).unwrap().try_into().unwrap(),
-        repository.bytes(4).unwrap().try_into().unwrap(),
-        b"refs/heads/main".to_vec(),
-    )
-    .unwrap()
-}
-fn wire(scope: &HostedScope) -> WireScope {
-    WireScope::new(
-        scope.team_id,
-        scope.repository.repository_id,
-        scope.authority_journal_id,
-        scope.target_log_id,
-        "refs/heads/main",
-    )
-    .unwrap()
-}
-fn preview(key: &KeyPair, scope: &HostedScope) -> EnrollmentPreview {
-    let transfers = TransferChoices::none()
-        .with(TransferKind::PolicyDistribution)
-        .with(TransferKind::ReviewSharing);
-    EnrollmentPreview::new(
-        scope.clone(),
-        *key.key_id().as_bytes(),
-        BTreeSet::from([
-            HostedGrant::EnrolledReader,
-            HostedGrant::PolicyPublisher,
-            HostedGrant::Reviewer,
-        ]),
-        transfers,
-        BTreeSet::from([
-            EvidenceClass::PolicyReleases,
-            EvidenceClass::AcceptedProofBytes,
-            EvidenceClass::RefusalReports,
-            EvidenceClass::ReviewEvents,
-        ]),
-        RetentionTerms {
-            retention_ms: 30_000,
-            cancellation_export_ms: 5_000,
-        },
-        [5; 48],
-    )
-    .unwrap()
-}
-
-struct SharedControlPlane(Arc<ControlPlaneService<FileStore>>);
-
-impl ServiceHandler for SharedControlPlane {
-    fn handle(
-        &self,
-        role: PeerRole,
-        request: HostedRequest,
-    ) -> Result<HostedResponse, TransportError> {
-        self.0.handle(role, request)
-    }
-
-    fn handle_authenticated(
-        &self,
-        role: PeerRole,
-        identity: &str,
-        request: HostedRequest,
-    ) -> Result<HostedResponse, TransportError> {
-        self.0.handle_authenticated(role, identity, request)
-    }
-}
-
-struct Server {
-    addr: std::net::SocketAddr,
-    service: Arc<ControlPlaneService<FileStore>>,
-    cancel: CancellationToken,
-    thread: Option<std::thread::JoinHandle<Result<(), pqvcs_hosted_net::TransportError>>>,
-}
-impl Server {
-    fn stop(mut self) {
-        self.cancel.cancel();
-        let _ = self.thread.take().unwrap().join();
-    }
-}
 fn tempdir(name: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     std::env::temp_dir().join(format!("m7-control-{name}-{}-{nanos}", std::process::id()))
-}
-fn start(dir: &Path) -> Server {
-    let peers = vec![
-        PeerCredential::client("alice", vec![b'a'; 32]),
-        PeerCredential::client("bob", vec![b'b'; 32]),
-    ];
-    let config = ServiceConfig {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        challenge_lifetime: Duration::from_secs(30),
-        service_identity: "service".to_owned(),
-        peers,
-    };
-    let service = Arc::new(ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap());
-    let listener = ServiceListener::bind(config, SharedControlPlane(Arc::clone(&service))).unwrap();
-    let addr = listener.local_addr().unwrap();
-    let cancel = CancellationToken::new();
-    let thread_cancel = cancel.clone();
-    let thread = std::thread::spawn(move || listener.serve_until(&thread_cancel));
-    Server {
-        addr,
-        service,
-        cancel,
-        thread: Some(thread),
-    }
-}
-fn client(server: &Server, identity: &str) -> AuthenticatedClient {
-    let secret = if identity == "alice" {
-        vec![b'a'; 32]
-    } else {
-        vec![b'b'; 32]
-    };
-    AuthenticatedClient::new(server.addr, PeerCredential::client(identity, secret))
-}
-fn exchange(
-    client: &AuthenticatedClient,
-    scope: WireScope,
-    operation: &str,
-    id: &str,
-    payload: Vec<u8>,
-) -> pqvcs_hosted_net::HostedResponse {
-    client
-        .exchange(
-            HostedRequest {
-                scope,
-                operation: operation.to_owned(),
-                request_id: id.as_bytes().to_vec(),
-                expected_revision: 0,
-                payload,
-            },
-            Deadline::after(Duration::from_secs(5)),
-            &CancellationToken::new(),
-        )
-        .unwrap()
-}
-fn enroll(server: &Server, scope: &HostedScope, key: &KeyPair) {
-    let preview = preview(key, scope).encode_vec().unwrap();
-    let response = server
-        .service
-        .enroll_bootstrap("alice", b"enroll-1".to_vec(), &preview, &["alice", "bob"])
-        .unwrap();
-    assert_eq!(response.outcome, "host-accepted");
 }
 fn release(
     key: &KeyPair,
@@ -1003,30 +605,10 @@ fn start_with_clock(
     dir: &Path,
     clock: impl Fn() -> Result<u64, pqvcs_hosted_net::TransportError> + Send + Sync + 'static,
 ) -> Server {
-    let peers = vec![
-        PeerCredential::client("alice", vec![b'a'; 32]),
-        PeerCredential::client("bob", vec![b'b'; 32]),
-    ];
-    let config = ServiceConfig {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        challenge_lifetime: Duration::from_secs(30),
-        service_identity: "service".to_owned(),
-        peers,
-    };
     let service = Arc::new(
         ControlPlaneService::open_with_clock(FileStore::new(dir.to_path_buf()), clock).unwrap(),
     );
-    let listener = ServiceListener::bind(config, SharedControlPlane(Arc::clone(&service))).unwrap();
-    let addr = listener.local_addr().unwrap();
-    let cancel = CancellationToken::new();
-    let thread_cancel = cancel.clone();
-    let thread = std::thread::spawn(move || listener.serve_until(&thread_cancel));
-    Server {
-        addr,
-        service,
-        cancel,
-        thread: Some(thread),
-    }
+    start_with_service(service)
 }
 
 fn set_field(record: &mut pqvcs_server_core::change_proof::ProofRecord, id: u64, value: PccValue) {
