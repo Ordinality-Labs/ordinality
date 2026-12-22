@@ -17,12 +17,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::tls::{EndpointLog, TlsServiceConfig, TlsServiceListener};
 use pqvcs_hosted_net::{
     CancellationToken, HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole,
     ServiceHandler, TransportError, MAX_PAYLOAD_BYTES,
 };
+use pqvcs_hosted_store::HostedStateStore;
+use pqvcs_server_core::change_proof::sha384;
 use pqvcs_server_core::hosted_enrollment::HostedScope as CoreScope;
 use pqvcs_server_core::hosted_scope::{HostedCaller, HostedOperation, HostedScopeService};
 use pqvcs_server_core::time::TimeIntervalMs;
@@ -36,13 +37,6 @@ use crate::admission::{
 pub const DENY_SCOPE_OUTCOME: &str = "host-deny-scope";
 /// Maximum number of active redeemed nonce entries tracked in memory.
 pub const MAX_INGRESS_NONCES: usize = 65_536;
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let d = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(d.as_ref());
-    out
-}
 
 fn principal_id(identity: &str) -> [u8; 16] {
     let mut preimage = b"pqvcs/hosted-principal/v1\0".to_vec();
@@ -325,6 +319,63 @@ pub struct IngressEvaluationView<'a> {
     pub trusted_time: Option<TimeIntervalMs>,
     /// Currently revoked signer keys.
     pub revoked_signer_keys: &'a BTreeSet<[u8; 48]>,
+}
+
+/// Borrowed admission pins and scope mapping for evaluating a control-plane scope.
+#[derive(Debug, Clone, Copy)]
+pub struct ControlPlaneAdmissionContext<'a> {
+    /// Enrolled wire-scope to core-scope mapping from service configuration.
+    pub configured_scopes: &'a BTreeMap<WireScope, CoreScope>,
+    /// Trust-domain credential selected by service configuration.
+    pub credential: ControlCredential,
+    /// Exact tenant pin.
+    pub tenant_id: [u8; 16],
+    /// Exact terms revision pin.
+    pub terms_revision: u64,
+    /// Exact terms digest pin.
+    pub terms_digest: Option<[u8; 48]>,
+    /// Exact build digest pin.
+    pub build_digest: Option<[u8; 48]>,
+    /// Checked trusted service-time interval; `None` denies as unknown time.
+    pub trusted_time: Option<TimeIntervalMs>,
+    /// Currently revoked signer keys.
+    pub revoked_signer_keys: &'a BTreeSet<[u8; 48]>,
+}
+
+/// Evaluates an admission closure against a [`crate::ControlPlaneService`] for `wire_scope`.
+pub fn with_control_plane_scope_admission<S, R>(
+    service: &crate::ControlPlaneService<S>,
+    ctx: &ControlPlaneAdmissionContext<'_>,
+    wire_scope: &WireScope,
+    f: impl FnOnce(&IngressEvaluationView<'_>) -> Result<R, IngressError>,
+) -> Result<R, IngressError>
+where
+    S: HostedStateStore + Send + 'static,
+{
+    service
+        .with_admission_scope(wire_scope, |scope_service, replayed_core| {
+            let core_scope = match (ctx.configured_scopes.get(wire_scope), replayed_core) {
+                (Some(configured), Some(replayed)) if configured != replayed => {
+                    return Err(IngressError::InternalError);
+                }
+                (Some(configured), _) => configured,
+                (None, Some(replayed)) => replayed,
+                (None, None) => return Err(IngressError::UnknownScope),
+            };
+            let view = IngressEvaluationView {
+                scope_service,
+                core_scope,
+                credential: ctx.credential,
+                tenant_id: ctx.tenant_id,
+                terms_revision: ctx.terms_revision,
+                terms_digest: ctx.terms_digest,
+                build_digest: ctx.build_digest,
+                trusted_time: ctx.trusted_time,
+                revoked_signer_keys: ctx.revoked_signer_keys,
+            };
+            f(&view)
+        })
+        .map_err(|_| IngressError::InternalError)?
 }
 
 /// Supplies live admission context at every intake, retry, effect and job boundary.
