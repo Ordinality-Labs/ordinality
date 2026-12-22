@@ -93,7 +93,7 @@ fn merge_with_terminal(
             let (mut idx, _) = OpIndex::open(&repo)?;
             let signer = current_signer(&repo, key_store, SystemClock.now())?;
 
-            let report = super::prepare(&repo, &mut idx, &signer, key_store, &[])?;
+            let (report, _) = super::prepare(&repo, &mut idx, &signer, key_store, &[])?;
             print_snapshot_warnings(&report);
             let snapshot_op = report.op.clone();
 
@@ -124,7 +124,7 @@ fn merge_with_terminal(
     let (mut idx, _) = OpIndex::open(&repo)?;
     let signer = current_signer(&repo, key_store, SystemClock.now())?;
 
-    let report = super::prepare(&repo, &mut idx, &signer, key_store, &[])?;
+    let (report, _) = super::prepare(&repo, &mut idx, &signer, key_store, &[])?;
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
