@@ -25,9 +25,12 @@ pub(crate) fn rehydrate_commits(
     };
     let mut attrs_loader = AttributesLoader::new(repo, cfg);
     let mut known_records: HashMap<GitId, GitCommitRecord> = HashMap::new();
+    let mut written_commits: HashSet<GitId> = HashSet::new();
     for record_id in commit_records {
         let record: GitCommitRecord = load(repo, record_id)?;
-        if objects.exists(&record.id, GitObjectType::Commit)? {
+        if written_commits.contains(&record.id)
+            || objects.exists(&record.id, GitObjectType::Commit)?
+        {
             known_records.insert(record.id.clone(), record);
             continue;
         }
@@ -41,7 +44,9 @@ pub(crate) fn rehydrate_commits(
         }
         let mut missing_parent = None;
         for parent in &parsed.parents {
-            if !objects.exists(parent, GitObjectType::Commit)? {
+            if !written_commits.contains(parent)
+                && !objects.exists(parent, GitObjectType::Commit)?
+            {
                 missing_parent = Some(parent.clone());
                 break;
             }
@@ -167,11 +172,8 @@ pub(crate) fn rehydrate_commits(
                     continue;
                 }
                 objects.writer.write(GitObjectType::Commit, &record.body)?;
+                written_commits.insert(record.id.clone());
                 known_records.insert(record.id.clone(), record);
-                // Reset cat-file so subsequent parent/target checks see the
-                // newly written loose commit immediately.
-                objects.reader = None;
-                objects.checker = None;
             }
             Err(BuildError::Missing(reason)) => {
                 warnings.push(format!(

@@ -68,15 +68,36 @@ impl Hist {
     /// `Repo::init` in `root` (which must exist) and a new Device_Key;
     /// nothing recorded yet.
     pub(crate) fn new(root: &Path, hash: HashAlgorithm, profile: Profile) -> Self {
+        Self::new_with_signer(
+            root,
+            hash,
+            profile,
+            Signer::Device(KeyPair::generate(profile).unwrap()),
+        )
+    }
+
+    /// `Repo::init` in `root` (which must exist) with a caller-supplied
+    /// Device_Key; nothing recorded yet.
+    pub(crate) fn new_with_signer(
+        root: &Path,
+        hash: HashAlgorithm,
+        profile: Profile,
+        device: Signer,
+    ) -> Self {
         let repo = Repo::init(root, hash, profile).unwrap();
         let (idx, _) = OpIndex::open(&repo).unwrap();
         Self {
             root: root.to_path_buf(),
             repo: Some(repo),
             idx: Some(idx),
-            device: Signer::Device(KeyPair::generate(profile).unwrap()),
+            device,
             profile,
         }
+    }
+
+    /// Consumes the fixture and returns its Device_Key for reuse across cases.
+    pub(crate) fn into_signer(self) -> Signer {
+        self.device
     }
 
     pub(crate) fn repo(&self) -> &Repo {
@@ -475,6 +496,48 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) {
             copy_dir(&entry.path(), &target);
         } else {
             fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// Copies a directory tree, hardlinking immutable object files inside
+/// `.sor/objects` and `.git/objects` (falling back to `fs::copy` if hardlinking
+/// fails, e.g. across filesystems or link-count limits) while copying all other
+/// files normally.
+pub(crate) fn copy_dir_linking_objects(from: &Path, to: &Path) {
+    let parent_is_repo_meta = from
+        .file_name()
+        .is_some_and(|name| name == ".sor" || name == ".git");
+    let link_files = from.file_name().is_some_and(|name| name == "objects")
+        && from
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == ".sor" || name == ".git");
+    copy_dir_linking_objects_inner(from, to, parent_is_repo_meta, link_files);
+}
+
+fn copy_dir_linking_objects_inner(
+    from: &Path,
+    to: &Path,
+    parent_is_repo_meta: bool,
+    link_files: bool,
+) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let src = entry.path();
+        let target = to.join(&name);
+        if entry.file_type().unwrap().is_dir() {
+            let next_link = link_files || (parent_is_repo_meta && name == "objects");
+            let next_meta = !next_link && (name == ".sor" || name == ".git");
+            copy_dir_linking_objects_inner(&src, &target, next_meta, next_link);
+        } else if link_files {
+            if fs::hard_link(&src, &target).is_err() {
+                fs::copy(&src, &target).unwrap();
+            }
+        } else {
+            fs::copy(&src, &target).unwrap();
         }
     }
 }

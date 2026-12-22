@@ -8,7 +8,7 @@
 //! ordinary simulation tests.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -20,6 +20,7 @@ use pqvcs_server_core::{
 
 const MAGIC: &[u8; 8] = b"ORFobj1\0";
 const HEADER_LEN: usize = 32;
+const HEADER_LEN_U64: u64 = 32;
 const LOCK_NAME: &str = ".orf-lock";
 const TEMP_PREFIX: &str = ".orf-tmp-";
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -50,6 +51,31 @@ fn encode_object(
     out.extend_from_slice(&payload_len.to_be_bytes());
     out.extend_from_slice(payload);
     Ok(out)
+}
+
+fn decode_header(
+    header: &[u8; HEADER_LEN],
+    file_len: u64,
+) -> Result<(u64, u64, u64), StorageFailure> {
+    if header.get(..8) != Some(MAGIC.as_slice()) {
+        return Err(StorageFailure::Corrupted);
+    }
+    let fixed = |range: std::ops::Range<usize>| -> Result<u64, StorageFailure> {
+        let slice = header.get(range).ok_or(StorageFailure::Corrupted)?;
+        let array: [u8; 8] = slice.try_into().map_err(|_| StorageFailure::Corrupted)?;
+        Ok(u64::from_be_bytes(array))
+    };
+    let generation = fixed(8..16)?;
+    let fence = fixed(16..24)?;
+    let payload_len = fixed(24..32)?;
+    let _ = usize::try_from(payload_len).map_err(|_| StorageFailure::Corrupted)?;
+    let expected_len = HEADER_LEN_U64
+        .checked_add(payload_len)
+        .ok_or(StorageFailure::Corrupted)?;
+    if expected_len != file_len {
+        return Err(StorageFailure::Corrupted);
+    }
+    Ok((generation, fence, payload_len))
 }
 
 fn decode_object(bytes: &[u8]) -> Result<(u64, u64, &[u8]), StorageFailure> {
@@ -189,15 +215,29 @@ impl RealFs {
         Err(backend(BackendErrorKind::CapacityExceeded))
     }
 
-    fn read_logical(&self, path: &StoragePath) -> Result<Vec<u8>, StorageFailure> {
+    fn open_and_validate_header(
+        &self,
+        path: &StoragePath,
+    ) -> Result<(File, u64, u64, u64), StorageFailure> {
+        if path.is_root() {
+            return Err(StorageFailure::InvalidPath);
+        }
         let host = host_path(&self.root, path)?;
-        let mut bytes = Vec::new();
-        File::open(&host)
-            .map_err(io_failure)?
-            .read_to_end(&mut bytes)
-            .map_err(io_failure)?;
-        let (_, _, payload) = decode_object(&bytes)?;
-        Ok(payload.to_vec())
+        let mut file = File::open(&host).map_err(io_failure)?;
+        let file_len = file.metadata().map_err(io_failure)?.len();
+        if file_len < HEADER_LEN_U64 {
+            return Err(StorageFailure::Corrupted);
+        }
+        let mut header = [0u8; HEADER_LEN];
+        file.read_exact(&mut header).map_err(|error| {
+            if error.kind() == io::ErrorKind::UnexpectedEof {
+                StorageFailure::Corrupted
+            } else {
+                io_failure(error)
+            }
+        })?;
+        let (generation, fence, payload_len) = decode_header(&header, file_len)?;
+        Ok((file, generation, fence, payload_len))
     }
 
     fn write_object(
@@ -301,33 +341,38 @@ impl StorageFs for RealFs {
         offset: u64,
         buf: &mut [u8],
     ) -> Result<usize, StorageFailure> {
-        if path.is_root() {
-            return Err(StorageFailure::InvalidPath);
-        }
-        let bytes = self.read_logical(path)?;
-        let start = usize::try_from(offset).map_err(|_| StorageFailure::OutOfRange)?;
-        if start > bytes.len() {
+        let (mut file, _, _, payload_len) = self.open_and_validate_header(path)?;
+        let _ = usize::try_from(offset).map_err(|_| StorageFailure::OutOfRange)?;
+        if offset > payload_len {
             return Err(StorageFailure::OutOfRange);
         }
-        let count = bytes.len().saturating_sub(start).min(buf.len());
-        let end = start.checked_add(count).ok_or(StorageFailure::OutOfRange)?;
-        let Some(source) = bytes.get(start..end) else {
-            return Err(StorageFailure::OutOfRange);
-        };
-        let Some(destination) = buf.get_mut(..count) else {
+        if offset == payload_len || buf.is_empty() {
+            return Ok(0);
+        }
+        let remaining = payload_len.saturating_sub(offset);
+        let remaining_usize = usize::try_from(remaining).map_err(|_| StorageFailure::OutOfRange)?;
+        let to_read = remaining_usize.min(buf.len());
+        let Some(destination) = buf.get_mut(..to_read) else {
             return Err(backend(BackendErrorKind::ProtocolViolation));
         };
-        destination.copy_from_slice(source);
-        Ok(count)
+        if offset > 0 {
+            let seek_pos = HEADER_LEN_U64
+                .checked_add(offset)
+                .ok_or(StorageFailure::OutOfRange)?;
+            file.seek(SeekFrom::Start(seek_pos)).map_err(io_failure)?;
+        }
+        file.read_exact(destination).map_err(|error| {
+            if error.kind() == io::ErrorKind::UnexpectedEof {
+                StorageFailure::Corrupted
+            } else {
+                io_failure(error)
+            }
+        })?;
+        Ok(to_read)
     }
 
     fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
-        if path.is_root() {
-            return Err(StorageFailure::InvalidPath);
-        }
-        let host = host_path(&self.root, path)?;
-        let bytes = fs::read(&host).map_err(io_failure)?;
-        let (generation, fence, _) = decode_object(&bytes)?;
+        let (_, generation, fence, _) = self.open_and_validate_header(path)?;
         Ok(StorageObjectMetadata {
             generation,
             fence: FenceToken::new(fence),
@@ -436,12 +481,7 @@ impl StorageFs for RealFs {
 
 impl FloorStorageFs for RealFs {
     fn object_metadata(&self, path: &StoragePath) -> Result<(u64, FenceToken), StorageFailure> {
-        if path.is_root() {
-            return Err(StorageFailure::InvalidPath);
-        }
-        let host = host_path(&self.root, path)?;
-        let bytes = fs::read(&host).map_err(io_failure)?;
-        let (generation, fence, _) = decode_object(&bytes)?;
+        let (_, generation, fence, _) = self.open_and_validate_header(path)?;
         Ok((generation, FenceToken::new(fence)))
     }
 }
@@ -454,4 +494,146 @@ fn sync_dir(path: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 fn sync_dir(_path: &Path) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempRoot {
+        path: PathBuf,
+    }
+
+    impl TempRoot {
+        fn new(label: &str) -> Self {
+            let base = std::env::temp_dir();
+            for _ in 0..100 {
+                let count = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let path = base.join(format!(
+                    "pqvcs-realfs-unit-{label}-{}-{count}",
+                    std::process::id()
+                ));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self { path },
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => panic!("create temp root: {error}"),
+                }
+            }
+            panic!("unable to allocate temp root")
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn realfs_header_validation_and_seek_read_at() {
+        let root = TempRoot::new("read-at");
+        let mut storage = RealFs::new(root.path.clone());
+        let path = StoragePath::parse(b"dir/object").expect("valid path");
+        let payload = b"0123456789abcdef";
+        storage
+            .create_exclusive(&path, payload)
+            .expect("create object");
+
+        let meta = storage.stat(&path).expect("stat object");
+        assert_eq!(meta.generation, 0);
+        assert_eq!(meta.fence, FenceToken::new(0));
+        assert_eq!(
+            storage.object_metadata(&path).expect("floor metadata"),
+            (0, FenceToken::new(0))
+        );
+
+        let mut chunk = [0u8; 6];
+        assert_eq!(storage.read_at(&path, 0, &mut chunk).expect("chunk 0"), 6);
+        assert_eq!(&chunk, b"012345");
+        assert_eq!(storage.read_at(&path, 6, &mut chunk).expect("chunk 1"), 6);
+        assert_eq!(&chunk, b"6789ab");
+        assert_eq!(storage.read_at(&path, 12, &mut chunk).expect("chunk 2"), 4);
+        assert_eq!(&chunk[..4], b"cdef");
+        assert_eq!(storage.read_at(&path, 16, &mut chunk).expect("eof"), 0);
+        assert_eq!(storage.read_at(&path, 4, &mut []).expect("empty buf"), 0);
+        assert_eq!(
+            storage.read_at(&path, 17, &mut chunk),
+            Err(StorageFailure::OutOfRange)
+        );
+        assert_eq!(
+            storage.read_at(&StoragePath::root(), 0, &mut chunk),
+            Err(StorageFailure::InvalidPath)
+        );
+        assert_eq!(
+            storage.stat(&StoragePath::root()),
+            Err(StorageFailure::InvalidPath)
+        );
+        assert_eq!(
+            storage.object_metadata(&StoragePath::root()),
+            Err(StorageFailure::InvalidPath)
+        );
+    }
+
+    #[test]
+    fn realfs_rejects_corrupt_truncated_and_oversized_objects() {
+        let root = TempRoot::new("corrupt");
+        let mut storage = RealFs::new(root.path.clone());
+        let path = StoragePath::parse(b"obj").expect("valid path");
+        let host = root.path.join("obj");
+        let mut buf = [0u8; 16];
+
+        // Truncated header (< 32 bytes)
+        fs::write(&host, b"ORFobj1\0short").expect("write short");
+        assert_eq!(storage.stat(&path), Err(StorageFailure::Corrupted));
+        assert_eq!(
+            storage.object_metadata(&path),
+            Err(StorageFailure::Corrupted)
+        );
+        assert_eq!(
+            storage.read_at(&path, 0, &mut buf),
+            Err(StorageFailure::Corrupted)
+        );
+
+        // Bad magic with valid length
+        let mut bad_magic = encode_object(1, FenceToken::new(1), b"hello").expect("encode");
+        bad_magic[0] = b'X';
+        fs::write(&host, &bad_magic).expect("write bad magic");
+        assert_eq!(storage.stat(&path), Err(StorageFailure::Corrupted));
+        assert_eq!(
+            storage.object_metadata(&path),
+            Err(StorageFailure::Corrupted)
+        );
+        assert_eq!(
+            storage.read_at(&path, 0, &mut buf),
+            Err(StorageFailure::Corrupted)
+        );
+
+        // Truncated payload
+        let mut truncated = encode_object(1, FenceToken::new(1), b"hello").expect("encode");
+        truncated.pop();
+        fs::write(&host, &truncated).expect("write truncated");
+        assert_eq!(storage.stat(&path), Err(StorageFailure::Corrupted));
+        assert_eq!(
+            storage.object_metadata(&path),
+            Err(StorageFailure::Corrupted)
+        );
+        assert_eq!(
+            storage.read_at(&path, 0, &mut buf),
+            Err(StorageFailure::Corrupted)
+        );
+
+        // Oversized payload
+        let mut oversized = encode_object(1, FenceToken::new(1), b"hello").expect("encode");
+        oversized.push(0xff);
+        fs::write(&host, &oversized).expect("write oversized");
+        assert_eq!(storage.stat(&path), Err(StorageFailure::Corrupted));
+        assert_eq!(
+            storage.object_metadata(&path),
+            Err(StorageFailure::Corrupted)
+        );
+        assert_eq!(
+            storage.read_at(&path, 0, &mut buf),
+            Err(StorageFailure::Corrupted)
+        );
+    }
 }

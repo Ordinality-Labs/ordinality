@@ -3351,5 +3351,53 @@ elif "files" in payload:
                 )
 
 
+    def test_static_jobs_check_preinstalled_cargo_deny_before_cache(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        for job_name in ("linux_static", "windows_static"):
+            with self.subTest(job=job_name):
+                job_match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    workflow_text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+                assert job_match is not None
+                job_body = job_match.group(1)
+
+                preinstalled_pos = job_body.find("- name: Check preinstalled cargo-deny")
+                cache_pos = job_body.find("- name: Cache cargo-deny")
+                install_pos = job_body.find("- name: Install cargo-deny")
+                self.assertGreater(preinstalled_pos, -1)
+                self.assertGreater(cache_pos, preinstalled_pos)
+                self.assertGreater(install_pos, cache_pos)
+
+                cache_step = re.search(
+                    r"^      - name: Cache cargo-deny\n(.*?)(?=^      - |\Z)",
+                    job_body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(cache_step)
+                assert cache_step is not None
+                cache_lines = {line.strip() for line in cache_step.group(1).splitlines()}
+                self.assertIn("id: cargo_deny_cache", cache_lines)
+                self.assertIn(
+                    "if: runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'",
+                    cache_lines,
+                )
+
+                install_step = re.search(
+                    r"^      - name: Install cargo-deny\n(.*?)(?=^      - |\Z)",
+                    job_body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(install_step)
+                assert install_step is not None
+                install_lines = {line.strip() for line in install_step.group(1).splitlines()}
+                self.assertIn(
+                    "if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'",
+                    install_lines,
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
