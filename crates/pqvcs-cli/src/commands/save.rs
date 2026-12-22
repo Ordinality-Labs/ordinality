@@ -46,7 +46,7 @@ pub struct SaveArgs {
 /// Describes the working-copy change and starts a new one.
 pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;

@@ -181,7 +181,7 @@ struct PreparedResolution {
 
 fn list_conflicts(ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let (idx, _) = OpIndex::open(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let wc = load_working_copy(&repo, &idx)?;
     let conflicts = conflict_entries(&wc.flat);
     if conflicts.is_empty() {
@@ -285,7 +285,7 @@ fn extract_side(
         ));
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let (idx, _) = OpIndex::open(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
     let Some(req_path) = paths.first() else {
         return Err(CliError::Resolve(
@@ -374,7 +374,7 @@ fn apply_resolution(
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     let paths = if all {
@@ -535,7 +535,7 @@ fn apply_tool_workflow(
     let (resolved_paths, snapshot_op) = {
         let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
         super::undo::refuse_git_in_progress(&repo, force)?;
-        let (mut idx, _) = OpIndex::open(&repo)?;
+        let mut idx = super::open_index_write(&repo)?;
         let signer = current_signer(&repo, &key_store, SystemClock.now())?;
         let paths = if all {
             Vec::new()
@@ -644,7 +644,7 @@ fn apply_tool_workflow(
 
 fn prepare_tool_file(ctx: &RunContext, path: &[u8]) -> Result<PreparedToolFile, CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let (idx, _) = OpIndex::open(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let wc = load_working_copy(&repo, &idx)?;
     let entry = wc.flat.get(path).filter(|e| e.kind == EntryKind::Conflict);
     let Some(entry) = entry else {
@@ -718,7 +718,7 @@ fn commit_tool_resolution(
 ) -> Result<CheckoutReport, CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let signer = current_signer(&repo, key_store, SystemClock.now())?;
     super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
 
@@ -1601,5 +1601,128 @@ fn after_snapshot(snapshot: Option<&ObjectId>, error: CliError) -> CliError {
             source: Box::new(error),
         },
         None => error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use pqvcs_kernel::chunk::store_file;
+    use pqvcs_kernel::crypto::Profile;
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::history::{ChangeId, ConflictOrigin, ConflictSide, TreeEntry};
+
+    use super::*;
+    use crate::keys::Signer;
+    use crate::ops::test_support::TestDir;
+
+    #[test]
+    fn prepare_tool_file_reads_torn_tail_without_modifying_oplog() {
+        let dir = TestDir::new();
+        let root = dir.0.clone();
+        let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let mut idx = super::super::open_index_write(&repo).unwrap();
+        let signer =
+            Signer::Device(pqvcs_kernel::crypto::KeyPair::generate(Profile::Default).unwrap());
+
+        let base_blob = store_file(
+            repo.store(),
+            HashAlgorithm::Sha384,
+            b"base\n",
+            &ChunkerParams::default(),
+        )
+        .unwrap();
+        let cur_blob = store_file(
+            repo.store(),
+            HashAlgorithm::Sha384,
+            b"current\n",
+            &ChunkerParams::default(),
+        )
+        .unwrap();
+        let oth_blob = store_file(
+            repo.store(),
+            HashAlgorithm::Sha384,
+            b"other\n",
+            &ChunkerParams::default(),
+        )
+        .unwrap();
+        let conflict = Conflict {
+            base: ConflictSide {
+                kind: Some(EntryKind::File),
+                target: Some(base_blob),
+            },
+            current: ConflictSide {
+                kind: Some(EntryKind::File),
+                target: Some(cur_blob),
+            },
+            other: ConflictSide {
+                kind: Some(EntryKind::File),
+                target: Some(oth_blob),
+            },
+            origin: ConflictOrigin::Merge,
+        };
+        let conflict_id = repo.store().put(&conflict.encode().unwrap()).unwrap();
+        let tree = Tree::new(vec![TreeEntry {
+            name: b"a.txt".to_vec(),
+            kind: EntryKind::Conflict,
+            target: conflict_id.clone(),
+        }])
+        .unwrap();
+        let tree_id = repo.store().put(&tree.encode().unwrap()).unwrap();
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree: tree_id,
+            description: Vec::new(),
+            time: SystemClock.now(),
+        };
+        let rev_id = repo.store().put(&change.encode().unwrap()).unwrap();
+        let view = View::new(rev_id.clone(), Vec::new()).unwrap();
+        record(
+            &repo,
+            &mut idx,
+            &signer,
+            op_type::INIT,
+            &view,
+            std::slice::from_ref(&rev_id),
+            None,
+        )
+        .unwrap();
+
+        fs::write(root.join("a.txt"), b"current\n").unwrap();
+
+        let repo_dir = repo.dir().to_path_buf();
+        drop(idx);
+        drop(repo);
+
+        // Append 40 bytes of an unfinished frame to simulate a crash tail.
+        let oplog_path = repo_dir.join("oplog");
+        let mut torn = fs::read(&oplog_path).unwrap();
+        let prefix: Vec<u8> = torn.iter().take(40).copied().collect();
+        torn.extend_from_slice(&prefix);
+        fs::write(&oplog_path, &torn).unwrap();
+
+        let entries_before = || {
+            let mut names: Vec<String> = fs::read_dir(&repo_dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let before_names = entries_before();
+
+        let ctx = RunContext::resolve_from(&root, &[], None).unwrap();
+        let prepared = prepare_tool_file(&ctx, b"a.txt").unwrap();
+        assert_eq!(prepared.conflict_id, conflict_id);
+        assert_eq!(prepared.base_bytes, b"base\n");
+        assert_eq!(prepared.current_bytes, b"current\n");
+        assert_eq!(prepared.other_bytes, b"other\n");
+
+        // The torn tail and repository directory must remain completely untouched.
+        assert_eq!(fs::read(&oplog_path).unwrap(), torn);
+        assert_eq!(entries_before(), before_names);
     }
 }

@@ -399,3 +399,43 @@ fn include_case_alias_works_on_ntfs_by_default() {
     ok(sor.run(["save", "--include", &abs_other, "-m", "abs-big"]));
     assert!(config_path_exists(&sor, "Sub/Other.bin"));
 }
+
+#[test]
+fn save_recovers_torn_tail_with_stderr_warning_and_sidecar() {
+    let sor = Sor::new("save-torn-tail-warning");
+    init_repo(&sor);
+    write(&sor, "note.txt", b"hello\n");
+
+    let repo_dir = sor.work().join(".sor");
+    let oplog_path = repo_dir.join("oplog");
+    let mut torn = fs::read(&oplog_path).unwrap();
+    let tail: Vec<u8> = torn.iter().take(40).copied().collect();
+    torn.extend_from_slice(&tail);
+    fs::write(&oplog_path, &torn).unwrap();
+
+    let out = ok(sor.run(["save", "-m", "recover tail"]));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stdout.contains("saved "), "unexpected stdout: {stdout}");
+    assert!(
+        !stdout.contains("warning:"),
+        "tail warning must go to stderr, not stdout: {stdout}"
+    );
+    assert!(
+        stderr.contains(
+            "ord: warning: discarded 40 bytes of an unacknowledged operation log tail into a sidecar file"
+        ),
+        "expected torn-tail recovery warning on stderr, got: {stderr}"
+    );
+
+    let has_sidecar = fs::read_dir(&repo_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with("oplog.") && name != "oplog"
+        });
+    assert!(has_sidecar, "expected sidecar file in .sor/");
+
+    ok(sor.run(["verify"]));
+}

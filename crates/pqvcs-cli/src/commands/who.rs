@@ -21,7 +21,7 @@ use clap::Args;
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_keystore::KeyStore;
 
-use super::log::{device_algorithm, device_key, open_index, print, warn_unreadable_key, Listing};
+use super::log::{device_algorithm, device_key, print, warn_unreadable_key, Listing};
 use super::tree_path::{self, TreeEntry};
 use super::RunContext;
 use crate::display::escape;
@@ -109,7 +109,7 @@ fn path_report(
     limit: usize,
 ) -> Result<String, CliError> {
     let names = tree_path::repo_names(repo.root(), cwd, path)?;
-    let idx = open_index(repo)?;
+    let idx = super::open_index_read_only(repo)?;
     let mut listing = Listing::open(repo, &idx, warn_unreadable_key)?;
     let mut out = String::new();
     let mut id = match revision {

@@ -18,7 +18,7 @@ use pqvcs_keystore::KeyStore;
 use super::RunContext;
 use crate::error::CliError;
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
-use crate::ops::{record, OpIndex};
+use crate::ops::record;
 use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
 use crate::wc::scan;
 
@@ -134,7 +134,7 @@ fn build_repository(
     profile: Profile,
 ) -> Result<ObjectId, CliError> {
     let repo = Repo::init(staging_root, hash, profile)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let mut stderr = io::stderr();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
 
@@ -167,7 +167,7 @@ fn build_repository(
 /// warning names the explicit retry command (Requirement 4).
 fn finish_snapshot(cwd: &Path, key_store: &KeyStore, colocate: bool) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let mut stderr = io::stderr();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
     if colocate {

@@ -21,7 +21,7 @@ mod tests {
 
     fn op_types(sor: &Sor) -> Vec<u64> {
         let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
-        let (idx, _) = OpIndex::open(&repo).unwrap();
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
         idx.ops().iter().map(|op| op.op_type).collect()
     }
 

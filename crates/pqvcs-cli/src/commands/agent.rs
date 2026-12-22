@@ -154,7 +154,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         ));
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let mut stderr = io::stderr();
     let device = device_signer(&repo, &key_store, &mut stderr)?;
@@ -257,7 +257,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     // the child ran, nothing more is recorded and the next writing command
     // closes the run as dead.
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     if SystemClock.now() < expiry {
         end_run(&repo, &mut idx, &agent)?;
     } else {
@@ -727,7 +727,7 @@ fn count_in_range(positions: &[usize], start: usize, end: usize) -> usize {
 /// Lists recorded agent runs under a shared read lock without mutating state.
 fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let idx = super::log::open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
 
     let run_index = RunListIndex::build(&idx);
 
@@ -786,7 +786,7 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// Shows metadata and changed files for one agent run under a shared read lock.
 fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let idx = super::log::open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
 
     let start = resolve_run(&idx, &args.run)?;
     let end = run_end(&idx, start);

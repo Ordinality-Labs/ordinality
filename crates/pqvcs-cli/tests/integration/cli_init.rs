@@ -79,7 +79,7 @@ fn init_builds_the_layout_init_operation_and_first_snapshot() {
 
     let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
     assert_eq!(repo.config().repository.len(), 16);
-    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     let types: Vec<u64> = idx.ops().iter().map(|op| op.op_type).collect();
     assert_eq!(types, vec![op_type::INIT, op_type::SNAPSHOT]);
     let init = idx.ops().first().unwrap();
@@ -228,7 +228,7 @@ fn init_imports_existing_git_history_before_the_first_snapshot() {
     assert_no_init_leftovers(&sor);
 
     let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
-    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     let types: Vec<u64> = idx.ops().iter().map(|op| op.op_type).collect();
     let import_position = types
         .iter()

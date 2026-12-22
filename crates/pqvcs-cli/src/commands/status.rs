@@ -40,10 +40,7 @@ const CHANGE_PREFIX_CHARS: usize = 8;
 /// Snapshots the working copy and shows what changed.
 pub fn status(ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let (mut idx, open_report) = OpIndex::open(&repo)?;
-    if open_report.discarded_tail_bytes != 0 {
-        write_warning("discarded an unacknowledged operation log tail into a sidecar file");
-    }
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     ensure_key_store_outside_repo(repo.root(), &key_store)?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;

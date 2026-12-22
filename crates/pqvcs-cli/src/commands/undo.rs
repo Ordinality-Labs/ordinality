@@ -90,7 +90,7 @@ pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
 
@@ -141,7 +141,7 @@ pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     refuse_git_in_progress(&repo, args.force)?;
-    let idx = super::log::open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     warn_dry_run_preflight(&repo, &idx)?;
 
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);

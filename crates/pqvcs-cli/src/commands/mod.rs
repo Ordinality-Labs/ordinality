@@ -202,6 +202,36 @@ fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Replays the operation log without modifying it, for commands holding
+/// `LockMode::Read`. A missing or unreadable log is an error, and a torn tail
+/// is left in place for the next writing command to recover, with a warning on
+/// stderr.
+pub(crate) fn open_index_read_only(repo: &Repo) -> Result<OpIndex, CliError> {
+    let (idx, report) = OpIndex::open_read_only(repo)?;
+    if report.unrecovered_tail_bytes > 0 {
+        eprintln!(
+            "ord: warning: the operation log ends in {} bytes of an unfinished operation, not shown; \
+             the next command that writes moves them to a sidecar",
+            report.unrecovered_tail_bytes
+        );
+    }
+    Ok(idx)
+}
+
+/// Opens the operation log under `LockMode::Write`, recovering any torn tail
+/// into a sidecar file and printing a warning on stderr when recovery
+/// occurred.
+pub(crate) fn open_index_write(repo: &Repo) -> Result<OpIndex, CliError> {
+    let (idx, report) = OpIndex::open(repo)?;
+    if report.discarded_tail_bytes > 0 {
+        eprintln!(
+            "ord: warning: discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
+            report.discarded_tail_bytes
+        );
+    }
+    Ok(idx)
+}
+
 /// Pre-snapshot recovery and colocated Git import run before scanning the
 /// working copy (M3 design.md, "Architecture"): verify the key store is
 /// outside the repository, retry Pending_Paths, resume a pending Checkout,

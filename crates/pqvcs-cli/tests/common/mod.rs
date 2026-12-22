@@ -288,7 +288,7 @@ pub fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
 /// lock and passes both to `f`.
 pub fn inspect<T>(sor: &Sor, f: impl FnOnce(&Repo, &OpIndex) -> T) -> T {
     let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
-    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     f(&repo, &idx)
 }
 

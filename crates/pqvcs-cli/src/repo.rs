@@ -345,6 +345,11 @@ impl Repo {
         &self.store
     }
 
+    /// The lock mode held by this opened repository handle.
+    pub(crate) fn lock_mode(&self) -> LockMode {
+        self.mode
+    }
+
     /// Atomically replaces `.sor/config` under the repository's write lock.
     ///
     /// Renders `config` via [`Config::render`], verifies it round-trips through

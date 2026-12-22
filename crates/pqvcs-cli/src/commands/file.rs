@@ -29,8 +29,8 @@ use pqvcs_kernel::KernelError;
 use super::file_diff::match_lines;
 use super::file_search::{is_binary_content, PatternMatcher};
 use super::log::{
-    format_time, hex_prefix, io_err, open_index, prefix, print, warn_unreadable_key, Listing,
-    CHANGE_PREFIX, HEX_PREFIX,
+    format_time, hex_prefix, io_err, prefix, print, warn_unreadable_key, Listing, CHANGE_PREFIX,
+    HEX_PREFIX,
 };
 use super::tree_path;
 use super::RunContext;
@@ -135,7 +135,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     };
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let names = tree_path::repo_names(repo.root(), ctx.work_dir(), &args.path)?;
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let target_change = listing.change(&rev_id)?;
@@ -258,7 +258,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
 pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let names = tree_path::repo_names(repo.root(), ctx.work_dir(), &args.path)?;
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let change = load_change(&repo, &rev_id)?;
 
@@ -280,7 +280,7 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths)?;
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let change = load_change(&repo, &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
@@ -315,7 +315,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let matcher = PatternMatcher::compile(&args.pattern, args.fixed_strings, args.ignore_case)?;
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths)?;
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let change = load_change(&repo, &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
