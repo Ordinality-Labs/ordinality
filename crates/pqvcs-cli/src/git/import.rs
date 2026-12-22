@@ -21,7 +21,7 @@ use pqvcs_kernel::KernelError;
 
 use super::attributes::Attributes;
 use super::binary::Git;
-use super::config::{self, GitConfig};
+use super::config::{self, GitConfig, RefStorage};
 use super::convert::{self, AttributeScratch, Smudged};
 use super::drift::{
     base_for_parked_branch, base_for_ref, branch_for_ref, parked_message, ref_for_branch, Parked,
@@ -1949,13 +1949,13 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
     }
     let mapping = super::mapping::load(repo, idx)?;
     let effective_sync = mapping.sync_point();
-    if let Some(sync) = effective_sync {
-        if let Some(bridge) = super::colocate::read_config(repo)? {
-            if let Some(state) = fast_files_state(repo, bridge.object_format) {
-                if same_state(&state, sync) {
-                    return Ok(false);
-                }
+    let mut fast_state = None;
+    if let Some(bridge) = super::colocate::read_config(repo)? {
+        if let Some(state) = fast_files_state(repo, bridge.object_format) {
+            if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
+                return Ok(false);
             }
+            fast_state = Some((bridge.object_format, state));
         }
     }
     let git = match Git::find(repo.root()) {
@@ -1967,7 +1967,14 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
         Err(CliError::GitOwnershipRefused(_)) => return Ok(false),
         Err(error) => return Err(error),
     };
-    let state = refs::read_state(git.git_dir(), &cfg, &git)?;
+    let state = match fast_state {
+        Some((format, state))
+            if matches!(cfg.ref_storage, RefStorage::Files) && format == cfg.object_format =>
+        {
+            state
+        }
+        _ => refs::read_state(git.git_dir(), &cfg, &git)?,
+    };
     if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
         return Ok(false);
     }
@@ -1992,14 +1999,14 @@ fn import_impl(
     }
     let mapping = super::mapping::load(repo, idx)?;
     let effective_sync = baseline.or_else(|| mapping.sync_point());
+    let mut fast_state = None;
     if baseline.is_none() {
-        if let Some(sync) = effective_sync {
-            if let Some(bridge) = super::colocate::read_config(repo)? {
-                if let Some(state) = fast_files_state(repo, bridge.object_format) {
-                    if same_state(&state, sync) {
-                        return Ok(Some((state, ImportSummary::default())));
-                    }
+        if let Some(bridge) = super::colocate::read_config(repo)? {
+            if let Some(state) = fast_files_state(repo, bridge.object_format) {
+                if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
+                    return Ok(Some((state, ImportSummary::default())));
                 }
+                fast_state = Some((bridge.object_format, state));
             }
         }
     }
@@ -2024,7 +2031,14 @@ fn import_impl(
         }
         Err(error) => return Err(error),
     };
-    let state = refs::read_state(git.git_dir(), &cfg, &git)?;
+    let state = match fast_state {
+        Some((format, state))
+            if matches!(cfg.ref_storage, RefStorage::Files) && format == cfg.object_format =>
+        {
+            state
+        }
+        _ => refs::read_state(git.git_dir(), &cfg, &git)?,
+    };
     if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
         return Ok(Some((state, ImportSummary::default())));
     }
@@ -2081,6 +2095,7 @@ fn import_impl(
 
 /// Imports Git-side changes using the command's signer.
 pub fn import(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+    idx.take_git_observed_state();
     import_impl(repo, idx, signer, None, None)?;
     Ok(())
 }
@@ -2092,9 +2107,21 @@ pub fn import_with_summary(
     idx: &mut OpIndex,
     signer: &Signer,
 ) -> Result<ImportSummary, CliError> {
+    idx.take_git_observed_state();
     Ok(import_impl(repo, idx, signer, None, None)?
         .map(|(_, summary)| summary)
         .unwrap_or_default())
+}
+
+/// Imports Git-side changes using the command's signer and returns both the
+/// observed Git state and the import summary so the command's export boundary
+/// can reuse the observation.
+pub(crate) fn import_observed(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+) -> Result<Option<(GitState, ImportSummary)>, CliError> {
+    import_impl(repo, idx, signer, None, None)
 }
 
 /// Imports against a transient recovery baseline. The recorded Sync_Point is
@@ -2106,6 +2133,7 @@ pub(crate) fn import_with_baseline(
     signer: &Signer,
     baseline: Option<&GitSyncRecord>,
 ) -> Result<(), CliError> {
+    idx.take_git_observed_state();
     import_impl(repo, idx, signer, baseline, None)?;
     Ok(())
 }

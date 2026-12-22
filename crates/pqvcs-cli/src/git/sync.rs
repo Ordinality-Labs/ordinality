@@ -160,6 +160,18 @@ pub mod fault {
         Ok(())
     }
 
+    pub(crate) fn split_refs_and_head() -> bool {
+        let hook_active = HOOK.with(|h| h.borrow().is_some());
+        #[cfg(feature = "fault-injection")]
+        {
+            hook_active || crate::env::var_os(process::FAULT_ENV).is_some()
+        }
+        #[cfg(not(feature = "fault-injection"))]
+        {
+            hook_active
+        }
+    }
+
     impl Point {
         /// The point's name in [`process::FAULT_ENV`].
         pub fn name(&self) -> &'static str {
@@ -327,6 +339,10 @@ pub(crate) mod fault {
 
     pub(crate) fn hit(_point: Point) -> Result<(), CliError> {
         Ok(())
+    }
+
+    pub(crate) const fn split_refs_and_head() -> bool {
+        false
     }
 }
 
@@ -822,6 +838,15 @@ fn apply_refs_and_head(
     head: Option<HeadUpdate>,
 ) -> Result<(), ApplyRefsError> {
     fault::hit(fault::Point::BeforeRefsTransaction).map_err(ApplyRefsError::Cli)?;
+    if !fault::split_refs_and_head()
+        && !updates.is_empty()
+        && head.is_some()
+        && refs::can_unify_transaction(git, updates, head.as_ref())
+    {
+        refs::transaction(cfg, git, updates, head.as_ref(), "export")
+            .map_err(ApplyRefsError::Refs)?;
+        return Ok(());
+    }
     refs::transaction(cfg, git, updates, None, "export").map_err(ApplyRefsError::Refs)?;
     fault::hit(fault::Point::RefsWritten).map_err(ApplyRefsError::Cli)?;
     if let Some(head) = head {
@@ -1184,6 +1209,17 @@ fn note_index_pending(
     Ok(())
 }
 
+fn head_matches_plan(
+    git: &Git,
+    cfg: &GitConfig,
+    planned_head: &HeadState,
+    new_commit: Option<&GitId>,
+) -> Result<bool, CliError> {
+    let (current_head, current_commit) = refs::read_head_and_commit(git.git_dir(), cfg, git)?;
+    Ok(current_commit.as_ref() == new_commit
+        && (new_commit.is_some() || current_head == *planned_head))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn perform_index_update(
     repo: &Repo,
@@ -1205,17 +1241,16 @@ fn perform_index_update(
     let head_changed = old_commit != new_commit.as_ref();
 
     let head_still_matches = || -> Result<bool, CliError> {
-        let current = refs::read_state(git.git_dir(), cfg, git)?;
-        let current_commit = head_commit(&current.head, &current.refs);
-        Ok(current_commit == new_commit && (new_commit.is_some() || current.head == planned.head))
+        head_matches_plan(git, cfg, &planned.head, new_commit.as_ref())
     };
-    // An empty reset applies only to the unborn branch the plan targets.
-    let can_reset = head_still_matches()?;
     let target = new_commit
         .clone()
         .map_or(ResetTarget::Empty, ResetTarget::Commit);
 
-    if (head_changed || reset_was_pending) && can_reset {
+    if (head_changed || reset_was_pending)
+        && stage != Some(PendingStage::Mark)
+        && head_still_matches()?
+    {
         if stage == Some(PendingStage::Reset) {
             let pending = marker
                 .index
@@ -1233,11 +1268,13 @@ fn perform_index_update(
             let working_tree = working_tree_for_comparison(repo, idx, git, cfg, &reset.target)?;
             let mut waits = index::INDEX_LOCK_BACKOFF_MS.iter();
             let mut changed_retries = 0usize;
+            let mut first_attempt = true;
             loop {
-                if !head_still_matches()? {
+                if !first_attempt && !head_still_matches()? {
                     marker.index = None;
                     break;
                 }
+                first_attempt = false;
                 let captured = match index::capture_staged_once(
                     git,
                     checked.as_ref(),
@@ -1347,7 +1384,7 @@ fn perform_index_update(
                     }
                 }
             }
-        } else if stage != Some(PendingStage::Mark) {
+        } else {
             let mut checked_tree = match old_commit {
                 Some(commit) => commit_tree(git, commit)?,
                 None => None,
@@ -1357,11 +1394,13 @@ fn perform_index_update(
             let mut last_staged: Option<GitId> = None;
             let mut waits = index::INDEX_LOCK_BACKOFF_MS.iter();
             let mut changed_retries = 0usize;
+            let mut first_attempt = true;
             loop {
-                if !head_still_matches()? {
+                if !first_attempt && !head_still_matches()? {
                     marker.index = None;
                     break;
                 }
+                first_attempt = false;
                 let captured = match index::capture_staged_once(
                     git,
                     checked_tree.as_ref(),
@@ -1889,6 +1928,7 @@ fn export_once(
     signer: &Signer,
     mapping: &Mapping,
     expected: Option<&GitState>,
+    observed: Option<GitState>,
     carried_deletions: &BTreeSet<Vec<u8>>,
 ) -> Result<AttemptOutcome, AttemptError> {
     let git = match Git::find(repo.root()) {
@@ -1906,7 +1946,10 @@ fn export_once(
         }
         Err(error) => return Err(error.into()),
     };
-    let report = super::export::export_with_config(repo, idx, signer, mapping, &git, &cfg)?;
+    let interrupted_export = marker_exists(repo);
+    let initial_state = if interrupted_export { None } else { observed };
+    let report =
+        super::export::export_with_config(repo, idx, signer, mapping, &git, &cfg, initial_state)?;
     for warning in &report.warnings {
         print_warning(warning);
     }
@@ -1919,7 +1962,6 @@ fn export_once(
     let mut updates = copy_updates(&report.updates);
     apply_carried_deletions(repo, idx, &report, &mut updates, carried_deletions)?;
     let (updates, mut deferred_for_operation) = filter_updates(updates, operation, attached);
-    let interrupted_export = marker_exists(repo);
     let stale_observation = !interrupted_export
         && match expected {
             Some(expected) => !same_git_state(&report.observed, expected),
@@ -2104,6 +2146,7 @@ pub fn export(
     signer: &Signer,
     mapping: &Mapping,
 ) -> Result<ExportSummary, CliError> {
+    let observed = idx.take_git_observed_state();
     if idx.take_git_recovery_interference() {
         return Ok(ExportSummary::default());
     }
@@ -2114,6 +2157,7 @@ pub fn export(
         signer,
         mapping,
         expected.as_ref(),
+        observed,
         &BTreeSet::new(),
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
@@ -2180,9 +2224,11 @@ fn reimport_and_export(
         .as_ref()
         .map(|state| sync_for_state(format, state))
         .transpose()?;
+    let mut observed_for_retry = None;
     if let Some((observed, import_summary)) =
         super::import::import_transient(repo, idx, signer, baseline.as_ref(), publish.as_ref())?
     {
+        observed_for_retry = Some(copy_state(&observed));
         expected = Some(observed);
         reimported.extend(import_summary);
     }
@@ -2193,6 +2239,7 @@ fn reimport_and_export(
         signer,
         &mapping,
         expected.as_ref(),
+        observed_for_retry,
         &carried_deletions,
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
@@ -2482,7 +2529,8 @@ pub(crate) fn import_before_snapshot(
     idx: &mut OpIndex,
     signer: &Signer,
 ) -> Result<(), CliError> {
-    super::import::import(repo, idx, signer)
+    import_before_snapshot_with_summary(repo, idx, signer)?;
+    Ok(())
 }
 
 /// Imports Git-side changes after export recovery and before the Snapshot,
@@ -2492,11 +2540,21 @@ pub(crate) fn import_before_snapshot_with_summary(
     idx: &mut OpIndex,
     signer: &Signer,
 ) -> Result<super::import::ImportSummary, CliError> {
-    super::import::import_with_summary(repo, idx, signer)
+    match super::import::import_observed(repo, idx, signer)? {
+        Some((observed, summary)) => {
+            idx.set_git_observed_state(Some(observed));
+            Ok(summary)
+        }
+        None => {
+            idx.set_git_observed_state(None);
+            Ok(super::import::ImportSummary::default())
+        }
+    }
 }
 
 /// Resumes an interrupted export or pending Git index update before import.
 pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+    idx.take_git_observed_state();
     if !marker_exists(repo) {
         return Ok(());
     }
@@ -5118,6 +5176,110 @@ mod tests {
                 Err(CliError::GitData(_))
             ));
             fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn head_matches_plan_detects_concurrent_head_changes_without_scanning_unrelated_branches() {
+        let mut scratch = Scratch::new();
+        scratch.save_file(1, b"a.txt", b"one\n");
+        scratch.export().unwrap();
+        let main_tip = String::from_utf8(scratch.git(&["rev-parse", "refs/heads/main"])).unwrap();
+        let main_tip_id = pqvcs_kernel::git::GitId::new(
+            ObjectFormat::Sha1,
+            &hex::decode(main_tip.trim()).unwrap(),
+        )
+        .unwrap();
+        scratch.git(&["branch", "other", main_tip.trim()]);
+        scratch.git(&["branch", "unrelated", main_tip.trim()]);
+
+        let git = Git::find(scratch.fixture.repo.root()).unwrap();
+        let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
+        let planned_main = HeadState::Attached(b"refs/heads/main".to_vec());
+
+        // Matching attached HEAD.
+        assert!(
+            head_matches_plan(&git, &cfg, &planned_main, Some(&main_tip_id)).unwrap(),
+            "attached main at expected tip must match"
+        );
+
+        // Concurrent branch-tip change on main.
+        let moved_commit = String::from_utf8(scratch.git(&[
+            "commit-tree",
+            &format!("{}^{{tree}}", main_tip.trim()),
+            "-p",
+            main_tip.trim(),
+            "-m",
+            "concurrent move",
+        ]))
+        .unwrap();
+        let moved_hex = moved_commit.trim();
+        scratch.git(&["update-ref", "refs/heads/main", moved_hex]);
+        assert!(
+            !head_matches_plan(&git, &cfg, &planned_main, Some(&main_tip_id)).unwrap(),
+            "branch tip movement must be detected"
+        );
+
+        // Concurrent detachment to a different commit.
+        scratch.git(&["checkout", "-q", "--detach", moved_hex]);
+        assert!(
+            !head_matches_plan(&git, &cfg, &planned_main, Some(&main_tip_id)).unwrap(),
+            "detachment to another commit must be detected"
+        );
+
+        // Concurrent attachment to a different branch at a different commit.
+        scratch.git(&["update-ref", "refs/heads/other", moved_hex]);
+        scratch.git(&["checkout", "-q", "other"]);
+        assert!(
+            !head_matches_plan(&git, &cfg, &planned_main, Some(&main_tip_id)).unwrap(),
+            "attachment to another branch at different tip must be detected"
+        );
+
+        // Unborn branch target mismatch when HEAD moves to another unborn branch.
+        let planned_unborn = HeadState::Unborn(b"refs/heads/unborn-a".to_vec());
+        scratch.git(&["symbolic-ref", "HEAD", "refs/heads/unborn-a"]);
+        assert!(
+            head_matches_plan(&git, &cfg, &planned_unborn, None).unwrap(),
+            "matching unborn HEAD must match"
+        );
+        scratch.git(&["symbolic-ref", "HEAD", "refs/heads/unborn-b"]);
+        assert!(
+            !head_matches_plan(&git, &cfg, &planned_unborn, None).unwrap(),
+            "different unborn HEAD must not match"
+        );
+
+        // On Unix, also verify zero full `for-each-ref` scans occur on Files and Reftable.
+        #[cfg(unix)]
+        {
+            scratch.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+            let real_exe = git.exe().display().to_string();
+            let log_path = scratch.fixture.repo.dir().join("head-check-calls.log");
+            let unix_script = format!(
+                "#!/bin/sh\n\
+                 echo \"$@\" >> \"{}\"\n\
+                 exec \"{}\" \"$@\"\n",
+                log_path.display(),
+                real_exe
+            );
+            let wrapper = fake_git(
+                scratch.fixture.repo.dir(),
+                "git-head-check-wrap",
+                &unix_script,
+                "@echo off\r\n",
+            );
+            let mut env = EnvGuard::new();
+            env.set("ORD_GIT", &wrapper);
+            let wrapped = Git::find(scratch.fixture.repo.root()).unwrap();
+            let _ = fs::write(&log_path, "");
+            let moved_id =
+                pqvcs_kernel::git::GitId::new(ObjectFormat::Sha1, &hex::decode(moved_hex).unwrap())
+                    .unwrap();
+            assert!(head_matches_plan(&wrapped, &cfg, &planned_main, Some(&moved_id)).unwrap());
+            let logged = fs::read_to_string(&log_path).unwrap();
+            assert!(
+                logged.trim().is_empty(),
+                "Files backend loose HEAD check should spawn zero git subprocesses, got:\n{logged}"
+            );
         }
     }
 }

@@ -74,7 +74,7 @@ pub fn export(
     git: &Git,
 ) -> Result<ExportReport, CliError> {
     let cfg = config::read(git, repo)?;
-    export_with_config(repo, idx, signer, mapping, git, &cfg)
+    export_with_config(repo, idx, signer, mapping, git, &cfg, None)
 }
 
 /// Plans an export with the configuration already read by the sync boundary.
@@ -88,8 +88,12 @@ pub(crate) fn export_with_config(
     mapping: &Mapping,
     git: &Git,
     cfg: &GitConfig,
+    observed: Option<GitState>,
 ) -> Result<ExportReport, CliError> {
-    let observed = refs::read_state(git.git_dir(), cfg, git)?;
+    let observed = match observed {
+        Some(state) => state,
+        None => refs::read_state(git.git_dir(), cfg, git)?,
+    };
     let mut report = ExportReport {
         observed,
         updates: Vec::new(),
