@@ -500,8 +500,9 @@ fn filter_updates(
     let mut updates = Vec::new();
     let mut deferred = false;
     for update in planned {
-        let skip_for_operation =
-            operation.is_some() && attached.is_some_and(|name| name == update.name.as_slice());
+        let skip_for_operation = operation.is_some()
+            && (update.name.starts_with(b"refs/heads/")
+                || attached.is_some_and(|name| name == update.name.as_slice()));
         if skip_for_operation {
             deferred = true;
             print_warning(&format!(
