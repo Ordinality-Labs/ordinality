@@ -152,17 +152,27 @@ impl RescueTreeImporter<'_> {
                             }
                         }
                         0o100644 | 0o100664 | 0o100755 => {
-                            let blob = self.object(&entry.id, GitObjectType::Blob)?;
                             let attrs = self.attrs.for_path(&path)?;
-                            let bytes = match convert::smudge(&attrs, self.cfg, &blob)? {
-                                Smudged::Bytes(bytes) => bytes,
-                                Smudged::AskGit => convert::smudge_with_attributes(
+                            let bytes = if convert::asks_git(&attrs) {
+                                convert::smudge_with_attributes(
                                     self.git,
                                     &mut self.scratch,
                                     self.attrs,
                                     &path,
                                     &entry.id,
-                                )?,
+                                )?
+                            } else {
+                                let blob = self.object(&entry.id, GitObjectType::Blob)?;
+                                match convert::smudge(&attrs, self.cfg, &blob)? {
+                                    Smudged::Bytes(bytes) => bytes,
+                                    Smudged::AskGit => convert::smudge_with_attributes(
+                                        self.git,
+                                        &mut self.scratch,
+                                        self.attrs,
+                                        &path,
+                                        &entry.id,
+                                    )?,
+                                }
                             };
                             let kind = if entry.mode == 0o100755 {
                                 EntryKind::Executable

@@ -66,12 +66,12 @@ pub struct PathAttrs {
     pub eol: Option<Eol>,
     /// A legacy line-ending attribute.
     pub crlf: Option<CrlfAttr>,
-    /// Whether a Git filter applies.
-    pub filter: bool,
+    /// The Git filter attribute value, if active (`Some(Vec::new())` when set without a value).
+    pub filter: Option<Vec<u8>>,
     /// Whether Git ident conversion applies.
     pub ident: bool,
-    /// Whether Git working-tree encoding conversion applies.
-    pub encoding: bool,
+    /// The Git working-tree-encoding attribute value, if active.
+    pub encoding: Option<Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -491,6 +491,11 @@ fn assignment(word: &[u8]) -> Option<Assignment> {
 fn path_attrs(values: &Values<'_>) -> PathAttrs {
     let get = |name: &[u8]| values.get(name).copied();
     let active = |name: &[u8]| matches!(get(name), Some(Value::Set | Value::String(_)));
+    let value_of = |name: &[u8]| match get(name) {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Set) => Some(Vec::new()),
+        _ => None,
+    };
     let mut crlf = match get(b"crlf") {
         Some(Value::Set) => Some(CrlfAttr::Set),
         Some(Value::Unset) => Some(CrlfAttr::Unset),
@@ -516,9 +521,9 @@ fn path_attrs(values: &Values<'_>) -> PathAttrs {
             Some(Value::String(value)) if value == b"crlf" => Some(Eol::Crlf),
             _ => None,
         },
-        filter: active(b"filter"),
+        filter: value_of(b"filter"),
         ident: active(b"ident"),
-        encoding: active(b"working-tree-encoding"),
+        encoding: value_of(b"working-tree-encoding"),
     }
 }
 
@@ -551,6 +556,7 @@ pub(super) mod tests {
             sparse_checkout: false,
             worktree: None,
             bare: false,
+            filters: std::collections::BTreeMap::new(),
         }
     }
 
@@ -608,13 +614,13 @@ pub(super) mod tests {
         cfg.attributes_file = Some("global".into());
         let attrs = Attributes::from_tree(&repo, &root, &cfg).unwrap();
         let other = attrs.for_path(b"other/sub/file").unwrap();
-        assert!(matches!(other.text, Text::Auto) && other.filter);
+        assert!(matches!(other.text, Text::Auto) && other.filter.as_deref() == Some(b"lfs"));
         assert!(matches!(other.crlf, Some(CrlfAttr::Input)));
         let child = attrs.for_path(b"sub/file").unwrap();
-        assert!(matches!(child.text, Text::Unset) && !child.filter);
+        assert!(matches!(child.text, Text::Unset) && child.filter.is_none());
         assert!(matches!(child.eol, Some(Eol::Lf)));
         let keep = attrs.for_path(b"sub/keep").unwrap();
-        assert!(matches!(keep.text, Text::Unspecified) && !keep.filter);
+        assert!(matches!(keep.text, Text::Unspecified) && keep.filter.is_none());
         assert!(matches!(keep.eol, Some(Eol::Crlf)));
     }
 
@@ -631,9 +637,12 @@ pub(super) mod tests {
         );
         assert!(attrs.for_path(b"DIR").unwrap().ident);
         let child = attrs.for_path(b"dir/sub/file.txt").unwrap();
-        assert!(matches!(child.text, Text::Set) && !child.ident && !child.filter);
-        assert!(attrs.for_path(b"dir/a1/b").unwrap().encoding);
-        assert!(!attrs.for_path(b"dir/x/a1/b").unwrap().encoding);
+        assert!(matches!(child.text, Text::Set) && !child.ident && child.filter.is_none());
+        assert_eq!(
+            attrs.for_path(b"dir/a1/b").unwrap().encoding.as_deref(),
+            Some(b"UTF-16".as_slice())
+        );
+        assert!(attrs.for_path(b"dir/x/a1/b").unwrap().encoding.is_none());
         assert!(matches!(
             attrs.for_path(b"dir/x/q").unwrap().crlf,
             Some(CrlfAttr::Input)

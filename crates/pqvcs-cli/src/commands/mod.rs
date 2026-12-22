@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod config;
+pub(crate) mod dry_run;
 pub mod duplicate;
 pub(crate) mod editor;
 pub mod file;
@@ -22,7 +23,9 @@ pub(crate) mod proof_output;
 pub mod proof_protect;
 pub mod proof_show;
 pub mod proof_verify;
+pub mod provenance;
 pub mod rebase;
+pub mod redo;
 pub mod rehearse;
 pub mod resolve;
 pub mod restore;
@@ -60,6 +63,7 @@ use crate::git::sync::ExportSummary;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
+use crate::term::Presentation;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
 use crate::wc::state::WcState;
@@ -83,6 +87,7 @@ pub struct RunContext {
     repo_dir: PathBuf,
     external_dir: PathBuf,
     child_dir: Option<PathBuf>,
+    presentation: Presentation,
 }
 
 impl RunContext {
@@ -136,6 +141,7 @@ impl RunContext {
                 repo_dir: effective.clone(),
                 external_dir: effective.clone(),
                 child_dir: Some(effective),
+                presentation: Presentation::plain(),
             });
         }
         if let Some(repo_path) = repository {
@@ -153,12 +159,14 @@ impl RunContext {
                 repo_dir,
                 external_dir: caller_abs,
                 child_dir: None,
+                presentation: Presentation::plain(),
             });
         }
         Ok(Self {
             repo_dir: caller_abs.clone(),
             external_dir: caller_abs,
             child_dir: None,
+            presentation: Presentation::plain(),
         })
     }
 
@@ -191,6 +199,17 @@ impl RunContext {
         } else {
             self.external_dir.join(path)
         }
+    }
+
+    /// Attaches resolved terminal presentation settings to this run context.
+    pub const fn with_presentation(mut self, presentation: Presentation) -> Self {
+        self.presentation = presentation;
+        self
+    }
+
+    /// Resolved terminal presentation settings (color, pager, and timestamp format).
+    pub const fn presentation(&self) -> Presentation {
+        self.presentation
     }
 }
 
@@ -285,6 +304,11 @@ impl BridgeContext {
     /// Returns the cached [`GitState`], if any.
     pub fn git_state(&self) -> Option<&GitState> {
         self.git_state.as_ref()
+    }
+
+    /// Takes the cached [`GitState`], if any.
+    pub fn take_git_state(&mut self) -> Option<GitState> {
+        self.git_state.take()
     }
 
     /// Stores a [`GitState`] for reuse in this command.
@@ -527,7 +551,8 @@ pub(crate) fn finish_with_context(
         None => mapping::load(repo, idx)?,
     };
     if export_needed(repo, idx, &mapping, ctx.as_deref())? {
-        crate::git::sync::export(repo, idx, signer, &mapping)?;
+        let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
+        crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
         if let Some(ctx) = ctx {
             ctx.invalidate_after_export();
         }
@@ -563,7 +588,8 @@ pub(crate) fn finish_sync_with_context(
         Some(mapping) => mapping,
         None => mapping::load(repo, idx)?,
     };
-    let summary = crate::git::sync::export(repo, idx, signer, &mapping)?;
+    let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
+    let summary = crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
     if let Some(ctx) = ctx {
         ctx.invalidate_after_export();
     }

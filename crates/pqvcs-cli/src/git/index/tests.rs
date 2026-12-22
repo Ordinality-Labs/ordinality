@@ -135,6 +135,7 @@ fn test_config(sparse_checkout: bool) -> GitConfig {
         sparse_checkout,
         worktree: None,
         bare: false,
+        filters: std::collections::BTreeMap::new(),
     }
 }
 

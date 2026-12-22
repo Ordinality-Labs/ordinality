@@ -1,4 +1,19 @@
-use super::*;
+use std::collections::HashMap;
+
+use pqvcs_kernel::git::{git_object_id, parse_commit_body, GitCommitRecord, GitId, GitObjectType};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::Change;
+use pqvcs_kernel::KernelError;
+
+use crate::git::attributes::Attributes;
+use crate::git::binary::Git;
+use crate::git::config::GitConfig;
+use crate::git::convert::AttributeScratch;
+use crate::git::objects::LooseWriter;
+use crate::repo::Repo;
+use crate::CliError;
+
+use super::{git_hex, load, BuildError, Objects, ParentDir, TreeBuilder};
 
 /// Rehydrates missing Git commits named in `commit_records` (parents first)
 /// from their stored `GitCommitRecord`s and Sor `Change`s, verifying each
@@ -23,6 +38,7 @@ pub(crate) fn rehydrate_commits(
         reader: None,
         checker: None,
     };
+    let mut scratch = AttributeScratch::new(repo, cfg);
     let mut written_commits: HashMap<GitId, GitId> = HashMap::new();
     for record_id in commit_records {
         let record: GitCommitRecord = load(repo, record_id)?;
@@ -106,7 +122,6 @@ pub(crate) fn rehydrate_commits(
             },
             None => None,
         };
-        let mut scratch = AttributeScratch::new(repo, cfg);
         let built = {
             let mut trees = TreeBuilder {
                 objects: &mut objects,
@@ -115,6 +130,8 @@ pub(crate) fn rehydrate_commits(
                 scratch: &mut scratch,
                 inherited: &[],
                 kept: Vec::new(),
+                pending_clean: Vec::new(),
+                pending_trees: Vec::new(),
             };
             trees.directory(b"", Some(&change.tree), parent, record.foreign_entries())
         };
