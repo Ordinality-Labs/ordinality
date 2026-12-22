@@ -5,7 +5,7 @@ use crate::spec_records;
 use crate::strategies;
 
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{ActionRecord, LocalOperationRecord, Payload};
 use pqvcs_kernel::{DecodeError, KernelError};
 use proptest::prelude::*;
@@ -18,16 +18,8 @@ fn cheap() -> ProptestConfig {
     ProptestConfig::with_cases(crate::cases::cases(256))
 }
 
-/// The spec's algorithm names, written out here rather than taken from the kernel.
-fn spec_alg_name(alg: HashAlgorithm) -> &'static str {
-    match alg {
-        HashAlgorithm::Sha384 => "sha384",
-        HashAlgorithm::Sha512 => "sha512",
-    }
-}
-
 fn spec_object_id(id: &ObjectId) -> Vec<Field> {
-    spec::object_id(spec_alg_name(id.alg()), id.digest())
+    spec::object_id(spec_records::alg_name(id.alg()), id.digest())
 }
 
 /// Translates a generated field into the reference model's vocabulary.
@@ -169,12 +161,6 @@ fn signed(
     (tag, f)
 }
 
-fn tag_prefix(tag: &str) -> Vec<u8> {
-    let mut prefix = tag.as_bytes().to_vec();
-    prefix.push(0);
-    prefix
-}
-
 proptest! {
     #![proptest_config(cheap())]
 
@@ -193,7 +179,7 @@ proptest! {
         let expected = spec::encode_record(tag, &fields);
         let actual = record.encode();
         prop_assert_eq!(&actual, &expected);
-        prop_assert!(actual.starts_with(&tag_prefix(tag)));
+        prop_assert!(actual.starts_with(&spec_records::tag_prefix(tag)));
     }
 
     // Feature: m1-trust-kernel, Property 3: Malformed input produces the specific error
@@ -277,9 +263,9 @@ proptest! {
     fn prop_5_object_ids_match_reference(record in any_record(), alg in hash_algorithm()) {
         let (tag, fields) = spec_record(&record);
         let spec_encoding = spec::encode_record(tag, &fields);
-        prop_assert!(spec_encoding.starts_with(&tag_prefix(tag)));
+        prop_assert!(spec_encoding.starts_with(&spec_records::tag_prefix(tag)));
 
-        let expected = reference::hash::object_id_text(spec_alg_name(alg), &spec_encoding);
+        let expected = reference::hash::object_id_text(spec_records::alg_name(alg), &spec_encoding);
         let id = record.object_id(alg);
         prop_assert_eq!(id.alg(), alg);
         prop_assert_eq!(id.render(), expected);

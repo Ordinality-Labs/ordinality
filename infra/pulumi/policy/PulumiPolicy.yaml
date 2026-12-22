@@ -1,0 +1,3 @@
+name: ordinality-baseline-policy
+runtime: nodejs
+description: Baseline CrossGuard guardrails for Ordinality and LittleUs Pulumi stacks.
