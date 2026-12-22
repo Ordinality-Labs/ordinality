@@ -449,6 +449,7 @@ try {
         ClippyFaultHostedClient = "static"
         ClippyNoDefault = "static"
         StandaloneFormat = "static"
+        CliDocsCoverage = "static"
         M5Corpus = "static"
         M8Lab = "static"
         ArtifactSchemas = "static"
@@ -851,6 +852,10 @@ try {
     if (Test-StepEnabled "StandaloneFormat") {
         $pythonCommand = Resolve-PythonCommand "the standalone format publication conformance tests"
         Step "standalone format publication conformance" { & $pythonCommand -m unittest discover -s docs/m4 -p test_standalone_format.py }
+    }
+    if (Test-StepEnabled "CliDocsCoverage") {
+        $pythonCommand = Resolve-PythonCommand "the CLI user-guide documentation coverage check"
+        Step "CLI user-guide documentation coverage" { & $pythonCommand scripts/check-cli-docs-coverage.py }
     }
     if (Test-StepEnabled "M5Corpus") {
         $pythonCommand = Resolve-PythonCommand "the M5/M6 mutation, refusal, demo, and baseline corpus tests"

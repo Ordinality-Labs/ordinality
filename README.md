@@ -85,8 +85,9 @@ replace Git, your forge, or your artifact-signing pipeline.
 
 ## Command reference
 
-The `ord` CLI ships 19 local commands covering everyday version control,
-history editing, agent attribution, portable proofs, and Git colocation.
+The `ord` CLI ships 21 local commands covering everyday version control,
+history editing, agent attribution, portable proofs, offline hosted controls,
+and Git colocation.
 
 ### Repository and everyday workflow
 
@@ -95,6 +96,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord init` | Create an Ordinality repository in the current or target directory (colocated with Git by default, or standalone with `--no-git`). |
 | `ord status` | Show what changed in the working copy. |
 | `ord save` | Describe the current change and start a new one. |
+| `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
 | `ord restore` | Take files back from another revision. |
 | `ord undo` | Take back the last operation—or an entire agent run via `ord undo --run <prefix>`—files included. |
 | `ord config` | Inspect or update repository configuration. |
@@ -115,6 +117,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | --- | --- |
 | `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect recorded runs (`list`, `show`). |
 | `ord proof` | Create, warrant, inspect, or offline-verify portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
+| `ord hosted` | Manage strictly local, offline hosted-enrollment state, publisher trust, and policy/sync controls (never contacts a server). |
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord who` | Show this computer's device key, or who changed a path. |
 
@@ -433,6 +436,8 @@ directories, or jump directly to a guide below:
 - [Five-minute proof demo and demand-test kit](docs/m5/demand-test-kit.md)
 - [Local CLI user guide](docs/m2/README.md)
 - [Git colocation user guide](docs/m3/README.md)
+- [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md)
+- [Local proof bundles and offline hosted controls guide](docs/guides/proofs-and-hosted.md)
 - [Signing CLI user guide](docs/onramp/README.md)
 - [Core file-format specification](docs/format-spec/README.md)
 - [Local history formats](docs/m2/format.md)
