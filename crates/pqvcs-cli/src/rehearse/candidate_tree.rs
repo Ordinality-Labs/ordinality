@@ -10,7 +10,7 @@ use pqvcs_kernel::history::ConflictOrigin;
 use pqvcs_kernel::store::ObjectStore;
 
 use super::git_probe::{exit_status, run, text, GitAccess, GitCtx};
-use crate::commands::integrate::{empty_tree_id_in, load_change_from, merge_base_tree};
+use crate::commands::integrate::{empty_tree_id, load_change, merge_base_tree};
 use crate::error::CliError;
 use crate::git::config::{self, GitConfig};
 use crate::git::import::{convert_git_tree, Converted};
@@ -83,7 +83,7 @@ impl<'a> Loader<'a> {
         let hash = repo.config().hash;
         if base_head.contains(':') {
             let rev = ObjectId::parse(base_head)?;
-            let base_tree = load_change_from(out, &rev)?.tree;
+            let base_tree = load_change(out, &rev)?.tree;
             return Ok(Self {
                 repo,
                 out,
@@ -143,7 +143,7 @@ impl<'a> Loader<'a> {
                     return Err(kind_error(true));
                 }
                 let rev = ObjectId::parse(head)?;
-                let candidate_tree = load_change_from(self.out, &rev)?.tree;
+                let candidate_tree = load_change(self.out, &rev)?.tree;
                 let base_rev = ObjectId::parse(&self.base_head)?;
                 let mut cache = TreeCache::new(self.out);
                 let base = merge_base_tree(&mut cache, self.hash, &base_rev, &rev)?;
@@ -191,7 +191,7 @@ impl<'a> Loader<'a> {
                         )?
                         .tree
                     }
-                    None => empty_tree_id_in(self.out)?,
+                    None => empty_tree_id(self.out)?,
                 };
                 (base, converted.tree)
             }

@@ -58,6 +58,7 @@ pub(crate) fn convert_git_tree(
     let attribute_files = attrs.tree_files().to_vec();
     let reusable = parent.filter(|parent| parent.attribute_files == attribute_files);
     let mut budget_cache = TreeBudgetCache::new();
+    let mut scratch = AttributeScratch::new(repo, cfg);
     let changed_dirs = HashSet::new();
     let mut conversion = Conversion {
         out,
@@ -72,7 +73,7 @@ pub(crate) fn convert_git_tree(
         reader,
         budget_cache: &mut budget_cache,
         inherited: &[],
-        scratch: AttributeScratch::new(repo, cfg),
+        scratch: &mut scratch,
         foreign: Vec::new(),
         warnings: Vec::new(),
     };
