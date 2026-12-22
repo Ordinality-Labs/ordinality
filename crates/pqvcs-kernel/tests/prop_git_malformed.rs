@@ -8,6 +8,8 @@
 
 #[path = "reference/mod.rs"]
 mod reference;
+#[path = "support/spec_git.rs"]
+mod spec_git;
 #[path = "support/spec_records.rs"]
 mod spec_records;
 #[path = "integration/strategies.rs"]
@@ -22,6 +24,7 @@ use pqvcs_kernel::DecodeError;
 use proptest::prelude::*;
 use reference::encoding::{encode_record, Field};
 use reference::git as spec;
+use spec_git::spec_format;
 use spec_records::alg_name;
 use strategies::{
     byte_string, git_commit_record_for, git_id_for, git_link_for, git_record, git_sync_record_for,
@@ -34,13 +37,6 @@ fn spec_object_id(id: &ObjectId) -> Vec<Field> {
 
 fn spec_object_ids(ids: &[ObjectId]) -> Vec<Vec<Field>> {
     ids.iter().map(spec_object_id).collect()
-}
-
-fn spec_format(format: ObjectFormat) -> spec::ObjectFormat {
-    match format {
-        ObjectFormat::Sha1 => spec::ObjectFormat::Sha1,
-        ObjectFormat::Sha256 => spec::ObjectFormat::Sha256,
-    }
 }
 
 fn spec_foreign_entries(entries: &[ForeignEntry]) -> Vec<spec::ForeignEntry> {
