@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod config;
+pub(crate) mod dry_run;
 pub mod duplicate;
 pub(crate) mod editor;
 pub mod file;
@@ -24,6 +25,7 @@ pub mod proof_show;
 pub mod proof_verify;
 pub mod provenance;
 pub mod rebase;
+pub mod redo;
 pub mod rehearse;
 pub mod resolve;
 pub mod restore;
