@@ -34,10 +34,9 @@ use clap::Args;
 
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{
-    git_object_id, parse_commit_body, GitCommitRecord, GitId, GitObjectType, GitSyncRecord,
-};
+use pqvcs_kernel::git::{GitCommitRecord, GitId, GitLink, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::Change;
 use pqvcs_kernel::identity::verify_delegation;
 use pqvcs_kernel::log::{OpLogFile, ReadReport};
 use pqvcs_kernel::object::{inspect_object, InspectedObject, ObjectKind};
@@ -52,7 +51,9 @@ use pqvcs_kernel::{DecodeError, KernelError};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::git::colocate;
 use crate::git::mapping::Mapping;
+use crate::git::validate;
 use crate::helpers::read_bounded;
 use crate::json::{self, Json};
 use crate::repo::{LockMode, Repo};
@@ -216,7 +217,7 @@ pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
     // Step 6.
     let walk = v.check_objects(&ops)?;
     // The M3 bridge checks, after M2's object checks.
-    v.check_bridge(&ops, &walk);
+    v.check_bridge(&ops, &walk)?;
     // Step 7.
     if let Some((position, reason)) = v.first {
         return Err(CliError::Verify {
@@ -787,12 +788,28 @@ impl<'a> Verify<'a> {
     /// The M3 bridge checks (Requirement 15). The mapping is replayed in
     /// Operation_Log order, with each sync record's commits parents first, so
     /// a commit is checked against exactly the mappings held when it was added.
-    fn check_bridge(&mut self, ops: &[Op], walk: &Walk) {
+    fn check_bridge(&mut self, ops: &[Op], walk: &Walk) -> Result<(), CliError> {
+        let mut expected_format = match colocate::read_config(self.repo) {
+            Ok(Some(bridge)) => Some(bridge.object_format),
+            Ok(None) => None,
+            Err(CliError::GitData(msg)) => {
+                self.fail(0, format!("bridge config is invalid: {msg}"));
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
         let mut mapping = Mapping::empty();
-        let mut claims: HashMap<&GitId, &ObjectId> = HashMap::new();
-        let mut reachable: HashMap<usize, Vec<&ObjectId>> = HashMap::new();
+        let mut claims: HashMap<GitId, ObjectId> = HashMap::new();
+        let mut reachable_commits: HashMap<usize, Vec<&ObjectId>> = HashMap::new();
         for (position, commit_id) in &walk.git_commits {
-            reachable.entry(*position).or_default().push(commit_id);
+            reachable_commits
+                .entry(*position)
+                .or_default()
+                .push(commit_id);
+        }
+        let mut reachable_links: HashMap<usize, Vec<&ObjectId>> = HashMap::new();
+        for (position, link_id) in &walk.git_links {
+            reachable_links.entry(*position).or_default().push(link_id);
         }
         for (k, op) in ops.iter().enumerate().take(self.limit(ops.len())) {
             let mut in_sync: HashSet<&ObjectId> = HashSet::new();
@@ -800,135 +817,117 @@ impl<'a> Verify<'a> {
                 op.rec.operation_type,
                 op_type::GIT_IMPORT | op_type::GIT_EXPORT
             ) {
-                let Some(sync_id) = op.rec.outputs.get(1) else {
-                    continue;
-                };
-                let Some(sync) = walk.git_syncs.get(sync_id) else {
-                    self.fail(k, format!("missing object {}", sync_id.render()));
-                    return;
-                };
-                let mut sync_commits = Vec::with_capacity(sync.commits.len());
-                let mut sync_git_ids: HashSet<&GitId> = HashSet::with_capacity(sync.commits.len());
-                for commit_id in &sync.commits {
-                    let Some(commit) = walk.git_commit_records.get(commit_id) else {
-                        self.fail(k, format!("missing object {}", commit_id.render()));
-                        return;
+                if let Some(sync_id) = op.rec.outputs.get(1) {
+                    let Some(sync) = walk.git_syncs.get(sync_id) else {
+                        self.fail(k, format!("missing object {}", sync_id.render()));
+                        return Ok(());
                     };
-                    sync_git_ids.insert(&commit.id);
-                    in_sync.insert(commit_id);
-                    sync_commits.push((commit_id, commit));
-                }
-                for (commit_id, commit) in sync_commits {
-                    let parents =
-                        match check_commit(&walk.change_parents, &mapping, commit_id, commit) {
-                            Ok(parents) => parents,
-                            Err(reason) => {
-                                self.fail(k, reason);
-                                return;
+                    if let Err(violation) = validate::check_object_format(
+                        &mut expected_format,
+                        sync.format,
+                        format!("git sync record {}", sync_id.render()),
+                    ) {
+                        self.fail(k, violation.to_string());
+                        return Ok(());
+                    }
+                    let mut sync_git_ids = HashSet::with_capacity(sync.commits.len());
+                    let mut decoded_commits = Vec::with_capacity(sync.commits.len());
+                    for commit_id in &sync.commits {
+                        let Some(commit) = walk.git_commit_records.get(commit_id) else {
+                            self.fail(k, format!("missing object {}", commit_id.render()));
+                            return Ok(());
+                        };
+                        sync_git_ids.insert(commit.id.clone());
+                        in_sync.insert(commit_id);
+                        decoded_commits.push(commit.clone());
+                    }
+                    if let Err(violation) = validate::validate_sync_revisions(
+                        op.rec.operation_type,
+                        sync,
+                        &decoded_commits,
+                    ) {
+                        self.fail(k, violation.to_string());
+                        return Ok(());
+                    }
+                    let expected_origin = validate::expected_origin(op.rec.operation_type);
+                    for (commit_id, commit) in sync.commits.iter().zip(&decoded_commits) {
+                        let Some(change) = walk.changes.get(&commit.revision) else {
+                            self.fail(k, format!("missing object {}", commit.revision.render()));
+                            return Ok(());
+                        };
+                        let validated = match validate::validate_commit_record(
+                            commit_id,
+                            commit,
+                            &mut expected_format,
+                            expected_origin,
+                            change,
+                            &mapping,
+                            &claims,
+                        ) {
+                            Ok(validated) => validated,
+                            Err(violation) => {
+                                self.fail(k, violation.to_string());
+                                return Ok(());
                             }
                         };
-                    if parents.iter().any(|parent| {
-                        sync_git_ids.contains(parent) && mapping.revision_for_git(parent).is_none()
-                    }) {
-                        self.fail(
-                            k,
-                            "git sync record lists a child before its parent".to_string(),
-                        );
-                        return;
+                        if let Err(violation) = validate::validate_parent_order(
+                            &validated.non_boundary_parents,
+                            &sync_git_ids,
+                            &mapping,
+                        ) {
+                            self.fail(k, violation.to_string());
+                            return Ok(());
+                        }
+                        claims.insert(commit.id.clone(), commit.revision.clone());
+                        mapping.add_commit(commit_id, commit);
                     }
-                    if claims
-                        .get(&commit.id)
-                        .is_some_and(|revision| *revision != &commit.revision)
+                }
+            }
+            if let Some(extra) = reachable_commits.get(&k) {
+                for commit_id in extra {
+                    if in_sync.contains(commit_id) {
+                        continue;
+                    }
+                    let Some(commit) = walk.git_commit_records.get(*commit_id) else {
+                        self.fail(k, format!("missing object {}", commit_id.render()));
+                        return Ok(());
+                    };
+                    let Some(change) = walk.changes.get(&commit.revision) else {
+                        self.fail(k, format!("missing object {}", commit.revision.render()));
+                        return Ok(());
+                    };
+                    if let Err(violation) = validate::validate_commit_record(
+                        commit_id,
+                        commit,
+                        &mut expected_format,
+                        None,
+                        change,
+                        &mapping,
+                        &claims,
+                    ) {
+                        self.fail(k, violation.to_string());
+                        return Ok(());
+                    }
+                    claims.insert(commit.id.clone(), commit.revision.clone());
+                }
+            }
+            if let Some(links) = reachable_links.get(&k) {
+                for link_id in links {
+                    let Some(link) = walk.git_link_records.get(*link_id) else {
+                        self.fail(k, format!("missing object {}", link_id.render()));
+                        return Ok(());
+                    };
+                    if let Err(violation) =
+                        validate::validate_git_link(link_id, link, &mut expected_format)
                     {
-                        self.fail(
-                            k,
-                            format!(
-                                "git commit record {} maps its Git_ID to two revisions",
-                                commit_id.render()
-                            ),
-                        );
-                        return;
+                        self.fail(k, violation.to_string());
+                        return Ok(());
                     }
-                    claims.insert(&commit.id, &commit.revision);
-                    mapping.add_commit(commit_id, commit);
                 }
             }
-            let Some(extra) = reachable.get(&k) else {
-                continue;
-            };
-            for commit_id in extra {
-                if in_sync.contains(commit_id) {
-                    continue;
-                }
-                let Some(commit) = walk.git_commit_records.get(*commit_id) else {
-                    self.fail(k, format!("missing object {}", commit_id.render()));
-                    return;
-                };
-                if let Err(reason) = check_commit(&walk.change_parents, &mapping, commit_id, commit)
-                {
-                    self.fail(k, reason);
-                    return;
-                }
-                if claims
-                    .get(&commit.id)
-                    .is_some_and(|revision| *revision != &commit.revision)
-                {
-                    self.fail(
-                        k,
-                        format!(
-                            "git commit record {} maps its Git_ID to two revisions",
-                            commit_id.render()
-                        ),
-                    );
-                    return;
-                }
-                claims.insert(&commit.id, &commit.revision);
-            }
         }
+        Ok(())
     }
-}
-
-/// Checks one commit record's Git_ID, body, stored Revision and mapped
-/// parents against the Mapping replayed up to that record.
-fn check_commit(
-    change_parents: &HashMap<ObjectId, Vec<ObjectId>>,
-    mapping: &Mapping,
-    commit_id: &ObjectId,
-    commit: &GitCommitRecord,
-) -> Result<Vec<GitId>, String> {
-    let shown = commit_id.render();
-    let expected = git_object_id(
-        commit.id.format(),
-        GitObjectType::Commit,
-        commit.body.as_slice(),
-    );
-    if expected != commit.id {
-        return Err(format!(
-            "git commit record {shown} has a Git_ID that doesn't match its body"
-        ));
-    }
-    let parsed = match parse_commit_body(commit.id.format(), &commit.body) {
-        Ok(parsed) => parsed,
-        Err(e) => {
-            return Err(format!(
-                "git commit record {shown} has a commit body that doesn't parse: {e}"
-            ))
-        }
-    };
-    let Some(revision_parents) = change_parents.get(&commit.revision) else {
-        return Err(format!("missing object {}", commit.revision.render()));
-    };
-    let mapped_parents: Vec<ObjectId> = parsed
-        .parents
-        .iter()
-        .filter_map(|parent| mapping.revision_for_git(parent).cloned())
-        .collect();
-    if mapped_parents != *revision_parents {
-        return Err(format!(
-            "git commit record {shown} has mapped parents that aren't the revision's parents in order"
-        ));
-    }
-    Ok(parsed.parents)
 }
 
 /// The type's inputs, outputs and signer kind (design.md, Data Models,
@@ -1062,7 +1061,8 @@ struct SeenObject {
 enum RetainedObject {
     GitSync(GitSyncRecord),
     GitCommit(GitCommitRecord),
-    ChangeParents(Vec<ObjectId>),
+    GitLink(GitLink),
+    Change(Change),
 }
 
 struct InspectedEntry {
@@ -1076,15 +1076,17 @@ type FetchOutcome = Result<Result<InspectedEntry, String>, CliError>;
 
 /// The reachability walk's memory: every object checked, with its kind
 /// (`None` for an unknown kind), decoded chunk length, and retained bridge
-/// records/parents so `check_bridge` needs no extra disk reads.
+/// records/changes so `check_bridge` needs no extra disk reads.
 struct Walk<'a> {
     repo: &'a Repo,
     seen: HashMap<ObjectId, SeenObject>,
     not_decoded: u64,
     git_commits: Vec<(usize, ObjectId)>,
+    git_links: Vec<(usize, ObjectId)>,
     git_syncs: HashMap<ObjectId, GitSyncRecord>,
     git_commit_records: HashMap<ObjectId, GitCommitRecord>,
-    change_parents: HashMap<ObjectId, Vec<ObjectId>>,
+    git_link_records: HashMap<ObjectId, GitLink>,
+    changes: HashMap<ObjectId, Change>,
 }
 
 impl<'a> Walk<'a> {
@@ -1094,9 +1096,11 @@ impl<'a> Walk<'a> {
             seen: HashMap::new(),
             not_decoded: 0,
             git_commits: Vec::new(),
+            git_links: Vec::new(),
             git_syncs: HashMap::new(),
             git_commit_records: HashMap::new(),
-            change_parents: HashMap::new(),
+            git_link_records: HashMap::new(),
+            changes: HashMap::new(),
         }
     }
 
@@ -1192,6 +1196,9 @@ impl<'a> Walk<'a> {
                 if entry.kind == Some(ObjectKind::GitCommit) {
                     self.git_commits.push((position, id.clone()));
                 }
+                if entry.kind == Some(ObjectKind::GitLink) {
+                    self.git_links.push((position, id.clone()));
+                }
                 if let Some(retained) = entry.retained {
                     match retained {
                         RetainedObject::GitSync(sync) => {
@@ -1200,8 +1207,11 @@ impl<'a> Walk<'a> {
                         RetainedObject::GitCommit(commit) => {
                             self.git_commit_records.insert(id.clone(), commit);
                         }
-                        RetainedObject::ChangeParents(parents) => {
-                            self.change_parents.insert(id.clone(), parents);
+                        RetainedObject::GitLink(link) => {
+                            self.git_link_records.insert(id.clone(), link);
+                        }
+                        RetainedObject::Change(change) => {
+                            self.changes.insert(id.clone(), change);
                         }
                     }
                 }
@@ -1308,13 +1318,17 @@ fn extract_inspected(inspected: InspectedObject) -> InspectedEntry {
             children: Ok(Vec::new()),
             retained: None,
         },
-        InspectedObject::Blob { .. }
-        | InspectedObject::GitLink(_)
-        | InspectedObject::AgentChangeWarrant(_) => InspectedEntry {
+        InspectedObject::Blob { .. } | InspectedObject::AgentChangeWarrant(_) => InspectedEntry {
             kind,
             chunk_len: None,
             children: Ok(Vec::new()),
             retained: None,
+        },
+        InspectedObject::GitLink(link) => InspectedEntry {
+            kind,
+            chunk_len: None,
+            children: Ok(Vec::new()),
+            retained: Some(RetainedObject::GitLink(link)),
         },
         InspectedObject::View(view) => {
             let children = std::iter::once(view.working_copy.clone())
@@ -1330,19 +1344,19 @@ fn extract_inspected(inspected: InspectedObject) -> InspectedEntry {
             }
         }
         InspectedObject::Change(change) => {
-            let parents = change.parents.clone();
             let children = change
                 .parents
-                .into_iter()
-                .chain(change.predecessors)
+                .iter()
+                .cloned()
+                .chain(change.predecessors.iter().cloned())
                 .map(|id| (id, Expect::Change))
-                .chain(std::iter::once((change.tree, Expect::Tree)))
+                .chain(std::iter::once((change.tree.clone(), Expect::Tree)))
                 .collect();
             InspectedEntry {
                 kind,
                 chunk_len: None,
                 children: Ok(children),
-                retained: Some(RetainedObject::ChangeParents(parents)),
+                retained: Some(RetainedObject::Change(change)),
             }
         }
         InspectedObject::Tree(tree) => {
@@ -1750,7 +1764,7 @@ mod tests {
 
     #[test]
     fn check_bridge_uses_cached_walk_records_without_reading_store() {
-        use pqvcs_kernel::git::{HeadState, ObjectFormat, Origin};
+        use pqvcs_kernel::git::{git_object_id, GitObjectType, HeadState, ObjectFormat, Origin};
         use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 
         let (_dir, repo) = init_test_repo("bridge-cache");
@@ -1837,7 +1851,7 @@ child\n",
             operation(
                 op_type::INIT,
                 vec![],
-                vec![view1_id.clone(), change1_id],
+                vec![view1_id.clone(), change1_id.clone()],
                 None,
                 None,
             ),
@@ -1857,7 +1871,7 @@ child\n",
         assert!(walk.git_commit_records.contains_key(&commit1_id));
         assert!(walk.git_commit_records.contains_key(&commit2_id));
         assert_eq!(
-            walk.change_parents.get(&change2_id),
+            walk.changes.get(&change2_id).map(|c| &c.parents),
             Some(&vec![commit1.revision])
         );
 
@@ -1865,7 +1879,7 @@ child\n",
         // extra FsStore::get read would fail.
         fs::remove_dir_all(repo.dir().join("objects")).unwrap();
 
-        verify.check_bridge(&ops, &walk);
+        verify.check_bridge(&ops, &walk).unwrap();
         assert!(verify.first.is_none(), "{:?}", verify.first);
 
         // Also verify negative bridge checks still fire from cached walk data
@@ -1876,12 +1890,12 @@ child\n",
             HeadState::Unborn(b"refs/heads/main".to_vec()),
             vec![],
             vec![commit2_id.clone(), commit1_id],
-            vec![],
+            vec![change2_id.clone(), change1_id],
         )
         .unwrap();
         bad_walk.git_syncs.insert(sync_id, bad_sync);
         let mut verify_bad = Verify::new(&repo);
-        verify_bad.check_bridge(&ops, &bad_walk);
+        verify_bad.check_bridge(&ops, &bad_walk).unwrap();
         assert_eq!(
             verify_bad.first,
             Some((
@@ -1893,11 +1907,16 @@ child\n",
             ))
         );
 
-        // When the child revision claims no parents, check_commit passes and
+        // When the child revision claims no parents, validate_commit_record passes and
         // the sync-order check catches child-before-parent from cache.
-        bad_walk.change_parents.insert(change2_id, vec![]);
+        bad_walk
+            .changes
+            .get_mut(&change2_id)
+            .unwrap()
+            .parents
+            .clear();
         let mut verify_order = Verify::new(&repo);
-        verify_order.check_bridge(&ops, &bad_walk);
+        verify_order.check_bridge(&ops, &bad_walk).unwrap();
         assert_eq!(
             verify_order.first,
             Some((
