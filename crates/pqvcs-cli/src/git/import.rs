@@ -39,6 +39,12 @@ use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{validate_ord_tree_budget, TreeBudget, TreeStats};
 use crate::CliError;
 
+mod tree_budget;
+
+#[cfg(test)]
+use tree_budget::take_tree_budget_reads;
+use tree_budget::{validate_git_tree_budget, TreeBudgetCache};
+
 const IMPORT_LIMIT: usize = 10_000;
 const IMPORT_LIMIT_ENV: &str = "ORD_TEST_IMPORT_LIMIT";
 
@@ -408,118 +414,6 @@ fn foreign_warning(path: &[u8], commit: &GitId) -> Option<String> {
             escape(path)
         )
     })
-}
-
-type TreeBudgetCache = HashMap<(GitId, bool), TreeStats>;
-
-#[cfg(test)]
-std::thread_local! {
-    static TREE_BUDGET_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-fn record_tree_budget_read() {
-    TREE_BUDGET_READS.with(|count| count.set(count.get().saturating_add(1)));
-}
-
-#[cfg(test)]
-fn take_tree_budget_reads() -> usize {
-    TREE_BUDGET_READS.with(|count| count.replace(0))
-}
-
-fn validate_git_tree_budget(
-    reader: &mut CatFile,
-    format: ObjectFormat,
-    tree_id: &GitId,
-    prefix: &[u8],
-    skip_invalid_names: bool,
-    cache: &mut TreeBudgetCache,
-) -> Result<(), CliError> {
-    struct Frame {
-        id: GitId,
-        parent_name_len: Option<usize>,
-        depth: usize,
-        stats: TreeStats,
-        pending_dirs: Vec<(usize, GitId)>,
-    }
-
-    let initial_depth = if prefix.is_empty() {
-        0
-    } else {
-        prefix.split(|&b| b == b'/').count()
-    };
-    if let Some(&stats) = cache.get(&(tree_id.clone(), skip_invalid_names)) {
-        stats.check_at(initial_depth, prefix.len())?;
-        return Ok(());
-    }
-    let budget = TreeBudget::default();
-    let enter = |reader: &mut CatFile,
-                 id: GitId,
-                 parent_name_len: Option<usize>,
-                 depth: usize|
-     -> Result<Frame, CliError> {
-        budget.check_depth(depth)?;
-        #[cfg(test)]
-        record_tree_budget_read();
-        let body = object(reader, &id, GitObjectType::Tree)?;
-        let entries = parse_tree(format, &body)?;
-        let mut stats = TreeStats::default();
-        let mut pending_dirs = Vec::new();
-        for entry in entries {
-            let valid = !skip_invalid_names || check_entry_name(&entry.name).is_ok();
-            if entry.mode == 0o040000 && valid {
-                pending_dirs.push((entry.name.len(), entry.id));
-            } else {
-                stats.add_entry(entry.name.len(), None)?;
-            }
-        }
-        pending_dirs.reverse();
-        Ok(Frame {
-            id,
-            parent_name_len,
-            depth,
-            stats,
-            pending_dirs,
-        })
-    };
-
-    let mut stack = vec![enter(reader, tree_id.clone(), None, initial_depth)?];
-    loop {
-        let mut next_child = None;
-        {
-            let Some(frame) = stack.last_mut() else {
-                return Ok(());
-            };
-            while let Some((name_len, child_id)) = frame.pending_dirs.pop() {
-                let child_depth = frame.depth.saturating_add(1);
-                budget.check_depth(child_depth)?;
-                if let Some(&child_stats) = cache.get(&(child_id.clone(), skip_invalid_names)) {
-                    child_stats.check_at(child_depth, 0)?;
-                    frame.stats.add_entry(name_len, Some(child_stats))?;
-                    continue;
-                }
-                next_child = Some((name_len, child_id, child_depth));
-                break;
-            }
-        }
-        if let Some((name_len, child_id, child_depth)) = next_child {
-            stack.push(enter(reader, child_id, Some(name_len), child_depth)?);
-            continue;
-        }
-        let Some(frame) = stack.pop() else {
-            return Ok(());
-        };
-        if let Some(parent) = stack.last_mut() {
-            cache.insert((frame.id, skip_invalid_names), frame.stats);
-            if let Some(name_len) = frame.parent_name_len {
-                parent.stats.add_entry(name_len, Some(frame.stats))?;
-            }
-        } else {
-            frame.stats.check_at(initial_depth, prefix.len())?;
-            cache.insert((frame.id, skip_invalid_names), frame.stats);
-            return Ok(());
-        }
-    }
 }
 
 struct Conversion<'a> {
