@@ -217,28 +217,25 @@ impl Git {
     /// Starts a Git child for batch requests.
     pub fn batch(&self, args: &[&OsStr]) -> Result<Batch, CliError> {
         let name = command_name(args);
-        let mut command = self.command(args);
+        let command = self.command(args);
+        spawn_batch(command, &name)
+    }
+
+    /// Starts a Git child for batch requests on the same repository, with
+    /// `work_tree` as the work tree and current directory and `index` as the
+    /// index file. The real work tree is in [`WORK_TREE_ENV`].
+    pub fn batch_in(
+        &self,
+        work_tree: &Path,
+        index: &Path,
+        args: &[&OsStr],
+    ) -> Result<Batch, CliError> {
+        let name = command_name(args);
+        let mut command = self.command_in(work_tree, args);
         command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child =
-            spawn_command(&mut command).map_err(|e| git_error(&name, None, e.to_string()))?;
-        let Some(stdin) = child.stdin.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(git_error(&name, None, "Git child stdin was not piped"));
-        };
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(git_error(&name, None, "Git child stdout was not piped"));
-        };
-        Ok(Batch {
-            child,
-            stdin: BufWriter::new(stdin),
-            stdout: BufReader::new(stdout),
-        })
+            .env("GIT_INDEX_FILE", index)
+            .env(WORK_TREE_ENV, &self.work_tree);
+        spawn_batch(command, &name)
     }
 
     /// The resolved Git executable path.
@@ -399,6 +396,31 @@ fn spawn_command(command: &mut Command) -> io::Result<Child> {
 #[cfg(not(all(test, unix)))]
 fn spawn_command(command: &mut Command) -> io::Result<Child> {
     command.spawn()
+}
+
+/// Spawns a configured batch Git command with piped stdin/stdout and null stderr.
+fn spawn_batch(mut command: Command, name: &str) -> Result<Batch, CliError> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child =
+        spawn_command(&mut command).map_err(|e| git_error(name, None, e.to_string()))?;
+    let Some(stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(git_error(name, None, "Git child stdin was not piped"));
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(git_error(name, None, "Git child stdout was not piped"));
+    };
+    Ok(Batch {
+        child,
+        stdin: BufWriter::new(stdin),
+        stdout: BufReader::new(stdout),
+    })
 }
 
 /// Runs a configured command with input on its stdin and returns stdout.

@@ -163,6 +163,7 @@ fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
         sparse_checkout: false,
         worktree: None,
         bare: false,
+        filters: std::collections::BTreeMap::new(),
     }
 }
 
