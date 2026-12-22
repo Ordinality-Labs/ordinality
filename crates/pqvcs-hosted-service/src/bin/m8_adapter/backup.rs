@@ -18,8 +18,8 @@ use pqvcs_hosted_store::custody::{
 use pqvcs_hosted_store::recovery::{
     SafetyFloor, SafetyFloors, SealedJournalEntry, SnapshotManifest,
 };
-use pqvcs_server_core::hosted_operations::{AuditAction, AuditOutcome};
-use pqvcs_server_core::rec_codec::{put_b, Reader};
+use pqvcs_server_foundation::rec_codec::{put_b, Reader};
+use pqvcs_server_ops::hosted_operations::{AuditAction, AuditOutcome};
 use serde_json::{json, Value};
 
 use super::common::{

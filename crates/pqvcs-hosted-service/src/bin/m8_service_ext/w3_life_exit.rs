@@ -18,11 +18,11 @@ use pqvcs_hosted_service::{
 };
 use pqvcs_hosted_store::transaction::{FencedTransactionStore, TransactionCoverage};
 use pqvcs_hosted_store::{HostedAuditReplay, PgHostedStore, StoreConfig};
-use pqvcs_server_core::change_proof::sha384;
-use pqvcs_server_core::hosted_enrollment::HostedScope as CoreScope;
-use pqvcs_server_core::hosted_exit::TrustedServiceTime;
-use pqvcs_server_core::hosted_scope::{HostOutcome, HostedCaller, HostedRequestId};
-use pqvcs_server_core::time::TimeIntervalMs;
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_exit::TrustedServiceTime;
+use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller, HostedRequestId};
+use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 
 fn principal_id(identity: &str) -> [u8; 16] {
     let mut preimage = b"pqvcs/hosted-principal/v1\0".to_vec();
@@ -137,7 +137,7 @@ impl LifecycleExitHandler {
     /// audit chains keyed by scope digest.
     pub fn audit_chains(
         &self,
-    ) -> Result<BTreeMap<[u8; 48], pqvcs_server_core::hosted_operations::AuditChain>, TransportError>
+    ) -> Result<BTreeMap<[u8; 48], pqvcs_server_ops::hosted_operations::AuditChain>, TransportError>
     {
         let worker = self
             .worker

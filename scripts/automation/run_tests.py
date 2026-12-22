@@ -57,6 +57,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/cargo-env.sh": ("test_githooks",),
     "scripts/check-action-pins.py": ("test_check_action_pins", "test_githooks"),
     "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),
+    "scripts/check-file-size-ratchet.py": ("test_file_size_ratchet",),
+    "scripts/file-size-ratchet-baseline.json": ("test_file_size_ratchet",),
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks"),
     "scripts/prune-target-cache.py": ("test_prune_target_cache",),
     "scripts/prune-gha-target-caches.py": ("test_prune_gha_target_caches",),
