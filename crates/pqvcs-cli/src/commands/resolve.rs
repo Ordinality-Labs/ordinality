@@ -24,6 +24,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
+use crate::prefs::{LayeredPreferences, PrefKey};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutReport};
 use crate::wc::conflict;
@@ -112,7 +113,6 @@ impl ConflictSideArg {
 #[derive(Debug, Args)]
 #[command(group(
     ArgGroup::new("mode")
-        .required(true)
         .args(["list", "extract", "take", "mark_resolved", "tool"])
 ))]
 pub struct ResolveArgs {
@@ -200,11 +200,65 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
             },
         );
     }
+    let repo_dir = Repo::discover_dir(ctx.repo_dir())?;
+    let prefs = LayeredPreferences::load(repo_dir.as_deref())?;
+    let configured_cmd = prefs
+        .configured_get(&PrefKey::MergeToolCmd)
+        .map(|(v, _)| v.to_owned());
+
     if let Some(tool) = args.tool.as_deref() {
-        return apply_tool_workflow(ctx, rev_expr, args.force, args.all, &args.paths, tool);
+        return apply_tool_workflow(
+            ctx,
+            rev_expr,
+            args.force,
+            args.all,
+            &args.paths,
+            tool,
+            configured_cmd.as_deref(),
+        );
     }
+
+    // Precedence when no explicit mode flag is passed:
+    // $ORD_MERGETOOL > merge.tool (local > global) > merge.tool_cmd (local > global).
+    let env_template = crate::env::var(mergetool::MERGETOOL_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    if env_template.is_some() {
+        return apply_tool_workflow(
+            ctx,
+            rev_expr,
+            args.force,
+            args.all,
+            &args.paths,
+            "env",
+            configured_cmd.as_deref(),
+        );
+    }
+    if let Some((tool, _)) = prefs.configured_get(&PrefKey::MergeTool) {
+        return apply_tool_workflow(
+            ctx,
+            rev_expr,
+            args.force,
+            args.all,
+            &args.paths,
+            tool,
+            configured_cmd.as_deref(),
+        );
+    }
+    if let Some(cmd) = configured_cmd.as_deref() {
+        return apply_tool_workflow(
+            ctx,
+            rev_expr,
+            args.force,
+            args.all,
+            &args.paths,
+            "custom",
+            Some(cmd),
+        );
+    }
+
     Err(CliError::Resolve(
-        "choose one of --list, --extract, --take, --mark-resolved, or --tool".to_owned(),
+        "choose one of --list, --extract, --take, --mark-resolved, or --tool (or configure merge.tool / merge.tool_cmd)".to_owned(),
     ))
 }
 
@@ -657,6 +711,7 @@ fn apply_tool_workflow(
     all: bool,
     raw_paths: &[PathBuf],
     tool: &str,
+    configured_cmd: Option<&str>,
 ) -> Result<(), CliError> {
     if all && !raw_paths.is_empty() {
         return Err(CliError::Resolve(
@@ -669,9 +724,9 @@ fn apply_tool_workflow(
         ));
     }
 
-    // Validate tool selection and $ORD_MERGETOOL before opening or snapshotting
-    // the repository so mistyped tool names fail fast with zero history mutations.
-    mergetool::validate_tool(tool)?;
+    // Validate tool selection and $ORD_MERGETOOL / merge.tool_cmd before opening or
+    // snapshotting the repository so mistyped tool names fail fast with zero history mutations.
+    mergetool::validate_tool(tool, configured_cmd)?;
 
     let key_store = KeyStore::device_default()?;
     let (mut current_target_rev, is_wc, resolved_paths, snapshot_op) = {
@@ -754,6 +809,7 @@ fn apply_tool_workflow(
 
             let merged_bytes = mergetool::run_merge_tool(
                 tool,
+                configured_cmd,
                 path,
                 &prepared.base_bytes,
                 &prepared.current_bytes,

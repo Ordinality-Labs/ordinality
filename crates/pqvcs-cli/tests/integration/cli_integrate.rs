@@ -16,39 +16,39 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use crate::cli_git_colocate::{git_ok, ok, sor_command};
-use crate::common::{write_work, Sor};
+use crate::cli_git_colocate::{git_ok, ok, ord_command};
+use crate::common::{write_work, OrdHarness};
 use crate::git_common::init_git;
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn read_work(sor: &Sor, name: &str) -> Vec<u8> {
-    fs::read(sor.work().join(name)).unwrap()
+fn read_work(ord: &OrdHarness, name: &str) -> Vec<u8> {
+    fs::read(ord.work().join(name)).unwrap()
 }
 
-fn load_view(sor: &Sor) -> View {
-    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+fn load_view(ord: &OrdHarness) -> View {
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     let id = idx.current_view().unwrap();
     View::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
-fn load_change(sor: &Sor, id: &ObjectId) -> Change {
-    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+fn load_change(ord: &OrdHarness, id: &ObjectId) -> Change {
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     Change::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn set_branch_and_wc(
-    sor: &Sor,
+    ord: &OrdHarness,
     branch_name: &[u8],
     tip: ObjectId,
     new_wc_parent: Option<ObjectId>,
 ) -> ObjectId {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+    let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let keys = KeyStore::file(sor.key_dir());
+    let keys = KeyStore::file(ord.key_dir());
     let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
     let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
     let mut branches = view.branches().to_vec();
@@ -103,12 +103,12 @@ fn set_branch_and_wc(
 /// Creates a commit with explicit `parents`, `files`, and `description`,
 /// returning its revision ID.
 fn create_commit(
-    sor: &Sor,
+    ord: &OrdHarness,
     parents: Vec<ObjectId>,
     files: &[(&[u8], EntryKind, &[u8])],
     description: &str,
 ) -> ObjectId {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+    let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let mut flat = std::collections::BTreeMap::new();
     for &(path, kind, content) in files {
         let target = store_file(
@@ -132,8 +132,8 @@ fn create_commit(
     repo.store().put(&change.encode().unwrap()).unwrap()
 }
 
-fn verify_ok(sor: &Sor) {
-    let out = sor.run(["verify"]);
+fn verify_ok(ord: &OrdHarness) {
+    let out = ord.run(["verify"]);
     assert!(
         out.status.success(),
         "ord verify failed:\nstdout: {}\nstderr: {}",
@@ -144,22 +144,22 @@ fn verify_ok(sor: &Sor) {
 
 #[test]
 fn rebase_source_and_descendants_updates_branches_predecessors_and_undo() {
-    let sor = Sor::new("rebase-source");
-    assert!(sor.run(["init"]).status.success());
+    let ord = OrdHarness::new("rebase-source");
+    assert!(ord.run(["init"]).status.success());
 
-    write_work(&sor, "shared.txt", b"line1\nline2\nline3\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "shared.txt", b"line1\nline2\nline3\n");
+    assert!(ord.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     // Advance main with a non-overlapping edit + new file.
-    write_work(&sor, "shared.txt", b"line1-main\nline2\nline3\n");
-    write_work(&sor, "main.txt", b"from main\n");
-    assert!(sor.run(["save", "-m", "main work"]).status.success());
-    let main_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "shared.txt", b"line1-main\nline2\nline3\n");
+    write_work(&ord, "main.txt", b"from main\n");
+    assert!(ord.run(["save", "-m", "main work"]).status.success());
+    let main_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     // Create a 2-commit feature stack off base_id and switch working copy onto feat2.
     let feat1 = create_commit(
-        &sor,
+        &ord,
         vec![base_id.clone()],
         &[
             (
@@ -172,7 +172,7 @@ fn rebase_source_and_descendants_updates_branches_predecessors_and_undo() {
         "feat 1",
     );
     let feat2 = create_commit(
-        &sor,
+        &ord,
         vec![feat1.clone()],
         &[
             (
@@ -185,73 +185,73 @@ fn rebase_source_and_descendants_updates_branches_predecessors_and_undo() {
         ],
         "feat 2",
     );
-    set_branch_and_wc(&sor, b"feat", feat2.clone(), Some(feat2.clone()));
+    set_branch_and_wc(&ord, b"feat", feat2.clone(), Some(feat2.clone()));
 
-    let before_view = load_view(&sor);
+    let before_view = load_view(&ord);
 
-    let out = sor.run(["rebase", "-s", "feat-", "-d", "main"]);
+    let out = ord.run(["rebase", "-s", "feat-", "-d", "main"]);
     assert!(out.status.success(), "rebase failed: {}", text(&out.stderr));
     assert!(text(&out.stdout).contains("rebased 3 revisions"));
 
-    let after_view = load_view(&sor);
+    let after_view = load_view(&ord);
     let new_feat2_id = after_view.branch(b"feat").unwrap().clone();
     assert_ne!(new_feat2_id, feat2);
-    let new_feat2 = load_change(&sor, &new_feat2_id);
+    let new_feat2 = load_change(&ord, &new_feat2_id);
     assert_eq!(new_feat2.predecessors, vec![feat2.clone()]);
     assert_eq!(new_feat2.parents.len(), 1);
 
     let new_feat1_id = new_feat2.parents[0].clone();
-    let new_feat1 = load_change(&sor, &new_feat1_id);
+    let new_feat1 = load_change(&ord, &new_feat1_id);
     assert_eq!(new_feat1.predecessors, vec![feat1.clone()]);
     assert_eq!(new_feat1.parents, vec![main_id.clone()]);
 
     // Working copy has merged shared.txt plus main.txt, feat1.txt, feat2.txt.
     assert_eq!(
-        read_work(&sor, "shared.txt"),
+        read_work(&ord, "shared.txt"),
         b"line1-main\nline2\nline3-feat\n"
     );
-    assert_eq!(read_work(&sor, "main.txt"), b"from main\n");
-    assert_eq!(read_work(&sor, "feat1.txt"), b"one\n");
-    assert_eq!(read_work(&sor, "feat2.txt"), b"two\n");
+    assert_eq!(read_work(&ord, "main.txt"), b"from main\n");
+    assert_eq!(read_work(&ord, "feat1.txt"), b"one\n");
+    assert_eq!(read_work(&ord, "feat2.txt"), b"two\n");
 
-    let ops = sor.run(["log", "--ops"]);
+    let ops = ord.run(["log", "--ops"]);
     assert!(ops.status.success());
     assert!(text(&ops.stdout).contains("rebase"));
-    verify_ok(&sor);
+    verify_ok(&ord);
 
     // Undo restores the exact prior View and working-copy files in one step.
-    let undo_out = sor.run(["undo"]);
+    let undo_out = ord.run(["undo"]);
     assert!(
         undo_out.status.success(),
         "undo failed: {}",
         text(&undo_out.stderr)
     );
-    assert_eq!(load_view(&sor), before_view);
-    assert!(!sor.work().join("main.txt").exists());
-    assert_eq!(read_work(&sor, "shared.txt"), b"line1\nline2\nline3-feat\n");
-    verify_ok(&sor);
+    assert_eq!(load_view(&ord), before_view);
+    assert!(!ord.work().join("main.txt").exists());
+    assert_eq!(read_work(&ord, "shared.txt"), b"line1\nline2\nline3-feat\n");
+    verify_ok(&ord);
 }
 
 #[test]
 fn rebase_single_revision_extracts_from_stack_and_rebases_children() {
-    let sor = Sor::new("rebase-rev");
-    assert!(sor.run(["init"]).status.success());
+    let ord = OrdHarness::new("rebase-rev");
+    assert!(ord.run(["init"]).status.success());
 
-    write_work(&sor, "base.txt", b"base\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "base.txt", b"base\n");
+    assert!(ord.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
-    write_work(&sor, "c1.txt", b"c1\n");
-    assert!(sor.run(["save", "-m", "c1"]).status.success());
-    let c1_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "c1.txt", b"c1\n");
+    assert!(ord.run(["save", "-m", "c1"]).status.success());
+    let c1_id = load_view(&ord).branch(b"main").unwrap().clone();
 
-    write_work(&sor, "c2.txt", b"c2\n");
-    assert!(sor.run(["save", "-m", "c2"]).status.success());
-    let c2_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "c2.txt", b"c2\n");
+    assert!(ord.run(["save", "-m", "c2"]).status.success());
+    let c2_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     // Sibling branch off base.
     let other_id = create_commit(
-        &sor,
+        &ord,
         vec![base_id.clone()],
         &[
             (b"base.txt", EntryKind::File, b"base\n"),
@@ -259,10 +259,10 @@ fn rebase_single_revision_extracts_from_stack_and_rebases_children() {
         ],
         "other",
     );
-    set_branch_and_wc(&sor, b"other", other_id.clone(), None);
+    set_branch_and_wc(&ord, b"other", other_id.clone(), None);
 
     let c1_hex = hex::encode(c1_id.digest());
-    let out = sor.run(["rebase", "-r", &c1_hex[..12], "-d", "other"]);
+    let out = ord.run(["rebase", "-r", &c1_hex[..12], "-d", "other"]);
     assert!(
         out.status.success(),
         "rebase -r failed: {}",
@@ -270,32 +270,32 @@ fn rebase_single_revision_extracts_from_stack_and_rebases_children() {
     );
 
     // `main` (was c2) is now directly on `base` without c1.txt, while c2.txt remains.
-    let after_view = load_view(&sor);
+    let after_view = load_view(&ord);
     let new_c2_id = after_view.branch(b"main").unwrap().clone();
     assert_ne!(new_c2_id, c2_id);
-    let new_c2 = load_change(&sor, &new_c2_id);
+    let new_c2 = load_change(&ord, &new_c2_id);
     assert_eq!(new_c2.parents, vec![base_id]);
     assert_eq!(new_c2.predecessors, vec![c2_id]);
-    assert!(!sor.work().join("c1.txt").exists());
-    assert_eq!(read_work(&sor, "c2.txt"), b"c2\n");
-    verify_ok(&sor);
+    assert!(!ord.work().join("c1.txt").exists());
+    assert_eq!(read_work(&ord, "c2.txt"), b"c2\n");
+    verify_ok(&ord);
 }
 
 #[test]
 fn rebase_branch_mode_and_multi_destination() {
-    let sor = Sor::new("rebase-branch-multi");
-    assert!(sor.run(["init"]).status.success());
+    let ord = OrdHarness::new("rebase-branch-multi");
+    assert!(ord.run(["init"]).status.success());
 
-    write_work(&sor, "base.txt", b"base\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "base.txt", b"base\n");
+    assert!(ord.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
-    write_work(&sor, "m.txt", b"m\n");
-    assert!(sor.run(["save", "-m", "m"]).status.success());
-    let main_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "m.txt", b"m\n");
+    assert!(ord.run(["save", "-m", "m"]).status.success());
+    let main_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     let extra_id = create_commit(
-        &sor,
+        &ord,
         vec![base_id.clone()],
         &[
             (b"base.txt", EntryKind::File, b"base\n"),
@@ -303,10 +303,10 @@ fn rebase_branch_mode_and_multi_destination() {
         ],
         "extra",
     );
-    set_branch_and_wc(&sor, b"extra", extra_id.clone(), None);
+    set_branch_and_wc(&ord, b"extra", extra_id.clone(), None);
 
     let feat_id = create_commit(
-        &sor,
+        &ord,
         vec![base_id],
         &[
             (b"base.txt", EntryKind::File, b"base\n"),
@@ -314,73 +314,73 @@ fn rebase_branch_mode_and_multi_destination() {
         ],
         "feat",
     );
-    set_branch_and_wc(&sor, b"feat", feat_id.clone(), Some(feat_id.clone()));
+    set_branch_and_wc(&ord, b"feat", feat_id.clone(), Some(feat_id.clone()));
 
-    let out = sor.run(["rebase", "-b", "feat", "-d", "main", "-d", "extra"]);
+    let out = ord.run(["rebase", "-b", "feat", "-d", "main", "-d", "extra"]);
     assert!(
         out.status.success(),
         "rebase -b multi-dest failed: {}",
         text(&out.stderr)
     );
 
-    let after_view = load_view(&sor);
+    let after_view = load_view(&ord);
     let new_feat_id = after_view.branch(b"feat").unwrap().clone();
-    let new_feat = load_change(&sor, &new_feat_id);
+    let new_feat = load_change(&ord, &new_feat_id);
     assert_eq!(new_feat.parents, vec![main_id, extra_id]);
-    assert_eq!(read_work(&sor, "m.txt"), b"m\n");
-    assert_eq!(read_work(&sor, "extra.txt"), b"extra\n");
-    assert_eq!(read_work(&sor, "feat.txt"), b"feat\n");
-    verify_ok(&sor);
+    assert_eq!(read_work(&ord, "m.txt"), b"m\n");
+    assert_eq!(read_work(&ord, "extra.txt"), b"extra\n");
+    assert_eq!(read_work(&ord, "feat.txt"), b"feat\n");
+    verify_ok(&ord);
 }
 
 #[test]
 fn rebase_refuses_cycle_and_existing_conflicts() {
-    let sor = Sor::new("rebase-refusals");
-    assert!(sor.run(["init"]).status.success());
+    let ord = OrdHarness::new("rebase-refusals");
+    assert!(ord.run(["init"]).status.success());
 
-    write_work(&sor, "a.txt", b"1\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "a.txt", b"1\n");
+    assert!(ord.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
-    write_work(&sor, "a.txt", b"2\n");
-    assert!(sor.run(["save", "-m", "tip"]).status.success());
+    write_work(&ord, "a.txt", b"2\n");
+    assert!(ord.run(["save", "-m", "tip"]).status.success());
 
     let base_hex = hex::encode(base_id.digest());
-    let cycle = sor.run(["rebase", "-s", &base_hex[..12], "-d", "main"]);
+    let cycle = ord.run(["rebase", "-s", &base_hex[..12], "-d", "main"]);
     assert!(!cycle.status.success());
     assert!(text(&cycle.stderr).contains("descendant"));
 
     // Create a conflicted merge, then verify rebasing it refuses cleanly with guidance.
     let other_id = create_commit(
-        &sor,
+        &ord,
         vec![base_id],
         &[(b"a.txt", EntryKind::File, b"3\n")],
         "other",
     );
-    set_branch_and_wc(&sor, b"other", other_id, None);
-    let merge_out = sor.run(["merge", "other", "-m", "conflicted"]);
+    set_branch_and_wc(&ord, b"other", other_id, None);
+    let merge_out = ord.run(["merge", "other", "-m", "conflicted"]);
     assert!(merge_out.status.success());
 
-    let rebase_conflicted = sor.run(["rebase", "-s", "@", "-d", "other"]);
+    let rebase_conflicted = ord.run(["rebase", "-s", "@", "-d", "other"]);
     assert!(!rebase_conflicted.status.success());
     assert!(text(&rebase_conflicted.stderr).contains("ord resolve"));
 }
 
 #[test]
 fn merge_two_and_three_parents_fast_forward_and_undo() {
-    let sor = Sor::new("merge-multi");
-    assert!(sor.run(["init"]).status.success());
+    let ord = OrdHarness::new("merge-multi");
+    assert!(ord.run(["init"]).status.success());
 
-    write_work(&sor, "shared.txt", b"top\nmid\nbot\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "shared.txt", b"top\nmid\nbot\n");
+    assert!(ord.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
-    write_work(&sor, "shared.txt", b"top-main\nmid\nbot\n");
-    assert!(sor.run(["save", "-m", "main edit"]).status.success());
-    let main_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "shared.txt", b"top-main\nmid\nbot\n");
+    assert!(ord.run(["save", "-m", "main edit"]).status.success());
+    let main_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     let feat_id = create_commit(
-        &sor,
+        &ord,
         vec![base_id.clone()],
         &[
             (b"shared.txt", EntryKind::File, b"top\nmid\nbot-feat\n"),
@@ -388,39 +388,39 @@ fn merge_two_and_three_parents_fast_forward_and_undo() {
         ],
         "feat edit",
     );
-    set_branch_and_wc(&sor, b"feat", feat_id.clone(), None);
+    set_branch_and_wc(&ord, b"feat", feat_id.clone(), None);
 
-    let before_merge = load_view(&sor);
-    let out = sor.run(["merge", "feat", "-m", "merge feat"]);
+    let before_merge = load_view(&ord);
+    let out = ord.run(["merge", "feat", "-m", "merge feat"]);
     assert!(out.status.success(), "merge failed: {}", text(&out.stderr));
 
-    let after_merge = load_view(&sor);
+    let after_merge = load_view(&ord);
     let merge_id = after_merge.branch(b"main").unwrap().clone();
-    let merge_change = load_change(&sor, &merge_id);
+    let merge_change = load_change(&ord, &merge_id);
     assert_eq!(merge_change.parents, vec![main_id, feat_id]);
     assert_eq!(merge_change.description, b"merge feat");
-    assert_eq!(read_work(&sor, "shared.txt"), b"top-main\nmid\nbot-feat\n");
-    assert_eq!(read_work(&sor, "feat.txt"), b"feat\n");
+    assert_eq!(read_work(&ord, "shared.txt"), b"top-main\nmid\nbot-feat\n");
+    assert_eq!(read_work(&ord, "feat.txt"), b"feat\n");
 
-    let log_out = sor.run(["log"]);
+    let log_out = ord.run(["log"]);
     assert!(log_out.status.success());
     assert!(text(&log_out.stdout).contains("merge feat"));
 
-    let ops_out = sor.run(["log", "--ops"]);
+    let ops_out = ord.run(["log", "--ops"]);
     assert!(ops_out.status.success());
     assert!(text(&ops_out.stdout).contains("merge"));
-    verify_ok(&sor);
+    verify_ok(&ord);
 
     // Undo restores previous view and working copy completely.
-    assert!(sor.run(["undo"]).status.success());
-    assert_eq!(load_view(&sor), before_merge);
-    assert!(!sor.work().join("feat.txt").exists());
-    assert_eq!(read_work(&sor, "shared.txt"), b"top-main\nmid\nbot\n");
-    verify_ok(&sor);
+    assert!(ord.run(["undo"]).status.success());
+    assert_eq!(load_view(&ord), before_merge);
+    assert!(!ord.work().join("feat.txt").exists());
+    assert_eq!(read_work(&ord, "shared.txt"), b"top-main\nmid\nbot\n");
+    verify_ok(&ord);
 
     // 3-parent octopus merge.
     let b2 = create_commit(
-        &sor,
+        &ord,
         vec![base_id.clone()],
         &[
             (b"shared.txt", EntryKind::File, b"top\nmid\nbot\n"),
@@ -429,7 +429,7 @@ fn merge_two_and_three_parents_fast_forward_and_undo() {
         "b2",
     );
     let b3 = create_commit(
-        &sor,
+        &ord,
         vec![base_id],
         &[
             (b"shared.txt", EntryKind::File, b"top\nmid\nbot\n"),
@@ -437,59 +437,59 @@ fn merge_two_and_three_parents_fast_forward_and_undo() {
         ],
         "b3",
     );
-    set_branch_and_wc(&sor, b"b2", b2.clone(), None);
-    set_branch_and_wc(&sor, b"b3", b3.clone(), None);
+    set_branch_and_wc(&ord, b"b2", b2.clone(), None);
+    set_branch_and_wc(&ord, b"b3", b3.clone(), None);
 
-    let octo = sor.run(["merge", "main", "b2", "b3", "-m", "octopus"]);
+    let octo = ord.run(["merge", "main", "b2", "b3", "-m", "octopus"]);
     assert!(
         octo.status.success(),
         "3-parent merge failed: {}",
         text(&octo.stderr)
     );
-    let octo_tip = load_view(&sor).branch(b"main").unwrap().clone();
-    assert_eq!(load_change(&sor, &octo_tip).parents.len(), 3);
-    assert_eq!(read_work(&sor, "b2.txt"), b"b2\n");
-    assert_eq!(read_work(&sor, "b3.txt"), b"b3\n");
-    verify_ok(&sor);
+    let octo_tip = load_view(&ord).branch(b"main").unwrap().clone();
+    assert_eq!(load_change(&ord, &octo_tip).parents.len(), 3);
+    assert_eq!(read_work(&ord, "b2.txt"), b"b2\n");
+    assert_eq!(read_work(&ord, "b3.txt"), b"b3\n");
+    verify_ok(&ord);
 }
 
 #[test]
 fn merge_crisscross_records_conflict_instead_of_dropping_edits() {
-    let sor = Sor::new("merge-crisscross");
-    assert!(sor.run(["init"]).status.success());
+    let ord = OrdHarness::new("merge-crisscross");
+    assert!(ord.run(["init"]).status.success());
 
-    write_work(&sor, "x.txt", b"0\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "x.txt", b"0\n");
+    assert!(ord.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     let a_id = create_commit(
-        &sor,
+        &ord,
         vec![base_id.clone()],
         &[(b"x.txt", EntryKind::File, b"1\n")],
         "a",
     );
     let b_id = create_commit(
-        &sor,
+        &ord,
         vec![base_id],
         &[(b"x.txt", EntryKind::File, b"2\n")],
         "b",
     );
     let m1_id = create_commit(
-        &sor,
+        &ord,
         vec![a_id.clone(), b_id.clone()],
         &[(b"x.txt", EntryKind::File, b"1\n")],
         "m1",
     );
     let m2_id = create_commit(
-        &sor,
+        &ord,
         vec![b_id, a_id],
         &[(b"x.txt", EntryKind::File, b"2\n")],
         "m2",
     );
-    set_branch_and_wc(&sor, b"m1", m1_id, None);
-    set_branch_and_wc(&sor, b"m2", m2_id, None);
+    set_branch_and_wc(&ord, b"m1", m1_id, None);
+    set_branch_and_wc(&ord, b"m2", m2_id, None);
 
-    let out = sor.run(["merge", "m1", "m2", "-m", "crisscross"]);
+    let out = ord.run(["merge", "m1", "m2", "-m", "crisscross"]);
     assert!(
         out.status.success(),
         "crisscross merge failed: {}",
@@ -498,27 +498,27 @@ fn merge_crisscross_records_conflict_instead_of_dropping_edits() {
     assert!(text(&out.stdout).contains("conflicts:"));
     assert!(text(&out.stdout).contains("x.txt"));
 
-    let list = sor.run(["resolve", "--list"]);
+    let list = ord.run(["resolve", "--list"]);
     assert!(list.status.success());
     assert!(text(&list.stdout).contains("x.txt [text, merge]"));
-    verify_ok(&sor);
+    verify_ok(&ord);
 }
 
 #[test]
 fn duplicate_preserves_source_generates_fresh_change_id_and_undoes() {
-    let sor = Sor::new("duplicate-undo");
-    assert!(sor.run(["init"]).status.success());
+    let ord = OrdHarness::new("duplicate-undo");
+    assert!(ord.run(["init"]).status.success());
 
-    write_work(&sor, "base.txt", b"base\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "base.txt", b"base\n");
+    assert!(ord.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
-    write_work(&sor, "main.txt", b"main\n");
-    assert!(sor.run(["save", "-m", "main"]).status.success());
-    let main_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "main.txt", b"main\n");
+    assert!(ord.run(["save", "-m", "main"]).status.success());
+    let main_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     let fix_id = create_commit(
-        &sor,
+        &ord,
         vec![base_id],
         &[
             (b"base.txt", EntryKind::File, b"base\n"),
@@ -526,59 +526,59 @@ fn duplicate_preserves_source_generates_fresh_change_id_and_undoes() {
         ],
         "hotfix",
     );
-    set_branch_and_wc(&sor, b"fix", fix_id.clone(), None);
+    set_branch_and_wc(&ord, b"fix", fix_id.clone(), None);
 
-    let orig_fix = load_change(&sor, &fix_id);
-    let before_view = load_view(&sor);
+    let orig_fix = load_change(&ord, &fix_id);
+    let before_view = load_view(&ord);
 
-    let out = sor.run(["duplicate", "fix", "-d", "main"]);
+    let out = ord.run(["duplicate", "fix", "-d", "main"]);
     assert!(
         out.status.success(),
         "duplicate failed: {}",
         text(&out.stderr)
     );
 
-    let after_view = load_view(&sor);
+    let after_view = load_view(&ord);
     // Original `fix` and `main` branches are completely untouched.
     assert_eq!(after_view.branch(b"fix"), Some(&fix_id));
     assert_eq!(after_view.branch(b"main"), Some(&main_id));
 
-    let dup_change = load_change(&sor, &after_view.working_copy);
+    let dup_change = load_change(&ord, &after_view.working_copy);
     assert_ne!(dup_change.id, orig_fix.id);
     assert!(dup_change.predecessors.is_empty());
     assert_eq!(dup_change.parents, vec![main_id]);
     assert_eq!(dup_change.description, b"hotfix");
-    assert_eq!(read_work(&sor, "main.txt"), b"main\n");
-    assert_eq!(read_work(&sor, "fix.txt"), b"hotfix\n");
+    assert_eq!(read_work(&ord, "main.txt"), b"main\n");
+    assert_eq!(read_work(&ord, "fix.txt"), b"hotfix\n");
 
-    let ops = sor.run(["log", "--ops"]);
+    let ops = ord.run(["log", "--ops"]);
     assert!(ops.status.success());
     assert!(text(&ops.stdout).contains("duplicate"));
-    verify_ok(&sor);
+    verify_ok(&ord);
 
     // Undo restores prior View and working copy completely.
-    assert!(sor.run(["undo"]).status.success());
-    assert_eq!(load_view(&sor), before_view);
-    assert!(!sor.work().join("fix.txt").exists());
-    verify_ok(&sor);
+    assert!(ord.run(["undo"]).status.success());
+    assert_eq!(load_view(&ord), before_view);
+    assert!(!ord.work().join("fix.txt").exists());
+    verify_ok(&ord);
 }
 
 #[test]
 fn conflicts_from_merge_rebase_and_duplicate_resolve_with_origin_labels_and_aliases() {
-    let sor = Sor::new("integrate-conflicts");
-    assert!(sor.run(["init"]).status.success());
+    let ord = OrdHarness::new("integrate-conflicts");
+    assert!(ord.run(["init"]).status.success());
 
-    write_work(&sor, "conflict.txt", b"a\nbase\nc\n");
-    write_work(&sor, "bin.dat", b"\x00\x01");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "conflict.txt", b"a\nbase\nc\n");
+    write_work(&ord, "bin.dat", b"\x00\x01");
+    assert!(ord.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
-    write_work(&sor, "conflict.txt", b"a\nours\nc\n");
-    write_work(&sor, "bin.dat", b"\x00\x02");
-    assert!(sor.run(["save", "-m", "ours"]).status.success());
+    write_work(&ord, "conflict.txt", b"a\nours\nc\n");
+    write_work(&ord, "bin.dat", b"\x00\x02");
+    assert!(ord.run(["save", "-m", "ours"]).status.success());
 
     let theirs_id = create_commit(
-        &sor,
+        &ord,
         vec![base_id.clone()],
         &[
             (b"conflict.txt", EntryKind::File, b"a\ntheirs\nc\n"),
@@ -586,17 +586,17 @@ fn conflicts_from_merge_rebase_and_duplicate_resolve_with_origin_labels_and_alia
         ],
         "theirs",
     );
-    set_branch_and_wc(&sor, b"theirs", theirs_id, None);
+    set_branch_and_wc(&ord, b"theirs", theirs_id, None);
 
     // 1. Merge conflict (text + binary).
-    let merge_out = sor.run(["merge", "theirs", "-m", "merge conflict"]);
+    let merge_out = ord.run(["merge", "theirs", "-m", "merge conflict"]);
     assert!(merge_out.status.success());
-    let disk_text = text(&read_work(&sor, "conflict.txt"));
+    let disk_text = text(&read_work(&ord, "conflict.txt"));
     assert!(disk_text.contains("<<<<<<< ours\n"), "{disk_text}");
     assert!(disk_text.contains("||||||| base\n"), "{disk_text}");
     assert!(disk_text.contains(">>>>>>> theirs\n"), "{disk_text}");
 
-    let list = sor.run(["resolve", "--list"]);
+    let list = ord.run(["resolve", "--list"]);
     let list_text = text(&list.stdout);
     assert!(
         list_text.contains("conflict.txt [text, merge]"),
@@ -609,9 +609,9 @@ fn conflicts_from_merge_rebase_and_duplicate_resolve_with_origin_labels_and_alia
 
     // Verify stored Conflict has ConflictOrigin::Merge.
     {
-        let view = load_view(&sor);
-        let wc = load_change(&sor, &view.working_copy);
-        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+        let view = load_view(&ord);
+        let wc = load_change(&ord, &view.working_copy);
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let tree = Tree::decode(&repo.store().get(&wc.tree).unwrap()).unwrap();
         let c_entry = tree.get(b"conflict.txt").unwrap();
         let c = Conflict::decode(&repo.store().get(&c_entry.target).unwrap()).unwrap();
@@ -619,35 +619,35 @@ fn conflicts_from_merge_rebase_and_duplicate_resolve_with_origin_labels_and_alia
     }
 
     // Resolve binary with `--take theirs` alias, text with `--mark-resolved`.
-    let take_bin = sor.run(["resolve", "--take", "theirs", "bin.dat"]);
+    let take_bin = ord.run(["resolve", "--take", "theirs", "bin.dat"]);
     assert!(
         take_bin.status.success(),
         "take theirs failed: {}",
         text(&take_bin.stderr)
     );
-    assert_eq!(read_work(&sor, "bin.dat"), b"\x00\x03");
+    assert_eq!(read_work(&ord, "bin.dat"), b"\x00\x03");
 
     // Refuses --mark-resolved while merge markers remain.
-    assert!(!sor
+    assert!(!ord
         .run(["resolve", "--mark-resolved", "conflict.txt"])
         .status
         .success());
-    write_work(&sor, "conflict.txt", b"a\nresolved\nc\n");
-    assert!(sor
+    write_work(&ord, "conflict.txt", b"a\nresolved\nc\n");
+    assert!(ord
         .run(["resolve", "--mark-resolved", "conflict.txt"])
         .status
         .success());
-    assert!(sor.run(["save", "-m", "resolved merge"]).status.success());
-    verify_ok(&sor);
+    assert!(ord.run(["save", "-m", "resolved merge"]).status.success());
+    verify_ok(&ord);
 
     // 2. Duplicate conflict onto main -> rebase markers + `--take base` alias.
-    let dup_out = sor.run(["duplicate", "theirs", "-d", "main"]);
+    let dup_out = ord.run(["duplicate", "theirs", "-d", "main"]);
     assert!(
         dup_out.status.success(),
         "duplicate conflict failed: {}",
         text(&dup_out.stderr)
     );
-    let dup_disk = text(&read_work(&sor, "conflict.txt"));
+    let dup_disk = text(&read_work(&ord, "conflict.txt"));
     assert!(
         dup_disk.contains("<<<<<<< ours (destination)\n"),
         "{dup_disk}"
@@ -657,25 +657,25 @@ fn conflicts_from_merge_rebase_and_duplicate_resolve_with_origin_labels_and_alia
         "{dup_disk}"
     );
 
-    let dup_list = text(&sor.run(["resolve", "--list"]).stdout);
+    let dup_list = text(&ord.run(["resolve", "--list"]).stdout);
     assert!(
         dup_list.contains("conflict.txt [text, rebase]"),
         "{dup_list}"
     );
     // `bin.dat` already matches `theirs` (`\x00\x03`), so only `conflict.txt` conflicts.
-    assert_eq!(read_work(&sor, "bin.dat"), b"\x00\x03");
-    let take_base = sor.run(["resolve", "--take", "base", "conflict.txt"]);
+    assert_eq!(read_work(&ord, "bin.dat"), b"\x00\x03");
+    let take_base = ord.run(["resolve", "--take", "base", "conflict.txt"]);
     assert!(
         take_base.status.success(),
         "take base failed: {}",
         text(&take_base.stderr)
     );
-    assert_eq!(read_work(&sor, "conflict.txt"), b"a\nbase\nc\n");
-    verify_ok(&sor);
+    assert_eq!(read_work(&ord, "conflict.txt"), b"a\nbase\nc\n");
+    verify_ok(&ord);
 
     // 3. Rebase conflict -> resolve with `--take ours`.
     let rebase_src = create_commit(
-        &sor,
+        &ord,
         vec![base_id],
         &[
             (b"conflict.txt", EntryKind::File, b"a\nrebased_edit\nc\n"),
@@ -683,39 +683,39 @@ fn conflicts_from_merge_rebase_and_duplicate_resolve_with_origin_labels_and_alia
         ],
         "rebase src",
     );
-    set_branch_and_wc(&sor, b"rebase_src", rebase_src.clone(), Some(rebase_src));
-    let rebase_out = sor.run(["rebase", "-s", "rebase_src", "-d", "main"]);
+    set_branch_and_wc(&ord, b"rebase_src", rebase_src.clone(), Some(rebase_src));
+    let rebase_out = ord.run(["rebase", "-s", "rebase_src", "-d", "main"]);
     assert!(
         rebase_out.status.success(),
         "rebase conflict failed: {}",
         text(&rebase_out.stderr)
     );
-    let take_ours = sor.run(["resolve", "--take", "ours", "conflict.txt"]);
+    let take_ours = ord.run(["resolve", "--take", "ours", "conflict.txt"]);
     assert!(
         take_ours.status.success(),
         "take ours failed: {}",
         text(&take_ours.stderr)
     );
-    assert_eq!(read_work(&sor, "conflict.txt"), b"a\nresolved\nc\n");
-    verify_ok(&sor);
+    assert_eq!(read_work(&ord, "conflict.txt"), b"a\nresolved\nc\n");
+    verify_ok(&ord);
 }
 
 #[test]
 fn colocated_git_exports_merge_commit_and_rebased_commits() {
-    let sor = Sor::new("colocated-integrate");
-    init_git(&sor, "false");
-    ok(sor_command(&sor, &["init"]));
-    ok(sor_command(&sor, &["git", "colocate"]));
+    let ord = OrdHarness::new("colocated-integrate");
+    init_git(&ord, "false");
+    ok(ord_command(&ord, &["init"]));
+    ok(ord_command(&ord, &["git", "colocate"]));
 
-    write_work(&sor, "shared.txt", b"a\nb\nc\n");
-    ok(sor_command(&sor, &["save", "-m", "base"]));
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "shared.txt", b"a\nb\nc\n");
+    ok(ord_command(&ord, &["save", "-m", "base"]));
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
-    write_work(&sor, "shared.txt", b"a-main\nb\nc\n");
-    ok(sor_command(&sor, &["save", "-m", "main edit"]));
+    write_work(&ord, "shared.txt", b"a-main\nb\nc\n");
+    ok(ord_command(&ord, &["save", "-m", "main edit"]));
 
     let feat_id = create_commit(
-        &sor,
+        &ord,
         vec![base_id.clone()],
         &[
             (b"shared.txt", EntryKind::File, b"a\nb\nc-feat\n"),
@@ -723,28 +723,28 @@ fn colocated_git_exports_merge_commit_and_rebased_commits() {
         ],
         "feat edit",
     );
-    set_branch_and_wc(&sor, b"feat", feat_id, None);
+    set_branch_and_wc(&ord, b"feat", feat_id, None);
 
     // Merge in ord and verify Git sees a real 2-parent merge commit on HEAD.
-    ok(sor_command(
-        &sor,
+    ok(ord_command(
+        &ord,
         &["merge", "feat", "-m", "ord merge feat"],
     ));
     let parents_line =
-        String::from_utf8(git_ok(&sor, &["rev-list", "--parents", "-n", "1", "HEAD"])).unwrap();
+        String::from_utf8(git_ok(&ord, &["rev-list", "--parents", "-n", "1", "HEAD"])).unwrap();
     let hashes: Vec<&str> = parents_line.split_whitespace().collect();
     assert_eq!(
         hashes.len(),
         3,
         "expected commit + 2 parents in Git, got: {parents_line}"
     );
-    let msg = String::from_utf8(git_ok(&sor, &["log", "-1", "--format=%s", "HEAD"])).unwrap();
+    let msg = String::from_utf8(git_ok(&ord, &["log", "-1", "--format=%s", "HEAD"])).unwrap();
     assert_eq!(msg.trim(), "ord merge feat");
-    verify_ok(&sor);
+    verify_ok(&ord);
 
     // Rebase a commit off base onto main and verify Git export succeeds cleanly.
     let side_id = create_commit(
-        &sor,
+        &ord,
         vec![base_id],
         &[
             (b"shared.txt", EntryKind::File, b"a\nb\nc\n"),
@@ -752,16 +752,16 @@ fn colocated_git_exports_merge_commit_and_rebased_commits() {
         ],
         "side work",
     );
-    set_branch_and_wc(&sor, b"side", side_id.clone(), Some(side_id));
-    ok(sor_command(&sor, &["rebase", "-s", "side", "-d", "main"]));
-    assert_eq!(read_work(&sor, "side.txt"), b"side\n");
-    assert_eq!(read_work(&sor, "feat.txt"), b"feat\n");
+    set_branch_and_wc(&ord, b"side", side_id.clone(), Some(side_id));
+    ok(ord_command(&ord, &["rebase", "-s", "side", "-d", "main"]));
+    assert_eq!(read_work(&ord, "side.txt"), b"side\n");
+    assert_eq!(read_work(&ord, "feat.txt"), b"feat\n");
     let side_parents = String::from_utf8(git_ok(
-        &sor,
+        &ord,
         &["rev-list", "--parents", "-n", "1", "refs/heads/side"],
     ))
     .unwrap();
-    let main_git = String::from_utf8(git_ok(&sor, &["rev-parse", "refs/heads/main"]))
+    let main_git = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/main"]))
         .unwrap()
         .trim()
         .to_owned();
@@ -769,12 +769,12 @@ fn colocated_git_exports_merge_commit_and_rebased_commits() {
         side_parents.contains(&main_git),
         "expected rebased Git branch 'side' parent to be main ({main_git}), got: {side_parents}"
     );
-    verify_ok(&sor);
+    verify_ok(&ord);
 }
 
 #[test]
 fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_descendants() {
-    let sor = Sor::new("rebase-stack-rev-resolve");
+    let sor = OrdHarness::new("rebase-stack-rev-resolve");
     assert!(sor.run(["init"]).status.success());
 
     write_work(&sor, "file.txt", b"a\nbase\nc\n");
@@ -900,7 +900,7 @@ fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_de
 
 #[test]
 fn merge_three_parents_records_multi_conflict_v2_and_resolves_with_side_indices_and_undo() {
-    let sor = Sor::new("octopus-multi-conflict-v2");
+    let sor = OrdHarness::new("octopus-multi-conflict-v2");
     assert!(sor.run(["init"]).status.success());
 
     write_work(&sor, "file.txt", b"a\nbase\nc\n");
@@ -1057,7 +1057,7 @@ fn merge_three_parents_records_multi_conflict_v2_and_resolves_with_side_indices_
 fn duplicate_multi_revision_with_conflicts_and_resolve_tool_on_non_wc_revision() {
     use std::os::unix::fs::PermissionsExt;
 
-    let sor = Sor::new("duplicate-multi-tool-non-wc");
+    let sor = OrdHarness::new("duplicate-multi-tool-non-wc");
     assert!(sor.run(["init"]).status.success());
 
     write_work(&sor, "file.txt", b"a\nbase\nc\n");
@@ -1125,7 +1125,7 @@ fn duplicate_multi_revision_with_conflicts_and_resolve_tool_on_non_wc_revision()
 
 #[test]
 fn resolve_extract_uses_origin_aware_side_labels() {
-    let sor = Sor::new("resolve-origin-labels");
+    let sor = OrdHarness::new("resolve-origin-labels");
     assert!(sor.run(["init"]).status.success());
 
     write_work(&sor, "file.txt", b"a\nbase\nc\n");
@@ -1172,20 +1172,20 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
         ActionType, DelegationRecord, DelegationScope, SignedRecord, StoredRecord,
     };
 
-    let sor = Sor::new("integrate-signer-revsets");
-    assert!(sor.run(["init"]).status.success());
+    let ord = OrdHarness::new("integrate-signer-revsets");
+    assert!(ord.run(["init"]).status.success());
 
-    write_work(&sor, "shared.txt", b"base\n");
-    assert!(sor.run(["save", "-m", "base"]).status.success());
-    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "shared.txt", b"base\n");
+    assert!(ord.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
-    write_work(&sor, "main.txt", b"main work\n");
-    assert!(sor.run(["save", "-m", "main work"]).status.success());
-    let main_id = load_view(&sor).branch(b"main").unwrap().clone();
+    write_work(&ord, "main.txt", b"main work\n");
+    assert!(ord.run(["save", "-m", "main work"]).status.success());
+    let main_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     // Create an agent-signed revision off `base_id` with workload `run1`.
     let agent_rev = create_commit(
-        &sor,
+        &ord,
         vec![base_id.clone()],
         &[
             (b"shared.txt", EntryKind::File, b"base\n"),
@@ -1194,7 +1194,7 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
         "agent change",
     );
     let other_rev = create_commit(
-        &sor,
+        &ord,
         vec![base_id],
         &[
             (b"shared.txt", EntryKind::File, b"base\n"),
@@ -1204,9 +1204,9 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
     );
 
     {
-        let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
         let (mut idx, _) = OpIndex::open(&repo).unwrap();
-        let keys = KeyStore::file(sor.key_dir());
+        let keys = KeyStore::file(ord.key_dir());
         let dev_signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
         let profile = repo.config().profile;
         let run_id = [0x42; 16];
@@ -1277,20 +1277,20 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
     }
 
     // 1. `ord rebase -s "main.. & agent(run1)" -d main` succeeds instead of UnknownRevision.
-    let rebase_out = sor.run(["rebase", "-s", "main.. & agent(run1)", "-d", "main"]);
+    let rebase_out = ord.run(["rebase", "-s", "main.. & agent(run1)", "-d", "main"]);
     assert!(
         rebase_out.status.success(),
         "rebase with agent(run1) failed: {}",
         text(&rebase_out.stderr)
     );
-    let rebased_agent = load_view(&sor).branch(b"agent-branch").unwrap().clone();
+    let rebased_agent = load_view(&ord).branch(b"agent-branch").unwrap().clone();
     assert_eq!(
-        load_change(&sor, &rebased_agent).parents,
+        load_change(&ord, &rebased_agent).parents,
         vec![main_id.clone()]
     );
 
     // 2. `ord duplicate "author(\"other device\")" -d main` succeeds using shared signer context.
-    let dup_out = sor.run(["duplicate", "author(\"other device\")", "-d", "main"]);
+    let dup_out = ord.run(["duplicate", "author(\"other device\")", "-d", "main"]);
     assert!(
         dup_out.status.success(),
         "duplicate with author(...) failed: {}",
@@ -1304,7 +1304,7 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
 
     // 3. `ord merge "heads() & mine() & description(\"main work\")" "author(\"other device\")"`
     //    resolves both `mine()` and `author(...)` cleanly.
-    let merge_out = sor.run([
+    let merge_out = ord.run([
         "merge",
         "heads(ancestors(main)) & mine()",
         "author(\"other device\")",
@@ -1316,10 +1316,10 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
         "merge with mine()/author() failed: {}",
         text(&merge_out.stderr)
     );
-    let wc_after = load_view(&sor).working_copy;
-    let merge_rev = load_change(&sor, &wc_after).parents[0].clone();
-    assert_eq!(load_change(&sor, &merge_rev).parents.len(), 2);
-    assert_eq!(read_work(&sor, "other.txt"), b"from other\n");
-    assert_eq!(read_work(&sor, "main.txt"), b"main work\n");
-    verify_ok(&sor);
+    let wc_after = load_view(&ord).working_copy;
+    let merge_rev = load_change(&ord, &wc_after).parents[0].clone();
+    assert_eq!(load_change(&ord, &merge_rev).parents.len(), 2);
+    assert_eq!(read_work(&ord, "other.txt"), b"from other\n");
+    assert_eq!(read_work(&ord, "main.txt"), b"main work\n");
+    verify_ok(&ord);
 }

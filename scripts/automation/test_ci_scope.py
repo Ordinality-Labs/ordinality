@@ -2574,6 +2574,50 @@ elif "files" in payload:
                     ),
                 )
 
+    def test_check_mode_pr_doctest_enabled_crate_and_dev_dep_trigger_e5(self) -> None:
+        repo, _ = self.init_workspace_repo()
+        hosted_manifest = repo / "crates" / "pqvcs-hosted-service" / "Cargo.toml"
+        hosted_manifest.write_text(
+            hosted_manifest.read_text(encoding="utf-8").replace("doctest = false\n", ""),
+            encoding="utf-8",
+        )
+        git(repo, "add", "crates/pqvcs-hosted-service/Cargo.toml")
+        git(repo, "commit", "-m", "enable doctests on pqvcs-hosted-service")
+        base = git(repo, "rev-parse", "HEAD")
+
+        cases = (
+            ("hosted_service_doctest", "crates/pqvcs-hosted-service/src/lib.rs"),
+            ("sim_lib_dev_dep_of_doctest", "crates/pqvcs-server-sim/src/lib.rs"),
+        )
+        for idx, (label, rel_path) in enumerate(cases):
+            with self.subTest(case=label):
+                git(repo, "checkout", "-B", f"doctest-{idx}", base)
+                target = repo / rel_path
+                target.write_text(f"// change {label}\n", encoding="utf-8")
+                git(repo, "add", rel_path)
+                git(repo, "commit", "-m", label)
+                head = git(repo, "rev-parse", "HEAD")
+
+                out = self.run_gha_mode(
+                    repo,
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "BASE_SHA": base,
+                        "HEAD_SHA": head,
+                    },
+                    mode="check",
+                )
+                self.assertEqual(
+                    out,
+                    expected_check_outputs(
+                        True,
+                        False,
+                        fault=False,
+                        no_default=False,
+                        e5=True,
+                    ),
+                )
+
     def test_check_mode_pr_fail_closed_triggers_and_graph_errors(self) -> None:
         repo, base = self.init_workspace_repo()
         fail_closed_cases = (
