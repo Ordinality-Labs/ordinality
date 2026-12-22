@@ -29,6 +29,7 @@ fn sample() -> Config {
         case_insensitive: false,
         normalization: Normalization::None,
         max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+        mergetool: None,
         pre_save_hook: None,
         git_pre_commit_hook: false,
     }
