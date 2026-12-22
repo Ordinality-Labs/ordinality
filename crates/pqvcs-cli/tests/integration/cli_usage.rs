@@ -1,11 +1,11 @@
 //! Exit statuses that hold for every build of `ord` (Requirement 18.1): usage
 //! errors exit 2, and a command run outside any repository fails with 1.
 
-use crate::common::Sor;
+use crate::common::OrdHarness;
 
 #[test]
 fn usage_errors_exit_2() {
-    let sor = Sor::new("usage");
+    let ord = OrdHarness::new("usage");
     for args in [
         &[][..],
         &["no-such-command"],
@@ -19,14 +19,14 @@ fn usage_errors_exit_2() {
         &["who", "-r", "main"],
         &["who", "-n", "1"],
     ] {
-        let out = sor.run(args);
+        let out = ord.run(args);
         assert_eq!(out.status.code(), Some(2), "ord {args:?}");
     }
 }
 
 #[test]
 fn commands_outside_a_repository_exit_1() {
-    let sor = Sor::new("no-repo");
+    let ord = OrdHarness::new("no-repo");
     for args in [
         &["status"][..],
         &["save", "-m", "x", "--allow-empty"],
@@ -40,23 +40,23 @@ fn commands_outside_a_repository_exit_1() {
         &["git", "mapping"],
         &["agent", "--name", "a", "--hours", "2", "--", "true"],
     ] {
-        let out = sor.run(args);
+        let out = ord.run(args);
         assert_eq!(out.status.code(), Some(1), "ord {args:?}");
         assert!(!out.stderr.is_empty(), "ord {args:?} says why");
     }
     // Nothing was created anywhere.
     for sub in ["work", "device-keys", "sign-keys"] {
-        let entries = std::fs::read_dir(sor.dir().join(sub)).unwrap().count();
+        let entries = std::fs::read_dir(ord.dir().join(sub)).unwrap().count();
         assert_eq!(entries, 0, "{sub} stays empty");
     }
 }
 
 #[test]
 fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
-    let sor = Sor::new("fast-path");
+    let ord = OrdHarness::new("fast-path");
 
     // Version fast paths work outside any repository.
-    let v_text = sor.run(["version"]);
+    let v_text = ord.run(["version"]);
     assert_eq!(v_text.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&v_text.stdout),
@@ -64,7 +64,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
     );
     assert!(v_text.stderr.is_empty());
 
-    let v_json = sor.run(["version", "--json"]);
+    let v_json = ord.run(["version", "--json"]);
     assert_eq!(v_json.status.code(), Some(0));
     let v_json_str = String::from_utf8_lossy(&v_json.stdout);
     assert!(
@@ -78,7 +78,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
     assert!(v_json.stderr.is_empty());
 
     // -C / -R validation still runs when passed with `version`.
-    let v_with_valid_c = sor.run(["-C", ".", "version"]);
+    let v_with_valid_c = ord.run(["-C", ".", "version"]);
     assert_eq!(v_with_valid_c.status.code(), Some(0));
     assert_eq!(v_with_valid_c.stdout, v_text.stdout);
     assert!(v_with_valid_c.stderr.is_empty());
@@ -87,7 +87,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
         &["-C", "no-such-dir", "version"][..],
         &["-R", "no-such-dir", "version"],
     ] {
-        let out = sor.run(bad_args);
+        let out = ord.run(bad_args);
         assert_eq!(out.status.code(), Some(1), "ord {bad_args:?}");
         assert!(!out.stderr.is_empty(), "ord {bad_args:?}");
     }
@@ -97,7 +97,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
         (&["config", "list", "--json"][..], "config list"),
         (&["config", "path", "--json"][..], "config path"),
     ] {
-        let out = sor.run(args);
+        let out = ord.run(args);
         assert_eq!(out.status.code(), Some(1), "ord {args:?}");
         assert!(out.stdout.is_empty(), "ord {args:?}");
         let err = String::from_utf8_lossy(&out.stderr);
@@ -114,7 +114,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
         &["version", "--help"],
         &["config", "--help"],
     ] {
-        let out = sor.run(help_args);
+        let out = ord.run(help_args);
         assert_eq!(out.status.code(), Some(0), "ord {help_args:?}");
         assert!(!out.stdout.is_empty(), "ord {help_args:?}");
         assert!(out.stderr.is_empty(), "ord {help_args:?}");
@@ -122,7 +122,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
 
     // Fast-path status and config commands inside an initialized repository
     // match the clap path (`-C . ...`) byte-for-byte.
-    let init = sor.run(["init", "--no-git"]);
+    let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0));
 
     for (fast_args, clap_args) in [
@@ -140,8 +140,8 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
             &["-C", ".", "config", "path", "--json"],
         ),
     ] {
-        let fast_out = sor.run(fast_args);
-        let clap_out = sor.run(clap_args);
+        let fast_out = ord.run(fast_args);
+        let clap_out = ord.run(clap_args);
         assert_eq!(fast_out.status.code(), Some(0), "ord {fast_args:?}");
         assert_eq!(
             fast_out.status.code(),
@@ -161,9 +161,9 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
 
 #[test]
 fn top_level_and_hosted_help_describe_local_first_preview() {
-    let sor = Sor::new("help-copy");
+    let ord = OrdHarness::new("help-copy");
 
-    let top = sor.run(["--help"]);
+    let top = ord.run(["--help"]);
     assert_eq!(top.status.code(), Some(0));
     let top_stdout = String::from_utf8_lossy(&top.stdout);
     for needle in [
@@ -181,7 +181,7 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
         );
     }
 
-    let hosted = sor.run(["hosted", "--help"]);
+    let hosted = ord.run(["hosted", "--help"]);
     assert_eq!(hosted.status.code(), Some(0));
     let hosted_stdout = String::from_utf8_lossy(&hosted.stdout);
     for needle in [

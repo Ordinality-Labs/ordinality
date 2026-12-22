@@ -42,6 +42,8 @@ use pqvcs_cli::commands::verify::VerifyArgs;
 use pqvcs_cli::commands::version::{self, VersionArgs};
 use pqvcs_cli::commands::who::{self, WhoArgs};
 use pqvcs_cli::commands::{status, undo_run, verify, RunContext};
+use pqvcs_cli::prefs::{self, LayeredPreferences};
+use pqvcs_cli::repo::Repo;
 use pqvcs_cli::CliError;
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -183,13 +185,27 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
         ),
         FastPath::ConfigList { json } => (
             RunContext::current().and_then(|ctx| {
-                config::config(&ConfigCommand::List(ConfigListArgs { json }), &ctx)
+                config::config(
+                    &ConfigCommand::List(ConfigListArgs {
+                        global: false,
+                        local: false,
+                        json,
+                    }),
+                    &ctx,
+                )
             }),
             json.then_some("config list"),
         ),
         FastPath::ConfigPath { json } => (
             RunContext::current().and_then(|ctx| {
-                config::config(&ConfigCommand::Path(ConfigPathArgs { json }), &ctx)
+                config::config(
+                    &ConfigCommand::Path(ConfigPathArgs {
+                        global: false,
+                        local: false,
+                        json,
+                    }),
+                    &ctx,
+                )
             }),
             json.then_some("config path"),
         ),
@@ -269,6 +285,94 @@ fn json_command(command: &Command) -> Option<&'static str> {
     }
 }
 
+fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
+    let mut change_dir: Vec<PathBuf> = Vec::new();
+    let mut repository: Option<PathBuf> = None;
+    let mut idx: usize = 1;
+
+    while let Some(arg) = raw_args.get(idx) {
+        let Some(text) = arg.to_str() else {
+            break;
+        };
+        if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
+            return Ok(raw_args);
+        }
+        if text == "-C" {
+            if let Some(dir) = raw_args.get(idx.saturating_add(1)) {
+                change_dir.push(PathBuf::from(dir));
+                idx = idx.saturating_add(2);
+                continue;
+            }
+            return Ok(raw_args);
+        }
+        if let Some(rest) = text.strip_prefix("-C") {
+            if !rest.is_empty() {
+                change_dir.push(PathBuf::from(rest));
+                idx = idx.saturating_add(1);
+                continue;
+            }
+        }
+        if text == "-R" || text == "--repository" {
+            if let Some(dir) = raw_args.get(idx.saturating_add(1)) {
+                repository = Some(PathBuf::from(dir));
+                idx = idx.saturating_add(2);
+                continue;
+            }
+            return Ok(raw_args);
+        }
+        if let Some(rest) = text.strip_prefix("--repository=") {
+            repository = Some(PathBuf::from(rest));
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        if let Some(rest) = text.strip_prefix("-R") {
+            if !rest.is_empty() {
+                repository = Some(PathBuf::from(rest));
+                idx = idx.saturating_add(1);
+                continue;
+            }
+        }
+        if text.starts_with('-') {
+            return Ok(raw_args);
+        }
+        // Found candidate subcommand token at `idx`.
+        if prefs::is_builtin_command(text) {
+            return Ok(raw_args);
+        }
+        let repo_dir = if !change_dir.is_empty() && repository.is_some() {
+            // Let clap report the conflict between -C and -R.
+            return Ok(raw_args);
+        } else {
+            match RunContext::resolve(&change_dir, repository.as_deref()) {
+                Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
+                Err(_) => None,
+            }
+        };
+        let layered = LayeredPreferences::load(repo_dir.as_deref())?;
+        let aliases = layered.command_aliases();
+        let Some(expanded) = prefs::expand_command_alias(text, &aliases)? else {
+            return Ok(raw_args);
+        };
+
+        let mut out = Vec::with_capacity(
+            raw_args
+                .len()
+                .saturating_sub(1)
+                .saturating_add(expanded.len()),
+        );
+        if let Some(head) = raw_args.get(..idx) {
+            out.extend_from_slice(head);
+        }
+        out.extend(expanded.into_iter().map(OsString::from));
+        if let Some(tail) = raw_args.get(idx.saturating_add(1)..) {
+            out.extend_from_slice(tail);
+        }
+        return Ok(out);
+    }
+
+    Ok(raw_args)
+}
+
 fn finish_exit(
     result: Result<(), CliError>,
     json_cmd: Option<&'static str>,
@@ -299,13 +403,22 @@ fn finish_exit(
 }
 
 pub fn main() -> ExitCode {
-    let raw_args: Vec<OsString> = std::env::args_os().skip(1).take(4).collect();
-    if let Some(fast) = match_fast_path(&raw_args) {
-        let (result, json_cmd) = run_fast_path(fast);
-        return finish_exit(result, json_cmd, false);
+    let raw_args: Vec<OsString> = std::env::args_os().collect();
+    if let Some(rest) = raw_args.get(1..) {
+        if let Some(fast) = match_fast_path(rest) {
+            let (result, json_cmd) = run_fast_path(fast);
+            return finish_exit(result, json_cmd, false);
+        }
     }
 
-    let cli = Cli::parse();
+    let expanded_args = match expand_cli_aliases(raw_args) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("ord: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let cli = Cli::parse_from(expanded_args);
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli.command);
     finish_exit(run(&cli), json_cmd, is_proof_verify)
