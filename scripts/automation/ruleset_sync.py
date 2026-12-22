@@ -3,7 +3,9 @@
 
 Shared contract and CLI for enforcing the four unconditional GitHub Actions
 required status checks bound to integration_id 15368 with
-strict_required_status_checks_policy enabled while preserving existing
+strict_required_status_checks_policy disabled (the Mergify merge queue
+handles freshness/ordering without forcing every open PR to rebase and
+re-run on every main merge) while preserving existing
 ruleset protections (deletion, non_fast_forward, enforcement: active, and
 ~DEFAULT_BRANCH targeting).
 """
@@ -35,7 +37,7 @@ EXPECTED_REQUIRED_CHECKS: tuple[str, ...] = (
 EXPECTED_TARGET = "branch"
 EXPECTED_ENFORCEMENT = "active"
 EXPECTED_TARGET_REF = "~DEFAULT_BRANCH"
-EXPECTED_STRICT_REQUIRED_STATUS_CHECKS_POLICY = True
+EXPECTED_STRICT_REQUIRED_STATUS_CHECKS_POLICY = False
 REQUIRED_NON_CHECK_RULE_TYPES: tuple[str, ...] = (
     "deletion",
     "non_fast_forward",
