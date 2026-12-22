@@ -47,6 +47,11 @@ fn spec_encoding(record: &GitRecord) -> Vec<u8> {
 
 fn spec_commit_encoding(record: &GitCommitRecord) -> Vec<u8> {
     let revision = spec_id(&record.revision);
+    let boundary_parents: Vec<_> = record
+        .boundary_parents()
+        .iter()
+        .map(|id| id.bytes().to_vec())
+        .collect();
     spec::git_commit(
         spec_format(record.id.format()),
         record.id.bytes(),
@@ -54,6 +59,7 @@ fn spec_commit_encoding(record: &GitCommitRecord) -> Vec<u8> {
         &revision,
         spec_origin(record.origin),
         &spec_foreign(record.foreign_entries()),
+        &boundary_parents,
     )
 }
 
