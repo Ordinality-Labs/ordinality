@@ -22,6 +22,7 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod artifact;
+pub mod atomic_rename;
 pub mod chunk;
 pub mod clock;
 pub mod crypto;
