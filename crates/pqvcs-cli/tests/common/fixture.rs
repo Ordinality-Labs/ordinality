@@ -7,6 +7,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -16,12 +17,9 @@ use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::scan;
 use pqvcs_cli::CliError;
-use pqvcs_keystore::KeyStore;
-
-use super::Sor;
-use pqvcs_kernel::chunk::{ChunkerParams, CHUNKER_ID};
+use pqvcs_kernel::chunk::{read_file, ChunkerParams, CHUNKER_ID};
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::{default_composite_algorithm, KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -33,6 +31,9 @@ use pqvcs_kernel::record::{
     op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord, StoredRecord,
 };
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_keystore::{device_entry_name, KeyStore};
+
+use super::{join, key_store, Sor};
 
 /// What a snapshot puts in its Tree.
 #[derive(Debug, Clone)]
@@ -557,5 +558,420 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) {
         } else {
             fs::copy(entry.path(), &target).unwrap();
         }
+    }
+}
+
+/// Map of `/`-separated working-copy file paths to their raw bytes.
+pub(crate) type FileState = BTreeMap<Vec<u8>, Vec<u8>>;
+
+/// Which metadata directories [`disk_files`] skips when walking a working copy.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum DiskSkip {
+    /// Skip `.sor` at the working-copy root only.
+    RootSor,
+    /// Skip `.sor` and `.git` at the working-copy root.
+    RootSorAndGit,
+    /// Skip `.sor` and `.git` at any depth.
+    AnySorAndGit,
+}
+
+impl DiskSkip {
+    fn should_skip(self, prefix: &[u8], name: &[u8]) -> bool {
+        match self {
+            Self::RootSor => prefix.is_empty() && name == b".sor",
+            Self::RootSorAndGit => prefix.is_empty() && matches!(name, b".sor" | b".git"),
+            Self::AnySorAndGit => matches!(name, b".sor" | b".git"),
+        }
+    }
+}
+
+/// Recursively reads all files under `root` into a [`FileState`], applying
+/// `skip` to metadata directories.
+pub(crate) fn disk_files(root: &Path, skip: DiskSkip) -> FileState {
+    let mut out = FileState::new();
+    collect_disk(root, b"", skip, &mut out);
+    out
+}
+
+fn collect_disk(dir: &Path, prefix: &[u8], skip: DiskSkip, out: &mut FileState) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let os_name = entry.file_name();
+        let name = os_name.to_str().unwrap().as_bytes();
+        if skip.should_skip(prefix, name) {
+            continue;
+        }
+        let path = join(prefix, name);
+        let file_type = entry.file_type().unwrap();
+        if file_type.is_dir() {
+            collect_disk(&entry.path(), &path, skip, out);
+        } else if file_type.is_file() {
+            out.insert(path, fs::read(entry.path()).unwrap());
+        } else {
+            panic!("unexpected non-file entry in the generated working copy: {entry:?}");
+        }
+    }
+}
+
+/// Decodes `view_id`'s working-copy tree (including `UndoRun` conflicts) using
+/// caller-provided constructors for file/directory conflict sides, conflicts,
+/// and the resulting tree type.
+pub(crate) fn tree_in_view<S, C, T>(
+    repo: &Repo,
+    view_id: &ObjectId,
+    make_file: fn(Vec<u8>) -> S,
+    make_dir: fn(FileState) -> S,
+    make_conflict: fn(Option<S>, Option<S>, Option<S>) -> C,
+    make_tree: fn(FileState, BTreeMap<Vec<u8>, C>) -> T,
+) -> T {
+    let view = View::decode(&repo.store().get(view_id).unwrap()).unwrap();
+    let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+    let mut files = FileState::new();
+    let mut conflicts = BTreeMap::new();
+    flatten_view_tree(
+        repo,
+        &change.tree,
+        b"",
+        make_file,
+        make_dir,
+        make_conflict,
+        &mut files,
+        &mut conflicts,
+    );
+    make_tree(files, conflicts)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flatten_view_tree<S, C>(
+    repo: &Repo,
+    tree_id: &ObjectId,
+    prefix: &[u8],
+    make_file: fn(Vec<u8>) -> S,
+    make_dir: fn(FileState) -> S,
+    make_conflict: fn(Option<S>, Option<S>, Option<S>) -> C,
+    files: &mut FileState,
+    conflicts: &mut BTreeMap<Vec<u8>, C>,
+) {
+    let tree = Tree::decode(&repo.store().get(tree_id).unwrap()).unwrap();
+    assert!(prefix.is_empty() || !tree.entries().is_empty());
+    for entry in tree.entries() {
+        let path = join(prefix, &entry.name);
+        match entry.kind {
+            EntryKind::Directory => flatten_view_tree(
+                repo,
+                &entry.target,
+                &path,
+                make_file,
+                make_dir,
+                make_conflict,
+                files,
+                conflicts,
+            ),
+            EntryKind::File => {
+                files.insert(path, read_file(repo.store(), &entry.target).unwrap());
+            }
+            EntryKind::Conflict => {
+                let conflict = Conflict::decode(&repo.store().get(&entry.target).unwrap()).unwrap();
+                assert_eq!(conflict.origin, ConflictOrigin::UndoRun);
+                conflicts.insert(
+                    path,
+                    make_conflict(
+                        read_side(repo, &conflict.base, make_file, make_dir, make_conflict),
+                        read_side(repo, &conflict.current, make_file, make_dir, make_conflict),
+                        read_side(repo, &conflict.other, make_file, make_dir, make_conflict),
+                    ),
+                );
+            }
+            other => panic!("the generated trees contain no {other:?} entries"),
+        }
+    }
+}
+
+/// Decodes one [`ConflictSide`] into a file or directory side value.
+pub(crate) fn read_side<S, C>(
+    repo: &Repo,
+    side: &ConflictSide,
+    make_file: fn(Vec<u8>) -> S,
+    make_dir: fn(FileState) -> S,
+    make_conflict: fn(Option<S>, Option<S>, Option<S>) -> C,
+) -> Option<S> {
+    match (side.kind, &side.target) {
+        (None, None) => None,
+        (Some(EntryKind::File), Some(target)) => {
+            Some(make_file(read_file(repo.store(), target).unwrap()))
+        }
+        (Some(EntryKind::Directory), Some(target)) => {
+            let mut files = FileState::new();
+            let mut conflicts = BTreeMap::new();
+            flatten_view_tree(
+                repo,
+                target,
+                b"",
+                make_file,
+                make_dir,
+                make_conflict,
+                &mut files,
+                &mut conflicts,
+            );
+            assert!(conflicts.is_empty());
+            assert!(!files.is_empty());
+            Some(make_dir(files))
+        }
+        _ => panic!("unexpected conflict side: {side:?}"),
+    }
+}
+
+/// Snapshot of `.sor`'s persisted store state (`oplog`, `wc-state`, and `objects/`).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SorStoreSnapshot {
+    pub(crate) oplog: Vec<u8>,
+    pub(crate) wc_state: Option<Vec<u8>>,
+    pub(crate) objects: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+fn collect_dir_bytes(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_dir() {
+            collect_dir_bytes(root, &path, out);
+        } else {
+            let rel = path.strip_prefix(root).unwrap().to_path_buf();
+            out.insert(rel, fs::read(&path).unwrap());
+        }
+    }
+}
+
+/// Reads `.sor/oplog`, `.sor/wc-state`, and every file under `.sor/objects`.
+pub(crate) fn sor_store_snapshot(sor: &Sor) -> SorStoreSnapshot {
+    let sor_dir = sor.work().join(".sor");
+    let oplog = fs::read(sor_dir.join("oplog")).unwrap();
+    let wc_state = fs::read(sor_dir.join("wc-state")).ok();
+    let mut objects = BTreeMap::new();
+    let objects_dir = sor_dir.join("objects");
+    collect_dir_bytes(&objects_dir, &objects_dir, &mut objects);
+    SorStoreSnapshot {
+        oplog,
+        wc_state,
+        objects,
+    }
+}
+
+/// Who signs an Operation in a [`Built`] repository fixture.
+#[derive(Clone, Copy)]
+pub(crate) enum By {
+    /// This test's Device_Key.
+    You,
+    /// Another device's key.
+    Other,
+    /// The agent run at this index of [`Built::agents`].
+    Agent(usize),
+}
+
+/// A repository in the test's working directory, open for building history
+/// directly through the library.
+pub(crate) struct Built {
+    pub(crate) sor: Sor,
+    pub(crate) repo: Repo,
+    pub(crate) idx: OpIndex,
+    pub(crate) you: Signer,
+    pub(crate) other: Signer,
+    pub(crate) agents: Vec<Signer>,
+}
+
+const BUILT_ALG: HashAlgorithm = HashAlgorithm::Sha384;
+
+impl Built {
+    /// A repository with `profile`; the Device_Key is stored in the key
+    /// directory only when `store_key` is set.
+    pub(crate) fn new(name: &str, profile: Profile, store_key: bool) -> Self {
+        let sor = Sor::new(name);
+        let repo = Repo::init(&sor.work(), BUILT_ALG, profile).unwrap();
+        let (idx, _) = OpIndex::open(&repo).unwrap();
+        let you = if store_key {
+            let alg = default_composite_algorithm();
+            let (secret, _) = key_store(&sor)
+                .load_or_create(device_entry_name(alg), profile)
+                .unwrap();
+            Signer::Device(secret.key_pair().unwrap())
+        } else {
+            Signer::Device(KeyPair::generate(profile).unwrap())
+        };
+        let other = Signer::Device(KeyPair::generate(profile).unwrap());
+        Self {
+            sor,
+            repo,
+            idx,
+            you,
+            other,
+            agents: Vec::new(),
+        }
+    }
+
+    /// A repository with [`Profile::Default`] and its Device_Key persisted in
+    /// the key directory.
+    pub(crate) fn new_default(name: &str) -> Self {
+        Self::new(name, Profile::Default, true)
+    }
+
+    /// An agent run `run` of workload `workload`, with its Delegation file
+    /// where `ord` reads it.
+    pub(crate) fn agent(&mut self, run: [u8; 16], workload: &[u8]) -> By {
+        let key = KeyPair::generate(self.repo.config().profile).unwrap();
+        let delegation = SignedRecord::sign(
+            &DelegationRecord {
+                delegator: self.you.key().key_id(),
+                agent_public_key: key.public().clone(),
+                workload: workload.to_vec(),
+                agent_run: run.to_vec(),
+                scopes: vec![DelegationScope {
+                    repository: self.repo.config().repository.to_vec(),
+                    patterns: vec![b"**".to_vec()],
+                    actions: vec![ActionType::Land],
+                }],
+                not_before: 0,
+                expiry: u64::MAX,
+            },
+            self.you.key(),
+            self.repo.config().profile,
+        )
+        .unwrap();
+        let path = delegation_path(&self.repo, &run);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            StoredRecord::from_signed(&delegation).encode().unwrap(),
+        )
+        .unwrap();
+        let delegation_id = delegation.entry_id(BUILT_ALG);
+        self.agents.push(Signer::Agent {
+            key,
+            delegation,
+            delegation_id,
+            run,
+        });
+        By::Agent(self.agents.len() - 1)
+    }
+
+    pub(crate) fn put<T: Canonical>(&self, object: &T) -> ObjectId {
+        self.repo.store().put(&object.encode().unwrap()).unwrap()
+    }
+
+    pub(crate) fn blob(&self, bytes: &[u8]) -> ObjectId {
+        self.put(&Blob {
+            content: bytes.to_vec(),
+        })
+    }
+
+    /// A stored Tree of `(name, kind, target)` entries.
+    pub(crate) fn tree(&self, entries: &[(&[u8], EntryKind, &ObjectId)]) -> ObjectId {
+        let entries = entries
+            .iter()
+            .map(|(name, kind, target)| TreeEntry {
+                name: name.to_vec(),
+                kind: *kind,
+                target: (*target).clone(),
+            })
+            .collect();
+        self.put(&Tree::new(entries).unwrap())
+    }
+
+    /// A stored Revision with arbitrary parents.
+    pub(crate) fn change_with_parents(
+        &self,
+        id: ChangeId,
+        parents: &[&ObjectId],
+        tree: &ObjectId,
+        description: &[u8],
+        time: u64,
+    ) -> ObjectId {
+        self.put(&Change {
+            id,
+            parents: parents.iter().map(|p| (*p).clone()).collect(),
+            predecessors: vec![],
+            tree: tree.clone(),
+            description: description.to_vec(),
+            time,
+        })
+    }
+
+    /// A stored Revision with an optional single parent.
+    pub(crate) fn change(
+        &self,
+        id: ChangeId,
+        parent: Option<&ObjectId>,
+        tree: &ObjectId,
+        description: &[u8],
+        time: u64,
+    ) -> ObjectId {
+        self.put(&Change {
+            id,
+            parents: parent.into_iter().cloned().collect(),
+            predecessors: vec![],
+            tree: tree.clone(),
+            description: description.to_vec(),
+            time,
+        })
+    }
+
+    /// The View of the last Operation, unchanged.
+    pub(crate) fn same_view(&self) -> View {
+        let id = self.idx.current_view().unwrap();
+        View::decode(&self.repo.store().get(id).unwrap()).unwrap()
+    }
+
+    /// Records an Operation whose Working_Copy_Change is `wc` and whose only
+    /// created object is `wc`.
+    pub(crate) fn record_wc(&mut self, by: By, kind: u64, wc: &ObjectId) -> ObjectId {
+        self.record(by, kind, wc, std::slice::from_ref(wc), None)
+    }
+
+    /// Records an Operation whose Working_Copy_Change is `wc`.
+    pub(crate) fn record(
+        &mut self,
+        by: By,
+        t: u64,
+        wc: &ObjectId,
+        created: &[ObjectId],
+        second: Option<&ObjectId>,
+    ) -> ObjectId {
+        let view = View::new(wc.clone(), vec![]).unwrap();
+        self.record_view(by, t, &view, created, second)
+    }
+
+    pub(crate) fn record_view(
+        &mut self,
+        by: By,
+        t: u64,
+        view: &View,
+        created: &[ObjectId],
+        second: Option<&ObjectId>,
+    ) -> ObjectId {
+        let signer = match by {
+            By::You => &self.you,
+            By::Other => &self.other,
+            By::Agent(i) => &self.agents[i],
+        };
+        record(&self.repo, &mut self.idx, signer, t, view, created, second).unwrap()
+    }
+
+    pub(crate) fn you_prefix(&self) -> String {
+        hex::encode(self.you.key().key_id().as_bytes())[..12].to_owned()
+    }
+
+    pub(crate) fn other_prefix(&self) -> String {
+        hex::encode(self.other.key().key_id().as_bytes())[..12].to_owned()
+    }
+
+    /// Releases the repository lock (dropping `OpIndex` before `Repo`) and
+    /// returns the environment.
+    pub(crate) fn finish(self) -> Sor {
+        let Self { sor, repo, idx, .. } = self;
+        drop(idx);
+        drop(repo);
+        sor
     }
 }

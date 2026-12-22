@@ -16,7 +16,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::cli_git_colocate::{git_ok, ok, sor_command};
 use crate::common::fixture::Hist;
-use crate::common::Sor;
+use crate::common::{write_work, Sor};
 use crate::git_common::init_git;
 
 fn init_repo(sor: &Sor) {
@@ -33,14 +33,6 @@ fn save_repo(sor: &Sor, message: &str) {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn write_work(sor: &Sor, name: &str, bytes: &[u8]) {
-    let path = sor.work().join(name);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, bytes).unwrap();
 }
 
 fn read_work(sor: &Sor, name: &str) -> Vec<u8> {

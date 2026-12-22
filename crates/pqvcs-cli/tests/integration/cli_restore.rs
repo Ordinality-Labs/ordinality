@@ -14,32 +14,13 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use crate::common::fixture::Hist;
-use crate::common::{inspect, Sor};
-
-fn init_repo(sor: &Sor) {
-    let mut hist = Hist::for_sor(sor);
-    hist.init_wc();
-    hist.close();
-}
-
-fn write(sor: &Sor, path: &str, bytes: &[u8]) {
-    let path = sor.work().join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
-}
+use crate::common::{
+    init_repo_with_snapshot as init_repo, inspect, ok_output as ok, set_case_insensitive,
+    write_work as write, Sor,
+};
 
 fn read(sor: &Sor, path: &str) -> Vec<u8> {
     fs::read(sor.work().join(path)).unwrap()
-}
-
-fn ok(out: Output) -> Output {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    out
 }
 
 fn stdout(out: &Output) -> String {
@@ -272,17 +253,6 @@ fn a_restore_checkout_failure_after_recording_reports_the_operation() {
     inspect(&sor, |_, idx| {
         assert_eq!(idx.ops().last().unwrap().op_type, op_type::RESTORE);
     });
-}
-
-fn set_case_insensitive(sor: &Sor, ci: bool) {
-    let path = sor.work().join(".sor/config");
-    let text = fs::read_to_string(&path).unwrap();
-    let updated = if ci {
-        text.replace("case_insensitive = false", "case_insensitive = true")
-    } else {
-        text.replace("case_insensitive = true", "case_insensitive = false")
-    };
-    fs::write(path, updated).unwrap();
 }
 
 #[cfg(unix)]

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use pqvcs_cli::git::sync::fault::process::{parse, Action};
 use pqvcs_cli::git::sync::fault::Point;
 
-use crate::common::git::{git, git_ok, init_git, ok, sor_command};
+use crate::common::git::{git, git_ok, git_text, init_git, ok, sor_command};
 use crate::common::Sor;
 
 const FAULT_EXIT: i32 = 86;
@@ -31,13 +31,6 @@ fn faulted(sor: &Sor, spec: &str, args: &[&str]) -> Command {
         .env("ORD_TEST_FAULT", spec)
         .env("ORD_TEST_FAULT_DIR", sor.dir());
     command
-}
-
-fn git_text(sor: &Sor, args: &[&str]) -> String {
-    String::from_utf8(git_ok(sor, args))
-        .unwrap()
-        .trim()
-        .to_owned()
 }
 
 fn recover(sor: &Sor) {

@@ -2,9 +2,9 @@
 
 use std::fs;
 
-use pqvcs_cli::keys::{device_signer, publish_delegation, Signer};
+use pqvcs_cli::keys::{publish_delegation, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
 use pqvcs_cli::wc::state::{PathState, WcState};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -14,45 +14,17 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
-use crate::common::fixture::Hist;
-use crate::common::{inspect, Sor, TestDir};
+use crate::common::{init_repo, inspect, with_write_repo, write_work, Sor, TestDir};
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn key_store(sor: &Sor) -> KeyStore {
-    KeyStore::file(sor.key_dir())
-}
-
-fn init_repo(sor: &Sor) {
-    let mut hist = Hist::for_sor(sor);
-    hist.init();
-    hist.close();
-}
-
-fn with_write_repo<T>(sor: &Sor, f: impl FnOnce(&Repo, &mut OpIndex, &Signer) -> T) -> T {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let keys = key_store(sor);
-    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
-    f(&repo, &mut idx, &signer)
 }
 
 fn current_tree(repo: &Repo, idx: &OpIndex) -> Tree {
     let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
     let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
     Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap()
-}
-
-fn write_work(sor: &Sor, name: &str, bytes: &[u8]) {
-    let path = sor.work().join(name);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, bytes).unwrap();
 }
 
 fn agent_signer(repo: &Repo, device: &Signer, run: [u8; 16]) -> Signer {
