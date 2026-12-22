@@ -14,15 +14,7 @@ use serde_json::{json, Value};
 const POSITIVE_PROOF: &[u8] =
     include_bytes!("../../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
 
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(DIGITS[usize::from(byte >> 4)] as char);
-        out.push(DIGITS[usize::from(byte & 0x0f)] as char);
-    }
-    out
-}
+use crate::common::encoding::hex;
 
 fn hex48(byte: u8) -> String {
     hex(&[byte; 48])
