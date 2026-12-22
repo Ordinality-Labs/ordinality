@@ -291,8 +291,8 @@ fn agent_change_warrant_vectors() {
             branch_or_target: case.one("branch_or_target").to_vec(),
             run: case.one("run").to_vec(),
             delegation: case.one("delegation").to_vec(),
-            agent_key: key_id(case, "agent_key"),
-            delegator_key: key_id(case, "delegator_key"),
+            agent_key: key_id(case, "agent"),
+            delegator_key: key_id(case, "delegator"),
             action: ActionType::from_code(case.u64("action")).unwrap(),
             paths: case.all("path").into_iter().map(<[u8]>::to_vec).collect(),
             previous_revision: object_id(case, "previous_revision"),
@@ -303,7 +303,7 @@ fn agent_change_warrant_vectors() {
             not_before: case.u64("not_before"),
             expiry: case.u64("expiry"),
             maximum_one_use_window: case.u64("maximum_one_use_window"),
-            use_key: object_id(case, "use_key"),
+            use_key: object_id(case, "use_id"),
         };
         assert_eq!(
             compute_use_key(
