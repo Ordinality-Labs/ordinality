@@ -2,78 +2,29 @@
 
 use std::fs;
 
-use pqvcs_cli::keys::{device_signer, publish_delegation, Signer};
+use pqvcs_cli::keys::{publish_delegation, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
 use pqvcs_cli::wc::state::{PathState, WcState};
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
-use crate::common::{inspect, Sor, TestDir};
+use crate::common::{init_repo, inspect, with_write_repo, write_work, Sor, TestDir};
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn key_store(sor: &Sor) -> KeyStore {
-    KeyStore::file(sor.key_dir())
-}
-
-fn init_repo(sor: &Sor) {
-    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let keys = key_store(sor);
-    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
-    let tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors: vec![],
-        tree,
-        description: vec![],
-        time: SystemClock.now(),
-    };
-    let revision = repo.store().put(&change.encode().unwrap()).unwrap();
-    let view = View::new(revision.clone(), vec![]).unwrap();
-    record(
-        &repo,
-        &mut idx,
-        &signer,
-        op_type::INIT,
-        &view,
-        &[revision],
-        None,
-    )
-    .unwrap();
-}
-
-fn with_write_repo<T>(sor: &Sor, f: impl FnOnce(&Repo, &mut OpIndex, &Signer) -> T) -> T {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let keys = key_store(sor);
-    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
-    f(&repo, &mut idx, &signer)
 }
 
 fn current_tree(repo: &Repo, idx: &OpIndex) -> Tree {
     let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
     let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
     Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap()
-}
-
-fn write_work(sor: &Sor, name: &str, bytes: &[u8]) {
-    let path = sor.work().join(name);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, bytes).unwrap();
 }
 
 fn agent_signer(repo: &Repo, device: &Signer, run: [u8; 16]) -> Signer {
@@ -1827,4 +1778,251 @@ fn resolve_tool_refuses_to_overwrite_concurrent_resolution() {
 
     let verify = sor.run(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
+}
+
+#[cfg(unix)]
+#[test]
+fn mark_resolved_unix_checks_owner_exec_bit_0610_and_0700() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sor = Sor::new("resolve-unix-exec-bit");
+    create_two_text_conflicts(&sor);
+
+    let file_a = sor.work().join("a.txt");
+    fs::write(&file_a, b"resolved-a\n").unwrap();
+    fs::set_permissions(&file_a, fs::Permissions::from_mode(0o610)).unwrap();
+
+    let file_b = sor.work().join("b.txt");
+    fs::write(&file_b, b"resolved-b\n").unwrap();
+    fs::set_permissions(&file_b, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let out = sor.run(["resolve", "--mark-resolved", "--all"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+
+    assert_eq!(root_entry_kind(&sor, b"a.txt"), Some(EntryKind::File));
+    assert_eq!(root_entry_kind(&sor, b"b.txt"), Some(EntryKind::Executable));
+
+    let verify = sor.run(["verify"]);
+    assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
+}
+
+#[cfg(not(unix))]
+#[test]
+fn mark_resolved_non_unix_preserves_executable_and_symlink_and_refuses_mixed() {
+    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+    use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide, TreeEntry};
+
+    let sor = Sor::new("resolve-non-unix-kinds");
+    init_repo(&sor);
+
+    with_write_repo(&sor, |repo, idx, signer| {
+        let store = repo.store();
+        let alg = repo.config().hash;
+        let params = ChunkerParams::default();
+
+        let script_a = store_file(store, alg, b"#!/bin/sh\necho a\n", &params).unwrap();
+        let script_b = store_file(store, alg, b"#!/bin/sh\necho b\n", &params).unwrap();
+        let exec_conflict = Conflict {
+            base: ConflictSide {
+                kind: Some(EntryKind::Executable),
+                target: Some(script_a.clone()),
+            },
+            current: ConflictSide {
+                kind: Some(EntryKind::Executable),
+                target: Some(script_a.clone()),
+            },
+            other: ConflictSide {
+                kind: Some(EntryKind::Executable),
+                target: Some(script_b.clone()),
+            },
+            origin: ConflictOrigin::Merge,
+        };
+        let exec_conflict_id = store.put(&exec_conflict.encode().unwrap()).unwrap();
+
+        let nested_tree_a = Tree::new(vec![TreeEntry {
+            name: b"nested.sh".to_vec(),
+            kind: EntryKind::Executable,
+            target: script_a.clone(),
+        }])
+        .unwrap();
+        let nested_tree_a_id = store.put(&nested_tree_a.encode().unwrap()).unwrap();
+        let nested_tree_b = Tree::new(vec![TreeEntry {
+            name: b"nested.sh".to_vec(),
+            kind: EntryKind::Executable,
+            target: script_b.clone(),
+        }])
+        .unwrap();
+        let nested_tree_b_id = store.put(&nested_tree_b.encode().unwrap()).unwrap();
+        let dir_conflict = Conflict {
+            base: ConflictSide {
+                kind: None,
+                target: None,
+            },
+            current: ConflictSide {
+                kind: Some(EntryKind::Directory),
+                target: Some(nested_tree_a_id),
+            },
+            other: ConflictSide {
+                kind: Some(EntryKind::Directory),
+                target: Some(nested_tree_b_id),
+            },
+            origin: ConflictOrigin::Merge,
+        };
+        let dir_conflict_id = store.put(&dir_conflict.encode().unwrap()).unwrap();
+
+        let link_a = store_file(store, alg, b"target-a", &params).unwrap();
+        let link_b = store_file(store, alg, b"target-b", &params).unwrap();
+        let symlink_conflict = Conflict {
+            base: ConflictSide {
+                kind: None,
+                target: None,
+            },
+            current: ConflictSide {
+                kind: Some(EntryKind::Symlink),
+                target: Some(link_a),
+            },
+            other: ConflictSide {
+                kind: Some(EntryKind::Symlink),
+                target: Some(link_b),
+            },
+            origin: ConflictOrigin::Merge,
+        };
+        let symlink_conflict_id = store.put(&symlink_conflict.encode().unwrap()).unwrap();
+
+        let tree = Tree::new(vec![
+            TreeEntry {
+                name: b"dir".to_vec(),
+                kind: EntryKind::Conflict,
+                target: dir_conflict_id,
+            },
+            TreeEntry {
+                name: b"link".to_vec(),
+                kind: EntryKind::Conflict,
+                target: symlink_conflict_id,
+            },
+            TreeEntry {
+                name: b"run.sh".to_vec(),
+                kind: EntryKind::Conflict,
+                target: exec_conflict_id,
+            },
+        ])
+        .unwrap();
+        let tree_id = store.put(&tree.encode().unwrap()).unwrap();
+        let view = View::decode(&store.get(idx.current_view().unwrap()).unwrap()).unwrap();
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![view.working_copy.clone()],
+            predecessors: vec![view.working_copy.clone()],
+            tree: tree_id,
+            description: vec![],
+            time: SystemClock.now(),
+        };
+        let change_id = store.put(&change.encode().unwrap()).unwrap();
+        let next_view = View::new(change_id.clone(), view.branches().to_vec()).unwrap();
+        record(
+            repo,
+            idx,
+            signer,
+            op_type::RESTORE,
+            &next_view,
+            &[change_id],
+            None,
+        )
+        .unwrap();
+    });
+
+    write_work(&sor, "run.sh", b"#!/bin/sh\necho resolved\n");
+    write_work(&sor, "dir/nested.sh", b"#!/bin/sh\necho nested\n");
+    write_work(&sor, "link", b"target-resolved");
+
+    let out = sor.run(["resolve", "--mark-resolved", "run.sh", "dir", "link"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        root_entry_kind(&sor, b"run.sh"),
+        Some(EntryKind::Executable)
+    );
+    assert_eq!(root_entry_kind(&sor, b"link"), Some(EntryKind::Symlink));
+    let nested_kind = inspect(&sor, |repo, idx| {
+        let root = current_tree(repo, idx);
+        let dir_entry = root.get(b"dir").unwrap();
+        let dir_tree = Tree::decode(&repo.store().get(&dir_entry.target).unwrap()).unwrap();
+        dir_tree.get(b"nested.sh").map(|e| e.kind)
+    });
+    assert_eq!(nested_kind, Some(EntryKind::Executable));
+
+    let verify = sor.run(["verify"]);
+    assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
+
+    // Isolate the mixed symlink-vs-file conflict in its own repo so the prior
+    // `ord resolve --mark-resolved` snapshot does not auto-resolve `mixed`.
+    let sor_mixed = Sor::new("resolve-non-unix-mixed");
+    init_repo(&sor_mixed);
+
+    with_write_repo(&sor_mixed, |repo, idx, signer| {
+        let store = repo.store();
+        let alg = repo.config().hash;
+        let params = ChunkerParams::default();
+
+        let link_a = store_file(store, alg, b"target-a", &params).unwrap();
+        let link_b = store_file(store, alg, b"target-b", &params).unwrap();
+        let mixed_conflict = Conflict {
+            base: ConflictSide {
+                kind: None,
+                target: None,
+            },
+            current: ConflictSide {
+                kind: Some(EntryKind::Symlink),
+                target: Some(link_a),
+            },
+            other: ConflictSide {
+                kind: Some(EntryKind::File),
+                target: Some(link_b),
+            },
+            origin: ConflictOrigin::Merge,
+        };
+        let mixed_conflict_id = store.put(&mixed_conflict.encode().unwrap()).unwrap();
+
+        let tree = Tree::new(vec![TreeEntry {
+            name: b"mixed".to_vec(),
+            kind: EntryKind::Conflict,
+            target: mixed_conflict_id,
+        }])
+        .unwrap();
+        let tree_id = store.put(&tree.encode().unwrap()).unwrap();
+        let view = View::decode(&store.get(idx.current_view().unwrap()).unwrap()).unwrap();
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![view.working_copy.clone()],
+            predecessors: vec![view.working_copy.clone()],
+            tree: tree_id,
+            description: vec![],
+            time: SystemClock.now(),
+        };
+        let change_id = store.put(&change.encode().unwrap()).unwrap();
+        let next_view = View::new(change_id.clone(), view.branches().to_vec()).unwrap();
+        record(
+            repo,
+            idx,
+            signer,
+            op_type::RESTORE,
+            &next_view,
+            &[change_id],
+            None,
+        )
+        .unwrap();
+    });
+
+    write_work(&sor_mixed, "mixed", b"plain file");
+
+    let mixed_out = sor_mixed.run(["resolve", "--mark-resolved", "mixed"]);
+    assert_ne!(mixed_out.status.code(), Some(0));
+    let stderr = text(&mixed_out.stderr);
+    assert!(
+        stderr.contains("ord resolve --take"),
+        "expected ord resolve --take guidance, got: {stderr}"
+    );
+    assert_eq!(
+        root_entry_kind(&sor_mixed, b"mixed"),
+        Some(EntryKind::Conflict)
+    );
 }

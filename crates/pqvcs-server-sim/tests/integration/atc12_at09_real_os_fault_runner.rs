@@ -89,24 +89,7 @@ fn artifact_observation(scan: RealFsArtifactScan) -> RealOsArtifactObservation {
     }
 }
 
-fn read_all<S: StorageFs + ?Sized>(
-    storage: &mut S,
-    path: &StoragePath,
-) -> Result<Vec<u8>, StorageFailure> {
-    let mut out = Vec::new();
-    let mut offset = 0u64;
-    loop {
-        let mut chunk = [0u8; 8192];
-        let count = storage.read_at(path, offset, &mut chunk)?;
-        if count == 0 {
-            return Ok(out);
-        }
-        out.extend_from_slice(&chunk[..count]);
-        offset = offset
-            .checked_add(u64::try_from(count).map_err(|_| StorageFailure::OutOfRange)?)
-            .ok_or(StorageFailure::OutOfRange)?;
-    }
-}
+use crate::common::storage::read_all;
 
 fn recovered_object(root: &Path) -> Option<RealOsRecoveredObject> {
     let mut storage = RealFs::new(root.to_path_buf());

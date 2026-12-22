@@ -24,7 +24,7 @@ pub const TAG: &[u8] = b"pqvcs/artifactsig/v1\0";
 /// `identity/v2` artifact/release purpose bit.
 pub const PURPOSE_ARTIFACT: u64 = 32;
 /// Domain-separated artifact-ingest proof-of-possession context.
-pub const POP_CONTEXT: &[u8] = b"sor/artifact-pop/1\0";
+pub const POP_CONTEXT: &[u8] = b"ord/artifact-pop/1\0";
 /// Detached-authorization input prefix used by the M4 authorization codecs.
 pub const AUTH_INPUT_PREFIX: &[u8] = b"ord/auth/1\0";
 /// ArtifactAccepted event type.
@@ -642,5 +642,134 @@ mod tests {
         assert_eq!(error.kind, IngestErrorKind::ScopeMismatch);
         assert_eq!(error.field, "signedHeader.keyIds");
         assert_eq!(error.offset, 25);
+    }
+
+    #[test]
+    fn pop_context_uses_ord_prefix_and_refuses_legacy_sor_pop_signature() {
+        assert_eq!(POP_CONTEXT, b"ord/artifact-pop/1\0");
+
+        let public = vec![7u8; 2592];
+        let (typed_id, components) = typed_key_ids(b"ML-DSA-87", &public).unwrap();
+        let signer = components[0];
+        let mut payload = TAG.to_vec();
+        payload.extend_from_slice(&sh(signer));
+        put_b(&mut payload, b"ML-DSA-87").unwrap();
+        put_b(&mut payload, &public).unwrap();
+        put_b(&mut payload, b"sha384").unwrap();
+        put_b(&mut payload, &[3; 48]).unwrap();
+        put_u64(&mut payload, 1);
+        for _ in 0..5 {
+            put_b(&mut payload, b"").unwrap();
+        }
+        put_u64(&mut payload, 1);
+
+        let destination = ArtifactDestination {
+            ctx: Ctx {
+                domain: [1; 16],
+                journal: [2; 16],
+                repo: Some([3; 16]),
+                target_log: [4; 16],
+                policy_epoch: 7,
+            },
+            profile: Profile::Strict,
+            native_hash: HashAlg::Sha384,
+            parent: [5; 48],
+            prior_policy: [6; 48],
+            account: [7; 16],
+            lineage: [8; 16],
+            nonce: [9; 16],
+            acceptance_upper_ms: 1_000,
+        };
+
+        let decoded = decode_statement(&payload, &ProfileSet::all()).unwrap();
+        let canonical_pop = pop_input(&destination, &decoded.typed_key).unwrap();
+        assert!(canonical_pop.starts_with(b"ord/artifact-pop/1\0"));
+        let role9_input = role9_signing_input(&destination, &decoded, &payload).unwrap();
+
+        let mut legacy_pop = b"sor/artifact-pop/1\0".to_vec();
+        legacy_pop.extend_from_slice(&canonical_pop[POP_CONTEXT.len()..]);
+
+        struct ExactVerifier;
+        impl ArtifactSignatureVerifier for ExactVerifier {
+            fn verify_artifact_signature(
+                &self,
+                algorithm: &[u8],
+                _public_key: &[u8],
+                input: &[u8],
+                signature: &[u8],
+            ) -> bool {
+                algorithm == b"ML-DSA-87" && input == signature
+            }
+        }
+
+        struct SingleRoster(crate::enrollment_pins::EnrollmentKeyFacts);
+        impl EnrollmentRoster for SingleRoster {
+            fn enrollment_facts(
+                &self,
+                key: &[u8; 48],
+            ) -> Option<crate::enrollment_pins::EnrollmentKeyFacts> {
+                (*key == self.0.key).then_some(self.0)
+            }
+        }
+
+        let roster = SingleRoster(crate::enrollment_pins::EnrollmentKeyFacts {
+            account: destination.account,
+            lineage: destination.lineage,
+            key: typed_id,
+            status: LineageStatus::Active,
+            purposes: PURPOSE_ARTIFACT,
+            not_after_ms: 2_000,
+        });
+        let packages = [
+            Package {
+                role: Role::OriginalSubject,
+                signer: crate::Digest48::from_array(signer),
+                sig_alg: b"ML-DSA-87".to_vec(),
+                sig: payload.clone(),
+            },
+            Package {
+                role: Role::ScopedArtifactPromotion,
+                signer: crate::Digest48::from_array(signer),
+                sig_alg: b"ML-DSA-87".to_vec(),
+                sig: role9_input,
+            },
+        ];
+        let hasher = |alg: &[u8], _bytes: &[u8]| (alg == b"sha384").then(|| vec![0xaa; 48]);
+
+        let promoted = admit_artifact_ingest(
+            ArtifactIngestInput {
+                statement: &payload,
+                packages: &packages,
+                destination: &destination,
+                pop_signature: &canonical_pop,
+            },
+            &ProfileSet::all(),
+            &roster,
+            &ExactVerifier,
+            &hasher,
+        )
+        .unwrap();
+        assert!(matches!(promoted, ArtifactIngestVerdict::Promote(_)));
+
+        let refused = admit_artifact_ingest(
+            ArtifactIngestInput {
+                statement: &payload,
+                packages: &packages,
+                destination: &destination,
+                pop_signature: &legacy_pop,
+            },
+            &ProfileSet::all(),
+            &roster,
+            &ExactVerifier,
+            &hasher,
+        )
+        .unwrap();
+        assert!(matches!(
+            refused,
+            ArtifactIngestVerdict::EvidenceOnly(ArtifactEvidenceOnly {
+                reason: EvidenceOnlyReason::ProofOfPossessionInvalid,
+                ..
+            })
+        ));
     }
 }

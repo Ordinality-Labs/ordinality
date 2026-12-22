@@ -1,8 +1,6 @@
 // Feature: m4-server-core, Property AT-15/AT-C03: stop-priority intake,
 // fenced land exclusion, exact retry and crash-recovery invariants.
 
-use std::hash::{Hash, Hasher};
-
 use pqvcs_server_core::group_boundary::{StorageRole, Tuple};
 use pqvcs_server_core::rec_codec::{HashAlg, SignedHeader};
 use pqvcs_server_core::{
@@ -25,28 +23,8 @@ const TARGET_TWO_KEY: [u8; 48] = [0x53; 48];
 
 pub(crate) type SharedStorage = crate::common::SharedStorage<SimStorageFs>;
 
-fn hash64(seed: u64, bytes: &[u8]) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    seed.hash(&mut hasher);
-    bytes.hash(&mut hasher);
-    hasher.finish()
-}
-
-pub(crate) fn native_digest(algorithm: &[u8], bytes: &[u8]) -> Option<Vec<u8>> {
-    let width = match algorithm {
-        b"sha384" => 48,
-        b"sha512" => 64,
-        _ => return None,
-    };
-    let mut out = Vec::with_capacity(width);
-    let mut round = 0u64;
-    while out.len() < width {
-        out.extend_from_slice(&hash64(round, bytes).to_be_bytes());
-        round = round.wrapping_add(1);
-    }
-    out.truncate(width);
-    Some(out)
-}
+pub(crate) use crate::common::encoding::deterministic_native_digest as native_digest;
+use crate::common::operations::floor_operator as operator;
 
 fn signature(payload: &[u8]) -> Vec<u8> {
     let digest = native_digest(b"sha384", payload).expect("sha384 test digest");
@@ -55,15 +33,6 @@ fn signature(payload: &[u8]) -> Vec<u8> {
 
 pub(crate) fn verify(payload: &[u8], _algorithm: &[u8], signature_bytes: &[u8]) -> bool {
     signature_bytes == signature(payload)
-}
-
-fn operator(number: u8) -> FloorOperatorPin {
-    FloorOperatorPin {
-        operator: [number; 16],
-        profile: Profile::Strict,
-        algorithm: b"ML-DSA-87".to_vec(),
-        key_ids: vec![[number; 48]],
-    }
 }
 
 pub(crate) fn quorum() -> FloorQuorum {
