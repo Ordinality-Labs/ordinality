@@ -3,7 +3,8 @@
 use std::borrow::Cow;
 use std::collections::{hash_map::Entry, HashMap};
 use std::io::{self, ErrorKind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
@@ -17,7 +18,7 @@ use super::config::{Eol, GitConfig};
 use super::MAX_ATTRIBUTES_FILE_BYTES;
 use crate::repo::Repo;
 use crate::wc::ignore::IgnoreRules;
-use crate::wc::tree::{join, validate_ord_tree_budget, TreeBudget};
+use crate::wc::tree::{join, TreeBudget, TreeStats};
 use crate::CliError;
 
 /// Parsed attribute rules for one tree.
@@ -93,38 +94,261 @@ enum Value {
 
 type Values<'a> = HashMap<&'a [u8], &'a Value>;
 
-impl Attributes {
-    /// Loads rules from the tree and Git's attribute files.
-    pub fn from_tree(repo: &Repo, tree: &ObjectId, cfg: &GitConfig) -> Result<Self, CliError> {
-        validate_ord_tree_budget(repo.store(), tree, b"")?;
-        let mut attrs = Self::new(cfg.ignorecase);
-        if let Some(file) = &cfg.attributes_file {
-            attrs.add_file(b"", &read_optional(&repo.root().join(file), true)?);
-        }
-        let mut pending = vec![(Vec::new(), tree.clone())];
-        let mut budget = TreeBudget::default();
-        while let Some((dir, id)) = pending.pop() {
-            let tree = Tree::decode(&repo.store().get(&id)?).map_err(KernelError::from)?;
-            budget.enter(&tree, &dir)?;
+#[derive(Clone, Debug)]
+struct OrdTreeAttrScan {
+    stats: TreeStats,
+    /// Relative directory paths (empty for this subtree's root) and blob IDs
+    /// of `.gitattributes` files inside this subtree, in deterministic order.
+    attr_files: Vec<(Vec<u8>, ObjectId)>,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static DISK_ATTRIBUTE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ORD_ATTR_TREE_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_disk_attribute_read() {
+    DISK_ATTRIBUTE_READS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+pub(super) fn take_disk_attribute_reads() -> usize {
+    DISK_ATTRIBUTE_READS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+fn record_ord_attr_tree_decode() {
+    ORD_ATTR_TREE_DECODES.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+pub(super) fn take_ord_attr_tree_decodes() -> usize {
+    ORD_ATTR_TREE_DECODES.with(|count| count.replace(0))
+}
+
+fn append_child_attrs(
+    out: &mut Vec<(Vec<u8>, ObjectId)>,
+    child_name: &[u8],
+    child_attrs: &[(Vec<u8>, ObjectId)],
+) {
+    for (rel_dir, blob_id) in child_attrs {
+        let dir = if rel_dir.is_empty() {
+            child_name.to_vec()
+        } else {
+            join(child_name, rel_dir)
+        };
+        out.push((dir, blob_id.clone()));
+    }
+}
+
+/// Validates that the expanded Ordinality tree rooted at `root_id` fits within
+/// [`TreeBudget`] while collecting `.gitattributes` entries in a single
+/// post-order DAG traversal, memoizing per-subtree [`TreeStats`] and
+/// `.gitattributes` findings in `cache`.
+fn scan_ord_tree(
+    store: &dyn ObjectStore,
+    root_id: &ObjectId,
+    prefix: &[u8],
+    cache: &mut HashMap<ObjectId, OrdTreeAttrScan>,
+) -> Result<(), CliError> {
+    struct Frame {
+        id: ObjectId,
+        parent_name: Option<Vec<u8>>,
+        depth: usize,
+        stats: TreeStats,
+        attr_files: Vec<(Vec<u8>, ObjectId)>,
+        pending_dirs: Vec<(Vec<u8>, ObjectId)>,
+    }
+
+    let initial_depth = if prefix.is_empty() {
+        0
+    } else {
+        prefix.split(|&b| b == b'/').count()
+    };
+    if let Some(cached) = cache.get(root_id) {
+        cached.stats.check_at(initial_depth, prefix.len())?;
+        return Ok(());
+    }
+    let budget = TreeBudget::default();
+    let enter =
+        |id: ObjectId, parent_name: Option<Vec<u8>>, depth: usize| -> Result<Frame, CliError> {
+            budget.check_depth(depth)?;
+            #[cfg(test)]
+            record_ord_attr_tree_decode();
+            let tree = Tree::decode(&store.get(&id)?).map_err(KernelError::from)?;
+            let mut stats = TreeStats::default();
+            let mut attr_files = Vec::new();
+            let mut pending_dirs = Vec::new();
             for entry in tree.entries() {
                 match entry.kind {
                     EntryKind::Directory => {
-                        pending.push((join(&dir, &entry.name), entry.target.clone()));
+                        pending_dirs.push((entry.name.clone(), entry.target.clone()));
                     }
                     EntryKind::File | EntryKind::Executable if entry.name == b".gitattributes" => {
-                        let contents = read_file(repo.store(), &entry.target)?;
-                        attrs.add_file(&dir, &contents);
-                        attrs.tree_files.push((dir.clone(), contents));
+                        stats.add_entry(entry.name.len(), None)?;
+                        attr_files.push((Vec::new(), entry.target.clone()));
                     }
-                    _ => {}
+                    _ => {
+                        stats.add_entry(entry.name.len(), None)?;
+                    }
                 }
             }
+            pending_dirs.reverse();
+            Ok(Frame {
+                id,
+                parent_name,
+                depth,
+                stats,
+                attr_files,
+                pending_dirs,
+            })
+        };
+
+    let mut stack = vec![enter(root_id.clone(), None, initial_depth)?];
+    loop {
+        let mut next_child = None;
+        {
+            let Some(frame) = stack.last_mut() else {
+                return Ok(());
+            };
+            while let Some((name, child_id)) = frame.pending_dirs.pop() {
+                let child_depth = frame.depth.saturating_add(1);
+                budget.check_depth(child_depth)?;
+                if let Some(child_scan) = cache.get(&child_id) {
+                    child_scan.stats.check_at(child_depth, 0)?;
+                    frame.stats.add_entry(name.len(), Some(child_scan.stats))?;
+                    append_child_attrs(&mut frame.attr_files, &name, &child_scan.attr_files);
+                    continue;
+                }
+                next_child = Some((name, child_id, child_depth));
+                break;
+            }
         }
-        attrs.info = attrs.parse(
-            &read_optional(&repo.root().join(".git/info/attributes"), false)?,
-            true,
-        );
+        if let Some((name, child_id, child_depth)) = next_child {
+            stack.push(enter(child_id, Some(name), child_depth)?);
+            continue;
+        }
+        let Some(frame) = stack.pop() else {
+            return Ok(());
+        };
+        let scan = OrdTreeAttrScan {
+            stats: frame.stats,
+            attr_files: frame.attr_files,
+        };
+        if let Some(parent) = stack.last_mut() {
+            if let Some(name) = frame.parent_name {
+                parent.stats.add_entry(name.len(), Some(scan.stats))?;
+                append_child_attrs(&mut parent.attr_files, &name, &scan.attr_files);
+            }
+            cache.insert(frame.id, scan);
+        } else {
+            scan.stats.check_at(initial_depth, prefix.len())?;
+            cache.insert(frame.id, scan);
+            return Ok(());
+        }
+    }
+}
+
+/// Session-scoped attribute loader that reads disk attribute files once,
+/// unifies Ordinality tree budget validation with `.gitattributes` collection,
+/// and caches resolved [`Attributes`] by root tree [`ObjectId`].
+pub(crate) struct AttributesLoader {
+    repo_root: PathBuf,
+    attributes_file: Option<PathBuf>,
+    ignore_case: bool,
+    disk_attrs: Option<(Vec<u8>, Vec<u8>)>,
+    subtree_cache: HashMap<ObjectId, OrdTreeAttrScan>,
+    blob_cache: HashMap<ObjectId, Vec<u8>>,
+    resolved: HashMap<ObjectId, Rc<Attributes>>,
+}
+
+impl AttributesLoader {
+    /// Creates a new session-scoped loader for `repo` and `cfg`.
+    pub(crate) fn new(repo: &Repo, cfg: &GitConfig) -> Self {
+        Self {
+            repo_root: repo.root().to_path_buf(),
+            attributes_file: cfg.attributes_file.clone(),
+            ignore_case: cfg.ignorecase,
+            disk_attrs: None,
+            subtree_cache: HashMap::new(),
+            blob_cache: HashMap::new(),
+            resolved: HashMap::new(),
+        }
+    }
+
+    fn ensure_disk_attrs(&mut self) -> Result<(), CliError> {
+        if self.disk_attrs.is_some() {
+            return Ok(());
+        }
+        let global = match &self.attributes_file {
+            Some(file) => read_optional(&self.repo_root.join(file), true)?,
+            None => Vec::new(),
+        };
+        let info = read_optional(&self.repo_root.join(".git/info/attributes"), false)?;
+        self.disk_attrs = Some((global, info));
+        Ok(())
+    }
+
+    /// Validates an Ordinality tree against [`TreeBudget`] using the shared
+    /// post-order scan cache.
+    pub(crate) fn validate_tree_budget(
+        &mut self,
+        store: &dyn ObjectStore,
+        tree: &ObjectId,
+        prefix: &[u8],
+    ) -> Result<(), CliError> {
+        scan_ord_tree(store, tree, prefix, &mut self.subtree_cache)
+    }
+
+    fn build_for_tree(&mut self, repo: &Repo, tree: &ObjectId) -> Result<Attributes, CliError> {
+        scan_ord_tree(repo.store(), tree, b"", &mut self.subtree_cache)?;
+        self.ensure_disk_attrs()?;
+        let (global, info) = self
+            .disk_attrs
+            .as_ref()
+            .map_or((&[][..], &[][..]), |(g, i)| (g.as_slice(), i.as_slice()));
+        let mut attrs = Attributes::new(self.ignore_case);
+        if !global.is_empty() {
+            attrs.add_file(b"", global);
+        }
+        let attr_files = self
+            .subtree_cache
+            .get(tree)
+            .map(|scan| scan.attr_files.clone())
+            .unwrap_or_default();
+        for (dir, blob_id) in attr_files {
+            let contents = match self.blob_cache.entry(blob_id.clone()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(slot) => slot.insert(read_file(repo.store(), &blob_id)?),
+            };
+            attrs.add_file(&dir, contents);
+            attrs.tree_files.push((dir, contents.clone()));
+        }
+        attrs.info = attrs.parse(info, true);
         Ok(attrs)
+    }
+
+    /// Loads and caches [`Attributes`] for `tree`.
+    pub(crate) fn load(
+        &mut self,
+        repo: &Repo,
+        tree: &ObjectId,
+    ) -> Result<Rc<Attributes>, CliError> {
+        if let Some(cached) = self.resolved.get(tree) {
+            return Ok(Rc::clone(cached));
+        }
+        let attrs = Rc::new(self.build_for_tree(repo, tree)?);
+        self.resolved.insert(tree.clone(), Rc::clone(&attrs));
+        Ok(attrs)
+    }
+}
+
+impl Attributes {
+    /// Loads rules from the tree and Git's attribute files.
+    pub fn from_tree(repo: &Repo, tree: &ObjectId, cfg: &GitConfig) -> Result<Self, CliError> {
+        AttributesLoader::new(repo, cfg).build_for_tree(repo, tree)
     }
 
     /// The raw `.gitattributes` files of the tree, keyed by their directory
@@ -227,6 +451,8 @@ impl Attributes {
 }
 
 fn read_optional(path: &Path, follow_symlinks: bool) -> Result<Vec<u8>, CliError> {
+    #[cfg(test)]
+    record_disk_attribute_read();
     let read = if follow_symlinks {
         read_bounded_following_symlinks(path, MAX_ATTRIBUTES_FILE_BYTES)
     } else {
@@ -646,5 +872,120 @@ pub(super) mod tests {
             ));
             assert_eq!(read_optional(&path, true).unwrap(), b"*.txt text\n");
         }
+    }
+
+    #[test]
+    fn session_loader_reads_disk_attributes_once_and_caches_subtrees() {
+        let dir = TestDir::new();
+        let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        fs::write(dir.0.join("global-attrs"), b"*.glob text\n").unwrap();
+        fs::create_dir_all(dir.0.join(".git/info")).unwrap();
+        fs::write(dir.0.join(".git/info/attributes"), b"*.info eol=crlf\n").unwrap();
+
+        let mut cfg = config(AutoCrlf::False, Eol::Native);
+        cfg.attributes_file = Some("global-attrs".into());
+
+        let dir_count = 32_usize;
+        let mut subdirs: Vec<TreeEntry> = (0..dir_count)
+            .map(|i| {
+                let file_blob = store_file(
+                    repo.store(),
+                    repo.config().hash,
+                    format!("hello {i}\n").as_bytes(),
+                    &ChunkerParams::default(),
+                )
+                .unwrap();
+                let mut entries = vec![TreeEntry {
+                    name: b"file.txt".to_vec(),
+                    kind: EntryKind::File,
+                    target: file_blob,
+                }];
+                if i == 0 {
+                    entries.push(attr_entry(&repo, EntryKind::File, b"*.txt text\n"));
+                }
+                TreeEntry {
+                    name: format!("d{i:02}").into_bytes(),
+                    kind: EntryKind::Directory,
+                    target: tree(&repo, entries),
+                }
+            })
+            .collect();
+
+        let mut roots = vec![tree(&repo, subdirs.clone())];
+        for step in 1..5_usize {
+            let updated_blob = store_file(
+                repo.store(),
+                repo.config().hash,
+                format!("updated {step}\n").as_bytes(),
+                &ChunkerParams::default(),
+            )
+            .unwrap();
+            let mut entries = vec![TreeEntry {
+                name: b"file.txt".to_vec(),
+                kind: EntryKind::File,
+                target: updated_blob,
+            }];
+            if step == 2 {
+                entries.push(attr_entry(&repo, EntryKind::File, b"*.txt -text\n"));
+            }
+            subdirs[step].target = tree(&repo, entries);
+            roots.push(tree(&repo, subdirs.clone()));
+        }
+
+        let mut loader = AttributesLoader::new(&repo, &cfg);
+        let _ = take_disk_attribute_reads();
+        let _ = take_ord_attr_tree_decodes();
+
+        for root in &roots {
+            let attrs = loader.load(&repo, root).unwrap();
+            assert!(matches!(attrs.for_path(b"x.glob").unwrap().text, Text::Set));
+            assert!(matches!(
+                attrs.for_path(b"x.info").unwrap().eol,
+                Some(Eol::Crlf)
+            ));
+            assert!(matches!(
+                attrs.for_path(b"d00/file.txt").unwrap().text,
+                Text::Set
+            ));
+        }
+        // Re-loading an already resolved root hits the resolved cache with 0 work.
+        let cached = loader.load(&repo, &roots[2]).unwrap();
+        assert!(matches!(
+            cached.for_path(b"d02/file.txt").unwrap().text,
+            Text::Unset
+        ));
+
+        // Disk attributes (global + .git/info/attributes) were read exactly once.
+        assert_eq!(take_disk_attribute_reads(), 2);
+        // First root decodes 1 + 32 = 33 trees; each of the 4 subsequent roots
+        // decodes only the new root + 1 changed directory (2 trees each) = 41 total.
+        assert_eq!(take_ord_attr_tree_decodes(), (1 + dir_count) + 4 * 2);
+
+        // Cached validate_tree_budget still enforces MAX_DEPTH on a deep prefix with 0 decodes.
+        let mut deep = tree(&repo, vec![]);
+        for _ in 0..200 {
+            deep = tree(
+                &repo,
+                vec![TreeEntry {
+                    name: b"d".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: deep,
+                }],
+            );
+        }
+        loader
+            .validate_tree_budget(repo.store(), &deep, b"")
+            .unwrap();
+        let _ = take_ord_attr_tree_decodes();
+        let deep_prefix = vec!["p"; 60].join("/");
+        assert!(matches!(
+            loader.validate_tree_budget(repo.store(), &deep, deep_prefix.as_bytes()),
+            Err(CliError::Kernel(KernelError::Decode(
+                pqvcs_kernel::DecodeError::InvalidValue {
+                    field: "working-copy tree depth limit",
+                }
+            )))
+        ));
+        assert_eq!(take_ord_attr_tree_decodes(), 0);
     }
 }

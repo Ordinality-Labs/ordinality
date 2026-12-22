@@ -15,7 +15,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::attributes::Attributes;
+use super::attributes::{Attributes, AttributesLoader};
 use super::binary::Git;
 use super::config::{self, GitConfig};
 use super::convert::{self, AttributeScratch, Cleaned};
@@ -31,7 +31,7 @@ use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::conflict;
-use crate::wc::tree::{validate_ord_tree_budget, TreeBudget};
+use crate::wc::tree::TreeBudget;
 use crate::CliError;
 
 /// A Git commit and its stored record, ready to be named by the sync step.
@@ -112,6 +112,7 @@ pub(crate) fn export_with_config(
             reader: None,
             checker: None,
         },
+        attrs_loader: AttributesLoader::new(repo, cfg),
         idx,
         signer,
         mapping,
@@ -184,6 +185,7 @@ enum Visit {
 
 struct Exporter<'a> {
     objects: Objects<'a>,
+    attrs_loader: AttributesLoader,
     idx: &'a OpIndex,
     signer: &'a Signer,
     mapping: &'a Mapping,
@@ -313,21 +315,21 @@ impl Exporter<'_> {
         let foreign = old
             .as_ref()
             .map_or(inherited, GitCommitRecord::foreign_entries);
-        let attrs = Attributes::from_tree(self.objects.repo, &change.tree, self.objects.cfg)?;
+        let attrs = self.attrs_loader.load(self.objects.repo, &change.tree)?;
         let parent_attrs = parent
             .as_ref()
             .and_then(|parent| parent.sor.as_ref())
-            .map(|tree| Attributes::from_tree(self.objects.repo, tree, self.objects.cfg))
+            .map(|tree| self.attrs_loader.load(self.objects.repo, tree))
             .transpose()?;
         let mut scratch = AttributeScratch::new(self.objects.repo, self.objects.cfg);
-        let mut trees = TreeBuilder {
-            objects: &mut self.objects,
-            attrs: &attrs,
-            parent_attrs: parent_attrs.as_ref(),
-            scratch: &mut scratch,
+        let mut trees = TreeBuilder::new(
+            &mut self.objects,
+            &mut self.attrs_loader,
+            &attrs,
+            parent_attrs.as_deref(),
+            &mut scratch,
             inherited,
-            kept: Vec::new(),
-        };
+        );
         let tree = trees.directory(b"", Some(&change.tree), parent, foreign)?;
         let kept = trees.kept;
         let body = if let Some(old) = old {
@@ -444,6 +446,21 @@ fn identity(cfg: &GitConfig, key: KeyId) -> (Vec<u8>, Vec<u8>) {
     (name, email)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static EXPORT_GIT_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_export_git_tree_read() {
+    EXPORT_GIT_TREE_READS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_export_git_tree_reads() -> usize {
+    EXPORT_GIT_TREE_READS.with(|count| count.replace(0))
+}
+
 struct Objects<'a> {
     repo: &'a Repo,
     git: &'a Git,
@@ -481,6 +498,10 @@ impl Objects<'_> {
             return Err(CliError::GitData(
                 "object ID does not match Git's object format",
             ));
+        }
+        #[cfg(test)]
+        if expected == GitObjectType::Tree {
+            record_export_git_tree_read();
         }
         let reader = match &mut self.reader {
             Some(reader) => reader,
@@ -554,11 +575,38 @@ struct ParentDir {
 
 struct TreeBuilder<'a, 'repo> {
     objects: &'a mut Objects<'repo>,
+    attrs_loader: &'a mut AttributesLoader,
     attrs: &'a Attributes,
     parent_attrs: Option<&'a Attributes>,
+    same_tree_attrs: bool,
     scratch: &'a mut AttributeScratch,
     inherited: &'a [ForeignEntry],
     kept: Vec<ForeignEntry>,
+}
+
+impl<'a, 'repo> TreeBuilder<'a, 'repo> {
+    fn new(
+        objects: &'a mut Objects<'repo>,
+        attrs_loader: &'a mut AttributesLoader,
+        attrs: &'a Attributes,
+        parent_attrs: Option<&'a Attributes>,
+        scratch: &'a mut AttributeScratch,
+        inherited: &'a [ForeignEntry],
+    ) -> Self {
+        let same_tree_attrs = parent_attrs.is_some_and(|parent| {
+            std::ptr::eq(parent, attrs) || parent.tree_files() == attrs.tree_files()
+        });
+        Self {
+            objects,
+            attrs_loader,
+            attrs,
+            parent_attrs,
+            same_tree_attrs,
+            scratch,
+            inherited,
+            kept: Vec::new(),
+        }
+    }
 }
 
 enum EnterDir<'f> {
@@ -595,14 +643,16 @@ impl TreeBuilder<'_, '_> {
         budget.check_depth(depth)?;
         let prefix = join(&path, b"");
         let parent_git = if let Some(parent) = &parent {
-            if let Some(body) = self.objects.read(&parent.git, GitObjectType::Tree)? {
-                if sor == parent.sor.as_ref() && foreign == below(self.inherited, &prefix) {
+            if sor == parent.sor.as_ref() && foreign == below(self.inherited, &prefix) {
+                if self.objects.exists(&parent.git, GitObjectType::Tree)? {
                     for entry in foreign {
                         self.objects.require_foreign(entry)?;
                     }
                     self.kept.extend_from_slice(foreign);
                     return Ok(EnterDir::Reused(parent.git.clone()));
                 }
+                Vec::new()
+            } else if let Some(body) = self.objects.read(&parent.git, GitObjectType::Tree)? {
                 parse_tree(self.objects.cfg.object_format, &body)?
             } else {
                 Vec::new()
@@ -665,7 +715,8 @@ impl TreeBuilder<'_, '_> {
             EnterDir::Frame(frame) => frame,
         };
         if let Some(sor_id) = sor {
-            validate_ord_tree_budget(self.objects.repo.store(), sor_id, path)?;
+            self.attrs_loader
+                .validate_tree_budget(self.objects.repo.store(), sor_id, path)?;
         }
         let mut stack = vec![root];
         loop {
@@ -848,8 +899,7 @@ impl TreeBuilder<'_, '_> {
                         && !attrs.filter
                         && !attrs.ident
                         && !attrs.encoding
-                        && (parent_attrs.tree_files() == self.attrs.tree_files()
-                            || parent_attrs.for_path(path)? == attrs)
+                        && (self.same_tree_attrs || parent_attrs.for_path(path)? == attrs)
                         && self.objects.exists(&had.id, GitObjectType::Blob)?
                     {
                         return Ok(Some(had.id.clone()));
@@ -1114,6 +1164,7 @@ pub(crate) fn rehydrate_commits(
     repo: &Repo,
     git: &Git,
     cfg: &GitConfig,
+    mapping: &Mapping,
     commit_records: &[ObjectId],
 ) -> Result<Vec<String>, CliError> {
     let mut warnings = Vec::new();
@@ -1128,9 +1179,12 @@ pub(crate) fn rehydrate_commits(
         reader: None,
         checker: None,
     };
+    let mut attrs_loader = AttributesLoader::new(repo, cfg);
+    let mut known_records: HashMap<GitId, GitCommitRecord> = HashMap::new();
     for record_id in commit_records {
         let record: GitCommitRecord = load(repo, record_id)?;
-        if objects.read(&record.id, GitObjectType::Commit)?.is_some() {
+        if objects.exists(&record.id, GitObjectType::Commit)? {
+            known_records.insert(record.id.clone(), record);
             continue;
         }
         let parsed =
@@ -1143,7 +1197,7 @@ pub(crate) fn rehydrate_commits(
         }
         let mut missing_parent = None;
         for parent in &parsed.parents {
-            if objects.read(parent, GitObjectType::Commit)?.is_none() {
+            if !objects.exists(parent, GitObjectType::Commit)? {
                 missing_parent = Some(parent.clone());
                 break;
             }
@@ -1168,18 +1222,66 @@ pub(crate) fn rehydrate_commits(
             }
             Err(err) => return Err(err),
         };
-        let attrs = Attributes::from_tree(repo, &change.tree, cfg)?;
+        let first_parent_record = match parsed.parents.first() {
+            Some(parent_git) => {
+                if let Some(parent_rec) = known_records.get(parent_git) {
+                    Some(parent_rec.clone())
+                } else if let Some(parent_rec_id) = mapping.commit_record(parent_git) {
+                    match load::<GitCommitRecord>(repo, parent_rec_id) {
+                        Ok(parent_rec) => {
+                            known_records.insert(parent_git.clone(), parent_rec.clone());
+                            Some(parent_rec)
+                        }
+                        Err(CliError::Kernel(KernelError::NotFound(_))) => None,
+                        Err(err) => return Err(err),
+                    }
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        let parent_dir = match first_parent_record.as_ref() {
+            Some(parent_rec) => {
+                let parent_parsed = parse_commit_body(parent_rec.id.format(), &parent_rec.body)
+                    .map_err(KernelError::from)?;
+                match load::<Change>(repo, &parent_rec.revision) {
+                    Ok(parent_change) => Some(ParentDir {
+                        sor: Some(parent_change.tree),
+                        git: parent_parsed.tree,
+                    }),
+                    Err(CliError::Kernel(KernelError::NotFound(_))) => None,
+                    Err(err) => return Err(err),
+                }
+            }
+            None => None,
+        };
+        let inherited: &[ForeignEntry] = first_parent_record
+            .as_ref()
+            .filter(|_| parent_dir.is_some())
+            .map_or(&[], GitCommitRecord::foreign_entries);
+        let attrs = attrs_loader.load(repo, &change.tree)?;
+        let parent_attrs = parent_dir
+            .as_ref()
+            .and_then(|parent| parent.sor.as_ref())
+            .map(|tree| attrs_loader.load(repo, tree))
+            .transpose()?;
         let mut scratch = AttributeScratch::new(repo, cfg);
         let built = {
-            let mut trees = TreeBuilder {
-                objects: &mut objects,
-                attrs: &attrs,
-                parent_attrs: None,
-                scratch: &mut scratch,
-                inherited: &[],
-                kept: Vec::new(),
-            };
-            trees.directory(b"", Some(&change.tree), None, record.foreign_entries())
+            let mut trees = TreeBuilder::new(
+                &mut objects,
+                &mut attrs_loader,
+                &attrs,
+                parent_attrs.as_deref(),
+                &mut scratch,
+                inherited,
+            );
+            trees.directory(
+                b"",
+                Some(&change.tree),
+                parent_dir,
+                record.foreign_entries(),
+            )
         };
         match built {
             Ok(rebuilt_tree) => {
@@ -1193,6 +1295,7 @@ pub(crate) fn rehydrate_commits(
                     continue;
                 }
                 objects.writer.write(GitObjectType::Commit, &record.body)?;
+                known_records.insert(record.id.clone(), record);
                 // Reset cat-file so subsequent parent/target checks see the
                 // newly written loose commit immediately.
                 objects.reader = None;
@@ -1907,7 +2010,8 @@ mod tests {
 
             let cfg = config::read(&scratch.git, repo).unwrap();
             let empty = tree(repo, vec![]);
-            let attrs = Attributes::from_tree(repo, &empty, &cfg).unwrap();
+            let mut attrs_loader = AttributesLoader::new(repo, &cfg);
+            let attrs = attrs_loader.load(repo, &empty).unwrap();
             let mut scratch_attr = AttributeScratch::new(repo, &cfg);
             let mut objects = Objects {
                 repo,
@@ -1917,14 +2021,14 @@ mod tests {
                 reader: None,
                 checker: None,
             };
-            let mut builder = TreeBuilder {
-                objects: &mut objects,
-                attrs: &attrs,
-                parent_attrs: None,
-                scratch: &mut scratch_attr,
-                inherited: &[],
-                kept: Vec::new(),
-            };
+            let mut builder = TreeBuilder::new(
+                &mut objects,
+                &mut attrs_loader,
+                &attrs,
+                None,
+                &mut scratch_attr,
+                &[],
+            );
             let direct_err = builder
                 .directory(b"", Some(&subtree), None, &[])
                 .unwrap_err();
@@ -1971,7 +2075,8 @@ mod tests {
 
             let cfg = config::read(&scratch.git, repo).unwrap();
             let empty = tree(repo, vec![]);
-            let attrs = Attributes::from_tree(repo, &empty, &cfg).unwrap();
+            let mut attrs_loader = AttributesLoader::new(repo, &cfg);
+            let attrs = attrs_loader.load(repo, &empty).unwrap();
             let mut scratch_attr = AttributeScratch::new(repo, &cfg);
             let mut objects = Objects {
                 repo,
@@ -1981,14 +2086,14 @@ mod tests {
                 reader: None,
                 checker: None,
             };
-            let mut builder = TreeBuilder {
-                objects: &mut objects,
-                attrs: &attrs,
-                parent_attrs: None,
-                scratch: &mut scratch_attr,
-                inherited: &[],
-                kept: Vec::new(),
-            };
+            let mut builder = TreeBuilder::new(
+                &mut objects,
+                &mut attrs_loader,
+                &attrs,
+                None,
+                &mut scratch_attr,
+                &[],
+            );
             let direct_err = builder
                 .directory(b"", Some(&subtree), None, &[])
                 .unwrap_err();
@@ -2338,6 +2443,190 @@ mod tests {
                 &scratch.git,
                 &get(&entries2, b"d.bin").id
             ));
+        }
+
+        #[test]
+        fn sequential_export_skips_parent_tree_reads_and_reloads_disk_attributes_once() {
+            let mut scratch = Scratch::new();
+            let dir_count = 32_usize;
+            let mut subdirs: Vec<TreeEntry> = (0..dir_count)
+                .map(|i| {
+                    let file_blob = blob(&scratch.fixture.repo, format!("init {i}\n").as_bytes());
+                    let sub = tree(
+                        &scratch.fixture.repo,
+                        vec![entry(b"file.txt", EntryKind::File, file_blob)],
+                    );
+                    entry(format!("d{i:02}").as_bytes(), EntryKind::Directory, sub)
+                })
+                .collect();
+
+            let root0 = tree(&scratch.fixture.repo, subdirs.clone());
+            let mut prev_rev = scratch.revision(1, &root0, &[]);
+            let view0 = scratch.save(&prev_rev, &[(b"main", &prev_rev)]);
+            let report0 = scratch.plan();
+            scratch.remember_export(&view0, &report0);
+
+            // Record 5 sequential Ordinality revisions without exporting yet.
+            let commit_count = 5_usize;
+            for step in 0..commit_count {
+                let updated = blob(
+                    &scratch.fixture.repo,
+                    format!("updated {step}\n").as_bytes(),
+                );
+                let sub = tree(
+                    &scratch.fixture.repo,
+                    vec![entry(b"file.txt", EntryKind::File, updated)],
+                );
+                subdirs[step].target = sub;
+                let root = tree(&scratch.fixture.repo, subdirs.clone());
+                let rev = scratch.revision(
+                    u8::try_from(step + 2).unwrap(),
+                    &root,
+                    std::slice::from_ref(&prev_rev),
+                );
+                scratch.save(&rev, &[(b"main", &rev)]);
+                prev_rev = rev;
+            }
+
+            let _ = take_export_git_tree_reads();
+            let _ = super::super::super::attributes::take_disk_attribute_reads();
+            let _ = super::super::super::attributes::take_ord_attr_tree_decodes();
+
+            let report = scratch.plan();
+            assert!(report.warnings.is_empty());
+            assert_eq!(report.commits.len(), commit_count);
+
+            let git_tree_reads = take_export_git_tree_reads();
+            let disk_attr_reads = super::super::super::attributes::take_disk_attribute_reads();
+            let ord_tree_decodes = super::super::super::attributes::take_ord_attr_tree_decodes();
+
+            // Each commit reads only its parent root + 1 changed parent directory
+            // (2 reads per commit = 10 total). Unchanged sibling directories must
+            // reuse via Objects::exists without calling Objects::read.
+            assert_eq!(
+                git_tree_reads,
+                commit_count * 2,
+                "unchanged directories must not read parent Git tree bodies (got {git_tree_reads})"
+            );
+            // Disk attributes (global + .git/info/attributes) are read once for the entire export session.
+            assert!(
+                disk_attr_reads <= 2,
+                "disk attributes must be read once per export session (got {disk_attr_reads})"
+            );
+            // Base parent tree (1 + 32 = 33) + 5 commits * (root + 1 changed dir = 2) = 43 decodes.
+            assert_eq!(
+                ord_tree_decodes,
+                (1 + dir_count) + commit_count * 2,
+                "unchanged Ordinality subtrees must not be re-decoded across commits (got {ord_tree_decodes})"
+            );
+
+            let tip = &report.commits[commit_count - 1].git;
+            scratch.git(&["update-ref", "refs/heads/main", &git_hex(tip)]);
+            assert!(scratch.git(&["fsck", "--strict"]).is_empty());
+        }
+
+        #[test]
+        fn rehydrate_commits_reuses_unchanged_parent_subtrees_and_matches_tree_ids() {
+            let mut scratch = Scratch::new();
+            let dir_count = 32_usize;
+            let mut subdirs: Vec<TreeEntry> = (0..dir_count)
+                .map(|i| {
+                    let file_blob = blob(&scratch.fixture.repo, format!("init {i}\n").as_bytes());
+                    let sub = tree(
+                        &scratch.fixture.repo,
+                        vec![entry(b"file.txt", EntryKind::File, file_blob)],
+                    );
+                    entry(format!("d{i:02}").as_bytes(), EntryKind::Directory, sub)
+                })
+                .collect();
+
+            let root0 = tree(&scratch.fixture.repo, subdirs.clone());
+            let mut prev_rev = scratch.revision(1, &root0, &[]);
+            let view0 = scratch.save(&prev_rev, &[(b"main", &prev_rev)]);
+            let report0 = scratch.plan();
+            scratch.remember_export(&view0, &report0);
+            let base_git = report0.commits[0].git.clone();
+            scratch.git(&["update-ref", "refs/heads/main", &git_hex(&base_git)]);
+
+            // Export a chain of 4 commits, each modifying 1 directory.
+            let commit_count = 4_usize;
+            for step in 0..commit_count {
+                let updated = blob(
+                    &scratch.fixture.repo,
+                    format!("rehydrate {step}\n").as_bytes(),
+                );
+                let sub = tree(
+                    &scratch.fixture.repo,
+                    vec![entry(b"file.txt", EntryKind::File, updated)],
+                );
+                subdirs[step].target = sub;
+                let root = tree(&scratch.fixture.repo, subdirs.clone());
+                let rev = scratch.revision(
+                    u8::try_from(step + 2).unwrap(),
+                    &root,
+                    std::slice::from_ref(&prev_rev),
+                );
+                scratch.save(&rev, &[(b"main", &rev)]);
+                prev_rev = rev;
+            }
+            let report = scratch.plan();
+            assert!(report.warnings.is_empty());
+            assert_eq!(report.commits.len(), commit_count);
+
+            // Prune the 4 newly exported commits and their root/changed trees from Git
+            // while keeping base_git and its 32 untouched subtree objects intact.
+            let mut record_ids = Vec::new();
+            let mut expected_trees = Vec::new();
+            for exported in &report.commits {
+                let rec = scratch.record_of(exported);
+                let parsed = parse_commit_body(FORMAT, &rec.body).unwrap();
+                expected_trees.push(parsed.tree.clone());
+                scratch.remove_object(&exported.git);
+                scratch.remove_object(&parsed.tree);
+                record_ids.push(exported.record.clone());
+            }
+
+            let f = &scratch.fixture;
+            let cfg = config::read(&scratch.git, &f.repo).unwrap();
+            let mapping = mapping::load(&f.repo, &f.idx).unwrap();
+
+            let _ = take_export_git_tree_reads();
+            let _ = super::super::super::attributes::take_disk_attribute_reads();
+            let _ = super::super::super::attributes::take_ord_attr_tree_decodes();
+
+            let warnings =
+                rehydrate_commits(&f.repo, &scratch.git, &cfg, &mapping, &record_ids).unwrap();
+            assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+
+            let git_tree_reads = take_export_git_tree_reads();
+            let disk_attr_reads = super::super::super::attributes::take_disk_attribute_reads();
+            let ord_tree_decodes = super::super::super::attributes::take_ord_attr_tree_decodes();
+
+            // Each rehydrated commit reads only its parent root + 1 changed subdir (2 reads).
+            assert_eq!(
+                git_tree_reads,
+                commit_count * 2,
+                "rehydrate_commits must reuse unchanged parent subtrees (got {git_tree_reads} reads)"
+            );
+            assert!(
+                disk_attr_reads <= 2,
+                "rehydrate_commits must load disk attributes once (got {disk_attr_reads})"
+            );
+            assert_eq!(
+                ord_tree_decodes,
+                (1 + dir_count) + commit_count * 2,
+                "rehydrate_commits must cache Ordinality subtree scans (got {ord_tree_decodes})"
+            );
+
+            // Verify bit-identical commit and tree IDs and full Git integrity.
+            for (exported, expected_tree) in report.commits.iter().zip(&expected_trees) {
+                let body = scratch.raw("commit", &exported.git);
+                let parsed = parse_commit_body(FORMAT, &body).unwrap();
+                assert_eq!(&parsed.tree, expected_tree);
+            }
+            let tip = &report.commits[commit_count - 1].git;
+            scratch.git(&["update-ref", "refs/heads/main", &git_hex(tip)]);
+            assert!(scratch.git(&["fsck", "--strict"]).is_empty());
         }
     }
 }
