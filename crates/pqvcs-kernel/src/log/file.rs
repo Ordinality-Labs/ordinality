@@ -43,7 +43,9 @@
 //! keeps every byte of the cut-off region. (M2's Operation_Log uses a
 //! stricter rule for this case; see [`super::frames`].)
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Read};
+#[cfg(not(unix))]
+use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use super::frames::{self, frame_index, AppendState, Frame, OpenReport, TailRule};
@@ -140,9 +142,17 @@ impl LogStorage for FileLogStorage {
             .ok()
             .and_then(|i| self.frames.get(i))
             .ok_or_else(index_out_of_range)?;
-        let mut file = regular_file::open(&self.path, false)?;
-        file.seek(SeekFrom::Start(frame.offset))?;
-        read_frame(&mut file, index, frame.len)
+        #[cfg(unix)]
+        {
+            let body = frames::read_frame_at(&self.file, frame.offset, index, frame.len)?;
+            StoredEntry::decode(&body).map_err(|_| KernelError::Corrupt { index })
+        }
+        #[cfg(not(unix))]
+        {
+            let mut file = regular_file::open(&self.path, false)?;
+            file.seek(SeekFrom::Start(frame.offset))?;
+            read_frame(&mut file, index, frame.len)
+        }
     }
 
     fn iter(&self) -> Box<dyn Iterator<Item = Result<StoredEntry, KernelError>> + '_> {
@@ -618,5 +628,59 @@ mod backend_tests {
         assert_eq!(items.len(), 2, "the iterator ends after an error");
         assert!(items[0].is_ok());
         assert!(matches!(items[1], Err(KernelError::Corrupt { index: 1 })));
+    }
+
+    #[test]
+    fn interleaved_append_and_get_reads_all_entries_accurately() {
+        let dir = TestDir::new("log-interleaved");
+        let path = log_path(&dir);
+        let (mut log, _) = FileLogStorage::open(&path).unwrap();
+        let mut expected = Vec::new();
+        for i in 0..8u8 {
+            let e = entry(i);
+            log.append(&e).unwrap();
+            expected.push(e);
+            // Read earlier entries in reverse order between appends.
+            for j in (0..expected.len()).rev() {
+                assert_eq!(log.get(j as u64).unwrap(), expected[j]);
+            }
+        }
+        assert_eq!(read_all(&log), expected);
+    }
+
+    #[test]
+    fn multi_entry_random_order_get_reads_match_appended_entries() {
+        let dir = TestDir::new("log-random-get");
+        let path = log_path(&dir);
+        let (entries, _) = write_log(&path, 10);
+        let (log, _) = FileLogStorage::open(&path).unwrap();
+        for &idx in &[9usize, 0, 5, 2, 8, 1, 7, 3, 6, 4, 0, 9] {
+            assert_eq!(log.get(idx as u64).unwrap(), entries[idx]);
+        }
+    }
+
+    #[test]
+    fn get_detects_prefix_crc_and_truncation_corruption_after_open() {
+        let dir = TestDir::new("log-get-corrupt");
+        let path = log_path(&dir);
+        let (_, starts) = write_log(&path, 3);
+        let (log, _) = FileLogStorage::open(&path).unwrap();
+        let clean = fs::read(&path).unwrap();
+
+        // Corrupt length prefix of frame 1.
+        let mut bad_prefix = clean.clone();
+        bad_prefix[usize::try_from(starts[1]).unwrap() + 3] ^= 1;
+        fs::write(&path, &bad_prefix).unwrap();
+        assert!(matches!(log.get(1), Err(KernelError::Corrupt { index: 1 })));
+
+        // Corrupt CRC32C trailer of frame 0.
+        let mut bad_crc = clean.clone();
+        bad_crc[usize::try_from(starts[1]).unwrap() - 1] ^= 0x80;
+        fs::write(&path, &bad_crc).unwrap();
+        assert!(matches!(log.get(0), Err(KernelError::Corrupt { index: 0 })));
+
+        // Truncate inside the last frame (short read at EOF).
+        fs::write(&path, &clean[..clean.len() - 2]).unwrap();
+        assert!(matches!(log.get(2), Err(KernelError::Corrupt { index: 2 })));
     }
 }
