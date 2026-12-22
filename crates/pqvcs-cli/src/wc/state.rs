@@ -235,7 +235,7 @@ impl WcState {
                 f.write_all(&bytes)?;
                 f.sync_all()
             })
-            .and_then(|()| fs::rename(&temp, &target));
+            .and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
         if let Err(e) = written {
             // Best effort: the temporary file is ours and useless now.
             let _ = fs::remove_file(&temp);
