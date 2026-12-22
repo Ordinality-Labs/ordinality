@@ -869,7 +869,7 @@ mod tests {
         assert_eq!(reader.pos(), cp_response.len());
 
         let checkpoint =
-            pqvcs_server_core::hosted_operations::AuditCheckpoint::decode(&cp_payload).unwrap();
+            pqvcs_server_ops::hosted_operations::AuditCheckpoint::decode(&cp_payload).unwrap();
         assert_eq!(checkpoint.digest(), &cp_digest);
         assert_eq!(checkpoint.event_count(), 5);
 
@@ -998,7 +998,7 @@ mod tests {
 
         // 7. Restore tip and verify retention capacity bound is enforced before writing.
         fs::write(&tip_path, &original_tip_bytes).unwrap();
-        let max_count = pqvcs_server_core::hosted_operations::MAX_AUDIT_EVENTS_PER_SCOPE;
+        let max_count = pqvcs_server_ops::hosted_operations::MAX_AUDIT_EVENTS_PER_SCOPE;
         let max_tip_path = daemon.audit_event_path(&scope, max_count);
         fs::write(&max_tip_path, &original_tip_bytes).unwrap();
         let at_capacity_head = AuditHead {
@@ -1088,7 +1088,7 @@ mod tests {
         let _cp_digest = cp_reader.k().unwrap();
         let cp_payload = cp_reader.b().unwrap().bytes.to_vec();
         let checkpoint =
-            pqvcs_server_core::hosted_operations::AuditCheckpoint::decode(&cp_payload).unwrap();
+            pqvcs_server_ops::hosted_operations::AuditCheckpoint::decode(&cp_payload).unwrap();
         assert_eq!(checkpoint.event_count(), prior_count + 1);
         assert_eq!(checkpoint.head_digest(), &appended_digest);
 
