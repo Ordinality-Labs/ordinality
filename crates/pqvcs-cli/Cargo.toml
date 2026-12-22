@@ -65,6 +65,7 @@ pqvcs-wire.workspace = true
 pqvcs-hosted-net = { workspace = true, optional = true }
 clap.workspace = true
 fs-mac-unicode = "=0.2.1"
+getrandom.workspace = true
 hex.workspace = true
 thiserror.workspace = true
 unicode-normalization = "=0.1.26"

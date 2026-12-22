@@ -33,7 +33,8 @@ use crate::json::Json;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::proof::{self, AuthorityScope, CaptureInput};
-use crate::repo::{LockMode, Repo};
+use crate::repo::{flush_dir, LockMode, Repo};
+use crate::temp_name;
 
 /// Arguments of `ord proof create`.
 #[derive(Debug, Args)]
@@ -367,26 +368,28 @@ fn write_atomic(path: &Path, bytes: &[u8], allow_identical: bool) -> Result<(), 
             path.display()
         )));
     }
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|source| CliError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-    }
-    let temp = path.with_extension(format!("tmp-{}", hex::encode(ChangeId::random()?.0)));
-    {
-        let mut file = fs::File::create(&temp).map_err(|source| CliError::Io {
-            path: temp.clone(),
+    let parent = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    if parent != Path::new(".") {
+        fs::create_dir_all(parent).map_err(|source| CliError::Io {
+            path: parent.to_path_buf(),
             source,
         })?;
-        let result = file.write_all(bytes).and_then(|()| file.sync_all());
-        if let Err(source) = result {
-            drop(file);
-            let _ = fs::remove_file(&temp);
-            return Err(CliError::Io { path: temp, source });
-        }
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("proof");
+    let (temp, mut file) =
+        temp_name::create_temp_file(parent, |suffix| format!("{file_name}.tmp-{suffix}"))
+            .map_err(|(path, source)| CliError::Io { path, source })?;
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(source) = result {
+        let _ = fs::remove_file(&temp);
+        return Err(CliError::Io { path: temp, source });
     }
     if fs::symlink_metadata(path).is_ok() {
         let _ = fs::remove_file(&temp);
@@ -402,10 +405,14 @@ fn write_atomic(path: &Path, bytes: &[u8], allow_identical: bool) -> Result<(), 
             path.display()
         )));
     }
-    fs::rename(&temp, path).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
+    if let Err(source) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(CliError::Io {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+    flush_dir(parent)
 }
 
 fn capture_working_copy_for_proof<'a>(
