@@ -6,6 +6,7 @@ mod cli_git_import;
 mod cli_git_status_log;
 mod cli_git_verify;
 mod cli_integrate;
+mod cli_rehearse;
 mod cli_resolve;
 mod cli_tag;
 #[allow(dead_code)]
@@ -17,4 +18,5 @@ mod git_common;
 mod git_windows;
 mod m8_evidence;
 mod m8_protected;
+mod m9_support;
 mod proof_verify;

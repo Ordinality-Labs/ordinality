@@ -503,7 +503,9 @@ try {
     $offlinePython = $null
     $offlineRunnerPath = $null
     $offlineRunnerPrefix = $null
-    if ($env:CI) {
+    # CI always sets the runner. Locally on Windows, set it too (when Python exists) so
+    # the M6 offline tests run against the same isolation backend instead of failing closed.
+    if ($env:CI -or ($IsWindows -and (Get-Command python -ErrorAction SilentlyContinue))) {
         $offlinePython = Resolve-PythonCommand "the M7 offline isolation runner"
         $offlineRunnerPath = Join-Path (Get-Location).Path "scripts\m7-offline.py"
         $offlineRunnerPrefix = $offlinePython + ' "' + $offlineRunnerPath + '" run'
