@@ -137,10 +137,10 @@ class CiScopeTest(unittest.TestCase):
         )
 
     def test_classify_stdin_scripts_in_codeql_and_check_modes(self) -> None:
-        for path, expected_automation in (
-            ("scripts/check.ps1", "false"),
-            ("scripts/check.sh", "false"),
-            ("scripts/ci-scope.sh", "true"),
+        for path, expected_check_rust, expected_automation in (
+            ("scripts/check.ps1", "true", "false"),
+            ("scripts/check.sh", "true", "false"),
+            ("scripts/ci-scope.sh", "false", "true"),
         ):
             with self.subTest(path=path):
                 self.assertEqual(
@@ -156,7 +156,7 @@ class CiScopeTest(unittest.TestCase):
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="check"),
                     {
-                        "rust": "true",
+                        "rust": expected_check_rust,
                         "deps": "false",
                         "actions": "false",
                         "action_pins": "false",
@@ -458,7 +458,7 @@ class CiScopeTest(unittest.TestCase):
             (
                 "scripts/check-action-pins.py",
                 {
-                    "rust": "true",
+                    "rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "true",
@@ -492,7 +492,7 @@ class CiScopeTest(unittest.TestCase):
             (
                 ".github/codeql/codeql-config.yml",
                 {
-                    "rust": "true",
+                    "rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -531,6 +531,93 @@ class CiScopeTest(unittest.TestCase):
                 "automation": "false",
             },
         )
+
+    def test_classify_stdin_check_mode_tightened_exclusions_and_policy_scope(self) -> None:
+        excluded_automation_paths = (
+            ".githooks/pre-commit",
+            ".githooks/pre-push",
+            "scripts/ci-scope.sh",
+            "scripts/privacy-guard.py",
+            "scripts/check-action-pins.py",
+            ".github/codeql/codeql-config.yml",
+        )
+        for path in excluded_automation_paths:
+            with self.subTest(excluded_automation_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["deps"], "false")
+                self.assertEqual(out["automation"], "true")
+
+        excluded_non_rust_paths = (
+            "scripts/install-hooks.sh",
+            "scripts/install-hooks.ps1",
+            "scripts/install-ord.sh",
+            "scripts/m5-demo-contract.sh",
+            "scripts/m5-handoff.ps1",
+            "scripts/m6-local-baseline.sh",
+            "scripts/m7-qualify.py",
+            "scripts/m7_incident_contract.py",
+            "scripts/m8-check.py",
+            "scripts/m8_matrix.py",
+            "scripts/qualify_common.py",
+            "scripts/experiment-2.sh",
+            "scripts/experiment-2/selftest.sh",
+            "scripts/evidence-gate.sh",
+            "scripts/final-unresolved-items-register.ps1",
+            "scripts/independent-acceptance.sh",
+            "scripts/onramp-action-test.sh",
+            "scripts/public-release-gate.sh",
+            "scripts/repro-record.ps1",
+            "scripts/update-third-party-notice.py",
+            "scripts/verifier-admission-checkpoint.sh",
+            ".github/dependabot.yml",
+            ".github/hooks/entire.json",
+            ".gitleaks.toml",
+            "actions/sign/action.yml",
+            "actions/sign/run.sh",
+        )
+        for path in excluded_non_rust_paths:
+            with self.subTest(excluded_non_rust_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["deps"], "false")
+
+        for policy_path in ("deny.toml", "supply-chain/approved-graph.toml"):
+            with self.subTest(policy_path=policy_path):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{policy_path}\n", mode="check"),
+                    {
+                        "rust": "false",
+                        "deps": "true",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                    },
+                )
+
+        required_rust_paths = (
+            "scripts/check.sh",
+            "scripts/check.ps1",
+            "scripts/cargo-env.sh",
+            "scripts/sccache-probe.sh",
+            "scripts/prune-target-cache.py",
+            ".github/workflows/check.yml",
+            "actions/setup-rust-toolchain/action.yml",
+            ".cargo/config.toml",
+            ".config/nextest.toml",
+            ".gitattributes",
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            "artifacts/m5-handoff/m5-handoff-packet.schema.json",
+            "crates/pqvcs-kernel/src/lib.rs",
+            "sidecars/sentry-telemetry/src/main.rs",
+            "new-top-level/file.txt",
+        )
+        for path in required_rust_paths:
+            with self.subTest(required_rust_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["rust"], "true")
 
     def _extract_referenced_repo_paths(self, test_file: Path) -> set[str]:
         tree = ast.parse(test_file.read_text(encoding="utf-8"), filename=str(test_file))
@@ -882,6 +969,38 @@ class CiScopeTest(unittest.TestCase):
             mode="check",
         )
         self.assertEqual(wf_out, {"rust": "true", "actions": "true"})
+
+    def test_check_mode_gha_policy_only_changes_trigger_rust_for_linux_static(self) -> None:
+        repo, base = self.init_repo()
+        (repo / "deny.toml").write_text("[graph]\nall-features = true\n", encoding="utf-8")
+        git(repo, "add", "deny.toml")
+        git(repo, "commit", "-m", "update deny policy")
+        deny_head = git(repo, "rev-parse", "HEAD")
+
+        sc_dir = repo / "supply-chain"
+        sc_dir.mkdir(parents=True)
+        (sc_dir / "approved-graph.toml").write_text("version = 1\n", encoding="utf-8")
+        git(repo, "add", "supply-chain/approved-graph.toml")
+        git(repo, "commit", "-m", "update approved graph")
+        graph_head = git(repo, "rev-parse", "HEAD")
+
+        for event in ("pull_request", "push"):
+            for label, old_sha, new_sha in (
+                ("deny.toml", base, deny_head),
+                ("supply-chain/approved-graph.toml", deny_head, graph_head),
+            ):
+                with self.subTest(event=event, path=label):
+                    out = self.run_gha_mode(
+                        repo,
+                        {
+                            "EVENT_NAME": event,
+                            "EVENT_FORCED": "false",
+                            "BASE_SHA": old_sha,
+                            "HEAD_SHA": new_sha,
+                        },
+                        mode="check",
+                    )
+                    self.assertEqual(out, {"rust": "true", "actions": "false"})
 
     def install_gh_json_stub(self) -> tuple[Path, Path, Path]:
         bin_dir = self.tmp_root / f"gh_bin_{len(list(self.tmp_root.iterdir()))}"
