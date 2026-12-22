@@ -7,29 +7,111 @@
 //!
 //! - [`record_type`] and [`check_profile`]: the record type allowed for the
 //!   log kind and the declared profile.
-//! - [`authorize_repo_entry`]: the signer and authorization checks for action
-//!   and delegation records in a repository log.
+//! - [`decode_repo_entry`], [`authorize_decoded_direct_action`],
+//!   [`authorize_decoded_delegation`], [`verify_stored_delegation`], and
+//!   [`preverify_cached_delegated_action`]: the signer and authorization checks
+//!   for action and delegation records in a repository log.
 //! - [`IdentityState`]: an Identity_Log's policy and key-state model, the
 //!   signer-by-header lookup (Requirement 11.16) and the identity and approval
 //!   rules (Requirements 11.2, 11.12 to 11.14, 11.17).
 //!
 //! [`ActionLog`]: super::ActionLog
 //! [`Verifier`]: crate::verify::Verifier
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use super::KeyResolver;
-use crate::crypto::sign::ParsedVerifyKey;
+use crate::crypto::sign::{ParsedVerifyKey, VerifyScratch};
 use crate::crypto::{verify_signature, KeyId, Profile, PublicKey, Signature};
 use crate::encoding::{Canonical, Decoder, DomainTag};
 use crate::error::{DecodeError, DelegationError, KernelError, SigError};
 use crate::identity::{
-    delegation_covers, verify_delegation, Approval, KeyState, KeyStateModel, RecoveryPolicy,
-    MAX_DELEGATION_MS,
+    verify_delegation, Approval, KeyState, KeyStateModel, RecoveryPolicy, MAX_DELEGATION_MS,
 };
 use crate::record::{
     verify_payload, ActionRecord, ApprovalRecord, ApproverRole, DelegationRecord, IdentityRecord,
     Payload, Signable, SignedHeader, SignedRecord,
 };
+
+/// Default maximum number of verified delegations cached in memory per log.
+pub(crate) const DEFAULT_DELEGATION_CACHE_CAPACITY: usize = 1024;
+
+/// A delegation entry whose signature and duration have been verified, cached
+/// with its decoded record, delegator Key_ID, and pre-parsed agent verify key.
+#[derive(Debug, Clone)]
+pub(crate) struct VerifiedDelegation {
+    pub(crate) record: DelegationRecord,
+    pub(crate) delegator: KeyId,
+    pub(crate) agent_key: Arc<ParsedVerifyKey>,
+}
+
+impl VerifiedDelegation {
+    /// Builds a cached entry from a verified [`DelegationRecord`], parsing its
+    /// agent public key once for repeated signature verification.
+    pub(crate) fn new(record: DelegationRecord) -> Self {
+        let delegator = record.delegator;
+        let agent_key = Arc::new(ParsedVerifyKey::from_public_key(&record.agent_public_key));
+        Self {
+            record,
+            delegator,
+            agent_key,
+        }
+    }
+}
+
+/// Bounded, deterministic FIFO cache of verified delegations keyed by Entry_ID.
+///
+/// Lookups take `&self` so concurrent readers can share a read lock without
+/// mutation. Evicted entries fall back to storage lookup and re-verification.
+#[derive(Debug, Clone)]
+pub(crate) struct DelegationCache {
+    capacity: usize,
+    entries: HashMap<Vec<u8>, Arc<VerifiedDelegation>>,
+    order: VecDeque<Vec<u8>>,
+}
+
+impl DelegationCache {
+    pub(crate) fn new() -> Self {
+        Self::with_capacity(DEFAULT_DELEGATION_CACHE_CAPACITY)
+    }
+
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            capacity,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn get(&self, entry_id: &[u8]) -> Option<Arc<VerifiedDelegation>> {
+        self.entries.get(entry_id).cloned()
+    }
+
+    pub(crate) fn insert(&mut self, entry_id: Vec<u8>, delegation: Arc<VerifiedDelegation>) {
+        if self.capacity == 0 || self.entries.contains_key(&entry_id) {
+            return;
+        }
+        while self.entries.len() >= self.capacity {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(entry_id.clone());
+        self.entries.insert(entry_id, delegation);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains_key(&self, entry_id: &[u8]) -> bool {
+        self.entries.contains_key(entry_id)
+    }
+}
 
 /// The record types a log can hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,11 +416,6 @@ fn require_valid(
     }
 }
 
-/// Looks up the earlier entry of the same log with this Entry_ID, read as a
-/// signed delegation. `None` if no earlier entry has it.
-pub(crate) type DelegationLookup<'a> =
-    dyn Fn(&[u8]) -> Result<Option<SignedRecord<DelegationRecord>>, KernelError> + 'a;
-
 /// Verifies an already-decoded signed header's algorithm and component Key_ID
 /// binding against `pk` and `sig`, then verifies `sig` over `payload`.
 ///
@@ -369,149 +446,90 @@ fn verify_decoded_payload(
     Ok(())
 }
 
-/// Authorizes an already-decoded repository-log entry (direct action,
-/// agent action, or delegation) without re-decoding `payload`.
-///
-/// Preserves the exact error precedence of [`authorize_repo_entry`].
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn authorize_decoded_repo_entry(
-    decoded: &DecodedRepoEntry,
-    profile: Profile,
-    payload: &[u8],
-    sig: &Signature,
-    keys: &dyn KeyResolver,
-    identity_position: u64,
-    server_time: u64,
-    delegation: &DelegationLookup<'_>,
-) -> Result<KeyId, KernelError> {
-    match decoded {
-        DecodedRepoEntry::Action { header, record } => match &record.delegation {
-            None => {
-                let pk = resolve(keys, &record.actor, identity_position)?;
-                verify_decoded_payload(header, profile, &pk, payload, sig)?;
-                require_valid(keys, &record.actor, identity_position)?;
-                Ok(record.actor)
-            }
-            Some(delegation_id) => {
-                let signed = delegation(delegation_id)?
-                    .ok_or(KernelError::from(DelegationError::Missing))?;
-                authorize_agent_action(
-                    record,
-                    &signed,
-                    profile,
-                    payload,
-                    sig,
-                    keys,
-                    identity_position,
-                    server_time,
-                )?;
-                Ok(record.actor)
-            }
-        },
-        DecodedRepoEntry::Delegation { header, record } => {
-            let pk = resolve(keys, &record.delegator, identity_position)?;
-            verify_decoded_payload(header, profile, &pk, payload, sig)?;
-            require_valid(keys, &record.delegator, identity_position)?;
-            if record.expiry.saturating_sub(record.not_before) > MAX_DELEGATION_MS {
-                return Err(DelegationError::TooLong.into());
-            }
-            Ok(record.delegator)
-        }
-    }
-}
-
-/// Append step 3 for repository logs: resolves the signer of an action or
-/// delegation record and authorizes it, at `identity_position` and
-/// `server_time`. Returns the Key_ID of the key that signed the entry.
-///
-/// `delegation` finds a named delegation among the log's earlier entries.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn authorize_repo_entry(
-    kind: RecordType,
-    profile: Profile,
-    payload: &[u8],
-    sig: &Signature,
-    keys: &dyn KeyResolver,
-    identity_position: u64,
-    server_time: u64,
-    delegation: &DelegationLookup<'_>,
-) -> Result<KeyId, KernelError> {
-    match kind {
-        RecordType::Action => {
-            let action = Payload::<ActionRecord>::decode(payload)?.record;
-            match &action.delegation {
-                None => {
-                    let pk = resolve(keys, &action.actor, identity_position)?;
-                    verify_payload(DomainTag::ACTION, profile, &pk, payload, sig)?;
-                    require_valid(keys, &action.actor, identity_position)?;
-                    Ok(action.actor)
-                }
-                Some(delegation_id) => {
-                    let signed = delegation(delegation_id)?
-                        .ok_or(KernelError::from(DelegationError::Missing))?;
-                    authorize_agent_action(
-                        &action,
-                        &signed,
-                        profile,
-                        payload,
-                        sig,
-                        keys,
-                        identity_position,
-                        server_time,
-                    )?;
-                    Ok(action.actor)
-                }
-            }
-        }
-        RecordType::Delegation => {
-            let d = Payload::<DelegationRecord>::decode(payload)?.record;
-            let pk = resolve(keys, &d.delegator, identity_position)?;
-            verify_payload(DomainTag::DELEGATION, profile, &pk, payload, sig)?;
-            require_valid(keys, &d.delegator, identity_position)?;
-            if d.expiry.saturating_sub(d.not_before) > MAX_DELEGATION_MS {
-                return Err(DelegationError::TooLong.into());
-            }
-            Ok(d.delegator)
-        }
-        RecordType::Identity | RecordType::Approval => Err(KernelError::InvalidParams(
-            "not a repository log record type",
-        )),
-    }
-}
-
-/// The agent-action checks (Requirements 9.12, 9.13, 11.7, 11.18), given the earlier
-/// entry the action names as its delegation.
-#[allow(clippy::too_many_arguments)]
-fn authorize_agent_action(
+/// Authorizes a decoded direct (non-delegated) action record.
+pub(crate) fn authorize_decoded_direct_action(
+    header: &SignedHeader,
     action: &ActionRecord,
+    profile: Profile,
+    payload: &[u8],
+    sig: &Signature,
+    keys: &dyn KeyResolver,
+    identity_position: u64,
+) -> Result<(), KernelError> {
+    let pk = resolve(keys, &action.actor, identity_position)?;
+    verify_decoded_payload(header, profile, &pk, payload, sig)?;
+    require_valid(keys, &action.actor, identity_position)?;
+    Ok(())
+}
+
+/// Authorizes a decoded delegation record and returns a [`VerifiedDelegation`]
+/// ready to be cached once durably persisted.
+pub(crate) fn authorize_decoded_delegation(
+    header: &SignedHeader,
+    delegation: DelegationRecord,
+    profile: Profile,
+    payload: &[u8],
+    sig: &Signature,
+    keys: &dyn KeyResolver,
+    identity_position: u64,
+) -> Result<VerifiedDelegation, KernelError> {
+    let pk = resolve(keys, &delegation.delegator, identity_position)?;
+    verify_decoded_payload(header, profile, &pk, payload, sig)?;
+    require_valid(keys, &delegation.delegator, identity_position)?;
+    if delegation.expiry.saturating_sub(delegation.not_before) > MAX_DELEGATION_MS {
+        return Err(DelegationError::TooLong.into());
+    }
+    Ok(VerifiedDelegation::new(delegation))
+}
+
+/// Decodes and verifies a stored delegation entry on a cache miss (for example,
+/// on first lookup after [`ActionLog::open`](super::ActionLog::open) replay or
+/// after cache eviction).
+pub(crate) fn verify_stored_delegation(
     signed: &SignedRecord<DelegationRecord>,
     profile: Profile,
-    payload: &[u8],
-    sig: &Signature,
     keys: &dyn KeyResolver,
     identity_position: u64,
-    server_time: u64,
-) -> Result<(), KernelError> {
+) -> Result<Arc<VerifiedDelegation>, KernelError> {
     // An earlier entry of another record type is not a delegation.
     let named = signed
         .decode_record()
         .map_err(|_| KernelError::from(DelegationError::Missing))?;
     let delegator = resolve(keys, &named.delegator, identity_position)?;
     let d = verify_delegation(signed, profile, &delegator)?;
-    require_valid(keys, &d.delegator, identity_position)?;
-    if action.actor != d.agent_public_key.key_id() {
+    Ok(Arc::new(VerifiedDelegation::new(d)))
+}
+
+/// Runs all server-time-independent checks for a delegated action against a
+/// cached [`VerifiedDelegation`]: delegator resolution and validity at
+/// `identity_position`, agent Key_ID matching, signed header binding, and
+/// agent signature verification using [`ParsedVerifyKey::verify_signature`]
+/// with [`VerifyScratch`].
+///
+/// Callers must still run [`crate::identity::delegation_covers`] against the
+/// exact `server_time` written into [`super::ServerEnvelope`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn preverify_cached_delegated_action(
+    header: &SignedHeader,
+    action: &ActionRecord,
+    delegation: &VerifiedDelegation,
+    payload: &[u8],
+    sig: &Signature,
+    keys: &dyn KeyResolver,
+    identity_position: u64,
+) -> Result<(), KernelError> {
+    let _delegator = resolve(keys, &delegation.delegator, identity_position)?;
+    require_valid(keys, &delegation.delegator, identity_position)?;
+    if action.actor != delegation.agent_key.key_id() {
         return Err(DelegationError::NotCovered {
             reason: "agent key",
         }
         .into());
     }
-    verify_payload(
-        DomainTag::ACTION,
-        profile,
-        &d.agent_public_key,
-        payload,
-        sig,
-    )?;
-    delegation_covers(&d, action, server_time)?;
+    check_header_binding(header, &delegation.agent_key, sig)?;
+    let mut scratch = VerifyScratch::new()?;
+    delegation
+        .agent_key
+        .verify_signature(&mut scratch, payload, sig)?;
     Ok(())
 }
