@@ -102,6 +102,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map(|path| tree_path::repo_names(repo.root(), ctx.work_dir(), path))
         .collect::<Result<_, _>>()?;
     let idx = open_index(&repo)?;
+    crate::git::import::warn_if_git_stale(&repo, &idx);
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
     let limit = args
         .count
@@ -498,6 +499,7 @@ impl<'a> Listing<'a> {
         }
 
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         if let Some(view) = &view {
             for (name, rev) in view.branches() {
@@ -510,6 +512,9 @@ impl<'a> Listing<'a> {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
+        for (name, rev) in self.mapping.remote_branches() {
+            remote_map.entry(rev).or_default().push(escape(&name));
+        }
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         let mut nodes = Vec::with_capacity(ordered.len());
@@ -518,8 +523,9 @@ impl<'a> Listing<'a> {
                 continue;
             };
             let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
+            let remotes = remote_map.get(id).map_or(&[][..], Vec::as_slice);
             let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
-            let row = self.revision_row_with_branches(id, change, branches, tags);
+            let row = self.revision_row_with_branches(id, change, branches, remotes, tags);
             let parents = effective_parents.get(id).map_or_else(Vec::new, |ps| {
                 ps.iter()
                     .filter(|p| displayed_set.contains(*p))
@@ -566,16 +572,17 @@ impl<'a> Listing<'a> {
     /// `<Change_ID prefix> <Revision prefix> <time> <signer>[ [tag]]  <description>`
     /// for a Revision.
     pub(crate) fn revision_row(&mut self, id: &ObjectId, change: &Change) -> String {
-        self.revision_row_with_branches(id, change, &[], &[])
+        self.revision_row_with_branches(id, change, &[], &[], &[])
     }
 
-    /// Formats a revision row with optional escaped branch and tag decorations
-    /// from `View::branches` and `View::tags`.
+    /// Formats a revision row with optional escaped branch, remote-tracking,
+    /// and tag decorations.
     fn revision_row_with_branches(
         &mut self,
         id: &ObjectId,
         change: &Change,
         branches: &[String],
+        remotes: &[String],
         tags: &[String],
     ) -> String {
         let (time, signer, tag) = self.revision_origin(id, change);
@@ -590,13 +597,18 @@ impl<'a> Listing<'a> {
         } else {
             format!(" [{}]", branches.join(", "))
         };
+        let remote_badge = if remotes.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", remotes.join(", "))
+        };
         let tag_badge = if tags.is_empty() {
             String::new()
         } else {
             format!(" [{}]", tags.join(", "))
         };
         let mut row = format!(
-            "{} {}{} {} {}{}{}{}",
+            "{} {}{} {} {}{}{}{}{}",
             prefix(&change.id.render(), CHANGE_PREFIX),
             hex_prefix(id.digest(), HEX_PREFIX),
             git,
@@ -604,6 +616,7 @@ impl<'a> Listing<'a> {
             signer,
             tag,
             branch_badge,
+            remote_badge,
             tag_badge,
         );
         if let Some(identity) = self.observed.get(id) {

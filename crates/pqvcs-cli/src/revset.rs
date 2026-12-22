@@ -22,7 +22,7 @@
 //! shortcut: prefixes read every created Revision's Change from the store on
 //! each call; add a Change_ID index to [`OpIndex`] if that shows in timings.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -50,10 +50,11 @@ pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliEr
         return Err(unknown());
     }
     let view = current_view(repo, idx)?;
+    let remotes = current_remote_branches(repo, idx)?;
     let mut remaining = expr;
     let mut steps: usize = 0;
     loop {
-        if let Some(base) = resolve_exact_base(view.as_ref(), remaining) {
+        if let Some(base) = resolve_exact_base(view.as_ref(), &remotes, remaining) {
             return walk_first_parents(repo, base, steps, expr);
         }
         if let Some(prefix) = remaining.strip_suffix('-') {
@@ -77,20 +78,37 @@ pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliEr
     }
 }
 
-/// Resolves `@`, `tag:<name>`, or an exact branch/tag name in `view`.
-/// When a branch and a tag share the same name, the branch takes precedence;
-/// `tag:<name>` always resolves from `view.tags()`.
-fn resolve_exact_base(view: Option<&View>, name: &str) -> Option<ObjectId> {
-    let view = view?;
-    if name == "@" {
-        return Some(view.working_copy.clone());
+/// Resolves `@`, `tag:<name>`, `remote:<name>`, `refs/remotes/<name>`, or an
+/// exact local branch, tag, or remote-tracking branch name.
+/// When a local branch collides with a tag or remote-tracking ref, the local
+/// branch takes precedence; `tag:<name>`, `remote:<name>`, and
+/// `refs/remotes/<name>` disambiguate explicitly.
+fn resolve_exact_base(
+    view: Option<&View>,
+    remotes: &BTreeMap<Vec<u8>, ObjectId>,
+    name: &str,
+) -> Option<ObjectId> {
+    if let Some(remote_name) = name
+        .strip_prefix("remote:")
+        .or_else(|| name.strip_prefix("refs/remotes/"))
+    {
+        return remotes.get(remote_name.as_bytes()).cloned();
     }
-    if let Some(tag_name) = name.strip_prefix("tag:") {
-        return view.tag(tag_name.as_bytes()).cloned();
+    if let Some(view) = view {
+        if name == "@" {
+            return Some(view.working_copy.clone());
+        }
+        if let Some(tag_name) = name.strip_prefix("tag:") {
+            return view.tag(tag_name.as_bytes()).cloned();
+        }
+        if let Some(rev) = view
+            .branch(name.as_bytes())
+            .or_else(|| view.tag(name.as_bytes()))
+        {
+            return Some(rev.clone());
+        }
     }
-    view.branch(name.as_bytes())
-        .or_else(|| view.tag(name.as_bytes()))
-        .cloned()
+    remotes.get(name.as_bytes()).cloned()
 }
 
 /// Strips a trailing `~N` offset with `N >= 1` (ASCII digits only).
@@ -219,6 +237,17 @@ fn current_view(repo: &Repo, idx: &OpIndex) -> Result<Option<View>, CliError> {
     Ok(Some(View::decode(&bytes).map_err(KernelError::from)?))
 }
 
+/// Remote-tracking refs from the latest `GitSyncRecord`, mapped to Revisions.
+fn current_remote_branches(
+    repo: &Repo,
+    idx: &OpIndex,
+) -> Result<BTreeMap<Vec<u8>, ObjectId>, CliError> {
+    if idx.git_syncs().is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    Ok(crate::git::mapping::load(repo, idx)?.remote_branches())
+}
+
 /// Metadata lookup used by revset predicates such as `author(...)`.
 pub trait RevsetContext {
     /// Text fields searched by `author(text)` for `id` (such as the verified
@@ -244,10 +273,12 @@ pub fn all_reachable(repo: &Repo, idx: &OpIndex) -> Result<HashSet<ObjectId>, Cl
     let Some(view) = current_view(repo, idx)? else {
         return Ok(HashSet::new());
     };
+    let remotes = current_remote_branches(repo, idx)?;
     let mut roots = Vec::with_capacity(
         view.branches()
             .len()
             .saturating_add(view.tags().len())
+            .saturating_add(remotes.len())
             .saturating_add(1),
     );
     roots.push(view.working_copy.clone());
@@ -255,6 +286,9 @@ pub fn all_reachable(repo: &Repo, idx: &OpIndex) -> Result<HashSet<ObjectId>, Cl
         roots.push(rev.clone());
     }
     for (_, rev) in view.tags() {
+        roots.push(rev.clone());
+    }
+    for rev in remotes.values() {
         roots.push(rev.clone());
     }
     ancestors_of(repo, roots)
@@ -295,7 +329,8 @@ pub fn resolve_set(
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let view = current_view(repo, idx)?;
-    let ast = parse_revset(expr, view.as_ref())?;
+    let remotes = current_remote_branches(repo, idx)?;
+    let ast = parse_revset(expr, view.as_ref(), &remotes)?;
     let mut eval = Evaluator {
         repo,
         idx,
@@ -317,7 +352,8 @@ pub fn resolve_log_set(
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let view = current_view(repo, idx)?;
-    let ast = parse_revset(expr, view.as_ref())?;
+    let remotes = current_remote_branches(repo, idx)?;
+    let ast = parse_revset(expr, view.as_ref(), &remotes)?;
     let effective = match ast {
         RevsetExpr::Symbol(sym) => RevsetExpr::Ancestors(Box::new(RevsetExpr::Symbol(sym))),
         other => other,
@@ -349,23 +385,28 @@ enum RevsetExpr {
     Diff(Box<RevsetExpr>, Box<RevsetExpr>),
 }
 
-/// Parses `input` into a [`RevsetExpr`], checking exact branch names in `view`
-/// before operator splitting.
-fn parse_revset(input: &str, view: Option<&View>) -> Result<RevsetExpr, CliError> {
+/// Parses `input` into a [`RevsetExpr`], checking exact branch and remote ref
+/// names before operator splitting.
+fn parse_revset(
+    input: &str,
+    view: Option<&View>,
+    remotes: &BTreeMap<Vec<u8>, ObjectId>,
+) -> Result<RevsetExpr, CliError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(CliError::InvalidRevset(
             "empty revset expression".to_owned(),
         ));
     }
-    // Exact branch name (or offset on an exact branch name) takes priority over
-    // operator ambiguity so branches containing `-`, `~`, `/`, `:` resolve cleanly.
-    if is_exact_branch_or_offset(view, trimmed) {
+    // Exact branch or remote ref name (or offset on one) takes priority over
+    // operator ambiguity so names containing `-`, `~`, `/`, `:` resolve cleanly.
+    if is_exact_ref_or_offset(view, remotes, trimmed) {
         return Ok(RevsetExpr::Symbol(trimmed.to_owned()));
     }
     let mut parser = Parser {
         rest: trimmed,
         view,
+        remotes,
     };
     let expr = parser.parse_union()?;
     parser.skip_ws();
@@ -378,15 +419,22 @@ fn parse_revset(input: &str, view: Option<&View>) -> Result<RevsetExpr, CliError
     Ok(expr)
 }
 
-/// Whether `word` is an exact branch name in `view` (or an exact branch name
-/// followed by `-` / `~N` parent offsets).
-fn is_exact_branch_or_offset(view: Option<&View>, word: &str) -> bool {
-    let Some(view) = view else {
-        return false;
-    };
+/// Whether `word` is an exact branch or remote-tracking ref name (or followed
+/// by `-` / `~N` parent offsets).
+fn is_exact_ref_or_offset(
+    view: Option<&View>,
+    remotes: &BTreeMap<Vec<u8>, ObjectId>,
+    word: &str,
+) -> bool {
     let mut remaining = word;
     loop {
-        if view.branch(remaining.as_bytes()).is_some() {
+        let is_branch = view.is_some_and(|v| v.branch(remaining.as_bytes()).is_some());
+        let is_remote = remotes.contains_key(remaining.as_bytes())
+            || remaining
+                .strip_prefix("remote:")
+                .or_else(|| remaining.strip_prefix("refs/remotes/"))
+                .is_some_and(|r| remotes.contains_key(r.as_bytes()));
+        if is_branch || is_remote {
             return true;
         }
         if let Some(prefix) = remaining.strip_suffix('-') {
@@ -410,6 +458,7 @@ fn is_exact_branch_or_offset(view: Option<&View>, word: &str) -> bool {
 struct Parser<'a> {
     rest: &'a str,
     view: Option<&'a View>,
+    remotes: &'a BTreeMap<Vec<u8>, ObjectId>,
 }
 
 impl<'a> Parser<'a> {
@@ -546,8 +595,8 @@ impl<'a> Parser<'a> {
             return self.parse_function(word);
         }
 
-        // Exact branch name (or branch + parent offset) wins before splitting on `~`.
-        if is_exact_branch_or_offset(self.view, word) {
+        // Exact branch or remote ref name (or + parent offset) wins before splitting on `~`.
+        if is_exact_ref_or_offset(self.view, self.remotes, word) {
             self.rest = after_word;
             return Ok(RevsetExpr::Symbol(word.to_owned()));
         }
@@ -1407,5 +1456,152 @@ mod backend_tests {
                 "expected InvalidRevset for {bad:?}, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn resolves_remote_tracking_refs_with_local_precedence_and_explicit_disambiguation() {
+        use pqvcs_kernel::git::{
+            GitCommitRecord, GitId, GitSyncRecord, HeadState, ObjectFormat, Origin,
+        };
+
+        let mut f = fixture();
+        init(&mut f);
+        let r0 = revision(&f.repo, ChangeId::random().unwrap(), None, b"r0");
+        let r_remote = revision(
+            &f.repo,
+            ChangeId::random().unwrap(),
+            Some(&r0),
+            b"remote main",
+        );
+        let r_local_collision = revision(
+            &f.repo,
+            ChangeId::random().unwrap(),
+            Some(&r0),
+            b"local collision",
+        );
+        let wc = revision(&f.repo, ChangeId::random().unwrap(), Some(&r_remote), b"wc");
+
+        for rev in [&r0, &r_remote, &r_local_collision] {
+            record(
+                &f.repo,
+                &mut f.idx,
+                &f.device,
+                op_type::SNAPSHOT,
+                &view(rev, None),
+                std::slice::from_ref(rev),
+                None,
+            )
+            .unwrap();
+        }
+        let v = View::new(
+            wc.clone(),
+            vec![
+                (b"main".to_vec(), r0.clone()),
+                (b"origin/clash".to_vec(), r_local_collision.clone()),
+            ],
+        )
+        .unwrap();
+        let remote_main_git = GitId::new(ObjectFormat::Sha1, &[0x11; 20]).unwrap();
+        let remote_clash_git = GitId::new(ObjectFormat::Sha1, &[0x22; 20]).unwrap();
+        let rec_main = f
+            .repo
+            .store()
+            .put(
+                &GitCommitRecord::new(
+                    remote_main_git.clone(),
+                    b"remote main".to_vec(),
+                    r_remote.clone(),
+                    Origin::Observed,
+                    Vec::new(),
+                )
+                .unwrap()
+                .encode()
+                .unwrap(),
+            )
+            .unwrap();
+        let rec_clash = f
+            .repo
+            .store()
+            .put(
+                &GitCommitRecord::new(
+                    remote_clash_git.clone(),
+                    b"remote clash".to_vec(),
+                    r_remote.clone(),
+                    Origin::Observed,
+                    Vec::new(),
+                )
+                .unwrap()
+                .encode()
+                .unwrap(),
+            )
+            .unwrap();
+        let sync = f
+            .repo
+            .store()
+            .put(
+                &GitSyncRecord::new(
+                    ObjectFormat::Sha1,
+                    HeadState::Attached(b"refs/heads/main".to_vec()),
+                    vec![
+                        (b"refs/remotes/origin/clash".to_vec(), remote_clash_git),
+                        (b"refs/remotes/origin/main".to_vec(), remote_main_git),
+                    ],
+                    vec![rec_main.clone(), rec_clash.clone()],
+                    Vec::new(),
+                )
+                .unwrap()
+                .encode()
+                .unwrap(),
+            )
+            .unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SNAPSHOT,
+            &v,
+            std::slice::from_ref(&wc),
+            None,
+        )
+        .unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::GIT_IMPORT,
+            &v,
+            &[sync],
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(resolve(&f.repo, &f.idx, "origin/main").unwrap(), r_remote);
+        assert_eq!(resolve(&f.repo, &f.idx, "origin/main~1").unwrap(), r0);
+        assert_eq!(
+            resolve(&f.repo, &f.idx, "remote:origin/main").unwrap(),
+            r_remote
+        );
+        assert_eq!(
+            resolve(&f.repo, &f.idx, "refs/remotes/origin/main").unwrap(),
+            r_remote
+        );
+
+        // Local branch wins on bare collision; explicit remote prefixes disambiguate.
+        assert_eq!(
+            resolve(&f.repo, &f.idx, "origin/clash").unwrap(),
+            r_local_collision
+        );
+        assert_eq!(
+            resolve(&f.repo, &f.idx, "remote:origin/clash").unwrap(),
+            r_remote
+        );
+        assert_eq!(
+            resolve(&f.repo, &f.idx, "refs/remotes/origin/clash").unwrap(),
+            r_remote
+        );
+
+        let mut ctx = NoAuthorContext;
+        let range = resolve_set(&f.repo, &f.idx, "origin/main..@", &mut ctx).unwrap();
+        assert_eq!(range, [wc].into_iter().collect());
     }
 }

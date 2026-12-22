@@ -1084,7 +1084,10 @@ fn plan_refs(
         .observed
         .refs
         .keys()
-        .filter(|name| !desired_refs.contains_key(*name))
+        .filter(|name| {
+            !desired_refs.contains_key(*name)
+                && !pqvcs_kernel::git::is_remote_tracking_ref_name(name)
+        })
         .cloned()
         .collect();
     let mut updates = Vec::new();
@@ -2363,6 +2366,79 @@ mod tests {
                 &scratch.git,
                 &get(&entries2, b"d.bin").id
             ));
+        }
+
+        #[test]
+        fn export_never_writes_or_deletes_remote_tracking_refs() {
+            let mut scratch = Scratch::new();
+            let t1 = tree(
+                &scratch.fixture.repo,
+                vec![entry(
+                    b"a.txt",
+                    EntryKind::File,
+                    blob(&scratch.fixture.repo, b"one\n"),
+                )],
+            );
+            let rev1 = scratch.revision(1, &t1, &[]);
+            let view1 = scratch.save(&rev1, &[(b"main", &rev1)]);
+            let report1 = scratch.plan();
+            scratch.remember_export(&view1, &report1);
+
+            // Simulate a remote-tracking ref present in Git and in the sync record.
+            let main_git = scratch.record_of(&report1.commits[0]).id;
+            let remote_ref = b"refs/remotes/origin/main".to_vec();
+            let hex_id = hex::encode(main_git.bytes());
+            scratch.git(&["update-ref", "refs/remotes/origin/main", &hex_id]);
+            let sync_with_remote = GitSyncRecord::new(
+                FORMAT,
+                HeadState::Attached(b"refs/heads/main".to_vec()),
+                vec![
+                    (b"refs/heads/main".to_vec(), main_git.clone()),
+                    (remote_ref.clone(), main_git.clone()),
+                ],
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap();
+            let sync_id = scratch
+                .fixture
+                .repo
+                .store()
+                .put(&sync_with_remote.encode().unwrap())
+                .unwrap();
+            record(
+                &scratch.fixture.repo,
+                &mut scratch.fixture.idx,
+                &scratch.fixture.device,
+                op_type::GIT_IMPORT,
+                &view1,
+                &[sync_id],
+                None,
+            )
+            .unwrap();
+
+            // Create a new local commit on main and plan export.
+            let t2 = tree(
+                &scratch.fixture.repo,
+                vec![entry(
+                    b"a.txt",
+                    EntryKind::File,
+                    blob(&scratch.fixture.repo, b"two\n"),
+                )],
+            );
+            let rev2 = scratch.revision(2, &t2, std::slice::from_ref(&rev1));
+            scratch.save(&rev2, &[(b"main", &rev2)]);
+            let report2 = scratch.plan();
+
+            // Export plan must NEVER contain any ref update or deletion under refs/remotes/.
+            assert!(
+                report2
+                    .updates
+                    .iter()
+                    .all(|u| !u.name.starts_with(b"refs/remotes/")),
+                "export unexpectedly targeted a remote-tracking ref: {:?}",
+                report2.updates
+            );
         }
     }
 }

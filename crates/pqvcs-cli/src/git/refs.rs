@@ -6,7 +6,7 @@ use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use pqvcs_kernel::git::{GitId, HeadState, ObjectFormat};
+use pqvcs_kernel::git::{is_remote_tracking_ref_name, GitId, HeadState, ObjectFormat};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::binary::Git;
@@ -169,13 +169,17 @@ fn is_parked_ref_name(name: &[u8]) -> bool {
     }
 }
 
-fn is_managed_ref_name(name: &[u8]) -> bool {
+fn is_writable_ref_name(name: &[u8]) -> bool {
     name.strip_prefix(b"refs/heads/")
         .is_some_and(|branch| !branch.is_empty())
         || name
             .strip_prefix(b"refs/tags/")
             .is_some_and(|tag| !tag.is_empty())
         || is_parked_ref_name(name)
+}
+
+fn is_managed_ref_name(name: &[u8]) -> bool {
+    is_writable_ref_name(name) || is_remote_tracking_ref_name(name)
 }
 
 type RefMaps = (BTreeMap<Vec<u8>, GitId>, BTreeMap<Vec<u8>, GitId>);
@@ -451,6 +455,10 @@ fn scan_loose_refs(
     }
     let parked = git_dir.join("refs").join("sor").join("parked");
     if scan_loose_dir(&parked, b"refs/sor/parked", format, refs, budget)? {
+        return Ok(true);
+    }
+    let remotes = git_dir.join("refs").join("remotes");
+    if scan_loose_dir(&remotes, b"refs/remotes", format, refs, budget)? {
         return Ok(true);
     }
     let tags = git_dir.join("refs").join("tags");
@@ -745,8 +753,20 @@ fn read_state_fallback(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<Git
     let end_of_options = OsStr::new("--");
     let heads = OsStr::new("refs/heads");
     let parked = OsStr::new("refs/sor/parked");
+    let remotes = OsStr::new("refs/remotes");
     let tags = OsStr::new("refs/tags");
-    let out = git.run(&[command, format, end_of_options, heads, parked, tags], &[])?;
+    let out = git.run(
+        &[
+            command,
+            format,
+            end_of_options,
+            heads,
+            parked,
+            remotes,
+            tags,
+        ],
+        &[],
+    )?;
     let (refs, raw_tag_oids) = parse_for_each_ref(&out, cfg.object_format)?;
     let head = read_head_fallback(git_dir, cfg, git, &refs)?;
     Ok(GitState {
@@ -780,7 +800,7 @@ pub fn read_state(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<GitState
 }
 
 fn valid_update_name(name: &[u8]) -> bool {
-    is_managed_ref_name(name) && valid_ref_name(name)
+    is_writable_ref_name(name) && valid_ref_name(name)
 }
 
 fn loose_ref_path(git_dir: &Path, name: &[u8]) -> Result<PathBuf, CliError> {
@@ -1500,9 +1520,10 @@ mod tests {
         let tag_obj = fixed_id(2);
         let commit = fixed_id(3);
         let packed = format!(
-            "# pack-refs with: peeled fully-peeled sorted\n{} refs/heads/topic\n{} refs/tags/tag\n^{}\n{} refs/remotes/origin/main\n",
+            "# pack-refs with: peeled fully-peeled sorted\n{} refs/heads/topic\n{} refs/tags/tag\n^{}\n{} refs/remotes/origin/main\n{} refs/notes/commits\n",
             hex::encode(branch.bytes()),
             hex::encode(tag_obj.bytes()),
+            hex::encode(commit.bytes()),
             hex::encode(commit.bytes()),
             hex::encode(commit.bytes()),
         );
@@ -1510,8 +1531,9 @@ mod tests {
         assert_eq!(ref_get(&refs, b"refs/heads/topic"), Some(&branch));
         assert_eq!(ref_get(&refs, b"refs/tags/tag"), Some(&commit));
         assert_eq!(ref_get(&raw_tag_oids, b"refs/tags/tag"), Some(&tag_obj));
-        assert_eq!(ref_get(&refs, b"refs/remotes/origin/main"), None);
-        assert_eq!(refs.len(), 2);
+        assert_eq!(ref_get(&refs, b"refs/remotes/origin/main"), Some(&commit));
+        assert_eq!(ref_get(&refs, b"refs/notes/commits"), None);
+        assert_eq!(refs.len(), 3);
     }
 
     #[test]

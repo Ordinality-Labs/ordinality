@@ -1,6 +1,6 @@
 //! The relation between Git commits and ord revisions.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitId, GitSyncRecord};
@@ -64,6 +64,23 @@ impl Mapping {
     /// The Git_Sync_Record of the most recent git import or export.
     pub fn sync_point(&self) -> Option<&GitSyncRecord> {
         self.sync_point.as_ref()
+    }
+
+    /// Remote-tracking refs from the most recent sync point that resolve to a
+    /// known Revision, keyed by `<remote>/<branch>` (without `refs/remotes/`).
+    pub fn remote_branches(&self) -> BTreeMap<Vec<u8>, ObjectId> {
+        let Some(sync) = &self.sync_point else {
+            return BTreeMap::new();
+        };
+        let mut out = BTreeMap::new();
+        for (name, git_id) in sync.refs() {
+            if let Some(short) = super::drift::remote_branch_for_ref(name) {
+                if let Some(revision) = self.revision_for_git(git_id) {
+                    out.insert(short, revision.clone());
+                }
+            }
+        }
+        out
     }
 }
 

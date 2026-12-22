@@ -1989,37 +1989,55 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
     if !super::colocate::is_colocated(repo) {
         return Ok(false);
     }
-    let mapping = super::mapping::load(repo, idx)?;
-    let effective_sync = mapping.sync_point();
-    if let Some(sync) = effective_sync {
-        if let Some(bridge) = super::colocate::read_config(repo)? {
-            if let Some(state) = fast_files_state(repo, bridge.object_format) {
-                if same_state(&state, sync) {
-                    return Ok(false);
-                }
-            }
+    let effective_sync = latest_sync_record(repo, idx)?;
+    if let Some(bridge) = super::colocate::read_config(repo)? {
+        if let Some(state) = fast_files_state(repo, bridge.object_format) {
+            return Ok(state_is_stale(&state, effective_sync.as_ref()));
         }
     }
     let git = match Git::find(repo.root()) {
         Ok(git) => git,
         Err(_) => return Ok(false),
     };
-    let cfg = match config::read(&git, repo) {
-        Ok(cfg) => cfg,
-        Err(CliError::GitOwnershipRefused(_)) => return Ok(false),
-        Err(error) => return Err(error),
+    let cfg = match config::read_cache_valid(repo) {
+        Some(cfg) => cfg,
+        None => match config::read_uncached(&git) {
+            Ok(cfg) => cfg,
+            Err(CliError::GitOwnershipRefused(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        },
     };
     let state = refs::read_state(git.git_dir(), &cfg, &git)?;
-    if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
-        return Ok(false);
+    Ok(state_is_stale(&state, effective_sync.as_ref()))
+}
+
+fn latest_sync_record(repo: &Repo, idx: &OpIndex) -> Result<Option<GitSyncRecord>, CliError> {
+    let Some(sync_id) = idx.git_syncs().last() else {
+        return Ok(None);
+    };
+    let bytes = repo.store().get(sync_id)?;
+    Ok(Some(
+        GitSyncRecord::decode(&bytes).map_err(KernelError::from)?,
+    ))
+}
+
+fn state_is_stale(state: &GitState, sync: Option<&GitSyncRecord>) -> bool {
+    if let Some(sync) = sync {
+        !same_state(state, sync)
+    } else {
+        !(state.refs.is_empty() && matches!(state.head, HeadState::Unborn(_)))
     }
-    if effective_sync.is_none()
-        && state.refs.is_empty()
-        && matches!(state.head, HeadState::Unborn(_))
-    {
-        return Ok(false);
+}
+
+/// Checks whether colocated `.git` `HEAD` or managed refs moved past the last
+/// recorded `GitSyncRecord` without mutating `.ord`/`.sor`, the working copy,
+/// or `.git`, and writes a warning to `stderr` when stale.
+pub(crate) fn warn_if_git_stale(repo: &Repo, idx: &OpIndex) {
+    if matches!(has_pending_import(repo, idx), Ok(true)) {
+        print_warning(
+            "colocated Git state has moved since the last sync; run 'ord git sync' to update",
+        );
     }
-    Ok(true)
 }
 
 fn import_impl(
