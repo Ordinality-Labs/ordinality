@@ -1,7 +1,5 @@
 //! Consolidated integration tests for `pqvcs-kernel`.
 
-#[path = "../common/mod.rs"]
-mod common;
 #[path = "../support/der.rs"]
 mod der;
 #[path = "../support/golden.rs"]
@@ -15,6 +13,7 @@ mod cases;
 mod fixtures;
 mod strategies;
 mod test_dir;
+mod test_root;
 mod vector_file;
 
 mod backend_golden_history;

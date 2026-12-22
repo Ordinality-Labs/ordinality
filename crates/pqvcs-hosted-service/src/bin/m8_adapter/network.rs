@@ -12,18 +12,18 @@ use pqvcs_hosted_service::admission::{
     ServiceAdmissionError, SignedRevisionInputs,
 };
 use pqvcs_hosted_service::ingress::{IdentityBoundNonceGuard, IngressError};
-use pqvcs_server_core::hosted_enrollment::{
-    EvidenceClass, HostedRepositoryIdentity, HostedScope as CoreScope,
-};
-use pqvcs_server_core::hosted_review::SharedExceptionQueue;
-use pqvcs_server_core::hosted_scope::{HostedCaller, HostedOperation, HostedScopeService};
-use pqvcs_server_core::hosted_terms::{
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_review::SharedExceptionQueue;
+use pqvcs_server_hosted::hosted_scope::{HostedCaller, HostedOperation, HostedScopeService};
+use pqvcs_server_ops::hosted_terms::{
     evaluate_external_admission, ExternalAdmissionContext, ExternalAdmissionError,
     ExternalApprovalV1, ExternalTermsV1, G1Signature, G2Disposition, RolloutAuthority,
     TenantConsent,
 };
-use pqvcs_server_core::operations_automation::OperationsBackoffPolicy;
-use pqvcs_server_core::time::TimeIntervalMs;
+use pqvcs_server_ops::operations_automation::OperationsBackoffPolicy;
+use pqvcs_wire::hosted_enrollment::{
+    EvidenceClass, HostedRepositoryIdentity, HostedScope as CoreScope,
+};
 use serde_json::{json, Value};
 
 use super::common::{

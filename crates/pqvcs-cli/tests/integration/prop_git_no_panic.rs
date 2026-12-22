@@ -33,8 +33,8 @@ use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload, SignedHeader, StoredRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::cli_verify::fixture;
-use crate::common::{checked_args, Rng, Sor};
+use crate::common::fixture;
+use crate::common::{checked_args, OrdHarness, Rng};
 use crate::git_common::{git, git_executable, init_git, isolate_git, test_git_shim};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
@@ -225,14 +225,14 @@ fn check_git_data_only(seed: u64, target: &'static str, input: &[u8], result: Cl
     );
 }
 
-fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
-    checked_args(git(sor, args), args)
+fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
+    checked_args(git(ord, args), args)
 }
 
-fn git_stdin(sor: &Sor, args: &[&str], input: &[u8]) -> Vec<u8> {
+fn git_stdin(ord: &OrdHarness, args: &[&str], input: &[u8]) -> Vec<u8> {
     let mut command = Command::new(git_executable());
-    command.current_dir(sor.work()).args(args);
-    isolate_git(&mut command, sor);
+    command.current_dir(ord.work()).args(args);
+    isolate_git(&mut command, ord);
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut child = command.spawn().unwrap();
     child.stdin.take().unwrap().write_all(input).unwrap();
@@ -240,15 +240,15 @@ fn git_stdin(sor: &Sor, args: &[&str], input: &[u8]) -> Vec<u8> {
     checked_args(output, args)
 }
 
-fn sor_output(sor: &Sor, args: &[&str]) -> Output {
-    let mut command = sor.command(args);
-    isolate_git(&mut command, sor);
+fn ord_output(ord: &OrdHarness, args: &[&str]) -> Output {
+    let mut command = ord.command(args);
+    isolate_git(&mut command, ord);
     command.env_remove("ORD_GIT");
     command.output().unwrap()
 }
 
-fn checked_sor(sor: &Sor, args: &[&str]) {
-    let output = sor_output(sor, args);
+fn checked_ord(ord: &OrdHarness, args: &[&str]) {
+    let output = ord_output(ord, args);
     assert!(
         output.status.success(),
         "ord {args:?} failed: {:?}\nstdout: {}\nstderr: {}",
@@ -280,7 +280,7 @@ fn fake_git() -> PathBuf {
 }
 
 struct Template {
-    sor: Sor,
+    ord: OrdHarness,
     commit_hex: String,
 }
 
@@ -295,21 +295,21 @@ fn copy_any(from: &Path, to: &Path) {
     }
 }
 
-fn instantiate(template: &Template, seed: u64) -> Sor {
-    let sor = Sor::new(&format!("git-no-panic-case-{seed}"));
-    fixture::copy_dir(&template.sor.work().join(".sor"), &sor.work().join(".sor"));
-    fixture::copy_dir(&template.sor.work().join(".git"), &sor.work().join(".git"));
-    fixture::copy_dir(&template.sor.key_dir(), &sor.key_dir());
-    fixture::copy_dir(&template.sor.sign_key_dir(), &sor.sign_key_dir());
-    for entry in fs::read_dir(template.sor.work()).unwrap() {
+fn instantiate(template: &Template, seed: u64) -> OrdHarness {
+    let ord = OrdHarness::new(&format!("git-no-panic-case-{seed}"));
+    fixture::copy_dir(&template.ord.work().join(".sor"), &ord.work().join(".sor"));
+    fixture::copy_dir(&template.ord.work().join(".git"), &ord.work().join(".git"));
+    fixture::copy_dir(&template.ord.key_dir(), &ord.key_dir());
+    fixture::copy_dir(&template.ord.sign_key_dir(), &ord.sign_key_dir());
+    for entry in fs::read_dir(template.ord.work()).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name();
         if name == ".sor" || name == ".git" {
             continue;
         }
-        copy_any(&entry.path(), &sor.work().join(name));
+        copy_any(&entry.path(), &ord.work().join(name));
     }
-    sor
+    ord
 }
 
 fn write_file(path: &Path, bytes: &[u8]) {
@@ -319,9 +319,9 @@ fn write_file(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();
 }
 
-fn write_loose_ref(sor: &Sor, hex: &str) {
+fn write_loose_ref(ord: &OrdHarness, hex: &str) {
     write_file(
-        &sor.work().join(".git/refs/heads/main"),
+        &ord.work().join(".git/refs/heads/main"),
         format!("{hex}\n").as_bytes(),
     );
 }
@@ -351,22 +351,22 @@ fn sync_objects(root: &Path) -> Vec<(ObjectId, Vec<u8>, Vec<ObjectId>)> {
 
 impl Template {
     fn build() -> Self {
-        let sor = Sor::new("git-no-panic-template");
-        init_git(&sor, "false");
-        checked_sor(&sor, &["init"]);
-        fs::write(sor.work().join("probe.txt"), b"template\n").unwrap();
-        git_ok(&sor, &["add", "probe.txt"]);
-        git_ok(&sor, &["commit", "-m", "template"]);
-        let commit_hex = String::from_utf8(git_ok(&sor, &["rev-parse", "HEAD"]))
+        let ord = OrdHarness::new("git-no-panic-template");
+        init_git(&ord, "false");
+        checked_ord(&ord, &["init"]);
+        fs::write(ord.work().join("probe.txt"), b"template\n").unwrap();
+        git_ok(&ord, &["add", "probe.txt"]);
+        git_ok(&ord, &["commit", "-m", "template"]);
+        let commit_hex = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
             .unwrap()
             .trim()
             .to_owned();
-        checked_sor(&sor, &["status"]);
+        checked_ord(&ord, &["status"]);
         assert!(
-            !sync_objects(&sor.work()).is_empty(),
+            !sync_objects(&ord.work()).is_empty(),
             "template did not record a Git import or export"
         );
-        Self { sor, commit_hex }
+        Self { ord, commit_hex }
     }
 }
 
@@ -408,14 +408,14 @@ fn direct_parsers(seed: u64) {
     });
 }
 
-fn fake_sor_output(
-    sor: &Sor,
+fn fake_ord_output(
+    ord: &OrdHarness,
     helper: &Path,
     config_payload: &Path,
     cat_file_payload: Option<&Path>,
 ) -> Output {
-    let mut command = sor.command(["status"]);
-    isolate_git(&mut command, sor);
+    let mut command = ord.command(["status"]);
+    isolate_git(&mut command, ord);
     command
         .env("ORD_GIT", helper)
         .env("FAKE_GIT_CONFIG_OUTPUT", config_payload);
@@ -426,64 +426,64 @@ fn fake_sor_output(
 }
 
 fn target_config_output(seed: u64, template: &Template, helper: &Path) {
-    let sor = instantiate(template, seed);
+    let ord = instantiate(template, seed);
     let input = input_for(seed, &valid_config_output());
-    let payload = sor.dir().join("config-output");
+    let payload = ord.dir().join("config-output");
     fs::write(&payload, &input).unwrap();
     // Keep even a completely valid configuration reading from continuing into
     // a long fake-Git export: the config parser runs before ref discovery.
-    fs::write(sor.work().join(".git/HEAD"), b"not a valid HEAD\n").unwrap();
-    let output = fake_sor_output(&sor, helper, &payload, None);
+    fs::write(ord.work().join(".git/HEAD"), b"not a valid HEAD\n").unwrap();
+    let output = fake_ord_output(&ord, helper, &payload, None);
     check_process(seed, "git config -z output", &input, &output);
 }
 
 fn target_cat_file_output(seed: u64, template: &Template, helper: &Path) {
-    let sor = instantiate(template, seed);
+    let ord = instantiate(template, seed);
     let mut rng = Rng::from_raw_seed(seed.wrapping_add(0xca7));
     let raw_id: Vec<u8> = (0..FORMAT.digest_len()).map(|_| rng.byte()).collect();
     let id_hex = hex_id(&raw_id);
-    write_loose_ref(&sor, &id_hex);
+    write_loose_ref(&ord, &id_hex);
     let empty_tree = git_object_id(FORMAT, GitObjectType::Tree, b"");
     let body = valid_commit_body(FORMAT, &hex_id(empty_tree.bytes()));
     let mut valid = format!("{id_hex} commit {}\n", body.len()).into_bytes();
     valid.extend_from_slice(&body);
     valid.push(b'\n');
     let input = input_for(seed, &valid);
-    let config_payload = sor.dir().join("config-output");
+    let config_payload = ord.dir().join("config-output");
     fs::write(&config_payload, valid_config_output()).unwrap();
-    let cat_payload = sor.dir().join("cat-file-output");
+    let cat_payload = ord.dir().join("cat-file-output");
     fs::write(&cat_payload, &input).unwrap();
-    let output = fake_sor_output(&sor, helper, &config_payload, Some(&cat_payload));
+    let output = fake_ord_output(&ord, helper, &config_payload, Some(&cat_payload));
     check_process(seed, "cat-file batch output", &input, &output);
 }
 
 fn target_head(seed: u64, template: &Template) {
-    let sor = instantiate(template, seed);
+    let ord = instantiate(template, seed);
     let input = input_for(seed, b"ref: refs/heads/main\n");
-    fs::write(sor.work().join(".git/HEAD"), &input).unwrap();
-    let output = sor_output(&sor, &["status"]);
+    fs::write(ord.work().join(".git/HEAD"), &input).unwrap();
+    let output = ord_output(&ord, &["status"]);
     check_process(seed, ".git/HEAD", &input, &output);
 }
 
 fn target_packed_refs(seed: u64, template: &Template) {
-    let sor = instantiate(template, seed);
+    let ord = instantiate(template, seed);
     let valid = format!(
         "# pack-refs with: peeled fully-peeled sorted\n{} refs/heads/main\n",
         template.commit_hex
     )
     .into_bytes();
     let input = input_for(seed, &valid);
-    fs::write(sor.work().join(".git/packed-refs"), &input).unwrap();
-    let output = sor_output(&sor, &["status"]);
+    fs::write(ord.work().join(".git/packed-refs"), &input).unwrap();
+    let output = ord_output(&ord, &["status"]);
     check_process(seed, ".git/packed-refs", &input, &output);
 }
 
 fn target_loose_ref(seed: u64, template: &Template) {
-    let sor = instantiate(template, seed);
+    let ord = instantiate(template, seed);
     let valid = format!("{}\n", template.commit_hex).into_bytes();
     let input = input_for(seed, &valid);
-    write_file(&sor.work().join(".git/refs/heads/main"), &input);
-    let output = sor_output(&sor, &["status"]);
+    write_file(&ord.work().join(".git/refs/heads/main"), &input);
+    let output = ord_output(&ord, &["status"]);
     check_process(seed, "loose ref", &input, &output);
 }
 
@@ -506,11 +506,11 @@ fn test_git_config() -> GitConfig {
 }
 
 fn target_attributes(seed: u64, template: &Template) {
-    let sor = instantiate(template, seed);
+    let ord = instantiate(template, seed);
     let valid = b"#root\n* text=auto eol=crlf\n[attr]binary -diff -merge -text\n".as_slice();
     let input = input_for(seed, valid);
-    write_file(&sor.work().join(".git/info/attributes"), &input);
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+    write_file(&ord.work().join(".git/info/attributes"), &input);
+    let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let blob = Blob {
         content: input.clone(),
     };
@@ -533,16 +533,16 @@ fn target_attributes(seed: u64, template: &Template) {
 }
 
 fn target_export_pending(seed: u64, template: &Template) {
-    let sor = instantiate(template, seed);
+    let ord = instantiate(template, seed);
     let input = input_for(seed, &valid_export_marker());
-    write_file(&sor.work().join(".sor/git/export-pending"), &input);
-    let output = sor_output(&sor, &["status"]);
+    write_file(&ord.work().join(".sor/git/export-pending"), &input);
+    let output = ord_output(&ord, &["status"]);
     check_process(seed, ".sor/git/export-pending", &input, &output);
 }
 
-fn git_write_object(sor: &Sor, kind: &str, body: &[u8]) -> String {
+fn git_write_object(ord: &OrdHarness, kind: &str, body: &[u8]) -> String {
     String::from_utf8(git_stdin(
-        sor,
+        ord,
         &["hash-object", "-w", "--literally", "-t", kind, "--stdin"],
         body,
     ))
@@ -551,8 +551,8 @@ fn git_write_object(sor: &Sor, kind: &str, body: &[u8]) -> String {
     .to_owned()
 }
 
-fn write_raw_loose_object(sor: &Sor, hex: &str, bytes: &[u8]) {
-    let path = sor
+fn write_raw_loose_object(ord: &OrdHarness, hex: &str, bytes: &[u8]) {
+    let path = ord
         .work()
         .join(".git/objects")
         .join(&hex[..2])
@@ -561,7 +561,7 @@ fn write_raw_loose_object(sor: &Sor, hex: &str, bytes: &[u8]) {
 }
 
 fn target_loose_object_import(seed: u64, template: &Template) {
-    let sor = instantiate(template, seed);
+    let ord = instantiate(template, seed);
     let mode = seed % 4;
     let input;
     match mode {
@@ -569,37 +569,37 @@ fn target_loose_object_import(seed: u64, template: &Template) {
             input = input_for(seed, b"");
             let id = git_object_id(FORMAT, GitObjectType::Blob, &input);
             let hex = hex_id(id.bytes());
-            write_raw_loose_object(&sor, &hex, &input);
-            write_loose_ref(&sor, &hex);
+            write_raw_loose_object(&ord, &hex, &input);
+            write_loose_ref(&ord, &hex);
         }
         1 => {
             let empty_tree = git_object_id(FORMAT, GitObjectType::Tree, b"");
             let valid = valid_commit_body(FORMAT, &hex_id(empty_tree.bytes()));
             input = input_for(seed, &valid);
-            let hex = git_write_object(&sor, "commit", &input);
-            write_loose_ref(&sor, &hex);
+            let hex = git_write_object(&ord, "commit", &input);
+            write_loose_ref(&ord, &hex);
         }
         2 => {
             let valid_tree = valid_tree_body(FORMAT);
             input = input_for(seed, &valid_tree);
-            let tree_hex = git_write_object(&sor, "tree", &input);
+            let tree_hex = git_write_object(&ord, "tree", &input);
             let commit = valid_commit_body(FORMAT, &tree_hex);
-            let commit_hex = git_write_object(&sor, "commit", &commit);
-            write_loose_ref(&sor, &commit_hex);
+            let commit_hex = git_write_object(&ord, "commit", &commit);
+            write_loose_ref(&ord, &commit_hex);
         }
         _ => {
             input = input_for(seed, b"ordinary blob bytes\n");
-            let blob_hex = git_write_object(&sor, "blob", &input);
+            let blob_hex = git_write_object(&ord, "blob", &input);
             let blob_raw = hex::decode(&blob_hex).unwrap();
             let mut tree = b"100644 file\0".to_vec();
             tree.extend_from_slice(&blob_raw);
-            let tree_hex = git_write_object(&sor, "tree", &tree);
+            let tree_hex = git_write_object(&ord, "tree", &tree);
             let commit = valid_commit_body(FORMAT, &tree_hex);
-            let commit_hex = git_write_object(&sor, "commit", &commit);
-            write_loose_ref(&sor, &commit_hex);
+            let commit_hex = git_write_object(&ord, "commit", &commit);
+            write_loose_ref(&ord, &commit_hex);
         }
     }
-    let output = sor_output(&sor, &["status"]);
+    let output = ord_output(&ord, &["status"]);
     check_process(seed, "loose Git object import", &input, &output);
 }
 
@@ -611,8 +611,8 @@ fn put_raw_object(repo: &Repo, bytes: &[u8]) -> ObjectId {
 }
 
 fn target_mapping_records(seed: u64, _template: &Template) {
-    let sor = Sor::new(&format!("git-no-panic-mapping-{seed}"));
-    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Strict).unwrap();
+    let ord = OrdHarness::new(&format!("git-no-panic-mapping-{seed}"));
+    let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Strict).unwrap();
     let tree_id = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
     let revision = repo
         .store()

@@ -12,7 +12,7 @@ use crate::spec_records::alg_name;
 
 use std::sync::Arc;
 
-use crate::common::TestRootSigner;
+use crate::test_root::TestRootSigner;
 use pqvcs_kernel::clock::FixedClock;
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, PublicKey, Signature};
 use pqvcs_kernel::encoding::Canonical;

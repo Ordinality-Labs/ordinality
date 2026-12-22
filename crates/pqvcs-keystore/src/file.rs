@@ -54,16 +54,16 @@ use zeroize::Zeroizing;
 use crate::error::KeyStoreError;
 
 /// Which half of a directory synchronization fails in a test.
-#[cfg(any(test, debug_assertions))]
+#[cfg(all(test, unix))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DirSyncFault {
+pub(crate) enum DirSyncFault {
     /// Opening the directory fails.
     Open,
     /// Flushing an opened directory fails.
     Flush,
 }
 
-#[cfg(any(test, debug_assertions))]
+#[cfg(all(test, unix))]
 mod dir_sync_faults {
     use super::DirSyncFault;
     use std::cell::RefCell;
@@ -79,7 +79,6 @@ mod dir_sync_faults {
         FAULTS.with(|faults| faults.borrow_mut().push_back((dir, fault)));
     }
 
-    #[cfg(unix)]
     pub(super) fn take(dir: &std::path::Path) -> Option<DirSyncFault> {
         FAULTS.with(|faults| {
             let mut faults = faults.borrow_mut();
@@ -89,12 +88,12 @@ mod dir_sync_faults {
     }
 }
 
-/// Test hook (debug/test builds only, never in a release build): the next
+/// Test hook (unit tests only, never in a production build): the next
 /// synchronization of exactly `dir` on this thread fails at the selected
 /// point. These are simulated operating-system failures in disposable
 /// fixtures, not physical power-loss evidence.
-#[cfg(any(test, debug_assertions))]
-pub fn fail_next_dir_sync_for_test(dir: impl Into<PathBuf>, fault: DirSyncFault) {
+#[cfg(all(test, unix))]
+pub(crate) fn fail_next_dir_sync_for_test(dir: impl Into<PathBuf>, fault: DirSyncFault) {
     dir_sync_faults::push(dir.into(), fault);
 }
 
@@ -159,19 +158,19 @@ impl KeyStore {
         }
     }
 
-    /// Test hook (unit tests only, never in a normal build): this store
+    /// Test hook (unit tests only, never in a production build): this store
     /// acts as if the filesystem had no hard links.
     #[cfg(test)]
-    pub fn without_hard_links(mut self) -> Self {
+    pub(crate) fn without_hard_links(mut self) -> Self {
         self.no_hard_links = true;
         self
     }
 
-    /// Test hook (unit tests only, never in a normal build): just before
+    /// Test hook (unit tests only, never in a production build): just before
     /// the fallback publish, another tool creates the entry holding `bytes`,
     /// as `pqvcs-sign keygen --out <entry>` would.
     #[cfg(test)]
-    pub fn with_rival_before_publish(mut self, bytes: &[u8]) -> Self {
+    pub(crate) fn with_rival_before_publish(mut self, bytes: &[u8]) -> Self {
         self.rival = Some(bytes.into());
         self
     }
@@ -409,12 +408,15 @@ impl KeyStore {
         }
     }
 
-    /// Test hook (unit tests only, never in a normal build): runs the
+    /// Test hook (unit tests only, never in a production build): runs the
     /// no-replace publish path on caller-supplied paths. `Ok(())` discards
     /// whether the entry was created or already existed; tests use it for
     /// failure mapping.
-    #[cfg(test)]
-    pub fn publish_no_replace_error_for_test(
+    #[cfg(all(
+        test,
+        any(target_os = "linux", target_os = "android", target_vendor = "apple")
+    ))]
+    pub(crate) fn publish_no_replace_error_for_test(
         &self,
         entry: &str,
         tmp: &Path,
@@ -441,10 +443,10 @@ fn unsupported_rename_error(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Unsupported
 }
 
-/// Test hook (unit tests only, never in a normal build): exposes the
+/// Test hook (unit tests only, never in a production build): exposes the
 /// unsupported-rename classifier so tests can pin the mapping.
 #[cfg(test)]
-pub fn unsupported_rename_error_for_test(error: &io::Error) -> bool {
+pub(crate) fn unsupported_rename_error_for_test(error: &io::Error) -> bool {
     unsupported_rename_error(error)
 }
 
@@ -789,9 +791,9 @@ pub fn nonce() -> u128 {
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        #[cfg(any(test, debug_assertions))]
+        #[cfg(test)]
         let fault = dir_sync_faults::take(dir);
-        #[cfg(any(test, debug_assertions))]
+        #[cfg(test)]
         if fault == Some(DirSyncFault::Open) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -799,7 +801,7 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
             ));
         }
         let dir_file = File::open(dir)?;
-        #[cfg(any(test, debug_assertions))]
+        #[cfg(test)]
         if fault == Some(DirSyncFault::Flush) {
             return Err(io::Error::other("injected directory flush failure"));
         }
@@ -851,631 +853,4 @@ fn check_private_unix(
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-    /// A private file of this user's under a fresh mode-0700 directory.
-    fn own_private_file(name: &str) -> (PathBuf, fs::Metadata) {
-        let dir = std::env::temp_dir().join(format!("pqks-owner-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        let path = dir.join("k");
-        drop(create_private(&path).unwrap());
-        let meta = fs::metadata(&path).unwrap();
-        (dir, meta)
-    }
-
-    #[test]
-    fn owner_check_uses_effective_uid() {
-        let (dir, meta) = own_private_file("euid");
-        let path = dir.join("k");
-        let euid = rustix::process::geteuid().as_raw();
-        assert_eq!(meta.uid(), euid);
-        check_private(&path, &meta).unwrap();
-        check_private_unix(&path, &meta, euid).unwrap();
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn owner_check_refuses_a_file_owned_by_another_user() {
-        let (dir, meta) = own_private_file("wrong");
-        let path = dir.join("k");
-        let other_uid = meta.uid().wrapping_add(1);
-        let r = check_private_unix(&path, &meta, other_uid);
-        assert!(
-            matches!(&r, Err(KeyStoreError::WrongOwner { path: p }) if *p == path),
-            "{r:?}"
-        );
-        let msg = r.unwrap_err().to_string();
-        assert!(!msg.contains("HOME"), "{msg}");
-        assert!(!msg.contains("home directory"), "{msg}");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn symlinked_key_file_is_refused() {
-        let (dir, _) = own_private_file("symlink-file");
-        let real = dir.join("k");
-        let link = dir.join("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-
-        let err = read_private_key_file(&link).unwrap_err();
-        assert!(
-            matches!(&err, KeyStoreError::Io { path: p, .. } if *p == link),
-            "{err:?}"
-        );
-        assert!(read_key_file(&link).is_err());
-
-        let store = KeyStore::file(&dir);
-        let load_err = store.load("link").unwrap_err();
-        assert!(
-            matches!(&load_err, KeyStoreError::Unreadable { entry, .. } if entry == "link"),
-            "{load_err:?}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn dangling_symlink_key_file_is_refused() {
-        let (dir, _) = own_private_file("dangling-symlink");
-        let link = dir.join("dangling");
-        std::os::unix::fs::symlink(dir.join("missing"), &link).unwrap();
-
-        let store = KeyStore::file(&dir);
-        let load_err = store.load("dangling").unwrap_err();
-        assert!(
-            matches!(&load_err, KeyStoreError::Unreadable { entry, .. } if entry == "dangling"),
-            "{load_err:?}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn symlinked_key_directory_is_refused() {
-        let base = std::env::temp_dir().join(format!("pqks-symlink-dir-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let real_dir = base.join("real");
-        let link_dir = base.join("link");
-        let real_store = KeyStore::file(&real_dir);
-        real_store.load_or_create("k", Profile::Strict).unwrap();
-        std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
-
-        let symlink_store = KeyStore::file(&link_dir);
-        let load_err = symlink_store.load("k").unwrap_err();
-        assert!(
-            matches!(&load_err, KeyStoreError::Io { path: p, .. } if *p == link_dir),
-            "{load_err:?}"
-        );
-        let create_err = symlink_store
-            .load_or_create("new-key", Profile::Strict)
-            .unwrap_err();
-        assert!(
-            matches!(&create_err, KeyStoreError::Io { path: p, .. } if *p == link_dir),
-            "{create_err:?}"
-        );
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn non_regular_key_files_are_refused() {
-        let (dir, _) = own_private_file("non-regular");
-        let subdir = dir.join("subdir");
-        fs::create_dir(&subdir).unwrap();
-        fs::set_permissions(&subdir, fs::Permissions::from_mode(0o700)).unwrap();
-
-        let dir_err = read_private_key_file(&subdir).unwrap_err();
-        assert!(
-            matches!(&dir_err, KeyStoreError::Io { path: p, source } if *p == subdir && source.kind() == io::ErrorKind::InvalidData),
-            "{dir_err:?}"
-        );
-
-        let store = KeyStore::file(&dir);
-        let store_dir_err = store.load("subdir").unwrap_err();
-        assert!(
-            matches!(&store_dir_err, KeyStoreError::Unreadable { entry, source } if entry == "subdir" && source.kind() == io::ErrorKind::InvalidData),
-            "{store_dir_err:?}"
-        );
-
-        let fifo = dir.join("pipe");
-        let status = std::process::Command::new("mkfifo")
-            .args(["-m", "600"])
-            .arg(&fifo)
-            .status();
-        if status.is_ok_and(|s| s.success()) {
-            let fifo_err = read_private_key_file(&fifo).unwrap_err();
-            assert!(
-                matches!(&fifo_err, KeyStoreError::Io { path: p, source } if *p == fifo && source.kind() == io::ErrorKind::InvalidData),
-                "{fifo_err:?}"
-            );
-            let store_fifo_err = store.load("pipe").unwrap_err();
-            assert!(
-                matches!(&store_fifo_err, KeyStoreError::Unreadable { entry, source } if entry == "pipe" && source.kind() == io::ErrorKind::InvalidData),
-                "{store_fifo_err:?}"
-            );
-        }
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
-
-#[cfg(test)]
-mod backend_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Barrier};
-
-    use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
-    use proptest::prelude::*;
-
-    struct TestDir(PathBuf);
-
-    impl TestDir {
-        fn new(name: &str) -> Self {
-            static COUNTER: AtomicU64 = AtomicU64::new(0);
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let p = std::env::temp_dir().join(format!(
-                "pqvcs-keystore-unit-{name}-{}-{n}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&p);
-            std::fs::create_dir_all(&p).unwrap();
-            Self(p)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[cfg(unix)]
-    fn set_mode(path: &Path, mode: u32) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-    }
-
-    const FALLBACK_PUBLISHES: bool = cfg!(any(
-        target_os = "linux",
-        target_os = "android",
-        target_vendor = "apple"
-    ));
-
-    fn sorted_names(dir: &Path) -> Vec<OsString> {
-        let mut names: Vec<OsString> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        names.sort();
-        names
-    }
-
-    #[derive(Debug, Clone, Copy)]
-    enum Call {
-        Load,
-        LoadOrCreate,
-    }
-
-    fn calls() -> impl Strategy<Value = Call> {
-        prop_oneof![Just(Call::Load), Just(Call::LoadOrCreate)]
-    }
-
-    fn profiles() -> impl Strategy<Value = Profile> {
-        prop_oneof![Just(Profile::Default), Just(Profile::Strict)]
-    }
-
-    fn entry_for(profile: Profile) -> &'static str {
-        device_entry_name(match profile {
-            Profile::Default => default_composite_algorithm(),
-            Profile::Strict => SigAlgorithm::MlDsa87,
-        })
-    }
-
-    type Outcome = (Call, Option<KeyId>, Option<Created>);
-
-    fn run_calls(store: &KeyStore, entry: &str, profile: Profile, calls: &[Call]) -> Vec<Outcome> {
-        calls
-            .iter()
-            .map(|call| match call {
-                Call::Load => {
-                    let key = store.load(entry).unwrap();
-                    (*call, key.map(|k| k.key_id()), None)
-                }
-                Call::LoadOrCreate => {
-                    let (key, created) = store.load_or_create(entry, profile).unwrap();
-                    (*call, Some(key.key_id()), Some(created))
-                }
-            })
-            .collect()
-    }
-
-    fn store_at(dir: &Path, no_hard_links: bool) -> KeyStore {
-        let store = KeyStore::file(dir);
-        if no_hard_links && FALLBACK_PUBLISHES {
-            store.without_hard_links()
-        } else {
-            store
-        }
-    }
-
-    #[test]
-    fn unsupported_rename_error_classifier_covers_only_the_unsupported_class() {
-        assert!(unsupported_rename_error_for_test(&io::Error::new(
-            io::ErrorKind::Unsupported,
-            "no no-replace rename"
-        )));
-        assert!(!unsupported_rename_error_for_test(&io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "permission denied"
-        )));
-        assert!(!unsupported_rename_error_for_test(&io::Error::new(
-            io::ErrorKind::NotFound,
-            "missing directory"
-        )));
-
-        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-        {
-            use rustix::io::Errno;
-
-            for errno in [Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS] {
-                assert!(
-                    unsupported_rename_error_for_test(&io::Error::from(errno)),
-                    "{errno:?}"
-                );
-            }
-            for errno in [
-                Errno::ACCESS,
-                Errno::PERM,
-                Errno::NOENT,
-                Errno::NOSPC,
-                Errno::ROFS,
-            ] {
-                assert!(
-                    !unsupported_rename_error_for_test(&io::Error::from(errno)),
-                    "{errno:?}"
-                );
-            }
-        }
-    }
-
-    /// A real no-replace rename failure that is not platform support becomes the
-    /// store's ordinary I/O error, not the "use another volume" error.
-    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-    #[test]
-    fn a_rename_failure_other_than_unsupported_maps_to_io() {
-        let t = TestDir::new("rename-io");
-        let dir = t.path().join("keys");
-        std::fs::create_dir(&dir).unwrap();
-        #[cfg(unix)]
-        set_mode(&dir, 0o700);
-        let store = KeyStore::file(&dir);
-        let tmp = dir.join("missing-tmp");
-        let path = store.path("device-key-strict");
-
-        let err = store
-            .publish_no_replace_error_for_test("device-key-strict", &tmp, &path)
-            .unwrap_err();
-        match err {
-            KeyStoreError::Io { path: p, source } => {
-                assert_eq!(p, path);
-                assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
-                assert!(!unsupported_rename_error_for_test(&source));
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(!path.exists());
-    }
-
-    /// Devin Review on PR #42, finding 1: the store never deletes or changes a
-    /// file it didn't make, such as a key saved by `pqvcs-sign keygen --out
-    /// <dir>/<entry>.lock`.
-    #[test]
-    fn the_fallback_leaves_a_file_named_like_a_lock_byte_for_byte() {
-        let t = TestDir::new("sidecar");
-        let dir = t.path().join("keys");
-        let other = t.path().join("other");
-        let entry = device_entry_name(default_composite_algorithm());
-        KeyStore::file(&other)
-            .load_or_create(entry, Profile::Default)
-            .unwrap();
-        let saved = std::fs::read(other.join(entry)).unwrap();
-        std::fs::create_dir_all(&dir).unwrap();
-        #[cfg(unix)]
-        set_mode(&dir, 0o700);
-        let sidecar = dir.join(format!("{entry}.lock"));
-        std::fs::write(&sidecar, &saved).unwrap();
-        #[cfg(unix)]
-        set_mode(&sidecar, 0o600);
-
-        let r = KeyStore::file(&dir)
-            .without_hard_links()
-            .load_or_create(entry, Profile::Default);
-        let mut expected = vec![OsString::from(format!("{entry}.lock"))];
-        if FALLBACK_PUBLISHES {
-            assert!(matches!(r, Ok((_, Created::New))), "{r:?}");
-            expected.insert(0, OsString::from(entry));
-        } else {
-            assert!(
-                matches!(r, Err(KeyStoreError::NoAtomicCreate { .. })),
-                "{r:?}"
-            );
-        }
-        assert_eq!(std::fs::read(&sidecar).unwrap(), saved);
-        assert_eq!(sorted_names(&dir), expected);
-    }
-
-    /// Devin Review on PR #42, finding 2: a key another tool creates at the entry
-    /// after this store found it absent, as `pqvcs-sign keygen --out <entry>`
-    /// can, is never replaced. The store loads it as a lost race, or, where no
-    /// no-replace rename exists, fails and leaves it as it was.
-    #[test]
-    fn the_fallback_keeps_a_key_created_just_before_its_publish() {
-        let t = TestDir::new("rival");
-        let dir = t.path().join("keys");
-        let other = t.path().join("other");
-        let entry = device_entry_name(default_composite_algorithm());
-        let (rival_key, _) = KeyStore::file(&other)
-            .load_or_create(entry, Profile::Default)
-            .unwrap();
-        let rival = std::fs::read(other.join(entry)).unwrap();
-
-        let r = KeyStore::file(&dir)
-            .without_hard_links()
-            .with_rival_before_publish(&rival)
-            .load_or_create(entry, Profile::Default);
-        if FALLBACK_PUBLISHES {
-            let (key, created) = r.unwrap();
-            assert_eq!(created, Created::Existing);
-            assert_eq!(key.key_id(), rival_key.key_id());
-        } else {
-            assert!(
-                matches!(r, Err(KeyStoreError::NoAtomicCreate { .. })),
-                "{r:?}"
-            );
-        }
-        assert_eq!(std::fs::read(dir.join(entry)).unwrap(), rival);
-        assert_eq!(sorted_names(&dir), vec![OsString::from(entry)]);
-    }
-
-    /// Where no no-replace rename exists, a store without hard links creates
-    /// nothing and says why.
-    #[test]
-    fn the_fallback_without_a_no_replace_rename_creates_nothing() {
-        if FALLBACK_PUBLISHES {
-            return;
-        }
-        let t = TestDir::new("norename");
-        let dir = t.path().join("keys");
-        let entry = device_entry_name(default_composite_algorithm());
-        let r = KeyStore::file(&dir)
-            .without_hard_links()
-            .load_or_create(entry, Profile::Default);
-        let e = r.unwrap_err();
-        assert!(matches!(e, KeyStoreError::NoAtomicCreate { .. }), "{e:?}");
-        assert!(e.to_string().contains("another volume"), "{e}");
-        assert_eq!(sorted_names(&dir), Vec::<OsString>::new());
-    }
-
-    /// A directory-open or directory-flush failure after a successful publish is
-    /// uncertain, and a retry reuses the key already published instead of
-    /// generating a replacement. Covers both the hard-link publish and the
-    /// no-replace rename fallback. The failures are simulated in disposable
-    /// directories; they are not physical power-loss evidence.
-    #[cfg(all(
-        unix,
-        any(target_os = "linux", target_os = "android", target_vendor = "apple")
-    ))]
-    #[test]
-    fn directory_sync_failure_after_publish_is_uncertain_and_retry_preserves_the_key() {
-        for hard_links in [true, false] {
-            for fault in [DirSyncFault::Open, DirSyncFault::Flush] {
-                let t = TestDir::new("publish-uncertain");
-                let dir = t.path().join(if hard_links { "link" } else { "rename" });
-                let store = KeyStore::file(&dir);
-                let store = if hard_links {
-                    store
-                } else {
-                    store.without_hard_links()
-                };
-                std::fs::create_dir(&dir).unwrap();
-                set_mode(&dir, 0o700);
-                fail_next_dir_sync_for_test(&dir, fault);
-
-                let err = store
-                    .load_or_create("device-key-strict", Profile::Strict)
-                    .unwrap_err();
-                match err {
-                    KeyStoreError::PublicationUncertain {
-                        entry,
-                        dir: reported,
-                        source,
-                    } => {
-                        assert_eq!(entry, "device-key-strict");
-                        assert_eq!(reported, dir);
-                        assert!(
-                            source.to_string().contains("injected directory"),
-                            "{source}"
-                        );
-                    }
-                    other => panic!("{other:?}"),
-                }
-                let path = store.path("device-key-strict");
-                let published = std::fs::read(&path).unwrap();
-
-                fail_next_dir_sync_for_test(&dir, fault);
-                let retry_err = store
-                    .load_or_create("device-key-strict", Profile::Strict)
-                    .unwrap_err();
-                assert!(
-                    matches!(retry_err, KeyStoreError::PublicationUncertain { .. }),
-                    "{retry_err:?}"
-                );
-
-                let (key, created) = store
-                    .load_or_create("device-key-strict", Profile::Strict)
-                    .unwrap();
-                assert_eq!(created, Created::Existing);
-                assert_eq!(std::fs::read(&path).unwrap(), published);
-                let (again, created) = store
-                    .load_or_create("device-key-strict", Profile::Strict)
-                    .unwrap();
-                assert_eq!(created, Created::Existing);
-                assert_eq!(again.key_id(), key.key_id());
-            }
-        }
-    }
-
-    /// The same injected directory failure before publication is an ordinary
-    /// clean failure: no key was generated or published, so a retry creates a new
-    /// key normally.
-    #[cfg(all(
-        unix,
-        any(target_os = "linux", target_os = "android", target_vendor = "apple")
-    ))]
-    #[test]
-    fn directory_sync_failure_before_publish_is_not_uncertain_publication() {
-        for fault in [DirSyncFault::Open, DirSyncFault::Flush] {
-            let t = TestDir::new("prepublish-sync-failure");
-            let dir = t.path().join("keys");
-            let store = KeyStore::file(&dir);
-            fail_next_dir_sync_for_test(t.path(), fault);
-
-            let err = store
-                .load_or_create("device-key-strict", Profile::Strict)
-                .unwrap_err();
-            assert!(matches!(err, KeyStoreError::Io { .. }), "{err:?}");
-            assert!(!store.path("device-key-strict").exists());
-
-            assert!(store.dir().is_dir());
-            fail_next_dir_sync_for_test(t.path(), fault);
-            let retry_err = store
-                .load_or_create("device-key-strict", Profile::Strict)
-                .unwrap_err();
-            assert!(
-                matches!(retry_err, KeyStoreError::Io { .. }),
-                "{retry_err:?}"
-            );
-            assert!(!store.path("device-key-strict").exists());
-
-            let (_, created) = store
-                .load_or_create("device-key-strict", Profile::Strict)
-                .unwrap();
-            assert_eq!(created, Created::New);
-        }
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-
-        // Feature: m2-local-daily-driver, Property 7: Stored keys are never replaced
-        #[test]
-        fn one_key_file_is_created_and_every_call_returns_its_key(
-            sequence in proptest::collection::vec((any::<bool>(), calls()), 1..8),
-            two_callers in any::<bool>(),
-            no_hard_links in any::<bool>(),
-            profile in profiles(),
-        ) {
-            let t = TestDir::new("seq");
-            let dir = t.path().join("keys");
-            let entry = entry_for(profile);
-            let (first, second): (Vec<_>, Vec<_>) = sequence
-                .iter()
-                .partition(|(b, _)| !two_callers || !*b);
-            let first: Vec<Call> = first.into_iter().map(|(_, c)| c).collect();
-            let second: Vec<Call> = second.into_iter().map(|(_, c)| c).collect();
-
-            let barrier = Arc::new(Barrier::new(2));
-            let spawn = |calls: Vec<Call>| {
-                let store = store_at(&dir, no_hard_links);
-                let barrier = Arc::clone(&barrier);
-                std::thread::spawn(move || {
-                    barrier.wait();
-                    run_calls(&store, entry, profile, &calls)
-                })
-            };
-            let a = spawn(first);
-            let b = spawn(second);
-            let runs = [a.join().unwrap(), b.join().unwrap()];
-
-            let any_create = sequence.iter().any(|(_, c)| matches!(c, Call::LoadOrCreate));
-            let created = runs
-                .iter()
-                .flatten()
-                .filter(|(_, _, c)| *c == Some(Created::New))
-                .count();
-            prop_assert_eq!(created, usize::from(any_create));
-            let ids: Vec<KeyId> = runs.iter().flatten().filter_map(|(_, id, _)| *id).collect();
-            prop_assert!(ids.iter().all(|id| *id == ids[0]), "{:?}", ids);
-            for run in &runs {
-                let mut seen = false;
-                for (_, id, _) in run {
-                    prop_assert!(!seen || id.is_some());
-                    seen |= id.is_some();
-                }
-            }
-            if any_create {
-                prop_assert_eq!(sorted_names(&dir), vec![OsString::from(entry)]);
-                let stored = KeyStore::file(&dir).load(entry).unwrap().unwrap();
-                prop_assert_eq!(stored.key_id(), ids[0]);
-            } else {
-                prop_assert!(ids.is_empty());
-                prop_assert!(!dir.exists());
-            }
-        }
-    }
-
-    // Feature: m2-local-daily-driver, Property 7: Stored keys are never replaced
-    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-    #[test]
-    fn concurrent_creators_without_hard_links_all_use_the_one_kept_key() {
-        use std::time::{Duration, Instant};
-        const CALLERS: usize = 8;
-        for round in 0..10 {
-            let t = TestDir::new("nolink");
-            let dir = t.path().join("keys");
-            let entry = entry_for(Profile::Default);
-            let barrier = Arc::new(Barrier::new(CALLERS));
-            let callers: Vec<_> = (0..CALLERS)
-                .map(|i| {
-                    let store = KeyStore::file(&dir).without_hard_links();
-                    let barrier = Arc::clone(&barrier);
-                    std::thread::spawn(move || {
-                        barrier.wait();
-                        if i % 2 == 0 {
-                            let (key, created) =
-                                store.load_or_create(entry, Profile::Default).unwrap();
-                            return (Some(key.key_id()), Some(created));
-                        }
-                        let deadline = Instant::now() + Duration::from_secs(60);
-                        loop {
-                            if let Some(key) = store.load(entry).unwrap() {
-                                return (Some(key.key_id()), None);
-                            }
-                            assert!(Instant::now() < deadline, "no key appeared");
-                        }
-                    })
-                })
-                .collect();
-            let results: Vec<_> = callers.into_iter().map(|c| c.join().unwrap()).collect();
-            let created = results
-                .iter()
-                .filter(|(_, c)| *c == Some(Created::New))
-                .count();
-            assert_eq!(created, 1, "round {round}: {results:?}");
-            let ids: Vec<KeyId> = results.iter().filter_map(|(id, _)| *id).collect();
-            assert!(ids.iter().all(|id| *id == ids[0]), "round {round}: {ids:?}");
-            assert_eq!(
-                sorted_names(&dir),
-                vec![OsString::from(entry)],
-                "round {round}"
-            );
-            let stored = KeyStore::file(&dir).load(entry).unwrap().unwrap();
-            assert_eq!(stored.key_id(), ids[0]);
-        }
-    }
-}
+mod tests;
