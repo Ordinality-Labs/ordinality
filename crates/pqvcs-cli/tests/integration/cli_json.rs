@@ -52,6 +52,9 @@ fn verify_json_has_the_stable_counts_schema() {
         assert!(text.contains(member), "missing {member}: {text}");
     }
     assert!(text.ends_with("}}\n"), "{text}");
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
+    assert!(!text.contains("object_counts"), "{text}");
+    assert!(!text.contains("delegator"), "{text}");
 }
 
 #[test]

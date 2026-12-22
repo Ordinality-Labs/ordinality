@@ -123,17 +123,20 @@ impl PathState {
     /// The Tree_Entry the Working_Copy_Change's Tree has for this path, or
     /// `None` for a Pending_Path that Checkout wanted removed.
     pub fn entry(&self) -> Option<Entry> {
+        self.entry_ref().map(|(kind, target)| Entry {
+            kind,
+            target: target.clone(),
+        })
+    }
+
+    /// Borrowed equivalent of [`Self::entry`]: returns the entry's kind and
+    /// target [`ObjectId`] without cloning.
+    pub fn entry_ref(&self) -> Option<(EntryKind, &ObjectId)> {
         match self {
-            Self::Normal(e) | Self::Unmaterialized { entry: e, .. } => Some(e.clone()),
-            Self::Pending { wanted, .. } => wanted.clone(),
-            Self::SymlinkAsFile { target } => Some(Entry {
-                kind: EntryKind::Symlink,
-                target: target.clone(),
-            }),
-            Self::ConflictWritten { conflict, .. } => Some(Entry {
-                kind: EntryKind::Conflict,
-                target: conflict.clone(),
-            }),
+            Self::Normal(e) | Self::Unmaterialized { entry: e, .. } => Some((e.kind, &e.target)),
+            Self::Pending { wanted, .. } => wanted.as_ref().map(|e| (e.kind, &e.target)),
+            Self::SymlinkAsFile { target } => Some((EntryKind::Symlink, target)),
+            Self::ConflictWritten { conflict, .. } => Some((EntryKind::Conflict, conflict)),
         }
     }
 
@@ -216,6 +219,8 @@ impl WcState {
 
     /// [`load_optional`](Self::load_optional) from an explicit file.
     pub(crate) fn load_from_optional(file: &Path) -> Result<Option<Self>, CliError> {
+        #[cfg(test)]
+        note_load();
         let bytes = match fs::read(file) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -245,7 +250,8 @@ impl WcState {
                 .map_err(|(path, source)| io_err(&path, source))?;
         let written = file.write_all(&bytes).and_then(|()| file.sync_all());
         drop(file);
-        let renamed = written.and_then(|()| fs::rename(&temp, &target));
+        let renamed =
+            written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
         if let Err(e) = renamed {
             // Best effort: the temporary file is ours and useless now.
             let _ = fs::remove_file(&temp);
@@ -308,13 +314,12 @@ impl Canonical for WcState {
     fn encode(&self) -> Result<Vec<u8>, KernelError> {
         let mut e = Encoder::new(Self::TAG);
         e.u64(self.written_ms);
-        let records: Vec<(&Vec<u8>, &WcRecord)> = self.records.iter().collect();
-        e.list(&records, |e, (path, rec)| {
+        e.list_iter(self.records.iter(), |e, (path, rec)| {
             e.bytes(path);
             e.u64(rec.state.code());
-            let entry = rec.state.entry();
-            e.u64(entry.as_ref().map_or(0, |en| en.kind.code()));
-            encode_opt_id(e, entry.as_ref().map(|en| &en.target));
+            let entry = rec.state.entry_ref();
+            e.u64(entry.map_or(0, |(kind, _)| kind.code()));
+            encode_opt_id(e, entry.map(|(_, target)| target));
             let disk = match &rec.state {
                 PathState::Pending { disk, .. } => Some(disk),
                 PathState::ConflictWritten { written, .. } => written.as_ref(),
@@ -417,6 +422,26 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
         path: path.to_path_buf(),
         source,
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static LOAD_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_load() {
+    LOAD_COUNT.with(|c| c.set(c.get() + 1));
+}
+
+#[cfg(test)]
+pub(crate) fn reset_load_count() {
+    LOAD_COUNT.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn load_count() -> usize {
+    LOAD_COUNT.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
@@ -739,6 +764,42 @@ mod tests {
         // A damaged file is an error, not an empty cache.
         fs::write(dir.0.join(FILE_NAME), b"pqvcs/wcstate/v1\0\x01").unwrap();
         assert!(WcState::load_from(&dir.0.join(FILE_NAME)).is_err());
+    }
+
+    #[test]
+    fn borrow_based_encode_matches_legacy_encoder_for_all_variants() {
+        let s = sample();
+        let legacy_encode = |state: &WcState| -> Vec<u8> {
+            let mut e = Encoder::new(WcState::TAG);
+            e.u64(state.written_ms);
+            let records: Vec<(&Vec<u8>, &WcRecord)> = state.records.iter().collect();
+            e.list(&records, |e, (path, rec)| {
+                e.bytes(path);
+                e.u64(rec.state.code());
+                let entry = rec.state.entry();
+                e.u64(entry.as_ref().map_or(0, |en| en.kind.code()));
+                encode_opt_id(e, entry.as_ref().map(|en| &en.target));
+                let disk = match &rec.state {
+                    PathState::Pending { disk, .. } => Some(disk),
+                    PathState::ConflictWritten { written, .. } => written.as_ref(),
+                    _ => None,
+                };
+                encode_opt_id(e, disk);
+                e.u64(rec.size);
+                e.u64(rec.mtime_ns);
+                match &rec.state {
+                    PathState::Unmaterialized { reason, .. }
+                    | PathState::Pending { reason, .. } => {
+                        e.bytes(reason);
+                    }
+                    _ => e.bytes(b""),
+                }
+            });
+            e.finish().unwrap()
+        };
+        assert_eq!(s.encode().unwrap(), legacy_encode(&s));
+        let empty = WcState::new(0);
+        assert_eq!(empty.encode().unwrap(), legacy_encode(&empty));
     }
 
     #[test]

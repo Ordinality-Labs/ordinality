@@ -20,11 +20,10 @@
 //! This command reads; it does not verify. A tampered Operation_Log can name
 //! a signer it was not signed by, and `ord verify` is what finds that.
 
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -36,7 +35,7 @@ use pqvcs_kernel::git::{parse_commit_body, GitSyncRecord, Origin};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::{op_type, DelegationRecord, LocalOperationRecord, StoredRecord};
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
@@ -52,16 +51,21 @@ use crate::ops::{IndexedOp, OpIndex};
 use crate::prefs::{LayeredPreferences, LogPlaceholder, LogTemplate, PrefKey, TemplateSegment};
 use crate::repo::{LockMode, Repo};
 use crate::revset::{self, DateBound, RevsetContext};
+use crate::term::{
+    format_timestamp, format_utc_time, print_direct, print_paged as term_print_paged,
+    shortest_unique_prefixes, Presentation, Style, MIN_UNIQUE_PREFIX,
+};
 use crate::wc::state::Entry;
 use crate::wc::tree::{self, EmptyDirs};
 
-/// Hex digits of a Revision, Op_ID or Key_ID prefix. Longer than the shortest
-/// prefix `ord` accepts (Requirements 11.6, 12.3), so a shown prefix resolves.
-pub(crate) const HEX_PREFIX: usize = 12;
-/// Letters of a Change_ID prefix (at least 4 are accepted; Requirement 11.6).
-pub(crate) const CHANGE_PREFIX: usize = 8;
-/// Hex digits of a Run_ID prefix.
-pub(crate) const RUN_PREFIX: usize = 8;
+mod topo;
+
+use topo::{
+    find_effective_parents, find_effective_parents_within_explored, make_topo_key,
+    topo_sort_revisions, TopoKey,
+};
+
+pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 /// Largest Delegation file read. A composite Delegation is about 6 KB.
 const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 /// Largest blob read for line-level `--stat` diffing before reporting `Bin`.
@@ -155,7 +159,8 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         .transpose()?;
     let idx = open_index(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
-    let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
+    let mut listing =
+        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -168,7 +173,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             until_ms,
             reverse: args.reverse,
         };
-        listing.operations(&query)
+        listing.operations(&query)?
     } else {
         let configured_revset = prefs
             .configured_get(&PrefKey::LogDefaultRevset)
@@ -202,7 +207,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         };
         listing.revisions(&query)?
     };
-    print(&text)
+    print_paged(&text, ctx)
 }
 
 struct RevisionQuery<'a> {
@@ -270,6 +275,14 @@ pub(crate) fn type_name(t: u64) -> String {
     .to_owned()
 }
 
+/// Escaped branch, remote-tracking, and tag badges attached to a revision row.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct RowDecorations<'a> {
+    pub(crate) branches: &'a [String],
+    pub(crate) remotes: &'a [String],
+    pub(crate) tags: &'a [String],
+}
+
 /// The first `n` characters of `s`, all of it when it is shorter. `s` is
 /// ASCII (hex or Change_ID letters).
 pub(crate) fn prefix(s: &str, n: usize) -> &str {
@@ -315,16 +328,16 @@ pub(crate) fn warn_unreadable_key(repo: &Repo) -> Option<KeyId> {
     }
 }
 
-/// Writes `text` to standard output. A closed pipe (`ord log | head`) ends
-/// the output quietly.
+/// Writes `text` directly to standard output. A closed pipe (`ord log | head`)
+/// ends the output quietly.
 pub(crate) fn print(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
-            Err(io_err(PathBuf::from("standard output"), e))
-        }
-        _ => Ok(()),
-    }
+    print_direct(text)
+}
+
+/// Writes `text` through a pager when enabled by `ctx.presentation()`, falling
+/// back cleanly to direct standard output.
+pub(crate) fn print_paged(text: &str, ctx: &RunContext) -> Result<(), CliError> {
+    term_print_paged(text, ctx.presentation())
 }
 
 pub(crate) fn io_err(path: PathBuf, source: io::Error) -> CliError {
@@ -349,18 +362,7 @@ struct GitOperationInfo {
     refs_since_previous_sync: Vec<Vec<u8>>,
 }
 
-/// A repository opened for listing: the replayed Operation_Log, plus what
-/// the index doesn't keep (each Operation's time, Delegation and outputs).
-pub(crate) struct Listing<'a> {
-    repo: &'a Repo,
-    idx: &'a OpIndex,
-    /// This computer's Device_Key, when it has one.
-    you: Option<KeyId>,
-    /// Per Operation position: its client time, Delegation's Entry_ID and outputs.
-    details: Vec<OperationDetails>,
-    /// Workload IDs by Run_ID, `None` when the run's Delegation can't vouch
-    /// for one.
-    workloads: HashMap<Vec<u8>, Option<Vec<u8>>>,
+struct GitMetadata {
     /// The Git correspondence reconstructed from all Git sync Operations.
     mapping: Mapping,
     /// Git author and committer claims for Git_Observed_Revisions.
@@ -369,13 +371,69 @@ pub(crate) struct Listing<'a> {
     git_operations: HashMap<usize, GitOperationInfo>,
 }
 
-impl<'a> Listing<'a> {
+/// A repository opened for listing: the replayed Operation_Log, plus what
+/// the index doesn't keep (each Operation's time, Delegation and outputs).
+pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
+    repo: &'a Repo,
+    store: &'a S,
+    idx: &'a OpIndex,
+    /// This computer's Device_Key, when it has one.
+    you: Option<KeyId>,
+    /// Per Operation position: its client time, Delegation's Entry_ID and outputs.
+    details: Vec<OperationDetails>,
+    /// Workload IDs by Run_ID, `None` when the run's Delegation can't vouch
+    /// for one.
+    workloads: HashMap<Vec<u8>, Option<Vec<u8>>>,
+    /// Lazily loaded Git correspondence, observed identities, and sync op info.
+    git: Option<GitMetadata>,
+    /// Terminal presentation settings (color, pager, timestamp format).
+    presentation: Presentation,
+    /// Reference timestamp in milliseconds since Unix epoch for relative times.
+    now_ms: u64,
+}
+
+impl<'a> Listing<'a, FsStore> {
     /// Reads each Operation's time and Delegation from the index's replay;
-    /// `find_you` supplies the Device_Key's Key_ID.
+    /// `find_you` supplies the Device_Key's Key_ID. Uses plain UTC presentation.
     pub(crate) fn open(
         repo: &'a Repo,
         idx: &'a OpIndex,
         find_you: impl FnOnce(&Repo) -> Option<KeyId>,
+    ) -> Result<Self, CliError> {
+        Self::open_with_store(repo, repo.store(), idx, find_you)
+    }
+
+    /// Reads each Operation's time and Delegation from the index's replay with
+    /// explicit terminal presentation settings.
+    pub(crate) fn open_with_presentation(
+        repo: &'a Repo,
+        idx: &'a OpIndex,
+        find_you: impl FnOnce(&Repo) -> Option<KeyId>,
+        presentation: Presentation,
+    ) -> Result<Self, CliError> {
+        Self::open_with_store_and_presentation(repo, repo.store(), idx, find_you, presentation)
+    }
+}
+
+impl<'a, S: ObjectStore> Listing<'a, S> {
+    /// Opens a listing backed by `store` without eagerly reading Git objects.
+    pub(crate) fn open_with_store(
+        repo: &'a Repo,
+        store: &'a S,
+        idx: &'a OpIndex,
+        find_you: impl FnOnce(&Repo) -> Option<KeyId>,
+    ) -> Result<Self, CliError> {
+        Self::open_with_store_and_presentation(repo, store, idx, find_you, Presentation::plain())
+    }
+
+    /// Opens a listing backed by `store` with explicit terminal presentation
+    /// settings without eagerly reading Git objects.
+    pub(crate) fn open_with_store_and_presentation(
+        repo: &'a Repo,
+        store: &'a S,
+        idx: &'a OpIndex,
+        find_you: impl FnOnce(&Repo) -> Option<KeyId>,
+        presentation: Presentation,
     ) -> Result<Self, CliError> {
         let mut details = Vec::with_capacity(idx.records().len());
         for (position, stored) in idx.records().iter().enumerate() {
@@ -396,60 +454,34 @@ impl<'a> Listing<'a> {
                 delegation,
             });
         }
-        let git_op_positions: Vec<usize> = idx
-            .ops()
-            .iter()
-            .filter(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
-            .map(|op| op.position)
-            .collect();
-        if git_op_positions.len() != idx.git_syncs().len() {
-            return Err(CliError::GitData(
-                "git sync operation has no Git_Sync_Record output",
-            ));
-        }
-        let mut observed = HashMap::new();
-        let mut git_operations = HashMap::new();
-        let mapping = mapping::load_single_pass(
-            repo,
-            idx,
-            |sync_index, previous, sync| {
-                let position = *git_op_positions.get(sync_index).ok_or(CliError::GitData(
-                    "git sync operation has no Git_Sync_Record output",
-                ))?;
-                git_operations.insert(
-                    position,
-                    GitOperationInfo {
-                        commits: sync.commits.len(),
-                        refs_since_previous_sync: changed_git_refs(previous, sync),
-                    },
-                );
-                Ok(())
-            },
-            |sync, _commit_id, commit| {
-                if commit.origin != Origin::Observed {
-                    return Ok(());
-                }
-                let parsed =
-                    parse_commit_body(sync.format, &commit.body).map_err(KernelError::from)?;
-                observed
-                    .entry(commit.revision.clone())
-                    .or_insert(ObservedIdentity {
-                        author: parsed.author.to_vec(),
-                        committer: parsed.committer.to_vec(),
-                    });
-                Ok(())
-            },
-        )?;
         Ok(Self {
             repo,
+            store,
             idx,
             you: find_you(repo),
             details,
             workloads: HashMap::new(),
-            mapping,
-            observed,
-            git_operations,
+            git: None,
+            presentation,
+            now_ms: SystemClock.now(),
         })
+    }
+
+    /// The resolved terminal presentation settings for this listing.
+    pub(crate) fn presentation(&self) -> Presentation {
+        self.presentation
+    }
+
+    /// Loads Git mapping, observed identities, and operation summaries once in
+    /// a single pass over recorded Git sync operations.
+    fn ensure_git_metadata(&mut self) -> Result<&GitMetadata, CliError> {
+        if self.git.is_none() {
+            let loaded = load_git_metadata(self.repo, self.store, self.idx)?;
+            self.git = Some(loaded);
+        }
+        self.git
+            .as_ref()
+            .ok_or(CliError::GitData("git metadata not loaded"))
     }
 
     /// Revisions matching `query` in deterministic topological DAG order,
@@ -457,18 +489,33 @@ impl<'a> Listing<'a> {
     /// `--no-graph`.
     fn revisions(&mut self, query: &RevisionQuery<'_>) -> Result<String, CliError> {
         let view = self.view()?;
+        if query.revision.is_none() && query.limit < usize::MAX {
+            if query.limit == 0 {
+                return Ok(String::new());
+            }
+            let Some(view) = view else {
+                return Ok(String::new());
+            };
+            return self.revisions_bounded(&view, query);
+        }
+
+        let (repo, store, idx) = (self.repo, self.store, self.idx);
+        let mut changes: HashMap<ObjectId, Change> = HashMap::new();
         let mut selected = if query.all {
-            let mut set = revset::all_reachable(self.repo, self.idx)?;
+            let mut set = revset::all_reachable_cached(repo, store, idx, &mut changes)?;
             if let Some(expr) = query.revision {
-                let extra = revset::resolve_log_set(self.repo, self.idx, expr, self)?;
+                let extra =
+                    revset::resolve_log_set_cached(repo, store, idx, expr, self, &mut changes)?;
                 set.extend(extra);
             }
             set
         } else if let Some(expr) = query.revision {
-            revset::resolve_log_set(self.repo, self.idx, expr, self)?
+            revset::resolve_log_set_cached(repo, store, idx, expr, self, &mut changes)?
         } else {
             match &view {
-                Some(view) => revset::ancestors_of(self.repo, [view.working_copy.clone()])?,
+                Some(view) => {
+                    revset::ancestors_of_cached(store, [view.working_copy.clone()], &mut changes)?
+                }
                 None => return Ok(String::new()),
             }
         };
@@ -477,10 +524,8 @@ impl<'a> Listing<'a> {
             return Ok(String::new());
         }
 
-        let mut changes: HashMap<ObjectId, Change> = HashMap::with_capacity(selected.len());
         for id in &selected {
-            let change = self.change(id)?;
-            changes.insert(id.clone(), change);
+            ensure_change_cached(self.store, id, &mut changes)?;
         }
 
         if let Some(grep) = query.grep {
@@ -519,40 +564,14 @@ impl<'a> Listing<'a> {
             let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
             let mut kept = HashSet::with_capacity(selected.len());
             for id in &selected {
-                let Some((tree, parents)) = changes
-                    .get(id)
-                    .map(|change| (change.tree.clone(), change.parents.clone()))
-                else {
-                    continue;
-                };
-                let here = cached_lookup_paths(self.repo, &tree, query.paths, &mut path_cache)?;
-                let changed = if parents.is_empty() {
-                    here.iter().any(Option::is_some)
-                } else {
-                    let mut differs_from_all = true;
-                    for parent_id in &parents {
-                        let parent_tree = if let Some(p) = changes.get(parent_id) {
-                            p.tree.clone()
-                        } else {
-                            let p = self.change(parent_id)?;
-                            let tree = p.tree.clone();
-                            changes.insert(parent_id.clone(), p);
-                            tree
-                        };
-                        let before = cached_lookup_paths(
-                            self.repo,
-                            &parent_tree,
-                            query.paths,
-                            &mut path_cache,
-                        )?;
-                        if !here.iter().zip(&before).any(|(h, b)| h != b) {
-                            differs_from_all = false;
-                            break;
-                        }
-                    }
-                    differs_from_all
-                };
-                if changed {
+                if matches_paths(
+                    self.repo,
+                    self.store,
+                    id,
+                    query.paths,
+                    &mut changes,
+                    &mut path_cache,
+                )? {
                     kept.insert(id.clone());
                 }
             }
@@ -568,7 +587,7 @@ impl<'a> Listing<'a> {
         let mut effective_parents: HashMap<ObjectId, Vec<ObjectId>> =
             HashMap::with_capacity(selected.len());
         for id in &selected {
-            let parents = find_effective_parents(self.repo, id, &selected, &mut changes)?;
+            let parents = find_effective_parents(self.store, id, &selected, &mut changes)?;
             effective_parents.insert(id.clone(), parents);
         }
 
@@ -585,18 +604,182 @@ impl<'a> Listing<'a> {
             ordered.reverse();
         }
 
+        self.render_revisions(
+            &ordered,
+            &effective_parents,
+            &mut changes,
+            view.as_ref(),
+            query,
+        )
+    }
+
+    /// Streams bounded root-based queries (`@` or `--all`) via a max-heap
+    /// frontier ordered by [`TopoKey`], decoding each visited `Change` once
+    /// and stopping once `query.limit` matching revisions are collected.
+    fn revisions_bounded(
+        &mut self,
+        view: &View,
+        query: &RevisionQuery<'_>,
+    ) -> Result<String, CliError> {
+        let mut roots = Vec::with_capacity(if query.all {
+            view.branches()
+                .len()
+                .saturating_add(view.tags().len())
+                .saturating_add(1)
+        } else {
+            1
+        });
+        roots.push(view.working_copy.clone());
+        if query.all {
+            for (_, rev) in view.branches() {
+                roots.push(rev.clone());
+            }
+            for (_, rev) in view.tags() {
+                roots.push(rev.clone());
+            }
+            for (_, rev) in self.ensure_git_metadata()?.mapping.remote_branches() {
+                roots.push(rev);
+            }
+        }
+
+        let grep_needle = query.grep.map(str::to_lowercase);
+        let author_needle = query.author.map(str::to_lowercase);
+        let mut changes: HashMap<ObjectId, Change> = HashMap::new();
+        let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
+        let mut discovered: HashSet<ObjectId> = HashSet::new();
+        let mut expanded: HashSet<ObjectId> = HashSet::new();
+        let mut heap: BinaryHeap<TopoKey> = BinaryHeap::new();
+
+        for root in roots {
+            if discovered.insert(root.clone()) {
+                ensure_change_cached(self.store, &root, &mut changes)?;
+                heap.push(make_topo_key(
+                    &root,
+                    &changes,
+                    self.idx,
+                    Some(&view.working_copy),
+                ));
+            }
+        }
+
+        let mut matched: Vec<ObjectId> = Vec::with_capacity(query.limit.min(64));
+        while matched.len() < query.limit {
+            let Some(key) = heap.pop() else {
+                break;
+            };
+            let id = key.id;
+
+            let mut keep = true;
+            if let Some(needle) = &grep_needle {
+                keep = changes.get(&id).is_some_and(|change| {
+                    escape(&change.description).to_lowercase().contains(needle)
+                });
+            }
+            if keep {
+                if let Some(needle) = &author_needle {
+                    let fields = self.author_fields(&id)?;
+                    keep = fields
+                        .iter()
+                        .any(|field| field.to_lowercase().contains(needle));
+                }
+            }
+            if keep {
+                if let Some(since) = query.since_ms {
+                    keep = changes.get(&id).is_some_and(|change| change.time >= since);
+                }
+            }
+            if keep {
+                if let Some(until) = query.until_ms {
+                    keep = changes.get(&id).is_some_and(|change| change.time <= until);
+                }
+            }
+            if keep && !query.paths.is_empty() {
+                keep = matches_paths(
+                    self.repo,
+                    self.store,
+                    &id,
+                    query.paths,
+                    &mut changes,
+                    &mut path_cache,
+                )?;
+            }
+            if keep {
+                matched.push(id.clone());
+            }
+
+            if matched.len() < query.limit {
+                expanded.insert(id.clone());
+                let parents = changes
+                    .get(&id)
+                    .map_or_else(Vec::new, |c| c.parents.clone());
+                for parent in parents {
+                    if discovered.insert(parent.clone()) {
+                        ensure_change_cached(self.store, &parent, &mut changes)?;
+                        heap.push(make_topo_key(
+                            &parent,
+                            &changes,
+                            self.idx,
+                            Some(&view.working_copy),
+                        ));
+                    }
+                }
+            }
+        }
+
+        if matched.is_empty() {
+            return Ok(String::new());
+        }
+
+        let selected: HashSet<ObjectId> = matched.into_iter().collect();
+        let mut effective_parents: HashMap<ObjectId, Vec<ObjectId>> =
+            HashMap::with_capacity(selected.len());
+        for id in &selected {
+            let parents =
+                find_effective_parents_within_explored(id, &selected, &expanded, &changes);
+            effective_parents.insert(id.clone(), parents);
+        }
+
+        let mut ordered = topo_sort_revisions(
+            &selected,
+            &effective_parents,
+            &changes,
+            self.idx,
+            Some(&view.working_copy),
+        );
+        if query.reverse {
+            ordered.reverse();
+        }
+        self.render_revisions(
+            &ordered,
+            &effective_parents,
+            &mut changes,
+            Some(view),
+            query,
+        )
+    }
+
+    /// Formats `ordered` revisions either as flat `--no-graph` rows or as an
+    /// ASCII DAG graph.
+    fn render_revisions(
+        &mut self,
+        ordered: &[ObjectId],
+        effective_parents: &HashMap<ObjectId, Vec<ObjectId>>,
+        changes: &mut HashMap<ObjectId, Change>,
+        view: Option<&View>,
+        query: &RevisionQuery<'_>,
+    ) -> Result<String, CliError> {
         let want_details = query.stat || query.name_status;
         let mut flat_cache: HashMap<ObjectId, BTreeMap<Vec<u8>, Entry>> = HashMap::new();
         let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         if want_details {
-            for id in &ordered {
+            for id in ordered {
                 let Some(change) = changes.get(id).cloned() else {
                     continue;
                 };
                 let details = revision_file_details(
                     self.repo,
                     &change,
-                    &mut changes,
+                    changes,
                     &mut flat_cache,
                     query.name_status,
                     query.stat,
@@ -605,10 +788,29 @@ impl<'a> Listing<'a> {
             }
         }
 
+        let change_id_strings: HashMap<&ObjectId, String> = ordered
+            .iter()
+            .filter_map(|id| changes.get(id).map(|c| (id, c.id.render())))
+            .collect();
+        let rev_hex_strings: HashMap<&ObjectId, String> = ordered
+            .iter()
+            .map(|id| (id, hex::encode(id.digest())))
+            .collect();
+        let change_unique = shortest_unique_prefixes(
+            change_id_strings.values().map(String::as_str),
+            MIN_UNIQUE_PREFIX,
+        );
+        let rev_unique = shortest_unique_prefixes(
+            rev_hex_strings.values().map(String::as_str),
+            MIN_UNIQUE_PREFIX,
+        );
+        let style = self.presentation.style();
+
+        let working_copy = view.map(|v| &v.working_copy);
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
-        if let Some(view) = &view {
+        if let Some(view) = view {
             for (name, rev) in view.branches() {
                 branch_map
                     .entry(rev.clone())
@@ -619,25 +821,47 @@ impl<'a> Listing<'a> {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
-        for (name, rev) in self.mapping.remote_branches() {
-            remote_map.entry(rev).or_default().push(escape(&name));
+        if !query.no_graph {
+            for (name, rev) in self.ensure_git_metadata()?.mapping.remote_branches() {
+                remote_map.entry(rev).or_default().push(escape(&name));
+            }
         }
 
         if query.no_graph {
             let mut out = String::new();
-            for id in &ordered {
+            for id in ordered {
                 let Some(change) = changes.get(id) else {
                     continue;
                 };
-                let is_wc = working_copy.as_ref() == Some(id);
+                let is_wc = working_copy == Some(id);
                 if let Some(template) = query.template {
                     let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
                     let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
-                    let row = self.render_template(template, id, change, branches, tags, is_wc);
+                    let row = self.render_template(template, id, change, branches, tags, is_wc)?;
                     let _ = writeln!(out, "{row}");
                 } else {
-                    let marker = if is_wc { '@' } else { ' ' };
-                    let row = self.revision_row(id, change);
+                    let marker = if is_wc {
+                        style.working_copy("@")
+                    } else {
+                        " ".to_owned()
+                    };
+                    let change_u = change_id_strings
+                        .get(id)
+                        .and_then(|s| change_unique.get(s))
+                        .copied()
+                        .unwrap_or(MIN_UNIQUE_PREFIX);
+                    let rev_u = rev_hex_strings
+                        .get(id)
+                        .and_then(|s| rev_unique.get(s))
+                        .copied()
+                        .unwrap_or(MIN_UNIQUE_PREFIX);
+                    let row = self.revision_row_with_prefixes(
+                        id,
+                        change,
+                        RowDecorations::default(),
+                        change_u,
+                        rev_u,
+                    )?;
                     let _ = writeln!(out, "{marker} {row}");
                 }
                 if let Some(details) = details_map.get(id) {
@@ -652,7 +876,7 @@ impl<'a> Listing<'a> {
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         let mut effective_children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
         if query.reverse {
-            for id in &ordered {
+            for id in ordered {
                 if let Some(ps) = effective_parents.get(id) {
                     for p in ps {
                         if displayed_set.contains(p) {
@@ -667,17 +891,41 @@ impl<'a> Listing<'a> {
         }
 
         let mut nodes = Vec::with_capacity(ordered.len());
-        for id in &ordered {
+        for id in ordered {
             let Some(change) = changes.get(id) else {
                 continue;
             };
             let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
             let remotes = remote_map.get(id).map_or(&[][..], Vec::as_slice);
             let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
-            let is_wc = working_copy.as_ref() == Some(id);
+            let is_wc = working_copy == Some(id);
             let row = match query.template {
-                Some(template) => self.render_template(template, id, change, branches, tags, is_wc),
-                None => self.revision_row_with_branches(id, change, branches, remotes, tags),
+                Some(template) => {
+                    self.render_template(template, id, change, branches, tags, is_wc)?
+                }
+                None => {
+                    let change_u = change_id_strings
+                        .get(id)
+                        .and_then(|s| change_unique.get(s))
+                        .copied()
+                        .unwrap_or(MIN_UNIQUE_PREFIX);
+                    let rev_u = rev_hex_strings
+                        .get(id)
+                        .and_then(|s| rev_unique.get(s))
+                        .copied()
+                        .unwrap_or(MIN_UNIQUE_PREFIX);
+                    self.revision_row_with_prefixes(
+                        id,
+                        change,
+                        RowDecorations {
+                            branches,
+                            remotes,
+                            tags,
+                        },
+                        change_u,
+                        rev_u,
+                    )?
+                }
             };
             let parents = if query.reverse {
                 effective_children.get(id).cloned().unwrap_or_default()
@@ -698,17 +946,17 @@ impl<'a> Listing<'a> {
                 details,
             });
         }
-        Ok(log_graph::render(&nodes))
+        Ok(log_graph::render_with_style(&nodes, style))
     }
 
     /// Matching Operations, newest first (or oldest first with `--reverse`),
     /// at most `query.limit`.
-    fn operations(&mut self, query: &OpsQuery<'_>) -> String {
+    fn operations(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
         let want_op_type = query.op_type.map(normalize_op_type);
         let author_needle = query.author.map(str::to_lowercase);
-        let mut rows: Vec<String> = Vec::new();
+        let mut matched = Vec::new();
         for op in self.idx.ops().iter().rev() {
-            if rows.len() >= query.limit {
+            if matched.len() >= query.limit {
                 break;
             }
             let op_type_label = type_name(op.op_type);
@@ -739,84 +987,142 @@ impl<'a> Listing<'a> {
                     continue;
                 }
             }
-            let git = self
-                .git_operations
-                .get(&op.position)
-                .map_or_else(String::new, |info| {
-                    format!("  {}", render_git_operation(op.op_type, info))
-                });
-            let undone = if op.undone { "  (undone)" } else { "" };
-            rows.push(format!(
-                "{}  {}  {:<10}  {}{}{}",
-                hex_prefix(op.op_id.digest(), HEX_PREFIX),
-                format_time(time),
-                op_type_label,
-                signer,
-                git,
-                undone
-            ));
+            let git = if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
+                self.ensure_git_metadata()?
+                    .git_operations
+                    .get(&op.position)
+                    .map_or_else(String::new, |info| {
+                        format!("  {}", render_git_operation(op.op_type, info))
+                    })
+            } else {
+                String::new()
+            };
+            let op_hex = hex::encode(op.op_id.digest());
+            matched.push((op_hex, time, op_type_label, signer, git, op.undone));
         }
         if query.reverse {
-            rows.reverse();
+            matched.reverse();
         }
+        let op_unique =
+            shortest_unique_prefixes(matched.iter().map(|m| m.0.as_str()), MIN_UNIQUE_PREFIX);
+        let style = self.presentation.style();
+        let time_mode = self.presentation.time;
+        let now_ms = self.now_ms;
         let mut out = String::new();
-        for row in rows {
-            let _ = writeln!(out, "{row}");
+        for (op_hex, time, op_type_label, signer, git, is_undone) in &matched {
+            let undone = if *is_undone {
+                style.dim("  (undone)")
+            } else {
+                String::new()
+            };
+            let unique_len = op_unique.get(op_hex).copied().unwrap_or(MIN_UNIQUE_PREFIX);
+            let op_id_styled = style.format_unique_prefix(
+                prefix(op_hex, HEX_PREFIX),
+                unique_len,
+                Style::revision_id_unique,
+            );
+            let time_styled = style.timestamp(&format_timestamp(*time, time_mode, now_ms));
+            let kind_padded = format!("{op_type_label:<10}");
+            let kind_styled = style.header(&kind_padded);
+            let signer_styled = style.signer(signer);
+            let _ = writeln!(
+                out,
+                "{op_id_styled}  {time_styled}  {kind_styled}  {signer_styled}{git}{undone}"
+            );
         }
-        out
+        Ok(out)
     }
 
     /// `<Change_ID prefix> <Revision prefix> <time> <signer>[ [tag]]  <description>`
     /// for a Revision.
-    pub(crate) fn revision_row(&mut self, id: &ObjectId, change: &Change) -> String {
-        self.revision_row_with_branches(id, change, &[], &[], &[])
-    }
-
-    /// Formats a revision row with optional escaped branch, remote-tracking,
-    /// and tag decorations.
-    fn revision_row_with_branches(
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn revision_row(
         &mut self,
         id: &ObjectId,
         change: &Change,
-        branches: &[String],
-        remotes: &[String],
-        tags: &[String],
-    ) -> String {
+    ) -> Result<String, CliError> {
+        self.revision_row_with_prefixes(
+            id,
+            change,
+            RowDecorations::default(),
+            MIN_UNIQUE_PREFIX,
+            MIN_UNIQUE_PREFIX,
+        )
+    }
+
+    /// Formats a revision row with optional escaped branch, remote-tracking,
+    /// and tag decorations and precomputed shortest-unique prefix lengths.
+    pub(crate) fn revision_row_with_prefixes(
+        &mut self,
+        id: &ObjectId,
+        change: &Change,
+        decorations: RowDecorations<'_>,
+        change_unique_len: usize,
+        rev_unique_len: usize,
+    ) -> Result<String, CliError> {
+        let RowDecorations {
+            branches,
+            remotes,
+            tags,
+        } = decorations;
         let (time, signer, tag) = self.revision_origin(id, change);
-        let git = self
+        let style = self.presentation.style();
+        let time_mode = self.presentation.time;
+        let now_ms = self.now_ms;
+        let change_full = change.id.render();
+        let change_styled = style.format_unique_prefix(
+            prefix(&change_full, CHANGE_PREFIX),
+            change_unique_len,
+            Style::change_id_unique,
+        );
+        let rev_full = hex::encode(id.digest());
+        let rev_styled = style.format_unique_prefix(
+            prefix(&rev_full, HEX_PREFIX),
+            rev_unique_len,
+            Style::revision_id_unique,
+        );
+        let git_meta = self.ensure_git_metadata()?;
+        let git = git_meta
             .mapping
             .git_for_revision(id)
             .map_or_else(String::new, |git| {
-                format!(" git:{}", hex_prefix(git.bytes(), HEX_PREFIX))
+                format!(
+                    " {}",
+                    style.dim(&format!("git:{}", hex_prefix(git.bytes(), HEX_PREFIX)))
+                )
             });
+        let time_styled = style.timestamp(&format_timestamp(time, time_mode, now_ms));
+        let signer_styled = style.signer(&signer);
+        let tag_styled = if tag.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", style.warning(tag.trim_start()))
+        };
         let branch_badge = if branches.is_empty() {
             String::new()
         } else {
-            format!(" [{}]", branches.join(", "))
+            format!(
+                " {}",
+                style.branch_badge(&format!("[{}]", branches.join(", ")))
+            )
         };
         let remote_badge = if remotes.is_empty() {
             String::new()
         } else {
-            format!(" [{}]", remotes.join(", "))
+            format!(
+                " {}",
+                style.branch_badge(&format!("[{}]", remotes.join(", ")))
+            )
         };
         let tag_badge = if tags.is_empty() {
             String::new()
         } else {
-            format!(" [{}]", tags.join(", "))
+            format!(" {}", style.branch_badge(&format!("[{}]", tags.join(", "))))
         };
         let mut row = format!(
-            "{} {}{} {} {}{}{}{}{}",
-            prefix(&change.id.render(), CHANGE_PREFIX),
-            hex_prefix(id.digest(), HEX_PREFIX),
-            git,
-            format_time(time),
-            signer,
-            tag,
-            branch_badge,
-            remote_badge,
-            tag_badge,
+            "{change_styled} {rev_styled}{git} {time_styled} {signer_styled}{tag_styled}{branch_badge}{remote_badge}{tag_badge}",
         );
-        if let Some(identity) = self.observed.get(id) {
+        if let Some(identity) = git_meta.observed.get(id) {
             row.push_str("  git author ");
             row.push_str(&escape(&identity.author));
             row.push_str(" (unverified); git committer ");
@@ -829,7 +1135,15 @@ impl<'a> Listing<'a> {
             row.push_str("  ");
             row.push_str(&escape(&change.description));
         }
-        row
+        Ok(row)
+    }
+
+    /// The signer label of a Revision (without needing its `Change` object).
+    fn revision_signer(&mut self, id: &ObjectId) -> String {
+        match self.idx.creator(id) {
+            Some(op) => self.signer(op),
+            None => "unknown signer".to_owned(),
+        }
     }
 
     /// Renders a revision using a parsed [`LogTemplate`], escaping all
@@ -842,7 +1156,7 @@ impl<'a> Listing<'a> {
         branches: &[String],
         tags: &[String],
         is_working_copy: bool,
-    ) -> String {
+    ) -> Result<String, CliError> {
         let (time, signer, raw_tag) = self.revision_origin(id, change);
         let change_full = change.id.render();
         let rev_full = hex::encode(id.digest());
@@ -865,17 +1179,18 @@ impl<'a> Listing<'a> {
                     LogPlaceholder::Branches => out.push_str(&branches.join(", ")),
                     LogPlaceholder::Tags => out.push_str(&tags.join(", ")),
                     LogPlaceholder::Git => {
-                        if let Some(git) = self.mapping.git_for_revision(id) {
+                        if let Some(git) = self.ensure_git_metadata()?.mapping.git_for_revision(id)
+                        {
                             out.push_str(&hex_prefix(git.bytes(), HEX_PREFIX));
                         }
                     }
                     LogPlaceholder::GitAuthor => {
-                        if let Some(identity) = self.observed.get(id) {
+                        if let Some(identity) = self.ensure_git_metadata()?.observed.get(id) {
                             out.push_str(&escape(&identity.author));
                         }
                     }
                     LogPlaceholder::GitCommitter => {
-                        if let Some(identity) = self.observed.get(id) {
+                        if let Some(identity) = self.ensure_git_metadata()?.observed.get(id) {
                             out.push_str(&escape(&identity.committer));
                         }
                     }
@@ -891,7 +1206,7 @@ impl<'a> Listing<'a> {
                 },
             }
         }
-        out
+        Ok(out)
     }
 
     /// The time, signer and tag of a Revision: its own time, and the signer
@@ -955,15 +1270,119 @@ impl<'a> Listing<'a> {
         let Some(id) = self.idx.current_view() else {
             return Ok(None);
         };
-        let bytes = self.repo.store().get(id)?;
+        let bytes = self.store.get(id)?;
         Ok(Some(View::decode(&bytes).map_err(KernelError::from)?))
     }
 
     /// The Change stored at `id`.
     pub(crate) fn change(&self, id: &ObjectId) -> Result<Change, CliError> {
-        let bytes = self.repo.store().get(id)?;
+        let bytes = self.store.get(id)?;
         Ok(Change::decode(&bytes).map_err(KernelError::from)?)
     }
+}
+
+/// Replays recorded Git sync operations once to populate mapping, observed
+/// identities, and per-operation summaries.
+fn load_git_metadata(
+    repo: &Repo,
+    store: &impl ObjectStore,
+    idx: &OpIndex,
+) -> Result<GitMetadata, CliError> {
+    let git_op_positions: Vec<usize> = idx
+        .ops()
+        .iter()
+        .filter(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+        .map(|op| op.position)
+        .collect();
+    if git_op_positions.len() != idx.git_syncs().len() {
+        return Err(CliError::GitData(
+            "git sync operation has no Git_Sync_Record output",
+        ));
+    }
+    let mut observed = HashMap::new();
+    let mut git_operations = HashMap::new();
+    let mapping = mapping::load_single_pass_with_store(
+        repo,
+        store,
+        idx,
+        |sync_index, previous, sync| {
+            let position = *git_op_positions.get(sync_index).ok_or(CliError::GitData(
+                "git sync operation has no Git_Sync_Record output",
+            ))?;
+            git_operations.insert(
+                position,
+                GitOperationInfo {
+                    commits: sync.commits.len(),
+                    refs_since_previous_sync: changed_git_refs(previous, sync),
+                },
+            );
+            Ok(())
+        },
+        |sync, _commit_id, commit| {
+            if commit.origin == Origin::Observed {
+                let parsed =
+                    parse_commit_body(sync.format, &commit.body).map_err(KernelError::from)?;
+                observed
+                    .entry(commit.revision.clone())
+                    .or_insert(ObservedIdentity {
+                        author: parsed.author.to_vec(),
+                        committer: parsed.committer.to_vec(),
+                    });
+            }
+            Ok(())
+        },
+    )?;
+    Ok(GitMetadata {
+        mapping,
+        observed,
+        git_operations,
+    })
+}
+
+/// Ensures `id` is decoded and stored in `changes` using at most one store read.
+fn ensure_change_cached(
+    store: &impl ObjectStore,
+    id: &ObjectId,
+    changes: &mut HashMap<ObjectId, Change>,
+) -> Result<(), CliError> {
+    if !changes.contains_key(id) {
+        let bytes = store.get(id)?;
+        let change = Change::decode(&bytes).map_err(KernelError::from)?;
+        changes.insert(id.clone(), change);
+    }
+    Ok(())
+}
+
+/// Whether `id` changed at least one path in `paths` relative to every parent.
+fn matches_paths(
+    repo: &Repo,
+    store: &impl ObjectStore,
+    id: &ObjectId,
+    paths: &[Vec<Vec<u8>>],
+    changes: &mut HashMap<ObjectId, Change>,
+    path_cache: &mut HashMap<ObjectId, Vec<TreeEntry>>,
+) -> Result<bool, CliError> {
+    let Some((tree, parents)) = changes
+        .get(id)
+        .map(|change| (change.tree.clone(), change.parents.clone()))
+    else {
+        return Ok(false);
+    };
+    let here = cached_lookup_paths(repo, &tree, paths, path_cache)?;
+    if parents.is_empty() {
+        return Ok(here.iter().any(Option::is_some));
+    }
+    for parent_id in &parents {
+        ensure_change_cached(store, parent_id, changes)?;
+        let Some(parent_tree) = changes.get(parent_id).map(|p| p.tree.clone()) else {
+            continue;
+        };
+        let before = cached_lookup_paths(repo, &parent_tree, paths, path_cache)?;
+        if !here.iter().zip(&before).any(|(h, b)| h != b) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Looks up every requested path in `root`, caching results by tree ID.
@@ -984,12 +1403,11 @@ fn cached_lookup_paths(
     Ok(entries)
 }
 
-impl RevsetContext for Listing<'_> {
+impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
     fn author_fields(&mut self, id: &ObjectId) -> Result<Vec<String>, CliError> {
-        let change = self.change(id)?;
-        let (_, signer, _) = self.revision_origin(id, &change);
+        let signer = self.revision_signer(id);
         let mut fields = vec![signer];
-        if let Some(identity) = self.observed.get(id) {
+        if let Some(identity) = self.ensure_git_metadata()?.observed.get(id) {
             fields.push(escape(&identity.author));
         }
         Ok(fields)
@@ -1282,136 +1700,6 @@ fn revision_file_details(
     Ok(lines)
 }
 
-/// Finds nearest ancestors of `id` that belong to `selected`, preserving
-/// `Change.parents` order and avoiding transitive walk past selected nodes.
-fn find_effective_parents(
-    repo: &Repo,
-    id: &ObjectId,
-    selected: &HashSet<ObjectId>,
-    changes: &mut HashMap<ObjectId, Change>,
-) -> Result<Vec<ObjectId>, CliError> {
-    let direct_parents = changes.get(id).map_or_else(Vec::new, |c| c.parents.clone());
-    let mut visited: HashSet<ObjectId> = HashSet::new();
-    let mut queue: VecDeque<ObjectId> = direct_parents.into_iter().collect();
-    let mut result: Vec<ObjectId> = Vec::new();
-    while let Some(cand) = queue.pop_front() {
-        if !visited.insert(cand.clone()) {
-            continue;
-        }
-        if selected.contains(&cand) {
-            result.push(cand);
-            continue;
-        }
-        let next_parents = if let Some(change) = changes.get(&cand) {
-            change.parents.clone()
-        } else {
-            let bytes = repo.store().get(&cand)?;
-            let change = Change::decode(&bytes).map_err(KernelError::from)?;
-            let ps = change.parents.clone();
-            changes.insert(cand, change);
-            ps
-        };
-        for p in next_parents {
-            if !visited.contains(&p) {
-                queue.push_back(p);
-            }
-        }
-    }
-    Ok(result)
-}
-
-#[derive(Clone, Eq, PartialEq)]
-struct TopoKey {
-    time: u64,
-    is_working_copy: bool,
-    op_position: Option<usize>,
-    id: ObjectId,
-}
-
-impl Ord for TopoKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.time
-            .cmp(&other.time)
-            .then_with(|| self.is_working_copy.cmp(&other.is_working_copy))
-            .then_with(|| self.op_position.cmp(&other.op_position))
-            .then_with(|| self.id.digest().cmp(other.id.digest()))
-    }
-}
-
-impl PartialOrd for TopoKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-/// Deterministic topological sort (children before parents) using Kahn's
-/// algorithm with a max-heap keyed by timestamp, working-copy status,
-/// operation-log position, and Object_ID digest.
-fn topo_sort_revisions(
-    selected: &HashSet<ObjectId>,
-    effective_parents: &HashMap<ObjectId, Vec<ObjectId>>,
-    changes: &HashMap<ObjectId, Change>,
-    idx: &OpIndex,
-    working_copy: Option<&ObjectId>,
-) -> Vec<ObjectId> {
-    let mut in_degree: HashMap<ObjectId, usize> = HashMap::with_capacity(selected.len());
-    for id in selected {
-        in_degree.insert(id.clone(), 0);
-    }
-    for parents in effective_parents.values() {
-        for parent in parents {
-            if let Some(deg) = in_degree.get_mut(parent) {
-                *deg = deg.saturating_add(1);
-            }
-        }
-    }
-
-    let make_key = |id: &ObjectId| TopoKey {
-        time: changes.get(id).map_or(0, |c| c.time),
-        is_working_copy: working_copy == Some(id),
-        op_position: idx.creator(id).map(|op| op.position),
-        id: id.clone(),
-    };
-
-    let mut heap: BinaryHeap<TopoKey> = BinaryHeap::new();
-    for (id, &deg) in &in_degree {
-        if deg == 0 {
-            heap.push(make_key(id));
-        }
-    }
-
-    let mut ordered = Vec::with_capacity(selected.len());
-    while let Some(key) = heap.pop() {
-        let id = key.id;
-        ordered.push(id.clone());
-        if let Some(parents) = effective_parents.get(&id) {
-            for parent in parents {
-                if let Some(deg) = in_degree.get_mut(parent) {
-                    *deg = deg.saturating_sub(1);
-                    if *deg == 0 {
-                        heap.push(make_key(parent));
-                    }
-                }
-            }
-        }
-    }
-
-    // Defensive fallback if a damaged repository contains a parent cycle:
-    // emit remaining nodes deterministically without looping.
-    if ordered.len() < selected.len() {
-        let emitted: HashSet<&ObjectId> = ordered.iter().collect();
-        let mut remaining: Vec<TopoKey> = selected
-            .iter()
-            .filter(|id| !emitted.contains(id))
-            .map(make_key)
-            .collect();
-        remaining.sort_by(|a, b| b.cmp(a));
-        ordered.extend(remaining.into_iter().map(|k| k.id));
-    }
-
-    ordered
-}
-
 /// The refs whose state differs between the previous Git sync and `current`.
 /// `HEAD` is included as a Managed_Ref. Without a previous sync, everything
 /// the first record holds changed from nothing. Records hold every live ref,
@@ -1511,56 +1799,7 @@ pub(crate) fn read_workload(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Vec
 /// A time in milliseconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SSZ`
 /// (UTC), or `ms:<n>` when it is past the year 9999.
 pub(crate) fn format_time(ms: u64) -> String {
-    civil(ms).unwrap_or_else(|| format!("ms:{ms}"))
-}
-
-/// The proleptic Gregorian date and time of `ms`, by Howard Hinnant's
-/// days-to-civil algorithm, with checked arithmetic throughout.
-fn civil(ms: u64) -> Option<String> {
-    let secs = ms.checked_div(1000)?;
-    let days = secs.checked_div(86_400)?;
-    let in_day = secs.checked_rem(86_400)?;
-    let hour = in_day.checked_div(3600)?;
-    let minute = in_day.checked_rem(3600)?.checked_div(60)?;
-    let second = in_day.checked_rem(60)?;
-
-    // Days from 0000-03-01.
-    let z = days.checked_add(719_468)?;
-    let era = z.checked_div(146_097)?;
-    let day_of_era = z.checked_rem(146_097)?;
-    let year_of_era = day_of_era
-        .checked_sub(day_of_era.checked_div(1460)?)?
-        .checked_add(day_of_era.checked_div(36_524)?)?
-        .checked_sub(day_of_era.checked_div(146_096)?)?
-        .checked_div(365)?;
-    let day_of_year = day_of_era.checked_sub(
-        year_of_era
-            .checked_mul(365)?
-            .checked_add(year_of_era.checked_div(4)?)?
-            .checked_sub(year_of_era.checked_div(100)?)?,
-    )?;
-    let mp = day_of_year
-        .checked_mul(5)?
-        .checked_add(2)?
-        .checked_div(153)?;
-    let day = day_of_year
-        .checked_sub(mp.checked_mul(153)?.checked_add(2)?.checked_div(5)?)?
-        .checked_add(1)?;
-    let month = if mp < 10 {
-        mp.checked_add(3)?
-    } else {
-        mp.checked_sub(9)?
-    };
-    let mut year = year_of_era.checked_add(era.checked_mul(400)?)?;
-    if month <= 2 {
-        year = year.checked_add(1)?;
-    }
-    if year > 9999 {
-        return None;
-    }
-    Some(format!(
-        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
-    ))
+    format_utc_time(ms)
 }
 
 #[cfg(test)]

@@ -17,22 +17,26 @@
 )]
 #![deny(unsafe_code)]
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{ArgAction, Parser, Subcommand};
 use pqvcs_cli::commands::agent::{self, AgentArgs, AgentCommand};
-use pqvcs_cli::commands::config::{self, ConfigCommand};
+use pqvcs_cli::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use pqvcs_cli::commands::duplicate::{self, DuplicateArgs};
 use pqvcs_cli::commands::file::{self, FileAnnotateArgs, FileCommand};
+use pqvcs_cli::commands::gc::{self, GcArgs};
 use pqvcs_cli::commands::git::{self, GitCommand};
 use pqvcs_cli::commands::hosted::{self, HostedCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
 use pqvcs_cli::commands::log::{self, LogArgs};
 use pqvcs_cli::commands::merge::{self, MergeArgs};
 use pqvcs_cli::commands::proof_show::{self, ProofCommand};
+use pqvcs_cli::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
 use pqvcs_cli::commands::rebase::{self, RebaseArgs};
+use pqvcs_cli::commands::redo::{self, RedoArgs};
+use pqvcs_cli::commands::rehearse::{self, RehearseCommand};
 use pqvcs_cli::commands::resolve::{self, ResolveArgs};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
@@ -44,6 +48,7 @@ use pqvcs_cli::commands::who::{self, WhoArgs};
 use pqvcs_cli::commands::{status, undo_run, verify, RunContext};
 use pqvcs_cli::prefs::{self, LayeredPreferences};
 use pqvcs_cli::repo::Repo;
+use pqvcs_cli::term::{ColorChoice, Presentation, TimeChoice};
 use pqvcs_cli::CliError;
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -74,6 +79,21 @@ struct Cli {
         conflicts_with = "change_dir"
     )]
     repository: Option<PathBuf>,
+    /// When to emit ANSI color in human-readable output.
+    #[arg(
+        long = "color",
+        value_enum,
+        default_value_t = ColorChoice::Auto,
+        value_name = "WHEN",
+        global = true
+    )]
+    color: ColorChoice,
+    /// Write output directly to standard output without spawning a pager.
+    #[arg(long = "no-pager", global = true)]
+    no_pager: bool,
+    /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
+    #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
+    time: Option<TimeChoice>,
     #[command(subcommand)]
     command: Command,
 }
@@ -98,16 +118,22 @@ enum Command {
     Restore(RestoreArgs),
     /// Take back the last step, files included.
     Undo(UndoArgs),
+    /// Redo the last undone step, files included.
+    Redo(RedoArgs),
     /// List revisions or operations.
     Log(LogArgs),
     /// Show this computer's key, or who changed a path.
     Who(WhoArgs),
     /// Check the whole repository offline.
     Verify(VerifyArgs),
+    /// Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline).
+    Provenance(ProvenanceArgs),
+    /// Pack loose objects into compressed packfiles and clean up stale files.
+    Gc(GcArgs),
     /// Inspect or update repository configuration in `.sor/config`.
     #[command(subcommand)]
     Config(ConfigCommand),
-    /// Inspect or verify a proof bundle.
+    /// Create, warrant, verify, protect, or show proof bundles.
     #[command(subcommand)]
     Proof(ProofCommand),
     /// Identify this Ordinality binary.
@@ -130,10 +156,108 @@ enum Command {
     /// Create, list, or delete lightweight tags.
     #[command(subcommand)]
     Tag(TagCommand),
+    /// Rehearse integrating several candidates without changing anything.
+    #[command(subcommand)]
+    Rehearse(RehearseCommand),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FastPath {
+    Version { json: bool },
+    Status,
+    ConfigList { json: bool },
+    ConfigPath { json: bool },
+}
+
+fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
+    match args {
+        [a] if a.as_os_str() == OsStr::new("version") => Some(FastPath::Version { json: false }),
+        [a, b]
+            if a.as_os_str() == OsStr::new("version") && b.as_os_str() == OsStr::new("--json") =>
+        {
+            Some(FastPath::Version { json: true })
+        }
+        [a] if a.as_os_str() == OsStr::new("status") => Some(FastPath::Status),
+        [a, b] if a.as_os_str() == OsStr::new("config") && b.as_os_str() == OsStr::new("list") => {
+            Some(FastPath::ConfigList { json: false })
+        }
+        [a, b, c]
+            if a.as_os_str() == OsStr::new("config")
+                && b.as_os_str() == OsStr::new("list")
+                && c.as_os_str() == OsStr::new("--json") =>
+        {
+            Some(FastPath::ConfigList { json: true })
+        }
+        [a, b] if a.as_os_str() == OsStr::new("config") && b.as_os_str() == OsStr::new("path") => {
+            Some(FastPath::ConfigPath { json: false })
+        }
+        [a, b, c]
+            if a.as_os_str() == OsStr::new("config")
+                && b.as_os_str() == OsStr::new("path")
+                && c.as_os_str() == OsStr::new("--json") =>
+        {
+            Some(FastPath::ConfigPath { json: true })
+        }
+        _ => None,
+    }
+}
+
+fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>) {
+    match fast {
+        FastPath::Version { json } => (
+            version::version(&VersionArgs { json }),
+            json.then_some("version"),
+        ),
+        FastPath::Status => (
+            RunContext::current().and_then(|ctx| {
+                let presentation = Presentation::resolve(ColorChoice::Auto, false, None, false);
+                status::status(&ctx.with_presentation(presentation))
+            }),
+            None,
+        ),
+        FastPath::ConfigList { json } => (
+            RunContext::current().and_then(|ctx| {
+                config::config(
+                    &ConfigCommand::List(ConfigListArgs {
+                        global: false,
+                        local: false,
+                        json,
+                    }),
+                    &ctx,
+                )
+            }),
+            json.then_some("config list"),
+        ),
+        FastPath::ConfigPath { json } => (
+            RunContext::current().and_then(|ctx| {
+                config::config(
+                    &ConfigCommand::Path(ConfigPathArgs {
+                        global: false,
+                        local: false,
+                        json,
+                    }),
+                    &ctx,
+                )
+            }),
+            json.then_some("config path"),
+        ),
+    }
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
-    let ctx = RunContext::resolve(&cli.change_dir, cli.repository.as_deref())?;
+    if let Command::Version(a) = &cli.command {
+        if cli.change_dir.is_empty() && cli.repository.is_none() {
+            return version::version(a);
+        }
+    }
+    let presentation = Presentation::resolve(
+        cli.color,
+        cli.no_pager,
+        cli.time,
+        json_command(&cli.command).is_some(),
+    );
+    let ctx = RunContext::resolve(&cli.change_dir, cli.repository.as_deref())?
+        .with_presentation(presentation);
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status => status::status(&ctx),
@@ -145,9 +269,12 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Restore(a) => restore::restore(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),
         Command::Undo(a) => undo::undo(a, &ctx),
+        Command::Redo(a) => redo::redo(a, &ctx),
         Command::Log(a) => log::log(a, &ctx),
         Command::Who(a) => who::who(a, &ctx),
         Command::Verify(a) => verify::verify(a, &ctx),
+        Command::Provenance(a) => provenance::provenance(a, &ctx),
+        Command::Gc(a) => gc::gc(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
         Command::Version(a) => version::version(a),
@@ -157,6 +284,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
         Command::Tag(command) => tag::tag(command, &ctx),
+        Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
     }
 }
 
@@ -164,6 +292,8 @@ fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
+        Command::Provenance(args) if args.format == ProvenanceFormat::Json => Some("provenance"),
+        Command::Gc(args) if args.json => Some("gc"),
         Command::Config(command) => match command {
             ConfigCommand::List(args) if args.json => Some("config list"),
             ConfigCommand::Get(args) if args.json => Some("config get"),
@@ -191,9 +321,13 @@ fn json_command(command: &Command) -> Option<&'static str> {
         },
         Command::Blame(args) if args.json => Some("file annotate"),
         Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
+        Command::Rehearse(RehearseCommand::Inventory(args)) if args.json => {
+            Some("rehearse inventory")
+        }
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),
+            Some(AgentCommand::Diff(diff_args)) if diff_args.json => Some("agent diff"),
             _ => None,
         },
         _ => None,
@@ -288,17 +422,12 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
     Ok(raw_args)
 }
 
-pub fn main() -> ExitCode {
-    let raw_args: Vec<OsString> = std::env::args_os().collect();
-    let expanded_args = match expand_cli_aliases(raw_args) {
-        Ok(args) => args,
-        Err(e) => {
-            eprintln!("ord: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let cli = Cli::parse_from(expanded_args);
-    match run(&cli) {
+fn finish_exit(
+    result: Result<(), CliError>,
+    json_cmd: Option<&'static str>,
+    is_proof_verify: bool,
+) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             if let CliError::ProofCreate { exit_code } = &e {
@@ -308,18 +437,123 @@ pub fn main() -> ExitCode {
                 print!("{output}");
                 return ExitCode::from(*exit_code);
             }
-            if matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)))
-                && matches!(e, CliError::Io { .. })
-            {
+            if is_proof_verify && matches!(e, CliError::Io { .. }) {
                 eprintln!("ord: {e}");
                 return ExitCode::from(74);
             }
-            if let Some(command) = json_command(&cli.command) {
+            if let Some(command) = json_cmd {
                 eprintln!("{}", pqvcs_cli::json::error(command, &e).trim_end());
             } else {
                 eprintln!("ord: {e}");
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+pub fn main() -> ExitCode {
+    let raw_args: Vec<OsString> = std::env::args_os().collect();
+    if let Some(rest) = raw_args.get(1..) {
+        if let Some(fast) = match_fast_path(rest) {
+            let (result, json_cmd) = run_fast_path(fast);
+            return finish_exit(result, json_cmd, false);
+        }
+    }
+
+    let expanded_args = match expand_cli_aliases(raw_args) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("ord: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let cli = Cli::parse_from(expanded_args);
+    let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
+    let json_cmd = json_command(&cli.command);
+    finish_exit(run(&cli), json_cmd, is_proof_verify)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os_args(items: &[&str]) -> Vec<OsString> {
+        items.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn fast_path_matches_exact_commands() {
+        assert_eq!(
+            match_fast_path(&os_args(&["version"])),
+            Some(FastPath::Version { json: false })
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["version", "--json"])),
+            Some(FastPath::Version { json: true })
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["status"])),
+            Some(FastPath::Status)
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["config", "list"])),
+            Some(FastPath::ConfigList { json: false })
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["config", "list", "--json"])),
+            Some(FastPath::ConfigList { json: true })
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["config", "path"])),
+            Some(FastPath::ConfigPath { json: false })
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["config", "path", "--json"])),
+            Some(FastPath::ConfigPath { json: true })
+        );
+    }
+
+    #[test]
+    fn fast_path_falls_through_for_flags_help_and_extra_args() {
+        for args in [
+            &[][..],
+            &["-h"],
+            &["--help"],
+            &["version", "--help"],
+            &["version", "-h"],
+            &["version", "--json", "--json"],
+            &["--json", "version"],
+            &["-C", ".", "version"],
+            &["-R", ".", "version"],
+            &["--repository", ".", "version"],
+            &["status", "--help"],
+            &["status", "--json"],
+            &["-C", ".", "status"],
+            &["-R", ".", "status"],
+            &["config"],
+            &["config", "--help"],
+            &["config", "list", "--help"],
+            &["config", "list", "--json", "--extra"],
+            &["config", "path", "--help"],
+            &["config", "get", "format"],
+            &["save", "-m", "hi"],
+        ] {
+            assert_eq!(match_fast_path(&os_args(args)), None, "args={args:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fast_path_rejects_non_utf8_trailing_arg() {
+        use std::os::unix::ffi::OsStrExt;
+        let bad = OsStr::from_bytes(b"\xff").to_os_string();
+        assert_eq!(
+            match_fast_path(&[OsString::from("version"), bad.clone()]),
+            None
+        );
+        assert_eq!(
+            match_fast_path(&[OsString::from("config"), OsString::from("list"), bad]),
+            None
+        );
     }
 }

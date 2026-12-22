@@ -9,31 +9,38 @@
 //! substitute device identity or attributing the dead run's files to the wrong
 //! run inside a scoped environment.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ffi::OsString;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::path::Path;
-use std::process::{Child, Command};
+use std::path::{Path, PathBuf};
+use std::process::Child;
 
 use clap::{Args, Subcommand, ValueEnum};
+use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyId, SecretKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, View};
-use pqvcs_kernel::identity::{
-    delegation_covers, scope_covers_path, split_scope_patterns, DENY_PATTERN_PREFIX,
-};
+use pqvcs_kernel::history::{Change, ChangeId, EntryKind, View};
+use pqvcs_kernel::object::{check_object, Blob, FileManifest, ObjectKind};
 use pqvcs_kernel::record::{
-    op_type, ActionRecord, ActionScope, ActionType, DelegationRecord, DelegationScope,
-    LocalOperationRecord, SignedRecord,
+    op_type, ActionType, DelegationRecord, DelegationScope, LocalOperationRecord, SignedRecord,
 };
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::{DelegationError, KernelError};
+use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+mod scope;
+use scope::{
+    append_scope_json, build_delegation_patterns, delegation_scope_patterns,
+    enforce_view_diff_scope, normalize_scope_pattern, write_scope_lines,
+};
+pub(crate) use scope::{enforce_agent_scope, uncovered_paths};
+
+use super::file_diff::{diff_text_lines, DEFAULT_CONTEXT_LINES};
+use super::save::paths_for_repo;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -45,8 +52,10 @@ use crate::keys::{
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc;
-use crate::wc::state::{PathState, WcState};
-use crate::wc::tree::TreeCache;
+use crate::wc::merge::is_utf8_text;
+use crate::wc::portable::fold_key;
+use crate::wc::state::{Entry, PathState, WcState};
+use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Lifecycle status of an agent run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -80,6 +89,8 @@ pub enum AgentCommand {
     List(AgentListArgs),
     /// Show metadata and changed files for one agent run.
     Show(AgentShowArgs),
+    /// Show unified diffs or file stats for one agent run.
+    Diff(AgentDiffArgs),
 }
 
 /// Arguments of `ord agent list`.
@@ -102,16 +113,39 @@ pub struct AgentShowArgs {
     /// The agent run to inspect (a Run_ID hex prefix).
     #[arg(value_name = "PREFIX")]
     pub run: String,
+    /// Include per-file change kinds and line counts.
+    #[arg(long)]
+    pub stat: bool,
+    /// Include unified patch diffs for changed files.
+    #[arg(long)]
+    pub patch: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
+}
+
+/// Arguments of `ord agent diff`.
+#[derive(Debug, Args)]
+pub struct AgentDiffArgs {
+    /// The agent run to inspect (a Run_ID hex prefix).
+    #[arg(value_name = "PREFIX")]
+    pub run: String,
+    /// Show per-file change kinds and line counts instead of unified hunks.
+    #[arg(long)]
+    pub stat: bool,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
+    /// Limit diff output to these file or directory paths.
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
 }
 
 /// Arguments of `ord agent`.
 #[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct AgentArgs {
-    /// Optional inspection subcommand (`list` or `show`).
+    /// Optional inspection subcommand (`list`, `show`, or `diff`).
     #[command(subcommand)]
     pub subcommand: Option<AgentCommand>,
     /// The agent's name, recorded as the workload ID `local:<name>`.
@@ -132,7 +166,7 @@ pub struct AgentArgs {
 }
 
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
-/// read-only agent run inspection (`list` / `show`). The child's exit
+/// read-only agent run inspection (`list` / `show` / `diff`). The child's exit
 /// status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
 pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -140,6 +174,7 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
         return match subcommand {
             AgentCommand::List(list_args) => agent_list(list_args, ctx),
             AgentCommand::Show(show_args) => agent_show(show_args, ctx),
+            AgentCommand::Diff(diff_args) => agent_diff(diff_args, ctx),
         };
     }
     let status = run_agent(args, ctx)?;
@@ -165,6 +200,12 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         ));
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let (program, operands) = args
+        .command
+        .split_first()
+        .ok_or(CliError::BadAgentArgs("the command is empty"))?;
+    let resolved = crate::executable::resolve_executable_or_error(program, ctx.child_dir())
+        .map_err(|e| io_err(Path::new(program), e))?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let key_store = KeyStore::device_default()?;
     let mut stderr = io::stderr();
@@ -236,14 +277,10 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     // command that never started can end its run before any other writer
     // sees it open, and is dropped while the child runs; `active` and the
     // Agent_Key stay held here.
-    let (program, operands) = args
-        .command
-        .split_first()
-        .ok_or(CliError::BadAgentArgs("the command is empty"))?;
     drop(device);
 
     // shortcut: the Agent_Key sits in the environment of every process the agent starts, readable by the same OS user; upgrade to a local signing socket if agents start sharing machines with other users.
-    let mut child = match spawn_child(program, operands, &run, secret, ctx.child_dir()) {
+    let mut child = match spawn_child(&resolved, operands, &run, secret, ctx.child_dir()) {
         Ok(child) => child,
         Err(launch) => {
             if SystemClock.now() < expiry {
@@ -311,200 +348,6 @@ fn check_args(args: &AgentArgs) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Validates and normalizes a repository-relative path glob passed to `--scope`
-/// or `--deny-path`. Rejects empty patterns, NUL bytes, leading `!`, absolute
-/// paths, backslashes, empty segments, and `..` segments.
-fn normalize_scope_pattern(raw: &str) -> Result<Vec<u8>, CliError> {
-    if raw.is_empty() {
-        return Err(CliError::BadAgentArgs(
-            "path scope pattern must not be empty",
-        ));
-    }
-    if raw.as_bytes().contains(&0) {
-        return Err(CliError::BadAgentArgs(
-            "path scope pattern must not contain NUL bytes",
-        ));
-    }
-    if raw.starts_with('!') {
-        return Err(CliError::BadAgentArgs(
-            "path scope pattern must not start with '!' (use --deny-path instead)",
-        ));
-    }
-    if raw.starts_with('/') || raw.starts_with('\\') || has_windows_drive_prefix(raw) {
-        return Err(CliError::BadAgentArgs(
-            "path scope pattern must be repository-relative, not absolute",
-        ));
-    }
-    if raw.contains('\\') {
-        return Err(CliError::BadAgentArgs(
-            "path scope pattern must use '/' separators",
-        ));
-    }
-    let mut normalized = Vec::new();
-    for segment in raw.split('/') {
-        if segment.is_empty() {
-            return Err(CliError::BadAgentArgs(
-                "path scope pattern must not contain empty segments or trailing '/'",
-            ));
-        }
-        if segment == ".." {
-            return Err(CliError::BadAgentArgs(
-                "path scope pattern must not contain '..'",
-            ));
-        }
-        if segment == "." {
-            continue;
-        }
-        normalized.push(segment);
-    }
-    if normalized.is_empty() {
-        return Err(CliError::BadAgentArgs(
-            "path scope pattern must not be empty",
-        ));
-    }
-    Ok(normalized.join("/").into_bytes())
-}
-
-fn has_windows_drive_prefix(raw: &str) -> bool {
-    matches!(raw.as_bytes(), [first, b':', ..] if first.is_ascii_alphabetic())
-}
-
-/// Builds the signed `DelegationScope.patterns` list from validated `--scope`
-/// and `--deny-path` arguments. Defaults to `**` only when `--scope` is omitted.
-fn build_delegation_patterns(
-    scopes: &[String],
-    deny_paths: &[String],
-) -> Result<Vec<Vec<u8>>, CliError> {
-    let mut patterns = Vec::new();
-    if scopes.is_empty() {
-        patterns.push(b"**".to_vec());
-    } else {
-        for raw in scopes {
-            let pat = normalize_scope_pattern(raw)?;
-            if !patterns.contains(&pat) {
-                patterns.push(pat);
-            }
-        }
-    }
-    for raw in deny_paths {
-        let pat = normalize_scope_pattern(raw)?;
-        let mut deny = Vec::with_capacity(pat.len().saturating_add(1));
-        deny.push(DENY_PATTERN_PREFIX);
-        deny.extend_from_slice(&pat);
-        if !patterns.contains(&deny) {
-            patterns.push(deny);
-        }
-    }
-    Ok(patterns)
-}
-
-/// Collects escaped `(allow_patterns, deny_patterns)` for `repository` from a
-/// [`DelegationRecord`], preserving order without duplicates.
-pub(crate) fn delegation_scope_patterns(
-    delegation: &DelegationRecord,
-    repository: &[u8],
-) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
-    let mut allow = Vec::new();
-    let mut deny = Vec::new();
-    for scope in delegation
-        .scopes
-        .iter()
-        .filter(|s| s.repository == repository)
-    {
-        let (a, d) = split_scope_patterns(&scope.patterns);
-        for pat in a {
-            let owned = pat.to_vec();
-            if !allow.contains(&owned) {
-                allow.push(owned);
-            }
-        }
-        for pat in d {
-            let owned = pat.to_vec();
-            if !deny.contains(&owned) {
-                deny.push(owned);
-            }
-        }
-    }
-    (allow, deny)
-}
-
-/// Returns the paths in `paths` that are not covered by any scope in
-/// `delegation` for `repository` permitting `action_type`.
-pub(crate) fn uncovered_paths(
-    delegation: &DelegationRecord,
-    repository: &[u8],
-    action_type: ActionType,
-    paths: &[Vec<u8>],
-) -> Vec<Vec<u8>> {
-    let matching_scopes: Vec<_> = delegation
-        .scopes
-        .iter()
-        .filter(|s| s.repository == repository && s.actions.contains(&action_type))
-        .collect();
-    paths
-        .iter()
-        .filter(|path| !matching_scopes.iter().any(|s| scope_covers_path(s, path)))
-        .cloned()
-        .collect()
-}
-
-/// Enforces `pqvcs_kernel::identity::delegation_covers` for an agent signer
-/// before minting a warrant or recording a snapshot. Fails closed with
-/// [`CliError::AgentScopeViolation`] when any path is outside scope.
-pub(crate) fn enforce_agent_scope(
-    repo: &Repo,
-    signer: &Signer,
-    paths: &[Vec<u8>],
-    now: u64,
-) -> Result<(), CliError> {
-    let Signer::Agent {
-        key,
-        delegation,
-        delegation_id,
-        run,
-    } = signer
-    else {
-        return Ok(());
-    };
-    let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
-    let action = ActionRecord {
-        action_type: ActionType::Land,
-        actor: key.key_id(),
-        device: delegation_record.workload.clone(),
-        delegation: Some(delegation_id.clone()),
-        agent_run: Some(run.to_vec()),
-        scope: ActionScope {
-            repository: repo.config().repository.to_vec(),
-            paths: paths.to_vec(),
-        },
-        base: None,
-        inputs: Vec::new(),
-        outputs: Vec::new(),
-        intent: None,
-        client_time: now,
-    };
-    match delegation_covers(&delegation_record, &action, now) {
-        Ok(()) => Ok(()),
-        Err(DelegationError::OutsideWindow) => Err(CliError::AgentWindow),
-        Err(DelegationError::NotCovered { reason: "paths" }) => {
-            let rejected = uncovered_paths(
-                &delegation_record,
-                &repo.config().repository,
-                ActionType::Land,
-                paths,
-            );
-            let (allow, deny) =
-                delegation_scope_patterns(&delegation_record, &repo.config().repository);
-            Err(CliError::AgentScopeViolation {
-                paths: rejected.iter().map(|p| escape(p)).collect(),
-                allow_patterns: allow.iter().map(|p| escape(p)).collect(),
-                deny_patterns: deny.iter().map(|p| escape(p)).collect(),
-            })
-        }
-        Err(err) => Err(KernelError::Delegation(err).into()),
-    }
-}
-
 /// The writing-command preparation needed at `ord agent` start. Pending and
 /// interrupted Checkouts are recovered first when their state exists; dead
 /// runs are closed; the Device_Key Snapshot comes last. Without colocation
@@ -561,24 +404,7 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
         .and_then(|()| {
             let scan = wc::scan::scan_revision(repo, idx, &[])?;
             if let Some((ref new_view, _)) = scan.changed {
-                let mut changed_paths = BTreeSet::new();
-                if let Some(before_view_id) = idx.current_view() {
-                    let before_view = View::decode(&repo.store().get(before_view_id)?)
-                        .map_err(KernelError::from)?;
-                    let before_change =
-                        Change::decode(&repo.store().get(&before_view.working_copy)?)
-                            .map_err(KernelError::from)?;
-                    let after_change = Change::decode(&repo.store().get(&new_view.working_copy)?)
-                        .map_err(KernelError::from)?;
-                    let mut tree_cache = TreeCache::new(repo.store());
-                    tree_cache.diff_paths_into(
-                        &before_change.tree,
-                        &after_change.tree,
-                        &mut changed_paths,
-                    )?;
-                }
-                let paths: Vec<Vec<u8>> = changed_paths.into_iter().collect();
-                enforce_agent_scope(repo, agent, &paths, SystemClock.now())?;
+                enforce_view_diff_scope(repo, idx, agent, new_view)?;
             }
             let report = wc::scan::record_scan(repo, idx, agent, scan)?;
             for warning in &report.warnings {
@@ -663,22 +489,20 @@ fn flush_dir_io(dir: &Path) -> io::Result<()> {
 /// the spawn succeeds or fails; the child's own environment is the only copy
 /// that remains (Requirement 13.5).
 fn spawn_child(
-    program: &OsString,
+    program: impl AsRef<OsStr>,
     operands: &[OsString],
     run: &[u8; 16],
     secret: SecretKey,
     child_dir: Option<&Path>,
 ) -> Result<Child, CliError> {
+    let program = program.as_ref();
     let secret_text = secret.to_text()?;
-    let mut command = Command::new(program);
-    command
+    crate::executable::command_for(program, child_dir)
         .args(operands)
         .env(AGENT_RUN_VAR, hex::encode(run))
-        .env(AGENT_KEY_VAR, secret_text.as_str());
-    if let Some(dir) = child_dir {
-        command.current_dir(dir);
-    }
-    command.spawn().map_err(|e| io_err(Path::new(program), e))
+        .env(AGENT_KEY_VAR, secret_text.as_str())
+        .spawn()
+        .map_err(|e| io_err(Path::new(program), e))
 }
 
 /// The current View object named by the index.
@@ -799,6 +623,9 @@ pub fn close_dead_runs(
     Ok(())
 }
 
+/// Maximum file size (in bytes) for computing line-level diffstats in `agent show`.
+const MAX_DIFFSTAT_BYTES: u64 = 1 << 20;
+
 /// Metadata summary for one recorded agent run.
 #[derive(Debug, PartialEq, Eq)]
 struct RunSummary {
@@ -807,9 +634,66 @@ struct RunSummary {
     status: RunStatus,
     started_at: u64,
     ended_at: Option<u64>,
+    duration_secs: Option<u64>,
     start_op: ObjectId,
     end_op: Option<ObjectId>,
     operations: u64,
+    undone: bool,
+}
+
+/// Net file-level action for a path touched during an agent run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileAction {
+    Added,
+    Modified,
+    Deleted,
+}
+
+impl FileAction {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Added => "A",
+            Self::Modified => "M",
+            Self::Deleted => "D",
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Modified => "modified",
+            Self::Deleted => "deleted",
+        }
+    }
+}
+
+/// Line diffstat classification for one changed path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffStat {
+    /// Regular UTF-8 text file diffstat.
+    Lines { added: u64, removed: u64 },
+    /// Binary or non-UTF-8 regular file.
+    Binary,
+    /// Non-regular entry (symlink, directory, submodule, conflict) or oversized blob.
+    Unavailable,
+}
+
+/// Aggregated per-file change summary for `ord agent show`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileChangeSummary {
+    path: Vec<u8>,
+    action: FileAction,
+    stat: DiffStat,
+}
+
+/// One chronological operation entry in `ord agent show`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TimelineEntry {
+    op_id: ObjectId,
+    op_type: u64,
+    time: u64,
+    revision: Option<ObjectId>,
+    description: Option<Vec<u8>>,
 }
 
 /// First `RUN_START` and first closing marker after start for one `run` ID.
@@ -828,6 +712,8 @@ struct RunListIndex<'a> {
     ended_runs: HashSet<&'a [u8]>,
     /// All `start.op_id` targets named by a `RUN_CLOSED` operation anywhere in the log.
     closed_starts: HashSet<&'a ObjectId>,
+    /// All `start.op_id` targets named by an active (non-undone) `UNDO_RUN` operation.
+    undone_starts: HashSet<&'a ObjectId>,
     /// Ascending operation positions for each signer.
     ops_by_signer: HashMap<&'a KeyId, Vec<usize>>,
     /// Ascending positions of `RUN_CLOSED` operations after their target `RUN_START`
@@ -843,6 +729,7 @@ impl<'a> RunListIndex<'a> {
         let mut last_op_by_run: HashMap<&'a [u8], &'a IndexedOp> = HashMap::new();
         let mut ended_runs: HashSet<&'a [u8]> = HashSet::new();
         let mut closed_starts: HashSet<&'a ObjectId> = HashSet::new();
+        let mut undone_starts: HashSet<&'a ObjectId> = HashSet::new();
         let mut ops_by_signer: HashMap<&'a KeyId, Vec<usize>> = HashMap::new();
         let mut extra_closed_ops_by_start: HashMap<&'a ObjectId, Vec<usize>> = HashMap::new();
 
@@ -903,6 +790,11 @@ impl<'a> RunListIndex<'a> {
                         }
                     }
                 }
+                op_type::UNDO_RUN if !op.undone => {
+                    if let Some(target) = op.second_input.as_ref() {
+                        undone_starts.insert(target);
+                    }
+                }
                 _ => {}
             }
         }
@@ -912,6 +804,7 @@ impl<'a> RunListIndex<'a> {
             last_op_by_run,
             ended_runs,
             closed_starts,
+            undone_starts,
             ops_by_signer,
             extra_closed_ops_by_start,
         }
@@ -939,6 +832,10 @@ impl<'a> RunListIndex<'a> {
         !self.ended_runs.contains(run) && !self.closed_starts.contains(&start.op_id)
     }
 
+    fn is_undone(&self, start: &IndexedOp) -> bool {
+        self.undone_starts.contains(&start.op_id)
+    }
+
     fn operation_count(&self, start: &IndexedOp, end: &IndexedOp) -> u64 {
         let by_signer = self
             .ops_by_signer
@@ -963,6 +860,29 @@ fn count_in_range(positions: &[usize], start: usize, end: usize) -> usize {
         .map_or(0, |tail| tail.partition_point(|&pos| pos <= end))
 }
 
+/// Formats an elapsed duration in whole seconds as `12s`, `3m 45s`, `1h 02m`,
+/// or `-` for open runs.
+fn format_duration(secs: Option<u64>) -> String {
+    let Some(s) = secs else {
+        return "-".to_owned();
+    };
+    if s < 60 {
+        return format!("{s}s");
+    }
+    if s < 3_600 {
+        let mins = s.checked_div(60).unwrap_or(0);
+        let rem_secs = s.checked_rem(60).unwrap_or(0);
+        return format!("{mins}m {rem_secs:02}s");
+    }
+    let hours = s.checked_div(3_600).unwrap_or(0);
+    let mins = s
+        .checked_rem(3_600)
+        .unwrap_or(0)
+        .checked_div(60)
+        .unwrap_or(0);
+    format!("{hours}h {mins:02}m")
+}
+
 /// Lists recorded agent runs under a shared read lock without mutating state.
 fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
@@ -981,8 +901,16 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
         let end = run_index.end_of(entry);
         let is_open = run_index.is_open(entry.start);
         let operations = run_index.operation_count(entry.start, end);
-        let summary =
-            summarize_run_with_precomputed(&repo, &idx, entry.start, end, is_open, operations)?;
+        let undone = run_index.is_undone(entry.start);
+        let summary = summarize_run_with_precomputed(
+            &repo,
+            &idx,
+            entry.start,
+            end,
+            is_open,
+            operations,
+            undone,
+        )?;
         if args.status.is_some_and(|want| summary.status != want) {
             continue;
         }
@@ -1000,29 +928,86 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
         ));
     }
 
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
+    let run_unique = crate::term::shortest_unique_prefixes(
+        runs.iter().map(|r| r.run_id.as_str()),
+        crate::term::MIN_UNIQUE_PREFIX,
+    );
+    let started_strings: Vec<String> = runs
+        .iter()
+        .map(|run| crate::term::format_timestamp(run.started_at, presentation.time, now_ms))
+        .collect();
+    let ended_strings: Vec<String> = runs
+        .iter()
+        .map(|run| {
+            run.ended_at.map_or_else(
+                || "-".to_owned(),
+                |t| crate::term::format_timestamp(t, presentation.time, now_ms),
+            )
+        })
+        .collect();
+    let started_w = started_strings.iter().map(String::len).max().unwrap_or(0);
+    let ended_w = ended_strings
+        .iter()
+        .map(String::len)
+        .max()
+        .unwrap_or(0)
+        .max(20);
+
     let mut out = String::new();
-    for run in &runs {
-        let prefix = super::log::prefix(&run.run_id, super::log::RUN_PREFIX);
+    for ((run, started_plain), ended_plain) in runs.iter().zip(&started_strings).zip(&ended_strings)
+    {
+        let displayed = super::log::prefix(&run.run_id, super::log::RUN_PREFIX);
+        let unique_len = run_unique
+            .get(&run.run_id)
+            .copied()
+            .unwrap_or(crate::term::MIN_UNIQUE_PREFIX);
+        let prefix_styled =
+            style.format_unique_prefix(displayed, unique_len, crate::term::Style::change_id_unique);
+        let status_padded = format!("{:<6}", run.status.as_str());
+        let status_styled = style_run_status(run.status, &status_padded, style);
+        let started_padded = format!("{started_plain:<started_w$}");
+        let started_styled = style.timestamp(&started_padded);
+        let ended_padded = format!("{ended_plain:<ended_w$}");
+        let ended_styled = if run.ended_at.is_some() {
+            style.timestamp(&ended_padded)
+        } else {
+            style.dim(&ended_padded)
+        };
         let workload = run
             .workload
             .as_deref()
-            .map_or_else(|| "(workload unknown)".to_owned(), escape);
-        let started = super::log::format_time(run.started_at);
-        let ended = run
-            .ended_at
-            .map_or_else(|| "-".to_owned(), super::log::format_time);
+            .map_or_else(|| style.dim("(workload unknown)"), escape);
+        let duration_padded = format!("{:<7}", format_duration(run.duration_secs));
+        let duration_styled = style.dim(&duration_padded);
         let ops_word = if run.operations == 1 { "op" } else { "ops" };
+        let undone = if run.undone {
+            format!("  {}", style.warning("[undone]"))
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "{prefix}  {:<6}  {started}  {ended:<20}  {} {ops_word}  {workload}",
-            run.status.as_str(),
+            "{prefix_styled}  {status_styled}  {started_styled}  {ended_styled}  {duration_styled}  {} {ops_word}  {workload}{undone}",
             run.operations,
         );
     }
-    super::log::print(&out)
+    super::log::print_paged(&out, ctx)
 }
 
-/// Shows metadata and changed files for one agent run under a shared read lock.
+fn style_run_status(status: RunStatus, text: &str, style: crate::term::Style) -> String {
+    match status {
+        RunStatus::Active => style.branch_badge(text),
+        RunStatus::Ended => style.ok(text),
+        RunStatus::Closed => style.warning(text),
+        RunStatus::Dead => style.conflict(text),
+    }
+}
+
+/// Shows metadata, changed files with diffstats, and operation timeline for one
+/// agent run under a shared read lock.
 fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::log::open_index(&repo)?;
@@ -1030,7 +1015,22 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let start = resolve_run(&idx, &args.run)?;
     let end = run_end(&idx, start);
     let summary = summarize_run(&repo, &idx, start, end)?;
-    let changed = changed_by_run(&repo, &idx, start, end)?;
+    let changes = changed_summary_by_run(&repo, &idx, start, end)?;
+    let timeline = run_timeline(&repo, &idx, start, end)?;
+    let diffs = if args.stat || args.patch {
+        let mut tree_cache = TreeCache::new(repo.store());
+        let changed = changed_by_run_with_cache(repo.store(), &idx, start, end, &mut tree_cache)?;
+        Some(compute_run_diffs(
+            repo.store(),
+            start,
+            end,
+            &changed,
+            &mut tree_cache,
+            args.patch,
+        )?)
+    } else {
+        None
+    };
     let start_record = decode_record(&idx, start.position)?;
     let scope_patterns = start
         .run
@@ -1041,81 +1041,247 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     if args.json {
         let mut members = run_summary_fields(&summary);
-        let (allow_json, deny_json) = match &scope_patterns {
-            Some((allow, deny)) => (
-                allow.iter().map(|p| Json::text(escape(p))).collect(),
-                deny.iter().map(|p| Json::text(escape(p))).collect(),
-            ),
-            None => (Vec::new(), Vec::new()),
-        };
-        members.push(("scope", Json::Array(allow_json)));
-        members.push(("deny_paths", Json::Array(deny_json)));
-        let paths = changed
+        append_scope_json(&mut members, scope_patterns.as_ref());
+        let paths = changes
             .iter()
-            .map(|path| Json::text(escape(path)))
+            .map(|change| Json::text(escape(&change.path)))
             .collect();
         members.push(("changed_paths", Json::Array(paths)));
+        let change_items = changes
+            .iter()
+            .map(|change| {
+                let (added_lines, removed_lines, binary) = match change.stat {
+                    DiffStat::Lines { added, removed } => (
+                        Json::Number(added),
+                        Json::Number(removed),
+                        Json::Bool(false),
+                    ),
+                    DiffStat::Binary => (Json::Null, Json::Null, Json::Bool(true)),
+                    DiffStat::Unavailable => (Json::Null, Json::Null, Json::Bool(false)),
+                };
+                Json::Object(vec![
+                    ("path", Json::text(escape(&change.path))),
+                    ("action", Json::text(change.action.as_str())),
+                    ("added_lines", added_lines),
+                    ("removed_lines", removed_lines),
+                    ("binary", binary),
+                ])
+            })
+            .collect();
+        members.push(("changes", Json::Array(change_items)));
+        let timeline_items = timeline
+            .iter()
+            .map(|entry| {
+                Json::Object(vec![
+                    ("op_id", Json::text(entry.op_id.render())),
+                    ("op_type", Json::text(super::log::type_name(entry.op_type))),
+                    ("time", Json::text(super::log::format_time(entry.time))),
+                    (
+                        "revision",
+                        entry
+                            .revision
+                            .as_ref()
+                            .map_or(Json::Null, |id| Json::text(id.render())),
+                    ),
+                    (
+                        "description",
+                        entry
+                            .description
+                            .as_deref()
+                            .map_or(Json::Null, |d| Json::text(escape(d))),
+                    ),
+                ])
+            })
+            .collect();
+        members.push(("timeline", Json::Array(timeline_items)));
+        if let Some(diffs) = &diffs {
+            members.push(("files", diff_files_json(diffs, args.patch)));
+            members.push(("summary", diff_summary_json(diffs)));
+        }
         return super::log::print(&json::success("agent show", Json::Object(members)));
     }
+
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
 
     let mut out = String::new();
     let workload = summary
         .workload
         .as_deref()
-        .map_or_else(|| "(workload unknown)".to_owned(), escape);
-    let _ = writeln!(out, "run:        {}", summary.run_id);
-    let _ = writeln!(out, "workload:   {workload}");
-    let _ = writeln!(out, "status:     {}", summary.status.as_str());
-    match &scope_patterns {
-        Some((allow, deny)) => {
-            let allow_text = if allow.is_empty() {
-                "(none)".to_owned()
-            } else {
-                allow
-                    .iter()
-                    .map(|p| escape(p))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let deny_text = if deny.is_empty() {
-                "(none)".to_owned()
-            } else {
-                deny.iter()
-                    .map(|p| escape(p))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let _ = writeln!(out, "scope:      {allow_text}");
-            let _ = writeln!(out, "deny:       {deny_text}");
-        }
-        None => {
-            let _ = writeln!(out, "scope:      (scope unknown)");
-        }
-    }
+        .map_or_else(|| style.dim("(workload unknown)"), escape);
     let _ = writeln!(
         out,
-        "started:    {}  {}",
-        super::log::format_time(summary.started_at),
-        super::log::hex_prefix(summary.start_op.digest(), super::log::HEX_PREFIX),
+        "{}        {}",
+        style.header("run:"),
+        style.change_id_unique(&summary.run_id)
+    );
+    let _ = writeln!(out, "{}   {workload}", style.header("workload:"));
+    let undone_suffix = if summary.undone {
+        format!(" {}", style.warning("[undone]"))
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        out,
+        "{}     {}{undone_suffix}",
+        style.header("status:"),
+        style_run_status(summary.status, summary.status.as_str(), style)
+    );
+    write_scope_lines(&mut out, scope_patterns.as_ref(), style);
+    let _ = writeln!(
+        out,
+        "{}    {}  {}",
+        style.header("started:"),
+        style.timestamp(&crate::term::format_timestamp(
+            summary.started_at,
+            presentation.time,
+            now_ms,
+        )),
+        style.revision_id_unique(&super::log::hex_prefix(
+            summary.start_op.digest(),
+            super::log::HEX_PREFIX,
+        )),
     );
     if let (Some(ended_at), Some(end_op)) = (summary.ended_at, summary.end_op.as_ref()) {
         let _ = writeln!(
             out,
-            "ended:      {}  {}",
-            super::log::format_time(ended_at),
-            super::log::hex_prefix(end_op.digest(), super::log::HEX_PREFIX),
+            "{}      {}  {}",
+            style.header("ended:"),
+            style.timestamp(&crate::term::format_timestamp(
+                ended_at,
+                presentation.time,
+                now_ms,
+            )),
+            style.revision_id_unique(&super::log::hex_prefix(
+                end_op.digest(),
+                super::log::HEX_PREFIX,
+            )),
         );
     }
-    let _ = writeln!(out, "operations: {}", summary.operations);
-    if changed.is_empty() {
-        let _ = writeln!(out, "changed:    (none)");
+    if summary.duration_secs.is_some() {
+        let _ = writeln!(
+            out,
+            "{}   {}",
+            style.header("duration:"),
+            style.dim(&format_duration(summary.duration_secs))
+        );
+    }
+    let _ = writeln!(
+        out,
+        "{} {}",
+        style.header("operations:"),
+        summary.operations
+    );
+    if changes.is_empty() {
+        let _ = writeln!(
+            out,
+            "{}    {}",
+            style.header("changed:"),
+            style.dim("(none)")
+        );
+    } else if args.stat {
+        if let Some(diffs) = &diffs {
+            let _ = writeln!(
+                out,
+                "{}",
+                style.header(&format!("changed ({}):", diffs.len()))
+            );
+            render_stat_entries(&mut out, diffs, "  ");
+            render_stat_summary(&mut out, diffs);
+        }
     } else {
-        let _ = writeln!(out, "changed ({}):", changed.len());
-        for path in &changed {
-            let _ = writeln!(out, "  {}", escape(path));
+        let _ = writeln!(
+            out,
+            "{}",
+            style.header(&format!("changed ({}):", changes.len()))
+        );
+        for change in &changes {
+            let escaped = escape(&change.path);
+            let code = style_file_action(change.action, style);
+            match change.stat {
+                DiffStat::Lines { added, removed } => {
+                    let stat = format!(
+                        "({}/{})",
+                        style.added(&format!("+{added}")),
+                        style.deleted(&format!("-{removed}"))
+                    );
+                    let _ = writeln!(out, "  {code}  {escaped}  {stat}");
+                }
+                DiffStat::Binary => {
+                    let _ = writeln!(out, "  {code}  {escaped}  {}", style.dim("(binary)"));
+                }
+                DiffStat::Unavailable => {
+                    let _ = writeln!(out, "  {code}  {escaped}");
+                }
+            }
+        }
+    }
+    if args.patch {
+        if let Some(diffs) = &diffs {
+            if !diffs.is_empty() {
+                out.push('\n');
+                render_patches(&mut out, diffs);
+            }
+        }
+    }
+    let _ = writeln!(
+        out,
+        "{}",
+        style.header(&format!("timeline ({}):", timeline.len()))
+    );
+    for entry in &timeline {
+        let time = style.timestamp(&crate::term::format_timestamp(
+            entry.time,
+            presentation.time,
+            now_ms,
+        ));
+        let op_prefix = style.revision_id_unique(&super::log::hex_prefix(
+            entry.op_id.digest(),
+            super::log::HEX_PREFIX,
+        ));
+        let kind = super::log::type_name(entry.op_type);
+        match (entry.revision.as_ref(), entry.description.as_deref()) {
+            (Some(rev), Some(desc)) => {
+                let rev_prefix = style.revision_id_unique(&super::log::hex_prefix(
+                    rev.digest(),
+                    super::log::HEX_PREFIX,
+                ));
+                let _ = writeln!(
+                    out,
+                    "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}  {}",
+                    escape(desc)
+                );
+            }
+            (Some(rev), None) => {
+                let rev_prefix = style.revision_id_unique(&super::log::hex_prefix(
+                    rev.digest(),
+                    super::log::HEX_PREFIX,
+                ));
+                let _ = writeln!(out, "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}");
+            }
+            (None, _) => {
+                let _ = writeln!(out, "  {time}  {op_prefix}  {kind}");
+            }
         }
     }
     super::log::print(&out)
+}
+
+#[path = "agent_diff.rs"]
+mod diff;
+pub(crate) use diff::filter_changed_paths;
+use diff::{
+    agent_diff, compute_run_diffs, diff_files_json, diff_summary_json, render_patches,
+    render_stat_entries, render_stat_summary,
+};
+
+fn style_file_action(action: FileAction, style: crate::term::Style) -> String {
+    match action {
+        FileAction::Added => style.added(action.code()),
+        FileAction::Modified => style.modified(action.code()),
+        FileAction::Deleted => style.deleted(action.code()),
+    }
 }
 
 fn run_summary_fields(summary: &RunSummary) -> Vec<(&'static str, Json)> {
@@ -1148,7 +1314,26 @@ fn run_summary_fields(summary: &RunSummary) -> Vec<(&'static str, Json)> {
                 .map_or(Json::Null, |id| Json::text(id.render())),
         ),
         ("operations", Json::Number(summary.operations)),
+        ("undone", Json::Bool(summary.undone)),
+        (
+            "duration_secs",
+            summary.duration_secs.map_or(Json::Null, Json::Number),
+        ),
     ]
+}
+
+fn run_is_undone(idx: &OpIndex, start_op: &ObjectId) -> bool {
+    idx.ops().iter().any(|op| {
+        op.op_type == op_type::UNDO_RUN && !op.undone && op.second_input.as_ref() == Some(start_op)
+    })
+}
+
+fn op_belongs_to_run(op: &IndexedOp, start: &IndexedOp, end: &IndexedOp) -> bool {
+    op.position >= start.position
+        && op.position <= end.position
+        && (op.signer == start.signer
+            || (op.op_type == op_type::RUN_CLOSED
+                && op.second_input.as_ref() == Some(&start.op_id)))
 }
 
 fn summarize_run(
@@ -1161,17 +1346,12 @@ fn summarize_run(
     let operations = u64::try_from(
         idx.ops()
             .iter()
-            .filter(|op| {
-                op.position >= start.position
-                    && op.position <= end.position
-                    && (op.signer == start.signer
-                        || (op.op_type == op_type::RUN_CLOSED
-                            && op.second_input.as_ref() == Some(&start.op_id)))
-            })
+            .filter(|op| op_belongs_to_run(op, start, end))
             .count(),
     )
     .unwrap_or(u64::MAX);
-    summarize_run_with_precomputed(repo, idx, start, end, is_open, operations)
+    let undone = run_is_undone(idx, &start.op_id);
+    summarize_run_with_precomputed(repo, idx, start, end, is_open, operations, undone)
 }
 
 fn summarize_run_with_precomputed(
@@ -1181,6 +1361,7 @@ fn summarize_run_with_precomputed(
     end: &IndexedOp,
     is_open: bool,
     operations: u64,
+    undone: bool,
 ) -> Result<RunSummary, CliError> {
     let run = start
         .run
@@ -1198,6 +1379,12 @@ fn summarize_run_with_precomputed(
     } else {
         None
     };
+    let duration_secs = ended_at.map(|end_time| {
+        end_time
+            .saturating_sub(start_record.client_time)
+            .checked_div(1_000)
+            .unwrap_or(0)
+    });
     let end_op = closed.then(|| end.op_id.clone());
     Ok(RunSummary {
         run_id: hex::encode(run),
@@ -1205,9 +1392,11 @@ fn summarize_run_with_precomputed(
         status,
         started_at: start_record.client_time,
         ended_at,
+        duration_secs,
         start_op: start.op_id.clone(),
         end_op,
         operations,
+        undone,
     })
 }
 
@@ -1332,6 +1521,7 @@ pub(crate) fn run_end<'a>(idx: &'a OpIndex, start: &'a IndexedOp) -> &'a Indexed
 
 /// Every path changed by an Operation signed with the run's Agent_Key, or by
 /// the run closed Operation, between the start and end inclusive.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn changed_by_run(
     repo: &Repo,
     idx: &OpIndex,
@@ -1356,20 +1546,215 @@ pub(crate) fn changed_by_run_with_cache(
     for op in idx
         .ops()
         .iter()
-        .filter(|op| op.position >= start.position && op.position <= end.position)
+        .filter(|op| op_belongs_to_run(op, start, end))
     {
-        let counts = op.signer == start.signer
-            || (op.op_type == op_type::RUN_CLOSED
-                && op.second_input.as_ref() == Some(&start.op_id));
-        if !counts {
-            continue;
-        }
         let input = op.input_view.as_ref().ok_or_else(|| corrupt(op.position))?;
         let before_tree = view_root_tree_cached(store, input, &mut view_trees)?;
         let after_tree = view_root_tree_cached(store, &op.output_view, &mut view_trees)?;
         tree_cache.diff_paths_into(&before_tree, &after_tree, &mut paths)?;
     }
     Ok(paths)
+}
+
+/// Aggregates net per-file actions (`A`/`M`/`D`) and line diffstats across all
+/// operations belonging to an agent run.
+fn changed_summary_by_run(
+    repo: &Repo,
+    idx: &OpIndex,
+    start: &IndexedOp,
+    end: &IndexedOp,
+) -> Result<Vec<FileChangeSummary>, CliError> {
+    let store = repo.store();
+    let mut tree_cache = TreeCache::new(store);
+    let mut view_trees: HashMap<ObjectId, ObjectId> = HashMap::new();
+    let mut aggregated: BTreeMap<Vec<u8>, TreeDiffEntry> = BTreeMap::new();
+
+    for op in idx
+        .ops()
+        .iter()
+        .filter(|op| op_belongs_to_run(op, start, end))
+    {
+        let input = op.input_view.as_ref().ok_or_else(|| corrupt(op.position))?;
+        let before_tree = view_root_tree_cached(store, input, &mut view_trees)?;
+        let after_tree = view_root_tree_cached(store, &op.output_view, &mut view_trees)?;
+        tree_cache.diff_entries_into(&before_tree, &after_tree, &mut |path, diff| {
+            aggregated
+                .entry(path)
+                .and_modify(|existing| {
+                    existing.new = diff.new.clone();
+                })
+                .or_insert(diff);
+        })?;
+    }
+
+    let mut summaries = Vec::with_capacity(aggregated.len());
+    for (path, diff) in aggregated {
+        let (action, stat) = classify_and_stat_change(store, &diff)?;
+        summaries.push(FileChangeSummary { path, action, stat });
+    }
+    Ok(summaries)
+}
+
+fn classify_and_stat_change(
+    store: &dyn ObjectStore,
+    diff: &TreeDiffEntry,
+) -> Result<(FileAction, DiffStat), CliError> {
+    match (&diff.old, &diff.new) {
+        (None, Some(new_entry)) => {
+            let stat = if is_regular_file(new_entry) {
+                compute_line_diffstat(store, None, Some(&new_entry.target))?
+            } else {
+                DiffStat::Unavailable
+            };
+            Ok((FileAction::Added, stat))
+        }
+        (Some(old_entry), None) => {
+            let stat = if is_regular_file(old_entry) {
+                compute_line_diffstat(store, Some(&old_entry.target), None)?
+            } else {
+                DiffStat::Unavailable
+            };
+            Ok((FileAction::Deleted, stat))
+        }
+        (Some(old_entry), Some(new_entry)) => {
+            let stat = if is_regular_file(old_entry) && is_regular_file(new_entry) {
+                compute_line_diffstat(store, Some(&old_entry.target), Some(&new_entry.target))?
+            } else {
+                DiffStat::Unavailable
+            };
+            Ok((FileAction::Modified, stat))
+        }
+        (None, None) => Ok((
+            FileAction::Deleted,
+            DiffStat::Lines {
+                added: 0,
+                removed: 0,
+            },
+        )),
+    }
+}
+
+fn is_regular_file(entry: &Entry) -> bool {
+    matches!(entry.kind, EntryKind::File | EntryKind::Executable)
+}
+
+fn compute_line_diffstat(
+    store: &dyn ObjectStore,
+    old_id: Option<&ObjectId>,
+    new_id: Option<&ObjectId>,
+) -> Result<DiffStat, CliError> {
+    let old_bytes = match old_id {
+        Some(id) => match read_blob_for_diffstat(store, id)? {
+            Some(bytes) => Some(bytes),
+            None => return Ok(DiffStat::Unavailable),
+        },
+        None => None,
+    };
+    let new_bytes = match new_id {
+        Some(id) => match read_blob_for_diffstat(store, id)? {
+            Some(bytes) => Some(bytes),
+            None => return Ok(DiffStat::Unavailable),
+        },
+        None => None,
+    };
+
+    if old_bytes.as_deref().is_some_and(is_binary_or_non_utf8)
+        || new_bytes.as_deref().is_some_and(is_binary_or_non_utf8)
+    {
+        return Ok(DiffStat::Binary);
+    }
+
+    let old_lines = old_bytes.as_deref().map_or_else(Vec::new, split_lines);
+    let new_lines = new_bytes.as_deref().map_or_else(Vec::new, split_lines);
+    let matched = if old_lines.is_empty() || new_lines.is_empty() {
+        0
+    } else {
+        super::file_diff::match_lines(&old_lines, &new_lines).len()
+    };
+    let added = u64::try_from(new_lines.len().saturating_sub(matched)).unwrap_or(u64::MAX);
+    let removed = u64::try_from(old_lines.len().saturating_sub(matched)).unwrap_or(u64::MAX);
+    Ok(DiffStat::Lines { added, removed })
+}
+
+fn read_blob_for_diffstat(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+) -> Result<Option<Vec<u8>>, CliError> {
+    let encoded = store.get(id)?;
+    match check_object(&encoded).map_err(KernelError::from)? {
+        ObjectKind::Blob => {
+            let blob = Blob::decode(&encoded).map_err(KernelError::from)?;
+            if u64::try_from(blob.content.len()).unwrap_or(u64::MAX) > MAX_DIFFSTAT_BYTES {
+                return Ok(None);
+            }
+            Ok(Some(blob.content))
+        }
+        ObjectKind::FileManifest => {
+            let manifest = FileManifest::decode(&encoded).map_err(KernelError::from)?;
+            if manifest.total_length > MAX_DIFFSTAT_BYTES {
+                return Ok(None);
+            }
+            let bytes = read_file(store, id)?;
+            Ok(Some(bytes))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn is_binary_or_non_utf8(bytes: &[u8]) -> bool {
+    super::file_search::is_binary_content(bytes) || std::str::from_utf8(bytes).is_err()
+}
+
+fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let trimmed = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    trimmed
+        .split(|&b| b == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .collect()
+}
+
+/// Collects chronological operations belonging to an agent run for `ord agent show`.
+fn run_timeline(
+    repo: &Repo,
+    idx: &OpIndex,
+    start: &IndexedOp,
+    end: &IndexedOp,
+) -> Result<Vec<TimelineEntry>, CliError> {
+    let store = repo.store();
+    let mut entries = Vec::new();
+    for op in idx
+        .ops()
+        .iter()
+        .filter(|op| op_belongs_to_run(op, start, end))
+    {
+        let time = decode_record(idx, op.position)?.client_time;
+        let revision = op.created.first().cloned();
+        let description = match revision.as_ref() {
+            Some(rev) => store
+                .get(rev)
+                .ok()
+                .and_then(|bytes| Change::decode(&bytes).ok())
+                .and_then(|change| {
+                    if change.description.is_empty() {
+                        None
+                    } else {
+                        Some(change.description)
+                    }
+                }),
+            None => None,
+        };
+        entries.push(TimelineEntry {
+            op_id: op.op_id.clone(),
+            op_type: op.op_type,
+            time,
+            revision,
+            description,
+        });
+    }
+    Ok(entries)
 }
 
 fn view_root_tree_cached(
@@ -1394,5 +1779,4 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 #[cfg(test)]
-#[path = "agent_tests.rs"]
 mod backend_tests;

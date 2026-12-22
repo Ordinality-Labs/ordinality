@@ -1,9 +1,13 @@
+use super::rescue::RescueTreeImporter;
 use super::*;
+use crate::git::attributes::Attributes;
 use crate::git::binary::test_support::{fake_git, isolate_git_env, real_git, EnvGuard};
+use crate::git::convert::AttributeScratch;
 use crate::git::mapping;
 use crate::ops::test_support::{fixture, init, undo, view, Fixture};
+use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::git::ObjectFormat;
-use pqvcs_kernel::history::ChangeId;
+use pqvcs_kernel::history::{ChangeId, EntryKind, Tree, TreeEntry};
 use std::fs;
 use std::sync::{Arc, Mutex};
 
@@ -2235,6 +2239,204 @@ fn parse_marker_rejects_oversized_and_non_regular_files() {
     }
 }
 
+fn save_branch_tip(scratch: &mut Scratch, branch: &[u8], tag: u8) {
+    let current: View = load(
+        &scratch.fixture.repo,
+        scratch.fixture.idx.current_view().unwrap(),
+    )
+    .unwrap();
+    let tree = store(&scratch.fixture.repo, &Tree::empty()).unwrap();
+    let tip = store(
+        &scratch.fixture.repo,
+        &Change {
+            id: ChangeId([tag; 16]),
+            parents: vec![],
+            predecessors: vec![],
+            tree,
+            description: format!("ord tip {tag}\n").into_bytes(),
+            time: 1_700_000_000_000,
+        },
+    )
+    .unwrap();
+    let wc = store(
+        &scratch.fixture.repo,
+        &Change {
+            id: ChangeId([tag.wrapping_add(100); 16]),
+            parents: vec![tip.clone()],
+            predecessors: vec![],
+            tree: store(&scratch.fixture.repo, &Tree::empty()).unwrap(),
+            description: b"working copy\n".to_vec(),
+            time: 1_700_000_000_000,
+        },
+    )
+    .unwrap();
+    let mut branches: BTreeMap<Vec<u8>, ObjectId> = current.branches().iter().cloned().collect();
+    branches.insert(branch.to_vec(), tip.clone());
+    let updated = View::new(wc.clone(), branches.into_iter().collect()).unwrap();
+    record(
+        &scratch.fixture.repo,
+        &mut scratch.fixture.idx,
+        &scratch.fixture.device,
+        op_type::SAVE,
+        &updated,
+        &[tip, wc],
+        None,
+    )
+    .unwrap();
+}
+
+fn sync_round_trip(scratch: &mut Scratch) {
+    crate::git::import::import(
+        &scratch.fixture.repo,
+        &mut scratch.fixture.idx,
+        &scratch.fixture.device,
+    )
+    .unwrap();
+    scratch.export().unwrap();
+}
+
+#[test]
+fn sync_parks_foo_and_foo_slash_1_without_directory_file_collision_in_both_orders() {
+    for (order, first_branch, second_branch) in [
+        ("foo then foo/1", "foo", "foo/1"),
+        ("foo/1 then foo", "foo/1", "foo"),
+    ] {
+        let mut scratch = Scratch::new();
+        scratch.save_empty(1);
+        scratch.export().unwrap();
+
+        let mut parked_commits = BTreeMap::new();
+        for (step, branch) in [(2u8, first_branch), (3u8, second_branch)] {
+            scratch.git(&["checkout", "-qb", branch, "main"]);
+            sync_round_trip(&mut scratch);
+
+            // Diverge the branch in both ord and Git so sync parks the Git commit.
+            save_branch_tip(&mut scratch, branch.as_bytes(), step);
+            let message = format!("git drift on {branch} ({order})");
+            scratch.git(&["commit", "--allow-empty", "-qm", &message]);
+            let drifted = String::from_utf8(scratch.git(&["rev-parse", "HEAD"]))
+                .unwrap()
+                .trim()
+                .to_owned();
+            parked_commits.insert(branch, drifted);
+
+            sync_round_trip(&mut scratch);
+
+            // Delete the head branch before creating the colliding sibling branch.
+            scratch.git(&["checkout", "-q", "main"]);
+            scratch.git(&["branch", "-D", branch]);
+            sync_round_trip(&mut scratch);
+        }
+
+        assert_eq!(
+            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/foo/1"]))
+                .unwrap()
+                .trim(),
+            parked_commits["foo"],
+            "wrong parked ref for foo ({order})"
+        );
+        assert_eq!(
+            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/foo%2F1/1"]))
+                .unwrap()
+                .trim(),
+            parked_commits["foo/1"],
+            "wrong parked ref for foo/1 ({order})"
+        );
+    }
+}
+
+#[test]
+fn sync_skips_legacy_unencoded_parked_ref_slot_without_deleting_it() {
+    let mut scratch = Scratch::new();
+    scratch.save_empty(1);
+    scratch.export().unwrap();
+    let initial = scratch.main().unwrap();
+
+    // Pre-existing legacy unencoded parked ref under refs/sor/parked/foo/1/1.
+    scratch.git(&["update-ref", "refs/sor/parked/foo/1/1", &initial]);
+    scratch.git(&["checkout", "-qb", "foo", "main"]);
+    sync_round_trip(&mut scratch);
+
+    save_branch_tip(&mut scratch, b"foo", 2);
+    scratch.git(&["commit", "--allow-empty", "-qm", "git drift on foo"]);
+    let drifted = String::from_utf8(scratch.git(&["rev-parse", "HEAD"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+
+    sync_round_trip(&mut scratch);
+
+    assert_eq!(
+        String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/foo/1/1"]))
+            .unwrap()
+            .trim(),
+        initial,
+        "legacy unencoded parked ref must be preserved"
+    );
+    assert_eq!(
+        String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/foo/2"]))
+            .unwrap()
+            .trim(),
+        drifted,
+        "foo should skip colliding slot 1 and park at slot 2"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn steady_state_export_skips_index_cat_file_and_update_index_refresh() {
+    let mut scratch = Scratch::new();
+    fs::write(scratch.fixture.repo.root().join("a.txt"), b"one\n").unwrap();
+    scratch.save_file(1, b"a.txt", b"one\n");
+    scratch.export().unwrap();
+
+    let log_path = scratch.fixture.repo.dir().join("steady-spawns.log");
+    let real_git_path = crate::git::binary::find_on_path().unwrap();
+    let wrapper = crate::git::binary::test_support::fake_git(
+        scratch.fixture.repo.dir(),
+        "git-steady-log",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+            crate::git::binary::test_support::shell_quote(&log_path),
+            crate::git::binary::test_support::shell_quote(&real_git_path),
+        ),
+        "",
+    );
+    scratch._env.set("ORD_GIT", &wrapper);
+    // Warm config/version cache for wrapper executable.
+    fs::write(scratch.fixture.repo.root().join("a.txt"), b"two\n").unwrap();
+    scratch.save_file(2, b"a.txt", b"two\n");
+    scratch.export().unwrap();
+    fs::write(&log_path, b"").unwrap();
+
+    // Steady-state export with single-file edit.
+    fs::write(scratch.fixture.repo.root().join("a.txt"), b"three\n").unwrap();
+    scratch.save_file(3, b"a.txt", b"three\n");
+    scratch.export().unwrap();
+
+    let spawns: Vec<String> = fs::read_to_string(&log_path)
+        .unwrap()
+        .lines()
+        .map(ToOwned::to_owned)
+        .collect();
+    let update_index_spawns = spawns.iter().filter(|l| l.contains("update-index")).count();
+    let cat_file_spawns = spawns.iter().filter(|l| l.contains("cat-file")).count();
+    assert_eq!(
+        update_index_spawns, 0,
+        "steady-state DIRC v2/v3 export should skip git update-index: {spawns:?}"
+    );
+    assert!(
+        cat_file_spawns <= 1,
+        "perform_index_update must not spawn cat-file --batch when commits are recorded: {spawns:?}"
+    );
+    let status = scratch.git(&["status", "--porcelain"]);
+    assert!(
+        status.is_empty(),
+        "working tree should be clean after steady-state export, got: {}",
+        String::from_utf8_lossy(&status)
+    );
+}
+
 #[test]
 fn foreign_staged_index_entry_is_skipped_with_warning_and_export_completes() {
     let mut scratch = Scratch::new();
@@ -2373,4 +2575,147 @@ fn index_rescue_smudges_using_staged_gitattributes_instead_of_working_tree() {
         format!("$Id: {notes_blob} $\n").into_bytes(),
         "rescued notes.txt must be smudged with staged ident attributes via AttributeScratch"
     );
+}
+
+#[test]
+fn head_matches_plan_detects_concurrent_head_changes_without_scanning_unrelated_branches() {
+    let mut scratch = Scratch::new();
+    scratch.save_file(1, b"a.txt", b"one\n");
+    scratch.export().unwrap();
+    let main_tip = String::from_utf8(scratch.git(&["rev-parse", "refs/heads/main"])).unwrap();
+    let main_tip_id =
+        pqvcs_kernel::git::GitId::new(ObjectFormat::Sha1, &hex::decode(main_tip.trim()).unwrap())
+            .unwrap();
+    scratch.git(&["branch", "other", main_tip.trim()]);
+    scratch.git(&["branch", "unrelated", main_tip.trim()]);
+
+    let git = Git::find(scratch.fixture.repo.root()).unwrap();
+    let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
+    let planned_main = HeadState::Attached(b"refs/heads/main".to_vec());
+
+    // Matching attached HEAD.
+    assert!(
+        head_matches_plan(&git, &cfg, &planned_main, Some(&main_tip_id)).unwrap(),
+        "attached main at expected tip must match"
+    );
+
+    // Concurrent branch-tip change on main.
+    let moved_commit = String::from_utf8(scratch.git(&[
+        "commit-tree",
+        &format!("{}^{{tree}}", main_tip.trim()),
+        "-p",
+        main_tip.trim(),
+        "-m",
+        "concurrent move",
+    ]))
+    .unwrap();
+    let moved_hex = moved_commit.trim();
+    scratch.git(&["update-ref", "refs/heads/main", moved_hex]);
+    assert!(
+        !head_matches_plan(&git, &cfg, &planned_main, Some(&main_tip_id)).unwrap(),
+        "branch tip movement must be detected"
+    );
+
+    // Concurrent detachment to a different commit.
+    scratch.git(&["checkout", "-q", "--detach", moved_hex]);
+    assert!(
+        !head_matches_plan(&git, &cfg, &planned_main, Some(&main_tip_id)).unwrap(),
+        "detachment to another commit must be detected"
+    );
+
+    // Concurrent attachment to a different branch at a different commit.
+    scratch.git(&["update-ref", "refs/heads/other", moved_hex]);
+    scratch.git(&["checkout", "-q", "other"]);
+    assert!(
+        !head_matches_plan(&git, &cfg, &planned_main, Some(&main_tip_id)).unwrap(),
+        "attachment to another branch at different tip must be detected"
+    );
+
+    // Unborn branch target mismatch when HEAD moves to another unborn branch.
+    let planned_unborn = HeadState::Unborn(b"refs/heads/unborn-a".to_vec());
+    scratch.git(&["symbolic-ref", "HEAD", "refs/heads/unborn-a"]);
+    assert!(
+        head_matches_plan(&git, &cfg, &planned_unborn, None).unwrap(),
+        "matching unborn HEAD must match"
+    );
+    scratch.git(&["symbolic-ref", "HEAD", "refs/heads/unborn-b"]);
+    assert!(
+        !head_matches_plan(&git, &cfg, &planned_unborn, None).unwrap(),
+        "different unborn HEAD must not match"
+    );
+
+    // On Unix, also verify zero full `for-each-ref` scans occur on Files and Reftable.
+    #[cfg(unix)]
+    {
+        scratch.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+        let real_exe = git.exe().display().to_string();
+        let log_path = scratch.fixture.repo.dir().join("head-check-calls.log");
+        let unix_script = format!(
+            "#!/bin/sh\n\
+             echo \"$@\" >> \"{}\"\n\
+             exec \"{}\" \"$@\"\n",
+            log_path.display(),
+            real_exe
+        );
+        let wrapper = fake_git(
+            scratch.fixture.repo.dir(),
+            "git-head-check-wrap",
+            &unix_script,
+            "@echo off\r\n",
+        );
+        let mut env = EnvGuard::new();
+        env.set("ORD_GIT", &wrapper);
+        let wrapped = Git::find(scratch.fixture.repo.root()).unwrap();
+        let _ = fs::write(&log_path, "");
+        let moved_id =
+            pqvcs_kernel::git::GitId::new(ObjectFormat::Sha1, &hex::decode(moved_hex).unwrap())
+                .unwrap();
+        assert!(head_matches_plan(&wrapped, &cfg, &planned_main, Some(&moved_id)).unwrap());
+        let logged = fs::read_to_string(&log_path).unwrap();
+        assert!(
+            logged.trim().is_empty(),
+            "Files backend loose HEAD check should spawn zero git subprocesses, got:\n{logged}"
+        );
+    }
+}
+
+#[test]
+fn filter_updates_defers_all_branch_refs_during_git_operation_even_when_detached() {
+    let old_id = GitId::new(pqvcs_kernel::git::ObjectFormat::Sha1, &[0x11; 20]).unwrap();
+    let new_id = GitId::new(pqvcs_kernel::git::ObjectFormat::Sha1, &[0x22; 20]).unwrap();
+    let make_update = |name: &[u8]| RefUpdate {
+        name: name.to_vec(),
+        old: Some(old_id.clone()),
+        new: Some(new_id.clone()),
+    };
+
+    // Detached HEAD during a rebase: every refs/heads/* update is deferred.
+    let planned = vec![
+        make_update(b"refs/heads/main"),
+        make_update(b"refs/heads/topic"),
+        make_update(b"refs/tags/v1"),
+    ];
+    let (kept, deferred) = filter_updates(planned, Some("rebase"), None);
+    assert!(deferred);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].name, b"refs/tags/v1");
+
+    // Attached HEAD during a merge: both the attached branch and other
+    // refs/heads/* branches are deferred.
+    let planned = vec![
+        make_update(b"refs/heads/main"),
+        make_update(b"refs/heads/topic"),
+    ];
+    let (kept, deferred) = filter_updates(planned, Some("merge"), Some(b"refs/heads/topic"));
+    assert!(deferred);
+    assert!(kept.is_empty());
+
+    // No active Git operation: all updates are kept and deferred is false.
+    let planned = vec![
+        make_update(b"refs/heads/main"),
+        make_update(b"refs/heads/topic"),
+    ];
+    let (kept, deferred) = filter_updates(planned, None, None);
+    assert!(!deferred);
+    assert_eq!(kept.len(), 2);
 }

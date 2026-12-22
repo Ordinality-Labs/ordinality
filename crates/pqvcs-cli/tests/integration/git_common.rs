@@ -2,7 +2,8 @@
 
 #[allow(unused_imports)]
 pub(super) use crate::common::git::{
-    git, git_executable, init_git, isolate_git, verify_git_version,
+    append_git_config, git, git_executable, init_git, init_git_on_branch, isolate_git,
+    test_git_shim, verify_git_version, RepoTemplate,
 };
 
 #[cfg(test)]
