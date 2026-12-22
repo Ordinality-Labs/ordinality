@@ -7,7 +7,6 @@ use std::rc::Rc;
 
 use crate::common::closure_backup::{
     fixture as closure_fixture, paths as backup_paths, verification_input, GENERATION,
-    MARKER_SIG_ALG, RECEIPT_SIG,
 };
 use crate::common::stop_observation as stop;
 use pqvcs_server_core::history_horizon::{
@@ -18,7 +17,6 @@ use pqvcs_server_core::history_horizon::{
     SETTLEMENT_CONSUMED_EVENTS, SETTLEMENT_DIRECT_BYTES, SETTLEMENT_DIRECT_EVENTS,
     SETTLEMENT_HEADROOM_BYTES, SETTLEMENT_HEADROOM_EVENTS,
 };
-use pqvcs_server_core::land_receipt::LandReceiptV1;
 use pqvcs_server_core::offline_bundle::{
     export_offline_bundle, read_offline_capsule, OfflineBundleBudget, OfflineBundleChunkSink,
     OfflineBundleExportSpool, OfflineBundleInput, OfflineBundleSectionInput, StorageObjectBytes,
@@ -30,12 +28,11 @@ use pqvcs_server_core::storage::{
 use pqvcs_server_core::{
     verify_backup_closure, verify_intake_response, BackupInstallOutcome, ByteLimits,
     CasObjectMeasurement, ClosureBackupError, ClosureBackupStore, ExactCutRequest, GroupCharge,
-    HeadroomCharge, IndependentStopObservation, IntakeChallenge, MonitorPins, ObligationId,
-    ObligationInput, ObligationKind, Profile, ProofIoCharge, QuotaLedger, QuotaLimits, QuotaScope,
-    ReceiptSignatureVerifier, RedactionFence, ReservationId, RestoreOutcome, RetainedBytes,
-    RetentionVerification, StopObservationError, StopObservationLimits, StorageFailure,
-    UnpublishedWorkError, UnpublishedWorkLedger, UnpublishedWorkLimits, WorkCharge,
-    HARD_MAX_COLD_BUNDLE_BYTES, HARD_MAX_JOURNAL_EVENTS,
+    HeadroomCharge, IndependentStopObservation, MonitorPins, ObligationId, ObligationInput,
+    ObligationKind, Profile, ProofIoCharge, QuotaLedger, QuotaLimits, QuotaScope, RedactionFence,
+    ReservationId, RestoreOutcome, RetainedBytes, RetentionVerification, StopObservationError,
+    StopObservationLimits, StorageFailure, UnpublishedWorkError, UnpublishedWorkLedger,
+    UnpublishedWorkLimits, WorkCharge, HARD_MAX_COLD_BUNDLE_BYTES, HARD_MAX_JOURNAL_EVENTS,
 };
 use pqvcs_server_sim::{SimFs, SimStorageFs};
 
@@ -383,18 +380,7 @@ fn cut_request(nonce_byte: u8) -> ExactCutRequest {
     }
 }
 
-fn challenge(request: &ExactCutRequest) -> IntakeChallenge {
-    IntakeChallenge {
-        lineage: request.lineage,
-        nonce: request.nonce,
-        note_digest32: request.note_digest32,
-        j_head: request.j_head.clone(),
-        cut_size: request.cut_size,
-        cut_root: request.cut_root.clone(),
-        policy: request.policy.clone(),
-        expires_ms: request.expires_ms,
-    }
-}
+use crate::common::operations::challenge;
 
 fn monitor_pins<'a>(fixture: &'a stop::MonitorFixture) -> MonitorPins<'a> {
     MonitorPins {
@@ -478,14 +464,7 @@ impl StorageFs for MutationProbeFs<'_> {
     fn max_object_bytes(&self) -> usize {
         self.inner.max_object_bytes()
     }
-    fn read_at(
-        &mut self,
-        path: &StoragePath,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        self.inner.read_at(path, offset, buf)
-    }
+    crate::common::storage::delegate_storage_fs!(read_at => self.inner);
     fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
         self.inner.stat(path)
     }
@@ -649,22 +628,7 @@ fn backup_charge() -> GroupCharge {
     }
 }
 
-#[derive(Debug)]
-struct AcceptReceipts {
-    payload: Vec<u8>,
-}
-
-impl ReceiptSignatureVerifier for AcceptReceipts {
-    fn verify_receipt_signature(
-        &self,
-        _receipt: &LandReceiptV1,
-        payload: &[u8],
-        algorithm: &[u8],
-        signature: &[u8],
-    ) -> Option<bool> {
-        Some(algorithm == MARKER_SIG_ALG && signature == RECEIPT_SIG && payload == self.payload)
-    }
-}
+use crate::common::closure_backup::FixtureReceipts as AcceptReceipts;
 
 fn hold_and_backup_fact() -> HorizonCaseFact {
     let id = ReservationId::from_u64(70);
@@ -700,9 +664,7 @@ fn hold_and_backup_fact() -> HorizonCaseFact {
     assert!(settled);
 
     let fixture = closure_fixture();
-    let receipts = AcceptReceipts {
-        payload: fixture.receipt_item.payload.clone(),
-    };
+    let receipts = AcceptReceipts::accepting(&fixture);
     let verification = verification_input(&fixture, &AcceptMarkers, &receipts, &[]);
     verify_backup_closure(&verification, &fixture.capsule_bytes).expect("backup closure verifies");
     let fence = RedactionFence {
@@ -818,13 +780,7 @@ impl OfflineBundleChunkSink for SimFsSpool {
 }
 
 impl OfflineBundleExportSpool for SimFsSpool {
-    fn sync_data(&mut self) -> Result<(), StorageFailure> {
-        if !self.created_temporary {
-            self.fs.create_exclusive(&self.temporary, &self.staged)?;
-            self.created_temporary = true;
-        }
-        self.fs.sync_dir(&self.temporary.parent())
-    }
+    crate::common::storage::delegate_sync_data!();
     fn staged_len(&mut self) -> Result<u64, StorageFailure> {
         u64::try_from(self.staged.len()).map_err(|_| StorageFailure::BoundsExceeded)
     }

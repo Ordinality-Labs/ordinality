@@ -6,7 +6,7 @@
 use pqvcs_server_core::endorsement::{Package, Role};
 use pqvcs_server_core::group_boundary::{Descriptor, StorageRole, Tuple};
 use pqvcs_server_core::id::Digest48;
-use pqvcs_server_core::land_receipt::ReceiptPin;
+use pqvcs_server_core::land_receipt::{LandReceiptV1, ReceiptPin};
 use pqvcs_server_core::merkle_projection::LeafCut;
 use pqvcs_server_core::native_role_paths::{HistoricalInclusionNeed, HistoricalPathNeed};
 use pqvcs_server_core::object_role_closure::MarkerSignatureVerifier;
@@ -541,4 +541,44 @@ pub fn paths() -> BackupPaths {
         StoragePath::parse(b"restore/head.bin").expect("restore head"),
     )
     .expect("distinct test paths")
+}
+
+#[derive(Debug, Clone)]
+pub struct FixtureReceipts {
+    pub accept: bool,
+    pub payload: Vec<u8>,
+}
+
+impl FixtureReceipts {
+    pub fn new(accept: bool, payload: Vec<u8>) -> Self {
+        Self { accept, payload }
+    }
+
+    pub fn accepting(fixture: &ClosureFixture) -> Self {
+        Self {
+            accept: true,
+            payload: fixture.receipt_item.payload.clone(),
+        }
+    }
+}
+
+impl ReceiptSignatureVerifier for FixtureReceipts {
+    fn verify_receipt_signature(
+        &self,
+        _receipt: &LandReceiptV1,
+        payload: &[u8],
+        algorithm: &[u8],
+        signature: &[u8],
+    ) -> Option<bool> {
+        Some(
+            self.accept
+                && algorithm == MARKER_SIG_ALG
+                && signature == RECEIPT_SIG
+                && payload == self.payload,
+        )
+    }
+}
+
+pub fn receipt_verifier(fixture: &ClosureFixture) -> FixtureReceipts {
+    FixtureReceipts::accepting(fixture)
 }

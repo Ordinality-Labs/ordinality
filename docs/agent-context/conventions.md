@@ -33,6 +33,7 @@ cargo deny --locked --all-features check
 python3 scripts/privacy-guard.py
 python3 scripts/check-action-pins.py
 python3 -m unittest discover -s scripts/automation
+python3 -m unittest scripts/automation/test_ci_runner.py
 python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'
 python3 -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
 python3 -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
@@ -41,7 +42,7 @@ bash scripts/experiment-2/selftest.sh
 gitleaks detect --redact --verbose
 ```
 
-Tracked hooks (`.githooks/pre-commit` and `.githooks/pre-push`) run `scripts/privacy-guard.py` on all staged or non-delete pushed paths, including `docs/`-only changes.
+Tracked hooks (`.githooks/pre-commit` and `.githooks/pre-push`) run `scripts/privacy-guard.py` on all staged or non-delete pushed paths, including `docs/`-only changes. Changes under `scripts/ci-runner/*` classify as `automation=true` (and `rust=false`), running `scripts/automation` unit tests (including `scripts/automation/test_ci_runner.py`) in tracked hooks and CI without invoking Cargo or `scripts/check.sh`.
 
 Doctests: pass doctest-enabled packages explicitly (`cargo test --locked --doc -p <pkg>...`); avoid bare `--workspace` (runs rustdoc on `doctest = false` crates). Full suites: `scripts/check.sh` / `pwsh scripts/check.ps1`. Worker loop: `bash scripts/check.sh --worker -p <pkg> -E '<nextest filter>'`.
 
