@@ -144,11 +144,17 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     else {
         return Err(CliError::PathNotFound(join_names(&names)));
     };
+    if kind == EntryKind::Conflict {
+        return Err(CliError::PathConflicted(join_names(&names)));
+    }
     if !matches!(kind, EntryKind::File | EntryKind::Executable) {
         return Err(KernelError::InvalidParams("path is not a regular file").into());
     }
 
     let target_bytes = read_file(repo.store(), &target_blob_id)?;
+    if is_binary_content(&target_bytes) {
+        return Err(CliError::BinaryFile(join_names(&names)));
+    }
     let target_lines = split_lines(&target_bytes);
     let total_lines = target_lines.len();
 
@@ -265,6 +271,9 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let Some((kind, target_id)) = tree_path::lookup(&repo, &change.tree, &names)? else {
         return Err(CliError::PathNotFound(join_names(&names)));
     };
+    if kind == EntryKind::Conflict {
+        return Err(CliError::PathConflicted(join_names(&names)));
+    }
     if !matches!(
         kind,
         EntryKind::File | EntryKind::Executable | EntryKind::Symlink
@@ -284,28 +293,39 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let change = load_change(&repo, &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
+    validate_path_filters(&entries, &filters)?;
 
-    let matched_paths: Vec<&[u8]> = entries
-        .keys()
-        .map(Vec::as_slice)
-        .filter(|path| matches_any_filter(path, &filters))
+    let matched_entries: Vec<(&[u8], &Entry)> = entries
+        .iter()
+        .filter(|(path, _)| matches_any_filter(path, &filters))
+        .map(|(path, entry)| (path.as_slice(), entry))
         .collect();
 
     if args.json {
-        let files = matched_paths
+        let files = matched_entries
             .iter()
-            .map(|p| Json::text(bytes_to_json_string(p)))
+            .map(|(p, _)| Json::text(bytes_to_json_string(p)))
+            .collect();
+        let conflicted = matched_entries
+            .iter()
+            .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
+            .map(|(p, _)| Json::text(bytes_to_json_string(p)))
             .collect();
         let data = Json::Object(vec![
             ("revision", Json::text(hex::encode(rev_id.digest()))),
             ("files", Json::Array(files)),
+            ("conflicted", Json::Array(conflicted)),
         ]);
         return print(&json::success("file list", data));
     }
 
     let mut out = String::new();
-    for path in matched_paths {
-        let _ = writeln!(out, "{}", escape(path));
+    for (path, entry) in matched_entries {
+        if entry.kind == EntryKind::Conflict {
+            let _ = writeln!(out, "{} (conflicted)", escape(path));
+        } else {
+            let _ = writeln!(out, "{}", escape(path));
+        }
     }
     print(&out)
 }
@@ -319,10 +339,16 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let change = load_change(&repo, &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
+    validate_path_filters(&entries, &filters)?;
 
     let mut matches: Vec<(Vec<u8>, usize, Vec<u8>)> = Vec::new();
+    let mut skipped_conflicted: Vec<&[u8]> = Vec::new();
     for (path, entry) in &entries {
         if !matches_any_filter(path, &filters) {
+            continue;
+        }
+        if entry.kind == EntryKind::Conflict {
+            skipped_conflicted.push(path.as_slice());
             continue;
         }
         if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
@@ -339,6 +365,13 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
 
+    for path in &skipped_conflicted {
+        eprintln!(
+            "ord: warning: skipping conflicted path {}; run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
+            escape(path)
+        );
+    }
+
     if args.json {
         let json_matches = matches
             .iter()
@@ -353,10 +386,15 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
                 ])
             })
             .collect();
+        let json_skipped = skipped_conflicted
+            .iter()
+            .map(|p| Json::text(bytes_to_json_string(p)))
+            .collect();
         let data = Json::Object(vec![
             ("revision", Json::text(hex::encode(rev_id.digest()))),
             ("pattern", Json::text(args.pattern.clone())),
             ("matches", Json::Array(json_matches)),
+            ("skipped_conflicted", Json::Array(json_skipped)),
         ]);
         return print(&json::success("file search", data));
     }
@@ -410,18 +448,12 @@ fn blame_dag(
         if !matches!(kind, EntryKind::File | EntryKind::Executable) {
             continue;
         }
-        let mut valid_parents = Vec::new();
-        for parent_id in &change.parents {
-            let parent_change = listing.change(parent_id)?;
-            if let Some((p_kind, _)) = tree_path::lookup(repo, &parent_change.tree, names)? {
-                if matches!(p_kind, EntryKind::File | EntryKind::Executable) {
-                    valid_parents.push(parent_id.clone());
-                    let deg = in_degree.entry(parent_id.clone()).or_insert(0);
-                    *deg = deg.saturating_add(1);
-                    if seen.insert(parent_id.clone()) {
-                        discover_queue.push_back(parent_id.clone());
-                    }
-                }
+        let valid_parents = resolve_file_parents(repo, listing, &rev_id, &change.parents, names)?;
+        for parent_id in &valid_parents {
+            let deg = in_degree.entry(parent_id.clone()).or_insert(0);
+            *deg = deg.saturating_add(1);
+            if seen.insert(parent_id.clone()) {
+                discover_queue.push_back(parent_id.clone());
             }
         }
         in_degree.entry(rev_id.clone()).or_insert(0);
@@ -506,9 +538,15 @@ fn blame_dag(
                 let Some(child_bytes) = blob_cache.get(&node.blob_id) else {
                     continue;
                 };
+                if is_binary_content(child_bytes) {
+                    break;
+                }
                 let Some(parent_bytes) = blob_cache.get(&p_node.blob_id) else {
                     continue;
                 };
+                if is_binary_content(parent_bytes) {
+                    continue;
+                }
                 let parent_lines = split_lines(parent_bytes);
                 let child_lines = split_lines(child_bytes);
                 let matched = match_lines(&parent_lines, &child_lines);
@@ -546,6 +584,49 @@ fn blame_dag(
     Ok(blame)
 }
 
+/// Resolves the nearest ancestor revisions where `names` is a regular or
+/// executable file, bridging transparently through `EntryKind::Conflict`
+/// ancestors while deduplicating parent edges.
+fn resolve_file_parents(
+    repo: &Repo,
+    listing: &Listing<'_>,
+    child_rev: &ObjectId,
+    direct_parents: &[ObjectId],
+    names: &[Vec<u8>],
+) -> Result<Vec<ObjectId>, CliError> {
+    let mut valid_parents = Vec::new();
+    let mut added_parents: HashSet<ObjectId> = HashSet::new();
+    let mut visited_conflicts: HashSet<ObjectId> = HashSet::new();
+    let mut queue: VecDeque<ObjectId> = direct_parents.iter().cloned().collect();
+
+    while let Some(cand_id) = queue.pop_front() {
+        if &cand_id == child_rev {
+            continue;
+        }
+        let cand_change = listing.change(&cand_id)?;
+        let Some((p_kind, _)) = tree_path::lookup(repo, &cand_change.tree, names)? else {
+            continue;
+        };
+        match p_kind {
+            EntryKind::File | EntryKind::Executable => {
+                if added_parents.insert(cand_id.clone()) {
+                    valid_parents.push(cand_id);
+                }
+            }
+            EntryKind::Conflict => {
+                if visited_conflicts.insert(cand_id) {
+                    for gp in &cand_change.parents {
+                        queue.push_back(gp.clone());
+                    }
+                }
+            }
+            EntryKind::Directory | EntryKind::Symlink | EntryKind::Submodule => {}
+        }
+    }
+
+    Ok(valid_parents)
+}
+
 fn resolve_revision(
     repo: &Repo,
     idx: &crate::ops::OpIndex,
@@ -581,15 +662,29 @@ fn normalize_path_filters(
         .collect()
 }
 
+fn matches_filter(path: &[u8], prefix: &[u8]) -> bool {
+    prefix.is_empty()
+        || path == prefix
+        || (path.starts_with(prefix) && path.get(prefix.len()) == Some(&b'/'))
+}
+
 fn matches_any_filter(path: &[u8], filters: &[Vec<u8>]) -> bool {
     if filters.is_empty() {
         return true;
     }
-    filters.iter().any(|prefix| {
-        prefix.is_empty()
-            || path == prefix.as_slice()
-            || (path.starts_with(prefix) && path.get(prefix.len()) == Some(&b'/'))
-    })
+    filters.iter().any(|prefix| matches_filter(path, prefix))
+}
+
+fn validate_path_filters(
+    entries: &BTreeMap<Vec<u8>, Entry>,
+    filters: &[Vec<u8>],
+) -> Result<(), CliError> {
+    for filter in filters {
+        if !filter.is_empty() && !entries.keys().any(|path| matches_filter(path, filter)) {
+            return Err(CliError::PathNotFound(filter.clone()));
+        }
+    }
+    Ok(())
 }
 
 fn join_names(names: &[Vec<u8>]) -> Vec<u8> {
