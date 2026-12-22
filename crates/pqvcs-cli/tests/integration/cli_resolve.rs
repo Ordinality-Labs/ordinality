@@ -1879,32 +1879,15 @@ fn mark_resolved_non_unix_preserves_executable_and_symlink_and_refuses_mixed() {
             },
             current: ConflictSide {
                 kind: Some(EntryKind::Symlink),
-                target: Some(link_a.clone()),
-            },
-            other: ConflictSide {
-                kind: Some(EntryKind::Symlink),
-                target: Some(link_b.clone()),
-            },
-            origin: ConflictOrigin::Merge,
-        };
-        let symlink_conflict_id = store.put(&symlink_conflict.encode().unwrap()).unwrap();
-
-        let mixed_conflict = Conflict {
-            base: ConflictSide {
-                kind: None,
-                target: None,
-            },
-            current: ConflictSide {
-                kind: Some(EntryKind::Symlink),
                 target: Some(link_a),
             },
             other: ConflictSide {
-                kind: Some(EntryKind::File),
+                kind: Some(EntryKind::Symlink),
                 target: Some(link_b),
             },
             origin: ConflictOrigin::Merge,
         };
-        let mixed_conflict_id = store.put(&mixed_conflict.encode().unwrap()).unwrap();
+        let symlink_conflict_id = store.put(&symlink_conflict.encode().unwrap()).unwrap();
 
         let tree = Tree::new(vec![
             TreeEntry {
@@ -1916,11 +1899,6 @@ fn mark_resolved_non_unix_preserves_executable_and_symlink_and_refuses_mixed() {
                 name: b"link".to_vec(),
                 kind: EntryKind::Conflict,
                 target: symlink_conflict_id,
-            },
-            TreeEntry {
-                name: b"mixed".to_vec(),
-                kind: EntryKind::Conflict,
-                target: mixed_conflict_id,
             },
             TreeEntry {
                 name: b"run.sh".to_vec(),
@@ -1956,7 +1934,6 @@ fn mark_resolved_non_unix_preserves_executable_and_symlink_and_refuses_mixed() {
     write_work(&sor, "run.sh", b"#!/bin/sh\necho resolved\n");
     write_work(&sor, "dir/nested.sh", b"#!/bin/sh\necho nested\n");
     write_work(&sor, "link", b"target-resolved");
-    write_work(&sor, "mixed", b"plain file");
 
     let out = sor.run(["resolve", "--mark-resolved", "run.sh", "dir", "link"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
@@ -1973,11 +1950,79 @@ fn mark_resolved_non_unix_preserves_executable_and_symlink_and_refuses_mixed() {
     });
     assert_eq!(nested_kind, Some(EntryKind::Executable));
 
-    let mixed_out = sor.run(["resolve", "--mark-resolved", "mixed"]);
+    let verify = sor.run(["verify"]);
+    assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
+
+    // Isolate the mixed symlink-vs-file conflict in its own repo so the prior
+    // `ord resolve --mark-resolved` snapshot does not auto-resolve `mixed`.
+    let sor_mixed = Sor::new("resolve-non-unix-mixed");
+    init_repo(&sor_mixed);
+
+    with_write_repo(&sor_mixed, |repo, idx, signer| {
+        let store = repo.store();
+        let alg = repo.config().hash;
+        let params = ChunkerParams::default();
+
+        let link_a = store_file(store, alg, b"target-a", &params).unwrap();
+        let link_b = store_file(store, alg, b"target-b", &params).unwrap();
+        let mixed_conflict = Conflict {
+            base: ConflictSide {
+                kind: None,
+                target: None,
+            },
+            current: ConflictSide {
+                kind: Some(EntryKind::Symlink),
+                target: Some(link_a),
+            },
+            other: ConflictSide {
+                kind: Some(EntryKind::File),
+                target: Some(link_b),
+            },
+            origin: ConflictOrigin::Merge,
+        };
+        let mixed_conflict_id = store.put(&mixed_conflict.encode().unwrap()).unwrap();
+
+        let tree = Tree::new(vec![TreeEntry {
+            name: b"mixed".to_vec(),
+            kind: EntryKind::Conflict,
+            target: mixed_conflict_id,
+        }])
+        .unwrap();
+        let tree_id = store.put(&tree.encode().unwrap()).unwrap();
+        let view = View::decode(&store.get(idx.current_view().unwrap()).unwrap()).unwrap();
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![view.working_copy.clone()],
+            predecessors: vec![view.working_copy.clone()],
+            tree: tree_id,
+            description: vec![],
+            time: SystemClock.now(),
+        };
+        let change_id = store.put(&change.encode().unwrap()).unwrap();
+        let next_view = View::new(change_id.clone(), view.branches().to_vec()).unwrap();
+        record(
+            repo,
+            idx,
+            signer,
+            op_type::RESTORE,
+            &next_view,
+            &[change_id],
+            None,
+        )
+        .unwrap();
+    });
+
+    write_work(&sor_mixed, "mixed", b"plain file");
+
+    let mixed_out = sor_mixed.run(["resolve", "--mark-resolved", "mixed"]);
     assert_ne!(mixed_out.status.code(), Some(0));
     let stderr = text(&mixed_out.stderr);
     assert!(
         stderr.contains("ord resolve --take"),
         "expected ord resolve --take guidance, got: {stderr}"
+    );
+    assert_eq!(
+        root_entry_kind(&sor_mixed, b"mixed"),
+        Some(EntryKind::Conflict)
     );
 }
