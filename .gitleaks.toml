@@ -24,6 +24,18 @@ regexes = [
 ]
 
 [[rules.allowlists]]
+description = "Allowlist historical synthetic golden vector Key_IDs and use_key digests in commit 2dc7d46"
+condition = "AND"
+commits = ["2dc7d4649e7ef035da1725f7ccebd4ccdb07d593"]
+paths = ['''^crates/pqvcs-kernel/vectors/records/agent-change-warrant\.txt$''']
+regexes = [
+  '''^f543aeaa57147b71518d01f3d65e15fee281b7b63634146c97dbe15f5d4258828a15c5131fcc075bdc6faba8b4b42f01$''',
+  '''^aa078349e6380fc0f85d81e35ad616af26eda0c7ad7fbb2e1458235534d0998b2811a67f6160ae65af54153841297f84$''',
+  '''^4e5859bce2977f8937d496d48484c197d85ba17dd7b9aa1a3ec2c8ee78786101464b43d30069b63847b96ae8ac363394$''',
+  '''^5427f3847d25c8709bdefd9327ad329d7c1bdc8604158ae1a5cc65dd0179e2943cba1e9152899b63a7c1cf8219fdec0be8df1d75d23faa818b8967b6b0eeaa85$''',
+]
+
+[[rules.allowlists]]
 description = "Allowlist historical synthetic test key literals in commit bc8839e"
 condition = "AND"
 commits = ["bc8839ef569ec13b4f801c886cca3a0821876943"]
