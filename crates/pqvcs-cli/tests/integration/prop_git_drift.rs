@@ -21,7 +21,7 @@ use pqvcs_kernel::history::View;
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
-use crate::common::fixture::copy_dir;
+use crate::common::fixture::copy_dir_linking_objects;
 use crate::common::{checked, OrdHarness};
 use crate::git_common::{compile_git_shim, git, init_git, isolate_git};
 use crate::reference::drift_model::{
@@ -217,10 +217,8 @@ fn template() -> Template {
 }
 
 fn copy_template(template: &Template, seed: u64) -> OrdHarness {
-    let ord = OrdHarness::new(&format!("git-drift-case-{seed:016x}"));
-    copy_dir(&template.ord.work(), &ord.work());
-    copy_dir(&template.ord.key_dir(), &ord.key_dir());
-    copy_dir(&template.ord.sign_key_dir(), &ord.sign_key_dir());
+    let ord = OrdHarness::sharing_keys(&format!("git-drift-case-{seed:016x}"), &template.ord);
+    copy_dir_linking_objects(&template.ord.work(), &ord.work());
     ord
 }
 
