@@ -22,7 +22,7 @@ use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
 use crate::common::git::{sync_records, AutoCrlfSpec, EolSpec};
-use crate::common::{self, checked_action, join, Sor};
+use crate::common::{self, checked_action, join, OrdHarness};
 use crate::git_common::{git_executable, init_git, isolate_git};
 
 const CASES: u32 = 100;
@@ -316,32 +316,32 @@ fn case_input() -> impl Strategy<Value = Case> {
         )
 }
 
-fn git_at<I, S>(sor: &Sor, dir: &Path, args: I) -> Output
+fn git_at<I, S>(ord: &OrdHarness, dir: &Path, args: I) -> Output
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
     let mut command = Command::new(git_executable());
     command.current_dir(dir).args(args);
-    isolate_git(&mut command, sor);
+    isolate_git(&mut command, ord);
     command.output().expect("run Git in the scratch repository")
 }
 
-fn git_work<I, S>(sor: &Sor, args: I) -> Output
+fn git_work<I, S>(ord: &OrdHarness, args: I) -> Output
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    git_at(sor, &sor.work(), args)
+    git_at(ord, &ord.work(), args)
 }
 
-fn git_ok(sor: &Sor, args: &[&str], action: &str) -> Vec<u8> {
-    checked_action(git_work(sor, args), action)
+fn git_ok(ord: &OrdHarness, args: &[&str], action: &str) -> Vec<u8> {
+    checked_action(git_work(ord, args), action)
 }
 
-fn sor_ok(sor: &Sor, key_dir: &Path, args: &[&str], action: &str) {
-    let mut command = sor.command(args);
-    isolate_git(&mut command, sor);
+fn ord_ok(ord: &OrdHarness, key_dir: &Path, args: &[&str], action: &str) {
+    let mut command = ord.command(args);
+    isolate_git(&mut command, ord);
     command.env("PQVCS_KEY_DIR", key_dir);
     command.env_remove("ORD_GIT");
     checked_action(command.output().unwrap(), action);
@@ -364,16 +364,16 @@ fn path_below(root: &Path, path: &[u8]) -> PathBuf {
     out
 }
 
-fn write_file(sor: &Sor, path: &str, bytes: &[u8]) {
-    let target = path_below(&sor.work(), path.as_bytes());
+fn write_file(ord: &OrdHarness, path: &str, bytes: &[u8]) {
+    let target = path_below(&ord.work(), path.as_bytes());
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).expect("create generated file directory");
     }
     fs::write(target, bytes).expect("write generated file bytes");
 }
 
-fn write_tree(sor: &Sor, attrs: AttrKind, case: &Case, child: bool) {
-    fs::write(sor.work().join(".gitattributes"), attrs.attributes())
+fn write_tree(ord: &OrdHarness, attrs: AttrKind, case: &Case, child: bool) {
+    fs::write(ord.work().join(".gitattributes"), attrs.attributes())
         .expect("write generated .gitattributes");
     for (file, changed) in case.files.iter().zip(&case.modify) {
         let bytes = if child && *changed {
@@ -381,12 +381,12 @@ fn write_tree(sor: &Sor, attrs: AttrKind, case: &Case, child: bool) {
         } else {
             &file.base
         };
-        write_file(sor, &file.path, bytes);
+        write_file(ord, &file.path, bytes);
     }
 }
 
-fn configure_repo(sor: &Sor, case: &Case) {
-    init_git(sor, case.autocrlf.git());
+fn configure_repo(ord: &OrdHarness, case: &Case) {
+    init_git(ord, case.autocrlf.git());
     for (args, action) in [
         (
             vec!["symbolic-ref", "HEAD", "refs/heads/main"],
@@ -401,7 +401,7 @@ fn configure_repo(sor: &Sor, case: &Case) {
             "set core.quotepath",
         ),
     ] {
-        git_ok(sor, &args, action);
+        git_ok(ord, &args, action);
     }
     if case.base_attrs.uses_filter() || case.child_attrs.uses_filter() {
         for args in [
@@ -409,15 +409,15 @@ fn configure_repo(sor: &Sor, case: &Case) {
             vec!["config", "--local", "filter.proptest.smudge", "tr A-Z a-z"],
             vec!["config", "--local", "filter.proptest.required", "true"],
         ] {
-            git_ok(sor, &args, "configure proptest filter");
+            git_ok(ord, &args, "configure proptest filter");
         }
     }
 }
 
-fn commit_tree(sor: &Sor, message: &str) -> String {
-    git_ok(sor, &["add", "--", "."], "git add generated tree");
+fn commit_tree(ord: &OrdHarness, message: &str) -> String {
+    git_ok(ord, &["add", "--", "."], "git add generated tree");
     git_ok(
-        sor,
+        ord,
         &[
             "-c",
             "maintenance.auto=false",
@@ -428,11 +428,11 @@ fn commit_tree(sor: &Sor, message: &str) -> String {
         ],
         "git commit generated tree",
     );
-    text(&git_ok(sor, &["rev-parse", "HEAD"], "read committed HEAD"))
+    text(&git_ok(ord, &["rev-parse", "HEAD"], "read committed HEAD"))
 }
 
-fn worktree_checkout(sor: &Sor, name: &str, commit: &str) -> PathBuf {
-    let oracle = sor.dir().join(name);
+fn worktree_checkout(ord: &OrdHarness, name: &str, commit: &str) -> PathBuf {
+    let oracle = ord.dir().join(name);
     let args = vec![
         OsString::from("worktree"),
         OsString::from("add"),
@@ -441,7 +441,7 @@ fn worktree_checkout(sor: &Sor, name: &str, commit: &str) -> PathBuf {
         oracle.as_os_str().to_os_string(),
         OsString::from(commit),
     ];
-    checked_action(git_work(sor, args), "git worktree add oracle");
+    checked_action(git_work(ord, args), "git worktree add oracle");
     oracle
 }
 
@@ -453,7 +453,7 @@ struct GitEntry {
 }
 
 type GitEntries = BTreeMap<Vec<u8>, GitEntry>;
-type SorEntries = BTreeMap<Vec<u8>, TreeEntry>;
+type OrdEntries = BTreeMap<Vec<u8>, TreeEntry>;
 type OracleFiles = BTreeMap<Vec<u8>, Vec<u8>>;
 
 fn parse_ls_tree(output: &[u8]) -> GitEntries {
@@ -479,9 +479,9 @@ fn parse_ls_tree(output: &[u8]) -> GitEntries {
     entries
 }
 
-fn git_entries(sor: &Sor, commit: &str) -> GitEntries {
+fn git_entries(ord: &OrdHarness, commit: &str) -> GitEntries {
     let output = git_ok(
-        sor,
+        ord,
         &["ls-tree", "-r", "-t", "-z", commit],
         "git ls-tree commit",
     );
@@ -506,7 +506,7 @@ fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
     T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
-fn flatten_tree(repo: &Repo, tree_id: &ObjectId, prefix: &[u8], files: &mut SorEntries) {
+fn flatten_tree(repo: &Repo, tree_id: &ObjectId, prefix: &[u8], files: &mut OrdEntries) {
     let tree: Tree = load(repo, tree_id);
     for entry in tree.entries() {
         let path = join(prefix, &entry.name);
@@ -517,7 +517,7 @@ fn flatten_tree(repo: &Repo, tree_id: &ObjectId, prefix: &[u8], files: &mut SorE
     }
 }
 
-fn flat_tree(repo: &Repo, change: &Change) -> SorEntries {
+fn flat_tree(repo: &Repo, change: &Change) -> OrdEntries {
     let mut flat = BTreeMap::new();
     flatten_tree(repo, &change.tree, b"", &mut flat);
     flat
@@ -543,7 +543,7 @@ fn blob_paths(entries: &GitEntries) -> BTreeSet<Vec<u8>> {
         .collect()
 }
 
-fn sor_file_paths(entries: &SorEntries) -> BTreeSet<Vec<u8>> {
+fn ord_file_paths(entries: &OrdEntries) -> BTreeSet<Vec<u8>> {
     entries
         .iter()
         .filter(|(_, entry)| matches!(entry.kind, EntryKind::File | EntryKind::Executable))
@@ -552,13 +552,13 @@ fn sor_file_paths(entries: &SorEntries) -> BTreeSet<Vec<u8>> {
 }
 
 fn check_file_sets(
-    flat: &SorEntries,
+    flat: &OrdEntries,
     git_entries: &GitEntries,
     case: &Case,
     label: &str,
 ) -> Result<(), TestCaseError> {
     prop_assert_eq!(
-        sor_file_paths(flat),
+        ord_file_paths(flat),
         blob_paths(git_entries),
         "{}: imported file paths differ for {:?}",
         label,
@@ -569,7 +569,7 @@ fn check_file_sets(
 
 fn compare_blob(
     repo: &Repo,
-    flat: &SorEntries,
+    flat: &OrdEntries,
     oracle: &OracleFiles,
     path: &[u8],
     case: &Case,
@@ -714,11 +714,11 @@ fn copy_tree(source: &Path, target: &Path) {
     }
 }
 
-fn copy_initialized_repo(template: &Path, sor: &Sor) {
-    let target = sor.work().join(".sor");
+fn copy_initialized_repo(template: &Path, ord: &OrdHarness) {
+    let target = ord.work().join(".sor");
     copy_tree(template, &target);
     fs::remove_file(target.join("git/config-cache")).unwrap();
-    let exclude = sor.work().join(".git/info/exclude");
+    let exclude = ord.work().join(".git/info/exclude");
     fs::create_dir_all(exclude.parent().unwrap()).unwrap();
     let mut lines = fs::read(&exclude).unwrap_or_default();
     if !lines.ends_with(b"\n") {
@@ -729,31 +729,31 @@ fn copy_initialized_repo(template: &Path, sor: &Sor) {
 }
 
 fn run_case(case: &Case, key_dir: &Path, template: &Path) -> Result<(), TestCaseError> {
-    let sor = Sor::new("git-smudge-prop");
-    configure_repo(&sor, case);
+    let ord = OrdHarness::new("git-smudge-prop");
+    configure_repo(&ord, case);
 
-    write_tree(&sor, case.base_attrs, case, false);
-    let base_hex = commit_tree(&sor, "base");
-    let base_entries = git_entries(&sor, &base_hex);
-    let base_oracle_dir = worktree_checkout(&sor, "oracle-base", &base_hex);
+    write_tree(&ord, case.base_attrs, case, false);
+    let base_hex = commit_tree(&ord, "base");
+    let base_entries = git_entries(&ord, &base_hex);
+    let base_oracle_dir = worktree_checkout(&ord, "oracle-base", &base_hex);
     let base_oracle = oracle_files(&base_oracle_dir, &base_entries);
 
-    copy_initialized_repo(template, &sor);
+    copy_initialized_repo(template, &ord);
 
-    write_tree(&sor, case.child_attrs, case, true);
-    let child_hex = commit_tree(&sor, "child");
-    let child_entries = git_entries(&sor, &child_hex);
-    let child_oracle_dir = worktree_checkout(&sor, "oracle-child", &child_hex);
+    write_tree(&ord, case.child_attrs, case, true);
+    let child_hex = commit_tree(&ord, "child");
+    let child_entries = git_entries(&ord, &child_hex);
+    let child_oracle_dir = worktree_checkout(&ord, "oracle-child", &child_hex);
     let child_oracle = oracle_files(&child_oracle_dir, &child_entries);
 
-    sor_ok(
-        &sor,
+    ord_ok(
+        &ord,
         key_dir,
         &["status"],
         "ord status imports child commit",
     );
 
-    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, report) = OpIndex::open_read_only(&repo).unwrap();
     assert_eq!(report.unrecovered_tail_bytes, 0);
     let base_id = oid(&base_hex);
@@ -805,11 +805,11 @@ fn import_writes_what_git_checkout_writes_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let key_holder = Sor::new("git-smudge-keys");
+    let key_holder = OrdHarness::new("git-smudge-keys");
     let key_dir = key_holder.key_dir();
-    let template_repo = Sor::new("git-smudge-template");
+    let template_repo = OrdHarness::new("git-smudge-template");
     init_git(&template_repo, "false");
-    sor_ok(
+    ord_ok(
         &template_repo,
         &key_dir,
         &["init"],
