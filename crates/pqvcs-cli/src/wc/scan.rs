@@ -21,7 +21,7 @@ use pqvcs_kernel::KernelError;
 
 use crate::display::escape;
 use crate::error::CliError;
-use crate::git::MAX_EXCLUDE_FILE_BYTES;
+use crate::git::{binary::Git, colocate, config, index, MAX_EXCLUDE_FILE_BYTES};
 use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
@@ -252,9 +252,105 @@ pub struct RevisionScan {
     pub report: SnapshotReport,
 }
 
-mod rules;
+/// Git's working-copy rules for one Snapshot (Requirements 11.1, 11.3).
+struct GitWcRules {
+    /// Read a plain file whose bytes equal a symlink's target back as that
+    /// symlink: always on Windows, elsewhere when `core.symlinks` is false.
+    symlinks_as_files: bool,
+    /// Skip-worktree paths Git's sparse checkout marked, excluding the
+    /// Bridge's own marks.
+    sparse: Vec<Vec<u8>>,
+}
 
-use rules::git_wc_rules;
+/// Reads the Git settings and sparse-checkout marks a Snapshot needs. A
+/// Repository that isn't colocated, or whose bridge is off because Git is
+/// missing or refused ownership, has only the Windows rule. `sparse_paths`
+/// itself starts no Git process when sparse checkout is off.
+fn git_wc_rules(
+    repo: &Repo,
+    mut ctx: Option<&mut crate::commands::BridgeContext>,
+) -> Result<GitWcRules, CliError> {
+    let mut rules = GitWcRules {
+        symlinks_as_files: cfg!(windows),
+        sparse: Vec::new(),
+    };
+    if !colocate::is_colocated(repo) {
+        return Ok(rules);
+    }
+    let cached = ctx
+        .as_deref()
+        .and_then(crate::commands::BridgeContext::config)
+        .cloned()
+        .or_else(|| config::read_cache_valid(repo));
+    let (git, cfg) = if let Some(cfg) = cached {
+        rules.symlinks_as_files |= !cfg.symlinks;
+        let sparse_file = repo
+            .root()
+            .join(".git/info/sparse-checkout")
+            .try_exists()
+            .unwrap_or(false);
+        if !cfg.sparse_checkout && !sparse_file {
+            if let Some(ctx) = ctx.as_deref_mut() {
+                if ctx.config().is_none() {
+                    ctx.set_config(cfg);
+                }
+            }
+            return Ok(rules);
+        }
+        let git = match ctx
+            .as_deref_mut()
+            .and_then(crate::commands::BridgeContext::take_git)
+        {
+            Some(git) => git,
+            None => match Git::find(repo.root()) {
+                Ok(git) => git,
+                Err(_) => return Ok(rules),
+            },
+        };
+        (git, cfg)
+    } else {
+        let git = match ctx
+            .as_deref_mut()
+            .and_then(crate::commands::BridgeContext::take_git)
+        {
+            Some(git) => git,
+            None => match Git::find(repo.root()) {
+                Ok(git) => git,
+                Err(_) => return Ok(rules),
+            },
+        };
+        let cfg = match config::read(&git, repo) {
+            Ok(cfg) => cfg,
+            Err(CliError::GitOwnershipRefused(_)) => return Ok(rules),
+            Err(error) => return Err(error),
+        };
+        rules.symlinks_as_files |= !cfg.symlinks;
+        (git, cfg)
+    };
+    let sparse = index::sparse_paths(&git, &cfg)?;
+    if !sparse.is_empty() {
+        let mut newly_loaded_bridge = None;
+        let bridge = match ctx
+            .as_deref()
+            .and_then(crate::commands::BridgeContext::bridge_marked)
+        {
+            Some(marked) => marked,
+            None => newly_loaded_bridge.insert(index::bridge_marked(repo)?),
+        };
+        rules.sparse = sparse
+            .into_iter()
+            .filter(|path| !bridge.contains(path))
+            .collect();
+        if let (Some(ctx), Some(marked)) = (ctx.as_deref_mut(), newly_loaded_bridge) {
+            ctx.set_bridge_marked(marked);
+        }
+    }
+    if let Some(ctx) = ctx {
+        ctx.set_git(git);
+        ctx.set_config(cfg);
+    }
+    Ok(rules)
+}
 
 /// Steps 1 to 6 of [`snapshot_with`] without recording an Operation or
 /// saving WC_State, for callers that record another Operation type with
@@ -448,134 +544,9 @@ fn scan_revision_with_store_and_preserved(
     })
 }
 
-/// `path` as a warning names it: relative to the root when it is inside it,
-/// `/`-separated.
-fn shown_path(root: &Path, path: &Path) -> Vec<u8> {
-    let rel = path.strip_prefix(root).unwrap_or(path);
-    let mut bytes = rel.as_os_str().as_encoded_bytes().to_vec();
-    if cfg!(windows) {
-        for b in &mut bytes {
-            if *b == b'\\' {
-                *b = b'/';
-            }
-        }
-    }
-    bytes
-}
-
-/// Resolves one `include` path against actual on-disk directory entries for
-/// case-insensitive repositories: prefers an exact match per component and
-/// falls back to an unambiguous case-folded match. Leaves the path unchanged
-/// when no unambiguous match exists or when an intermediate component is not
-/// a real directory (never traverses symlinks).
-fn resolve_include_path(root: &Path, path: &[u8]) -> Vec<u8> {
-    if path.is_empty() {
-        return Vec::new();
-    }
-    let mut dir = root.to_path_buf();
-    let mut resolved = Vec::with_capacity(path.len());
-    let mut comps = path.split(|&b| b == b'/').peekable();
-    while let Some(comp) = comps.next() {
-        let Ok(entries) = list_dir(&dir) else {
-            return path.to_vec();
-        };
-        let matched = if let Some((_, os)) = entries
-            .iter()
-            .find(|(name, _)| name.as_deref() == Some(comp))
-        {
-            (comp, os)
-        } else {
-            let wanted = fold_key(comp);
-            let mut folded = entries.iter().filter_map(|(name, os)| {
-                let name = name.as_deref()?;
-                (fold_key(name) == wanted).then_some((name, os))
-            });
-            let Some(first) = folded.next() else {
-                return path.to_vec();
-            };
-            if folded.next().is_some() {
-                return path.to_vec();
-            }
-            first
-        };
-        if is_hfs_repository_alias(matched.0) {
-            return path.to_vec();
-        }
-        if !resolved.is_empty() {
-            resolved.push(b'/');
-        }
-        resolved.extend_from_slice(matched.0);
-        if comps.peek().is_some() {
-            dir.push(matched.1);
-            let Ok(meta) = fs::symlink_metadata(&dir) else {
-                return path.to_vec();
-            };
-            let ft = meta.file_type();
-            if !ft.is_dir() || ft.is_symlink() {
-                return path.to_vec();
-            }
-        }
-    }
-    resolved
-}
-
-/// Whether `path` is `prefix` or below it; every path is below the root `b""`.
-fn under(path: &[u8], prefix: &[u8]) -> bool {
-    prefix.is_empty()
-        || path
-            .strip_prefix(prefix)
-            .is_some_and(|rest| rest.is_empty() || rest.first() == Some(&b'/'))
-}
-
-/// Every proper ancestor directory of `path`, shallowest first.
-fn ancestors(path: &[u8]) -> impl Iterator<Item = &[u8]> {
-    path.iter()
-        .enumerate()
-        .filter(|&(_, &b)| b == b'/')
-        .filter_map(|(i, _)| path.get(..i))
-}
-
-/// The keys of `map` at `path` and below it.
-fn keys_under<V>(map: &BTreeMap<Vec<u8>, V>, path: &[u8]) -> Vec<Vec<u8>> {
-    if path.is_empty() {
-        return map.keys().cloned().collect();
-    }
-    // Keys below `path` sort from `path/` up to, not including, `path0`.
-    let lo = join(path, b"");
-    let mut hi = path.to_vec();
-    hi.push(b'0');
-    let mut keys: Vec<Vec<u8>> = map
-        .range::<[u8], _>((
-            Bound::Included(lo.as_slice()),
-            Bound::Excluded(hi.as_slice()),
-        ))
-        .map(|(k, _)| k.clone())
-        .collect();
-    if map.contains_key(path) {
-        keys.push(path.to_vec());
-    }
-    keys
-}
-
-/// A file name as Tree bytes: the raw bytes on Unix, UTF-8 elsewhere, or
-/// `None` when the name isn't valid Unicode (Requirement 10.6).
-#[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
-}
-
-/// Stores `data` as one Blob, never chunked: symlink targets (Requirement 8.4).
-fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError> {
-    let mut e = Encoder::new(DomainTag::BLOB);
-    e.bytes(data);
-    Ok(store.put(&e.finish()?)?)
-}
+#[path = "scan_paths.rs"]
+mod paths;
+use paths::*;
 
 /// What reading a file gave.
 enum Read {

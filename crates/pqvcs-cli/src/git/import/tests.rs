@@ -1915,3 +1915,10 @@ fn filtered_import_batches_cat_file_and_skips_config_list() {
         "expected 0 AttributeScratch config -z --list spawns\nlog:\n{log}"
     );
 }
+
+fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
+    match fast_files_state_with_mapping(repo, format, None) {
+        FastFilesRead::State(state) => Some(state),
+        FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
+    }
+}

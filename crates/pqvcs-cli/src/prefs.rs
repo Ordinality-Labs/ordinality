@@ -858,4 +858,5 @@ impl LogTemplate {
 }
 
 #[cfg(test)]
+#[path = "prefs_tests.rs"]
 mod tests;

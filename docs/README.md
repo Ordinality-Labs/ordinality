@@ -78,6 +78,9 @@ automation and compatibility manifests.
 - `docs/m8/` — wire compatibility matrices, qualification case registries, and
   compatibility manifests ([overview](m8/README.md),
   [wire compatibility](m8/wire-compatibility.md)).
+- `docs/m9/` — draft integration rehearsal, workspace and switching-surface
+  specification ([requirements](m9/requirements.md), [design](m9/design.md),
+  [tasks](m9/tasks.md)).
 - `docs/agent-context/` — workspace architecture and contributor conventions
   ([architecture](agent-context/architecture.md),
   [conventions](agent-context/conventions.md)).

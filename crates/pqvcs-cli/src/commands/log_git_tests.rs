@@ -32,8 +32,8 @@ fn hostile_commit_body() -> Vec<u8> {
 fn plain_commit_body(message: &str) -> Vec<u8> {
     format!(
         "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
-         author Test <test@example.invalid> 0 +0000\n\
-         committer Test <test@example.invalid> 0 +0000\n\n{message}\n"
+             author Test <test@example.invalid> 0 +0000\n\
+             committer Test <test@example.invalid> 0 +0000\n\n{message}\n"
     )
     .into_bytes()
 }
