@@ -613,21 +613,11 @@ fn check_output(seed: u64, target: Target, command: Command, input: &[u8], out: 
     );
 }
 
-fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_owned()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "non-string panic payload".to_owned()
-    }
-}
-
 fn no_decoder_panic(seed: u64, decoder: &'static str, input: &[u8], f: impl FnOnce() + Send) {
     if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
         panic!(
             "seed {seed}: decoder {decoder} panicked: {}; input hex {}",
-            panic_message(payload),
+            crate::common::panic_text(payload.as_ref()),
             hex::encode(input)
         );
     }

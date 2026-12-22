@@ -3,21 +3,20 @@
 //! Compares `git::convert::clean` with the blob real `git add` stores.
 
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
-use std::io::Write;
-use std::process::{Command, Output, Stdio};
 
 use pqvcs_cli::git::attributes::{CrlfAttr, PathAttrs, Text};
-use pqvcs_cli::git::config::{AutoCrlf, Eol, GitConfig, RefStorage};
+use pqvcs_cli::git::config::{Eol, GitConfig, RefStorage};
 use pqvcs_cli::git::convert::{clean, Cleaned};
 use pqvcs_kernel::git::{git_object_id, GitObjectType, ObjectFormat};
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
+use crate::common::git::{git_stdin, AutoCrlfSpec, EolSpec};
 use crate::common::{assert_checked_action, Sor};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{git, init_git};
 
 const CASES: u32 = 100;
 const FILES_PER_CASE: usize = 4;
@@ -156,56 +155,6 @@ impl AttrKind {
 
     fn uses_filter(self) -> bool {
         matches!(self, Self::Filter | Self::FilterAuto)
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum AutoCrlfSpec {
-    False,
-    True,
-    Input,
-}
-
-impl AutoCrlfSpec {
-    fn git(self) -> &'static str {
-        match self {
-            Self::False => "false",
-            Self::True => "true",
-            Self::Input => "input",
-        }
-    }
-
-    fn convert(self) -> AutoCrlf {
-        match self {
-            Self::False => AutoCrlf::False,
-            Self::True => AutoCrlf::True,
-            Self::Input => AutoCrlf::Input,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum EolSpec {
-    Native,
-    Lf,
-    Crlf,
-}
-
-impl EolSpec {
-    fn git(self) -> &'static str {
-        match self {
-            Self::Native => "native",
-            Self::Lf => "lf",
-            Self::Crlf => "crlf",
-        }
-    }
-
-    fn convert(self) -> Eol {
-        match self {
-            Self::Native => Eol::Native,
-            Self::Lf => Eol::Lf,
-            Self::Crlf => Eol::Crlf,
-        }
     }
 }
 
@@ -402,29 +351,6 @@ fn conversion_config(autocrlf: AutoCrlfSpec, eol: EolSpec) -> GitConfig {
         bare: false,
         filters: std::collections::BTreeMap::new(),
     }
-}
-
-fn git_stdin<I, S>(sor: &Sor, args: I, input: &[u8]) -> Output
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let mut command = Command::new("git");
-    command
-        .current_dir(sor.work())
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    isolate_git(&mut command, sor);
-    let mut child = command.spawn().expect("spawn Git with piped input");
-    child
-        .stdin
-        .take()
-        .expect("Git stdin")
-        .write_all(input)
-        .expect("write Git stdin");
-    child.wait_with_output().expect("wait for Git")
 }
 
 fn install_crlf_parent(sor: &Sor, files: &[FileCase]) {

@@ -30,7 +30,7 @@ use super::attributes::Attributes;
 use super::binary::Git;
 use super::config::{self, GitConfig};
 use super::convert::{self, Smudged};
-use super::drift::branch_for_ref;
+use super::drift::{branch_for_ref, tag_for_ref};
 use super::export::ExportReport;
 use super::index::{self, CaptureOutcome, MarkOutcome, PendingReset, ResetOutcome, ResetTarget};
 use super::mapping::Mapping;
@@ -1609,6 +1609,7 @@ fn copy_state(state: &GitState) -> GitState {
     GitState {
         head: state.head.clone(),
         refs: state.refs.clone(),
+        raw_tag_oids: state.raw_tag_oids.clone(),
     }
 }
 
@@ -1620,6 +1621,7 @@ fn state_from_sync(sync: &GitSyncRecord) -> GitState {
     GitState {
         head: sync.head.clone(),
         refs: sync.refs().iter().cloned().collect(),
+        raw_tag_oids: BTreeMap::new(),
     }
 }
 
@@ -1667,13 +1669,18 @@ fn apply_carried_deletions(
         if updates.iter().any(|update| update.name == *name) {
             continue;
         }
-        let Some(branch) = branch_for_ref(name) else {
-            continue;
-        };
-        if view.branch(&branch).is_some() {
+        if let Some(branch) = branch_for_ref(name) {
+            if view.branch(&branch).is_some() {
+                continue;
+            }
+        } else if let Some(tag) = tag_for_ref(name) {
+            if view.tag(&tag).is_some() {
+                continue;
+            }
+        } else {
             continue;
         }
-        let Some(old) = report.observed.refs.get(name).cloned() else {
+        let Some(old) = report.observed.raw_ref_oid(name).cloned() else {
             continue;
         };
         updates.push(RefUpdate {
@@ -1729,7 +1736,11 @@ fn marker_observed_state(marker: &Marker) -> Option<GitState> {
         .iter()
         .filter_map(|(name, id)| id.clone().map(|id| (name.clone(), id)))
         .collect();
-    Some(GitState { head, refs })
+    Some(GitState {
+        head,
+        refs,
+        raw_tag_oids: BTreeMap::new(),
+    })
 }
 
 fn planned_interference(planned: &GitSyncRecord, actual: &GitState) -> Interference {
@@ -2997,10 +3008,12 @@ mod tests {
         let source = GitState {
             head: HeadState::Detached(before),
             refs: BTreeMap::from([(topic.clone(), topic_before.clone())]),
+            raw_tag_oids: BTreeMap::new(),
         };
         let actual = GitState {
             head: HeadState::Detached(exported),
             refs: BTreeMap::from([(topic.clone(), topic_now)]),
+            raw_tag_oids: BTreeMap::new(),
         };
         let interference = Interference {
             refs: BTreeSet::from([topic.clone()]),
@@ -3021,10 +3034,12 @@ mod tests {
         let source = GitState {
             head: HeadState::Attached(main.clone()),
             refs: BTreeMap::from([(main.clone(), before.clone())]),
+            raw_tag_oids: BTreeMap::new(),
         };
         let actual = GitState {
             head: HeadState::Detached(before.clone()),
             refs: BTreeMap::from([(main.clone(), exported)]),
+            raw_tag_oids: BTreeMap::new(),
         };
         let interference = Interference {
             refs: BTreeSet::new(),

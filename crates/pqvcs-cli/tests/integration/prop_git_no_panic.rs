@@ -6,6 +6,7 @@
 //! parser inputs, malformed ref/config/attribute/export-marker files, corrupt
 //! bridge objects, corrupt loose objects and full importer runs.
 
+use std::env;
 use std::fs;
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -35,7 +36,7 @@ use pqvcs_kernel::store::ObjectStore;
 
 use crate::cli_verify::fixture;
 use crate::common::{checked_args, Rng, Sor};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{git, git_executable, init_git, isolate_git};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -203,22 +204,12 @@ fn valid_bridge_bytes(format: ObjectFormat) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     (commit, sync, link)
 }
 
-fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_owned()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "non-string panic payload".to_owned()
-    }
-}
-
 fn no_panic<T>(seed: u64, target: &'static str, input: &[u8], f: impl FnOnce() -> T) -> T {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(value) => value,
         Err(payload) => panic!(
             "seed {seed}: {target} panicked: {}; input hex {}",
-            panic_message(payload),
+            crate::common::panic_text(payload.as_ref()),
             hex::encode(input)
         ),
     }
@@ -240,7 +231,7 @@ fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
 }
 
 fn git_stdin(sor: &Sor, args: &[&str], input: &[u8]) -> Vec<u8> {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     command.current_dir(sor.work()).args(args);
     isolate_git(&mut command, sor);
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
@@ -285,80 +276,11 @@ fn check_process(seed: u64, target: &'static str, input: &[u8], output: &Output)
     );
 }
 
-fn compile_fake_git(base: &Sor) -> PathBuf {
-    let dir = base.dir().join("fake-git-build");
-    fs::create_dir_all(&dir).unwrap();
-    let source = dir.join("fake_git.rs");
-    fs::write(
-        &source,
-        r#"
-use std::io::{BufRead, Write};
-
-fn payload(name: &str) {
-    if let Ok(path) = std::env::var(name) {
-        if let Ok(bytes) = std::fs::read(path) {
-            let mut out = std::io::stdout().lock();
-            let _ = out.write_all(&bytes);
-            let _ = out.flush();
-        }
-    }
-}
-
-fn main() {
-    let args: Vec<String> = std::env::args_os()
-        .skip(1)
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    if args.iter().any(|arg| arg == "version") {
-        println!("git version 2.50.1");
-        return;
-    }
-    if args.iter().any(|arg| arg == "cat-file") {
-        let mut line = String::new();
-        let _ = std::io::stdin().lock().read_line(&mut line);
-        payload("FAKE_GIT_CAT_FILE_OUTPUT");
-        return;
-    }
-    if args.iter().any(|arg| arg == "config") {
-        payload("FAKE_GIT_CONFIG_OUTPUT");
-        return;
-    }
-    if args.iter().any(|arg| arg == "for-each-ref") {
-        payload("FAKE_GIT_FOR_EACH_REF_OUTPUT");
-        return;
-    }
-    if args.iter().any(|arg| arg == "symbolic-ref") {
-        payload("FAKE_GIT_SYMBOLIC_REF_OUTPUT");
-        return;
-    }
-    if args.iter().any(|arg| arg == "rev-parse") {
-        println!(".git");
-        return;
-    }
-    std::process::exit(1);
-}
-"#,
-    )
-    .unwrap();
-    let exe = dir.join(if cfg!(windows) {
-        "fake-git.exe"
-    } else {
-        "fake-git"
-    });
-    let output = Command::new("rustc")
-        .arg("--edition=2021")
-        .arg("-O")
-        .arg(&source)
-        .arg("-o")
-        .arg(&exe)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "rustc fake git failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    exe
+fn fake_git() -> PathBuf {
+    env::var_os("NEXTEST_BIN_EXE_fake_git")
+        .or_else(|| env::var_os("CARGO_BIN_EXE_fake_git"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_fake_git")))
 }
 
 struct Template {
@@ -804,7 +726,7 @@ fn run_git_no_panic_shard(shard: usize) {
         return;
     }
     let template = Template::build();
-    let helper = compile_fake_git(&template.sor);
+    let helper = fake_git();
     let seeds: Vec<u64> = range.collect();
     let worker_count = crate::common::workers().min(seeds.len()).max(1);
     thread::scope(|scope| {

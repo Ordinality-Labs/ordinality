@@ -24,8 +24,8 @@ use super::binary::Git;
 use super::config::{self, GitConfig};
 use super::convert::{self, AttributeScratch, Smudged};
 use super::drift::{
-    base_for_parked_branch, base_for_ref, branch_for_ref, parked_message, ref_for_branch, Parked,
-    ParkedNumbering,
+    base_for_parked_branch, base_for_ref, branch_for_ref, parked_message, ref_for_branch,
+    ref_for_tag, tag_for_ref, Parked, ParkedNumbering,
 };
 use super::mapping::Mapping;
 use super::objects::{parse_tree, CatFile};
@@ -1476,7 +1476,11 @@ fn parked_numbering(
     Ok(numbering)
 }
 
-type RefPlan = (BTreeMap<Vec<u8>, ObjectId>, Vec<Parked>);
+type RefPlan = (
+    BTreeMap<Vec<u8>, ObjectId>,
+    BTreeMap<Vec<u8>, ObjectId>,
+    Vec<Parked>,
+);
 
 fn update_refs(
     repo: &Repo,
@@ -1489,6 +1493,7 @@ fn update_refs(
 ) -> Result<RefPlan, CliError> {
     let old_refs = sync.map(sync_refs).unwrap_or_default();
     let mut branches: BTreeMap<Vec<u8>, ObjectId> = view.branches().iter().cloned().collect();
+    let mut tags: BTreeMap<Vec<u8>, ObjectId> = view.tags().iter().cloned().collect();
     let mut parked = Vec::new();
     let mut names: BTreeSet<Vec<u8>> = state.refs.keys().cloned().collect();
     names.extend(old_refs.keys().cloned());
@@ -1497,12 +1502,47 @@ fn update_refs(
             .iter()
             .map(|(branch, _)| ref_for_branch(branch)),
     );
+    names.extend(view.tags().iter().map(|(tag, _)| ref_for_tag(tag)));
     let mut drift = Vec::new();
     // First apply every ordinary move and deletion. Parking decisions are
     // made only against this final branch map: a parked ref deleted in the
     // same Git state must not protect a displaced commit merely because ref
     // iteration used to visit it before its deletion.
     for name in names {
+        if let Some(tag) = tag_for_ref(&name) {
+            let g = state.refs.get(&name);
+            let s = old_refs.get(&name);
+            if g == s {
+                continue;
+            }
+            let c = tags.get(&tag).cloned();
+            let c_matches_git = match (c.as_ref(), g) {
+                (None, None) => true,
+                (Some(revision), Some(git)) => mapping.git_for_revision(revision) == Some(git),
+                _ => false,
+            };
+            if c_matches_git {
+                continue;
+            }
+            let c_unchanged = match (c.as_ref(), s) {
+                (None, None) => true,
+                (Some(revision), Some(old)) => mapping.git_for_revision(revision) == Some(old),
+                _ => false,
+            };
+            if c_unchanged {
+                match g {
+                    Some(git) => {
+                        let revision = revision_for_git(mapping, imported, git)
+                            .ok_or(CliError::GitData("imported Git ref has no Revision"))?;
+                        tags.insert(tag, revision);
+                    }
+                    None => {
+                        tags.remove(&tag);
+                    }
+                }
+            }
+            continue;
+        }
         let Some(branch) = branch_for_ref(&name) else {
             continue;
         };
@@ -1582,7 +1622,7 @@ fn update_refs(
             revision: git_revision,
         });
     }
-    Ok((branches, parked))
+    Ok((branches, tags, parked))
 }
 
 fn filter_wc_state(repo: &Repo, tree: &ObjectId) -> Result<(), CliError> {
@@ -1827,7 +1867,7 @@ fn prepare_import(
     }
 
     let mut numbering = parked_numbering(repo, idx, state, sync, &old_view)?;
-    let (mut branches, mut parked) = update_refs(
+    let (mut branches, tags, mut parked) = update_refs(
         repo,
         mapping,
         &imported,
@@ -1911,9 +1951,10 @@ fn prepare_import(
         }
     }
 
-    let view = View::new(
+    let view = View::new_with_tags(
         working_copy,
         branches.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
+        tags.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
     )?;
     Ok(Prepared {
         view,
@@ -1941,6 +1982,7 @@ fn copy_state(state: &GitState) -> GitState {
     GitState {
         head: state.head.clone(),
         refs: state.refs.clone(),
+        raw_tag_oids: state.raw_tag_oids.clone(),
     }
 }
 
