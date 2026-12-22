@@ -234,7 +234,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
         let _ = fs::remove_file(&temp);
         return Err(io_err(&temp, source));
     }
-    if let Err(source) = fs::rename(&temp, &path) {
+    if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &path) {
         let _ = fs::remove_file(&temp);
         return Err(io_err(&path, source));
     }
