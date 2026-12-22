@@ -405,6 +405,8 @@ fn execute_pol_001(
                     audit: b"pol-001-activate".to_vec(),
                     outbox: Vec::new(),
                     quota: Vec::new(),
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: policy commit failed: {err}"))?
@@ -606,6 +608,8 @@ fn execute_pol_002(
                     audit: b"pol-002-v2".to_vec(),
                     outbox: Vec::new(),
                     quota: Vec::new(),
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: pol-002 pg commit failed: {err}"))?
@@ -700,6 +704,8 @@ fn execute_pol_003(
             audit: b"pol-003-a".to_vec(),
             outbox: Vec::new(),
             quota: Vec::new(),
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         },
     };
     let req_b = OperationRequest {
@@ -719,6 +725,8 @@ fn execute_pol_003(
             audit: b"pol-003-b".to_vec(),
             outbox: Vec::new(),
             quota: Vec::new(),
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         },
     };
 
@@ -862,6 +870,8 @@ fn execute_pol_004(
                     audit: b"pol-004-v2".to_vec(),
                     outbox: Vec::new(),
                     quota: Vec::new(),
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: pol-004 commit failed: {err}"))?;
@@ -889,6 +899,8 @@ fn execute_pol_004(
                     audit: Vec::new(),
                     outbox: Vec::new(),
                     quota: Vec::new(),
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .expect_err("warrant naming another pin must be refused")
