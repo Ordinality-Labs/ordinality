@@ -7,7 +7,7 @@ use aws_lc_rs::signature::{
 use pqvcs_server_core::artifact_ingest::{
     admit_artifact_ingest, decode_statement, pop_input, role9_signing_input, ArtifactDestination,
     ArtifactIngestInput, ArtifactIngestVerdict, ArtifactSignatureVerifier, EvidenceOnlyReason,
-    IngestErrorKind, PURPOSE_ARTIFACT, TAG,
+    IngestErrorKind, POP_CONTEXT, PURPOSE_ARTIFACT, TAG,
 };
 use pqvcs_server_core::endorsement::{Package, Role};
 use pqvcs_server_core::enrollment_pins::{EnrollmentKeyFacts, EnrollmentRoster};
@@ -228,6 +228,8 @@ fn positive_same_key_pop_and_scoped_role9_promotes_unchanged_statement() {
     assert_eq!(acceptance.signer_key, f.key.signer);
     assert_eq!(acceptance.role9_signing_input, f.role9_input);
     assert_eq!(acceptance.pop_input, f.pop_input);
+    assert_eq!(POP_CONTEXT, b"ord/artifact-pop/1\0");
+    assert!(acceptance.pop_input.starts_with(b"ord/artifact-pop/1\0"));
     assert_eq!(f.payload, before, "portable .pqsig bytes must not mutate");
 }
 
@@ -265,6 +267,14 @@ fn unavailable_unenrolled_or_unauthorized_signer_is_evidence_only_no_flog() {
     let bad_pop = f.key.sign(b"wrong pop");
     assert_eq!(
         reason(&f, &packages, &bad_pop, Some(facts(&f.key))),
+        EvidenceOnlyReason::ProofOfPossessionInvalid
+    );
+
+    let mut legacy_pop_input = b"sor/artifact-pop/1\0".to_vec();
+    legacy_pop_input.extend_from_slice(&f.pop_input[POP_CONTEXT.len()..]);
+    let legacy_pop = f.key.sign(&legacy_pop_input);
+    assert_eq!(
+        reason(&f, &packages, &legacy_pop, Some(facts(&f.key))),
         EvidenceOnlyReason::ProofOfPossessionInvalid
     );
 }
