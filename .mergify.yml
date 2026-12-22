@@ -25,3 +25,18 @@ queue_rules:
       - check-success=Gitleaks secret scan
       - "check-success=Privacy & hygiene guard"
     merge_method: merge
+
+pull_request_rules:
+  - name: auto-queue green non-draft PRs targeting main
+    conditions:
+      - base=main
+      - -draft
+      - -label=hold
+      - -conflict
+      - check-success=check (linux)
+      - check-success=check (windows)
+      - check-success=Gitleaks secret scan
+      - "check-success=Privacy & hygiene guard"
+    actions:
+      queue:
+        name: default
