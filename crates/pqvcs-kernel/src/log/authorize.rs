@@ -26,7 +26,8 @@ use crate::crypto::{KeyId, Profile, PublicKey, Signature};
 use crate::encoding::{Canonical, Decoder, DomainTag};
 use crate::error::{DecodeError, DelegationError, KernelError, SigError};
 use crate::identity::{
-    verify_delegation, Approval, KeyState, KeyStateModel, RecoveryPolicy, MAX_DELEGATION_MS,
+    verify_delegation, Approval, KeyState, KeyStateModel, KeyStateUndo, RecoveryPolicy,
+    MAX_DELEGATION_MS,
 };
 use crate::record::{
     verify_payload, ActionRecord, ApprovalRecord, ApproverRole, DelegationRecord, IdentityRecord,
@@ -135,19 +136,23 @@ pub(crate) struct IdentityState {
 
 /// What an accepted identity-log entry changes, applied after it is persisted.
 pub(crate) enum IdentityChangeToApply {
-    /// An identity record and the Key_ID of the key that signed it.
-    Record(Box<IdentityRecord>, KeyId),
+    /// An identity record to commit to the key-state model.
+    Record(Box<IdentityRecord>),
     Approval(Vec<u8>, Approval),
 }
 
-impl IdentityChangeToApply {
-    /// The Key_ID of the key that signed the entry.
-    pub(crate) fn signer(&self) -> &KeyId {
-        match self {
-            Self::Record(_, signer) => signer,
-            Self::Approval(_, approval) => &approval.approver,
-        }
-    }
+/// O(1) rollback payload for a tentative [`IdentityChangeToApply::Record`].
+#[derive(Debug)]
+pub(crate) struct RecordUndo {
+    model_undo: KeyStateUndo,
+    by_header: Option<(SignedHeader, Option<PublicKey>)>,
+}
+
+/// O(1) rollback record for a tentative [`IdentityState::apply_tentative`] call.
+#[derive(Debug)]
+pub(crate) enum IdentityUndo {
+    Record(Box<RecordUndo>),
+    Approval { approved: Vec<u8> },
 }
 
 impl IdentityState {
@@ -162,6 +167,52 @@ impl IdentityState {
             by_header,
             approvals: HashMap::new(),
         }
+    }
+
+    /// Looks up a known key (policy admin key or previously added key) by header.
+    pub(crate) fn key_by_header(&self, header: &SignedHeader) -> Option<&PublicKey> {
+        self.by_header.get(header)
+    }
+
+    /// Runs post-signature authorization for an identity record at `index`.
+    pub(crate) fn authorize_identity(
+        &self,
+        index: u64,
+        entry_id: &[u8],
+        record: &IdentityRecord,
+        signer: &KeyId,
+    ) -> Result<(), KernelError> {
+        let approvals = self.approvals.get(entry_id).map_or(&[][..], Vec::as_slice);
+        self.model
+            .authorize(index, entry_id, record, signer, approvals, &self.policy)
+    }
+
+    /// Runs post-signature role authorization for an approval record at `index`.
+    pub(crate) fn authorize_approval(
+        &self,
+        index: u64,
+        record: &ApprovalRecord,
+        approver: &KeyId,
+    ) -> Result<(), KernelError> {
+        match record.role {
+            ApproverRole::OrgAdmin => {
+                if self.policy.admin_key(approver).is_none() {
+                    return Err(KernelError::Policy(
+                        "org-admin approval is not signed by a policy admin key",
+                    ));
+                }
+            }
+            ApproverRole::AccountDevice => {
+                let state = self.model.state(approver, index);
+                if state != KeyState::Valid {
+                    return Err(KernelError::KeyState {
+                        key: *approver,
+                        state,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The key the header names: `carried` if it has exactly that header,
@@ -208,7 +259,7 @@ impl IdentityState {
                     approvals,
                     &self.policy,
                 )?;
-                Ok(IdentityChangeToApply::Record(Box::new(p.record), signer))
+                Ok(IdentityChangeToApply::Record(Box::new(p.record)))
             }
             RecordType::Approval => {
                 let p = Payload::<ApprovalRecord>::decode(payload)?;
@@ -251,7 +302,7 @@ impl IdentityState {
 
     pub(crate) fn apply(&mut self, index: u64, change: IdentityChangeToApply) {
         match change {
-            IdentityChangeToApply::Record(rec, _) => {
+            IdentityChangeToApply::Record(rec) => {
                 self.model.commit(index, &rec);
                 if let Some(pk) = rec.change.public_key() {
                     self.by_header.insert(SignedHeader::for_key(pk), pk.clone());
@@ -259,6 +310,67 @@ impl IdentityState {
             }
             IdentityChangeToApply::Approval(approved, approval) => {
                 self.approvals.entry(approved).or_default().push(approval);
+            }
+        }
+    }
+
+    /// Tentatively applies `change` at `index` and returns an O(1)
+    /// [`IdentityUndo`] record to revert it on mid-batch verification failure.
+    pub(crate) fn apply_tentative(
+        &mut self,
+        index: u64,
+        change: IdentityChangeToApply,
+    ) -> IdentityUndo {
+        match change {
+            IdentityChangeToApply::Record(rec) => {
+                let model_undo = self.model.commit_with_undo(index, &rec);
+                let by_header = rec.change.public_key().map(|pk| {
+                    let header = SignedHeader::for_key(pk);
+                    let prev = self.by_header.insert(header.clone(), pk.clone());
+                    (header, prev)
+                });
+                IdentityUndo::Record(Box::new(RecordUndo {
+                    model_undo,
+                    by_header,
+                }))
+            }
+            IdentityChangeToApply::Approval(approved, approval) => {
+                self.approvals
+                    .entry(approved.clone())
+                    .or_default()
+                    .push(approval);
+                IdentityUndo::Approval { approved }
+            }
+        }
+    }
+
+    /// Reverts a tentative [`apply_tentative`](Self::apply_tentative) mutation in O(1).
+    pub(crate) fn rollback(&mut self, undo: IdentityUndo) {
+        match undo {
+            IdentityUndo::Record(record_undo) => {
+                let RecordUndo {
+                    model_undo,
+                    by_header,
+                } = *record_undo;
+                self.model.rollback(model_undo);
+                if let Some((header, prev)) = by_header {
+                    match prev {
+                        Some(pk) => {
+                            self.by_header.insert(header, pk);
+                        }
+                        None => {
+                            self.by_header.remove(&header);
+                        }
+                    }
+                }
+            }
+            IdentityUndo::Approval { approved } => {
+                if let Some(list) = self.approvals.get_mut(&approved) {
+                    list.pop();
+                    if list.is_empty() {
+                        self.approvals.remove(&approved);
+                    }
+                }
             }
         }
     }
@@ -346,6 +458,65 @@ pub(crate) fn decode_repo_entry(
         }
         RecordType::Identity | RecordType::Approval => Err(KernelError::InvalidParams(
             "not a repository log record type",
+        )),
+    }
+}
+
+/// An identity log payload decoded in a single pass.
+pub(crate) enum DecodedIdentityEntry {
+    Identity {
+        header: SignedHeader,
+        record: Box<IdentityRecord>,
+    },
+    Approval {
+        header: SignedHeader,
+        record: ApprovalRecord,
+    },
+}
+
+/// Inspects the domain tag, validates the declared profile, and decodes the
+/// header and record of an identity-log payload in a single pass.
+///
+/// Preserves the exact error precedence of [`record_type`], [`check_profile`],
+/// and [`Payload::decode`].
+pub(crate) fn decode_identity_entry(
+    profile: Profile,
+    payload: &[u8],
+) -> Result<DecodedIdentityEntry, KernelError> {
+    let (kind, mut d) = match Decoder::new(payload, DomainTag::IDENTITY) {
+        Ok(d) => (RecordType::Identity, d),
+        Err(DecodeError::UnknownRecord { .. }) => (
+            RecordType::Approval,
+            Decoder::new(payload, DomainTag::APPROVAL)?,
+        ),
+        Err(e) => return Err(e.into()),
+    };
+    let declared_profile = d.bytes()?;
+    if declared_profile != profile.id() {
+        return Err(KernelError::ProfileMismatch {
+            expected: profile,
+            found: declared_profile.to_vec(),
+        });
+    }
+    let header = SignedHeader::decode_after_profile(profile, &mut d)?;
+    match kind {
+        RecordType::Identity => {
+            let record = IdentityRecord::decode_fields(&mut d)?;
+            d.finish()?;
+            record.check_header(&header)?;
+            Ok(DecodedIdentityEntry::Identity {
+                header,
+                record: Box::new(record),
+            })
+        }
+        RecordType::Approval => {
+            let record = ApprovalRecord::decode_fields(&mut d)?;
+            d.finish()?;
+            record.check_header(&header)?;
+            Ok(DecodedIdentityEntry::Approval { header, record })
+        }
+        RecordType::Action | RecordType::Delegation => Err(KernelError::InvalidParams(
+            "not an identity log record type",
         )),
     }
 }
