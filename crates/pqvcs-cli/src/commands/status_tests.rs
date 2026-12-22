@@ -116,6 +116,7 @@ fn git_section_escapes_refs_paths_and_reports_git_state() {
         operation: Some("rebase"),
         sparse: vec![b"sparse\x1bpath".to_vec()],
         pending_index: true,
+        upstream: None,
     };
     let mut out = String::new();
     render_git_section(&mut out, &observation, &view);

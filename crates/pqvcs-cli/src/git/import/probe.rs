@@ -1,16 +1,17 @@
-use std::collections::HashMap;
+//! Attribute probing for Git tree imports.
+
+use std::collections::{HashMap, HashSet};
 
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::git::{GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, EntryKind, Tree, TreeEntry};
 
-use crate::git::objects::{parse_tree, CatFile};
+use super::super::objects::{parse_tree, CatFile, GitTreeEntry};
+use super::{join, load, object, store};
 use crate::repo::Repo;
 use crate::wc::tree::{TreeBudget, TreeStats};
 use crate::CliError;
-
-use super::{load, object, store};
 
 pub(super) type ProbeCache = HashMap<GitId, (Option<ObjectId>, TreeStats)>;
 
@@ -29,22 +30,33 @@ pub(super) fn take_attribute_probe_tree_reads() -> usize {
     ATTRIBUTE_PROBE_TREE_READS.with(|count| count.replace(0))
 }
 
+pub(super) struct AttributeProbe {
+    pub(super) tree: Option<ObjectId>,
+    pub(super) pruned: bool,
+    pub(super) changed_attr_dirs: HashSet<Vec<u8>>,
+}
+
 struct PendingProbeDir {
     name: Vec<u8>,
+    prefix: Vec<u8>,
     tree_id: GitId,
     parent_git: Option<GitId>,
     parent_sor: Option<ObjectId>,
+    ancestor_attr_changed: bool,
 }
 
 struct ProbeFrame {
     tree_id: GitId,
     parent_name: Option<Vec<u8>>,
     depth: usize,
-    prefix_len: usize,
     stats: TreeStats,
     pruned: bool,
     converted: Vec<TreeEntry>,
     pending_dirs: Vec<PendingProbeDir>,
+}
+
+fn is_gitattributes_entry(entry: &GitTreeEntry) -> bool {
+    matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) && entry.name == b".gitattributes"
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -58,7 +70,10 @@ fn enter_probe_frame(
     parent_sor: Option<&ObjectId>,
     parent_name: Option<Vec<u8>>,
     depth: usize,
-    prefix_len: usize,
+    prefix: Vec<u8>,
+    ancestor_attr_changed: bool,
+    track_attr_changes: bool,
+    changed_attr_dirs: &mut HashSet<Vec<u8>>,
 ) -> Result<ProbeFrame, CliError> {
     #[cfg(test)]
     record_attribute_probe_tree_read();
@@ -66,15 +81,36 @@ fn enter_probe_frame(
     let entries = parse_tree(format, &body)?;
     budget.enter_raw(
         depth,
-        prefix_len,
+        prefix.len(),
         entries.iter().map(|entry| entry.name.len()),
     )?;
-    let pruning_parent = parent_git.zip(parent_sor);
+    let pruning_parent = (!ancestor_attr_changed)
+        .then(|| parent_git.zip(parent_sor))
+        .flatten();
     let has_subdir = entries
         .iter()
         .any(|entry| entry.mode == 0o040000 && check_entry_name(&entry.name).is_ok());
-    let parent_context = match (pruning_parent, has_subdir) {
-        (Some((parent_git_id, parent_sor_id)), true) => {
+
+    let mut current_attr: Option<(u64, GitId, EntryKind, ObjectId)> = None;
+    if let Some(entry) = entries.iter().find(|entry| is_gitattributes_entry(entry)) {
+        let blob = object(reader, &entry.id, GitObjectType::Blob)?;
+        let target = store_file(
+            repo.store(),
+            repo.config().hash,
+            &blob,
+            &ChunkerParams::default(),
+        )?;
+        let kind = if entry.mode == 0o100755 {
+            EntryKind::Executable
+        } else {
+            EntryKind::File
+        };
+        current_attr = Some((entry.mode, entry.id.clone(), kind, target));
+    }
+
+    let mut dir_attr_changed = false;
+    let parent_context = match pruning_parent {
+        Some((parent_git_id, parent_sor_id)) if has_subdir => {
             let parent_git_entries = if parent_git_id == &tree_id {
                 None
             } else {
@@ -83,11 +119,52 @@ fn enter_probe_frame(
                 let parent_body = object(reader, parent_git_id, GitObjectType::Tree)?;
                 Some(parse_tree(format, &parent_body)?)
             };
+            if track_attr_changes {
+                if let Some(parent_entries) = parent_git_entries.as_ref() {
+                    let parent_attr = parent_entries
+                        .iter()
+                        .find(|entry| is_gitattributes_entry(entry))
+                        .map(|entry| (entry.mode, &entry.id));
+                    let cur_attr = current_attr.as_ref().map(|(mode, id, _, _)| (*mode, id));
+                    dir_attr_changed = cur_attr != parent_attr;
+                }
+            }
             let parent_sor_tree: Tree = load(repo, parent_sor_id)?;
             Some((parent_git_entries, parent_sor_tree))
         }
+        Some((parent_git_id, parent_sor_id)) if track_attr_changes && parent_git_id != &tree_id => {
+            let parent_sor_tree: Tree = load(repo, parent_sor_id)?;
+            let parent_sor_attr = parent_sor_tree
+                .get(b".gitattributes")
+                .filter(|entry| matches!(entry.kind, EntryKind::File | EntryKind::Executable));
+            dir_attr_changed = match (current_attr.as_ref(), parent_sor_attr) {
+                (None, None) => false,
+                (Some((_, _, kind, target)), Some(prev))
+                    if prev.kind == *kind && prev.target == *target =>
+                {
+                    false
+                }
+                (Some((mode, id, _, _)), Some(_)) => {
+                    #[cfg(test)]
+                    record_attribute_probe_tree_read();
+                    let parent_body = object(reader, parent_git_id, GitObjectType::Tree)?;
+                    let parent_entries = parse_tree(format, &parent_body)?;
+                    let parent_attr = parent_entries
+                        .iter()
+                        .find(|entry| is_gitattributes_entry(entry))
+                        .map(|entry| (entry.mode, &entry.id));
+                    Some((*mode, id)) != parent_attr
+                }
+                (Some(_), None) | (None, Some(_)) => true,
+            };
+            None
+        }
         _ => None,
     };
+    if dir_attr_changed {
+        changed_attr_dirs.insert(prefix.clone());
+    }
+    let child_ancestor_attr_changed = ancestor_attr_changed || dir_attr_changed;
     let parent_git_by_name: Option<HashMap<&[u8], (u64, &GitId)>> = parent_context
         .as_ref()
         .and_then(|(parent_entries, _)| parent_entries.as_ref())
@@ -111,53 +188,49 @@ fn enter_probe_frame(
             0o040000 => {
                 let mut child_parent_git = None;
                 let mut child_parent_sor = None;
-                if let Some((_, parent_sor_tree)) = parent_context.as_ref() {
-                    let parent_sor_dir = parent_sor_tree
-                        .get(&entry.name)
-                        .filter(|sor_entry| sor_entry.kind == EntryKind::Directory)
-                        .map(|sor_entry| &sor_entry.target);
-                    let parent_git_entry = match parent_git_by_name.as_ref() {
-                        Some(by_name) => by_name.get(entry.name.as_slice()).copied(),
-                        None => Some((entry.mode, &entry.id)),
-                    };
-                    if parent_git_entry
-                        .is_some_and(|(mode, id)| mode == 0o040000 && *id == entry.id)
-                        && parent_sor_dir.is_some()
-                    {
-                        pruned = true;
-                        stats.add_entry(entry.name.len(), None)?;
-                        continue;
+                if !child_ancestor_attr_changed {
+                    if let Some((_, parent_sor_tree)) = parent_context.as_ref() {
+                        let parent_sor_dir = parent_sor_tree
+                            .get(&entry.name)
+                            .filter(|sor_entry| sor_entry.kind == EntryKind::Directory)
+                            .map(|sor_entry| &sor_entry.target);
+                        let parent_git_entry = match parent_git_by_name.as_ref() {
+                            Some(by_name) => by_name.get(entry.name.as_slice()).copied(),
+                            None => Some((entry.mode, &entry.id)),
+                        };
+                        if parent_git_entry
+                            .is_some_and(|(mode, id)| mode == 0o040000 && *id == entry.id)
+                            && parent_sor_dir.is_some()
+                        {
+                            pruned = true;
+                            stats.add_entry(entry.name.len(), None)?;
+                            continue;
+                        }
+                        child_parent_git = parent_git_entry
+                            .filter(|(mode, _)| *mode == 0o040000)
+                            .map(|(_, id)| id.clone());
+                        child_parent_sor = parent_sor_dir.cloned();
                     }
-                    child_parent_git = parent_git_entry
-                        .filter(|(mode, _)| *mode == 0o040000)
-                        .map(|(_, id)| id.clone());
-                    child_parent_sor = parent_sor_dir.cloned();
                 }
+                let child_prefix = join(&prefix, &entry.name);
                 pending_dirs.push(PendingProbeDir {
                     name: entry.name,
+                    prefix: child_prefix,
                     tree_id: entry.id,
                     parent_git: child_parent_git,
                     parent_sor: child_parent_sor,
+                    ancestor_attr_changed: child_ancestor_attr_changed,
                 });
             }
             0o100644 | 0o100664 | 0o100755 if entry.name == b".gitattributes" => {
                 stats.add_entry(entry.name.len(), None)?;
-                let blob = object(reader, &entry.id, GitObjectType::Blob)?;
-                let target = store_file(
-                    repo.store(),
-                    repo.config().hash,
-                    &blob,
-                    &ChunkerParams::default(),
-                )?;
-                converted.push(TreeEntry {
-                    name: entry.name,
-                    kind: if entry.mode == 0o100755 {
-                        EntryKind::Executable
-                    } else {
-                        EntryKind::File
-                    },
-                    target,
-                });
+                if let Some((_, _, kind, target)) = current_attr.take() {
+                    converted.push(TreeEntry {
+                        name: entry.name,
+                        kind,
+                        target,
+                    });
+                }
             }
             _ => {
                 stats.add_entry(entry.name.len(), None)?;
@@ -169,7 +242,6 @@ fn enter_probe_frame(
         tree_id,
         parent_name,
         depth,
-        prefix_len,
         stats,
         pruned,
         converted,
@@ -183,10 +255,11 @@ fn enter_probe_frame(
 /// conversion below converts them under the incoming rules.
 ///
 /// Subtrees unchanged relative to `(parent_git, parent_sor)` are skipped
-/// because `Conversion::directory` skips them and `.gitattributes` rules only
-/// apply to descendant paths. Full (unpruned) subtree probes are memoized by
-/// Git tree ID in `cache`.
-pub(super) fn attribute_probe_tree(
+/// when no ancestor `.gitattributes` changed, because `.gitattributes` rules
+/// only apply to descendant paths. Full (unpruned) subtree probes are memoized
+/// by Git tree ID in `cache`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn probe_attributes(
     repo: &Repo,
     reader: &mut CatFile,
     format: ObjectFormat,
@@ -194,19 +267,35 @@ pub(super) fn attribute_probe_tree(
     parent_git: Option<&GitId>,
     parent_sor: Option<&ObjectId>,
     cache: &mut ProbeCache,
-) -> Result<Option<ObjectId>, CliError> {
+    track_attr_changes: bool,
+) -> Result<AttributeProbe, CliError> {
     let pruning_parent = parent_git.zip(parent_sor);
     if pruning_parent.is_none() {
         if let Some((cached, stats)) = cache.get(tree_id) {
             stats.check_at(0, 0)?;
-            return Ok(cached.clone());
+            return Ok(AttributeProbe {
+                tree: cached.clone(),
+                pruned: false,
+                changed_attr_dirs: HashSet::new(),
+            });
         }
     } else if let Some((None, stats)) = cache.get(tree_id) {
-        stats.check_at(0, 0)?;
-        return Ok(None);
+        let safe_no_attr_change = !track_attr_changes
+            || parent_git.is_some_and(|parent_id| {
+                parent_id == tree_id || matches!(cache.get(parent_id), Some((None, _)))
+            });
+        if safe_no_attr_change {
+            stats.check_at(0, 0)?;
+            return Ok(AttributeProbe {
+                tree: None,
+                pruned: false,
+                changed_attr_dirs: HashSet::new(),
+            });
+        }
     }
 
     let mut budget = TreeBudget::default();
+    let mut changed_attr_dirs = HashSet::new();
     let root = enter_probe_frame(
         repo,
         reader,
@@ -217,7 +306,10 @@ pub(super) fn attribute_probe_tree(
         parent_sor,
         None,
         0,
-        0,
+        Vec::new(),
+        false,
+        track_attr_changes,
+        &mut changed_attr_dirs,
     )?;
     let mut stack = vec![root];
     loop {
@@ -229,7 +321,9 @@ pub(super) fn attribute_probe_tree(
             while let Some(child) = frame.pending_dirs.pop() {
                 let child_depth = frame.depth.saturating_add(1);
                 budget.check_depth(child_depth)?;
-                let child_pruning = child.parent_git.as_ref().zip(child.parent_sor.as_ref());
+                let child_pruning = (!child.ancestor_attr_changed)
+                    .then(|| child.parent_git.as_ref().zip(child.parent_sor.as_ref()))
+                    .flatten();
                 if child_pruning.is_none() {
                     if let Some((cached, child_stats)) = cache.get(&child.tree_id) {
                         frame
@@ -245,20 +339,23 @@ pub(super) fn attribute_probe_tree(
                         continue;
                     }
                 } else if let Some((None, child_stats)) = cache.get(&child.tree_id) {
-                    frame
-                        .stats
-                        .add_entry(child.name.len(), Some(*child_stats))?;
-                    continue;
+                    let safe_no_attr_change = !track_attr_changes
+                        || child.parent_git.as_ref().is_some_and(|parent_id| {
+                            parent_id == &child.tree_id
+                                || matches!(cache.get(parent_id), Some((None, _)))
+                        });
+                    if safe_no_attr_change {
+                        frame
+                            .stats
+                            .add_entry(child.name.len(), Some(*child_stats))?;
+                        continue;
+                    }
                 }
-                let sep_prefix_len = frame
-                    .prefix_len
-                    .saturating_add(usize::from(frame.prefix_len > 0));
-                let child_prefix_len = sep_prefix_len.saturating_add(child.name.len());
-                next_child = Some((child, child_depth, child_prefix_len));
+                next_child = Some((child, child_depth));
                 break;
             }
         }
-        if let Some((child, child_depth, child_prefix_len)) = next_child {
+        if let Some((child, child_depth)) = next_child {
             let child_frame = enter_probe_frame(
                 repo,
                 reader,
@@ -269,7 +366,10 @@ pub(super) fn attribute_probe_tree(
                 child.parent_sor.as_ref(),
                 Some(child.name),
                 child_depth,
-                child_prefix_len,
+                child.prefix,
+                child.ancestor_attr_changed,
+                track_attr_changes,
+                &mut changed_attr_dirs,
             )?;
             stack.push(child_frame);
             continue;
@@ -301,7 +401,26 @@ pub(super) fn attribute_probe_tree(
             }
         } else {
             frame.stats.check_at(0, 0)?;
-            return Ok(result);
+            return Ok(AttributeProbe {
+                tree: result,
+                pruned: frame.pruned,
+                changed_attr_dirs,
+            });
         }
     }
+}
+
+pub(super) fn attribute_probe_tree(
+    repo: &Repo,
+    reader: &mut CatFile,
+    format: ObjectFormat,
+    tree_id: &GitId,
+    parent_git: Option<&GitId>,
+    parent_sor: Option<&ObjectId>,
+    cache: &mut ProbeCache,
+) -> Result<Option<ObjectId>, CliError> {
+    Ok(probe_attributes(
+        repo, reader, format, tree_id, parent_git, parent_sor, cache, false,
+    )?
+    .tree)
 }

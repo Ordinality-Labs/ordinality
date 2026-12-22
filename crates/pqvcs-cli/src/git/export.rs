@@ -1,9 +1,7 @@
 //! Planning Git exports and constructing their objects.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
 
-use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     git_object_id, parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType,
@@ -422,44 +420,8 @@ impl Exporter<'_> {
     }
 }
 
-fn replace_tree_and_parents(body: &[u8], tree: &GitId, parents: &[GitId]) -> Vec<u8> {
-    let lines = body.split_inclusive(|&byte| byte == b'\n').skip(1);
-    let mut out = format!("tree {}\n", git_hex(tree)).into_bytes();
-    for parent in parents {
-        out.extend_from_slice(format!("parent {}\n", git_hex(parent)).as_bytes());
-    }
-    for line in lines.skip_while(|line| line.starts_with(b"parent ")) {
-        out.extend_from_slice(line);
-    }
-    out
-}
-
-fn git_hex(id: &GitId) -> String {
-    hex::encode(id.bytes())
-}
-
-/// Whether the object is present as a loose object file, without starting
-/// `git cat-file`. Packed objects return false here and are read through Git.
-fn loose_object_exists(git: &Git, id: &GitId) -> bool {
-    let hex = git_hex(id);
-    let Some((shard, name)) = hex.split_at_checked(2) else {
-        return false;
-    };
-    fs::metadata(git.git_dir().join("objects").join(shard).join(name)).is_ok()
-}
-
-fn identity(cfg: &GitConfig, key: KeyId) -> (Vec<u8>, Vec<u8>) {
-    let prefix: String = hex::encode(key.as_bytes()).chars().take(12).collect();
-    let name = cfg
-        .name
-        .clone()
-        .unwrap_or_else(|| format!("ord {prefix}").into_bytes());
-    let email = cfg
-        .email
-        .clone()
-        .unwrap_or_else(|| format!("{prefix}@ord.invalid").into_bytes());
-    (name, email)
-}
+mod format;
+use self::format::{git_hex, identity, loose_object_exists, replace_tree_and_parents};
 
 struct Objects<'a> {
     repo: &'a Repo,
@@ -640,7 +602,12 @@ impl TreeBuilder<'_, '_> {
         let prefix = join(&path, b"");
         let parent_git = if let Some(parent) = &parent {
             if let Some(body) = self.objects.read(&parent.git, GitObjectType::Tree)? {
-                if sor == parent.sor.as_ref() && foreign == below(self.inherited, &prefix) {
+                if sor == parent.sor.as_ref()
+                    && foreign == below(self.inherited, &prefix)
+                    && self
+                        .parent_attrs
+                        .is_some_and(|p| self.attrs.reusable_with(p))
+                {
                     for entry in foreign {
                         self.objects.require_foreign(entry)?;
                     }
@@ -976,21 +943,19 @@ impl TreeBuilder<'_, '_> {
         let body = match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let attrs = self.attrs.for_path(path)?;
-                if let (Some(prev), Some(had), Some(parent_attrs)) =
-                    (parent_sor, parent, self.parent_attrs)
-                {
-                    let attrs_match = if attrs.filter.is_some() {
-                        parent_attrs.tree_files() == self.attrs.tree_files()
-                    } else {
-                        parent_attrs.tree_files() == self.attrs.tree_files()
-                            || parent_attrs.for_path(path)? == attrs
-                    };
-                    if (prev.kind, &prev.target) == (entry.kind, &entry.target)
-                        && had.mode == mode(entry.kind)
-                        && attrs_match
-                        && self.objects.exists(&had.id, GitObjectType::Blob)?
+                if attrs.filter.is_none() {
+                    if let (Some(prev), Some(had), Some(parent_attrs)) =
+                        (parent_sor, parent, self.parent_attrs)
                     {
-                        return Ok(LeafOutcome::Ready(had.id.clone()));
+                        let attrs_match = parent_attrs.tree_files() == self.attrs.tree_files()
+                            || parent_attrs.for_path(path)? == attrs;
+                        if (prev.kind, &prev.target) == (entry.kind, &entry.target)
+                            && had.mode == mode(entry.kind)
+                            && attrs_match
+                            && self.objects.exists(&had.id, GitObjectType::Blob)?
+                        {
+                            return Ok(LeafOutcome::Ready(had.id.clone()));
+                        }
                     }
                 }
                 let bytes = read_blob_source(store, &entry.target)?;
@@ -1220,7 +1185,10 @@ fn plan_refs(
         .observed
         .refs
         .keys()
-        .filter(|name| !desired_refs.contains_key(*name))
+        .filter(|name| {
+            !desired_refs.contains_key(*name)
+                && !pqvcs_kernel::git::is_remote_tracking_ref_name(name)
+        })
         .cloned()
         .collect();
     let mut updates = Vec::new();
