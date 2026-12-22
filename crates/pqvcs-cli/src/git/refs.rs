@@ -16,7 +16,7 @@ use crate::repo::flush_dir;
 use crate::CliError;
 
 /// The Git state observed by the bridge.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GitState {
     /// Git's attached, detached or unborn HEAD.
     pub head: HeadState,

@@ -32,7 +32,7 @@ use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitSyncRecord, Origin};
+use pqvcs_kernel::git::{parse_commit_body, GitSyncRecord, Origin};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::{op_type, DelegationRecord, LocalOperationRecord, StoredRecord};
@@ -306,7 +306,6 @@ pub(crate) fn io_err(path: PathBuf, source: io::Error) -> CliError {
 struct OperationDetails {
     time: u64,
     delegation: Option<Vec<u8>>,
-    outputs: Vec<ObjectId>,
 }
 
 struct ObservedIdentity {
@@ -362,40 +361,45 @@ impl<'a> Listing<'a> {
             let LocalOperationRecord {
                 client_time,
                 delegation,
-                outputs,
                 ..
             } = record;
             details.push(OperationDetails {
                 time: client_time,
                 delegation,
-                outputs,
             });
         }
-        let mapping = mapping::load(repo, idx)?;
-        let mut syncs = Vec::new();
-        for op in idx.ops() {
-            if !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
-                continue;
-            }
-            let sync_id = details
-                .get(op.position)
-                .and_then(|details| details.outputs.get(1))
-                .ok_or(CliError::GitData(
-                    "git sync operation has no Git_Sync_Record output",
-                ))?;
-            let sync =
-                GitSyncRecord::decode(&repo.store().get(sync_id)?).map_err(KernelError::from)?;
-            syncs.push((op.position, sync));
+        let git_op_positions: Vec<usize> = idx
+            .ops()
+            .iter()
+            .filter(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+            .map(|op| op.position)
+            .collect();
+        if git_op_positions.len() != idx.git_syncs().len() {
+            return Err(CliError::GitData(
+                "git sync operation has no Git_Sync_Record output",
+            ));
         }
         let mut observed = HashMap::new();
         let mut git_operations = HashMap::new();
-        let mut previous: Option<&GitSyncRecord> = None;
-        for (position, sync) in &syncs {
-            for commit_id in &sync.commits {
-                let commit = GitCommitRecord::decode(&repo.store().get(commit_id)?)
-                    .map_err(KernelError::from)?;
+        let mapping = mapping::load_single_pass(
+            repo,
+            idx,
+            |sync_index, previous, sync| {
+                let position = *git_op_positions.get(sync_index).ok_or(CliError::GitData(
+                    "git sync operation has no Git_Sync_Record output",
+                ))?;
+                git_operations.insert(
+                    position,
+                    GitOperationInfo {
+                        commits: sync.commits.len(),
+                        refs_since_previous_sync: changed_git_refs(previous, sync),
+                    },
+                );
+                Ok(())
+            },
+            |sync, _commit_id, commit| {
                 if commit.origin != Origin::Observed {
-                    continue;
+                    return Ok(());
                 }
                 let parsed =
                     parse_commit_body(sync.format, &commit.body).map_err(KernelError::from)?;
@@ -405,16 +409,9 @@ impl<'a> Listing<'a> {
                         author: parsed.author.to_vec(),
                         committer: parsed.committer.to_vec(),
                     });
-            }
-            git_operations.insert(
-                *position,
-                GitOperationInfo {
-                    commits: sync.commits.len(),
-                    refs_since_previous_sync: changed_git_refs(previous, sync),
-                },
-            );
-            previous = Some(sync);
-        }
+                Ok(())
+            },
+        )?;
         Ok(Self {
             repo,
             idx,
@@ -1490,7 +1487,9 @@ mod tests {
 
 #[cfg(test)]
 mod git_tests {
-    use pqvcs_kernel::git::{git_object_id, GitObjectType, HeadState, ObjectFormat, Origin};
+    use pqvcs_kernel::git::{
+        git_object_id, GitCommitRecord, GitObjectType, HeadState, ObjectFormat, Origin,
+    };
     use pqvcs_kernel::history::ChangeId;
     use pqvcs_kernel::record::op_type;
 
