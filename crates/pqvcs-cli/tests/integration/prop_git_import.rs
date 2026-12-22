@@ -24,7 +24,7 @@ use proptest::prelude::*;
 
 use crate::common::git::{git_stdin, ok, GitProbe};
 use crate::common::{self, checked, OrdHarness, Rng};
-use crate::git_common::{git, init_git};
+use crate::git_common::{git, init_git, RepoTemplate};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -889,12 +889,9 @@ fn run_ord(probe: &GitProbe, ord: &OrdHarness, args: &[&str]) {
     ok(probe.command(ord, args));
 }
 
-fn run_case(seed: u64, keys: &OrdHarness) -> Result<(), TestCaseError> {
-    let ord = OrdHarness::sharing_keys("git-import-prop", keys);
-    init_git(&ord, "false");
-    git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+fn run_case(seed: u64, template: &RepoTemplate) -> Result<(), TestCaseError> {
+    let ord = template.instantiate("git-import-prop");
     let probe = GitProbe::new(&ord);
-    run_ord(&probe, &ord, &["init"]);
 
     write_worktree(&ord, "base.txt", format!("base {seed:016x}\n").as_bytes());
     git_ok(&ord, &["add", "--", "base.txt"]);
@@ -973,12 +970,15 @@ fn import_then_export_changes_nothing_in_git_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let keys = OrdHarness::key_holder("git-import-keys");
+    let template = RepoTemplate::new("git-import-template", |ord| {
+        init_git(ord, "false");
+        ok(crate::common::git::ord_command(ord, &["init"]));
+    });
     common::run_property_shard(
         count,
         IMPORT_SHARD_SEEDS[shard],
         || any::<u64>().no_shrink(),
-        |&seed| run_case(seed, &keys),
+        |&seed| run_case(seed, &template),
     )
     .unwrap_or_else(|failure| panic!("{failure}"));
 }

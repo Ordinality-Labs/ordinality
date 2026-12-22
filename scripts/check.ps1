@@ -447,6 +447,7 @@ try {
     $ciStepOwner = @{
         Format = "static"
         LegacyNames = "static"
+        WildcardReexports = "static"
         FileSizeRatchet = "static"
         BuildFirewall = "static"
         ClippyDefault = "static"
@@ -929,6 +930,7 @@ try {
             }
 
             Invoke-BgStep (Join-Path $tmpDir "legacy_names") { & $pyCmd scripts/check-legacy-names.py }
+            Invoke-BgStep (Join-Path $tmpDir "wildcard_reexports") { & $pyCmd scripts/check-wildcard-reexports.py }
             Invoke-BgStep (Join-Path $tmpDir "file_size_ratchet") { & $pyCmd scripts/check-file-size-ratchet.py }
             Invoke-BgStep (Join-Path $tmpDir "firewall") { & $fwBin . }
             Invoke-BgStep (Join-Path $tmpDir "m4") { & $pyCmd -m unittest discover -s docs/m4 -p test_standalone_format.py }
@@ -977,6 +979,7 @@ try {
         $bgSteps = @(
             @{ Name = "cargo fmt --check"; Prefix = (Join-Path $staticTmpDir "fmt") },
             @{ Name = "legacy naming guard"; Prefix = (Join-Path $staticTmpDir "legacy_names") },
+            @{ Name = "wildcard re-export check"; Prefix = (Join-Path $staticTmpDir "wildcard_reexports") },
             @{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet") },
             @{ Name = "locked dependency qualification and build firewall"; Prefix = (Join-Path $staticTmpDir "firewall") },
             @{ Name = "standalone format publication conformance"; Prefix = (Join-Path $staticTmpDir "m4") },
@@ -1016,6 +1019,10 @@ try {
     if (Test-StepEnabled "LegacyNames") {
         $pythonCommand = Resolve-PythonCommand "the legacy naming guard"
         Step "legacy naming guard" { & $pythonCommand scripts/check-legacy-names.py }
+    }
+    if (Test-StepEnabled "WildcardReexports") {
+        $pythonCommand = Resolve-PythonCommand "the wildcard re-export check"
+        Step "wildcard re-export check" { & $pythonCommand scripts/check-wildcard-reexports.py }
     }
     if (Test-StepEnabled "FileSizeRatchet") {
         $pythonCommand = Resolve-PythonCommand "the file-size ratchet check"

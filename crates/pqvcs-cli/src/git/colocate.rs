@@ -20,6 +20,97 @@ const FORMAT: &str = "1";
 const EXCLUDE_LINE: &[u8] = b"/.ord/";
 /// Maximum bytes read from `.git/info/exclude` before refusing as oversized.
 const MAX_EXCLUDE_BYTES: usize = 1 << 20;
+/// Returns whether `meta` (from `fs::symlink_metadata`) represents a Windows
+/// reparse point (such as a symlink or directory junction).
+#[cfg(windows)]
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// Non-Windows platforms do not have Windows reparse points; symlinks are
+/// already identified by `fs::symlink_metadata`.
+#[cfg(not(windows))]
+fn is_reparse_point(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+/// Returns whether `meta` (from `fs::symlink_metadata`) describes a real
+/// directory and not a symlink or Windows reparse point.
+pub(crate) fn is_real_dir_metadata(meta: &fs::Metadata) -> bool {
+    meta.is_dir() && !is_reparse_point(meta)
+}
+
+/// Returns whether `path` is a real directory without following symlinks or
+/// Windows reparse points.
+pub(crate) fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| is_real_dir_metadata(&meta))
+}
+
+/// Returns whether `path` is a real regular file without following symlinks or
+/// Windows reparse points.
+pub(crate) fn is_real_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !is_reparse_point(&meta))
+}
+
+/// Validates that `git_dir` exists and is a real local directory (not missing,
+/// not a symlink, not a Windows reparse point/junction, and not a regular
+/// gitfile).
+pub(crate) fn validate_git_dir(git_dir: &Path) -> Result<(), CliError> {
+    match fs::symlink_metadata(git_dir) {
+        Ok(meta) if is_real_dir_metadata(&meta) => Ok(()),
+        Ok(meta) if meta.file_type().is_symlink() => Err(CliError::NotColocatable(
+            ".git is a symlink; expected a local .git directory",
+        )),
+        #[cfg(windows)]
+        Ok(meta) if is_reparse_point(&meta) => Err(CliError::NotColocatable(
+            ".git is a reparse point or junction; expected a local .git directory",
+        )),
+        Ok(meta) if meta.is_file() => Err(CliError::NotColocatable(
+            ".git is a file (a linked worktree or a submodule)",
+        )),
+        Ok(_) => Err(CliError::NotColocatable(".git is not a directory")),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Err(CliError::NotColocatable(
+            ".git directory is missing in colocated repository",
+        )),
+        Err(source) => Err(io_err(git_dir, source)),
+    }
+}
+
+/// Validates `<root>/.git` and returns its path.
+pub(crate) fn validate_dot_git(root: &Path) -> Result<PathBuf, CliError> {
+    let dot_git = root.join(".git");
+    validate_git_dir(&dot_git)?;
+    Ok(dot_git)
+}
+
+/// Rejects unsupported Git layouts (`core.bare = true` or `core.worktree`).
+pub(crate) fn validate_supported_layout(git_config: &GitConfig) -> Result<(), CliError> {
+    if let Some(layout) = UnsupportedLayout::of(git_config) {
+        return Err(CliError::NotColocatable(layout.reason(false)));
+    }
+    Ok(())
+}
+
+/// Attaches the `ord init --no-git` hint to unsupported-layout errors returned
+/// during [`preflight_init`].
+fn with_no_git_hint(error: CliError) -> CliError {
+    match error {
+        CliError::NotColocatable(reason) if reason == UnsupportedLayout::Bare.reason(false) => {
+            CliError::NotColocatable(UnsupportedLayout::Bare.reason(true))
+        }
+        CliError::NotColocatable(reason) if reason == UnsupportedLayout::Worktree.reason(false) => {
+            CliError::NotColocatable(UnsupportedLayout::Worktree.reason(true))
+        }
+        other => other,
+    }
+}
+
+/// Whether `root` has a regular `.ord/git/config` bridge metadata file.
+pub(crate) fn is_colocated_at(root: &Path) -> bool {
+    is_real_file(&root.join(".ord").join("git").join("config"))
+}
 
 /// The contents of `.ord/git/config`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +123,7 @@ pub struct BridgeConfig {
 /// (Requirement 4.8). It is written last, so a setup that stopped early
 /// leaves the Bridge off.
 pub fn is_colocated(repo: &Repo) -> bool {
-    fs::symlink_metadata(config_path(repo)).is_ok_and(|meta| meta.is_file())
+    is_real_file(&config_path(repo))
 }
 
 /// Reads `.ord/git/config`, or `None` when the Repository isn't colocated.
@@ -68,7 +159,12 @@ pub fn preflight_init(root: &Path) -> Result<Option<PreflightGit>, CliError> {
     };
     let dot_git = root.join(".git");
     match fs::symlink_metadata(&dot_git) {
-        Ok(meta) if meta.is_dir() => {}
+        Ok(meta) if is_real_dir_metadata(&meta) => {}
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(CliError::NotColocatable(
+                ".git is a symlink; run `ord init --no-git` to skip colocation",
+            ));
+        }
         Ok(meta) if meta.is_file() => {
             return Err(CliError::NotColocatable(
                 ".git is a file (a linked worktree or a submodule); run `ord init --no-git` to skip colocation",
@@ -84,7 +180,7 @@ pub fn preflight_init(root: &Path) -> Result<Option<PreflightGit>, CliError> {
     }
     // Reading the configuration runs Git's ownership check before the
     // history probe, which names the Git directory explicitly.
-    let probed = config::probe_uncached(&git, root)?;
+    let probed = config::probe_uncached(&git, root).map_err(with_no_git_hint)?;
     if let Some(layout) = UnsupportedLayout::of(probed.config()) {
         return Err(CliError::NotColocatable(layout.reason(true)));
     }
@@ -133,6 +229,21 @@ pub fn colocate(repo: &Repo) -> Result<BridgeConfig, CliError> {
     colocate_with_preflight(repo, None).map(|(bridge, _, _)| bridge)
 }
 
+fn ensure_dot_git_for_colocate(git: &Git, root: &Path, dot_git: &Path) -> Result<(), CliError> {
+    match fs::symlink_metadata(dot_git) {
+        Ok(meta) if is_real_dir_metadata(&meta) => Ok(()),
+        Ok(meta) if meta.file_type().is_symlink() => Err(CliError::NotColocatable(
+            ".git is a symlink; expected a local .git directory",
+        )),
+        Ok(meta) if meta.is_file() => Err(CliError::NotColocatable(
+            ".git is a file (a linked worktree or a submodule)",
+        )),
+        Ok(_) => Err(CliError::NotColocatable(".git is not a directory")),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => git.init(&[], root),
+        Err(source) => Err(io_err(dot_git, source)),
+    }
+}
+
 /// Same as [`colocate`], reusing a [`PreflightGit`] probe when available so
 /// `ord init --git` does not repeat `rev-parse` or `git config --list`.
 /// Returns the written [`BridgeConfig`] along with any discovered `Git` and
@@ -146,19 +257,7 @@ pub(crate) fn colocate_with_preflight(
     }
     let dot_git = repo.root().join(".git");
     let (git, git_config) = if let Some(PreflightGit { git, probed }) = preflight {
-        match fs::symlink_metadata(&dot_git) {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(meta) if meta.is_file() => {
-                return Err(CliError::NotColocatable(
-                    ".git is a file (a linked worktree or a submodule)",
-                ));
-            }
-            Ok(_) => return Err(CliError::NotColocatable(".git is not a directory")),
-            Err(source) if source.kind() == io::ErrorKind::NotFound => {
-                git.init(&[], repo.root())?;
-            }
-            Err(source) => return Err(io_err(&dot_git, source)),
-        }
+        ensure_dot_git_for_colocate(&git, repo.root(), &dot_git)?;
         if let Some(layout) = UnsupportedLayout::of(probed.config()) {
             return Err(CliError::NotColocatable(layout.reason(false)));
         }
@@ -167,19 +266,7 @@ pub(crate) fn colocate_with_preflight(
     } else {
         let git = Git::find(repo.root())
             .map_err(|unavailable| CliError::NotColocatable(unavailable.0))?;
-        match fs::symlink_metadata(&dot_git) {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(meta) if meta.is_file() => {
-                return Err(CliError::NotColocatable(
-                    ".git is a file (a linked worktree or a submodule)",
-                ));
-            }
-            Ok(_) => return Err(CliError::NotColocatable(".git is not a directory")),
-            Err(source) if source.kind() == io::ErrorKind::NotFound => {
-                git.init(&[], repo.root())?;
-            }
-            Err(source) => return Err(io_err(&dot_git, source)),
-        }
+        ensure_dot_git_for_colocate(&git, repo.root(), &dot_git)?;
         let git_config = config::read(&git, repo)?;
         if let Some(layout) = UnsupportedLayout::of(&git_config) {
             return Err(CliError::NotColocatable(layout.reason(false)));
@@ -439,471 +526,5 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard, TestDir};
-    use pqvcs_kernel::crypto::keys::Profile;
-    use pqvcs_kernel::hash::HashAlgorithm;
-    use std::collections::BTreeMap;
-
-    /// Every file and directory under `path` (or `path` itself, if a file).
-    fn tree(path: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
-        let mut out = BTreeMap::new();
-        if path.is_file() {
-            out.insert(PathBuf::new(), Some(fs::read(path).unwrap()));
-            return out;
-        }
-        let mut pending = vec![path.to_path_buf()];
-        while let Some(next) = pending.pop() {
-            for entry in fs::read_dir(&next).unwrap() {
-                let entry = entry.unwrap().path();
-                let relative = entry.strip_prefix(path).unwrap().to_path_buf();
-                if entry.is_dir() {
-                    out.insert(relative, None);
-                    pending.push(entry);
-                } else {
-                    out.insert(relative, Some(fs::read(&entry).unwrap()));
-                }
-            }
-        }
-        out
-    }
-
-    fn git_ok(dir: &Path, args: &[&str]) -> String {
-        let out = real_git(dir, args);
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-        String::from_utf8(out.stdout).unwrap()
-    }
-
-    fn sor_repo(root: &Path) -> Repo {
-        fs::create_dir_all(root).unwrap();
-        Repo::init(root, HashAlgorithm::Sha384, Profile::Default).unwrap()
-    }
-
-    fn isolated(name: &str) -> (TestDir, EnvGuard) {
-        let dir = TestDir::new(name);
-        let mut env = EnvGuard::new();
-        isolate_git_env(&mut env, dir.path());
-        env.remove("ORD_GIT");
-        for (key, value) in [
-            ("gc.auto", "0"),
-            ("core.fsmonitor", "false"),
-            ("maintenance.auto", "false"),
-        ] {
-            git_ok(dir.path(), &["config", "--global", key, value]);
-        }
-        (dir, env)
-    }
-
-    fn assert_set_up(repo: &Repo, format: &str) {
-        let root = repo.root();
-        assert!(is_colocated(repo));
-        assert_eq!(
-            fs::read(config_path(repo)).unwrap(),
-            format!("format = 1\nobject_format = {format}\n").into_bytes()
-        );
-        assert!(!repo.dir().join("git").join("config.tmp").exists());
-        let no_hooks = repo.dir().join("git").join("no-hooks");
-        assert!(fs::read_dir(no_hooks).unwrap().next().is_none());
-        let marker = repo.dir().join(".git");
-        let bare = git_ok(&marker, &["rev-parse", "--is-bare-repository"]);
-        assert_eq!(bare.trim(), "true");
-        assert!(
-            !marker.join("hooks").exists(),
-            "marker has no template hooks"
-        );
-        let exclude = fs::read(root.join(".git").join("info").join("exclude")).unwrap();
-        let lines = exclude
-            .split(|&b| b == b'\n')
-            .filter(|line| *line == EXCLUDE_LINE)
-            .count();
-        assert_eq!(lines, 1, "{}", String::from_utf8_lossy(&exclude));
-        assert_eq!(git_ok(root, &["status", "--porcelain"]), "");
-        let ignored = git_ok(root, &["status", "--porcelain", "--ignored"]);
-        assert_eq!(
-            ignored,
-            "!! .ord/
-"
-        );
-        assert_eq!(git_ok(root, &["clean", "-ndx"]), "");
-        assert_eq!(git_ok(root, &["clean", "-ndX"]), "");
-    }
-
-    #[test]
-    fn a_missing_git_is_created_and_set_up() {
-        let (dir, _env) = isolated("colocate-missing");
-        let repo = sor_repo(&dir.path().join("repo"));
-        assert!(!is_colocated(&repo));
-        assert_eq!(read_config(&repo).unwrap(), None);
-
-        let bridge = colocate(&repo).unwrap();
-        assert_eq!(bridge.object_format, ObjectFormat::Sha1);
-        assert!(repo.root().join(".git").join("HEAD").is_file());
-        assert_set_up(&repo, "sha1");
-        assert_eq!(read_config(&repo).unwrap(), Some(bridge));
-    }
-
-    #[test]
-    fn git_init_honors_the_users_default_object_format() {
-        let (dir, _env) = isolated("colocate-sha256-default");
-        git_ok(
-            dir.path(),
-            &["config", "--global", "init.defaultObjectFormat", "sha256"],
-        );
-        // Git before 2.42 has no `init.defaultObjectFormat`, so there is no
-        // user default to honor (the bridge supports Git 2.34 and later).
-        let probe = dir.path().join("probe");
-        git_ok(dir.path(), &["init", "-q", probe.to_str().unwrap()]);
-        if git_ok(&probe, &["rev-parse", "--show-object-format"]).trim() != "sha256" {
-            return;
-        }
-        let repo = sor_repo(&dir.path().join("repo"));
-
-        assert_eq!(colocate(&repo).unwrap().object_format, ObjectFormat::Sha256);
-        assert_set_up(&repo, "sha256");
-    }
-
-    #[test]
-    fn an_existing_empty_git_is_used_and_the_exclude_line_added_once() {
-        let (dir, _env) = isolated("colocate-existing");
-        let root = dir.path().join("repo");
-        fs::create_dir_all(&root).unwrap();
-        git_ok(&root, &["init", "--quiet", "--object-format=sha256"]);
-        let exclude = root.join(".git").join("info").join("exclude");
-        fs::write(&exclude, b"# mine\r\n*.log").unwrap();
-        let git_config = fs::read(root.join(".git").join("config")).unwrap();
-        let hooks = tree(&root.join(".git").join("hooks"));
-        let repo = sor_repo(&root);
-
-        assert_eq!(colocate(&repo).unwrap().object_format, ObjectFormat::Sha256);
-        assert_set_up(&repo, "sha256");
-        let expected = b"# mine\r\n*.log\n/.ord/\n";
-        assert_eq!(fs::read(&exclude).unwrap(), expected);
-        assert_eq!(
-            fs::read(root.join(".git").join("config")).unwrap(),
-            git_config
-        );
-        assert_eq!(tree(&root.join(".git").join("hooks")), hooks);
-
-        // Already colocated: nothing is redone.
-        let before = tree(&root.join(".git"));
-        colocate(&repo).unwrap();
-        assert_eq!(tree(&root.join(".git")), before);
-
-        // A setup that stopped before writing `.ord/git/config` is redone
-        // without a second exclude line.
-        fs::remove_file(config_path(&repo)).unwrap();
-        colocate(&repo).unwrap();
-        assert_set_up(&repo, "sha256");
-        assert_eq!(fs::read(&exclude).unwrap(), expected);
-    }
-
-    type Layout = fn(&Path, &Path);
-
-    fn gitfile(root: &Path, elsewhere: &Path) {
-        fs::write(
-            root.join(".git"),
-            format!("gitdir: {}\n", elsewhere.display()),
-        )
-        .unwrap();
-    }
-
-    fn bare(root: &Path, _: &Path) {
-        git_ok(root, &["init", "--quiet", "--bare", ".git"]);
-    }
-
-    fn worktree(root: &Path, elsewhere: &Path) {
-        git_ok(root, &["init", "--quiet"]);
-        git_ok(
-            root,
-            &["config", "core.worktree", elsewhere.to_str().unwrap()],
-        );
-    }
-
-    fn commits(root: &Path, _: &Path) {
-        git_ok(root, &["init", "--quiet"]);
-        git_ok(root, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
-    }
-
-    #[test]
-    fn unsupported_layouts_are_refused_with_git_unchanged() {
-        let (dir, _env) = isolated("colocate-refused");
-        let elsewhere = dir.path().join("elsewhere");
-        fs::create_dir_all(&elsewhere).unwrap();
-        let cases: [(&str, Layout, &str); 3] = [
-            (
-                "gitfile",
-                gitfile,
-                "cannot colocate with Git: .git is a file",
-            ),
-            (
-                "bare",
-                bare,
-                "cannot colocate with Git: the Git repository is bare",
-            ),
-            (
-                "worktree",
-                worktree,
-                "cannot colocate with Git: the Git repository sets core.worktree",
-            ),
-        ];
-        for (name, layout, reason) in cases {
-            let root = dir.path().join(name);
-            fs::create_dir_all(&root).unwrap();
-            layout(&root, &elsewhere);
-            let before = tree(&root.join(".git"));
-            let repo = sor_repo(&root);
-
-            let error = colocate(&repo).unwrap_err();
-            assert!(error.to_string().contains(reason), "{name}: {error}");
-            assert_eq!(tree(&root.join(".git")), before, "{name}: .git changed");
-            assert!(!is_colocated(&repo), "{name}");
-            assert!(!repo.dir().join(".git").exists(), "{name}: marker written");
-            assert!(!repo.dir().join("git").join("no-hooks").exists(), "{name}");
-        }
-    }
-
-    fn worktree_with_commits(root: &Path, elsewhere: &Path) {
-        commits(root, elsewhere);
-        git_ok(root, &["config", "core.worktree", root.to_str().unwrap()]);
-    }
-
-    fn bare_with_commits(root: &Path, elsewhere: &Path) {
-        commits(root, elsewhere);
-        git_ok(root, &["config", "core.bare", "true"]);
-    }
-
-    #[test]
-    fn preflight_names_an_unsupported_layout_before_existing_history() {
-        let (dir, _env) = isolated("preflight-layout");
-        let elsewhere = dir.path().join("elsewhere");
-        fs::create_dir_all(&elsewhere).unwrap();
-        let cases: [(&str, Layout, &str); 2] = [
-            ("bare", bare_with_commits, "the Git repository is bare"),
-            (
-                "worktree",
-                worktree_with_commits,
-                "the Git repository sets core.worktree",
-            ),
-        ];
-        for (name, layout, reason) in cases {
-            let root = dir.path().join(name);
-            fs::create_dir_all(&root).unwrap();
-            layout(&root, &elsewhere);
-            let before = tree(&root.join(".git"));
-
-            let error = preflight_init(&root).unwrap_err();
-            let message = error.to_string();
-            assert!(message.contains(reason), "{name}: {message}");
-            assert!(message.contains("ord init --no-git"), "{name}: {message}");
-            assert_eq!(tree(&root.join(".git")), before, "{name}: .git changed");
-        }
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn preflight_ownership_refusal_stops_before_the_history_probe() {
-        use crate::git::binary::test_support::{fake_git, shell_quote};
-        let (dir, mut env) = isolated("preflight-ownership");
-        let root = dir.path().join("repo");
-        fs::create_dir_all(root.join(".git")).unwrap();
-        let probe = dir.path().join("probe-invoked");
-        let script = format!(
-            "#!/bin/sh\nfor arg in \"$@\"; do\n    if [ \"$arg\" = version ]; then\n        echo 'git version 2.40.0'\n        exit 0\n    fi\n    if [ \"$arg\" = rev-parse ]; then\n        echo 'fatal: unsafe repository' >&2\n        exit 128\n    fi\n    if [ \"$arg\" = config ] || [ \"$arg\" = rev-list ]; then\n        echo reached > {}\n        exit 0\n    fi\ndone\nexit 0\n",
-            shell_quote(&probe)
-        );
-        env.set("ORD_GIT", fake_git(dir.path(), "git", &script, ""));
-
-        match preflight_init(&root) {
-            Err(CliError::Git { command, .. }) => assert_eq!(command, "rev-parse"),
-            other => panic!("expected ownership discovery failure, got {other:?}"),
-        }
-        assert!(
-            !probe.exists(),
-            "Git config or history ran before the ownership check"
-        );
-    }
-
-    #[test]
-    fn unavailable_git_is_refused_before_git_init() {
-        let (dir, mut env) = isolated("colocate-no-git");
-        env.set("ORD_GIT", dir.path().join("missing-git"));
-        let repo = sor_repo(&dir.path().join("repo"));
-
-        let error = colocate(&repo).unwrap_err();
-        assert!(matches!(error, CliError::NotColocatable(_)), "{error}");
-        assert!(!repo.root().join(".git").exists());
-        assert!(!is_colocated(&repo));
-    }
-
-    #[test]
-    fn bridge_config_round_trips_and_refuses_anything_else() {
-        for object_format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {
-            let bridge = BridgeConfig { object_format };
-            assert_eq!(
-                parse_config(render_config(&bridge).as_bytes()).unwrap(),
-                bridge
-            );
-        }
-        let malformed: [&[u8]; 11] = [
-            b"",
-            b"format = 1\nobject_format = sha1",
-            b"format = 1\r\nobject_format = sha1\r\n",
-            b"object_format = sha1\nformat = 1\n",
-            b"format = 1\nformat = 1\nobject_format = sha1\n",
-            b"format = 1\nobject_format = sha1\nobject_format = sha1\n",
-            b"format = 1\nobject_format = sha1\nextra = 1\n",
-            b"format = 1\nobject_format = md5\n",
-            b"format = 1\n",
-            b"format = 2\nobject_format = sha1\n",
-            b"format=1\nobject_format=sha1\n",
-        ];
-        for bad in malformed {
-            let result = parse_config(bad);
-            let shown = String::from_utf8_lossy(bad);
-            assert!(matches!(result, Err(CliError::GitData(_))), "{shown}");
-        }
-    }
-
-    #[test]
-    fn a_malformed_bridge_config_is_an_error_not_off() {
-        let (dir, _env) = isolated("colocate-malformed");
-        let repo = sor_repo(&dir.path().join("repo"));
-        fs::create_dir_all(repo.dir().join("git")).unwrap();
-        fs::write(config_path(&repo), b"format = 9\n").unwrap();
-        assert!(is_colocated(&repo));
-        assert!(matches!(read_config(&repo), Err(CliError::GitData(_))));
-        assert!(matches!(colocate(&repo), Err(CliError::GitData(_))));
-    }
-
-    #[test]
-    fn read_config_rejects_oversized_and_non_regular_files() {
-        let (dir, _env) = isolated("colocate-bounded");
-        let repo = sor_repo(&dir.path().join("repo"));
-        fs::create_dir_all(repo.dir().join("git")).unwrap();
-        let path = config_path(&repo);
-
-        // Oversized .ord/git/config fails closed.
-        File::create(&path)
-            .unwrap()
-            .set_len(MAX_BRIDGE_CONFIG_BYTES + 1)
-            .unwrap();
-        assert!(matches!(read_config(&repo), Err(CliError::GitData(_))));
-        fs::remove_file(&path).unwrap();
-
-        #[cfg(unix)]
-        {
-            use rustix::fs::{mkfifoat, Mode, CWD};
-            use std::os::unix::fs::symlink;
-
-            // FIFO does not block and fails closed.
-            mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
-            assert!(matches!(read_config(&repo), Err(CliError::GitData(_))));
-            fs::remove_file(&path).unwrap();
-
-            // Symlink to /dev/null fails closed.
-            symlink("/dev/null", &path).unwrap();
-            assert!(matches!(read_config(&repo), Err(CliError::GitData(_))));
-            fs::remove_file(&path).unwrap();
-        }
-    }
-
-    #[test]
-    fn colocate_creates_missing_info_dir_and_exclude_file() {
-        let (dir, _env) = isolated("colocate-missing-info");
-        let root = dir.path().join("repo");
-        fs::create_dir_all(&root).unwrap();
-        git_ok(&root, &["init", "--quiet"]);
-        let info = root.join(".git").join("info");
-        if info.exists() {
-            fs::remove_dir_all(&info).unwrap();
-        }
-        let repo = sor_repo(&root);
-
-        colocate(&repo).unwrap();
-        assert_set_up(&repo, "sha1");
-        assert_eq!(fs::read(info.join("exclude")).unwrap(), b"/.ord/\n");
-    }
-
-    #[test]
-    fn colocate_refuses_oversized_exclude_file() {
-        let (dir, _env) = isolated("colocate-oversized-exclude");
-        let root = dir.path().join("repo");
-        fs::create_dir_all(&root).unwrap();
-        git_ok(&root, &["init", "--quiet"]);
-        let exclude = root.join(".git").join("info").join("exclude");
-        let oversized = vec![b'a'; MAX_EXCLUDE_BYTES + 1];
-        fs::write(&exclude, &oversized).unwrap();
-        let repo = sor_repo(&root);
-
-        let err = colocate(&repo).unwrap_err();
-        assert!(matches!(err, CliError::Io { .. }), "{err}");
-        assert!(!is_colocated(&repo));
-        assert_eq!(fs::read(&exclude).unwrap(), oversized);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn colocate_refuses_symlinked_exclude_file() {
-        use std::os::unix::fs::symlink;
-
-        let (dir, _env) = isolated("colocate-symlink-exclude");
-        let root = dir.path().join("repo");
-        fs::create_dir_all(&root).unwrap();
-        git_ok(&root, &["init", "--quiet"]);
-        let outside = dir.path().join("outside-marker");
-        fs::write(&outside, b"initial\n").unwrap();
-        let exclude = root.join(".git").join("info").join("exclude");
-        let _ = fs::remove_file(&exclude);
-        symlink(&outside, &exclude).unwrap();
-        let repo = sor_repo(&root);
-
-        let err = colocate(&repo).unwrap_err();
-        assert!(matches!(err, CliError::Io { .. }), "{err}");
-        assert!(!is_colocated(&repo));
-        assert_eq!(fs::read(&outside).unwrap(), b"initial\n");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn colocate_refuses_symlinked_info_dir() {
-        use std::os::unix::fs::symlink;
-
-        let (dir, _env) = isolated("colocate-symlink-info");
-        let root = dir.path().join("repo");
-        fs::create_dir_all(&root).unwrap();
-        git_ok(&root, &["init", "--quiet"]);
-        let outside_info = dir.path().join("outside-info");
-        fs::create_dir_all(&outside_info).unwrap();
-        let info = root.join(".git").join("info");
-        if info.exists() {
-            fs::remove_dir_all(&info).unwrap();
-        }
-        symlink(&outside_info, &info).unwrap();
-        let repo = sor_repo(&root);
-
-        let err = colocate(&repo).unwrap_err();
-        assert!(matches!(err, CliError::Io { .. }), "{err}");
-        assert!(!is_colocated(&repo));
-        assert!(!outside_info.join("exclude").exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn colocate_refuses_fifo_exclude_file() {
-        use rustix::fs::{mkfifoat, Mode, CWD};
-
-        let (dir, _env) = isolated("colocate-fifo-exclude");
-        let root = dir.path().join("repo");
-        fs::create_dir_all(&root).unwrap();
-        git_ok(&root, &["init", "--quiet"]);
-        let exclude = root.join(".git").join("info").join("exclude");
-        let _ = fs::remove_file(&exclude);
-        mkfifoat(CWD, &exclude, Mode::RUSR | Mode::WUSR).unwrap();
-        let repo = sor_repo(&root);
-
-        let err = colocate(&repo).unwrap_err();
-        assert!(matches!(err, CliError::Io { .. }), "{err}");
-        assert!(!is_colocated(&repo));
-    }
-}
+#[path = "colocate_tests.rs"]
+mod tests;

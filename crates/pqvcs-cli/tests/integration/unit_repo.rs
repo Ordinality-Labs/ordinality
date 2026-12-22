@@ -38,6 +38,7 @@ fn sample() -> Config {
         case_insensitive: false,
         normalization: Normalization::None,
         max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+        mergetool: None,
         pre_save_hook: None,
         git_pre_commit_hook: false,
     }
@@ -104,6 +105,21 @@ fn config_text_is_exact_and_round_trips() {
         ..sample()
     };
     assert_eq!(Config::parse(strict.render().as_bytes()).unwrap(), strict);
+    let with_tool = Config {
+        mergetool: Some("meld".to_owned()),
+        ..sample()
+    };
+    assert!(with_tool.render().ends_with("mergetool = meld\n"));
+    assert_eq!(
+        Config::parse(with_tool.render().as_bytes()).unwrap(),
+        with_tool
+    );
+    let bad_tool = format!("{}mergetool = invalid_tool\n", sample().render());
+    assert!(is_config_error(
+        Config::parse(bad_tool.as_bytes()),
+        "mergetool",
+        "invalid_tool"
+    ));
 }
 
 #[test]

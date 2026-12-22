@@ -4,7 +4,6 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
 
 use aws_lc_rs::digest;
-use pqvcs_kernel::crypto::KeyPair;
 
 pub fn base64_encode(bytes: &[u8]) -> Vec<u8> {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -82,13 +81,4 @@ pub fn deterministic_native_digest(algorithm: &[u8], bytes: &[u8]) -> Option<Vec
     }
     out.truncate(width);
     Some(out)
-}
-
-pub fn typed_keypair(key: &KeyPair) -> Vec<u8> {
-    let mut out = Vec::new();
-    for bytes in [key.alg().id(), key.public().encode().as_slice()] {
-        out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-        out.extend_from_slice(bytes);
-    }
-    out
 }

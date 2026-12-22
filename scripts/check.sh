@@ -495,6 +495,7 @@ if [[ -n "$ci_static" ]]; then
     # Worker B: prebuilt firewall binary, Python suites, and experiment-2 selftest.
     (
         run_bg_step "$static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
+        run_bg_step "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
         run_bg_step "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py
         run_bg_step "$static_tmp/firewall" "$firewall_bin" .
         run_bg_step "$static_tmp/m4" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
@@ -564,6 +565,7 @@ if [[ -n "$ci_static" ]]; then
     bg_rc=0
     flush_bg_step "cargo fmt --check" "$static_tmp/fmt" || bg_rc=$?
     flush_bg_step "legacy naming guard" "$static_tmp/legacy_names" || bg_rc=$?
+    flush_bg_step "wildcard re-export check" "$static_tmp/wildcard_reexports" || bg_rc=$?
     flush_bg_step "file-size ratchet" "$static_tmp/file_size_ratchet" || bg_rc=$?
     flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?
     flush_bg_step "standalone format publication conformance" "$static_tmp/m4" || bg_rc=$?
@@ -707,6 +709,7 @@ if [[ -z "$compile_only" ]]; then
     step "legacy naming guard" "$python" scripts/check-legacy-names.py
     step "file-size ratchet" "$python" scripts/check-file-size-ratchet.py
 fi
+step "wildcard re-export check" "$python" scripts/check-wildcard-reexports.py
 step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
 step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
 # The default pass above already lints every workspace target. Scope secondary

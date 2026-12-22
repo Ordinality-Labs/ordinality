@@ -6,8 +6,6 @@ use std::process::{Command, Output};
 
 use pqvcs_server_core::hosted_enrollment::{HostedGrant, HostedRepositoryIdentity, HostedScope};
 
-use super::m6_signed_proof::scope_from_proof;
-
 pub fn repository(repo: u8) -> HostedRepositoryIdentity {
     HostedRepositoryIdentity::new(
         [repo; 16],
@@ -35,20 +33,6 @@ pub fn admin_grants() -> BTreeSet<HostedGrant> {
         HostedGrant::RetentionAdministrator,
         HostedGrant::AuditReader,
     ])
-}
-
-fn flip_id(mut id: [u8; 16]) -> [u8; 16] {
-    id[0] ^= 0x80;
-    id
-}
-
-pub fn beta_scope(proof_bytes: &[u8]) -> HostedScope {
-    let mut scope = scope_from_proof([3; 16], proof_bytes);
-    scope.repository.repository_id = flip_id(scope.repository.repository_id);
-    scope.authority_journal_id = flip_id(scope.authority_journal_id);
-    scope.target_log_id = flip_id(scope.target_log_id);
-    scope.target = b"refs/heads/beta".to_vec();
-    scope
 }
 
 pub fn run_git(work: &Path, args: &[&str]) {
