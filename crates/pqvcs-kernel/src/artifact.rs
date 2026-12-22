@@ -30,7 +30,8 @@ use std::fmt;
 use std::io::Read;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use crate::crypto::sign::{verify_with_bytes, ParsedVerifyKey, VerifyScratch};
+use crate::crypto::sign::verify_with_bytes;
+pub use crate::crypto::sign::{ParsedVerifyKey, VerifyScratch};
 use crate::crypto::{default_backend, KeyId, KeyPair, Profile, PublicKey, SigAlgorithm, Signature};
 use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};
 use crate::error::{ArtifactError, DecodeError, KernelError, SigError};
@@ -520,7 +521,12 @@ impl ArtifactVerifier {
         artifact: &mut dyn Read,
         opts: &VerifyOptions<'_>,
     ) -> Result<VerifiedArtifact, ArtifactError> {
-        verify_artifact_core(sig_file, artifact, opts, Some((self, scratch)))
+        verify_artifact_core(
+            sig_file,
+            artifact,
+            opts,
+            VerifyStrategy::Cached(self, scratch),
+        )
     }
 
     /// Verifies signature bytes for a pinned signer key, reusing a cached
@@ -594,14 +600,39 @@ pub fn verify_artifact(
     artifact: &mut dyn Read,
     opts: &VerifyOptions<'_>,
 ) -> Result<VerifiedArtifact, ArtifactError> {
-    verify_artifact_core(sig_file, artifact, opts, None)
+    verify_artifact_core(sig_file, artifact, opts, VerifyStrategy::Direct)
+}
+
+/// Like [`verify_artifact`], executing all nine checks in the same order
+/// (including a fresh read of `artifact` for Requirement 8.6), but reusing a
+/// pre-parsed [`ParsedVerifyKey`] and per-worker [`VerifyScratch`] when the
+/// statement's pinned signer matches `parsed_key`.
+pub fn verify_artifact_with_parsed_key(
+    sig_file: &[u8],
+    artifact: &mut dyn Read,
+    opts: &VerifyOptions<'_>,
+    parsed_key: &ParsedVerifyKey,
+    scratch: &mut VerifyScratch,
+) -> Result<VerifiedArtifact, ArtifactError> {
+    verify_artifact_core(
+        sig_file,
+        artifact,
+        opts,
+        VerifyStrategy::Parsed(parsed_key, scratch),
+    )
+}
+
+enum VerifyStrategy<'a> {
+    Direct,
+    Cached(&'a ArtifactVerifier, &'a mut ArtifactVerifyScratch),
+    Parsed(&'a ParsedVerifyKey, &'a mut VerifyScratch),
 }
 
 fn verify_artifact_core(
     sig_file: &[u8],
     artifact: &mut dyn Read,
     opts: &VerifyOptions<'_>,
-    cached: Option<(&ArtifactVerifier, &mut ArtifactVerifyScratch)>,
+    strategy: VerifyStrategy<'_>,
 ) -> Result<VerifiedArtifact, ArtifactError> {
     // 1.
     if opts.pins.is_empty() {
@@ -637,8 +668,8 @@ fn verify_artifact_core(
     // 6. Step 2 already checked the domain tag, header algorithm/profile
     // consistency, container algorithm match, and signer-key header binding;
     // step 4 checked the configured profile.
-    match cached {
-        Some((verifier, scratch)) => {
+    match strategy {
+        VerifyStrategy::Cached(verifier, scratch) => {
             verifier.verify_pinned_signature(
                 scratch,
                 &record.signer,
@@ -648,7 +679,12 @@ fn verify_artifact_core(
                 signature_bytes,
             )?;
         }
-        None => {
+        VerifyStrategy::Parsed(parsed_key, scratch) if key_id == parsed_key.key_id() => {
+            parsed_key
+                .verify_signature_bytes(scratch, payload, alg, signature_bytes)
+                .map_err(ArtifactError::BadSignature)?;
+        }
+        VerifyStrategy::Direct | VerifyStrategy::Parsed(_, _) => {
             verify_with_bytes(
                 default_backend(),
                 &record.signer,
@@ -1226,6 +1262,111 @@ mod backend_tests {
         for ((name, _, _), verified) in items.iter().zip(results) {
             let v = verified.unwrap();
             assert_eq!(v.claims.name.as_deref(), Some(name.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn verify_artifact_with_parsed_key_matches_verify_artifact() {
+        for profile in [Profile::Default, Profile::Strict] {
+            let (key, _) = KeyPair::generate_exportable(profile).unwrap();
+            let parsed_key = ParsedVerifyKey::from_public_key(key.public());
+            assert_eq!(parsed_key.key_id(), key.key_id());
+            let mut scratch = VerifyScratch::new().unwrap();
+
+            let data = b"parallel signing payload";
+            let (digest, length) =
+                ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
+            let claims = Claims::new(1_700_000_000_000)
+                .with_name("release.tar.gz")
+                .with_release_tag("v2.0.0");
+            let sig = SignatureFile::sign(&key, digest, length, claims)
+                .unwrap()
+                .encode()
+                .unwrap();
+            let pins = [key.key_id()];
+            let opts = VerifyOptions {
+                pins: &pins,
+                profile: None,
+                digest_pin: None,
+                expected_name: b"release.tar.gz",
+                expected_repo: None,
+                expected_revision: None,
+                expected_tag: Some(b"v2.0.0"),
+                expected_run: None,
+            };
+
+            let unparsed = verify_artifact(&sig, &mut &data[..], &opts).unwrap();
+            let parsed = verify_artifact_with_parsed_key(
+                &sig,
+                &mut &data[..],
+                &opts,
+                &parsed_key,
+                &mut scratch,
+            )
+            .unwrap();
+            assert_eq!(parsed, unparsed);
+
+            // Fresh artifact read catches modified bytes (Requirement 8.6).
+            let tampered_data = b"parallel signing payloaD";
+            assert!(matches!(
+                verify_artifact_with_parsed_key(
+                    &sig,
+                    &mut &tampered_data[..],
+                    &opts,
+                    &parsed_key,
+                    &mut scratch
+                ),
+                Err(ArtifactError::DigestMismatch)
+            ));
+
+            // Tampered signature fails verification.
+            let mut bad_sig = sig.clone();
+            let last = bad_sig.last_mut().unwrap();
+            *last ^= 0x01;
+            assert!(matches!(
+                verify_artifact_with_parsed_key(
+                    &bad_sig,
+                    &mut &data[..],
+                    &opts,
+                    &parsed_key,
+                    &mut scratch
+                ),
+                Err(ArtifactError::BadSignature(_) | ArtifactError::Malformed(_))
+            ));
+
+            // Unpinned key fails at step 3.
+            let (other_key, _) = KeyPair::generate_exportable(profile).unwrap();
+            let other_pins = [other_key.key_id()];
+            let other_opts = VerifyOptions {
+                pins: &other_pins,
+                ..opts
+            };
+            assert!(matches!(
+                verify_artifact_with_parsed_key(
+                    &sig,
+                    &mut &data[..],
+                    &other_opts,
+                    &parsed_key,
+                    &mut scratch
+                ),
+                Err(ArtifactError::KeyNotPinned { signer }) if signer == key.key_id()
+            ));
+
+            // Name mismatch fails at step 8.
+            let wrong_name_opts = VerifyOptions {
+                expected_name: b"other.tar.gz",
+                ..opts
+            };
+            assert!(matches!(
+                verify_artifact_with_parsed_key(
+                    &sig,
+                    &mut &data[..],
+                    &wrong_name_opts,
+                    &parsed_key,
+                    &mut scratch
+                ),
+                Err(ArtifactError::NameMismatch)
+            ));
         }
     }
 }
