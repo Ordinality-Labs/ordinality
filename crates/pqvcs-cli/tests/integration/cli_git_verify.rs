@@ -104,4 +104,129 @@ mod tests {
             "{err}"
         );
     }
+
+    fn git_ok(ord: &OrdHarness, args: &[&str]) -> String {
+        let out = git(ord, args);
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    #[test]
+    fn verify_passes_after_shallow_import_with_mapped_ancestor() {
+        let ord = OrdHarness::new("git-verify-shallow-mapped-ancestor");
+        git_ok(&ord, &["init", "-b", "main"]);
+        fs::write(ord.work().join("file.txt"), b"base\n").unwrap();
+        git_ok(&ord, &["add", "file.txt"]);
+        git_ok(&ord, &["commit", "-q", "-m", "base commit"]);
+        let base_sha = git_ok(&ord, &["rev-parse", "HEAD"]);
+
+        fs::write(ord.work().join("file.txt"), b"tip\n").unwrap();
+        git_ok(&ord, &["add", "file.txt"]);
+        git_ok(&ord, &["commit", "-q", "-m", "tip commit"]);
+        let tip_sha = git_ok(&ord, &["rev-parse", "HEAD"]);
+
+        // Another branch points to the shallow parent, and the tip is marked shallow.
+        git_ok(&ord, &["branch", "base", &base_sha]);
+        fs::write(
+            ord.work().join(".git").join("shallow"),
+            format!("{tip_sha}\n"),
+        )
+        .unwrap();
+
+        ok(ord_command(&ord, &["init"]));
+
+        // Confirm the shallow commit's GitCommitRecord explicitly recorded `base_sha` as a boundary parent.
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let (index, _) = OpIndex::open_read_only(&repo).unwrap();
+        let mut found_boundary = false;
+        for stored in index.records() {
+            let record = stored
+                .to_signed::<LocalOperationRecord>()
+                .unwrap()
+                .decode_record()
+                .unwrap();
+            let Some(sync_id) = record.outputs.get(1) else {
+                continue;
+            };
+            let Ok(sync) = GitSyncRecord::decode(&repo.store().get(sync_id).unwrap()) else {
+                continue;
+            };
+            for commit_id in &sync.commits {
+                let commit =
+                    GitCommitRecord::decode(&repo.store().get(commit_id).unwrap()).unwrap();
+                if hex::encode(commit.id.bytes()) == tip_sha {
+                    let boundaries: Vec<String> = commit
+                        .boundary_parents()
+                        .iter()
+                        .map(|id| hex::encode(id.bytes()))
+                        .collect();
+                    assert_eq!(boundaries, vec![base_sha.clone()]);
+                    found_boundary = true;
+                }
+            }
+        }
+        drop(index);
+        drop(repo);
+        assert!(
+            found_boundary,
+            "expected shallow commit record for {tip_sha}"
+        );
+
+        let online = ok(ord_command(&ord, &["verify"]));
+        assert!(stdout(&online).starts_with("verified "), "{online:?}");
+        move_git_away(&ord);
+        let offline = ok(ord_command(&ord, &["verify"]));
+        assert!(stdout(&offline).starts_with("verified "), "{offline:?}");
+    }
+
+    #[test]
+    fn verify_passes_after_tips_only_reexport_and_preserves_git_commit_id() {
+        let ord = OrdHarness::new("git-verify-tips-only-reexport");
+        git_ok(&ord, &["init", "-b", "main"]);
+        fs::write(ord.work().join("file.txt"), b"base\n").unwrap();
+        git_ok(&ord, &["add", "file.txt"]);
+        git_ok(&ord, &["commit", "-q", "-m", "base commit"]);
+        let base_sha = git_ok(&ord, &["rev-parse", "HEAD"]);
+
+        fs::write(ord.work().join("file.txt"), b"tip\n").unwrap();
+        git_ok(&ord, &["add", "file.txt"]);
+        git_ok(&ord, &["commit", "-q", "-m", "tip commit"]);
+        let tip_sha = git_ok(&ord, &["rev-parse", "HEAD"]);
+
+        // Initial colocated init uses tips_only, importing only `tip_sha` with `base_sha` as a boundary parent.
+        ok(ord_command(&ord, &["init"]));
+
+        // Now import an older branch pointing to `base_sha` so `base_sha` becomes mapped.
+        git_ok(&ord, &["branch", "older", &base_sha]);
+        ok(ord_command(&ord, &["git", "sync"]));
+
+        // Advance `main` with a new save, then prune the loose `tip_sha` commit object in Git.
+        fs::write(ord.work().join("file.txt"), b"next\n").unwrap();
+        ok(ord_command(&ord, &["save", "-m", "next commit"]));
+        let tip_obj_path = ord
+            .work()
+            .join(".git")
+            .join("objects")
+            .join(&tip_sha[..2])
+            .join(&tip_sha[2..]);
+        assert!(
+            tip_obj_path.is_file(),
+            "expected loose object at {tip_obj_path:?}"
+        );
+        fs::remove_file(&tip_obj_path).unwrap();
+
+        // Undo the save so the bridge re-exports `tip_sha` with its exact original body and boundary_parents.
+        ok(ord_command(&ord, &["undo"]));
+        let restored_sha = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
+        assert_eq!(
+            restored_sha, tip_sha,
+            "re-export must preserve original Git commit ID"
+        );
+
+        let online = ok(ord_command(&ord, &["verify"]));
+        assert!(stdout(&online).starts_with("verified "), "{online:?}");
+        move_git_away(&ord);
+        let offline = ok(ord_command(&ord, &["verify"]));
+        assert!(stdout(&offline).starts_with("verified "), "{offline:?}");
+    }
 }

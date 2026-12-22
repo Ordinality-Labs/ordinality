@@ -481,9 +481,15 @@ fn run_case(seed: u64, ord: OrdHarness) {
 }
 
 const CRASH_SHARDS: usize = 8;
+const CRASH_SHARD_OFFSET: usize = 0;
 
 fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
-    let cases = common::shard_indices(common::cases(100), shard, CRASH_SHARDS);
+    let cases = common::shard_indices_with_offset(
+        common::cases(100),
+        shard,
+        CRASH_SHARDS,
+        CRASH_SHARD_OFFSET,
+    );
     if cases.is_empty() {
         return;
     }

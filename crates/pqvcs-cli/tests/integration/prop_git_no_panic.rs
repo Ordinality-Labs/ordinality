@@ -718,9 +718,15 @@ fn run_case(seed: u64, template: &Template, helper: &Path) {
 }
 
 const GIT_NO_PANIC_SHARDS: usize = 8;
+const GIT_NO_PANIC_SHARD_OFFSET: usize = 6;
 
 fn run_git_no_panic_shard(shard: usize) {
-    let range = crate::common::shard_range(cases(), shard, GIT_NO_PANIC_SHARDS);
+    let range = crate::common::shard_range_with_offset(
+        cases(),
+        shard,
+        GIT_NO_PANIC_SHARDS,
+        GIT_NO_PANIC_SHARD_OFFSET,
+    );
     if range.is_empty() {
         return;
     }

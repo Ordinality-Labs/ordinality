@@ -592,3 +592,223 @@ fn git_sync_operations_whose_sync_record_does_not_decode_fail_at_the_operation()
     undecodable_git_sync_fails(op_type::GIT_IMPORT, "git-import");
     undecodable_git_sync_fails(op_type::GIT_EXPORT, "git-export");
 }
+
+fn commit_body_with_change(
+    format: ObjectFormat,
+    parents: &[GitId],
+    change_id: Option<ChangeId>,
+    message: &str,
+) -> Vec<u8> {
+    let tree = git_object_id(format, GitObjectType::Tree, b"");
+    let mut body = format!("tree {}\n", hex::encode(tree.bytes()));
+    for parent in parents {
+        body.push_str(&format!("parent {}\n", hex::encode(parent.bytes())));
+    }
+    body.push_str(
+        "author Test <test@example.invalid> 0 +0000\n\
+         committer Test <test@example.invalid> 0 +0000\n",
+    );
+    if let Some(change_id) = change_id {
+        body.push_str(&format!("sor-change {}\n", change_id.render()));
+    }
+    body.push('\n');
+    body.push_str(message);
+    body.push('\n');
+    body.into_bytes()
+}
+
+fn export(h: &mut Hist, format: ObjectFormat, commits: &[ObjectId], revisions: &[ObjectId]) {
+    let sync = GitSyncRecord::new(
+        format,
+        HeadState::Unborn(b"refs/heads/main".to_vec()),
+        vec![],
+        commits.to_vec(),
+        revisions.to_vec(),
+    )
+    .unwrap();
+    h.git_sync(op_type::GIT_EXPORT, &sync);
+}
+
+#[test]
+fn verify_rejects_mismatched_object_format_across_sync_commit_and_git_link() {
+    // 1. GitSyncRecord format disagrees with .sor/git/config.
+    let (_sor, mut h) = history("verify-git-format-config");
+    let git_dir = h.sor().join("git");
+    fs::create_dir_all(&git_dir).unwrap();
+    fs::write(git_dir.join("config"), "format = 1\nobject_format = sha1\n").unwrap();
+    let sync_sha256 = GitSyncRecord::new(
+        ObjectFormat::Sha256,
+        HeadState::Unborn(b"refs/heads/main".to_vec()),
+        vec![],
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    h.git_sync(op_type::GIT_IMPORT, &sync_sha256);
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(reason.contains("uses Git object format"), "{reason}");
+
+    // 2. GitCommitRecord format disagrees with GitSyncRecord format.
+    let (_sor, mut h) = history("verify-git-format-commit");
+    let rev = revision(&h, 1, &[]);
+    let body256 = commit_body_with_change(ObjectFormat::Sha256, &[], None, "sha256 commit");
+    let git256 = git_object_id(ObjectFormat::Sha256, GitObjectType::Commit, &body256);
+    let rec256 = h.put(
+        &GitCommitRecord::new(git256, body256, rev.clone(), Origin::Observed, vec![]).unwrap(),
+    );
+    import(&mut h, &[rec256], &[rev]);
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(reason.contains("uses Git object format"), "{reason}");
+
+    // 3. Reachable GitLink format disagrees with repository format.
+    let (_sor, mut h) = history("verify-git-format-link");
+    let rev = revision(&h, 1, &[]);
+    let (_git, rec) = store_commit(&h, &rev, &[], "sha1 commit");
+    import(&mut h, &[rec], &[rev]);
+    let link256 = h.put(&pqvcs_kernel::git::GitLink {
+        id: GitId::new(ObjectFormat::Sha256, &[0x77; 32]).unwrap(),
+    });
+    h.snapshot(&[(b"sub".to_vec(), Item::Target(link256))]);
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 2);
+    assert!(reason.contains("uses Git object format"), "{reason}");
+}
+
+#[test]
+fn verify_rejects_wrong_commit_origin_for_import_and_export() {
+    // Origin::Exported inside GIT_IMPORT fails at op 1.
+    let (_sor, mut h) = history("verify-git-origin-import");
+    let rev = revision(&h, 1, &[]);
+    let body = commit_body_with_change(FORMAT, &[], Some(ChangeId([1; 16])), "exported");
+    let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
+    let rec =
+        h.put(&GitCommitRecord::new(git, body, rev.clone(), Origin::Exported, vec![]).unwrap());
+    import(&mut h, &[rec], &[rev]);
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(
+        reason.contains("has origin Exported instead of Observed"),
+        "{reason}"
+    );
+
+    // Origin::Observed inside GIT_EXPORT fails at op 1.
+    let (_sor, mut h) = history("verify-git-origin-export");
+    let rev = revision(&h, 1, &[]);
+    let (_git, rec) = store_commit(&h, &rev, &[], "observed");
+    export(&mut h, FORMAT, &[rec], &[]);
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(
+        reason.contains("has origin Observed instead of Exported"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn verify_rejects_missing_or_wrong_change_header_on_exported_commits() {
+    // Missing ord-change header on a newly exported commit fails at op 1.
+    let (_sor, mut h) = history("verify-git-missing-change-header");
+    let rev = revision(&h, 1, &[]);
+    let body = commit_body_with_change(FORMAT, &[], None, "no header");
+    let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
+    let rec = h.put(&GitCommitRecord::new(git, body, rev, Origin::Exported, vec![]).unwrap());
+    export(&mut h, FORMAT, &[rec], &[]);
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(reason.contains("missing an ord-change header"), "{reason}");
+
+    // Wrong ord-change header on an exported commit fails at op 1.
+    let (_sor, mut h) = history("verify-git-wrong-change-header");
+    let rev = revision(&h, 1, &[]);
+    let body = commit_body_with_change(FORMAT, &[], Some(ChangeId([9; 16])), "wrong header");
+    let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
+    let rec = h.put(&GitCommitRecord::new(git, body, rev, Origin::Exported, vec![]).unwrap());
+    export(&mut h, FORMAT, &[rec], &[]);
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(
+        reason.contains("ord-change header that doesn't match"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn verify_rejects_invalid_sync_revisions_on_import_and_export() {
+    // GIT_IMPORT with missing revisions fails at op 1.
+    let (_sor, mut h) = history("verify-git-import-bad-revisions");
+    let rev = revision(&h, 1, &[]);
+    let (_git, rec) = store_commit(&h, &rev, &[], "imported");
+    import(&mut h, &[rec], &[]);
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(
+        reason.contains("git import sync record revisions do not match"),
+        "{reason}"
+    );
+
+    // GIT_EXPORT with non-empty revisions fails at op 1.
+    let (_sor, mut h) = history("verify-git-export-nonempty-revisions");
+    let rev = revision(&h, 1, &[]);
+    let body = commit_body_with_change(FORMAT, &[], Some(ChangeId([1; 16])), "exported");
+    let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
+    let rec =
+        h.put(&GitCommitRecord::new(git, body, rev.clone(), Origin::Exported, vec![]).unwrap());
+    export(&mut h, FORMAT, &[rec], &[rev]);
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(
+        reason.contains("git export sync record must not list created revisions"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn verify_allows_boundary_parent_child_first_and_rejects_bogus_boundary_parent() {
+    // Child listed before parent passes when parent is explicitly recorded in boundary_parents.
+    let (_sor, mut h) = history("verify-git-boundary-child-first");
+    let base_rev = revision(&h, 1, &[]);
+    let (base_git, base_record) = store_commit(&h, &base_rev, &[], "base");
+    let child_rev = revision(&h, 2, &[]);
+    let child_body = commit_body(std::slice::from_ref(&base_git), "shallow child");
+    let child_git = git_object_id(FORMAT, GitObjectType::Commit, &child_body);
+    let child_record = h.put(
+        &GitCommitRecord::with_boundary_parents(
+            child_git,
+            child_body,
+            child_rev.clone(),
+            Origin::Observed,
+            vec![],
+            vec![base_git],
+        )
+        .unwrap(),
+    );
+    import(&mut h, &[child_record, base_record], &[child_rev, base_rev]);
+    h.verify().unwrap();
+
+    // Bogus boundary_parents entry not present in commit body fails at op 1.
+    let (_sor, mut h) = history("verify-git-bogus-boundary-parent");
+    let rev = revision(&h, 1, &[]);
+    let body = commit_body(&[], "root");
+    let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
+    let bogus = GitId::new(FORMAT, &[0x55; 20]).unwrap();
+    let rec = h.put(
+        &GitCommitRecord::with_boundary_parents(
+            git,
+            body,
+            rev.clone(),
+            Origin::Observed,
+            vec![],
+            vec![bogus],
+        )
+        .unwrap(),
+    );
+    import(&mut h, &[rec], &[rev]);
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(
+        reason.contains("boundary parent not present in its commit body"),
+        "{reason}"
+    );
+}
