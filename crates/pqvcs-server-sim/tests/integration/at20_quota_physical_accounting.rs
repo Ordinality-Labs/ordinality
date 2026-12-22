@@ -1,5 +1,5 @@
 use pqvcs_server_core::{
-    derive_closure_accounting, BackendError, BackendErrorKind, BudgetDimension, ByteLimits,
+    derive_closure_accounting, BackendError, BackendErrorKind, BudgetDimension,
     CasObjectMeasurement, GroupCharge, ProofIoCharge, QuotaDenial, QuotaError, QuotaLedger,
     QuotaLimits, QuotaResource, QuotaScope, ReservationId, ReservationStatus, RetainedBytes,
     RetentionVerification, StorageFailure, StorageFs, StoragePath,
@@ -19,34 +19,7 @@ fn scope() -> QuotaScope {
     QuotaScope::new([1u8; 16], [2u8; 16], [3u8; 16], b"eu-1".to_vec()).expect("valid test scope")
 }
 
-fn byte_limits(cap: u64) -> ByteLimits {
-    ByteLimits {
-        max_encoded_work_bytes: cap,
-        max_operations: cap,
-        max_proof_decoded_bytes: cap,
-        max_proof_expansions: cap,
-        max_proof_expanded_bytes: cap,
-        max_proof_signature_checks: cap,
-        max_proof_path_checks: cap,
-        max_proof_outbound_bytes: cap,
-        max_active_reservations: cap,
-        max_staged_bytes: cap,
-        max_retained_bytes: cap,
-        max_backup_bytes: cap,
-        max_physical_bytes: cap,
-    }
-}
-
-fn limits(cap: u64) -> QuotaLimits {
-    let bytes = byte_limits(cap);
-    QuotaLimits {
-        per_request: bytes,
-        domain: bytes,
-        org: bytes,
-        account: bytes,
-        region: bytes,
-    }
-}
+use crate::common::prepare::{byte_limits, quota_limits as limits};
 
 fn retained_components() -> RetainedBytes {
     RetainedBytes {

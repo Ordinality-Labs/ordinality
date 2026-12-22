@@ -2,66 +2,18 @@
 
 use std::fs::{self, File, OpenOptions};
 
-use pqvcs_cli::keys::{device_signer, publish_delegation, Signer};
+use pqvcs_cli::keys::{publish_delegation, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::HashAlgorithm;
-use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
-use crate::common::Sor;
-
-fn key_store(sor: &Sor) -> KeyStore {
-    let dir = sor.key_dir();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    KeyStore::file(dir)
-}
-
-fn init_repo(sor: &Sor) {
-    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let keys = key_store(sor);
-    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
-    let tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors: vec![],
-        tree,
-        description: vec![],
-        time: SystemClock.now(),
-    };
-    let revision = repo.store().put(&change.encode().unwrap()).unwrap();
-    let view = View::new(revision.clone(), vec![]).unwrap();
-    record(
-        &repo,
-        &mut idx,
-        &signer,
-        op_type::INIT,
-        &view,
-        &[revision],
-        None,
-    )
-    .unwrap();
-}
-
-fn with_write_repo<T>(sor: &Sor, f: impl FnOnce(&Repo, &mut OpIndex, &Signer) -> T) -> T {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let keys = key_store(sor);
-    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
-    f(&repo, &mut idx, &signer)
-}
+use crate::common::{init_repo, with_write_repo, Sor};
 
 fn current_view(repo: &Repo, idx: &OpIndex) -> View {
     let id = idx.current_view().unwrap();

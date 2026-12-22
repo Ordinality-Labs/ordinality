@@ -1,7 +1,7 @@
 use pqvcs_server_core::{
-    ByteLimits, CasObjectMeasurement, GroupCharge, ProofIoCharge, QuotaError,
-    QuotaGenerationDimension, QuotaLedger, QuotaLimits, QuotaScope, ReservationId,
-    ReservationStatus, RetainedBytes, RetentionVerification, StoragePath,
+    CasObjectMeasurement, GroupCharge, ProofIoCharge, QuotaError, QuotaGenerationDimension,
+    QuotaLedger, QuotaScope, ReservationId, ReservationStatus, RetainedBytes,
+    RetentionVerification, StoragePath,
 };
 use pqvcs_server_sim::SimFs;
 
@@ -16,34 +16,7 @@ fn scope(account: u8, org: u8) -> QuotaScope {
         .expect("valid quota scope")
 }
 
-fn byte_limits(cap: u64) -> ByteLimits {
-    ByteLimits {
-        max_encoded_work_bytes: cap,
-        max_operations: cap,
-        max_proof_decoded_bytes: cap,
-        max_proof_expansions: cap,
-        max_proof_expanded_bytes: cap,
-        max_proof_signature_checks: cap,
-        max_proof_path_checks: cap,
-        max_proof_outbound_bytes: cap,
-        max_active_reservations: cap,
-        max_staged_bytes: cap,
-        max_retained_bytes: cap,
-        max_backup_bytes: cap,
-        max_physical_bytes: cap,
-    }
-}
-
-fn limits(cap: u64) -> QuotaLimits {
-    let bytes = byte_limits(cap);
-    QuotaLimits {
-        per_request: bytes,
-        domain: bytes,
-        org: bytes,
-        account: bytes,
-        region: bytes,
-    }
-}
+use crate::common::prepare::quota_limits as limits;
 
 fn charge(work: u64, object_len: u64) -> GroupCharge {
     let object = typed_id(2);
