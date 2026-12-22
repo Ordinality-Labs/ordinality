@@ -9,7 +9,7 @@ use crate::der;
 use crate::strategies;
 use crate::vector_file;
 
-use der::{der_sig, ecdsa_half, parse_der, sub, with_ecdsa, P384_N};
+use der::{ecdsa_half, high_s, parse_der, with_ecdsa};
 use pqvcs_kernel::artifact::{
     verify_artifact, ArtifactDigest, SignatureFile, VerifiedArtifact, VerifyOptions,
 };
@@ -26,13 +26,6 @@ fn resigned(file: &SignatureFile, signature: Signature) -> SignatureFile {
     SignatureFile {
         signed: SignedRecord::from_parts(file.signed.payload.clone(), signature),
     }
-}
-
-/// The `(r, n − s)` variant of a composite signature.
-fn high_s(sig: &Signature) -> Signature {
-    let (r, s) = parse_der(ecdsa_half(sig));
-    let n = hex::decode(P384_N).unwrap();
-    with_ecdsa(sig, &der_sig(&r, &sub(&n, &s)))
 }
 
 fn verify(

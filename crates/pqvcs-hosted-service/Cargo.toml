@@ -18,6 +18,9 @@ pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 pqvcs-server-core.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 hex.workspace = true
 pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
