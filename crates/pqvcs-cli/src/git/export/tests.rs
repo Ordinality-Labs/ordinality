@@ -450,6 +450,8 @@ mod export {
             time_ms: 1000,
             change_id: change.id,
             message: b"observed\n".to_vec(),
+            ord_signer: None,
+            ord_agent_run: None,
         })
         .unwrap();
         let git = scratch
