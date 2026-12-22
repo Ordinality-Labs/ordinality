@@ -61,6 +61,39 @@ fn find_caches_verified_version_per_resolved_executable() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn batch_drop_closes_stdin_before_waiting() {
+    let dir = TestDir::new("batch-drop-eof");
+    let root = dir.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    let marker = dir.path().join("eof.marker");
+    let marker_quoted = super::test_support::shell_quote(&marker);
+    let fake = fake_git(
+        dir.path(),
+        "git-eof",
+        &format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"version\" ]; then\n    echo 'git version 2.40.0'\n    exit 0\n  fi\ndone\ncat >/dev/null\necho eof > {marker_quoted}\nexit 0\n"
+        ),
+        "",
+    );
+    let mut env = EnvGuard::new();
+    env.set("ORD_GIT", &fake);
+    let git = Git::find(&root).unwrap();
+    {
+        let mut batch = git
+            .batch(&[OsStr::new("cat-file"), OsStr::new("--batch")])
+            .unwrap();
+        writeln!(batch, "ping").unwrap();
+        batch.flush().unwrap();
+    }
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap().trim(),
+        "eof",
+        "Batch::drop should close stdin and let the child exit cleanly on EOF"
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn path_entry_with_spaces_works() {

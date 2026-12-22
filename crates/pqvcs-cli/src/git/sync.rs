@@ -12,28 +12,24 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
-    parse_commit_body, GitCommitRecord, GitId, GitLink, GitObjectType, GitSyncRecord, HeadState,
+    parse_commit_body, GitCommitRecord, GitId, GitObjectType, GitSyncRecord, HeadState,
 };
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::attributes::Attributes;
 use super::binary::Git;
 use super::config::{self, FoundGitConfig, GitConfig};
-use super::convert::{self, AttributeScratch, Smudged};
 use super::drift::{branch_for_ref, tag_for_ref};
 use super::export::ExportReport;
 use super::index::{self, CaptureOutcome, MarkOutcome, PendingReset, ResetOutcome, ResetTarget};
 use super::mapping::Mapping;
-use super::objects::{parse_tree, CatFile, GitTreeEntry};
+use super::objects::{loose_object_exists, CatFile, CatFileCheck};
 use super::refs::{self, GitState, HeadUpdate, RefError, RefUpdate};
 use super::MAX_EXPORT_MARKER_BYTES;
 use crate::display::escape;
@@ -41,9 +37,7 @@ use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, Repo};
 use crate::wc::checkout::RESCUE_DESCRIPTION;
-use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::state::{PathState, WcState};
-use crate::wc::tree::TreeBudget;
 use crate::CliError;
 
 /// The marker's file name in `.sor/git` (Requirement 13.2).
@@ -234,7 +228,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
         let _ = fs::remove_file(&temp);
         return Err(io_err(&temp, source));
     }
-    if let Err(source) = fs::rename(&temp, &path) {
+    if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &path) {
         let _ = fs::remove_file(&temp);
         return Err(io_err(&path, source));
     }
@@ -592,8 +586,15 @@ impl From<KernelError> for AttemptError {
     }
 }
 
-fn commit_tree(git: &Git, id: &GitId) -> Result<Option<GitId>, CliError> {
-    let mut reader = CatFile::start(git)?;
+fn commit_tree_with(
+    git: &Git,
+    reader: &mut Option<CatFile>,
+    id: &GitId,
+) -> Result<Option<GitId>, CliError> {
+    let reader = match reader {
+        Some(reader) => reader,
+        slot => slot.insert(CatFile::start(git)?),
+    };
     let Some((kind, body)) = reader.read(id)? else {
         return Ok(None);
     };
@@ -604,22 +605,62 @@ fn commit_tree(git: &Git, id: &GitId) -> Result<Option<GitId>, CliError> {
     Ok(Some(parsed.tree))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn resolve_commit_tree(
+    repo: &Repo,
+    mapping: &Mapping,
+    git: &Git,
+    cfg: &GitConfig,
+    planned: &GitSyncRecord,
+    reader: &mut Option<CatFile>,
+    allow_recorded: bool,
+    commit: &GitId,
+) -> Result<Option<GitId>, CliError> {
+    if allow_recorded {
+        if let Some(tree) = recorded_target_tree(
+            repo,
+            mapping,
+            cfg,
+            planned,
+            &ResetTarget::Commit(commit.clone()),
+        )? {
+            return Ok(Some(tree));
+        }
+    }
+    commit_tree_with(git, reader, commit)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_target_tree(
+    repo: &Repo,
+    mapping: &Mapping,
+    git: &Git,
+    cfg: &GitConfig,
+    planned: &GitSyncRecord,
+    reader: &mut Option<CatFile>,
+    allow_recorded: bool,
+    target: &ResetTarget,
+) -> Result<Option<GitId>, CliError> {
+    match target {
+        ResetTarget::Commit(commit) => resolve_commit_tree(
+            repo,
+            mapping,
+            git,
+            cfg,
+            planned,
+            reader,
+            allow_recorded,
+            commit,
+        ),
+        ResetTarget::Empty => Ok(Some(index::empty_tree(cfg.object_format))),
+    }
+}
+
 fn current_view(repo: &Repo, idx: &OpIndex) -> Result<View, CliError> {
     let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "Git export needs a current view",
     ))?;
     load(repo, view_id)
-}
-
-fn target_tree(
-    git: &Git,
-    cfg: &GitConfig,
-    target: &ResetTarget,
-) -> Result<Option<GitId>, CliError> {
-    match target {
-        ResetTarget::Commit(commit) => commit_tree(git, commit),
-        ResetTarget::Empty => Ok(Some(index::empty_tree(cfg.object_format))),
-    }
 }
 
 /// The tree of an index reset target already known through the operation
@@ -656,302 +697,18 @@ fn recorded_target_tree(
     Ok(None)
 }
 
-fn working_tree_for_comparison(
-    repo: &Repo,
-    idx: &OpIndex,
-    git: &Git,
-    cfg: &GitConfig,
-    target: &ResetTarget,
-) -> Result<Option<GitId>, CliError> {
+fn working_copy_matches_first_parent(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> {
     let view = current_view(repo, idx)?;
     let working: Change = load(repo, &view.working_copy)?;
     let Some(parent_id) = working.parents.first() else {
-        return Ok(None);
+        return Ok(false);
     };
     let parent: Change = load(repo, parent_id)?;
-    if parent.tree != working.tree {
-        return Ok(None);
-    }
-    target_tree(git, cfg, target)
+    Ok(parent.tree == working.tree)
 }
 
-fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError> {
-    let mut e = Encoder::new(DomainTag::BLOB);
-    e.bytes(data);
-    Ok(store.put(&e.finish()?)?)
-}
-
-fn join_path(path: &[u8], name: &[u8]) -> Vec<u8> {
-    let mut out = path.to_vec();
-    if !out.is_empty() {
-        out.push(b'/');
-    }
-    out.extend_from_slice(name);
-    out
-}
-
-struct RescueFrame {
-    parent_name: Option<Vec<u8>>,
-    prefix: Vec<u8>,
-    depth: usize,
-    entries: std::vec::IntoIter<GitTreeEntry>,
-    converted: Vec<TreeEntry>,
-}
-
-struct RescueTreeImporter<'a> {
-    repo: &'a Repo,
-    git: &'a Git,
-    cfg: &'a GitConfig,
-    attrs: &'a Attributes,
-    reader: &'a mut CatFile,
-    scratch: AttributeScratch,
-    warnings: Vec<String>,
-}
-
-impl RescueTreeImporter<'_> {
-    fn object(&mut self, id: &GitId, expected: GitObjectType) -> Result<Vec<u8>, CliError> {
-        match self.reader.read(id)? {
-            Some((kind, body)) if kind == expected => Ok(body),
-            Some(_) => Err(CliError::GitData(
-                "unexpected object type in staged Git tree",
-            )),
-            None => Err(CliError::GitData("staged Git tree object is missing")),
-        }
-    }
-
-    fn enter_directory(
-        &mut self,
-        budget: &mut TreeBudget,
-        parent_name: Option<Vec<u8>>,
-        id: &GitId,
-        prefix: Vec<u8>,
-        depth: usize,
-    ) -> Result<RescueFrame, CliError> {
-        let body = self.object(id, GitObjectType::Tree)?;
-        let entries = parse_tree(self.cfg.object_format, &body)?;
-        budget.enter_raw(
-            depth,
-            prefix.len(),
-            entries.iter().map(|entry| entry.name.len()),
-        )?;
-        Ok(RescueFrame {
-            parent_name,
-            prefix,
-            depth,
-            entries: entries.into_iter(),
-            converted: Vec::new(),
-        })
-    }
-
-    fn tree(&mut self, id: &GitId, prefix: &[u8]) -> Result<ObjectId, CliError> {
-        let mut budget = TreeBudget::default();
-        let initial_depth = if prefix.is_empty() {
-            0
-        } else {
-            prefix.split(|&b| b == b'/').count()
-        };
-        let root = self.enter_directory(&mut budget, None, id, prefix.to_vec(), initial_depth)?;
-        let mut stack = vec![root];
-        loop {
-            let mut next_child = None;
-            {
-                let Some(frame) = stack.last_mut() else {
-                    return Err(CliError::GitData("empty staged Git tree rescue stack"));
-                };
-                for entry in frame.entries.by_ref() {
-                    let path = join_path(&frame.prefix, &entry.name);
-                    let valid_name = check_entry_name(&entry.name).is_ok()
-                        && !is_hfs_repository_alias(&entry.name);
-                    let supported_mode = matches!(
-                        entry.mode,
-                        0o040000 | 0o100644 | 0o100664 | 0o100755 | 0o120000 | 0o160000
-                    );
-                    if !valid_name || !supported_mode {
-                        self.warnings.push(format!(
-                            "skipped staged Git path '{}' that ord cannot represent during index rescue",
-                            escape(&path)
-                        ));
-                        continue;
-                    }
-                    if entry.mode == 0o040000 {
-                        next_child =
-                            Some((entry.name, entry.id, path, frame.depth.saturating_add(1)));
-                        break;
-                    }
-                    let converted_entry = match entry.mode {
-                        0o160000 => {
-                            let link = GitLink {
-                                id: entry.id.clone(),
-                            };
-                            let target = store(self.repo, &link)?;
-                            TreeEntry {
-                                name: entry.name,
-                                kind: EntryKind::Submodule,
-                                target,
-                            }
-                        }
-                        0o120000 => {
-                            let blob = self.object(&entry.id, GitObjectType::Blob)?;
-                            TreeEntry {
-                                name: entry.name,
-                                kind: EntryKind::Symlink,
-                                target: store_blob(self.repo.store(), &blob)?,
-                            }
-                        }
-                        0o100644 | 0o100664 | 0o100755 => {
-                            let blob = self.object(&entry.id, GitObjectType::Blob)?;
-                            let attrs = self.attrs.for_path(&path)?;
-                            let bytes = match convert::smudge(&attrs, self.cfg, &blob)? {
-                                Smudged::Bytes(bytes) => bytes,
-                                Smudged::AskGit => convert::smudge_with_attributes(
-                                    self.git,
-                                    &mut self.scratch,
-                                    self.attrs,
-                                    &path,
-                                    &entry.id,
-                                )?,
-                            };
-                            let kind = if entry.mode == 0o100755 {
-                                EntryKind::Executable
-                            } else {
-                                EntryKind::File
-                            };
-                            TreeEntry {
-                                name: entry.name,
-                                kind,
-                                target: store_file(
-                                    self.repo.store(),
-                                    self.repo.config().hash,
-                                    &bytes,
-                                    &ChunkerParams::default(),
-                                )?,
-                            }
-                        }
-                        _ => unreachable!("mode checked above"),
-                    };
-                    frame.converted.push(converted_entry);
-                }
-            }
-            if let Some((name, child_id, child_path, child_depth)) = next_child {
-                let child = self.enter_directory(
-                    &mut budget,
-                    Some(name),
-                    &child_id,
-                    child_path,
-                    child_depth,
-                )?;
-                stack.push(child);
-                continue;
-            }
-            let Some(mut frame) = stack.pop() else {
-                return Err(CliError::GitData("empty staged Git tree rescue stack"));
-            };
-            frame.converted.sort_by(|a, b| a.name.cmp(&b.name));
-            let tree = Tree::new(frame.converted)?;
-            let target = store(self.repo, &tree)?;
-            if let Some(parent) = stack.last_mut() {
-                let name = frame
-                    .parent_name
-                    .ok_or(CliError::GitData("missing rescued directory name"))?;
-                parent.converted.push(TreeEntry {
-                    name,
-                    kind: EntryKind::Directory,
-                    target,
-                });
-            } else {
-                return Ok(target);
-            }
-        }
-    }
-}
-
-fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, CliError> {
-    let op = idx
-        .ops()
-        .iter()
-        .rev()
-        .find(|op| op.op_type != op_type::RESCUE)
-        .ok_or(KernelError::InvalidParams(
-            "Git index rescue needs an earlier operation",
-        ))?;
-    let view = op.input_view.as_ref().unwrap_or(&op.output_view);
-    Ok(View::decode(&store.get(view)?)
-        .map_err(KernelError::from)?
-        .working_copy)
-}
-
-fn record_rescue_operation(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &Signer,
-    revision: &ObjectId,
-) -> Result<(), CliError> {
-    if idx.creator(revision).is_some() {
-        return Ok(());
-    }
-    let view = current_view(repo, idx)?;
-    record(
-        repo,
-        idx,
-        signer,
-        op_type::RESCUE,
-        &view,
-        std::slice::from_ref(revision),
-        None,
-    )?;
-    fault::hit(fault::Point::RescueRecorded)
-}
-
-fn ensure_rescue(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &Signer,
-    git: &Git,
-    cfg: &GitConfig,
-    staged_tree: &GitId,
-    marker: &mut Marker,
-) -> Result<(), CliError> {
-    if let Some(rescue) = marker.rescue.clone() {
-        if rescue.staged_tree.as_ref() == Some(staged_tree) {
-            return record_rescue_operation(repo, idx, signer, &rescue.revision);
-        }
-        // The index changed after this rescue was taken: keep the earlier
-        // rescue reachable, then rescue what is staged now.
-        record_rescue_operation(repo, idx, signer, &rescue.revision)?;
-    }
-
-    let mut reader = CatFile::start_without_replacements(git)?;
-    let attrs = Attributes::from_git_tree(repo, &mut reader, staged_tree, cfg)?;
-    let mut importer = RescueTreeImporter {
-        repo,
-        git,
-        cfg,
-        attrs: &attrs,
-        reader: &mut reader,
-        scratch: AttributeScratch::new(repo, cfg),
-        warnings: Vec::new(),
-    };
-    let tree = importer.tree(staged_tree, b"")?;
-    for warning in &importer.warnings {
-        print_warning(warning);
-    }
-    let parent = rescue_parent(repo.store(), idx)?;
-    let change = Change {
-        id: ChangeId::random()?,
-        parents: vec![parent],
-        predecessors: vec![],
-        tree,
-        description: RESCUE_DESCRIPTION.to_vec(),
-        time: SystemClock.now(),
-    };
-    let revision = store(repo, &change)?;
-    marker.rescue = Some(MarkerRescue {
-        revision: revision.clone(),
-        staged_tree: Some(staged_tree.clone()),
-    });
-    write_marker(repo, marker)?;
-    record_rescue_operation(repo, idx, signer, &revision)
-}
+mod rescue;
+use rescue::ensure_rescue;
 
 struct MarkPlan {
     mark: Vec<Vec<u8>>,
@@ -1026,6 +783,11 @@ fn note_index_pending(
     Ok(())
 }
 
+struct IndexUpdateOutcome {
+    pending: bool,
+    verified_state: Option<GitState>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn perform_index_update(
     repo: &Repo,
@@ -1037,7 +799,7 @@ fn perform_index_update(
     mapping: &Mapping,
     planned: &GitSyncRecord,
     marker: &mut Marker,
-) -> Result<bool, CliError> {
+) -> Result<IndexUpdateOutcome, CliError> {
     const MAX_CHANGED_RETRIES: usize = 5;
 
     let planned_refs = sync_ref_map(planned);
@@ -1046,18 +808,23 @@ fn perform_index_update(
     let reset_was_pending = matches!(stage, Some(PendingStage::Capture | PendingStage::Reset));
     let head_changed = old_commit != new_commit.as_ref();
 
-    let head_still_matches = || -> Result<bool, CliError> {
-        let current = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
-        let current_commit = head_commit(&current.head, &current.refs);
-        Ok(current_commit == new_commit && (new_commit.is_some() || current.head == planned.head))
+    let state_matches_head = |state: &GitState| -> bool {
+        let current_commit = head_commit(&state.head, &state.refs);
+        current_commit == new_commit && (new_commit.is_some() || state.head == planned.head)
     };
     // An empty reset applies only to the unborn branch the plan targets.
-    let can_reset = head_still_matches()?;
+    let mut last_state = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
+    let can_reset = state_matches_head(&last_state);
+    let mut concurrent_change = !can_reset;
     let target = new_commit
         .clone()
         .map_or(ResetTarget::Empty, ResetTarget::Commit);
+    let mut session = index::IndexSession::new();
 
     if (head_changed || reset_was_pending) && can_reset {
+        let allow_recorded = !index::replacement_refs_may_apply(git, cfg);
+        let mut cat_file: Option<CatFile> = None;
+
         if stage == Some(PendingStage::Reset) {
             let pending = marker
                 .index
@@ -1070,17 +837,39 @@ fn perform_index_update(
                     .ok_or(CliError::GitData("pending reset is missing its head"))?,
                 sparse: pending.sparse.clone(),
             };
-            let reset_tree = target_tree(git, cfg, &reset.target)?;
+            let reset_tree = resolve_target_tree(
+                repo,
+                mapping,
+                git,
+                cfg,
+                planned,
+                &mut cat_file,
+                allow_recorded,
+                &reset.target,
+            )?;
             let mut checked = pending.staged.clone().or_else(|| reset_tree.clone());
-            let working_tree = working_tree_for_comparison(repo, idx, git, cfg, &reset.target)?;
+            let working_tree = if working_copy_matches_first_parent(repo, idx)? {
+                reset_tree.clone()
+            } else {
+                None
+            };
+            drop(cat_file);
             let mut waits = index::INDEX_LOCK_BACKOFF_MS.iter();
             let mut changed_retries = 0usize;
+            let mut first_iteration = true;
             loop {
-                if !head_still_matches()? {
-                    marker.index = None;
-                    break;
+                if !first_iteration {
+                    last_state =
+                        refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
+                    if !state_matches_head(&last_state) {
+                        concurrent_change = true;
+                        marker.index = None;
+                        break;
+                    }
                 }
-                let captured = match index::capture_staged_once(
+                first_iteration = false;
+                let captured = match index::capture_staged_once_in_session(
+                    &mut session,
                     git,
                     checked.as_ref(),
                     working_tree.as_ref(),
@@ -1098,6 +887,8 @@ fn perform_index_update(
                     }
                     CaptureOutcome::Pending => match waits.next() {
                         Some(&ms) => {
+                            concurrent_change = true;
+                            session.invalidate_in_progress();
                             wait_for_index_retry(ms);
                             continue;
                         }
@@ -1110,23 +901,32 @@ fn perform_index_update(
                                 reset.sparse,
                                 checked,
                             )?;
-                            return Ok(true);
+                            return Ok(IndexUpdateOutcome {
+                                pending: true,
+                                verified_state: None,
+                            });
                         }
                     },
                     CaptureOutcome::InProgress(operation) => {
                         print_warning(&format!(
                             "left the Git index unchanged while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
                         ));
-                        return Ok(true);
+                        return Ok(IndexUpdateOutcome {
+                            pending: true,
+                            verified_state: None,
+                        });
                     }
                 };
                 fault::hit(fault::Point::IndexCaptured)?;
-                if !head_still_matches()? {
+                last_state = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
+                if !state_matches_head(&last_state) {
+                    concurrent_change = true;
                     marker.index = None;
                     break;
                 }
                 let cache_tree = recorded_target_tree(repo, mapping, cfg, planned, &reset.target)?;
-                match index::retry_pending_reset(
+                match index::retry_pending_reset_in_session(
+                    &mut session,
                     git,
                     cfg,
                     &reset,
@@ -1138,6 +938,7 @@ fn perform_index_update(
                         break;
                     }
                     ResetOutcome::Changed(next_pending) => {
+                        concurrent_change = true;
                         reset = next_pending;
                         if changed_retries < MAX_CHANGED_RETRIES {
                             changed_retries = changed_retries.saturating_add(1);
@@ -1145,6 +946,7 @@ fn perform_index_update(
                         }
                         match waits.next() {
                             Some(&ms) => {
+                                session.invalidate_in_progress();
                                 wait_for_index_retry(ms);
                                 continue;
                             }
@@ -1157,14 +959,19 @@ fn perform_index_update(
                                     reset.sparse,
                                     Some(captured.staged),
                                 )?;
-                                return Ok(true);
+                                return Ok(IndexUpdateOutcome {
+                                    pending: true,
+                                    verified_state: None,
+                                });
                             }
                         }
                     }
                     ResetOutcome::Pending(next_pending) => {
+                        concurrent_change = true;
                         reset = next_pending;
                         match waits.next() {
                             Some(&ms) => {
+                                session.invalidate_in_progress();
                                 wait_for_index_retry(ms);
                                 continue;
                             }
@@ -1177,7 +984,10 @@ fn perform_index_update(
                                     reset.sparse,
                                     Some(captured.staged),
                                 )?;
-                                return Ok(true);
+                                return Ok(IndexUpdateOutcome {
+                                    pending: true,
+                                    verified_state: None,
+                                });
                             }
                         }
                     }
@@ -1185,26 +995,60 @@ fn perform_index_update(
                         print_warning(&format!(
                             "left the Git index unchanged while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
                         ));
-                        return Ok(true);
+                        return Ok(IndexUpdateOutcome {
+                            pending: true,
+                            verified_state: None,
+                        });
                     }
                 }
             }
         } else if stage != Some(PendingStage::Mark) {
             let mut checked_tree = match old_commit {
-                Some(commit) => commit_tree(git, commit)?,
+                Some(commit) => resolve_commit_tree(
+                    repo,
+                    mapping,
+                    git,
+                    cfg,
+                    planned,
+                    &mut cat_file,
+                    allow_recorded,
+                    commit,
+                )?,
                 None => None,
             };
-            let working_tree = working_tree_for_comparison(repo, idx, git, cfg, &target)?;
+            let working_tree = if working_copy_matches_first_parent(repo, idx)? {
+                resolve_target_tree(
+                    repo,
+                    mapping,
+                    git,
+                    cfg,
+                    planned,
+                    &mut cat_file,
+                    allow_recorded,
+                    &target,
+                )?
+            } else {
+                None
+            };
+            drop(cat_file);
             let mut resume_reset: Option<PendingReset> = None;
             let mut last_staged: Option<GitId> = None;
             let mut waits = index::INDEX_LOCK_BACKOFF_MS.iter();
             let mut changed_retries = 0usize;
+            let mut first_iteration = true;
             loop {
-                if !head_still_matches()? {
-                    marker.index = None;
-                    break;
+                if !first_iteration {
+                    last_state =
+                        refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
+                    if !state_matches_head(&last_state) {
+                        concurrent_change = true;
+                        marker.index = None;
+                        break;
+                    }
                 }
-                let captured = match index::capture_staged_once(
+                first_iteration = false;
+                let captured = match index::capture_staged_once_in_session(
+                    &mut session,
                     git,
                     checked_tree.as_ref(),
                     working_tree.as_ref(),
@@ -1217,6 +1061,8 @@ fn perform_index_update(
                     }
                     CaptureOutcome::Pending => match waits.next() {
                         Some(&ms) => {
+                            concurrent_change = true;
+                            session.invalidate_in_progress();
                             wait_for_index_retry(ms);
                             continue;
                         }
@@ -1240,7 +1086,10 @@ fn perform_index_update(
                                     None,
                                 )?;
                             }
-                            return Ok(true);
+                            return Ok(IndexUpdateOutcome {
+                                pending: true,
+                                verified_state: None,
+                            });
                         }
                     },
                     CaptureOutcome::InProgress(operation) => {
@@ -1253,11 +1102,16 @@ fn perform_index_update(
                             sparse: Vec::new(),
                             staged: marker.index.take().and_then(|pending| pending.staged),
                         });
-                        return Ok(true);
+                        return Ok(IndexUpdateOutcome {
+                            pending: true,
+                            verified_state: None,
+                        });
                     }
                 };
                 fault::hit(fault::Point::IndexCaptured)?;
-                if !head_still_matches()? {
+                last_state = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
+                if !state_matches_head(&last_state) {
+                    concurrent_change = true;
                     marker.index = None;
                     break;
                 }
@@ -1266,14 +1120,16 @@ fn perform_index_update(
                     .map_or(&target, |pending| &pending.target);
                 let cache_tree = recorded_target_tree(repo, mapping, cfg, planned, reset_target)?;
                 let reset_result = match &resume_reset {
-                    Some(pending) => index::retry_pending_reset(
+                    Some(pending) => index::retry_pending_reset_in_session(
+                        &mut session,
                         git,
                         cfg,
                         pending,
                         &captured.snapshot,
                         cache_tree.as_ref(),
                     )?,
-                    None => index::reset_to_head(
+                    None => index::reset_to_head_in_session(
+                        &mut session,
                         git,
                         cfg,
                         &target,
@@ -1287,6 +1143,7 @@ fn perform_index_update(
                         break;
                     }
                     ResetOutcome::Changed(pending) => {
+                        concurrent_change = true;
                         last_staged = Some(captured.staged);
                         if changed_retries < MAX_CHANGED_RETRIES {
                             changed_retries = changed_retries.saturating_add(1);
@@ -1295,6 +1152,7 @@ fn perform_index_update(
                         }
                         match waits.next() {
                             Some(&ms) => {
+                                session.invalidate_in_progress();
                                 resume_reset = Some(pending);
                                 wait_for_index_retry(ms);
                                 continue;
@@ -1308,14 +1166,19 @@ fn perform_index_update(
                                     pending.sparse,
                                     last_staged,
                                 )?;
-                                return Ok(true);
+                                return Ok(IndexUpdateOutcome {
+                                    pending: true,
+                                    verified_state: None,
+                                });
                             }
                         }
                     }
                     ResetOutcome::Pending(pending) => {
+                        concurrent_change = true;
                         last_staged = Some(captured.staged);
                         match waits.next() {
                             Some(&ms) => {
+                                session.invalidate_in_progress();
                                 resume_reset = Some(pending);
                                 wait_for_index_retry(ms);
                                 continue;
@@ -1329,7 +1192,10 @@ fn perform_index_update(
                                     pending.sparse,
                                     last_staged,
                                 )?;
-                                return Ok(true);
+                                return Ok(IndexUpdateOutcome {
+                                    pending: true,
+                                    verified_state: None,
+                                });
                             }
                         }
                     }
@@ -1343,7 +1209,10 @@ fn perform_index_update(
                             sparse: Vec::new(),
                             staged: Some(captured.staged),
                         });
-                        return Ok(true);
+                        return Ok(IndexUpdateOutcome {
+                            pending: true,
+                            verified_state: None,
+                        });
                     }
                 }
             }
@@ -1352,22 +1221,38 @@ fn perform_index_update(
 
     {
         let plan = mark_plan(repo)?;
-        match index::mark_skip_worktree(git, repo, &plan.mark, &plan.unmark)? {
+        match index::mark_skip_worktree_in_session(
+            &mut session,
+            git,
+            repo,
+            &plan.mark,
+            &plan.unmark,
+        )? {
             MarkOutcome::Applied => {}
             MarkOutcome::Pending => {
                 note_index_pending(repo, marker, PendingStage::Mark, None, Vec::new(), None)?;
-                return Ok(true);
+                return Ok(IndexUpdateOutcome {
+                    pending: true,
+                    verified_state: None,
+                });
             }
             MarkOutcome::InProgress(operation) => {
                 print_warning(&format!(
                     "left Git skip-worktree marks unchanged while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
                 ));
-                return Ok(false);
+                return Ok(IndexUpdateOutcome {
+                    pending: false,
+                    verified_state: None,
+                });
             }
         }
     }
     fault::hit(fault::Point::IndexDone)?;
-    Ok(false)
+    Ok(IndexUpdateOutcome {
+        pending: false,
+        verified_state: (!concurrent_change && state_matches_head(&last_state))
+            .then_some(last_state),
+    })
 }
 
 #[derive(Debug, Default)]
@@ -1904,7 +1789,7 @@ fn export_once(
         return Err(AttemptError::Cli(error.into_cli()));
     }
 
-    let pending = perform_index_update(
+    let index_outcome = perform_index_update(
         repo,
         idx,
         signer,
@@ -1915,7 +1800,11 @@ fn export_once(
         &planned,
         &mut marker,
     )?;
-    let actual_state = refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?;
+    let pending = index_outcome.pending;
+    let actual_state = match index_outcome.verified_state {
+        Some(state) => state,
+        None => refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?,
+    };
     let interference = planned_interference(&planned, &actual_state);
     let exported = record_export_operation(
         repo,
@@ -2120,8 +2009,19 @@ fn restore_sync_point(
     Ok(())
 }
 
-fn commit_exists(reader: &mut CatFile, id: &GitId) -> Result<bool, CliError> {
-    Ok(matches!(reader.read(id)?, Some((GitObjectType::Commit, _))))
+fn commit_exists(
+    git: &Git,
+    checker: &mut Option<CatFileCheck>,
+    id: &GitId,
+) -> Result<bool, CliError> {
+    if loose_object_exists(git, id) {
+        return Ok(true);
+    }
+    let checker = match checker {
+        Some(checker) => checker,
+        slot => slot.insert(CatFileCheck::start(git)?),
+    };
+    Ok(checker.check(id)? == Some(GitObjectType::Commit))
 }
 
 /// Finishes the interrupted export's transaction under the compare-and-swap
@@ -2149,7 +2049,7 @@ fn finish_interrupted_refs(
         );
     }
     let planned_refs = sync_ref_map(planned);
-    let mut reader = CatFile::start(git)?;
+    let mut checker: Option<CatFileCheck> = None;
     let mut updates = Vec::new();
     let mut barrier_refs: BTreeSet<Vec<u8>> = BTreeSet::new();
     if let Some(before_refs) = &marker.before_refs {
@@ -2164,7 +2064,7 @@ fn finish_interrupted_refs(
             }
             if now == *before {
                 if let Some(target_id) = &target {
-                    if !commit_exists(&mut reader, target_id)? {
+                    if !commit_exists(git, &mut checker, target_id)? {
                         print_warning(&format!(
                             "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
                             escape(name),
@@ -2205,7 +2105,7 @@ fn finish_interrupted_refs(
             }
             if no_previous || now == before || now == target {
                 if let Some(target_id) = &target {
-                    if !commit_exists(&mut reader, target_id)? {
+                    if !commit_exists(git, &mut checker, target_id)? {
                         print_warning(&format!(
                             "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
                             escape(&name),
@@ -2231,10 +2131,10 @@ fn finish_interrupted_refs(
             updates.iter().any(|update| update.name == *name)
                 || current.refs.get(name) == planned_refs.get(name)
         }
-        HeadState::Detached(id) => commit_exists(&mut reader, id)?,
+        HeadState::Detached(id) => commit_exists(git, &mut checker, id)?,
         HeadState::Unborn(_) => true,
     };
-    drop(reader);
+    drop(checker);
     let mut head_update = None;
     let mut barrier_head = false;
     if current.head != planned.head {
@@ -2401,7 +2301,7 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
             .as_ref()
             .and_then(|sync| head_commit(&sync.head, &sync_ref_map(sync)))
     };
-    let pending = perform_index_update(
+    let index_outcome = perform_index_update(
         repo,
         idx,
         signer,
@@ -2412,9 +2312,13 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
         &planned,
         &mut marker,
     )?;
+    let pending = index_outcome.pending;
 
     if !recorded {
-        let actual_state = refs::read_state(git.git_dir(), &cfg, &git)?;
+        let actual_state = match index_outcome.verified_state {
+            Some(state) => state,
+            None => refs::read_state(git.git_dir(), &cfg, &git)?,
+        };
         marker.exported = Some(record_export_operation(
             repo,
             idx,

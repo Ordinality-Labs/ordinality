@@ -80,7 +80,7 @@ pub struct Unavailable(
 #[derive(Debug)]
 pub struct Batch {
     child: Child,
-    stdin: BufWriter<ChildStdin>,
+    stdin: Option<BufWriter<ChildStdin>>,
     stdout: BufReader<ChildStdout>,
 }
 
@@ -102,18 +102,41 @@ impl BufRead for Batch {
 
 impl Write for Batch {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.stdin.write(buf)
+        match &mut self.stdin {
+            Some(stdin) => stdin.write(buf),
+            None => Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "batch stdin is closed",
+            )),
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.stdin.flush()
+        match &mut self.stdin {
+            Some(stdin) => stdin.flush(),
+            None => Ok(()),
+        }
     }
 }
 
 impl Drop for Batch {
     fn drop(&mut self) {
+        if let Some(mut stdin) = self.stdin.take() {
+            let _ = stdin.flush();
+            drop(stdin);
+        }
         if matches!(self.child.try_wait(), Ok(Some(_))) {
             return;
+        }
+        for delay_ms in [0u64, 1, 2, 5, 10, 20, 50] {
+            if delay_ms == 0 {
+                std::thread::yield_now();
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -308,7 +331,7 @@ impl Git {
         };
         Ok(Batch {
             child,
-            stdin: BufWriter::new(stdin),
+            stdin: Some(BufWriter::new(stdin)),
             stdout: BufReader::new(stdout),
         })
     }
