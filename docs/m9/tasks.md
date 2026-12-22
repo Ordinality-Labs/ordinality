@@ -119,16 +119,16 @@ not block M9a.
 - **Tests:** `docs/m9/test_corpus_manifest.py` (pins, digests, refusal of
   changed or missing inputs); synthetic generator determinism test.
 
-- [ ] Trail snapshot: each of the 40 heads recovered or listed as
+- [x] Trail snapshot: each of the 40 heads recovered or listed as
       unrecoverable with the reason.
-- [ ] Recovered heads checked with `git merge-tree` against the published
+- [x] Recovered heads checked with `git merge-tree` against the published
       totals (40, 780, 72, 29, 43); any difference recorded.
-- [ ] Current open-PR snapshot pinned with base, heads and SHA-384.
-- [ ] Synthetic cases cover renames, deletions, modes, binary, symlinks,
+- [x] Current open-PR snapshot pinned with base, heads and SHA-384.
+- [x] Synthetic cases cover renames, deletions, modes, binary, symlinks,
       submodules, criss-cross, order effects, divergent trees and missing
       objects.
 - [ ] Generator output is byte-identical across two runs and both systems.
-- [ ] Bundle size, Gitleaks and privacy guard results recorded; above
+- [x] Bundle size, Gitleaks and privacy guard results recorded; above
       8 MiB the task stops with `question`.
 - [ ] `CORPUS` and `SPEC` pass.
 - [ ] **Done** on native Linux and native Windows.
