@@ -1758,6 +1758,152 @@ fn fast_files_state_and_shallow_commits_reject_oversized_and_non_regular_files()
 }
 
 #[test]
+fn gitattributes_change_reimports_root_and_nested_files_with_overrides() {
+    let (mut f, _env) = start_repo("import-gitattributes-change");
+    let root = root(&f);
+    fs::create_dir_all(root.join("sub/keep")).unwrap();
+    fs::write(root.join("a.txt"), b"one\ntwo\n").unwrap();
+    fs::write(root.join("sub/b.txt"), b"three\nfour\n").unwrap();
+    fs::write(root.join("sub/keep/.gitattributes"), b"* -text\n").unwrap();
+    fs::write(root.join("sub/keep/c.txt"), b"five\nsix\n").unwrap();
+    git(&root, &["add", "."]);
+    commit_empty(&f, "initial");
+    super::super::colocate::colocate(&f.repo).unwrap();
+    import_now(&mut f);
+
+    let tip1 = branch_revision(&f, b"main");
+    let flat1 = flat(&f, &change(&f, &tip1).tree);
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat1[b"a.txt".as_slice()].target).unwrap(),
+        b"one\ntwo\n"
+    );
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat1[b"sub/b.txt".as_slice()].target)
+            .unwrap(),
+        b"three\nfour\n"
+    );
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat1[b"sub/keep/c.txt".as_slice()].target)
+            .unwrap(),
+        b"five\nsix\n"
+    );
+
+    // Add root `.gitattributes` without touching `a.txt` or `sub/`.
+    fs::write(root.join(".gitattributes"), b"*.txt text eol=crlf\n").unwrap();
+    git(&root, &["add", ".gitattributes"]);
+    commit_empty(&f, "add root gitattributes");
+    import_now(&mut f);
+
+    let tip2 = branch_revision(&f, b"main");
+    let flat2 = flat(&f, &change(&f, &tip2).tree);
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat2[b"a.txt".as_slice()].target).unwrap(),
+        b"one\r\ntwo\r\n"
+    );
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat2[b"sub/b.txt".as_slice()].target)
+            .unwrap(),
+        b"three\r\nfour\r\n"
+    );
+    // Nested `sub/keep/.gitattributes` (`* -text`) override must be honored.
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat2[b"sub/keep/c.txt".as_slice()].target)
+            .unwrap(),
+        b"five\nsix\n"
+    );
+
+    // Removing root `.gitattributes` (reverting to Commit 1's Git tree) must reconvert back to LF.
+    git(&root, &["rm", ".gitattributes"]);
+    commit_empty(&f, "remove root gitattributes");
+    import_now(&mut f);
+
+    let tip3 = branch_revision(&f, b"main");
+    let flat3 = flat(&f, &change(&f, &tip3).tree);
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat3[b"a.txt".as_slice()].target).unwrap(),
+        b"one\ntwo\n"
+    );
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat3[b"sub/b.txt".as_slice()].target)
+            .unwrap(),
+        b"three\nfour\n"
+    );
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat3[b"sub/keep/c.txt".as_slice()].target)
+            .unwrap(),
+        b"five\nsix\n"
+    );
+}
+
+#[test]
+fn delegated_smudge_filter_reimports_unchanged_subdirectory_with_override() {
+    let (mut f, _env) = start_repo("import-delegated-smudge-subdir");
+    let root = root(&f);
+    fs::create_dir_all(root.join("tools")).unwrap();
+    fs::write(root.join("tools/smudge.sh"), b"tr a-z A-Z\n").unwrap();
+    git(&root, &["config", "filter.custom.clean", "cat"]);
+    git(
+        &root,
+        &["config", "filter.custom.smudge", "sh tools/smudge.sh"],
+    );
+    git(&root, &["config", "filter.custom.required", "true"]);
+
+    fs::create_dir_all(root.join("sub/override")).unwrap();
+    fs::write(root.join(".gitattributes"), b"*.filt filter=custom\n").unwrap();
+    fs::write(root.join("top.txt"), b"v1\n").unwrap();
+    fs::write(root.join("sub/a.filt"), b"hello\n").unwrap();
+    fs::write(
+        root.join("sub/override/.gitattributes"),
+        b"*.filt -filter\n",
+    )
+    .unwrap();
+    fs::write(root.join("sub/override/b.filt"), b"keep\n").unwrap();
+    git(&root, &["add", ".gitattributes", "top.txt", "sub"]);
+    commit_empty(&f, "initial");
+    super::super::colocate::colocate(&f.repo).unwrap();
+    import_now(&mut f);
+
+    let tip1 = branch_revision(&f, b"main");
+    let flat1 = flat(&f, &change(&f, &tip1).tree);
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat1[b"sub/a.filt".as_slice()].target)
+            .unwrap(),
+        b"HELLO\n"
+    );
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(
+            f.repo.store(),
+            &flat1[b"sub/override/b.filt".as_slice()].target
+        )
+        .unwrap(),
+        b"keep\n"
+    );
+
+    // Update the external smudge filter script and commit an unrelated top-level edit.
+    fs::write(root.join("tools/smudge.sh"), b"printf 'SMUDGED\\n'\n").unwrap();
+    fs::write(root.join("top.txt"), b"v2\n").unwrap();
+    git(&root, &["add", "top.txt"]);
+    commit_empty(&f, "unrelated edit");
+    import_now(&mut f);
+
+    let tip2 = branch_revision(&f, b"main");
+    let flat2 = flat(&f, &change(&f, &tip2).tree);
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat2[b"sub/a.filt".as_slice()].target)
+            .unwrap(),
+        b"SMUDGED\n"
+    );
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(
+            f.repo.store(),
+            &flat2[b"sub/override/b.filt".as_slice()].target
+        )
+        .unwrap(),
+        b"keep\n"
+    );
+}
+
+#[test]
 fn fallback_on_loose_annotated_tag_scans_loose_refs_only_once() {
     let mut f = fixture();
     let mut env = EnvGuard::new();
