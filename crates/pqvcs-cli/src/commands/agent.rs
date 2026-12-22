@@ -9,7 +9,7 @@
 //! substitute device identity or attributing the dead run's files to the wrong
 //! run inside a scoped environment.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -18,11 +18,13 @@ use std::path::Path;
 use std::process::{Child, Command};
 
 use clap::{Args, Subcommand, ValueEnum};
+use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyId, SecretKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, View};
+use pqvcs_kernel::history::{Change, ChangeId, EntryKind, View};
+use pqvcs_kernel::object::{check_object, Blob, FileManifest, ObjectKind};
 use pqvcs_kernel::record::{
     op_type, ActionType, DelegationRecord, DelegationScope, LocalOperationRecord, SignedRecord,
 };
@@ -40,8 +42,8 @@ use crate::keys::{
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc;
-use crate::wc::state::{PathState, WcState};
-use crate::wc::tree::TreeCache;
+use crate::wc::state::{Entry, PathState, WcState};
+use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Lifecycle status of an agent run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -560,6 +562,9 @@ pub fn close_dead_runs(
     Ok(())
 }
 
+/// Maximum file size (in bytes) for computing line-level diffstats in `agent show`.
+const MAX_DIFFSTAT_BYTES: u64 = 1 << 20;
+
 /// Metadata summary for one recorded agent run.
 #[derive(Debug, PartialEq, Eq)]
 struct RunSummary {
@@ -568,9 +573,66 @@ struct RunSummary {
     status: RunStatus,
     started_at: u64,
     ended_at: Option<u64>,
+    duration_secs: Option<u64>,
     start_op: ObjectId,
     end_op: Option<ObjectId>,
     operations: u64,
+    undone: bool,
+}
+
+/// Net file-level action for a path touched during an agent run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileAction {
+    Added,
+    Modified,
+    Deleted,
+}
+
+impl FileAction {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Added => "A",
+            Self::Modified => "M",
+            Self::Deleted => "D",
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Modified => "modified",
+            Self::Deleted => "deleted",
+        }
+    }
+}
+
+/// Line diffstat classification for one changed path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffStat {
+    /// Regular UTF-8 text file diffstat.
+    Lines { added: u64, removed: u64 },
+    /// Binary or non-UTF-8 regular file.
+    Binary,
+    /// Non-regular entry (symlink, directory, submodule, conflict) or oversized blob.
+    Unavailable,
+}
+
+/// Aggregated per-file change summary for `ord agent show`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileChangeSummary {
+    path: Vec<u8>,
+    action: FileAction,
+    stat: DiffStat,
+}
+
+/// One chronological operation entry in `ord agent show`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TimelineEntry {
+    op_id: ObjectId,
+    op_type: u64,
+    time: u64,
+    revision: Option<ObjectId>,
+    description: Option<Vec<u8>>,
 }
 
 /// First `RUN_START` and first closing marker after start for one `run` ID.
@@ -589,6 +651,8 @@ struct RunListIndex<'a> {
     ended_runs: HashSet<&'a [u8]>,
     /// All `start.op_id` targets named by a `RUN_CLOSED` operation anywhere in the log.
     closed_starts: HashSet<&'a ObjectId>,
+    /// All `start.op_id` targets named by an active (non-undone) `UNDO_RUN` operation.
+    undone_starts: HashSet<&'a ObjectId>,
     /// Ascending operation positions for each signer.
     ops_by_signer: HashMap<&'a KeyId, Vec<usize>>,
     /// Ascending positions of `RUN_CLOSED` operations after their target `RUN_START`
@@ -604,6 +668,7 @@ impl<'a> RunListIndex<'a> {
         let mut last_op_by_run: HashMap<&'a [u8], &'a IndexedOp> = HashMap::new();
         let mut ended_runs: HashSet<&'a [u8]> = HashSet::new();
         let mut closed_starts: HashSet<&'a ObjectId> = HashSet::new();
+        let mut undone_starts: HashSet<&'a ObjectId> = HashSet::new();
         let mut ops_by_signer: HashMap<&'a KeyId, Vec<usize>> = HashMap::new();
         let mut extra_closed_ops_by_start: HashMap<&'a ObjectId, Vec<usize>> = HashMap::new();
 
@@ -664,6 +729,11 @@ impl<'a> RunListIndex<'a> {
                         }
                     }
                 }
+                op_type::UNDO_RUN if !op.undone => {
+                    if let Some(target) = op.second_input.as_ref() {
+                        undone_starts.insert(target);
+                    }
+                }
                 _ => {}
             }
         }
@@ -673,6 +743,7 @@ impl<'a> RunListIndex<'a> {
             last_op_by_run,
             ended_runs,
             closed_starts,
+            undone_starts,
             ops_by_signer,
             extra_closed_ops_by_start,
         }
@@ -700,6 +771,10 @@ impl<'a> RunListIndex<'a> {
         !self.ended_runs.contains(run) && !self.closed_starts.contains(&start.op_id)
     }
 
+    fn is_undone(&self, start: &IndexedOp) -> bool {
+        self.undone_starts.contains(&start.op_id)
+    }
+
     fn operation_count(&self, start: &IndexedOp, end: &IndexedOp) -> u64 {
         let by_signer = self
             .ops_by_signer
@@ -724,6 +799,29 @@ fn count_in_range(positions: &[usize], start: usize, end: usize) -> usize {
         .map_or(0, |tail| tail.partition_point(|&pos| pos <= end))
 }
 
+/// Formats an elapsed duration in whole seconds as `12s`, `3m 45s`, `1h 02m`,
+/// or `-` for open runs.
+fn format_duration(secs: Option<u64>) -> String {
+    let Some(s) = secs else {
+        return "-".to_owned();
+    };
+    if s < 60 {
+        return format!("{s}s");
+    }
+    if s < 3_600 {
+        let mins = s.checked_div(60).unwrap_or(0);
+        let rem_secs = s.checked_rem(60).unwrap_or(0);
+        return format!("{mins}m {rem_secs:02}s");
+    }
+    let hours = s.checked_div(3_600).unwrap_or(0);
+    let mins = s
+        .checked_rem(3_600)
+        .unwrap_or(0)
+        .checked_div(60)
+        .unwrap_or(0);
+    format!("{hours}h {mins:02}m")
+}
+
 /// Lists recorded agent runs under a shared read lock without mutating state.
 fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
@@ -742,8 +840,16 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
         let end = run_index.end_of(entry);
         let is_open = run_index.is_open(entry.start);
         let operations = run_index.operation_count(entry.start, end);
-        let summary =
-            summarize_run_with_precomputed(&repo, &idx, entry.start, end, is_open, operations)?;
+        let undone = run_index.is_undone(entry.start);
+        let summary = summarize_run_with_precomputed(
+            &repo,
+            &idx,
+            entry.start,
+            end,
+            is_open,
+            operations,
+            undone,
+        )?;
         if args.status.is_some_and(|want| summary.status != want) {
             continue;
         }
@@ -772,10 +878,12 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
         let ended = run
             .ended_at
             .map_or_else(|| "-".to_owned(), super::log::format_time);
+        let duration = format_duration(run.duration_secs);
         let ops_word = if run.operations == 1 { "op" } else { "ops" };
+        let undone = if run.undone { "  [undone]" } else { "" };
         let _ = writeln!(
             out,
-            "{prefix}  {:<6}  {started}  {ended:<20}  {} {ops_word}  {workload}",
+            "{prefix}  {:<6}  {started}  {ended:<20}  {duration:<7}  {} {ops_word}  {workload}{undone}",
             run.status.as_str(),
             run.operations,
         );
@@ -783,7 +891,8 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
     super::log::print(&out)
 }
 
-/// Shows metadata and changed files for one agent run under a shared read lock.
+/// Shows metadata, changed files with diffstats, and operation timeline for one
+/// agent run under a shared read lock.
 fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::log::open_index(&repo)?;
@@ -791,15 +900,63 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let start = resolve_run(&idx, &args.run)?;
     let end = run_end(&idx, start);
     let summary = summarize_run(&repo, &idx, start, end)?;
-    let changed = changed_by_run(&repo, &idx, start, end)?;
+    let changes = changed_summary_by_run(&repo, &idx, start, end)?;
+    let timeline = run_timeline(&repo, &idx, start, end)?;
 
     if args.json {
         let mut members = run_summary_fields(&summary);
-        let paths = changed
+        let paths = changes
             .iter()
-            .map(|path| Json::text(escape(path)))
+            .map(|change| Json::text(escape(&change.path)))
             .collect();
         members.push(("changed_paths", Json::Array(paths)));
+        let change_items = changes
+            .iter()
+            .map(|change| {
+                let (added_lines, removed_lines, binary) = match change.stat {
+                    DiffStat::Lines { added, removed } => (
+                        Json::Number(added),
+                        Json::Number(removed),
+                        Json::Bool(false),
+                    ),
+                    DiffStat::Binary => (Json::Null, Json::Null, Json::Bool(true)),
+                    DiffStat::Unavailable => (Json::Null, Json::Null, Json::Bool(false)),
+                };
+                Json::Object(vec![
+                    ("path", Json::text(escape(&change.path))),
+                    ("action", Json::text(change.action.as_str())),
+                    ("added_lines", added_lines),
+                    ("removed_lines", removed_lines),
+                    ("binary", binary),
+                ])
+            })
+            .collect();
+        members.push(("changes", Json::Array(change_items)));
+        let timeline_items = timeline
+            .iter()
+            .map(|entry| {
+                Json::Object(vec![
+                    ("op_id", Json::text(entry.op_id.render())),
+                    ("op_type", Json::text(super::log::type_name(entry.op_type))),
+                    ("time", Json::text(super::log::format_time(entry.time))),
+                    (
+                        "revision",
+                        entry
+                            .revision
+                            .as_ref()
+                            .map_or(Json::Null, |id| Json::text(id.render())),
+                    ),
+                    (
+                        "description",
+                        entry
+                            .description
+                            .as_deref()
+                            .map_or(Json::Null, |d| Json::text(escape(d))),
+                    ),
+                ])
+            })
+            .collect();
+        members.push(("timeline", Json::Array(timeline_items)));
         return super::log::print(&json::success("agent show", Json::Object(members)));
     }
 
@@ -810,7 +967,12 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map_or_else(|| "(workload unknown)".to_owned(), escape);
     let _ = writeln!(out, "run:        {}", summary.run_id);
     let _ = writeln!(out, "workload:   {workload}");
-    let _ = writeln!(out, "status:     {}", summary.status.as_str());
+    let undone_suffix = if summary.undone { " [undone]" } else { "" };
+    let _ = writeln!(
+        out,
+        "status:     {}{undone_suffix}",
+        summary.status.as_str()
+    );
     let _ = writeln!(
         out,
         "started:    {}  {}",
@@ -825,13 +987,55 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             super::log::hex_prefix(end_op.digest(), super::log::HEX_PREFIX),
         );
     }
+    if summary.duration_secs.is_some() {
+        let _ = writeln!(
+            out,
+            "duration:   {}",
+            format_duration(summary.duration_secs)
+        );
+    }
     let _ = writeln!(out, "operations: {}", summary.operations);
-    if changed.is_empty() {
+    if changes.is_empty() {
         let _ = writeln!(out, "changed:    (none)");
     } else {
-        let _ = writeln!(out, "changed ({}):", changed.len());
-        for path in &changed {
-            let _ = writeln!(out, "  {}", escape(path));
+        let _ = writeln!(out, "changed ({}):", changes.len());
+        for change in &changes {
+            let escaped = escape(&change.path);
+            let code = change.action.code();
+            match change.stat {
+                DiffStat::Lines { added, removed } => {
+                    let _ = writeln!(out, "  {code}  {escaped}  (+{added}/-{removed})");
+                }
+                DiffStat::Binary => {
+                    let _ = writeln!(out, "  {code}  {escaped}  (binary)");
+                }
+                DiffStat::Unavailable => {
+                    let _ = writeln!(out, "  {code}  {escaped}");
+                }
+            }
+        }
+    }
+    let _ = writeln!(out, "timeline ({}):", timeline.len());
+    for entry in &timeline {
+        let time = super::log::format_time(entry.time);
+        let op_prefix = super::log::hex_prefix(entry.op_id.digest(), super::log::HEX_PREFIX);
+        let kind = super::log::type_name(entry.op_type);
+        match (entry.revision.as_ref(), entry.description.as_deref()) {
+            (Some(rev), Some(desc)) => {
+                let rev_prefix = super::log::hex_prefix(rev.digest(), super::log::HEX_PREFIX);
+                let _ = writeln!(
+                    out,
+                    "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}  {}",
+                    escape(desc)
+                );
+            }
+            (Some(rev), None) => {
+                let rev_prefix = super::log::hex_prefix(rev.digest(), super::log::HEX_PREFIX);
+                let _ = writeln!(out, "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}");
+            }
+            (None, _) => {
+                let _ = writeln!(out, "  {time}  {op_prefix}  {kind}");
+            }
         }
     }
     super::log::print(&out)
@@ -867,7 +1071,26 @@ fn run_summary_fields(summary: &RunSummary) -> Vec<(&'static str, Json)> {
                 .map_or(Json::Null, |id| Json::text(id.render())),
         ),
         ("operations", Json::Number(summary.operations)),
+        ("undone", Json::Bool(summary.undone)),
+        (
+            "duration_secs",
+            summary.duration_secs.map_or(Json::Null, Json::Number),
+        ),
     ]
+}
+
+fn run_is_undone(idx: &OpIndex, start_op: &ObjectId) -> bool {
+    idx.ops().iter().any(|op| {
+        op.op_type == op_type::UNDO_RUN && !op.undone && op.second_input.as_ref() == Some(start_op)
+    })
+}
+
+fn op_belongs_to_run(op: &IndexedOp, start: &IndexedOp, end: &IndexedOp) -> bool {
+    op.position >= start.position
+        && op.position <= end.position
+        && (op.signer == start.signer
+            || (op.op_type == op_type::RUN_CLOSED
+                && op.second_input.as_ref() == Some(&start.op_id)))
 }
 
 fn summarize_run(
@@ -880,17 +1103,12 @@ fn summarize_run(
     let operations = u64::try_from(
         idx.ops()
             .iter()
-            .filter(|op| {
-                op.position >= start.position
-                    && op.position <= end.position
-                    && (op.signer == start.signer
-                        || (op.op_type == op_type::RUN_CLOSED
-                            && op.second_input.as_ref() == Some(&start.op_id)))
-            })
+            .filter(|op| op_belongs_to_run(op, start, end))
             .count(),
     )
     .unwrap_or(u64::MAX);
-    summarize_run_with_precomputed(repo, idx, start, end, is_open, operations)
+    let undone = run_is_undone(idx, &start.op_id);
+    summarize_run_with_precomputed(repo, idx, start, end, is_open, operations, undone)
 }
 
 fn summarize_run_with_precomputed(
@@ -900,6 +1118,7 @@ fn summarize_run_with_precomputed(
     end: &IndexedOp,
     is_open: bool,
     operations: u64,
+    undone: bool,
 ) -> Result<RunSummary, CliError> {
     let run = start
         .run
@@ -917,6 +1136,12 @@ fn summarize_run_with_precomputed(
     } else {
         None
     };
+    let duration_secs = ended_at.map(|end_time| {
+        end_time
+            .saturating_sub(start_record.client_time)
+            .checked_div(1_000)
+            .unwrap_or(0)
+    });
     let end_op = closed.then(|| end.op_id.clone());
     Ok(RunSummary {
         run_id: hex::encode(run),
@@ -924,9 +1149,11 @@ fn summarize_run_with_precomputed(
         status,
         started_at: start_record.client_time,
         ended_at,
+        duration_secs,
         start_op: start.op_id.clone(),
         end_op,
         operations,
+        undone,
     })
 }
 
@@ -1051,6 +1278,7 @@ pub(crate) fn run_end<'a>(idx: &'a OpIndex, start: &'a IndexedOp) -> &'a Indexed
 
 /// Every path changed by an Operation signed with the run's Agent_Key, or by
 /// the run closed Operation, between the start and end inclusive.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn changed_by_run(
     repo: &Repo,
     idx: &OpIndex,
@@ -1075,20 +1303,215 @@ pub(crate) fn changed_by_run_with_cache(
     for op in idx
         .ops()
         .iter()
-        .filter(|op| op.position >= start.position && op.position <= end.position)
+        .filter(|op| op_belongs_to_run(op, start, end))
     {
-        let counts = op.signer == start.signer
-            || (op.op_type == op_type::RUN_CLOSED
-                && op.second_input.as_ref() == Some(&start.op_id));
-        if !counts {
-            continue;
-        }
         let input = op.input_view.as_ref().ok_or_else(|| corrupt(op.position))?;
         let before_tree = view_root_tree_cached(store, input, &mut view_trees)?;
         let after_tree = view_root_tree_cached(store, &op.output_view, &mut view_trees)?;
         tree_cache.diff_paths_into(&before_tree, &after_tree, &mut paths)?;
     }
     Ok(paths)
+}
+
+/// Aggregates net per-file actions (`A`/`M`/`D`) and line diffstats across all
+/// operations belonging to an agent run.
+fn changed_summary_by_run(
+    repo: &Repo,
+    idx: &OpIndex,
+    start: &IndexedOp,
+    end: &IndexedOp,
+) -> Result<Vec<FileChangeSummary>, CliError> {
+    let store = repo.store();
+    let mut tree_cache = TreeCache::new(store);
+    let mut view_trees: HashMap<ObjectId, ObjectId> = HashMap::new();
+    let mut aggregated: BTreeMap<Vec<u8>, TreeDiffEntry> = BTreeMap::new();
+
+    for op in idx
+        .ops()
+        .iter()
+        .filter(|op| op_belongs_to_run(op, start, end))
+    {
+        let input = op.input_view.as_ref().ok_or_else(|| corrupt(op.position))?;
+        let before_tree = view_root_tree_cached(store, input, &mut view_trees)?;
+        let after_tree = view_root_tree_cached(store, &op.output_view, &mut view_trees)?;
+        tree_cache.diff_entries_into(&before_tree, &after_tree, &mut |path, diff| {
+            aggregated
+                .entry(path)
+                .and_modify(|existing| {
+                    existing.new = diff.new.clone();
+                })
+                .or_insert(diff);
+        })?;
+    }
+
+    let mut summaries = Vec::with_capacity(aggregated.len());
+    for (path, diff) in aggregated {
+        let (action, stat) = classify_and_stat_change(store, &diff)?;
+        summaries.push(FileChangeSummary { path, action, stat });
+    }
+    Ok(summaries)
+}
+
+fn classify_and_stat_change(
+    store: &dyn ObjectStore,
+    diff: &TreeDiffEntry,
+) -> Result<(FileAction, DiffStat), CliError> {
+    match (&diff.old, &diff.new) {
+        (None, Some(new_entry)) => {
+            let stat = if is_regular_file(new_entry) {
+                compute_line_diffstat(store, None, Some(&new_entry.target))?
+            } else {
+                DiffStat::Unavailable
+            };
+            Ok((FileAction::Added, stat))
+        }
+        (Some(old_entry), None) => {
+            let stat = if is_regular_file(old_entry) {
+                compute_line_diffstat(store, Some(&old_entry.target), None)?
+            } else {
+                DiffStat::Unavailable
+            };
+            Ok((FileAction::Deleted, stat))
+        }
+        (Some(old_entry), Some(new_entry)) => {
+            let stat = if is_regular_file(old_entry) && is_regular_file(new_entry) {
+                compute_line_diffstat(store, Some(&old_entry.target), Some(&new_entry.target))?
+            } else {
+                DiffStat::Unavailable
+            };
+            Ok((FileAction::Modified, stat))
+        }
+        (None, None) => Ok((
+            FileAction::Deleted,
+            DiffStat::Lines {
+                added: 0,
+                removed: 0,
+            },
+        )),
+    }
+}
+
+fn is_regular_file(entry: &Entry) -> bool {
+    matches!(entry.kind, EntryKind::File | EntryKind::Executable)
+}
+
+fn compute_line_diffstat(
+    store: &dyn ObjectStore,
+    old_id: Option<&ObjectId>,
+    new_id: Option<&ObjectId>,
+) -> Result<DiffStat, CliError> {
+    let old_bytes = match old_id {
+        Some(id) => match read_blob_for_diffstat(store, id)? {
+            Some(bytes) => Some(bytes),
+            None => return Ok(DiffStat::Unavailable),
+        },
+        None => None,
+    };
+    let new_bytes = match new_id {
+        Some(id) => match read_blob_for_diffstat(store, id)? {
+            Some(bytes) => Some(bytes),
+            None => return Ok(DiffStat::Unavailable),
+        },
+        None => None,
+    };
+
+    if old_bytes.as_deref().is_some_and(is_binary_or_non_utf8)
+        || new_bytes.as_deref().is_some_and(is_binary_or_non_utf8)
+    {
+        return Ok(DiffStat::Binary);
+    }
+
+    let old_lines = old_bytes.as_deref().map_or_else(Vec::new, split_lines);
+    let new_lines = new_bytes.as_deref().map_or_else(Vec::new, split_lines);
+    let matched = if old_lines.is_empty() || new_lines.is_empty() {
+        0
+    } else {
+        super::file_diff::match_lines(&old_lines, &new_lines).len()
+    };
+    let added = u64::try_from(new_lines.len().saturating_sub(matched)).unwrap_or(u64::MAX);
+    let removed = u64::try_from(old_lines.len().saturating_sub(matched)).unwrap_or(u64::MAX);
+    Ok(DiffStat::Lines { added, removed })
+}
+
+fn read_blob_for_diffstat(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+) -> Result<Option<Vec<u8>>, CliError> {
+    let encoded = store.get(id)?;
+    match check_object(&encoded).map_err(KernelError::from)? {
+        ObjectKind::Blob => {
+            let blob = Blob::decode(&encoded).map_err(KernelError::from)?;
+            if u64::try_from(blob.content.len()).unwrap_or(u64::MAX) > MAX_DIFFSTAT_BYTES {
+                return Ok(None);
+            }
+            Ok(Some(blob.content))
+        }
+        ObjectKind::FileManifest => {
+            let manifest = FileManifest::decode(&encoded).map_err(KernelError::from)?;
+            if manifest.total_length > MAX_DIFFSTAT_BYTES {
+                return Ok(None);
+            }
+            let bytes = read_file(store, id)?;
+            Ok(Some(bytes))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn is_binary_or_non_utf8(bytes: &[u8]) -> bool {
+    super::file_search::is_binary_content(bytes) || std::str::from_utf8(bytes).is_err()
+}
+
+fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let trimmed = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    trimmed
+        .split(|&b| b == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .collect()
+}
+
+/// Collects chronological operations belonging to an agent run for `ord agent show`.
+fn run_timeline(
+    repo: &Repo,
+    idx: &OpIndex,
+    start: &IndexedOp,
+    end: &IndexedOp,
+) -> Result<Vec<TimelineEntry>, CliError> {
+    let store = repo.store();
+    let mut entries = Vec::new();
+    for op in idx
+        .ops()
+        .iter()
+        .filter(|op| op_belongs_to_run(op, start, end))
+    {
+        let time = decode_record(idx, op.position)?.client_time;
+        let revision = op.created.first().cloned();
+        let description = match revision.as_ref() {
+            Some(rev) => store
+                .get(rev)
+                .ok()
+                .and_then(|bytes| Change::decode(&bytes).ok())
+                .and_then(|change| {
+                    if change.description.is_empty() {
+                        None
+                    } else {
+                        Some(change.description)
+                    }
+                }),
+            None => None,
+        };
+        entries.push(TimelineEntry {
+            op_id: op.op_id.clone(),
+            op_type: op.op_type,
+            time,
+            revision,
+            description,
+        });
+    }
+    Ok(entries)
 }
 
 fn view_root_tree_cached(
@@ -1462,6 +1885,9 @@ mod backend_tests {
             assert_eq!(indexed_status, legacy_status);
 
             let indexed_ops = run_index.operation_count(entry.start, indexed_end);
+            let indexed_undone = run_index.is_undone(entry.start);
+            let legacy_undone = run_is_undone(idx, &legacy_start.op_id);
+            assert_eq!(indexed_undone, legacy_undone);
             let indexed_summary = summarize_run_with_precomputed(
                 repo,
                 idx,
@@ -1469,6 +1895,7 @@ mod backend_tests {
                 indexed_end,
                 indexed_open,
                 indexed_ops,
+                indexed_undone,
             )
             .unwrap();
             let legacy_summary = summarize_run(repo, idx, legacy_start, legacy_end).unwrap();
@@ -1798,5 +2225,368 @@ mod backend_tests {
             .unwrap();
         let same_end = run_index.end_of(same_entry);
         assert_eq!(run_index.operation_count(same_entry.start, same_end), 2);
+    }
+
+    #[test]
+    fn format_duration_handles_open_seconds_minutes_and_hours() {
+        assert_eq!(format_duration(None), "-");
+        assert_eq!(format_duration(Some(0)), "0s");
+        assert_eq!(format_duration(Some(12)), "12s");
+        assert_eq!(format_duration(Some(59)), "59s");
+        assert_eq!(format_duration(Some(60)), "1m 00s");
+        assert_eq!(format_duration(Some(225)), "3m 45s");
+        assert_eq!(format_duration(Some(3_599)), "59m 59s");
+        assert_eq!(format_duration(Some(3_600)), "1h 00m");
+        assert_eq!(format_duration(Some(3_720)), "1h 02m");
+        assert_eq!(format_duration(Some(90_000)), "25h 00m");
+    }
+
+    #[test]
+    fn run_list_index_tracks_undo_run_and_clears_when_undo_run_is_undone() {
+        let mut f = fixture();
+        let wc = init(&mut f);
+        let v0 = current_view(&f.repo, &f.idx).unwrap();
+        let run = [0x61; 16];
+        let agent = agent_within(&f, run, 0, u64::MAX);
+
+        let start_id = record(
+            &f.repo,
+            &mut f.idx,
+            &agent,
+            op_type::RUN_START,
+            &v0,
+            &[],
+            None,
+        )
+        .unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &agent,
+            op_type::RUN_END,
+            &v0,
+            &[],
+            None,
+        )
+        .unwrap();
+
+        assert_run_index_parity(&f.repo, &f.idx);
+        assert!(!run_is_undone(&f.idx, &start_id));
+
+        // Record UNDO_RUN targeting start_id.
+        let undo_run_id = record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::UNDO_RUN,
+            &v0,
+            std::slice::from_ref(&wc),
+            Some(&start_id),
+        )
+        .unwrap();
+        assert_run_index_parity(&f.repo, &f.idx);
+        assert!(run_is_undone(&f.idx, &start_id));
+
+        // Plain UNDO targeting the UNDO_RUN marks the UNDO_RUN undone, so the run is no longer undone.
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::UNDO,
+            &v0,
+            &[],
+            Some(&undo_run_id),
+        )
+        .unwrap();
+        assert_run_index_parity(&f.repo, &f.idx);
+        assert!(!run_is_undone(&f.idx, &start_id));
+    }
+
+    #[test]
+    fn changed_summary_by_run_aggregates_multi_step_binary_symlink_and_oversized() {
+        use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+        use pqvcs_kernel::history::{Tree, TreeEntry};
+
+        let mut f = fixture();
+        let wc = init(&mut f);
+        let params = ChunkerParams::default();
+        let hash = f.repo.config().hash;
+
+        let make_blob = |bytes: &[u8]| store_file(f.repo.store(), hash, bytes, &params).unwrap();
+        let store_tree = |entries: Vec<TreeEntry>| {
+            let tree = Tree::new(entries).unwrap();
+            f.repo.store().put(&tree.encode().unwrap()).unwrap()
+        };
+        let make_view = |tree_id: ObjectId, parent: &ObjectId, desc: &[u8]| {
+            let change = Change {
+                id: ChangeId::random().unwrap(),
+                parents: vec![parent.clone()],
+                predecessors: vec![],
+                tree: tree_id,
+                description: desc.to_vec(),
+                time: SystemClock.now(),
+            };
+            let rev = f.repo.store().put(&change.encode().unwrap()).unwrap();
+            (View::new(rev.clone(), vec![]).unwrap(), rev)
+        };
+
+        // Initial tree with mod.txt, del.txt, revert.txt.
+        let base_mod = make_blob(b"line1\nline2\n");
+        let base_del = make_blob(b"old1\nold2\nold3\n");
+        let base_rev = make_blob(b"same\n");
+        let t0 = store_tree(vec![
+            TreeEntry {
+                name: b"del.txt".to_vec(),
+                kind: EntryKind::File,
+                target: base_del.clone(),
+            },
+            TreeEntry {
+                name: b"mod.txt".to_vec(),
+                kind: EntryKind::File,
+                target: base_mod.clone(),
+            },
+            TreeEntry {
+                name: b"revert.txt".to_vec(),
+                kind: EntryKind::File,
+                target: base_rev.clone(),
+            },
+        ]);
+        let (v0, r0) = make_view(t0, &wc, b"base");
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SNAPSHOT,
+            &v0,
+            std::slice::from_ref(&r0),
+            None,
+        )
+        .unwrap();
+
+        let run = [0x62; 16];
+        let agent = agent_within(&f, run, 0, u64::MAX);
+        record(
+            &f.repo,
+            &mut f.idx,
+            &agent,
+            op_type::RUN_START,
+            &v0,
+            &[],
+            None,
+        )
+        .unwrap();
+
+        // Step 1: add add.txt, ephemeral.txt, bin.dat, invalid_utf8.dat, link.sym, big.txt; modify mod.txt & revert.txt; delete del.txt.
+        let add1 = make_blob(b"a1\n");
+        let eph = make_blob(b"temp\n");
+        let bin = make_blob(b"\x89PNG\x00\x01");
+        let invalid_utf8 = make_blob(b"hello \xff\xfe world\n");
+        let sym = make_blob(b"target");
+        let big = make_blob(&vec![b'a'; (MAX_DIFFSTAT_BYTES as usize) + 64]);
+        let mod1 = make_blob(b"line1\nchanged\n");
+        let rev1 = make_blob(b"different\n");
+        let t1 = store_tree(vec![
+            TreeEntry {
+                name: b"add.txt".to_vec(),
+                kind: EntryKind::File,
+                target: add1,
+            },
+            TreeEntry {
+                name: b"big.txt".to_vec(),
+                kind: EntryKind::File,
+                target: big.clone(),
+            },
+            TreeEntry {
+                name: b"bin.dat".to_vec(),
+                kind: EntryKind::File,
+                target: bin.clone(),
+            },
+            TreeEntry {
+                name: b"ephemeral.txt".to_vec(),
+                kind: EntryKind::File,
+                target: eph,
+            },
+            TreeEntry {
+                name: b"invalid_utf8.dat".to_vec(),
+                kind: EntryKind::File,
+                target: invalid_utf8.clone(),
+            },
+            TreeEntry {
+                name: b"link.sym".to_vec(),
+                kind: EntryKind::Symlink,
+                target: sym.clone(),
+            },
+            TreeEntry {
+                name: b"mod.txt".to_vec(),
+                kind: EntryKind::File,
+                target: mod1,
+            },
+            TreeEntry {
+                name: b"revert.txt".to_vec(),
+                kind: EntryKind::File,
+                target: rev1,
+            },
+        ]);
+        let (v1, r1) = make_view(t1, &r0, b"step one");
+        record(
+            &f.repo,
+            &mut f.idx,
+            &agent,
+            op_type::SNAPSHOT,
+            &v1,
+            std::slice::from_ref(&r1),
+            None,
+        )
+        .unwrap();
+
+        // Step 2: update add.txt (2 lines), update mod.txt (add line3, keep line1, drop line2),
+        // delete ephemeral.txt, revert revert.txt back to base_rev.
+        let add2 = make_blob(b"a1\na2\n");
+        let mod2 = make_blob(b"line1\nline2_new\nline3\n");
+        let t2 = store_tree(vec![
+            TreeEntry {
+                name: b"add.txt".to_vec(),
+                kind: EntryKind::File,
+                target: add2,
+            },
+            TreeEntry {
+                name: b"big.txt".to_vec(),
+                kind: EntryKind::File,
+                target: big,
+            },
+            TreeEntry {
+                name: b"bin.dat".to_vec(),
+                kind: EntryKind::File,
+                target: bin,
+            },
+            TreeEntry {
+                name: b"invalid_utf8.dat".to_vec(),
+                kind: EntryKind::File,
+                target: invalid_utf8,
+            },
+            TreeEntry {
+                name: b"link.sym".to_vec(),
+                kind: EntryKind::Symlink,
+                target: sym,
+            },
+            TreeEntry {
+                name: b"mod.txt".to_vec(),
+                kind: EntryKind::File,
+                target: mod2,
+            },
+            TreeEntry {
+                name: b"revert.txt".to_vec(),
+                kind: EntryKind::File,
+                target: base_rev,
+            },
+        ]);
+        let (v2, r2) = make_view(t2, &r1, b"step two");
+        record(
+            &f.repo,
+            &mut f.idx,
+            &agent,
+            op_type::SNAPSHOT,
+            &v2,
+            std::slice::from_ref(&r2),
+            None,
+        )
+        .unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &agent,
+            op_type::RUN_END,
+            &v2,
+            &[],
+            None,
+        )
+        .unwrap();
+
+        let start = resolve_run(&f.idx, &hex::encode(run)).unwrap();
+        let end = run_end(&f.idx, start);
+        let summary = changed_summary_by_run(&f.repo, &f.idx, start, end).unwrap();
+        let legacy_paths = changed_by_run(&f.repo, &f.idx, start, end).unwrap();
+        let summary_paths: BTreeSet<Vec<u8>> = summary.iter().map(|s| s.path.clone()).collect();
+        assert_eq!(summary_paths, legacy_paths);
+
+        let by_path: HashMap<&[u8], &FileChangeSummary> =
+            summary.iter().map(|s| (s.path.as_slice(), s)).collect();
+        assert_eq!(
+            by_path[b"add.txt".as_slice()],
+            &FileChangeSummary {
+                path: b"add.txt".to_vec(),
+                action: FileAction::Added,
+                stat: DiffStat::Lines {
+                    added: 2,
+                    removed: 0
+                },
+            }
+        );
+        assert_eq!(
+            by_path[b"mod.txt".as_slice()],
+            &FileChangeSummary {
+                path: b"mod.txt".to_vec(),
+                action: FileAction::Modified,
+                stat: DiffStat::Lines {
+                    added: 2,
+                    removed: 1
+                },
+            }
+        );
+        assert_eq!(
+            by_path[b"del.txt".as_slice()],
+            &FileChangeSummary {
+                path: b"del.txt".to_vec(),
+                action: FileAction::Deleted,
+                stat: DiffStat::Lines {
+                    added: 0,
+                    removed: 3
+                },
+            }
+        );
+        assert_eq!(by_path[b"bin.dat".as_slice()].stat, DiffStat::Binary);
+        assert_eq!(
+            by_path[b"invalid_utf8.dat".as_slice()].stat,
+            DiffStat::Binary
+        );
+        assert_eq!(by_path[b"link.sym".as_slice()].stat, DiffStat::Unavailable);
+        assert_eq!(by_path[b"big.txt".as_slice()].stat, DiffStat::Unavailable);
+        assert_eq!(
+            by_path[b"revert.txt".as_slice()],
+            &FileChangeSummary {
+                path: b"revert.txt".to_vec(),
+                action: FileAction::Modified,
+                stat: DiffStat::Lines {
+                    added: 0,
+                    removed: 0
+                },
+            }
+        );
+        assert_eq!(
+            by_path[b"ephemeral.txt".as_slice()],
+            &FileChangeSummary {
+                path: b"ephemeral.txt".to_vec(),
+                action: FileAction::Deleted,
+                stat: DiffStat::Lines {
+                    added: 0,
+                    removed: 0
+                },
+            }
+        );
+
+        let timeline = run_timeline(&f.repo, &f.idx, start, end).unwrap();
+        assert_eq!(timeline.len(), 4);
+        assert_eq!(timeline[0].op_type, op_type::RUN_START);
+        assert_eq!(timeline[1].op_type, op_type::SNAPSHOT);
+        assert_eq!(
+            timeline[1].description.as_deref(),
+            Some(b"step one".as_slice())
+        );
+        assert_eq!(timeline[2].op_type, op_type::SNAPSHOT);
+        assert_eq!(
+            timeline[2].description.as_deref(),
+            Some(b"step two".as_slice())
+        );
+        assert_eq!(timeline[3].op_type, op_type::RUN_END);
     }
 }
