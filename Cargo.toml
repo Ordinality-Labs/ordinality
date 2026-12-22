@@ -51,10 +51,12 @@ pqvcs-hosted-store = { path = "crates/pqvcs-hosted-store", default-features = fa
 debug = 1
 
 # Workspace dev builds keep debug assertions and overflow checks active while
-# keeping pqvcs-cli at opt-level = 0 for fast dev/test recompiles and compiling
+# keeping pqvcs-cli at opt-level = 0 for fast dev/test recompiles, compiling
 # crypto and kernel hot-path crates at opt-level = 1 so integration subprocesses
-# do not burn unoptimized debug CPU. Line-tables-only keeps file/line info for
-# panic backtraces while skipping full DWARF variable info; set
+# do not burn unoptimized debug CPU, and compiling pqvcs-build-firewall at
+# opt-level = 2 so its pure-Rust cargo metadata JSON parser and source scans
+# stay fast during local and CI static checks. Line-tables-only keeps file/line
+# info for panic backtraces while skipping full DWARF variable info; set
 # CARGO_PROFILE_DEV_DEBUG=2 when attaching a debugger to inspect locals.
 # On Linux, scripts/cargo-env.sh exports CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=unpacked
 # and CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=unpacked when unset (override with `=off`
