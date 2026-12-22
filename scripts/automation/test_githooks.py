@@ -61,6 +61,84 @@ def git(repo, *args):
     "hook regression tests need git, sh, and bash",
 )
 class GitHooksTest(unittest.TestCase):
+    @classmethod
+    def _copy_hook_support_into(cls, repo):
+        for relative in (
+            ".githooks/pre-commit",
+            ".githooks/pre-push",
+            "scripts/ci-scope.sh",
+            "scripts/cargo-env.sh",
+            "scripts/privacy-guard.py",
+        ):
+            source = ROOT / relative
+            target = repo / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+
+    @classmethod
+    def setUpClass(cls):
+        cls._template_tmp = tempfile.TemporaryDirectory()
+        template_root = Path(cls._template_tmp.name)
+
+        rename_repo = template_root / "rename_repo"
+        rename_repo.mkdir()
+        git(rename_repo, "init")
+        git(rename_repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(rename_repo, "config", "user.name", "Hook Test")
+        git(rename_repo, "config", "user.email", NOREPLY_EMAIL)
+        git(rename_repo, "config", "commit.gpgsign", "false")
+        git(rename_repo, "config", "diff.renames", "true")
+        with open(rename_repo / "deny.toml", "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("[graph]\nall-features = true\n")
+        git(rename_repo, "add", "deny.toml")
+        git(rename_repo, "commit", "-m", "initial policy")
+        cls._template_rename_old_sha = git(rename_repo, "rev-parse", "HEAD")
+        (rename_repo / "docs").mkdir()
+        git(rename_repo, "mv", "deny.toml", "docs/deny.md")
+        cls._template_rename_repo = rename_repo
+
+        hook_repo = template_root / "hook_repo"
+        hook_repo.mkdir()
+        git(hook_repo, "init")
+        git(hook_repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(hook_repo, "config", "user.name", "Hook Test")
+        git(hook_repo, "config", "user.email", NOREPLY_EMAIL)
+        git(hook_repo, "config", "commit.gpgsign", "false")
+        cls._copy_hook_support_into(hook_repo)
+        shutil.copy2(
+            ROOT / "scripts" / "check-action-pins.py",
+            hook_repo / "scripts" / "check-action-pins.py",
+        )
+        write_text(
+            hook_repo / ".github" / "workflows" / "sample.yml",
+            f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+        )
+        write_text(
+            hook_repo / "scripts" / "automation" / "test_sample.py",
+            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        write_text(
+            hook_repo / "scripts" / "m8-lab" / "test_sample.py",
+            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
+        )
+        write_executable(
+            hook_repo / "scripts" / "check.sh",
+            "#!/usr/bin/env bash\n"
+            "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
+            "  printf 'git environment leaked\\n' >&2\n"
+            "  exit 99\n"
+            "fi\n"
+            "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
+        )
+        git(hook_repo, "add", ".")
+        git(hook_repo, "commit", "-m", "initial")
+        cls._template_hook_head_sha = git(hook_repo, "rev-parse", "HEAD")
+        cls._template_hook_repo = hook_repo
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._template_tmp.cleanup()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -70,33 +148,11 @@ class GitHooksTest(unittest.TestCase):
         self.sh = shutil.which("sh")
 
     def init_rename_repo(self):
-        git(self.repo, "init")
-        git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(self.repo, "config", "user.name", "Hook Test")
-        git(self.repo, "config", "user.email", NOREPLY_EMAIL)
-        git(self.repo, "config", "commit.gpgsign", "false")
-        git(self.repo, "config", "diff.renames", "true")
-        with open(self.repo / "deny.toml", "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("[graph]\nall-features = true\n")
-        git(self.repo, "add", "deny.toml")
-        git(self.repo, "commit", "-m", "initial policy")
-        old_sha = git(self.repo, "rev-parse", "HEAD")
-        (self.repo / "docs").mkdir()
-        git(self.repo, "mv", "deny.toml", "docs/deny.md")
-        return old_sha
+        shutil.copytree(self._template_rename_repo, self.repo, dirs_exist_ok=True)
+        return self._template_rename_old_sha
 
     def copy_hook_support(self):
-        for relative in (
-            ".githooks/pre-commit",
-            ".githooks/pre-push",
-            "scripts/ci-scope.sh",
-            "scripts/cargo-env.sh",
-            "scripts/privacy-guard.py",
-        ):
-            source = ROOT / relative
-            target = self.repo / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
+        self._copy_hook_support_into(self.repo)
 
     def make_cargo_stubs(self):
         bin_dir = self.tmp_root / "bin"
@@ -250,45 +306,13 @@ class GitHooksTest(unittest.TestCase):
         self.assertEqual(check_log.read_text(encoding="utf-8").strip(), "ran")
 
     def init_hook_repo(self, cargo_env_fails=False):
-        git(self.repo, "init")
-        git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(self.repo, "config", "user.name", "Hook Test")
-        git(self.repo, "config", "user.email", NOREPLY_EMAIL)
-        git(self.repo, "config", "commit.gpgsign", "false")
-        self.copy_hook_support()
-        shutil.copy2(
-            ROOT / "scripts" / "check-action-pins.py",
-            self.repo / "scripts" / "check-action-pins.py",
-        )
+        shutil.copytree(self._template_hook_repo, self.repo, dirs_exist_ok=True)
         if cargo_env_fails:
             write_executable(
                 self.repo / "scripts" / "cargo-env.sh",
                 "#!/bin/sh\necho 'cargo-env should not be sourced' >&2\nexit 99\n",
             )
-        write_text(
-            self.repo / ".github" / "workflows" / "sample.yml",
-            f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
-        )
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import subprocess\nimport tempfile\nimport unittest\nfrom pathlib import Path\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        with tempfile.TemporaryDirectory() as temp:\n            subprocess.run([\"git\", \"-C\", temp, \"init\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.name\", \"Sample\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.email\", \"sample@example.invalid\"], check=True, capture_output=True)\n            Path(temp, \"ok.txt\").write_text(\"ok\\n\")\n            subprocess.run([\"git\", \"-C\", temp, \"add\", \"ok.txt\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"commit\", \"-m\", \"sample\"], check=True, capture_output=True)\n",
-        )
-        write_text(
-            self.repo / "scripts" / "m8-lab" / "test_sample.py",
-            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
-        )
-        write_executable(
-            self.repo / "scripts" / "check.sh",
-            "#!/usr/bin/env bash\n"
-            "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
-            "  printf 'git environment leaked\\n' >&2\n"
-            "  exit 99\n"
-            "fi\n"
-            "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
-        )
-        git(self.repo, "add", ".")
-        git(self.repo, "commit", "-m", "initial")
-        return git(self.repo, "rev-parse", "HEAD")
+        return self._template_hook_head_sha
 
     def make_minimal_path_without_python3(self, include_python=False):
         bin_dir = self.tmp_root / ("minbin_py" if include_python else "minbin_nopy")
@@ -569,6 +593,10 @@ class GitHooksTest(unittest.TestCase):
 
     def test_python_checks_are_isolated_from_hook_git_environment(self):
         self.init_hook_repo()
+        write_text(
+            self.repo / "scripts" / "automation" / "test_sample.py",
+            "import subprocess\nimport tempfile\nimport unittest\nfrom pathlib import Path\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        with tempfile.TemporaryDirectory() as temp:\n            subprocess.run([\"git\", \"-C\", temp, \"init\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.name\", \"Sample\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.email\", \"sample@example.invalid\"], check=True, capture_output=True)\n            Path(temp, \"ok.txt\").write_text(\"ok\\n\")\n            subprocess.run([\"git\", \"-C\", temp, \"add\", \"ok.txt\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"commit\", \"-m\", \"sample\"], check=True, capture_output=True)\n",
+        )
         bin_dir = self.make_cargo_stubs()
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=self.tmp_root / "cargo.log")
         env["GIT_DIR"] = str(self.repo / ".git")
@@ -1126,6 +1154,60 @@ class GitHooksTest(unittest.TestCase):
                     self.assertIn("skipping remaining checks", pp_res.stdout)
                 prev_sha = new_sha
 
+    def test_hooks_use_parallel_runner_when_present(self):
+        base_sha = self.init_hook_repo(cargo_env_fails=True)
+        shutil.copy2(
+            ROOT / "scripts" / "automation" / "run_tests.py",
+            self.repo / "scripts" / "automation" / "run_tests.py",
+        )
+        git(self.repo, "add", "scripts/automation/run_tests.py")
+        git(self.repo, "commit", "-m", "add parallel runner")
+        pass_sha = git(self.repo, "rev-parse", "HEAD")
+
+        bin_dir = self.make_cargo_stubs()
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        check_log = self.tmp_root / "check.log"
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CARGO_LOG=self.tmp_root / "cargo.log",
+            HOOK_TEST_CHECK_LOG=check_log,
+        )
+
+        passed_push = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {pass_sha} refs/heads/main {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(passed_push.returncode, 0, passed_push.stdout + passed_push.stderr)
+        self.assertIn("automation unit tests", passed_push.stdout)
+        self.assertRegex(passed_push.stderr, r"Ran \d+ tests? in [\d.]+s \(\d+ workers?\)")
+        self.assertFalse(check_log.exists())
+
+        # Failing test under run_tests.py must exit non-zero and print FAIL details.
+        write_text(
+            self.repo / "scripts" / "automation" / "test_sample.py",
+            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_broken(self):\n        self.assertEqual(1, 2)\n",
+        )
+        git(self.repo, "add", "scripts/automation/test_sample.py")
+        git(self.repo, "commit", "-m", "break automation test")
+        fail_sha = git(self.repo, "rev-parse", "HEAD")
+
+        failed_push = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {fail_sha} refs/heads/main {pass_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(failed_push.returncode, 0)
+        self.assertIn("FAIL: test_broken", failed_push.stderr)
+        self.assertIn("FAILED (failures=1)", failed_push.stderr)
+        self.assertIn("FAILED [pre-push]: automation unit tests", failed_push.stderr)
+        self.assertFalse(check_log.exists())
+
     def test_cargo_env_exports_linux_split_debuginfo_defaults_and_respects_overrides(self):
         cargo_env = ROOT / "scripts" / "cargo-env.sh"
         probe_dir = self.tmp_root / "cargo_env_bin"
@@ -1180,7 +1262,7 @@ class PrePushLauncherTest(unittest.TestCase):
         child_script.write_text(
             "import json, os, sys, time\n"
             "from pathlib import Path\n"
-            "time.sleep(0.2)\n"
+            "time.sleep(0.02)\n"
             "leaked = sorted(k for k in os.environ if k.startswith('GIT_'))\n"
             "payload = {'leaked': leaked, 'args': sys.argv[2:]}\n"
             "Path(sys.argv[1]).write_text(json.dumps(payload), encoding='utf-8')\n"
