@@ -1,184 +1,34 @@
 //! Task 4.29 W/C publication recovery. Feature: m4-server-core,
 //! AT-02 / AT-18 / AT-19, requirements 4.3 / 7.1.
 
-use aws_lc_rs::digest;
-use pqvcs_server_core::checkpoint_v2::CheckpointKind;
-use pqvcs_server_core::checkpoint_v2::CheckpointPin;
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::rec_codec::HashAlg;
 use pqvcs_server_core::{
-    ProfileSet, PublicationCadence, PublicationCause, PublicationCut, PublicationHeadRecovery,
-    PublicationLeafRecovery, PublicationOutcome, PublicationPairError, PublicationPairInput,
-    PublicationPairPublisher, PublicationPaths, PublicationPins, PublicationRecoveryStatus,
-    PublicationReservationStage, StoragePath,
+    PublicationCadence, PublicationCause, PublicationCut, PublicationHeadRecovery,
+    PublicationLeafRecovery, PublicationOutcome, PublicationPairError, PublicationPairPublisher,
+    PublicationPins, PublicationRecoveryStatus, PublicationReservationStage,
 };
 use pqvcs_server_sim::SimFs;
 
-use crate::common::{b, RingNativeHasher as Hasher};
+use crate::common::publication::{
+    cut, pair_input as input, publication_paths as paths, publication_pins,
+    publisher as pub_publisher,
+};
+use crate::common::RingNativeHasher as Hasher;
+
+fn pins() -> PublicationPins {
+    publication_pins(DOMAIN, IDENTITY_LOG, JOURNAL_LOG, ORIGIN)
+}
+
+fn publisher(fs: &mut SimFs) -> PublicationPairPublisher<&mut SimFs> {
+    pub_publisher(fs, DOMAIN, IDENTITY_LOG, JOURNAL_LOG, ORIGIN)
+}
+
+fn pair(s: u64, pos: u64, t: u64, r: u8) -> (Vec<u8>, Vec<u8>) {
+    crate::common::publication::pair(DOMAIN, ORIGIN, IDENTITY_LOG, JOURNAL_LOG, s, pos, t, r)
+}
 const DOMAIN: [u8; 16] = [0xd0; 16];
 const IDENTITY_LOG: [u8; 16] = [0x11; 16];
 const JOURNAL_LOG: [u8; 16] = [0x33; 16];
 const ORIGIN: &[u8] = b"authority.example/private-c2sp";
-const STRICT: &[u8] = b"pqvcs-profile-strict-v1";
-
-fn u64be(x: u64) -> Vec<u8> {
-    x.to_be_bytes().to_vec()
-}
-fn d(x: [u8; 16]) -> Vec<u8> {
-    b(&x)
-}
-fn k(fill: u8) -> Vec<u8> {
-    b(&[fill; 48])
-}
-fn id(fill: u8) -> Vec<u8> {
-    [b(b"sha384"), b(&[fill; 48])].concat()
-}
-fn sh() -> Vec<u8> {
-    let key_ids = [b(&[7; 48])].concat();
-    let mut out = b(STRICT);
-    out.extend(b(b"ML-DSA-87"));
-    out.extend((1u32).to_be_bytes());
-    out.extend(key_ids);
-    out
-}
-fn sha384(bytes: &[u8]) -> Vec<u8> {
-    digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
-}
-
-fn path(text: &str) -> StoragePath {
-    StoragePath::parse(text.as_bytes()).expect("valid test path")
-}
-
-fn paths() -> PublicationPaths {
-    PublicationPaths::new(
-        path("pub/pair-state.bin"),
-        path("pub/head.bin"),
-        path("pub/leaves"),
-    )
-    .expect("distinct paths")
-}
-
-fn pins() -> PublicationPins {
-    PublicationPins {
-        identity: CheckpointPin {
-            domain: DOMAIN,
-            log: IDENTITY_LOG,
-            kind: CheckpointKind::Identity,
-        },
-        dependent: CheckpointPin {
-            domain: DOMAIN,
-            log: JOURNAL_LOG,
-            kind: CheckpointKind::AuthorityJournal,
-        },
-        origin: ORIGIN.to_vec(),
-        native: NativeHash::Sha384,
-        profiles: ProfileSet::all(),
-    }
-}
-
-fn publisher(fs: &mut SimFs) -> PublicationPairPublisher<&mut SimFs> {
-    PublicationPairPublisher::new(
-        fs,
-        paths(),
-        pins(),
-        PublicationCadence::default_delta().expect("default cadence"),
-        0,
-    )
-    .expect("valid publisher")
-}
-
-#[allow(clippy::too_many_arguments)]
-fn checkpoint(
-    log: [u8; 16],
-    kind: u64,
-    size: u64,
-    root: u8,
-    serial: u64,
-    position: u64,
-    anchor_index: u64,
-    anchor_hash: &[u8],
-    time_ms: u64,
-) -> Vec<u8> {
-    [
-        b"pqvcs/checkpoint/v2\0".to_vec(),
-        sh(),
-        d(DOMAIN),
-        d(log),
-        u64be(kind),
-        b(STRICT),
-        b(b"sha384"),
-        k(0x20),
-        u64be(0),
-        u64be(size),
-        id(root),
-        u64be(40),
-        id(0x31),
-        u64be(7),
-        id(0x32),
-        u64be(serial),
-        u64be(position),
-        b(ORIGIN),
-        u64be(anchor_index),
-        b(anchor_hash),
-        u64be(time_ms),
-        u64be(time_ms.saturating_sub(10)),
-    ]
-    .concat()
-}
-
-fn pair(serial: u64, anchor_position: u64, time_ms: u64, tweak_root: u8) -> (Vec<u8>, Vec<u8>) {
-    let anchor = checkpoint(
-        IDENTITY_LOG,
-        2,
-        7,
-        0x32,
-        serial,
-        anchor_position,
-        0,
-        b"",
-        time_ms,
-    );
-    let anchor_hash = sha384(&anchor);
-    let dependent = checkpoint(
-        JOURNAL_LOG,
-        3,
-        40,
-        tweak_root,
-        serial,
-        anchor_position + 1,
-        anchor_position,
-        &anchor_hash,
-        time_ms,
-    );
-    (anchor, dependent)
-}
-
-fn cut() -> PublicationCut {
-    PublicationCut {
-        cut_size: 40,
-        cut_root: pqvcs_server_core::rec_codec::TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![0x31; 48],
-        },
-        identity_size: 7,
-        identity_root: pqvcs_server_core::rec_codec::TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![0x32; 48],
-        },
-    }
-}
-
-fn input<'a>(
-    anchor: &'a [u8],
-    dependent: &'a [u8],
-    cut: &'a PublicationCut,
-) -> PublicationPairInput<'a> {
-    PublicationPairInput {
-        anchor_payload: anchor,
-        dependent_payload: dependent,
-        cut,
-    }
-}
 
 fn first_complete(fs: &mut SimFs) -> (Vec<u8>, Vec<u8>, PublicationCut) {
     let cut = cut();

@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use aws_lc_rs::digest::{digest, SHA384};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair as _, ECDSA_P256_SHA256_ASN1_SIGNING};
 use pqvcs_hosted_net::tls::{cert_digest, PeerPin, TlsClient, TlsIdentityMaterial, TlsTrust};
@@ -26,7 +25,7 @@ use pqvcs_hosted_service::{encode_archive_payload, payload, ExpectedArchiveInven
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
-use pqvcs_server_core::change_proof::canonical_policy_digest;
+use pqvcs_server_core::change_proof::{canonical_policy_digest, sha384};
 use pqvcs_server_core::hosted_archive::ProofSetInput;
 use pqvcs_server_core::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
@@ -59,13 +58,6 @@ const TARGET_LOG_2: [u8; 16] = [0x54; 16];
 const TARGET: &str = "refs/heads/main";
 const VALID_BEFORE: (i32, u8, u8) = (2020, 1, 1);
 const VALID_AFTER: (i32, u8, u8) = (2040, 1, 1);
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn sha384_text(bytes: &[u8]) -> String {
     format!("sha384:{}", hex_encode(&sha384(bytes)))

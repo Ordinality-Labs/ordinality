@@ -13,9 +13,12 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::integrate::after_snapshot;
+use super::save::id_prefix;
 use crate::commands::{prepare, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::helpers::load_view;
 use crate::keys::current_signer;
 use crate::ops::{record, resolve_op, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -256,36 +259,10 @@ fn render_undo_dry_run(
     Ok(out)
 }
 
-fn load_view(store: &dyn ObjectStore, id: &ObjectId) -> Result<View, CliError> {
-    let bytes = store.get(id)?;
-    View::decode(&bytes)
-        .map_err(KernelError::from)
-        .map_err(CliError::from)
-}
-
 fn working_copy_tree(store: &dyn ObjectStore, view: &View) -> Result<ObjectId, CliError> {
     let bytes = store.get(&view.working_copy)?;
     let change = Change::decode(&bytes).map_err(KernelError::from)?;
     Ok(change.tree)
-}
-
-/// The short form errors print for an Operation ID.
-fn id_prefix(id: &ObjectId) -> String {
-    let hex = hex::encode(id.digest());
-    let prefix: String = hex.chars().take(12).collect();
-    format!("{}:{prefix}", id.alg().name())
-}
-
-/// An error from before the undo was appended, naming the Snapshot `prepare`
-/// recorded, if any (Requirement 18.4).
-fn after_snapshot(snapshot: Option<&ObjectId>, error: CliError) -> CliError {
-    match snapshot {
-        Some(op) => CliError::RecordedThenFailed {
-            op: id_prefix(op),
-            source: Box::new(error),
-        },
-        None => error,
-    }
 }
 
 #[cfg(test)]

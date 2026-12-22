@@ -14,10 +14,13 @@ use pqvcs_server_core::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
 
+#[allow(dead_code)]
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[allow(dead_code)]
 struct TestDir(PathBuf);
 
+#[allow(dead_code)]
 impl TestDir {
     fn new(name: &str) -> Self {
         let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -41,6 +44,7 @@ impl Drop for TestDir {
     }
 }
 
+#[allow(dead_code)]
 fn hex_bytes(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -50,7 +54,8 @@ fn hex_bytes(bytes: &[u8]) -> String {
     out
 }
 
-fn workspace_root() -> PathBuf {
+#[allow(dead_code)]
+pub(crate) fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -58,7 +63,8 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn target_debug() -> PathBuf {
+#[allow(dead_code)]
+pub(crate) fn target_debug() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     for ancestor in exe.ancestors().skip(1) {
         if ancestor.file_name().is_some_and(|name| name == "debug") {
@@ -68,6 +74,7 @@ fn target_debug() -> PathBuf {
     workspace_root().join("target/debug")
 }
 
+#[allow(dead_code)]
 fn ord_binary() -> PathBuf {
     if let Some(path) =
         std::env::var_os("NEXTEST_BIN_EXE_ord").or_else(|| std::env::var_os("CARGO_BIN_EXE_ord"))
@@ -92,9 +99,12 @@ fn ord_binary() -> PathBuf {
     binary
 }
 
+#[allow(dead_code)]
 pub(crate) type RawTrustKey = (Vec<u8>, Vec<u8>);
 
+#[allow(dead_code)]
 pub(crate) struct ProducedProof {
+    #[allow(dead_code)]
     pub(crate) proof_bytes: Vec<u8>,
     #[allow(dead_code)]
     pub(crate) objects: Vec<ArchiveObjectInput>,
@@ -106,7 +116,8 @@ pub(crate) struct ProducedProof {
     pub(crate) replacement_proof_bytes: Vec<u8>,
 }
 
-fn load_repo_trust_anchors(work: &Path) -> (ProofTrustAnchors, Vec<RawTrustKey>) {
+#[allow(dead_code)]
+pub(crate) fn load_repo_trust_anchors(work: &Path) -> (ProofTrustAnchors, Vec<RawTrustKey>) {
     let signers_dir = work.join(".sor/signers");
     let mut keys = Vec::new();
     let mut raw_keys = Vec::new();
@@ -132,6 +143,7 @@ fn load_repo_trust_anchors(work: &Path) -> (ProofTrustAnchors, Vec<RawTrustKey>)
     (anchors, raw_keys)
 }
 
+#[allow(dead_code)]
 fn ord_in(work: &Path, keys: &Path, sign_keys: &Path, args: &[&str]) -> Output {
     Command::new(ord_binary())
         .args(args)
@@ -144,6 +156,7 @@ fn ord_in(work: &Path, keys: &Path, sign_keys: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+#[allow(dead_code)]
 fn run_git(work: &Path, args: &[&str]) {
     let output = Command::new("git")
         .args(args)
@@ -160,6 +173,7 @@ fn run_git(work: &Path, args: &[&str]) {
     );
 }
 
+#[allow(dead_code)]
 fn json_string(output: &[u8], key: &str) -> String {
     let text = String::from_utf8(output.to_vec()).unwrap();
     let key = format!("\"{key}\"");
@@ -191,6 +205,7 @@ fn json_string(output: &[u8], key: &str) -> String {
     panic!("unterminated json string")
 }
 
+#[allow(dead_code)]
 fn evidence_object(
     name: &str,
     kind: ArchiveObjectKind,
@@ -208,6 +223,7 @@ fn evidence_object(
     }
 }
 
+#[allow(dead_code)]
 fn archive_objects_for_proof(work: &Path, proof_bytes: &[u8]) -> Vec<ArchiveObjectInput> {
     let mut source = SliceBundleBytes::new(proof_bytes);
     let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).unwrap();
@@ -269,6 +285,7 @@ fn archive_objects_for_proof(work: &Path, proof_bytes: &[u8]) -> Vec<ArchiveObje
     objects
 }
 
+#[allow(dead_code)]
 pub(crate) fn produce_real_proof() -> ProducedProof {
     let dir = TestDir::new("producer");
     let work = dir.path().join("work");
