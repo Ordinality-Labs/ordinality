@@ -10,7 +10,7 @@ This document defines three records and the checks a verifier makes, so that an 
 | Signature_File | `pqvcs/artifactsigfile/v1` | No (a container) | `<file>.pqsig`, next to the signed file |
 | Secret_Key | `pqvcs/secretkey/v1` | No (a container) | A CI secret or a key file, as Secret_Key_Text |
 
-Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/artifact.rs`, `crates/pqvcs-kernel/src/crypto/secret.rs`), the golden vectors in `crates/pqvcs-kernel/vectors/onramp/`, and the on-ramp spec in `.kiro/specs/signing-onramp/`. Every worked example below is checked against those vector files byte for byte by `crates/pqvcs-sign/tests/format_doc.rs`.
+Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/artifact.rs`, `crates/pqvcs-kernel/src/crypto/secret.rs`) and the golden vectors in `crates/pqvcs-kernel/vectors/onramp/`. Every worked example below is checked against those vector files byte for byte by `crates/pqvcs-sign/tests/integration/format_doc.rs`.
 
 ## 1. Conventions
 

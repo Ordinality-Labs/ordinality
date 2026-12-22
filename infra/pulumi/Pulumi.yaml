@@ -1,0 +1,6 @@
+name: ordinality-infra
+runtime:
+  name: nodejs
+  options:
+    packagemanager: npm
+description: Pulumi IaC stack for Ordinality GCP resources (SpannerCG, APIs, IAM, budget alerts).

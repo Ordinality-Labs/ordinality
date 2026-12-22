@@ -231,6 +231,18 @@ fn check_foreign_order(foreign: &[ForeignEntry]) -> Result<(), DecodeError> {
     }
 }
 
+fn check_boundary_parent_order(boundary_parents: &[GitId]) -> Result<(), DecodeError> {
+    if boundary_parents
+        .iter()
+        .zip(boundary_parents.iter().skip(1))
+        .all(|(a, b)| a.bytes() < b.bytes())
+    {
+        Ok(())
+    } else {
+        Err(invalid("boundary parent order"))
+    }
+}
+
 /// An object (`pqvcs/gitcommit/v1`) tying one Git commit to one Revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitCommitRecord {
@@ -243,6 +255,7 @@ pub struct GitCommitRecord {
     /// Whether the bridge exported or observed the commit.
     pub origin: Origin,
     foreign: Vec<ForeignEntry>,
+    boundary_parents: Vec<GitId>,
 }
 
 impl GitCommitRecord {
@@ -253,25 +266,52 @@ impl GitCommitRecord {
         body: Vec<u8>,
         revision: ObjectId,
         origin: Origin,
+        foreign: Vec<ForeignEntry>,
+    ) -> Result<Self, KernelError> {
+        Self::with_boundary_parents(id, body, revision, origin, foreign, Vec::new())
+    }
+
+    /// A record with explicit omitted boundary parents.
+    ///
+    /// Foreign entries are sorted by path and boundary parents are sorted by
+    /// Git_ID bytes; duplicates and Git_IDs of another object format are
+    /// rejected.
+    pub fn with_boundary_parents(
+        id: GitId,
+        body: Vec<u8>,
+        revision: ObjectId,
+        origin: Origin,
         mut foreign: Vec<ForeignEntry>,
+        mut boundary_parents: Vec<GitId>,
     ) -> Result<Self, KernelError> {
         foreign.sort_by(|a, b| a.path.cmp(&b.path));
         check_foreign_order(&foreign)?;
         for entry in &foreign {
             check_id_format(id.format(), &entry.id, "foreign entry object format")?;
         }
+        for parent in &boundary_parents {
+            check_id_format(id.format(), parent, "boundary parent object format")?;
+        }
+        boundary_parents.sort_by(|a, b| a.bytes().cmp(b.bytes()));
+        check_boundary_parent_order(&boundary_parents)?;
         Ok(Self {
             id,
             body,
             revision,
             origin,
             foreign,
+            boundary_parents,
         })
     }
 
     /// The foreign entries, sorted by path.
     pub fn foreign_entries(&self) -> &[ForeignEntry] {
         &self.foreign
+    }
+
+    /// Git parent IDs omitted at the history boundary, sorted and duplicate-free.
+    pub fn boundary_parents(&self) -> &[GitId] {
+        &self.boundary_parents
     }
 }
 
@@ -298,12 +338,19 @@ impl Canonical for GitCommitRecord {
             e.u64(u64::from(entry.mode));
             e.bytes(entry.id.bytes());
         });
+        e.list(&self.boundary_parents, |e, parent| {
+            if parent.format() != format {
+                e.refuse("boundary parent object format does not match the record");
+            }
+            e.bytes(parent.bytes());
+        });
         e.finish()
     }
 
     /// [`DecodeError::InvalidValue`] for an undefined object format or origin,
-    /// a Git_ID of the wrong length, a mode above `u32::MAX`, or foreign
-    /// entries not strictly ascending by path.
+    /// a Git_ID of the wrong length, a mode above `u32::MAX`, foreign entries
+    /// not strictly ascending by path, or boundary parents not strictly
+    /// ascending by Git_ID bytes.
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Decoder::new(bytes, Self::TAG)?;
         let format = ObjectFormat::from_code(d.u64()?).ok_or(invalid("object format"))?;
@@ -317,14 +364,19 @@ impl Canonical for GitCommitRecord {
             let id = decode_git_id(d, format, "foreign entry git id")?;
             Ok(ForeignEntry { path, mode, id })
         })?;
+        let boundary_parents = d.list(Decoder::MIN_BYTES_LEN, |d| {
+            decode_git_id(d, format, "boundary parent git id")
+        })?;
         d.finish()?;
         check_foreign_order(&foreign)?;
+        check_boundary_parent_order(&boundary_parents)?;
         Ok(Self {
             id,
             body,
             revision,
             origin,
             foreign,
+            boundary_parents,
         })
     }
 }
@@ -355,11 +407,14 @@ fn check_ref_order(refs: &[(Vec<u8>, GitId)]) -> Result<(), DecodeError> {
     }
 }
 
-/// Whether `name` is a Managed_Ref other than `HEAD`: `refs/heads/<name>` or
-/// `refs/sor/parked/<branch>/<n>` with a decimal `<n>`.
+/// Whether `name` is a Managed_Ref other than `HEAD`: `refs/heads/<name>`,
+/// `refs/tags/<name>`, or `refs/sor/parked/<branch>/<n>` with a decimal `<n>`.
 fn is_managed_ref_name(name: &[u8]) -> bool {
     if let Some(branch) = name.strip_prefix(b"refs/heads/") {
         return !branch.is_empty();
+    }
+    if let Some(tag) = name.strip_prefix(b"refs/tags/") {
+        return !tag.is_empty();
     }
     let Some(parked) = name.strip_prefix(b"refs/sor/parked/") else {
         return false;
@@ -754,19 +809,43 @@ mod tests {
                 id: git_id(ObjectFormat::Sha1, 4),
             },
         ];
-        let commit = GitCommitRecord::new(
+        let commit = GitCommitRecord::with_boundary_parents(
             id.clone(),
             b"commit body".to_vec(),
             revision.clone(),
             Origin::Observed,
             foreign,
+            vec![git_id(ObjectFormat::Sha1, 9), git_id(ObjectFormat::Sha1, 5)],
         )
         .unwrap();
         assert_eq!(commit.foreign_entries()[0].path, b"a");
         assert_eq!(
+            commit.boundary_parents(),
+            &[git_id(ObjectFormat::Sha1, 5), git_id(ObjectFormat::Sha1, 9)]
+        );
+        assert_eq!(
             GitCommitRecord::decode(&commit.encode().unwrap()).unwrap(),
             commit
         );
+
+        assert!(GitCommitRecord::with_boundary_parents(
+            id.clone(),
+            b"commit body".to_vec(),
+            revision.clone(),
+            Origin::Observed,
+            vec![],
+            vec![git_id(ObjectFormat::Sha1, 5), git_id(ObjectFormat::Sha1, 5)],
+        )
+        .is_err());
+        assert!(GitCommitRecord::with_boundary_parents(
+            id.clone(),
+            b"commit body".to_vec(),
+            revision.clone(),
+            Origin::Observed,
+            vec![],
+            vec![git_id(ObjectFormat::Sha256, 5)],
+        )
+        .is_err());
 
         let refs = vec![
             (b"refs/heads/z".to_vec(), id.clone()),
@@ -870,9 +949,25 @@ mod tests {
                 e.u64(u64::from(*mode));
                 e.bytes(id);
             });
+            e.list::<&[u8]>(&[], |e, id| e.bytes(id));
             assert_eq!(
                 GitCommitRecord::decode(&e.finish().unwrap()),
                 Err(invalid("foreign entry order"))
+            );
+        }
+
+        for parents in [([3u8; 20], [2u8; 20]), ([2u8; 20], [2u8; 20])] {
+            let mut e = Encoder::new(DomainTag::GIT_COMMIT);
+            e.u64(1);
+            e.bytes(&[1; 20]);
+            e.bytes(b"");
+            revision.clone().encode_into(&mut e);
+            e.u64(1);
+            e.list::<u8>(&[], |_, _| {});
+            e.list(&[parents.0, parents.1], |e, id| e.bytes(id));
+            assert_eq!(
+                GitCommitRecord::decode(&e.finish().unwrap()),
+                Err(invalid("boundary parent order"))
             );
         }
 
@@ -921,6 +1016,8 @@ mod tests {
             b"refs/sor/parked/main/1",
             b"refs/sor/parked/feature/x/12",
             b"refs/sor/parked/HEAD/3",
+            b"refs/tags/v1",
+            b"refs/tags/release/v1.0.0",
         ] {
             let sync = GitSyncRecord::new(
                 ObjectFormat::Sha1,
@@ -933,7 +1030,7 @@ mod tests {
             assert_eq!(GitSyncRecord::decode(&encoded(good)).unwrap(), sync);
         }
         for bad in [
-            &b"refs/tags/v1"[..],
+            &b"refs/tags/"[..],
             b"HEAD",
             b"refs/heads/",
             b"refs/remotes/origin/main",
@@ -1028,6 +1125,7 @@ mod tests {
                 e.u64(*mode);
                 e.bytes(id);
             });
+            e.list::<&[u8]>(&[], |e, id| e.bytes(id));
             e.finish().unwrap()
         };
 
