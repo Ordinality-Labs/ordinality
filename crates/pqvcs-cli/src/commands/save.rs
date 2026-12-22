@@ -117,9 +117,9 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
             "save needs the init operation first",
         ))?;
     let view = load_view(repo.store(), &view_id)?;
-    let current = load_change(&repo, &view.working_copy)?;
+    let current = load_change(repo.store(), &view.working_copy)?;
     let parent_tree = match current.parents.first() {
-        Some(parent) => Some(load_change(&repo, parent)?.tree),
+        Some(parent) => Some(load_change(repo.store(), parent)?.tree),
         None => None,
     };
     let unchanged = match parent_tree {
