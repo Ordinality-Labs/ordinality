@@ -466,7 +466,7 @@ class GitHooksTest(unittest.TestCase):
         passed = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
         self.assertIn("touched Python unit tests", passed.stdout)
-        self.assertIn("M8 lab unit tests", passed.stdout)
+        self.assertNotIn("M8 lab unit tests", passed.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", passed.stdout)
         self.assertFalse(cargo_log.exists())
 
@@ -504,6 +504,7 @@ class GitHooksTest(unittest.TestCase):
             self.repo / "scripts" / "automation" / "test_sample.py",
             "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_broken_ci_runner_case(self):\n        self.assertEqual(1, 2)\n",
         )
+        git(self.repo, "add", "scripts/automation/test_sample.py")
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("FAILED [pre-commit]: touched Python unit tests", failed.stderr)
