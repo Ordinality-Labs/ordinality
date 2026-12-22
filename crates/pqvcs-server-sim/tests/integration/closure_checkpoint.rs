@@ -1,6 +1,5 @@
 //! Closure checkpoint composition tests (M4 task 8.100).
 
-use aws_lc_rs::digest;
 use pqvcs_server_core::closure_checkpoint::{
     closure_case_inventory, evaluate_closure_checkpoint, ClosureArchiveBinding,
     ClosureCaseEvidence, ClosureCaseSpec, ClosureCheckpointError, ClosureCheckpointIncomplete,
@@ -14,12 +13,7 @@ use pqvcs_server_core::evidence_operations_checkpoint::EvidenceCoordinateKind;
 use pqvcs_server_core::measurement_checkpoint::MeasurementOutcome;
 
 fn sha256_hex(label: &str) -> &'static str {
-    let digest = digest::digest(&digest::SHA256, label.as_bytes());
-    let mut hex = String::with_capacity(digest.as_ref().len() * 2);
-    for byte in digest.as_ref() {
-        hex.push_str(&format!("{byte:02x}"));
-    }
-    Box::leak(hex.into_boxed_str())
+    crate::common::encoding::sha256_hex(label.as_bytes())
 }
 
 fn object_id(label: &str) -> &'static str {

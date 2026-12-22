@@ -72,13 +72,7 @@ fn append_field(out: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 fn ctx() -> Ctx {
-    Ctx {
-        domain: [1; 16],
-        journal: [2; 16],
-        repo: Some([3; 16]),
-        target_log: [4; 16],
-        policy_epoch: 7,
-    }
+    crate::common::operations::http_request_ctx([1; 16], [2; 16], Some([3; 16]), [4; 16], 7)
 }
 
 fn signer() -> SignedHeader {
