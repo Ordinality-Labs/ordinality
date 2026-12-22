@@ -48,14 +48,14 @@ pub fn status(ctx: &RunContext) -> Result<(), CliError> {
     ensure_key_store_outside_repo(repo.root(), &key_store)?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     let ops_before = idx.ops().len();
-    let snapshot = super::prepare(&repo, &mut idx, &signer, &key_store, &[]);
+    let snapshot = super::prepare_with_state(&repo, &mut idx, &signer, &key_store, &[]);
     let snapshot_op = if idx.ops().len() == ops_before {
         None
     } else {
         idx.ops().last().map(|op| op.op_id.clone())
     };
-    let report = match snapshot {
-        Ok(report) => report,
+    let prepared = match snapshot {
+        Ok(prepared) => prepared,
         Err(source) => {
             return Err(match snapshot_op {
                 Some(op) => CliError::RecordedThenFailed {
@@ -67,15 +67,14 @@ pub fn status(ctx: &RunContext) -> Result<(), CliError> {
         }
     };
     let result = (|| {
-        for warning in &report.warnings {
+        for warning in &prepared.report.warnings {
             if !matches!(warning, Warning::Portability { .. }) {
                 write_warning(&warning.to_string());
             }
         }
-        let state = WcState::load(&repo)?;
-        let text = render_status(&repo, &idx, &report, &state)?;
+        let text = render_status(&repo, &idx, &prepared.report, &prepared.state)?;
         write_stdout(&text)?;
-        super::finish(&repo, &mut idx, &signer)
+        super::finish_with_state(&repo, &mut idx, &signer, Some(&prepared.state))
     })();
     if let Err(source) = result {
         return Err(match snapshot_op {

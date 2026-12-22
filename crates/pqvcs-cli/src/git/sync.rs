@@ -731,6 +731,12 @@ pub(crate) fn marks_need_update(repo: &Repo) -> Result<bool, CliError> {
     Ok(mark_plan(repo)?.changed)
 }
 
+/// [`marks_need_update`] using a caller-supplied [`WcState`] instead of
+/// decoding `.sor/wc-state` again.
+pub(crate) fn marks_need_update_with_state(repo: &Repo, state: &WcState) -> Result<bool, CliError> {
+    Ok(mark_plan_with_state(repo, state)?.changed)
+}
+
 fn sync_ref_map(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
     sync.refs().iter().cloned().collect()
 }
@@ -1141,6 +1147,10 @@ struct MarkPlan {
 
 fn mark_plan(repo: &Repo) -> Result<MarkPlan, CliError> {
     let state = WcState::load(repo)?;
+    mark_plan_with_state(repo, &state)
+}
+
+fn mark_plan_with_state(repo: &Repo, state: &WcState) -> Result<MarkPlan, CliError> {
     let wanted: BTreeSet<Vec<u8>> = state
         .records
         .iter()

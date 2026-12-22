@@ -473,6 +473,17 @@ pub fn retry_pending_report(
     idx: &mut OpIndex,
     signer: &Signer,
 ) -> Result<CheckoutReport, CliError> {
+    retry_pending_with_state(repo, idx, signer).map(|(report, _)| report)
+}
+
+/// [`retry_pending_report`], also returning the effective [`WcState`] so the
+/// caller can pass it to the following scan without decoding `.sor/wc-state`
+/// a second time.
+pub(crate) fn retry_pending_with_state(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+) -> Result<(CheckoutReport, WcState), CliError> {
     let old = WcState::load(repo)?;
     let mut pending_removals: Vec<(Vec<u8>, ObjectId)> = Vec::new();
     let mut pending_writes: Vec<(Vec<u8>, Entry, ObjectId)> = Vec::new();
@@ -485,10 +496,10 @@ pub fn retry_pending_report(
         }
     }
     let Some(view) = idx.current_view().cloned() else {
-        return Ok(CheckoutReport::default());
+        return Ok((CheckoutReport::default(), old));
     };
     if pending_removals.is_empty() && pending_writes.is_empty() {
-        return Ok(CheckoutReport::default());
+        return Ok((CheckoutReport::default(), old));
     }
     pending_removals.sort_by(|a, b| depth(&b.0).cmp(&depth(&a.0)).then_with(|| b.0.cmp(&a.0)));
     pending_writes.sort_by(|a, b| depth(&a.0).cmp(&depth(&b.0)).then_with(|| a.0.cmp(&b.0)));
@@ -591,7 +602,7 @@ pub fn retry_pending_report(
     }
 
     ctx.next.save(repo)?;
-    Ok(ctx.report)
+    Ok((ctx.report, ctx.next))
 }
 
 /// The Tree of the Working_Copy_Change in the View `view`.

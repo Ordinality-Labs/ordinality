@@ -154,8 +154,20 @@ pub fn snapshot_with(
     signer: &Signer,
     include: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
-    let scan = scan_revision_with_preserved(repo, idx, include, &[])?;
-    record_scan(repo, idx, signer, scan)
+    snapshot_with_state(repo, idx, signer, include, None).map(|(report, _)| report)
+}
+
+/// [`snapshot_with`] that reuses a pre-loaded `old_state` when available and
+/// returns both the [`SnapshotReport`] and the effective [`WcState`].
+pub(crate) fn snapshot_with_state(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    include: &[Vec<u8>],
+    old_state: Option<WcState>,
+) -> Result<(SnapshotReport, WcState), CliError> {
+    let scan = scan_revision_with_preserved_and_state(repo, idx, include, &[], old_state)?;
+    record_scan_with_state(repo, idx, signer, scan)
 }
 
 /// [`snapshot_with`] that preserves the existing `EntryKind::Conflict` entries
@@ -168,21 +180,33 @@ pub fn snapshot_preserving_conflicts(
     signer: &Signer,
     preserve_conflicts: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
-    let scan = scan_revision_with_preserved(repo, idx, &[], preserve_conflicts)?;
+    let scan = scan_revision_with_preserved_and_state(repo, idx, &[], preserve_conflicts, None)?;
     record_scan(repo, idx, signer, scan)
 }
 
 /// Commits a [`RevisionScan`]: records `op_type::SNAPSHOT` when the working
-/// copy changed, saves `WC_State`, and returns the resulting [`SnapshotReport`].
+/// copy changed, saves `WC_State` when `state_dirty` is true, and returns the
+/// resulting [`SnapshotReport`].
 pub fn record_scan(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
     scan: RevisionScan,
 ) -> Result<SnapshotReport, CliError> {
+    record_scan_with_state(repo, idx, signer, scan).map(|(report, _)| report)
+}
+
+/// [`record_scan`], also returning the effective [`WcState`].
+pub(crate) fn record_scan_with_state(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    scan: RevisionScan,
+) -> Result<(SnapshotReport, WcState), CliError> {
     let RevisionScan {
         changed,
         state,
+        state_dirty,
         mut report,
     } = scan;
     if let Some((view, rev)) = changed {
@@ -196,8 +220,10 @@ pub fn record_scan(
             None,
         )?);
     }
-    state.save(repo)?;
-    Ok(report)
+    if state_dirty {
+        state.save(repo)?;
+    }
+    Ok((report, state))
 }
 
 /// What [`scan_revision`] found, before any Operation is recorded.
@@ -206,10 +232,16 @@ pub struct RevisionScan {
     /// When the Working_Copy's Tree differs: the new View and the new
     /// Revision it names, both already stored and flushed.
     pub changed: Option<(View, ObjectId)>,
-    /// The new WC_State, not yet saved. Save it only after the Operation
-    /// naming the Revision is appended: until then it describes files the
-    /// Operation_Log doesn't hold, and Checkout would replace them unrescued.
+    /// The effective WC_State, not yet saved when `state_dirty` is true. Save
+    /// it only after the Operation naming the Revision is appended: until then
+    /// it describes files the Operation_Log doesn't hold, and Checkout would
+    /// replace them unrescued.
     pub state: WcState,
+    /// Whether `state` must be written to `.sor/wc-state` by [`record_scan`].
+    /// False only when the tree did not change, `old_state.written_ms != 0`,
+    /// the record map is identical, and no on-disk record fell within
+    /// `FAST_PATH_MARGIN_NS`.
+    pub state_dirty: bool,
     /// Warnings and too-large files; `op` is `None`.
     pub report: SnapshotReport,
 }
@@ -283,14 +315,15 @@ pub fn scan_revision(
     idx: &OpIndex,
     include: &[Vec<u8>],
 ) -> Result<RevisionScan, CliError> {
-    scan_revision_with_preserved(repo, idx, include, &[])
+    scan_revision_with_preserved_and_state(repo, idx, include, &[], None)
 }
 
-fn scan_revision_with_preserved(
+fn scan_revision_with_preserved_and_state(
     repo: &Repo,
     idx: &OpIndex,
     include: &[Vec<u8>],
     preserve_conflicts: &[Vec<u8>],
+    old_state: Option<WcState>,
 ) -> Result<RevisionScan, CliError> {
     let batch = repo.store().batch();
     let scan = scan_revision_with_store_and_preserved(
@@ -300,6 +333,7 @@ fn scan_revision_with_preserved(
         preserve_conflicts,
         &batch,
         None,
+        old_state,
     )?;
     batch.finish()?;
     Ok(scan)
@@ -327,7 +361,7 @@ pub(crate) fn scan_revision_with_store_at(
     scan_store: &dyn ObjectStore,
     change_time: Option<u64>,
 ) -> Result<RevisionScan, CliError> {
-    scan_revision_with_store_and_preserved(repo, idx, include, &[], scan_store, change_time)
+    scan_revision_with_store_and_preserved(repo, idx, include, &[], scan_store, change_time, None)
 }
 
 fn scan_revision_with_store_and_preserved(
@@ -337,6 +371,7 @@ fn scan_revision_with_store_and_preserved(
     preserve_conflicts: &[Vec<u8>],
     scan_store: &dyn ObjectStore,
     change_time: Option<u64>,
+    cached_old_state: Option<WcState>,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
     let store = repo.store();
@@ -360,7 +395,10 @@ fn scan_revision_with_store_and_preserved(
         Some(&mut opaque),
         EmptyDirs::Keep,
     )?;
-    let old_state = WcState::load(repo)?;
+    let old_state = match cached_old_state {
+        Some(state) => state,
+        None => WcState::load(repo)?,
+    };
 
     let resolved_include: Vec<Vec<u8>> = if repo.config().case_insensitive {
         include
@@ -446,9 +484,19 @@ fn scan_revision_with_store_and_preserved(
             }
         }
     }
+    let old_has_racy = old_state
+        .records
+        .values()
+        .any(|rec| rec.mtime_ns != 0 && !old_state.is_fresh(rec, rec.size, rec.mtime_ns));
+    let state_dirty = changed.is_some()
+        || old_state.written_ms == 0
+        || new_state.records != old_state.records
+        || old_has_racy;
+    let state = if state_dirty { new_state } else { old_state };
     Ok(RevisionScan {
         changed,
-        state: new_state,
+        state,
+        state_dirty,
         report,
     })
 }
@@ -2807,5 +2855,82 @@ mod tests {
                 .iter()
                 .any(|w| matches!(w, Warning::Unreadable { .. })));
         }
+    }
+
+    #[test]
+    fn clean_non_racy_record_scan_skips_rewriting_wc_state() {
+        let mut f = setup();
+        write(&f, "a.txt", b"hello");
+        snap(&mut f);
+
+        let file_meta = fs::metadata(root(&f).join("a.txt")).unwrap();
+        let file_mtime_ms = mtime_ns(&file_meta) / 1_000_000;
+        // Make wc-state clearly past the 2-second FAST_PATH_MARGIN_NS window.
+        let mut s = state(&f);
+        s.written_ms = file_mtime_ms + 10_000;
+        s.save(&f.repo).unwrap();
+
+        let state_path = crate::wc::state::path(&f.repo);
+        let before_meta = fs::metadata(&state_path).unwrap();
+        let before_mtime = before_meta.modified().unwrap();
+        #[cfg(unix)]
+        let before_ino = {
+            use std::os::unix::fs::MetadataExt;
+            before_meta.ino()
+        };
+
+        let scan = scan_revision(&f.repo, &f.idx, &[]).unwrap();
+        assert!(scan.changed.is_none());
+        assert!(
+            !scan.state_dirty,
+            "clean non-racy scan must not dirty state"
+        );
+        let report = record_scan(&f.repo, &mut f.idx, &f.device, scan).unwrap();
+        assert!(report.op.is_none());
+
+        let after_meta = fs::metadata(&state_path).unwrap();
+        assert_eq!(after_meta.modified().unwrap(), before_mtime);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(
+                after_meta.ino(),
+                before_ino,
+                "clean non-racy record_scan must not rewrite wc-state"
+            );
+        }
+        assert_eq!(state(&f).written_ms, file_mtime_ms + 10_000);
+    }
+
+    #[test]
+    fn clean_racy_scan_rewrites_wc_state_with_updated_written_ms() {
+        let mut f = setup();
+        write(&f, "a.txt", b"hello");
+        snap(&mut f);
+
+        let file_meta = fs::metadata(root(&f).join("a.txt")).unwrap();
+        let file_mtime_ms = mtime_ns(&file_meta) / 1_000_000;
+        // Place written_ms inside the 2-second FAST_PATH_MARGIN_NS window
+        // (non-zero, and earlier than SystemClock.now()).
+        let racy_written_ms = file_mtime_ms.saturating_sub(500).max(1);
+        let mut s = state(&f);
+        s.written_ms = racy_written_ms;
+        s.save(&f.repo).unwrap();
+
+        let scan = scan_revision(&f.repo, &f.idx, &[]).unwrap();
+        assert!(scan.changed.is_none());
+        assert!(
+            scan.state_dirty,
+            "racy record inside FAST_PATH_MARGIN_NS must mark state_dirty"
+        );
+        let report = record_scan(&f.repo, &mut f.idx, &f.device, scan).unwrap();
+        assert!(report.op.is_none());
+
+        let after = state(&f);
+        assert!(
+            after.written_ms > racy_written_ms,
+            "expected written_ms to advance past {racy_written_ms}, got {}",
+            after.written_ms
+        );
     }
 }
