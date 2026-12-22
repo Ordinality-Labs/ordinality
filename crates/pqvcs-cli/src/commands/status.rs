@@ -11,7 +11,7 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Conflict, EntryKind, Tree, View};
+use pqvcs_kernel::history::{EntryKind, MultiConflict, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
@@ -123,6 +123,9 @@ struct ConflictItem {
     path: Vec<u8>,
     kind: &'static str,
     origin: Option<&'static str>,
+    is_multi_sided: bool,
+    sides_count: usize,
+    bases_count: usize,
     current_label: &'static str,
     base_label: &'static str,
     other_label: &'static str,
@@ -226,14 +229,17 @@ fn collect_status(
         .iter()
         .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
     {
-        let conflict =
-            Conflict::decode(&repo.store().get(&entry.target)?).map_err(KernelError::from)?;
-        let summary = conflict::summarize(repo.store(), &conflict)?;
+        let conflict = MultiConflict::decode_any(&repo.store().get(&entry.target)?)
+            .map_err(KernelError::from)?;
+        let summary = conflict::summarize_multi(repo.store(), &conflict)?;
         let (current_label, base_label, other_label) = conflict::side_labels(summary.origin);
         conflicts.push(ConflictItem {
             path: path.clone(),
             kind: summary.kind.as_str(),
             origin: conflict::origin_label(summary.origin),
+            is_multi_sided: summary.is_multi_sided(),
+            sides_count: summary.adds.len(),
+            bases_count: summary.bases.len(),
             current_label,
             base_label,
             other_label,
@@ -330,19 +336,31 @@ fn render_status_text(status: &StatusReport) -> String {
                 Some(origin) => format!("{}, {origin}", item.kind),
                 None => item.kind.to_owned(),
             };
-            line(
-                &mut out,
-                &format!(
-                    "  {} ({kind_desc}; {}: {}, {}: {}, {}: {})",
-                    escape(&item.path),
-                    item.current_label,
-                    item.current_kind,
-                    item.base_label,
-                    item.base_kind,
-                    item.other_label,
-                    item.other_kind,
-                ),
-            );
+            if item.is_multi_sided {
+                line(
+                    &mut out,
+                    &format!(
+                        "  {} ({kind_desc}; {} sides, {} bases)",
+                        escape(&item.path),
+                        item.sides_count,
+                        item.bases_count,
+                    ),
+                );
+            } else {
+                line(
+                    &mut out,
+                    &format!(
+                        "  {} ({kind_desc}; {}: {}, {}: {}, {}: {})",
+                        escape(&item.path),
+                        item.current_label,
+                        item.current_kind,
+                        item.base_label,
+                        item.base_kind,
+                        item.other_label,
+                        item.other_kind,
+                    ),
+                );
+            }
         }
         line(
             &mut out,
@@ -494,6 +512,7 @@ fn observe_git(
     if !colocate::is_colocated(repo) {
         return Ok(None);
     }
+    colocate::validate_dot_git(repo.root())?;
     let git = match bridge.take_git() {
         Some(git) => git,
         None => match Git::find(repo.root()) {

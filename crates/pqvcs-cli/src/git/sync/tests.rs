@@ -2433,3 +2433,146 @@ fn index_rescue_smudges_using_staged_gitattributes_instead_of_working_tree() {
         "rescued notes.txt must be smudged with staged ident attributes via AttributeScratch"
     );
 }
+
+#[test]
+fn head_matches_plan_detects_concurrent_head_changes_without_scanning_unrelated_branches() {
+    let mut scratch = Scratch::new();
+    scratch.save_file(1, b"a.txt", b"one\n");
+    scratch.export().unwrap();
+    let main_tip = String::from_utf8(scratch.git(&["rev-parse", "refs/heads/main"])).unwrap();
+    let main_tip_id =
+        pqvcs_kernel::git::GitId::new(ObjectFormat::Sha1, &hex::decode(main_tip.trim()).unwrap())
+            .unwrap();
+    scratch.git(&["branch", "other", main_tip.trim()]);
+    scratch.git(&["branch", "unrelated", main_tip.trim()]);
+
+    let git = Git::find(scratch.fixture.repo.root()).unwrap();
+    let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
+    let planned_main = HeadState::Attached(b"refs/heads/main".to_vec());
+
+    // Matching attached HEAD.
+    assert!(
+        head_matches_plan(&git, &cfg, &planned_main, Some(&main_tip_id)).unwrap(),
+        "attached main at expected tip must match"
+    );
+
+    // Concurrent branch-tip change on main.
+    let moved_commit = String::from_utf8(scratch.git(&[
+        "commit-tree",
+        &format!("{}^{{tree}}", main_tip.trim()),
+        "-p",
+        main_tip.trim(),
+        "-m",
+        "concurrent move",
+    ]))
+    .unwrap();
+    let moved_hex = moved_commit.trim();
+    scratch.git(&["update-ref", "refs/heads/main", moved_hex]);
+    assert!(
+        !head_matches_plan(&git, &cfg, &planned_main, Some(&main_tip_id)).unwrap(),
+        "branch tip movement must be detected"
+    );
+
+    // Concurrent detachment to a different commit.
+    scratch.git(&["checkout", "-q", "--detach", moved_hex]);
+    assert!(
+        !head_matches_plan(&git, &cfg, &planned_main, Some(&main_tip_id)).unwrap(),
+        "detachment to another commit must be detected"
+    );
+
+    // Concurrent attachment to a different branch at a different commit.
+    scratch.git(&["update-ref", "refs/heads/other", moved_hex]);
+    scratch.git(&["checkout", "-q", "other"]);
+    assert!(
+        !head_matches_plan(&git, &cfg, &planned_main, Some(&main_tip_id)).unwrap(),
+        "attachment to another branch at different tip must be detected"
+    );
+
+    // Unborn branch target mismatch when HEAD moves to another unborn branch.
+    let planned_unborn = HeadState::Unborn(b"refs/heads/unborn-a".to_vec());
+    scratch.git(&["symbolic-ref", "HEAD", "refs/heads/unborn-a"]);
+    assert!(
+        head_matches_plan(&git, &cfg, &planned_unborn, None).unwrap(),
+        "matching unborn HEAD must match"
+    );
+    scratch.git(&["symbolic-ref", "HEAD", "refs/heads/unborn-b"]);
+    assert!(
+        !head_matches_plan(&git, &cfg, &planned_unborn, None).unwrap(),
+        "different unborn HEAD must not match"
+    );
+
+    // On Unix, also verify zero full `for-each-ref` scans occur on Files and Reftable.
+    #[cfg(unix)]
+    {
+        scratch.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+        let real_exe = git.exe().display().to_string();
+        let log_path = scratch.fixture.repo.dir().join("head-check-calls.log");
+        let unix_script = format!(
+            "#!/bin/sh\n\
+             echo \"$@\" >> \"{}\"\n\
+             exec \"{}\" \"$@\"\n",
+            log_path.display(),
+            real_exe
+        );
+        let wrapper = fake_git(
+            scratch.fixture.repo.dir(),
+            "git-head-check-wrap",
+            &unix_script,
+            "@echo off\r\n",
+        );
+        let mut env = EnvGuard::new();
+        env.set("ORD_GIT", &wrapper);
+        let wrapped = Git::find(scratch.fixture.repo.root()).unwrap();
+        let _ = fs::write(&log_path, "");
+        let moved_id =
+            pqvcs_kernel::git::GitId::new(ObjectFormat::Sha1, &hex::decode(moved_hex).unwrap())
+                .unwrap();
+        assert!(head_matches_plan(&wrapped, &cfg, &planned_main, Some(&moved_id)).unwrap());
+        let logged = fs::read_to_string(&log_path).unwrap();
+        assert!(
+            logged.trim().is_empty(),
+            "Files backend loose HEAD check should spawn zero git subprocesses, got:\n{logged}"
+        );
+    }
+}
+
+#[test]
+fn filter_updates_defers_all_branch_refs_during_git_operation_even_when_detached() {
+    let old_id = GitId::new(pqvcs_kernel::git::ObjectFormat::Sha1, &[0x11; 20]).unwrap();
+    let new_id = GitId::new(pqvcs_kernel::git::ObjectFormat::Sha1, &[0x22; 20]).unwrap();
+    let make_update = |name: &[u8]| RefUpdate {
+        name: name.to_vec(),
+        old: Some(old_id.clone()),
+        new: Some(new_id.clone()),
+    };
+
+    // Detached HEAD during a rebase: every refs/heads/* update is deferred.
+    let planned = vec![
+        make_update(b"refs/heads/main"),
+        make_update(b"refs/heads/topic"),
+        make_update(b"refs/tags/v1"),
+    ];
+    let (kept, deferred) = filter_updates(planned, Some("rebase"), None);
+    assert!(deferred);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].name, b"refs/tags/v1");
+
+    // Attached HEAD during a merge: both the attached branch and other
+    // refs/heads/* branches are deferred.
+    let planned = vec![
+        make_update(b"refs/heads/main"),
+        make_update(b"refs/heads/topic"),
+    ];
+    let (kept, deferred) = filter_updates(planned, Some("merge"), Some(b"refs/heads/topic"));
+    assert!(deferred);
+    assert!(kept.is_empty());
+
+    // No active Git operation: all updates are kept and deferred is false.
+    let planned = vec![
+        make_update(b"refs/heads/main"),
+        make_update(b"refs/heads/topic"),
+    ];
+    let (kept, deferred) = filter_updates(planned, None, None);
+    assert!(!deferred);
+    assert_eq!(kept.len(), 2);
+}

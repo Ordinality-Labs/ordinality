@@ -72,6 +72,9 @@ pub struct Config {
     pub normalization: Normalization,
     /// The size above which new untracked files are skipped; 0 means no limit.
     pub max_new_file_size: u64,
+    /// Optional default merge tool preset (`vimdiff`, `meld`, `kdiff3`, `code`,
+    /// `smerge`, `opendiff`, `custom`, or `env`).
+    pub mergetool: Option<String>,
     /// Optional shell command executed before `ord save` snapshots and records.
     pub pre_save_hook: Option<String>,
     /// Whether colocated repositories also execute their Git `pre-commit` hook
@@ -97,6 +100,11 @@ impl Config {
             self.normalization.as_str(),
             self.max_new_file_size,
         );
+        if let Some(mergetool) = &self.mergetool {
+            rendered.push_str("mergetool = ");
+            rendered.push_str(mergetool);
+            rendered.push('\n');
+        }
         if let Some(command) = &self.pre_save_hook {
             rendered.push_str("pre_save_hook = ");
             rendered.push_str(command);
@@ -135,6 +143,7 @@ impl Config {
         let mut case_insensitive = None;
         let mut normalization = None;
         let mut max_new_file_size = None;
+        let mut mergetool = None;
         let mut pre_save_hook = None;
         let mut git_pre_commit_hook = None;
         for line in body.split('\n') {
@@ -173,6 +182,13 @@ impl Config {
                 "max_new_file_size" => max_new_file_size
                     .replace(parse_size(value).ok_or_else(invalid)?)
                     .is_some(),
+                "mergetool" => mergetool
+                    .replace(
+                        crate::commands::mergetool::is_valid_tool_selector(value)
+                            .then(|| value.to_owned())
+                            .ok_or_else(invalid)?,
+                    )
+                    .is_some(),
                 "pre_save_hook" => pre_save_hook
                     .replace(parse_hook_command(value).ok_or_else(invalid)?)
                     .is_some(),
@@ -194,6 +210,7 @@ impl Config {
             case_insensitive: case_insensitive.ok_or_else(|| missing("case_insensitive"))?,
             normalization: normalization.unwrap_or_default(),
             max_new_file_size: max_new_file_size.ok_or_else(|| missing("max_new_file_size"))?,
+            mergetool,
             pre_save_hook,
             git_pre_commit_hook: git_pre_commit_hook.unwrap_or(false),
         })
@@ -944,7 +961,7 @@ impl<S: PartialEq> LazyAdminCache<S> {
         owner: &S,
         user: &S,
         get_administrators: impl FnOnce() -> io::Result<S>,
-        get_admin_member: impl FnOnce() -> io::Result<bool>,
+        get_admin_member: impl FnOnce(&S) -> io::Result<bool>,
     ) -> io::Result<bool> {
         if owner == user {
             return Ok(true);
@@ -959,7 +976,7 @@ impl<S: PartialEq> LazyAdminCache<S> {
         }
         let mut queried = None;
         let trusted = owner_is_trusted(false, is_admin, || {
-            let member = get_admin_member()?;
+            let member = get_admin_member(administrators)?;
             queried = Some(member);
             Ok(member)
         })?;
@@ -975,7 +992,7 @@ fn builtin_administrators_sid() -> io::Result<crate::windows_owner::Sid> {
     crate::windows_owner::builtin_administrators_sid()
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn current_token_is_admin_member() -> io::Result<bool> {
     crate::windows_owner::current_token_is_admin_member()
 }
@@ -1024,7 +1041,7 @@ impl WindowsOwnerChecker {
                 &owner,
                 &self.user,
                 builtin_administrators_sid,
-                current_token_is_admin_member,
+                crate::windows_owner::current_token_is_member_of,
             )
             .map_err(|e| io_err(path, e))?;
         if !trusted {
@@ -1181,6 +1198,7 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
         case_insensitive: case_probe(temp)?,
         normalization: normalization_probe(temp)?,
         max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+        mergetool: None,
         pre_save_hook: None,
         git_pre_commit_hook: false,
     };

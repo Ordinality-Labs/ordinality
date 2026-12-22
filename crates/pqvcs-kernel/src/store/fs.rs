@@ -22,7 +22,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use super::{verified, ObjectStore};
+use super::pack::{self, PackSummary};
+use super::{try_map_parallel, verified, ObjectStore};
 use crate::atomic_rename;
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
@@ -30,7 +31,7 @@ use crate::object::check_object;
 use crate::regular_file;
 
 // Store chunks are at most 16 MiB; metadata can describe much larger trees.
-const MAX_OBJECT_LEN: u64 = 256 << 20;
+pub(super) const MAX_OBJECT_LEN: u64 = 256 << 20;
 
 fn object_too_large() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB")
@@ -79,6 +80,15 @@ const TEMP_PREFIX: &str = ".tmp-";
 /// Distinguishes temporary files made by one process.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Counts of files and bytes removed by a filesystem maintenance operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CleanupStats {
+    /// Number of files removed.
+    pub files_removed: u64,
+    /// Total bytes of the removed files.
+    pub bytes_removed: u64,
+}
+
 /// An object store in a directory tree. IDs are computed with the store's hash algorithm.
 #[derive(Debug, Clone)]
 pub struct FsStore {
@@ -102,7 +112,12 @@ impl FsStore {
         self.alg
     }
 
-    /// The file that holds object `id`.
+    /// The directory that holds draft packfiles and their sorted indexes.
+    pub fn packs_dir(&self) -> PathBuf {
+        self.root.join("objects").join("packs")
+    }
+
+    /// The file that holds loose object `id`.
     pub fn object_path(&self, id: &ObjectId) -> PathBuf {
         let hex = hex::encode(id.digest());
         // Digests are at least 48 bytes, so the split always succeeds.
@@ -112,6 +127,185 @@ impl FsStore {
             .join(id.alg().name())
             .join(dir)
             .join(file)
+    }
+
+    /// Returns whether `id` is stored in any published packfile.
+    pub fn pack_contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        pack::contains_in_packs(&self.packs_dir(), id)
+    }
+
+    /// Lists all loose objects currently stored under `<root>/objects/<alg>/`,
+    /// returning each `(ObjectId, file_size_bytes)` in deterministic order.
+    pub fn list_loose_objects(&self) -> Result<Vec<(ObjectId, u64)>, KernelError> {
+        let mut out = Vec::new();
+        for alg in HashAlgorithm::ALL {
+            let alg_dir = self.root.join("objects").join(alg.name());
+            let shards = match fs::read_dir(&alg_dir) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            for shard in shards {
+                let shard = shard?;
+                let shard_name = shard.file_name();
+                let Some(prefix) = shard_name.to_str() else {
+                    continue;
+                };
+                if prefix.len() != 2
+                    || !prefix
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    || !shard.file_type()?.is_dir()
+                {
+                    continue;
+                }
+                for entry in fs::read_dir(shard.path())? {
+                    let entry = entry?;
+                    let name = entry.file_name();
+                    let Some(rest) = name.to_str() else {
+                        continue;
+                    };
+                    if rest.starts_with(TEMP_PREFIX) || !entry.file_type()?.is_file() {
+                        continue;
+                    }
+                    let full_hex = format!("{prefix}{rest}");
+                    if full_hex.len() != alg.len().saturating_mul(2)
+                        || !full_hex
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    {
+                        continue;
+                    }
+                    let Ok(digest) = hex::decode(&full_hex) else {
+                        continue;
+                    };
+                    if let Ok(id) = ObjectId::from_digest(alg, &digest) {
+                        let len = entry.metadata()?.len();
+                        out.push((id, len));
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.digest().cmp(b.0.digest()));
+        Ok(out)
+    }
+
+    /// Lists orphaned `.tmp-*` staging files under `<root>/objects/` and
+    /// unpublished `.pack` files lacking a sibling `.idx` under `objects/packs/`.
+    pub fn list_temp_files(&self) -> Result<Vec<(PathBuf, u64)>, KernelError> {
+        let mut out = Vec::new();
+        for alg in HashAlgorithm::ALL {
+            let alg_dir = self.root.join("objects").join(alg.name());
+            let shards = match fs::read_dir(&alg_dir) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            for shard in shards {
+                let shard = shard?;
+                if !shard.file_type()?.is_dir() {
+                    continue;
+                }
+                for entry in fs::read_dir(shard.path())? {
+                    let entry = entry?;
+                    if entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|n| n.starts_with(TEMP_PREFIX))
+                        && entry.file_type()?.is_file()
+                    {
+                        out.push((entry.path(), entry.metadata()?.len()));
+                    }
+                }
+            }
+        }
+
+        let packs_dir = self.packs_dir();
+        if let Ok(entries) = fs::read_dir(&packs_dir) {
+            for entry in entries {
+                let entry = entry?;
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with(TEMP_PREFIX))
+                    && entry.file_type()?.is_file()
+                {
+                    out.push((entry.path(), entry.metadata()?.len()));
+                }
+            }
+        }
+        out.extend(pack::list_orphaned_packs(&packs_dir)?);
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
+    }
+
+    /// Packs the specified objects into a new compressed packfile and sorted
+    /// index under `objects/packs/`, publishing both atomically with fsync.
+    ///
+    /// Each object is read and verified against its [`ObjectId`] before being
+    /// written to the packfile. Loose files are NOT deleted by this method;
+    /// callers may unlink superseded loose copies via [`remove_loose_objects`](Self::remove_loose_objects)
+    /// only after this method returns `Ok`.
+    pub fn pack_objects(&self, ids: &[ObjectId]) -> Result<PackSummary, KernelError> {
+        let mut loaded = Vec::with_capacity(ids.len());
+        for id in ids {
+            let bytes = self.get(id)?;
+            loaded.push((id.clone(), bytes));
+        }
+        pack::write_pack(&self.packs_dir(), self.alg, loaded)
+    }
+
+    /// Removes the loose object files for `ids` and prunes any shard
+    /// directories that become empty.
+    ///
+    /// Callers must ensure that every reachable object in `ids` has already
+    /// been durably published in a packfile before calling this method.
+    pub fn remove_loose_objects(&self, ids: &[ObjectId]) -> Result<CleanupStats, KernelError> {
+        let mut stats = CleanupStats::default();
+        let mut touched_dirs = HashSet::new();
+        for id in ids {
+            let path = self.object_path(id);
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let len = meta.len();
+            fs::remove_file(&path)?;
+            stats.files_removed = stats.files_removed.saturating_add(1);
+            stats.bytes_removed = stats.bytes_removed.saturating_add(len);
+            if let Some(parent) = path.parent() {
+                touched_dirs.insert(parent.to_path_buf());
+            }
+        }
+        for dir in touched_dirs {
+            let _ = fs::remove_dir(&dir);
+        }
+        Ok(stats)
+    }
+
+    /// Removes the given regular files (such as stale `.tmp-*` staging files or
+    /// orphaned `.pack` files), returning counts of removed files and bytes.
+    pub fn remove_files(&self, paths: &[PathBuf]) -> Result<CleanupStats, KernelError> {
+        let mut stats = CleanupStats::default();
+        for path in paths {
+            let meta = match fs::symlink_metadata(path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let len = meta.len();
+            fs::remove_file(path)?;
+            stats.files_removed = stats.files_removed.saturating_add(1);
+            stats.bytes_removed = stats.bytes_removed.saturating_add(len);
+        }
+        Ok(stats)
     }
 
     /// Starts a write batch that defers directory flushes until
@@ -296,14 +490,14 @@ mod batch_get_hook {
     }
 }
 
-impl ObjectStore for FsStoreBatch<'_> {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        check_object_len(u64::try_from(encoded.len()).map_err(|_| object_too_large())?)?;
-        check_object(encoded)?;
-        let id = ObjectId::of_encoded(self.store.alg, encoded);
-        let target = self.store.object_path(&id);
-
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+impl FsStoreBatch<'_> {
+    fn stage_prepared(
+        &self,
+        state: &mut BatchState,
+        id: ObjectId,
+        target: PathBuf,
+        encoded: &[u8],
+    ) -> Result<ObjectId, KernelError> {
         if state.staged_paths.contains_key(&id) {
             return Ok(id);
         }
@@ -325,6 +519,9 @@ impl ObjectStore for FsStoreBatch<'_> {
             existed
         };
         if dir_existed && target.try_exists()? {
+            return Ok(id);
+        }
+        if self.store.pack_contains(&id)? {
             return Ok(id);
         }
 
@@ -351,10 +548,40 @@ impl ObjectStore for FsStoreBatch<'_> {
                 file,
             });
             if state.staged.len() >= BATCH_CHUNK_SIZE {
-                flush_staged(&mut state)?;
+                flush_staged(state)?;
             }
         }
         Ok(id)
+    }
+
+    fn read_staged_or_store(
+        &self,
+        id: &ObjectId,
+        staged_path: Option<&Path>,
+    ) -> Result<Vec<u8>, KernelError> {
+        if let Some(temp) = staged_path {
+            #[cfg(test)]
+            batch_get_hook::run();
+            let bytes = match read_object(temp) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return self.store.get(id),
+                Err(e) => return Err(e.into()),
+            };
+            return verified(id, bytes);
+        }
+        self.store.get(id)
+    }
+}
+
+impl ObjectStore for FsStoreBatch<'_> {
+    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+        check_object_len(u64::try_from(encoded.len()).map_err(|_| object_too_large())?)?;
+        check_object(encoded)?;
+        let id = ObjectId::of_encoded(self.store.alg, encoded);
+        let target = self.store.object_path(&id);
+
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.stage_prepared(&mut state, id, target, encoded)
     }
 
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
@@ -365,17 +592,7 @@ impl ObjectStore for FsStoreBatch<'_> {
             .staged_paths
             .get(id)
             .cloned();
-        if let Some(temp) = staged_path {
-            #[cfg(test)]
-            batch_get_hook::run();
-            let bytes = match read_object(&temp) {
-                Ok(bytes) => bytes,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return self.store.get(id),
-                Err(e) => return Err(e.into()),
-            };
-            return verified(id, bytes);
-        }
-        self.store.get(id)
+        self.read_staged_or_store(id, staged_path.as_deref())
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
@@ -389,6 +606,45 @@ impl ObjectStore for FsStoreBatch<'_> {
             return Ok(true);
         }
         self.store.contains(id)
+    }
+
+    fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+        match encoded {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.put(single)?]),
+            _ => {}
+        }
+        let prepared = try_map_parallel(encoded, |bytes| {
+            check_object_len(u64::try_from(bytes.len()).map_err(|_| object_too_large())?)?;
+            check_object(bytes)?;
+            let id = ObjectId::of_encoded(self.store.alg, bytes);
+            let target = self.store.object_path(&id);
+            Ok((id, target))
+        })?;
+
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ids = Vec::with_capacity(prepared.len());
+        for ((id, target), bytes) in prepared.into_iter().zip(encoded.iter()) {
+            ids.push(self.stage_prepared(&mut state, id, target, bytes)?);
+        }
+        Ok(ids)
+    }
+
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        match ids {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.get(single)?]),
+            _ => {}
+        }
+        let lookups: Vec<(&ObjectId, Option<PathBuf>)> = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            ids.iter()
+                .map(|id| (*id, state.staged_paths.get(*id).cloned()))
+                .collect()
+        };
+        try_map_parallel(&lookups, |(id, staged_path)| {
+            self.read_staged_or_store(id, staged_path.as_deref())
+        })
     }
 }
 
@@ -580,7 +836,7 @@ fn sync_dirs(_dirs: &[PathBuf]) -> io::Result<()> {
 }
 
 /// Creates a new, uniquely named temporary file in `dir`.
-fn create_temp(dir: &Path) -> io::Result<(PathBuf, File)> {
+pub(super) fn create_temp(dir: &Path) -> io::Result<(PathBuf, File)> {
     create_temp_with(dir, |path| {
         OpenOptions::new().write(true).create_new(true).open(path)
     })
@@ -665,7 +921,7 @@ fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
 /// each directory it creates so the new entry survives a power cut. A
 /// directory another process created first is synced the same way, since its
 /// entry may not be durable yet.
-fn create_dirs_durably(dir: &Path) -> io::Result<()> {
+pub(super) fn create_dirs_durably(dir: &Path) -> io::Result<()> {
     let missing: Vec<&Path> = dir
         .ancestors()
         .take_while(|d| !d.as_os_str().is_empty() && !d.is_dir())
@@ -690,7 +946,7 @@ fn create_dirs_durably(dir: &Path) -> io::Result<()> {
 
 /// Makes a new directory entry durable. Windows offers no portable way to
 /// fsync a directory, so there it does nothing.
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(super) fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(test)]
     synced::record(dir);
     #[cfg(unix)]
@@ -728,7 +984,7 @@ impl ObjectStore for FsStore {
         check_object(encoded)?;
         let id = ObjectId::of_encoded(self.alg, encoded);
         let path = self.object_path(&id);
-        if !path.try_exists()? {
+        if !path.try_exists()? && !self.pack_contains(&id)? {
             // Two writers racing on the same new object both rename identical
             // bytes into place, so the result is the same either way.
             write_atomically(&path, encoded)?;
@@ -739,13 +995,53 @@ impl ObjectStore for FsStore {
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
         match read_object(&self.object_path(id)) {
             Ok(bytes) => verified(id, bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(KernelError::NotFound(id.clone())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                match pack::get_from_packs(&self.packs_dir(), id)? {
+                    Some(bytes) => Ok(bytes),
+                    None => Err(KernelError::NotFound(id.clone())),
+                }
+            }
             Err(e) => Err(e.into()),
         }
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        Ok(self.object_path(id).try_exists()?)
+        if self.object_path(id).try_exists()? {
+            return Ok(true);
+        }
+        self.pack_contains(id)
+    }
+
+    fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+        match encoded {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.put(single)?]),
+            _ => {}
+        }
+        let prepared = try_map_parallel(encoded, |bytes| {
+            check_object_len(u64::try_from(bytes.len()).map_err(|_| object_too_large())?)?;
+            check_object(bytes)?;
+            let id = ObjectId::of_encoded(self.alg, bytes);
+            let path = self.object_path(&id);
+            Ok((id, path))
+        })?;
+        let mut ids = Vec::with_capacity(prepared.len());
+        for ((id, path), bytes) in prepared.into_iter().zip(encoded.iter()) {
+            if !path.try_exists()? && !self.pack_contains(&id)? {
+                write_atomically(&path, bytes)?;
+            }
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        match ids {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.get(single)?]),
+            _ => {}
+        }
+        try_map_parallel(ids, |id| self.get(id))
     }
 }
 

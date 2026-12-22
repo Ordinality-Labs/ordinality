@@ -446,6 +446,7 @@ try {
     # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
         Format = "static"
+        WildcardReexports = "static"
         FileSizeRatchet = "static"
         BuildFirewall = "static"
         ClippyDefault = "static"
@@ -503,7 +504,9 @@ try {
     $offlinePython = $null
     $offlineRunnerPath = $null
     $offlineRunnerPrefix = $null
-    if ($env:CI) {
+    # CI always sets the runner. Locally on Windows, set it too (when Python exists) so
+    # the M6 offline tests run against the same isolation backend instead of failing closed.
+    if ($env:CI -or ($IsWindows -and (Get-Command python -ErrorAction SilentlyContinue))) {
         $offlinePython = Resolve-PythonCommand "the M7 offline isolation runner"
         $offlineRunnerPath = Join-Path (Get-Location).Path "scripts\m7-offline.py"
         $offlineRunnerPrefix = $offlinePython + ' "' + $offlineRunnerPath + '" run'
@@ -929,6 +932,7 @@ try {
                 [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
             }
 
+            Invoke-BgStep (Join-Path $tmpDir "wildcard_reexports") { & $pyCmd scripts/check-wildcard-reexports.py }
             Invoke-BgStep (Join-Path $tmpDir "file_size_ratchet") { & $pyCmd scripts/check-file-size-ratchet.py }
             Invoke-BgStep (Join-Path $tmpDir "firewall") { & $fwBin . }
             Invoke-BgStep (Join-Path $tmpDir "m4") { & $pyCmd -m unittest discover -s docs/m4 -p test_standalone_format.py }
@@ -978,6 +982,7 @@ try {
         $bgExit = 0
         $bgSteps = @(
             @{ Name = "cargo fmt --check"; Prefix = (Join-Path $staticTmpDir "fmt") },
+            @{ Name = "wildcard re-export check"; Prefix = (Join-Path $staticTmpDir "wildcard_reexports") },
             @{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet") },
             @{ Name = "locked dependency qualification and build firewall"; Prefix = (Join-Path $staticTmpDir "firewall") },
             @{ Name = "standalone format publication conformance"; Prefix = (Join-Path $staticTmpDir "m4") },
@@ -1015,6 +1020,10 @@ try {
     if (Test-StepEnabled "Format") {
         $pythonCommand = Resolve-PythonCommand "the parallel rustfmt check"
         Step "cargo fmt --check" { & $pythonCommand scripts/check_fmt.py }
+    }
+    if (Test-StepEnabled "WildcardReexports") {
+        $pythonCommand = Resolve-PythonCommand "the wildcard re-export check"
+        Step "wildcard re-export check" { & $pythonCommand scripts/check-wildcard-reexports.py }
     }
     if (Test-StepEnabled "FileSizeRatchet") {
         $pythonCommand = Resolve-PythonCommand "the file-size ratchet check"
