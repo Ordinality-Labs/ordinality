@@ -649,7 +649,7 @@ fn verdict_in_list(
     has_slash: bool,
     is_dir: bool,
 ) -> Option<bool> {
-    let mut segs_buf = SegsBuf::new();
+    let mut segs_buf: Option<SegsBuf<'_>> = None;
     for p in list.iter().rev() {
         if !is_dir && p.dir_only {
             continue;
@@ -667,7 +667,7 @@ impl Pattern {
         rel: &'a [u8],
         basename: &[u8],
         has_slash: bool,
-        segs_buf: &mut SegsBuf<'a>,
+        segs_buf: &mut Option<SegsBuf<'a>>,
     ) -> bool {
         match &self.kind {
             PatternKind::Basename(m) => m.matches(basename),
@@ -703,7 +703,7 @@ impl Pattern {
                         return false;
                     }
                 }
-                let path_segs = segs_buf.get_or_init(rel);
+                let path_segs = segs_buf.get_or_insert_with(SegsBuf::new).get_or_init(rel);
                 star_match(
                     segs,
                     path_segs,
