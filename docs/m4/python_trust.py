@@ -186,7 +186,7 @@ class SubprocessPrimitiveBoundary(PrimitiveBoundary):
                         "-q",
                         "--locked",
                         "-p",
-                        "pqvcs-server-core",
+                        "pqvcs-server-sim",
                         "--example",
                         "aws_lc_primitive_boundary",
                     ]

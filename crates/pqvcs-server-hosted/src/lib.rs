@@ -41,6 +41,3 @@ pub mod stop_observation;
 pub mod stop_priority;
 pub mod strict_readiness;
 pub mod tombstones;
-
-#[cfg(test)]
-pub(crate) mod test_support;
