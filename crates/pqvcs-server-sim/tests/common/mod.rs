@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports, unused_macros)]
 
 use pqvcs_server_core::{
     AuthorityDomainId, AuthorityEra, CheckpointStatement, CompositeRootSecret, Digest48,
@@ -89,7 +89,6 @@ pub mod encoding;
 pub mod git_closure_privacy;
 pub mod helpers;
 pub mod hosted;
-pub mod m6_signed_proof;
 pub mod monitor_f3;
 pub mod operations;
 pub mod prepare;
