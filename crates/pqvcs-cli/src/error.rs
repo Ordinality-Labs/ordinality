@@ -136,6 +136,9 @@ pub enum CliError {
     /// `ord rebase`, `ord merge`, or `ord duplicate` failed.
     #[error("{0}")]
     Integrate(String),
+    /// Launching or reading the interactive description editor failed.
+    #[error("{0}")]
+    Editor(String),
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
@@ -285,6 +288,7 @@ impl CliError {
             Self::NotConflicted { .. } => "not_conflicted",
             Self::Resolve(_) => "resolve_error",
             Self::Integrate(_) => "integration_error",
+            Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",

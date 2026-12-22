@@ -71,7 +71,7 @@ const OBJECT_VERIFY_BATCH_SIZE: usize = 64;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SeenObject {
-    kind: Option<ObjectKind>,
+    pub(super) kind: Option<ObjectKind>,
     chunk_len: Option<u64>,
 }
 

@@ -287,13 +287,17 @@ mod tests {
             .env("PATH", env::var_os("PATH").unwrap());
         let out = ok(init);
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(
-            stdout,
-            concat!(
-                "initialized ord repository\n",
-                "git colocation: off (git unavailable)\n",
-                "next: ord status, ord save -m \"<message>\", ord verify\n",
-            )
+        assert!(
+            stdout.starts_with("initialized ord repository at "),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("git colocation: off (git unavailable)\n"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("next: ord status, ord save -m \"<message>\", ord verify\n"),
+            "{stdout}"
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(stderr.matches("git older than 2.34").count(), 1, "{stderr}");
@@ -313,13 +317,17 @@ mod tests {
         init.env("ORD_GIT", ord.dir().join("missing-git"));
         let out = ok(init);
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(
-            stdout,
-            concat!(
-                "initialized ord repository\n",
-                "git colocation: off (git unavailable)\n",
-                "next: ord status, ord save -m \"<message>\", ord verify\n",
-            )
+        assert!(
+            stdout.starts_with("initialized ord repository at "),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("git colocation: off (git unavailable)\n"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("next: ord status, ord save -m \"<message>\", ord verify\n"),
+            "{stdout}"
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(stderr.matches("git not found").count(), 1, "{stderr}");
@@ -725,5 +733,188 @@ mod tests {
             String::from_utf8_lossy(&noop_after.stdout),
             "Git sync: nothing changed.\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_commands_refuse_symlinked_dot_git_and_leave_foreign_repo_untouched() {
+        use std::os::unix::fs::symlink;
+
+        let sor = OrdHarness::new("runtime-symlink-dot-git");
+        ok(ord_command(&sor, &["init"]));
+        fs::write(sor.work().join("local.txt"), b"local\n").unwrap();
+        ok(ord_command(&sor, &["save", "-m", "initial"]));
+
+        // Set up a separate foreign Git repository with its own commit.
+        let foreign = OrdHarness::new("foreign-git-repo");
+        init_git(&foreign, "false");
+        fs::write(foreign.work().join("foreign.txt"), b"foreign\n").unwrap();
+        git_ok(&foreign, &["add", "foreign.txt"]);
+        git_ok(&foreign, &["commit", "-q", "-m", "foreign commit"]);
+        let foreign_head_before = git_ok(&foreign, &["rev-parse", "HEAD"]);
+        let foreign_refs_before = git_ok(&foreign, &["show-ref"]);
+
+        // Replace local .git with a symlink pointing to the foreign .git directory.
+        fs::remove_dir_all(sor.work().join(".git")).unwrap();
+        symlink(foreign.work().join(".git"), sor.work().join(".git")).unwrap();
+
+        fs::write(sor.work().join("local.txt"), b"mutated\n").unwrap();
+        for args in [
+            &["status"][..],
+            &["save", "-m", "should fail"][..],
+            &["git", "sync"][..],
+        ] {
+            let out = ord_command(&sor, args).output().unwrap();
+            assert!(
+                !out.status.success(),
+                "expected ord {args:?} to fail on symlinked .git; stdout={} stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains(".git is a symlink"),
+                "ord {args:?}: unexpected stderr: {stderr}"
+            );
+        }
+
+        // Foreign repository HEAD and refs must remain completely untouched.
+        let foreign_head_after = git_ok(&foreign, &["rev-parse", "HEAD"]);
+        let foreign_refs_after = git_ok(&foreign, &["show-ref"]);
+        assert_eq!(foreign_head_after, foreign_head_before);
+        assert_eq!(foreign_refs_after, foreign_refs_before);
+    }
+
+    #[test]
+    fn runtime_commands_refuse_gitfile_missing_dot_git_and_missing_git_config() {
+        let sor = OrdHarness::new("runtime-invalid-dot-git");
+        ok(ord_command(&sor, &["init"]));
+        fs::write(sor.work().join("a.txt"), b"one\n").unwrap();
+        ok(ord_command(&sor, &["save", "-m", "one"]));
+
+        // 1. Missing .git/config in a colocated repository fails closed.
+        let saved_config = fs::read(sor.work().join(".git/config")).unwrap();
+        fs::remove_file(sor.work().join(".git/config")).unwrap();
+        let status_missing_cfg = ord_command(&sor, &["status"]).output().unwrap();
+        assert!(
+            !status_missing_cfg.status.success(),
+            "{status_missing_cfg:?}"
+        );
+        let sync_missing_cfg = ord_command(&sor, &["git", "sync"]).output().unwrap();
+        assert!(!sync_missing_cfg.status.success(), "{sync_missing_cfg:?}");
+        fs::write(sor.work().join(".git/config"), &saved_config).unwrap();
+
+        // 2. Replacing .git with a gitfile fails closed.
+        let backup = sor.dir().join("git-backup");
+        fs::rename(sor.work().join(".git"), &backup).unwrap();
+        fs::write(
+            sor.work().join(".git"),
+            format!("gitdir: {}\n", backup.display()),
+        )
+        .unwrap();
+        fs::write(sor.work().join("a.txt"), b"two\n").unwrap();
+        for args in [
+            &["status"][..],
+            &["save", "-m", "fail"][..],
+            &["git", "sync"][..],
+        ] {
+            let out = ord_command(&sor, args).output().unwrap();
+            assert!(!out.status.success(), "ord {args:?} should fail on gitfile");
+        }
+
+        // 3. Removing .git altogether fails closed.
+        fs::remove_file(sor.work().join(".git")).unwrap();
+        for args in [
+            &["status"][..],
+            &["save", "-m", "fail"][..],
+            &["git", "sync"][..],
+        ] {
+            let out = ord_command(&sor, args).output().unwrap();
+            assert!(
+                !out.status.success(),
+                "ord {args:?} should fail on missing .git"
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_commands_refuse_post_colocation_bare_and_worktree_on_fresh_and_cached_reads() {
+        let sor = OrdHarness::new("runtime-bare-worktree");
+        ok(ord_command(&sor, &["init"]));
+        fs::write(sor.work().join("a.txt"), b"one\n").unwrap();
+        ok(ord_command(&sor, &["save", "-m", "one"]));
+
+        // Cache hit path: tamper config-cache to bare = true without touching .git/config.
+        let cache_path = sor.work().join(".sor/git/config-cache");
+        let valid_cache = fs::read_to_string(&cache_path).unwrap();
+        fs::write(
+            &cache_path,
+            valid_cache.replacen("bare = false\n", "bare = true\n", 1),
+        )
+        .unwrap();
+        fs::write(sor.work().join("a.txt"), b"two\n").unwrap();
+        for args in [&["save", "-m", "cached bare"][..], &["git", "sync"][..]] {
+            let out = ord_command(&sor, args).output().unwrap();
+            assert!(
+                !out.status.success(),
+                "ord {args:?} should fail on cached bare = true"
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("bare"), "ord {args:?}: {stderr}");
+        }
+
+        // Fresh read path: restore cache, then set core.bare = true in .git/config.
+        fs::write(&cache_path, &valid_cache).unwrap();
+        git_ok(&sor, &["config", "core.bare", "true"]);
+        for args in [&["save", "-m", "fresh bare"][..], &["git", "sync"][..]] {
+            let out = ord_command(&sor, args).output().unwrap();
+            assert!(
+                !out.status.success(),
+                "ord {args:?} should fail on fresh core.bare = true"
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("bare"), "ord {args:?}: {stderr}");
+        }
+
+        // Fresh read path: unset core.bare and set core.worktree.
+        git_ok(&sor, &["config", "core.bare", "false"]);
+        let elsewhere = sor.dir().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        git_ok(
+            &sor,
+            &["config", "core.worktree", elsewhere.to_str().unwrap()],
+        );
+        for args in [&["save", "-m", "fresh worktree"][..], &["git", "sync"][..]] {
+            let out = ord_command(&sor, args).output().unwrap();
+            assert!(
+                !out.status.success(),
+                "ord {args:?} should fail on fresh core.worktree"
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("core.worktree"), "ord {args:?}: {stderr}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_commands_succeed_under_symlinked_parent_directory() {
+        use std::os::unix::fs::symlink;
+
+        let sor = OrdHarness::new("runtime-symlink-parent");
+        ok(ord_command(&sor, &["init"]));
+        fs::write(sor.work().join("a.txt"), b"one\n").unwrap();
+        ok(ord_command(&sor, &["save", "-m", "one"]));
+
+        let link_work = sor.dir().join("work-link");
+        symlink(sor.work(), &link_work).unwrap();
+
+        fs::write(link_work.join("a.txt"), b"two\n").unwrap();
+        let mut status_cmd = ord_command(&sor, &["status"]);
+        status_cmd.current_dir(&link_work);
+        ok(status_cmd);
+
+        let mut save_cmd = ord_command(&sor, &["save", "-m", "via symlink parent"]);
+        save_cmd.current_dir(&link_work);
+        ok(save_cmd);
     }
 }

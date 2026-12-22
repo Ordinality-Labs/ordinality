@@ -35,8 +35,11 @@ pub(crate) const WORKSPACES_DIR: &str = "workspaces";
 pub(crate) const ACTIVE_RUN_FILE: &str = "active-run";
 /// Per-workspace recorded root path file inside `workspaces/<name>/`.
 pub(crate) const WORKSPACE_ROOT_FILE: &str = "root";
-/// Maximum length of a workspace pointer file.
-const MAX_WORKSPACE_POINTER_LEN: u64 = 4096;
+
+mod workspace;
+use self::workspace::read_workspace_pointer_from_file;
+pub use self::workspace::validate_workspace_name;
+pub(crate) use self::workspace::WorkspacePointer;
 /// Prefix of the temporary directory `init` builds in.
 const INIT_PREFIX: &str = ".sor-init-";
 /// The only `format` value this build knows.
@@ -82,6 +85,9 @@ pub struct Config {
     pub normalization: Normalization,
     /// The size above which new untracked files are skipped; 0 means no limit.
     pub max_new_file_size: u64,
+    /// Optional default merge tool preset (`vimdiff`, `meld`, `kdiff3`, `code`,
+    /// `smerge`, `opendiff`, `custom`, or `env`).
+    pub mergetool: Option<String>,
     /// Optional shell command executed before `ord save` snapshots and records.
     pub pre_save_hook: Option<String>,
     /// Whether colocated repositories also execute their Git `pre-commit` hook
@@ -107,6 +113,11 @@ impl Config {
             self.normalization.as_str(),
             self.max_new_file_size,
         );
+        if let Some(mergetool) = &self.mergetool {
+            rendered.push_str("mergetool = ");
+            rendered.push_str(mergetool);
+            rendered.push('\n');
+        }
         if let Some(command) = &self.pre_save_hook {
             rendered.push_str("pre_save_hook = ");
             rendered.push_str(command);
@@ -145,6 +156,7 @@ impl Config {
         let mut case_insensitive = None;
         let mut normalization = None;
         let mut max_new_file_size = None;
+        let mut mergetool = None;
         let mut pre_save_hook = None;
         let mut git_pre_commit_hook = None;
         for line in body.split('\n') {
@@ -183,6 +195,13 @@ impl Config {
                 "max_new_file_size" => max_new_file_size
                     .replace(parse_size(value).ok_or_else(invalid)?)
                     .is_some(),
+                "mergetool" => mergetool
+                    .replace(
+                        crate::commands::mergetool::is_valid_tool_selector(value)
+                            .then(|| value.to_owned())
+                            .ok_or_else(invalid)?,
+                    )
+                    .is_some(),
                 "pre_save_hook" => pre_save_hook
                     .replace(parse_hook_command(value).ok_or_else(invalid)?)
                     .is_some(),
@@ -204,6 +223,7 @@ impl Config {
             case_insensitive: case_insensitive.ok_or_else(|| missing("case_insensitive"))?,
             normalization: normalization.unwrap_or_default(),
             max_new_file_size: max_new_file_size.ok_or_else(|| missing("max_new_file_size"))?,
+            mergetool,
             pre_save_hook,
             git_pre_commit_hook: git_pre_commit_hook.unwrap_or(false),
         })
@@ -249,206 +269,6 @@ pub(crate) fn parse_hook_command(s: &str) -> Option<String> {
         return None;
     }
     Some(s.to_owned())
-}
-
-/// Validates a workspace name for CLI creation and pointer files.
-///
-/// Names must be 1..=64 ASCII bytes starting with an ASCII alphanumeric
-/// character and containing only `[A-Za-z0-9._-]`, must not end with `.`,
-/// and must not be a Windows reserved device name.
-pub fn validate_workspace_name(name: &str) -> Result<(), CliError> {
-    if name.is_empty() || name.len() > 64 {
-        return Err(CliError::Workspace(
-            "workspace name must be 1 to 64 ASCII characters".to_owned(),
-        ));
-    }
-    let bytes = name.as_bytes();
-    let Some(&first) = bytes.first() else {
-        return Err(CliError::Workspace(
-            "workspace name cannot be empty".to_owned(),
-        ));
-    };
-    if !first.is_ascii_alphanumeric() {
-        return Err(CliError::Workspace(format!(
-            "invalid workspace name '{}': must start with an ASCII letter or digit",
-            crate::display::escape(bytes)
-        )));
-    }
-    if bytes.last() == Some(&b'.') {
-        return Err(CliError::Workspace(format!(
-            "invalid workspace name '{}': cannot end with '.'",
-            crate::display::escape(bytes)
-        )));
-    }
-    if !bytes
-        .iter()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
-        return Err(CliError::Workspace(format!(
-            "invalid workspace name '{}': allowed characters are ASCII letters, digits, '.', '-', and '_'",
-            crate::display::escape(bytes)
-        )));
-    }
-    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
-    if matches!(
-        stem.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    ) {
-        return Err(CliError::Workspace(format!(
-            "invalid workspace name '{}': reserved device name",
-            crate::display::escape(bytes)
-        )));
-    }
-    Ok(())
-}
-
-/// Parsed pointer file (`<wt>/.sor/workspace`) linking a secondary workspace
-/// to the primary repository's shared metadata directory.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WorkspacePointer {
-    pub(crate) name: String,
-    pub(crate) repo: PathBuf,
-}
-
-impl WorkspacePointer {
-    pub(crate) fn render(&self) -> Result<String, CliError> {
-        validate_workspace_name(&self.name)?;
-        if self.name == View::DEFAULT_WORKSPACE {
-            return Err(CliError::Workspace(
-                "secondary workspace pointer cannot use the reserved name 'default'".to_owned(),
-            ));
-        }
-        let repo_str = self.repo.to_str().ok_or_else(|| {
-            CliError::Workspace(
-                "repository path must be valid UTF-8 for linked workspaces".to_owned(),
-            )
-        })?;
-        if repo_str.is_empty() || repo_str.bytes().any(|b| b < 0x20 || b == 0x7f) {
-            return Err(CliError::Workspace(
-                "repository path contains unsupported control characters".to_owned(),
-            ));
-        }
-        Ok(format!(
-            "format = 1\nname = {}\nrepo = {}\n",
-            self.name, repo_str
-        ))
-    }
-
-    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, CliError> {
-        let Ok(text) = std::str::from_utf8(bytes) else {
-            return Err(CliError::Workspace(
-                "invalid workspace pointer: not UTF-8".to_owned(),
-            ));
-        };
-        let Some(body) = text.strip_suffix('\n') else {
-            return Err(CliError::Workspace(
-                "invalid workspace pointer: missing final newline".to_owned(),
-            ));
-        };
-        let mut format = None;
-        let mut name = None;
-        let mut repo = None;
-        for line in body.split('\n') {
-            let Some((key, value)) = line.split_once(" = ") else {
-                return Err(CliError::Workspace(
-                    "invalid workspace pointer entry".to_owned(),
-                ));
-            };
-            let repeated = match key {
-                "format" => {
-                    if value != "1" {
-                        return Err(CliError::Workspace(format!(
-                            "unsupported workspace pointer format '{}'",
-                            crate::display::escape(value.as_bytes())
-                        )));
-                    }
-                    format.replace(1u64).is_some()
-                }
-                "name" => {
-                    validate_workspace_name(value)?;
-                    if value == View::DEFAULT_WORKSPACE {
-                        return Err(CliError::Workspace(
-                            "secondary workspace pointer cannot use the reserved name 'default'"
-                                .to_owned(),
-                        ));
-                    }
-                    name.replace(value.to_owned()).is_some()
-                }
-                "repo" => {
-                    if value.is_empty() || value.bytes().any(|b| b < 0x20 || b == 0x7f) {
-                        return Err(CliError::Workspace(
-                            "invalid workspace pointer repository path".to_owned(),
-                        ));
-                    }
-                    repo.replace(PathBuf::from(value)).is_some()
-                }
-                _ => {
-                    return Err(CliError::Workspace(format!(
-                        "unknown workspace pointer key '{}'",
-                        crate::display::escape(key.as_bytes())
-                    )));
-                }
-            };
-            if repeated {
-                return Err(CliError::Workspace(format!(
-                    "duplicate workspace pointer key '{key}'"
-                )));
-            }
-        }
-        let _ = format.ok_or_else(|| {
-            CliError::Workspace("invalid workspace pointer: missing format".to_owned())
-        })?;
-        let name = name.ok_or_else(|| {
-            CliError::Workspace("invalid workspace pointer: missing name".to_owned())
-        })?;
-        let repo = repo.ok_or_else(|| {
-            CliError::Workspace("invalid workspace pointer: missing repo".to_owned())
-        })?;
-        if !repo.is_absolute() {
-            return Err(CliError::Workspace(
-                "invalid workspace pointer: repo path must be absolute".to_owned(),
-            ));
-        }
-        Ok(Self { name, repo })
-    }
-}
-
-fn read_workspace_pointer_from_file(
-    path: &Path,
-    mut file: File,
-) -> Result<WorkspacePointer, CliError> {
-    let mut bytes = Vec::new();
-    std::io::Read::by_ref(&mut file)
-        .take(MAX_WORKSPACE_POINTER_LEN.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|e| io_err(path, e))?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_WORKSPACE_POINTER_LEN {
-        return Err(CliError::Workspace(
-            "workspace pointer file exceeds maximum allowed length".to_owned(),
-        ));
-    }
-    WorkspacePointer::parse(&bytes)
 }
 
 /// An opened repository: its root, shared metadata dir, local workspace dir,
@@ -1568,6 +1388,7 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
         case_insensitive: case_probe(temp)?,
         normalization: normalization_probe(temp)?,
         max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+        mergetool: None,
         pre_save_hook: None,
         git_pre_commit_hook: false,
     };

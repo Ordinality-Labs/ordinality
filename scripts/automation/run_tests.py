@@ -62,7 +62,6 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks"),
     "scripts/prune-target-cache.py": ("test_prune_target_cache",),
     "scripts/prune-gha-target-caches.py": ("test_prune_gha_target_caches",),
-    "scripts/restore-git-mtime.py": ("test_restore_git_mtime",),
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/review_check.py": ("test_preflight",),
