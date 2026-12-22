@@ -369,3 +369,50 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
         "key directory must never be recorded in the working copy tree"
     );
 }
+
+#[test]
+fn status_skips_noop_wc_state_rewrite_and_upgrades_freshness() {
+    let sor = Sor::new("status-noop-wc-state");
+    let tracked = sor.work().join("tracked.txt");
+    fs::write(&tracked, b"stable content\n").unwrap();
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&tracked)
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+    init(&sor);
+
+    let wc_state_path = sor.work().join(".sor/wc-state");
+    let before_bytes = fs::read(&wc_state_path).unwrap();
+    let before_state = WcState::load(&open_repo(&sor, LockMode::Read)).unwrap();
+    let rec = before_state
+        .records
+        .get(&b"tracked.txt"[..])
+        .unwrap()
+        .clone();
+    assert!(before_state.is_fresh(&rec, rec.size, rec.mtime_ns));
+
+    // Clean status on an already-fresh wc-state must not rewrite wc-state.
+    let out = sor.run(["status"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let after_bytes = fs::read(&wc_state_path).unwrap();
+    assert_eq!(
+        after_bytes, before_bytes,
+        "clean ord status must not rewrite wc-state when already current"
+    );
+
+    // Rewind written_ms within FAST_PATH_MARGIN_NS so the record is not yet fresh.
+    let mut stale_state = before_state;
+    stale_state.written_ms = rec.mtime_ns / 1_000_000;
+    assert!(!stale_state.is_fresh(&rec, rec.size, rec.mtime_ns));
+    stale_state.save(&open_repo(&sor, LockMode::Write)).unwrap();
+
+    // Status now upgrades written_ms so future scans can take the fast path.
+    let out = sor.run(["status"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let upgraded_state = WcState::load(&open_repo(&sor, LockMode::Read)).unwrap();
+    assert!(upgraded_state.written_ms > stale_state.written_ms);
+    assert!(upgraded_state.is_fresh(&rec, rec.size, rec.mtime_ns));
+}
