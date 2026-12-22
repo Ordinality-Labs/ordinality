@@ -1307,7 +1307,8 @@ fn reference_checkout_tree_for_move(
     let attr_tree = probe.unwrap_or_else(|| empty_tree.clone());
     let attrs = Attributes::from_tree(repo, &attr_tree, cfg).unwrap();
     let mut conversion = Conversion {
-        repo,
+        out: repo.store(),
+        hash: repo.config().hash,
         git: git_bin,
         cfg,
         attrs: &attrs,

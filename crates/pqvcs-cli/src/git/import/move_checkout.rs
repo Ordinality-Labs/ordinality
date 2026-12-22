@@ -359,7 +359,8 @@ impl MoveCheckout<'_> {
                             frame.has_updated_target = true;
                             if is_supported_git_mode(new_e.mode) {
                                 let converted = convert_git_leaf(
-                                    self.repo,
+                                    self.repo.store(),
+                                    self.repo.config().hash,
                                     self.git,
                                     self.cfg,
                                     self.attrs,
@@ -425,7 +426,8 @@ impl MoveCheckout<'_> {
                                 frame.has_updated_target = true;
                                 if is_supported_git_mode(new_e.mode) {
                                     let converted = convert_git_leaf(
-                                        self.repo,
+                                        self.repo.store(),
+                                        self.repo.config().hash,
                                         self.git,
                                         self.cfg,
                                         self.attrs,
@@ -488,7 +490,8 @@ impl MoveCheckout<'_> {
                             frame.has_updated_target = true;
                             if is_supported_git_mode(new_e.mode) {
                                 let converted = convert_git_leaf(
-                                    self.repo,
+                                    self.repo.store(),
+                                    self.repo.config().hash,
                                     self.git,
                                     self.cfg,
                                     self.attrs,

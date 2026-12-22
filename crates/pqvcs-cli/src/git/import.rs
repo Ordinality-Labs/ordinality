@@ -10,7 +10,7 @@ use pqvcs_kernel::git::{
     git_object_id, parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType,
     GitSyncRecord, HeadState, ObjectFormat, Origin,
 };
-use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{
     check_entry_name, fold, Change, ChangeId, EntryKind, Tree, TreeEntry, View,
 };
@@ -39,7 +39,9 @@ use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{validate_ord_tree_budget, TreeBudget, TreeStats};
 use crate::CliError;
 
+mod overlay_tree;
 mod probe;
+pub(crate) use self::overlay_tree::{convert_git_tree, Converted};
 #[cfg(test)]
 use self::probe::{attribute_probe_tree, take_attribute_probe_tree_reads};
 use self::probe::{attribute_probe_tree_inner, probe_attributes, ProbeCache, ProbeOutcome};
@@ -55,11 +57,19 @@ fn print_warning(message: &str) {
 mod fast_files;
 use fast_files::{fast_files_state_with_mapping, same_git_dir, FastFilesRead};
 fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
-    Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+    load_from(repo.store(), id)
+}
+
+fn load_from<T: Canonical>(out: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
+    Ok(T::decode(&out.get(id)?).map_err(KernelError::from)?)
 }
 
 fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError> {
-    Ok(repo.store().put(&object.encode()?)?)
+    store_in(repo.store(), object)
+}
+
+fn store_in<T: Canonical>(out: &dyn ObjectStore, object: &T) -> Result<ObjectId, CliError> {
+    Ok(out.put(&object.encode()?)?)
 }
 
 fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError> {
@@ -591,7 +601,8 @@ fn is_supported_git_mode(mode: u64) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 fn convert_git_file(
-    repo: &Repo,
+    out: &dyn ObjectStore,
+    hash: HashAlgorithm,
     git: &Git,
     cfg: &GitConfig,
     attrs: &Attributes,
@@ -606,17 +617,13 @@ fn convert_git_file(
         Smudged::Bytes(bytes) => bytes,
         Smudged::AskGit => convert::smudge_with_attributes(git, scratch, attrs, path, entry_id)?,
     };
-    Ok(store_file(
-        repo.store(),
-        repo.config().hash,
-        &bytes,
-        &ChunkerParams::default(),
-    )?)
+    Ok(store_file(out, hash, &bytes, &ChunkerParams::default())?)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn convert_git_leaf(
-    repo: &Repo,
+    out: &dyn ObjectStore,
+    hash: HashAlgorithm,
     git: &Git,
     cfg: &GitConfig,
     attrs: &Attributes,
@@ -635,7 +642,9 @@ fn convert_git_leaf(
             Ok(TreeEntry {
                 name: entry.name.clone(),
                 kind,
-                target: convert_git_file(repo, git, cfg, attrs, reader, scratch, path, &entry.id)?,
+                target: convert_git_file(
+                    out, hash, git, cfg, attrs, reader, scratch, path, &entry.id,
+                )?,
             })
         }
         0o120000 => {
@@ -643,7 +652,7 @@ fn convert_git_leaf(
             Ok(TreeEntry {
                 name: entry.name.clone(),
                 kind: EntryKind::Symlink,
-                target: store_blob(repo.store(), &blob)?,
+                target: store_blob(out, &blob)?,
             })
         }
         0o160000 => {
@@ -653,7 +662,7 @@ fn convert_git_leaf(
             Ok(TreeEntry {
                 name: entry.name.clone(),
                 kind: EntryKind::Submodule,
-                target: store(repo, &link)?,
+                target: store_in(out, &link)?,
             })
         }
         _ => Err(CliError::GitData("unsupported mode in Git tree")),
@@ -674,7 +683,8 @@ enum AttrReuse<'a> {
 }
 
 struct Conversion<'a> {
-    repo: &'a Repo,
+    out: &'a dyn ObjectStore,
+    hash: HashAlgorithm,
     git: &'a Git,
     cfg: &'a GitConfig,
     attrs: &'a Attributes,
@@ -724,7 +734,8 @@ impl Conversion<'_> {
         entry: &super::objects::GitTreeEntry,
     ) -> Result<TreeEntry, CliError> {
         convert_git_leaf(
-            self.repo,
+            self.out,
+            self.hash,
             self.git,
             self.cfg,
             self.attrs,
@@ -766,7 +777,7 @@ impl Conversion<'_> {
             .map(|entry| (entry.name, (entry.mode, entry.id)))
             .collect();
         let parent_sor_tree = parent_sor
-            .map(|id| load::<Tree>(self.repo, id))
+            .map(|id| load_from::<Tree>(self.out, id))
             .transpose()?
             .unwrap_or_default();
         Ok(ConvertFrame {
@@ -934,7 +945,7 @@ impl Conversion<'_> {
             };
             frame.converted.sort_by(|a, b| a.name.cmp(&b.name));
             let tree = Tree::new(frame.converted)?;
-            let target = store(self.repo, &tree)?;
+            let target = store_in(self.out, &tree)?;
             if let Some(parent) = stack.last_mut() {
                 let name = frame
                     .parent_name
@@ -1552,7 +1563,8 @@ fn prepare_import(
             None
         };
         let mut conversion = Conversion {
-            repo,
+            out: repo.store(),
+            hash: repo.config().hash,
             git,
             cfg,
             attrs: &attrs,

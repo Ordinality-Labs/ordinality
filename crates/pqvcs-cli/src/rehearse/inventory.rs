@@ -245,7 +245,7 @@ fn probe_git_spec(ctx: &GitCtx, spec: &str) -> Probe {
     }
 }
 
-fn render_id(id: &ObjectId) -> String {
+pub(super) fn render_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
 }
 

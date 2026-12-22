@@ -167,13 +167,13 @@ not block M9a.
   symmetry properties), corpus replay test.
 
 - [ ] Every synthetic pair matches its pinned class.
-- [ ] Two runs give byte-identical JSON; pair `(a, b)` equals `(b, a)`.
-- [ ] A candidate that conflicts with the base joins no pair.
-- [ ] Overlay cap reached gives `incomplete` with completed pairs kept.
-- [ ] Nothing persisted: object store, oplog and `.git` digests unchanged
+- [x] Two runs give byte-identical JSON; pair `(a, b)` equals `(b, a)`.
+- [x] A candidate that conflicts with the base joins no pair.
+- [x] Overlay cap reached gives `incomplete` with completed pairs kept.
+- [x] Nothing persisted: object store, oplog and `.git` digests unchanged
       after success, error and a killed process.
-- [ ] Oracle disagreements listed with path and reason.
-- [ ] Existing import tests still pass after the conversion refactor.
+- [x] Oracle disagreements listed with path and reason.
+- [x] Existing import tests still pass after the conversion refactor.
 - [ ] `RUST-WORKER`, `READONLY`, `CORPUS` and `FROZEN` pass.
 - [ ] **Done** on native Linux and native Windows.
 

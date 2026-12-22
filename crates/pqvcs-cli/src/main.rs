@@ -284,6 +284,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Rehearse(RehearseCommand::Inventory(args)) if args.json => {
             Some("rehearse inventory")
         }
+        Command::Rehearse(RehearseCommand::Pairs(args)) if args.json => Some("rehearse pairs"),
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),
