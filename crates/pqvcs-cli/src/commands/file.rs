@@ -279,7 +279,7 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let idx = open_index(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
-    let change = load_change(&repo, &rev_id)?;
+    let change = load_change(repo.store(), &rev_id)?;
 
     let Some((kind, target_id)) = tree_path::lookup(&repo, &change.tree, &names)? else {
         return Err(CliError::PathNotFound(join_names(&names)));
@@ -305,7 +305,7 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let idx = open_index(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
-    let change = load_change(&repo, &rev_id)?;
+    let change = load_change(repo.store(), &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
     validate_path_filters(&entries, &filters)?;
 
@@ -362,7 +362,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let idx = open_index(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
-    let change = load_change(&repo, &rev_id)?;
+    let change = load_change(repo.store(), &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
     validate_path_filters(&entries, &filters)?;
 

@@ -33,6 +33,7 @@ use pqvcs_cli::commands::log::{self, LogArgs};
 use pqvcs_cli::commands::merge::{self, MergeArgs};
 use pqvcs_cli::commands::proof_show::{self, ProofCommand};
 use pqvcs_cli::commands::rebase::{self, RebaseArgs};
+use pqvcs_cli::commands::redo::{self, RedoArgs};
 use pqvcs_cli::commands::resolve::{self, ResolveArgs};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
@@ -98,6 +99,8 @@ enum Command {
     Restore(RestoreArgs),
     /// Take back the last step, files included.
     Undo(UndoArgs),
+    /// Redo the last undone step, files included.
+    Redo(RedoArgs),
     /// List revisions or operations.
     Log(LogArgs),
     /// Show this computer's key, or who changed a path.
@@ -230,6 +233,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Restore(a) => restore::restore(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),
         Command::Undo(a) => undo::undo(a, &ctx),
+        Command::Redo(a) => redo::redo(a, &ctx),
         Command::Log(a) => log::log(a, &ctx),
         Command::Who(a) => who::who(a, &ctx),
         Command::Verify(a) => verify::verify(a, &ctx),

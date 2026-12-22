@@ -381,6 +381,23 @@ Undo never removes an operation, revision or object. It records a new operation.
 ord: nothing to undo
 ```
 
+### `ord redo [--dry-run | -n] [--force]`
+
+Reverses the most recent `ord undo` operation, restoring the view and working-copy tree it replaced.
+
+Flags:
+
+- `-n` / `--dry-run`: preview what `ord redo` would change under a read lock without modifying the repository or working copy.
+- `--force`: allow redo while a colocated Git operation is in progress.
+
+Running `ord redo` repeatedly steps forward through consecutive `ord undo` operations. Recording a new view-changing operation (such as saving or snapshotting new edits) supersedes earlier undos, so `ord redo` then fails with:
+
+```text
+ord: nothing to redo
+```
+
+Like `ord undo`, `ord redo` never deletes operations, revisions, or objects; it records a new signed undo operation targeting the undone step and clears its undo marks.
+
 ### `ord agent [--name <name>] [--hours <h>] -- <command>...`
 
 Runs one command, normally a coding agent, under a key made for that one run.
