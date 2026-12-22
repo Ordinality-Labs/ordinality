@@ -1,6 +1,6 @@
 //! Unit tests for the shared `tests/common` helpers.
 //!
-//! Kept in `cli_integration` so they run once in default workspace runs rather
+//! Kept in `cli_core_integration` so they run once in default workspace runs rather
 //! than being duplicated across `backend_integration` and `fault_integration`.
 
 mod test_dir_tests {
@@ -13,7 +13,7 @@ mod test_dir_tests {
     use crate::common::disk_tmp_requested;
     use crate::common::{
         disk_tmp_disabled, shard_indices, shard_indices_with_offset, shard_range,
-        shard_range_with_offset, workers_from, Sor, TestDir,
+        shard_range_with_offset, workers_from, OrdHarness, TestDir,
     };
 
     #[test]
@@ -88,11 +88,11 @@ mod test_dir_tests {
         drop(dir);
         assert!(!path.exists());
 
-        let sor = Sor::new_executable("sor-executable-check");
-        let sor_path = sor.dir().to_path_buf();
-        assert!(sor_path.starts_with(std::env::temp_dir()));
-        drop(sor);
-        assert!(!sor_path.exists());
+        let ord = OrdHarness::new_executable("ord-executable-check");
+        let ord_path = ord.dir().to_path_buf();
+        assert!(ord_path.starts_with(std::env::temp_dir()));
+        drop(ord);
+        assert!(!ord_path.exists());
     }
 
     #[cfg(target_os = "linux")]
