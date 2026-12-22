@@ -307,9 +307,9 @@ impl Repo {
             require_owner(path, metadata, rustix::process::geteuid().as_raw())
         };
         #[cfg(windows)]
-        let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(cwd, e))?;
+        let checker = WindowsOwnerChecker::for_current_process(cwd)?;
         #[cfg(windows)]
-        let check_owner = |path: &Path, _: &fs::Metadata| require_owner(path, &user);
+        let check_owner = |path: &Path, _: &fs::Metadata| checker.require_owner(path);
         #[cfg(not(any(unix, windows)))]
         let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
         Self::discover_dir_checked(cwd, check_owner)
@@ -649,7 +649,7 @@ fn owner_sid_is(path: &Path, user: &crate::windows_owner::Sid) -> Result<bool, C
 /// Per-call Windows owner checker that hoists the current user SID and
 /// `BUILTIN\Administrators` SID once and lazily caches the process token's
 /// Administrators group membership across all metadata entries checked in one
-/// `Repo::open` or `validate_repo_owner` call.
+/// `Repo::discover_dir`, `Repo::open`, or `validate_repo_owner` call.
 #[cfg(windows)]
 struct WindowsOwnerChecker {
     inner: CachedOwnerCheck<
