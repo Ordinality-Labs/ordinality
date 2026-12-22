@@ -3,19 +3,21 @@
 .SYNOPSIS
   Task 1.69: build the pinned tree in a separate directory and write a build record.
 .DESCRIPTION
-  Checks out HEAD into -Work (a fresh path), builds `ord` with deterministic Rust, linker,
-  MSVC, and CMake flags (/Brepro, /PDBALTPATH:%_PDB%, codegen-units=1, path remapping,
-  /experimental:deterministic, /pathmap, and SOURCE_DATE_EPOCH), then writes key=value inputs
-  and artifact digests to -Out plus a lightweight PE metadata and per-section SHA-256 summary
-  to -PeSummaryOut (defaulting to `<Out-stem>.pe.txt`). Compare two records from separated
-  environments with:
-    cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- compare-builds a.txt b.txt
+  Checks out HEAD into -Work (a fresh path), builds `ord` and `pqvcs-sign` with deterministic
+  Rust, linker, MSVC, and CMake flags (/Brepro, /PDBALTPATH:%_PDB%, codegen-units=1, path
+  remapping, /experimental:deterministic, /pathmap, and SOURCE_DATE_EPOCH), then writes key=value
+  inputs and artifact digests to -Out plus lightweight PE metadata and per-section SHA-256
+  summaries to -PeSummaryOut (for `ord.exe`, defaulting to `<Out-stem>.pe.txt`) and
+  -SignPeSummaryOut (for `pqvcs-sign.exe`, defaulting to `<Out-stem>.pqvcs-sign.pe.txt`). Compare
+  two records from separated environments with:
+    cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- compare-builds [--checksums-out repro-sha256sums.txt] a.txt b.txt
 #>
 param(
   [Parameter(Mandatory)][string]$EnvId,
   [Parameter(Mandatory)][string]$Work,
   [Parameter(Mandatory)][string]$Out,
-  [string]$PeSummaryOut
+  [string]$PeSummaryOut,
+  [string]$SignPeSummaryOut
 )
 $ErrorActionPreference = 'Stop'
 $Out = [IO.Path]::GetFullPath($Out)
@@ -23,6 +25,10 @@ if ([string]::IsNullOrWhiteSpace($PeSummaryOut)) {
   $PeSummaryOut = [IO.Path]::ChangeExtension($Out, '.pe.txt')
 }
 $PeSummaryOut = [IO.Path]::GetFullPath($PeSummaryOut)
+if ([string]::IsNullOrWhiteSpace($SignPeSummaryOut)) {
+  $SignPeSummaryOut = [IO.Path]::ChangeExtension($Out, '.pqvcs-sign.pe.txt')
+}
+$SignPeSummaryOut = [IO.Path]::GetFullPath($SignPeSummaryOut)
 $Work = [IO.Path]::GetFullPath($Work).TrimEnd('\', '/')
 $repo = (git rev-parse --show-toplevel).Trim()
 if (Test-Path $Work) { throw "work directory $Work already exists" }
@@ -266,7 +272,7 @@ $env:CARGO_TARGET_DIR = Join-Path $Work 'target'
 
 Push-Location $Work
 try {
-  cargo build --release --locked -p pqvcs-cli --bin ord
+  cargo build --release --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
   if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
   $sha = { param($p) (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant() }
   $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -275,6 +281,7 @@ try {
   $sdk = (Get-ChildItem $kits -Directory | Where-Object Name -Match '^10\.' | Sort-Object { [version]$_.Name } | Select-Object -Last 1).Name
   if (-not $linker -or -not $sdk) { throw 'could not determine MSVC or Windows SDK version' }
   $ordExe = Join-Path $Work 'target\release\ord.exe'
+  $signExe = Join-Path $Work 'target\release\pqvcs-sign.exe'
   $lines = @(
     "env_id=$EnvId",
     "source_sha256=$(git rev-parse HEAD)",
@@ -287,15 +294,18 @@ try {
     "source_date_epoch=$epoch",
     "rustflags=$flagsRecord",
     "cflags=$cFlagsRecord",
-    "artifact.ord.exe=$(& $sha $ordExe)"
+    "artifact.ord.exe=$(& $sha $ordExe)",
+    "artifact.pqvcs-sign.exe=$(& $sha $signExe)"
   )
   $outDir = Split-Path -Parent $Out
   if ($outDir) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
   Set-Content -LiteralPath $Out -Value $lines -Encoding utf8
   Write-PeSummary -BinaryPath $ordExe -SummaryPath $PeSummaryOut -WorkRoot $Work -CargoHome $cargoHome
+  Write-PeSummary -BinaryPath $signExe -SummaryPath $SignPeSummaryOut -WorkRoot $Work -CargoHome $cargoHome
 } finally {
   Pop-Location
   git -C $repo worktree remove --force $Work
 }
 Write-Host "wrote $Out"
 Write-Host "wrote $PeSummaryOut"
+Write-Host "wrote $SignPeSummaryOut"

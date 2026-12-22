@@ -52,3 +52,66 @@ fn at_c20_real_workspace_passes_every_firewall_rule_offline() {
         .unwrap_or_else(|e| panic!("read Cargo.lock after: {e}"));
     assert_eq!(before, after, "firewall must not modify Cargo.lock");
 }
+
+fn resolved_features(root: &Path, scope_args: &[&str], package: &str) -> Vec<String> {
+    let output = std::process::Command::new("cargo")
+        .arg("tree")
+        .arg("--locked")
+        .arg("--offline")
+        .args(scope_args)
+        .args(["-i", package, "-e", "features", "--depth", "0", "-f", "{f}"])
+        .current_dir(root)
+        .output()
+        .unwrap_or_else(|e| panic!("failed to run cargo tree for {package}: {e}"));
+    assert!(
+        output.status.success(),
+        "cargo tree failed for {package} ({scope_args:?}): {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout)
+        .unwrap_or_else(|e| panic!("cargo tree stdout not UTF-8 for {package}: {e}"));
+    let mut lines: Vec<String> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    lines.sort();
+    lines.dedup();
+    lines
+}
+
+#[test]
+fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire() {
+    let root = workspace_root();
+    let workspace_args = ["--workspace"];
+    let interim_args = [
+        "-p",
+        "pqvcs-kernel",
+        "-p",
+        "pqvcs-sign",
+        "-p",
+        "pqvcs-cli",
+        "-p",
+        "pqvcs-keystore",
+        "--no-default-features",
+    ];
+
+    for package in ["syn@3.0.10", "rand@0.10.4", "pqvcs-wire"] {
+        let workspace_features = resolved_features(&root, &workspace_args, package);
+        let interim_features = resolved_features(&root, &interim_args, package);
+        assert_eq!(
+            workspace_features, interim_features,
+            "feature drift detected for {package}: workspace={workspace_features:?}, interim={interim_features:?}"
+        );
+    }
+
+    assert!(
+        resolved_features(&root, &workspace_args, "pqvcs-wire").is_empty(),
+        "pqvcs-wire must resolve with empty features in --workspace builds"
+    );
+    assert!(
+        resolved_features(&root, &interim_args, "pqvcs-wire").is_empty(),
+        "pqvcs-wire must resolve with empty features in interim --no-default-features builds"
+    );
+}
