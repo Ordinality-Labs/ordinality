@@ -50,3 +50,111 @@ fn commands_outside_a_repository_exit_1() {
         assert_eq!(entries, 0, "{sub} stays empty");
     }
 }
+
+#[test]
+fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
+    let sor = Sor::new("fast-path");
+
+    // Version fast paths work outside any repository.
+    let v_text = sor.run(["version"]);
+    assert_eq!(v_text.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&v_text.stdout),
+        format!("ord {} (Ordinality)\n", env!("CARGO_PKG_VERSION"))
+    );
+    assert!(v_text.stderr.is_empty());
+
+    let v_json = sor.run(["version", "--json"]);
+    assert_eq!(v_json.status.code(), Some(0));
+    let v_json_str = String::from_utf8_lossy(&v_json.stdout);
+    assert!(
+        v_json_str.contains("\"command\":\"version\""),
+        "{v_json_str}"
+    );
+    assert!(
+        v_json_str.contains("\"product\":\"Ordinality\""),
+        "{v_json_str}"
+    );
+    assert!(v_json.stderr.is_empty());
+
+    // -C / -R validation still runs when passed with `version`.
+    let v_with_valid_c = sor.run(["-C", ".", "version"]);
+    assert_eq!(v_with_valid_c.status.code(), Some(0));
+    assert_eq!(v_with_valid_c.stdout, v_text.stdout);
+    assert!(v_with_valid_c.stderr.is_empty());
+
+    for bad_args in [
+        &["-C", "no-such-dir", "version"][..],
+        &["-R", "no-such-dir", "version"],
+    ] {
+        let out = sor.run(bad_args);
+        assert_eq!(out.status.code(), Some(1), "ord {bad_args:?}");
+        assert!(!out.stderr.is_empty(), "ord {bad_args:?}");
+    }
+
+    // Fast-path JSON error envelopes outside a repository.
+    for (args, expected_cmd) in [
+        (&["config", "list", "--json"][..], "config list"),
+        (&["config", "path", "--json"][..], "config path"),
+    ] {
+        let out = sor.run(args);
+        assert_eq!(out.status.code(), Some(1), "ord {args:?}");
+        assert!(out.stdout.is_empty(), "ord {args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(&format!("\"command\":\"{expected_cmd}\""))
+                && err.contains("\"ok\":false"),
+            "expected JSON error envelope for {args:?}, got: {err}"
+        );
+    }
+
+    // Help flags fall through to clap and exit 0.
+    for help_args in [
+        &["--help"][..],
+        &["version", "--help"],
+        &["config", "--help"],
+    ] {
+        let out = sor.run(help_args);
+        assert_eq!(out.status.code(), Some(0), "ord {help_args:?}");
+        assert!(!out.stdout.is_empty(), "ord {help_args:?}");
+        assert!(out.stderr.is_empty(), "ord {help_args:?}");
+    }
+
+    // Fast-path status and config commands inside an initialized repository
+    // match the clap path (`-C . ...`) byte-for-byte.
+    let init = sor.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0));
+
+    for (fast_args, clap_args) in [
+        (&["version"][..], &["-C", ".", "version"][..]),
+        (&["version", "--json"], &["-C", ".", "version", "--json"]),
+        (&["status"], &["-C", ".", "status"]),
+        (&["config", "list"], &["-C", ".", "config", "list"]),
+        (
+            &["config", "list", "--json"],
+            &["-C", ".", "config", "list", "--json"],
+        ),
+        (&["config", "path"], &["-C", ".", "config", "path"]),
+        (
+            &["config", "path", "--json"],
+            &["-C", ".", "config", "path", "--json"],
+        ),
+    ] {
+        let fast_out = sor.run(fast_args);
+        let clap_out = sor.run(clap_args);
+        assert_eq!(fast_out.status.code(), Some(0), "ord {fast_args:?}");
+        assert_eq!(
+            fast_out.status.code(),
+            clap_out.status.code(),
+            "exit code mismatch for {fast_args:?}"
+        );
+        assert_eq!(
+            fast_out.stdout, clap_out.stdout,
+            "stdout mismatch for {fast_args:?}"
+        );
+        assert_eq!(
+            fast_out.stderr, clap_out.stderr,
+            "stderr mismatch for {fast_args:?}"
+        );
+    }
+}

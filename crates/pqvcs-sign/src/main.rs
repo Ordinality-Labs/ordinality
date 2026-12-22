@@ -17,10 +17,11 @@
 )]
 #![forbid(unsafe_code)]
 
+use std::ffi::{OsStr, OsString};
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use pqvcs_sign::json;
 use pqvcs_sign::keys::{self, KeyArgs};
 use pqvcs_sign::output::{self, OutputMode};
@@ -91,47 +92,39 @@ fn run(command: &Command, mode: OutputMode) -> Result<(), ToolError> {
     }
 }
 
-fn main() -> ExitCode {
-    let cli = Cli::parse();
-    if cli.json && cli.quiet {
-        Cli::command()
-            .error(
-                ErrorKind::ArgumentConflict,
-                "--json can't be combined with --quiet",
-            )
-            .exit();
+fn is_version_flag(arg: &OsStr) -> bool {
+    arg == OsStr::new("--version") || arg == OsStr::new("-V")
+}
+
+fn is_quiet_flag(arg: &OsStr) -> bool {
+    arg == OsStr::new("-q") || arg == OsStr::new("--quiet")
+}
+
+fn match_fast_path(args: &[OsString]) -> Option<OutputMode> {
+    match args {
+        [a] if is_version_flag(a.as_os_str()) => Some(OutputMode::Human),
+        [a, b]
+            if (is_version_flag(a.as_os_str()) && b.as_os_str() == OsStr::new("--json"))
+                || (a.as_os_str() == OsStr::new("--json") && is_version_flag(b.as_os_str())) =>
+        {
+            Some(OutputMode::Json)
+        }
+        [a, b]
+            if (is_version_flag(a.as_os_str()) && is_quiet_flag(b.as_os_str()))
+                || (is_quiet_flag(a.as_os_str()) && is_version_flag(b.as_os_str())) =>
+        {
+            Some(OutputMode::Quiet)
+        }
+        _ => None,
     }
-    if matches!(cli.command, Some(Command::SetupCi(ref a)) if a.print_secret)
-        && (cli.json || cli.quiet)
-    {
-        Cli::command()
-            .error(
-                ErrorKind::ArgumentConflict,
-                "--print-secret can't be combined with --json or --quiet",
-            )
-            .exit();
-    }
-    let mode = if cli.json {
-        OutputMode::Json
-    } else if cli.quiet {
-        OutputMode::Quiet
-    } else {
-        OutputMode::Human
-    };
-    let (command_name, result) = match (&cli.command, cli.version) {
-        (None, true) => ("version", version::version_with_mode(mode)),
-        (Some(command), false) => (command.name(), run(command, mode)),
-        // Both exit with status 2.
-        (Some(_), true) => Cli::command()
-            .error(
-                ErrorKind::ArgumentConflict,
-                "--version can't be combined with a command",
-            )
-            .exit(),
-        (None, false) => Cli::command()
-            .error(ErrorKind::MissingSubcommand, "a command is required")
-            .exit(),
-    };
+}
+
+fn finish_exit(
+    result: Result<(), ToolError>,
+    command_name: &'static str,
+    mode: OutputMode,
+    is_verify: bool,
+) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         // Whoever read the output stopped reading (`| head`): a clean exit.
@@ -150,7 +143,7 @@ fn main() -> ExitCode {
         // Requirement 9.8: one typed reason on standard error for single-file
         // verification failures; pre-verification setup errors fall through to
         // the `pqvcs-sign:` prefix.
-        Err(e) if matches!(cli.command, Some(Command::Verify(_))) && !e.is_verify_setup_error() => {
+        Err(e) if is_verify && !e.is_verify_setup_error() => {
             errln!("NOT VERIFIED: {e}");
             ExitCode::FAILURE
         }
@@ -158,5 +151,158 @@ fn main() -> ExitCode {
             errln!("pqvcs-sign: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn main() -> ExitCode {
+    let raw_args: Vec<OsString> = std::env::args_os().skip(1).take(3).collect();
+    if let Some(mode) = match_fast_path(&raw_args) {
+        return finish_exit(version::version_with_mode(mode), "version", mode, false);
+    }
+
+    let mut cmd = Cli::command();
+    let matches = match cmd.try_get_matches_from_mut(std::env::args_os()) {
+        Ok(matches) => matches,
+        Err(err) => err.exit(),
+    };
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(cli) => cli,
+        Err(err) => err.format(&mut cmd).exit(),
+    };
+    if cli.json && cli.quiet {
+        cmd.error(
+            ErrorKind::ArgumentConflict,
+            "--json can't be combined with --quiet",
+        )
+        .exit();
+    }
+    if matches!(cli.command, Some(Command::SetupCi(ref a)) if a.print_secret)
+        && (cli.json || cli.quiet)
+    {
+        cmd.error(
+            ErrorKind::ArgumentConflict,
+            "--print-secret can't be combined with --json or --quiet",
+        )
+        .exit();
+    }
+    let mode = if cli.json {
+        OutputMode::Json
+    } else if cli.quiet {
+        OutputMode::Quiet
+    } else {
+        OutputMode::Human
+    };
+    let (command_name, result) = match (&cli.command, cli.version) {
+        (None, true) => ("version", version::version_with_mode(mode)),
+        (Some(command), false) => (command.name(), run(command, mode)),
+        // Both exit with status 2.
+        (Some(_), true) => cmd
+            .error(
+                ErrorKind::ArgumentConflict,
+                "--version can't be combined with a command",
+            )
+            .exit(),
+        (None, false) => cmd
+            .error(ErrorKind::MissingSubcommand, "a command is required")
+            .exit(),
+    };
+    let is_verify = matches!(cli.command, Some(Command::Verify(_)));
+    finish_exit(result, command_name, mode, is_verify)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os_args(items: &[&str]) -> Vec<OsString> {
+        items.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn fast_path_matches_version_variants_in_any_order() {
+        assert_eq!(
+            match_fast_path(&os_args(&["--version"])),
+            Some(OutputMode::Human)
+        );
+        assert_eq!(match_fast_path(&os_args(&["-V"])), Some(OutputMode::Human));
+        assert_eq!(
+            match_fast_path(&os_args(&["--version", "--json"])),
+            Some(OutputMode::Json)
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["--json", "--version"])),
+            Some(OutputMode::Json)
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["-V", "--json"])),
+            Some(OutputMode::Json)
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["--json", "-V"])),
+            Some(OutputMode::Json)
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["--version", "-q"])),
+            Some(OutputMode::Quiet)
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["-q", "--version"])),
+            Some(OutputMode::Quiet)
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["--version", "--quiet"])),
+            Some(OutputMode::Quiet)
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["--quiet", "--version"])),
+            Some(OutputMode::Quiet)
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["-V", "-q"])),
+            Some(OutputMode::Quiet)
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["-q", "-V"])),
+            Some(OutputMode::Quiet)
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["-V", "--quiet"])),
+            Some(OutputMode::Quiet)
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["--quiet", "-V"])),
+            Some(OutputMode::Quiet)
+        );
+    }
+
+    #[test]
+    fn fast_path_falls_through_on_conflicts_help_duplicates_and_subcommands() {
+        for args in [
+            &[][..],
+            &["-h"],
+            &["--help"],
+            &["--version", "--help"],
+            &["--version", "--json", "--quiet"],
+            &["--version", "--json", "-q"],
+            &["-V", "--json", "-q"],
+            &["--version", "--version"],
+            &["-V", "--version"],
+            &["-Vq"],
+            &["--json"],
+            &["--quiet"],
+            &["--version", "key"],
+            &["key"],
+            &["sign", "file.bin"],
+        ] {
+            assert_eq!(match_fast_path(&os_args(args)), None, "args={args:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fast_path_rejects_non_utf8_arg() {
+        use std::os::unix::ffi::OsStrExt;
+        let bad = OsStr::from_bytes(b"\xff").to_os_string();
+        assert_eq!(match_fast_path(&[OsString::from("--version"), bad]), None);
     }
 }
