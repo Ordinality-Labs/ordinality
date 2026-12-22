@@ -298,7 +298,7 @@ fn finish_exit(
     }
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let raw_args: Vec<OsString> = std::env::args_os().skip(1).take(4).collect();
     if let Some(fast) = match_fast_path(&raw_args) {
         let (result, json_cmd) = run_fast_path(fast);
