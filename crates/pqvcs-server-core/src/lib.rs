@@ -18,7 +18,8 @@
         clippy::arithmetic_side_effects,
         clippy::panic,
         clippy::todo,
-        clippy::unimplemented
+        clippy::unimplemented,
+        clippy::wildcard_imports
     )
 )]
 #![forbid(unsafe_code)]
@@ -175,7 +176,8 @@ pub mod proof_preimage;
 pub mod proof_serving;
 pub mod protected_admission;
 pub mod protected_admission_checkpoint;
-pub mod protected_proof;
+#[rustfmt::skip]
+pub use pqvcs_wire::protected_proof;
 pub use pqvcs_server_qualification::public_release_gate;
 pub mod publication_pair;
 pub mod publication_roles;

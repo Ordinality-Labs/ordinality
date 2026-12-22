@@ -400,6 +400,7 @@ try {
     # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
         Format = "static"
+        WildcardReexports = "static"
         BuildFirewall = "static"
         ClippyDefault = "static"
         ClippyFaultHostedClient = "static"
@@ -640,6 +641,10 @@ try {
 
     if (Test-StepEnabled "Format") {
         Step "cargo fmt --check" { cargo fmt --all -- --check }
+    }
+    if (Test-StepEnabled "WildcardReexports") {
+        $pythonCommand = Resolve-PythonCommand "the wildcard re-export check"
+        Step "wildcard re-export check" { & $pythonCommand scripts/check-wildcard-reexports.py }
     }
     if (Test-StepEnabled "BuildFirewall") {
         Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }

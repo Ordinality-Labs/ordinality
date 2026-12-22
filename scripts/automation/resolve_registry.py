@@ -12,7 +12,9 @@ from installed_tool import installed_tool
 
 REGISTRY = "crates/pqvcs-server-core/src/lib.rs"
 HEADER_END = "#![warn(missing_docs, missing_debug_implementations)]\n\n"
-MODULE = re.compile(r"(?:#\[cfg\(test\)\]\n)?(?:(?:pub )?mod |pub use [a-z][a-z0-9_]*::)([a-z][a-z0-9_]*);\n")
+MODULE = re.compile(
+    r"(?:#\[(?:cfg\(test\)|rustfmt::skip)\]\n)?(?:(?:pub )?mod |pub use [a-z][a-z0-9_]*::)([a-z][a-z0-9_]*);\n"
+)
 IDENT = r"[a-zA-Z_][a-zA-Z0-9_]*"
 NAME = rf"{IDENT}(?: as {IDENT})?"
 EXPORT = re.compile(

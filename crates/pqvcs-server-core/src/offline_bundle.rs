@@ -8,7 +8,15 @@ use crate::config::Profile;
 use crate::error::StorageFailure;
 use crate::storage::{PublishReceipt, StorageFs, StoragePath};
 
-pub use pqvcs_wire::offline_bundle::*;
+pub use pqvcs_wire::offline_bundle::{
+    artifact_hex, read_change_proof_bundle, read_offline_capsule, sha384, stream_capsule_item,
+    stream_encode_capsule, validate_budget, validate_export_input, ChangeProofBundleIndex,
+    OfflineBundleBudget, OfflineBundleBytes, OfflineBundleChunkSink, OfflineBundleEncoding,
+    OfflineBundleError, OfflineBundleInput, OfflineBundleItemLocation, OfflineBundleSectionIndex,
+    OfflineBundleSectionInput, OfflineCapsuleIndex, SliceBundleBytes,
+    DEFAULT_OFFLINE_BUNDLE_CHUNK_BYTES, LOCAL_PROOF_ARTIFACT_DIRECTORY,
+    LOCAL_PROOF_ARTIFACT_SUFFIX, MAX_CAPSULE_ITEMS, MAX_CAPSULE_MANIFEST_BYTES,
+};
 
 /// Random-access view of one object already present in a [`StorageFs`]
 /// adapter. The bounded storage contract deliberately does not expose object
