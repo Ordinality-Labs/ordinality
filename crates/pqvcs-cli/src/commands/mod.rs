@@ -22,6 +22,7 @@ pub mod proof_protect;
 pub mod proof_show;
 pub mod proof_verify;
 pub mod rebase;
+pub mod rehearse;
 pub mod resolve;
 pub mod restore;
 pub mod save;

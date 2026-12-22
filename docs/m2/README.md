@@ -665,6 +665,17 @@ Subcommands:
 
 Workspaces can be referenced in revsets as `@` (current workspace) or `<workspace>@`. To run an agent in a temporary linked workspace without contending with the current workspace, pass `--isolated` (and optionally `--keep-workspace`) to `ord agent`. To inspect status without taking a snapshot, pass `--read-only` to `ord status`.
 
+### `ord rehearse inventory`
+
+Lists integration candidates and says why each is or is not available. Name pending decision D5. Opens the repository with a shared read lock (`LockMode::Read`) and writes nothing to the working copy, the ord repository directory, `.git`, any ref or any remote.
+
+`ord rehearse inventory [--candidate <rev>]... [--github <owner/repo>] [--limit <n>] [--json]`
+
+- Sources, in order: `--candidate` arguments, ord branches, Git branch refs of a colocated repository, and open pull requests when `--github` is given. `--github` runs `gh pr list` only (no fetch) and is the only option that can use the network; `ORD_GH` names another `gh` executable. If `gh` is missing or fails, one `unknown` row says so.
+- States: `available`, `missing-objects`, `shallow`, `format-mismatch`, `unsupported`, `unreadable`, `unknown`. Each unavailable row carries a reason and the next step.
+- Rows sort by source, then name (byte order). At most `--limit` rows are listed (default 256, maximum 1024); the rest are reported as truncated.
+- With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse inventory"`) whose `data.schema` is `pqvcs/rehearsal-inventory/v1` (`docs/m9/schemas/rehearsal-inventory-v1.schema.json`).
+
 ## What `verify` proves
 
 `ord verify` checks that:
