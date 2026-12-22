@@ -389,11 +389,10 @@ fn load_keypair(path: &Path) -> Result<KeyPair, DaemonError> {
     }
     let text = String::from_utf8(bytes)
         .map_err(|_| DaemonError::new("ERR_M8_WITNESS_KEY", "secret key is not UTF-8"))?;
-    let secret = SecretKey::from_text(&text)
+    let (secret, pair) = SecretKey::from_text_with_key_pair(&text)
         .map_err(|_| DaemonError::new("ERR_M8_WITNESS_KEY", "invalid exportable secret key"))?;
-    secret
-        .key_pair()
-        .map_err(|_| DaemonError::new("ERR_M8_WITNESS_KEY", "secret key does not rebuild"))
+    drop(secret);
+    Ok(pair)
 }
 
 fn parse_epoch_keys(
