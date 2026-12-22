@@ -11,7 +11,7 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
+use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
 
@@ -1844,6 +1844,344 @@ fn resolve_list_and_extract_preserve_torn_tail_and_warn() {
     assert!(dest.is_file());
     assert_eq!(fs::read(&oplog_path).unwrap(), torn);
     assert_eq!(dir_entries(), before_entries);
+}
+
+#[test]
+fn bare_resolve_non_tty_falls_back_to_list_with_hunk_counts_and_show_previews() {
+    let sor = OrdHarness::new("resolve-bare-and-show");
+    init_repo(&sor);
+
+    let before = b"l1\nl2\nl3\nl4\nl5\nhunk1_before\nl7\nl8\nl9\nl10\nl11\nl12\nl13\nl14\nl15\nhunk2_before\nl17\nl18\nl19\nl20\n";
+    let after = b"l1\nl2\nl3\nl4\nl5\nhunk1_after\nl7\nl8\nl9\nl10\nl11\nl12\nl13\nl14\nl15\nhunk2_after\nl17\nl18\nl19\nl20\n";
+    let current = b"l1\nl2\nl3\nl4\nl5\nhunk1_current\nl7\nl8\nl9\nl10\nl11\nl12\nl13\nl14\nl15\nhunk2_current\nl17\nl18\nl19\nl20\n";
+
+    write_work(&sor, "multi.txt", before);
+    write_work(&sor, "bin.dat", b"\x00before");
+    with_write_repo(&sor, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+
+    let run_hex = record_agent_run(&sor, [0x77; 16], || {
+        write_work(&sor, "multi.txt", after);
+        write_work(&sor, "bin.dat", b"\x00after");
+    });
+
+    write_work(&sor, "multi.txt", current);
+    write_work(&sor, "bin.dat", b"\x00current");
+    with_write_repo(&sor, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+
+    let undo = sor.run(["undo", "--run", &run_hex, "--yes"]);
+    assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
+
+    // Bare `ord resolve` off a TTY prints the conflict list with hunk counts and exits 0.
+    let bare = sor.run(["resolve"]);
+    assert_eq!(bare.status.code(), Some(0), "{}", text(&bare.stderr));
+    let bare_out = text(&bare.stdout);
+    assert!(bare_out.contains("multi.txt [text]"), "{bare_out}");
+    assert!(
+        bare_out.contains("hunks:   2 conflicting hunks"),
+        "{bare_out}"
+    );
+    assert!(bare_out.contains("bin.dat [binary]"), "{bare_out}");
+
+    // `ord resolve --list` matches the enriched list output.
+    let list = sor.run(["resolve", "--list"]);
+    assert_eq!(list.status.code(), Some(0), "{}", text(&list.stderr));
+    assert_eq!(text(&list.stdout), bare_out);
+
+    // `ord resolve --show multi.txt` prints bounded diff3 hunks with omitted distant context.
+    let show_text = sor.run(["resolve", "--show", "multi.txt"]);
+    assert_eq!(
+        show_text.status.code(),
+        Some(0),
+        "{}",
+        text(&show_text.stderr)
+    );
+    let show_out = text(&show_text.stdout);
+    assert!(
+        show_out.contains("=== multi.txt [text, 2 hunks] ==="),
+        "{show_out}"
+    );
+    assert!(show_out.contains("<<<<<<< current\n"), "{show_out}");
+    assert!(show_out.contains("hunk1_current\n"), "{show_out}");
+    assert!(show_out.contains("hunk2_current\n"), "{show_out}");
+    assert!(show_out.contains("...\n"), "{show_out}");
+    assert!(!show_out.contains("l1\n"), "{show_out}");
+
+    // `ord resolve --show bin.dat` prints a clear non-text summary.
+    let show_bin = sor.run(["resolve", "--show", "bin.dat"]);
+    assert_eq!(
+        show_bin.status.code(),
+        Some(0),
+        "{}",
+        text(&show_bin.stderr)
+    );
+    let show_bin_out = text(&show_bin.stdout);
+    assert!(
+        show_bin_out.contains("binary conflict: inline text preview unavailable"),
+        "{show_bin_out}"
+    );
+    assert!(
+        show_bin_out.contains("current: file (8 bytes)"),
+        "{show_bin_out}"
+    );
+
+    // `ord resolve --show --all` shows both conflicts.
+    let show_all = sor.run(["resolve", "--show", "--all"]);
+    assert_eq!(
+        show_all.status.code(),
+        Some(0),
+        "{}",
+        text(&show_all.stderr)
+    );
+    let show_all_out = text(&show_all.stdout);
+    assert!(
+        show_all_out.contains("=== bin.dat [binary] ==="),
+        "{show_all_out}"
+    );
+    assert!(
+        show_all_out.contains("=== multi.txt [text, 2 hunks] ==="),
+        "{show_all_out}"
+    );
+}
+
+#[test]
+fn resolve_take_prints_origin_accurate_labels_for_merge_rebase_and_undo_run() {
+    // 1. Undo-run conflict: `--take ours` prints `took current`.
+    let sor_undo = OrdHarness::new("resolve-origin-undo");
+    init_repo(&sor_undo);
+    write_work(&sor_undo, "u.txt", b"before\n");
+    with_write_repo(&sor_undo, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+    let run_hex = record_agent_run(&sor_undo, [0x88; 16], || {
+        write_work(&sor_undo, "u.txt", b"after\n");
+    });
+    write_work(&sor_undo, "u.txt", b"current\n");
+    with_write_repo(&sor_undo, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+    let undo = sor_undo.run(["undo", "--run", &run_hex, "--yes"]);
+    assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
+
+    let take_undo = sor_undo.run(["resolve", "--take", "ours", "u.txt"]);
+    assert_eq!(
+        take_undo.status.code(),
+        Some(0),
+        "{}",
+        text(&take_undo.stderr)
+    );
+    assert!(
+        text(&take_undo.stdout).contains("resolved u.txt (took current)"),
+        "{}",
+        text(&take_undo.stdout)
+    );
+
+    // 2. Merge and rebase conflicts: `--take ours` prints `took ours`, and
+    //    `--show` uses origin-specific diff3 markers.
+    let sor_mr = OrdHarness::new("resolve-origin-merge-rebase");
+    init_repo(&sor_mr);
+    with_write_repo(&sor_mr, |repo, idx, device| {
+        use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+        use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide, TreeEntry};
+        let alg = repo.config().hash;
+        let put = |b: &[u8]| store_file(repo.store(), alg, b, &ChunkerParams::default()).unwrap();
+
+        let merge_conflict = Conflict {
+            origin: ConflictOrigin::Merge,
+            current: ConflictSide::entry(EntryKind::File, put(b"ours_m\n")),
+            base: ConflictSide::entry(EntryKind::File, put(b"base_m\n")),
+            other: ConflictSide::entry(EntryKind::File, put(b"theirs_m\n")),
+        };
+        let rebase_conflict = Conflict {
+            origin: ConflictOrigin::Rebase,
+            current: ConflictSide::entry(EntryKind::File, put(b"ours_r\n")),
+            base: ConflictSide::entry(EntryKind::File, put(b"base_r\n")),
+            other: ConflictSide::entry(EntryKind::File, put(b"theirs_r\n")),
+        };
+        let merge_id = repo.store().put(&merge_conflict.encode().unwrap()).unwrap();
+        let rebase_id = repo
+            .store()
+            .put(&rebase_conflict.encode().unwrap())
+            .unwrap();
+
+        let tree = Tree::new(vec![
+            TreeEntry {
+                name: b"m.txt".to_vec(),
+                kind: EntryKind::Conflict,
+                target: merge_id,
+            },
+            TreeEntry {
+                name: b"r.txt".to_vec(),
+                kind: EntryKind::Conflict,
+                target: rebase_id,
+            },
+        ])
+        .unwrap();
+        let tree_id = repo.store().put(&tree.encode().unwrap()).unwrap();
+        let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![],
+            predecessors: vec![],
+            tree: tree_id.clone(),
+            description: vec![],
+            time: SystemClock.now(),
+        };
+        let rev = repo.store().put(&change.encode().unwrap()).unwrap();
+        let view = View::new(rev.clone(), vec![]).unwrap();
+        record(repo, idx, device, op_type::RESTORE, &view, &[rev], None).unwrap();
+        pqvcs_cli::wc::checkout::checkout(repo, idx, device, &empty_tree, &tree_id).unwrap();
+    });
+
+    let show_merge = sor_mr.run(["resolve", "--show", "m.txt"]);
+    assert_eq!(
+        show_merge.status.code(),
+        Some(0),
+        "{}",
+        text(&show_merge.stderr)
+    );
+    assert!(
+        text(&show_merge.stdout).contains("<<<<<<< ours\n"),
+        "{}",
+        text(&show_merge.stdout)
+    );
+
+    let show_rebase = sor_mr.run(["resolve", "--show", "r.txt"]);
+    assert_eq!(
+        show_rebase.status.code(),
+        Some(0),
+        "{}",
+        text(&show_rebase.stderr)
+    );
+    assert!(
+        text(&show_rebase.stdout).contains("<<<<<<< ours (destination)\n"),
+        "{}",
+        text(&show_rebase.stdout)
+    );
+
+    let take_merge = sor_mr.run(["resolve", "--take", "ours", "m.txt"]);
+    assert_eq!(
+        take_merge.status.code(),
+        Some(0),
+        "{}",
+        text(&take_merge.stderr)
+    );
+    assert!(
+        text(&take_merge.stdout).contains("resolved m.txt (took ours)"),
+        "{}",
+        text(&take_merge.stdout)
+    );
+
+    let take_rebase = sor_mr.run(["resolve", "--take", "ours", "r.txt"]);
+    assert_eq!(
+        take_rebase.status.code(),
+        Some(0),
+        "{}",
+        text(&take_rebase.stderr)
+    );
+    assert!(
+        text(&take_rebase.stdout).contains("resolved r.txt (took ours)"),
+        "{}",
+        text(&take_rebase.stdout)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn resolve_tool_without_name_uses_config_env_and_path_autodetect() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sor = OrdHarness::new("resolve-tool-default");
+    init_repo(&sor);
+    write_work(&sor, "a.txt", b"before a\n");
+    write_work(&sor, "b.txt", b"before b\n");
+    write_work(&sor, "c.txt", b"before c\n");
+    with_write_repo(&sor, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+
+    let run_hex = record_agent_run(&sor, [0x99; 16], || {
+        write_work(&sor, "a.txt", b"after a\n");
+        write_work(&sor, "b.txt", b"after b\n");
+        write_work(&sor, "c.txt", b"after c\n");
+    });
+
+    write_work(&sor, "a.txt", b"current a\n");
+    write_work(&sor, "b.txt", b"current b\n");
+    write_work(&sor, "c.txt", b"current c\n");
+    with_write_repo(&sor, |repo, idx, device| {
+        scan::snapshot(repo, idx, device).unwrap();
+    });
+
+    let undo = sor.run(["undo", "--run", &run_hex, "--yes"]);
+    assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
+
+    let tool_dir = TestDir::new("resolve-default-tools");
+    let custom_script = tool_dir.path().join("my-custom-merge.sh");
+    fs::write(
+        &custom_script,
+        "#!/bin/sh\nset -e\nprintf 'resolved-via-custom\\n' > \"$4\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&custom_script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Fake `meld` in PATH: meld receives `--auto-merge cur base other --output <out>` ($6).
+    let fake_meld = tool_dir.path().join("meld");
+    fs::write(
+        &fake_meld,
+        "#!/bin/sh\nset -e\nprintf 'resolved-via-path-meld\\n' > \"$6\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake_meld, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let template = format!("{} $BASE $LOCAL $REMOTE $MERGED", custom_script.display());
+
+    // 1. Configured `mergetool = custom` + $ORD_MERGETOOL with omitted tool name.
+    let set = sor.run(["config", "set", "mergetool", "custom"]);
+    assert_eq!(set.status.code(), Some(0), "{}", text(&set.stderr));
+    let out_a = sor
+        .command(["resolve", "--tool", "a.txt"])
+        .env("ORD_MERGETOOL", &template)
+        .output()
+        .unwrap();
+    assert_eq!(out_a.status.code(), Some(0), "{}", text(&out_a.stderr));
+    assert_eq!(
+        fs::read(sor.work().join("a.txt")).unwrap(),
+        b"resolved-via-custom\n"
+    );
+
+    // 2. Unset config -> falls back to $ORD_MERGETOOL.
+    let unset = sor.run(["config", "unset", "mergetool"]);
+    assert_eq!(unset.status.code(), Some(0), "{}", text(&unset.stderr));
+    let out_b = sor
+        .command(["resolve", "--tool", "b.txt"])
+        .env("ORD_MERGETOOL", &template)
+        .output()
+        .unwrap();
+    assert_eq!(out_b.status.code(), Some(0), "{}", text(&out_b.stderr));
+    assert_eq!(
+        fs::read(sor.work().join("b.txt")).unwrap(),
+        b"resolved-via-custom\n"
+    );
+
+    // 3. No config, no $ORD_MERGETOOL -> auto-detects `meld` in PATH.
+    let out_c = sor
+        .command(["resolve", "--tool", "c.txt"])
+        .env_remove("ORD_MERGETOOL")
+        .env("PATH", tool_dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out_c.status.code(), Some(0), "{}", text(&out_c.stderr));
+    assert_eq!(
+        fs::read(sor.work().join("c.txt")).unwrap(),
+        b"resolved-via-path-meld\n"
+    );
+
+    let verify = sor.run(["verify"]);
+    assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
 
 #[cfg(unix)]

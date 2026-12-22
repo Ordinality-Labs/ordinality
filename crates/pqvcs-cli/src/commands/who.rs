@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use pqvcs_kernel::crypto::Profile;
+use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use super::log::{device_algorithm, device_key, print, warn_unreadable_key, Listing};
@@ -119,9 +120,20 @@ fn path_report(
     let idx = super::open_index_read_only(repo)?;
     crate::git::import::warn_if_git_stale(repo, &idx);
     let mut listing = Listing::open(repo, &idx, warn_unreadable_key)?;
+    path_report_with_listing(repo, &idx, &mut listing, &names, revision, limit)
+}
+
+pub(crate) fn path_report_with_listing<S: ObjectStore>(
+    repo: &Repo,
+    idx: &crate::ops::OpIndex,
+    listing: &mut Listing<'_, S>,
+    names: &[Vec<u8>],
+    revision: Option<&str>,
+    limit: usize,
+) -> Result<String, CliError> {
     let mut out = String::new();
     let mut id = match revision {
-        Some(expr) => revset::resolve(repo, &idx, expr)?,
+        Some(expr) => revset::resolve(repo, idx, expr)?,
         None => match listing.view()? {
             Some(view) => view.working_copy,
             None => return Ok(out),
@@ -132,20 +144,20 @@ fn path_report(
     }
 
     let mut change = listing.change(&id)?;
-    let mut here = tree_path::lookup(repo, &change.tree, &names)?;
+    let mut here = tree_path::lookup(repo, &change.tree, names)?;
     let mut matched = 0usize;
     loop {
         let parent = match change.parents.first() {
             Some(parent_id) => {
                 let parent = listing.change(parent_id)?;
-                let entry = tree_path::lookup(repo, &parent.tree, &names)?;
+                let entry = tree_path::lookup(repo, &parent.tree, names)?;
                 Some((parent_id.clone(), parent, entry))
             }
             None => None,
         };
         let before = parent.as_ref().and_then(|(_, _, entry)| entry.clone());
         if here != before {
-            let row = listing.revision_row(&id, &change);
+            let row = listing.revision_row(&id, &change)?;
             let _ = writeln!(out, "{} {row}", change_name(&here, &before));
             matched = matched.saturating_add(1);
             if matched >= limit {
