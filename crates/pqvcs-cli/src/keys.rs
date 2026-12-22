@@ -20,7 +20,7 @@
 //! `Debug` output holds key bytes or Secret_Key_Text (Requirement 7.9).
 
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -28,6 +28,7 @@ use pqvcs_kernel::crypto::{
     default_composite_algorithm, KeyId, KeyPair, Profile, PublicKey, SecretKey, SigAlgorithm,
 };
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::identity::verify_delegation;
 use pqvcs_kernel::record::{DelegationRecord, PublicKeyFile, SignedRecord, StoredRecord};
 use pqvcs_kernel::KernelError;
@@ -53,6 +54,8 @@ pub const LOCAL_WORKLOAD_PREFIX: &[u8] = b"local:";
 const MAX_SIGNER_FILE_LEN: u64 = 16 * 1024;
 /// Largest Delegation file read. A composite Delegation is about 6 KB.
 const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
+/// Attempts to pick an unused temporary name in the repository metadata directory.
+const TEMP_TRIES: usize = 32;
 
 /// The key this process signs Operations with.
 #[derive(Debug)]
@@ -310,47 +313,48 @@ pub(crate) fn read_signer(repo: &Repo, id: &KeyId) -> Result<Option<PublicKey>, 
     }
 }
 
-/// Makes sure `.sor/signers/<Key_ID hex>` holds `key` (Requirements 5.9, 7.8).
+/// Makes sure `.ord/signers/<Key_ID hex>` holds `key` (Requirements 5.9, 7.8).
 ///
-/// A new file is created with `create_new`, written, flushed with
-/// `sync_all`, and its directory flushed, before this returns. An existing
-/// file must hold exactly this key's `pqvcs/publickey/v1` bytes; anything else
-/// is a corrupt signer file, and the file is left as it is.
+/// An existing file must hold exactly this key's `pqvcs/publickey/v1` bytes;
+/// anything else is a corrupt signer file, and the file is left as it is. When
+/// the file is absent, the bytes are staged in a unique temporary file in
+/// `repo.dir()`, flushed with `sync_all`, closed, renamed atomically into
+/// `signers/<Key_ID hex>`, and `signers/` is flushed before this returns.
 pub fn ensure_signer_file(repo: &Repo, key: &PublicKey) -> Result<(), CliError> {
     let path = signer_path(repo, &key.key_id());
     let bytes = PublicKeyFile { key: key.clone() }.encode()?;
-    match OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(mut file) => {
-            if let Err(source) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
-                drop(file);
-                // Ours, and no Operation names it yet.
-                let _ = fs::remove_file(&path);
-                return Err(io_err(&path, source));
-            }
-            match path.parent() {
-                Some(dir) => flush_dir(dir),
-                None => Ok(()),
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            // shortcut: a crash between create_new and sync_all can leave a
-            // short file here, reported as corrupt; no Operation names it, so
-            // completing it would be safe if that ever happens in practice.
-            match read_bounded(&path, MAX_SIGNER_FILE_LEN) {
-                Ok(existing) if existing == bytes => Ok(()),
-                Ok(_) => Err(corrupt_signer(&path)),
-                Err(source) => Err(io_err(&path, source)),
-            }
-        }
-        Err(source) => Err(io_err(&path, source)),
+    match read_bounded(&path, MAX_SIGNER_FILE_LEN) {
+        Ok(existing) if existing == bytes => return Ok(()),
+        Ok(_) => return Err(corrupt_signer(&path)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(io_err(&path, source)),
+    }
+
+    let (temp, mut file) = make_temp_file(repo.dir(), "signer.tmp")?;
+    if let Err(source) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&temp);
+        return Err(io_err(&temp, source));
+    }
+    drop(file);
+
+    if let Err(source) = fs::rename(&temp, &path) {
+        let _ = fs::remove_file(&temp);
+        return Err(io_err(&path, source));
+    }
+    match path.parent() {
+        Some(dir) => flush_dir(dir),
+        None => Ok(()),
     }
 }
 
 /// Publishes run `run`'s Delegation (Requirements 5.9, 13.2): first the
 /// delegator's signer file through [`ensure_signer_file`], then the new
-/// `.sor/runs/<Run_ID hex>/delegation`, each flushed with its directory. A
-/// Delegation file therefore never exists without the signer file it verifies
-/// under, even in a repository where the delegator has recorded nothing yet.
+/// `.ord/runs/<Run_ID hex>/delegation` staged in a unique temporary directory
+/// in `repo.dir()`, flushed, renamed atomically into `runs/<Run_ID hex>`, and
+/// `runs/` flushed. A Delegation file therefore never exists without the signer
+/// file it verifies under, even in a repository where the delegator has
+/// recorded nothing yet.
 ///
 /// [`KernelError::InvalidParams`] when `delegator` isn't the Delegation's
 /// delegator, with nothing written. The run directory must not exist.
@@ -368,14 +372,76 @@ pub fn publish_delegation(
     let bytes = StoredRecord::from_signed(delegation).encode()?;
     let runs = repo.dir().join("runs");
     let dir = runs.join(hex::encode(run));
-    fs::create_dir(&dir).map_err(|e| io_err(&dir, e))?;
-    flush_dir(&runs)?;
-    let path = delegation_path(repo, run);
-    let mut file = File::create_new(&path).map_err(|e| io_err(&path, e))?;
-    file.write_all(&bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|e| io_err(&path, e))?;
-    flush_dir(&dir)
+    match fs::symlink_metadata(&dir) {
+        Ok(_) => {
+            return Err(io_err(
+                &dir,
+                io::Error::new(io::ErrorKind::AlreadyExists, "agent run already exists"),
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(io_err(&dir, source)),
+    }
+
+    let staging = make_temp_dir(repo.dir(), "run.tmp")?;
+    let staged_delegation = staging.join("delegation");
+    let write_result = File::create_new(&staged_delegation).and_then(|mut file| {
+        file.write_all(&bytes)?;
+        file.sync_all()
+    });
+    if let Err(source) = write_result {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(io_err(&staged_delegation, source));
+    }
+    if let Err(err) = flush_dir(&staging) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(err);
+    }
+    if let Err(source) = fs::rename(&staging, &dir) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(io_err(&dir, source));
+    }
+    flush_dir(&runs)
+}
+
+/// Creates a unique staging file in `repo_dir`.
+fn make_temp_file(repo_dir: &Path, prefix: &str) -> Result<(PathBuf, File), CliError> {
+    for _ in 0..TEMP_TRIES {
+        let random = hex::encode(ChangeId::random()?.0);
+        let path = repo_dir.join(format!("{prefix}-{}-{random}", std::process::id()));
+        match File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(source) => return Err(io_err(&path, source)),
+        }
+    }
+    Err(io_err(
+        repo_dir,
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "no free temporary staging file name",
+        ),
+    ))
+}
+
+/// Creates a unique staging directory in `repo_dir`.
+fn make_temp_dir(repo_dir: &Path, prefix: &str) -> Result<PathBuf, CliError> {
+    for _ in 0..TEMP_TRIES {
+        let random = hex::encode(ChangeId::random()?.0);
+        let path = repo_dir.join(format!("{prefix}-{}-{random}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(source) => return Err(io_err(&path, source)),
+        }
+    }
+    Err(io_err(
+        repo_dir,
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "no free temporary staging directory name",
+        ),
+    ))
 }
 
 fn corrupt_signer(path: &Path) -> CliError {
@@ -1113,6 +1179,171 @@ mod backend_tests {
         );
         assert!(err.to_string().contains("corrupt signer file"));
         assert_eq!(fs::read(&path).unwrap(), wrong, "the file is left as it is");
+    }
+
+    fn temp_entries(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| {
+                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                name.contains(".tmp-").then_some(name)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ensure_signer_file_publishes_atomically_and_leaves_directories_clean() {
+        let f = fixture();
+        let (other, _) = agent_key(Profile::Default);
+        let path = signer_path(&f.repo, &other.key_id());
+        let signers_dir = f.repo.dir().join("signers");
+        let _ = crate::repo::dir_flush_log::take();
+
+        ensure_signer_file(&f.repo, other.public()).unwrap();
+
+        let flushed = crate::repo::dir_flush_log::take();
+        assert_eq!(flushed, vec![signers_dir.clone()]);
+        assert_eq!(
+            PublicKeyFile::decode(&fs::read(&path).unwrap())
+                .unwrap()
+                .key,
+            other.public().clone()
+        );
+        assert!(
+            temp_entries(f.repo.dir()).is_empty(),
+            "no staging files left in repo dir"
+        );
+        assert!(
+            temp_entries(&signers_dir).is_empty(),
+            "no staging files left in signers dir"
+        );
+
+        // Re-running with the same key is a no-op and does not flush again.
+        ensure_signer_file(&f.repo, other.public()).unwrap();
+        assert!(crate::repo::dir_flush_log::take().is_empty());
+    }
+
+    #[test]
+    fn ensure_signer_file_rejects_truncated_file_without_leaving_temp_files() {
+        let f = fixture();
+        let (other, _) = agent_key(Profile::Default);
+        let path = signer_path(&f.repo, &other.key_id());
+        fs::write(&path, b"").unwrap();
+        let _ = crate::repo::dir_flush_log::take();
+
+        let err = ensure_signer_file(&f.repo, other.public()).unwrap_err();
+        assert!(
+            matches!(&err, CliError::Io { path: p, source }
+                if *p == path && source.kind() == io::ErrorKind::InvalidData),
+            "{err}"
+        );
+        assert!(err.to_string().contains("corrupt signer file"));
+        assert!(fs::read(&path).unwrap().is_empty());
+        assert!(temp_entries(f.repo.dir()).is_empty());
+        assert!(crate::repo::dir_flush_log::take().is_empty());
+    }
+
+    #[test]
+    fn ensure_signer_file_cleans_up_temp_file_on_rename_error() {
+        let f = fixture();
+        let (other, _) = agent_key(Profile::Default);
+        let signers_dir = f.repo.dir().join("signers");
+        fs::remove_dir_all(&signers_dir).unwrap();
+
+        let err = ensure_signer_file(&f.repo, other.public()).unwrap_err();
+        assert!(
+            matches!(&err, CliError::Io { path, .. } if *path == signer_path(&f.repo, &other.key_id())),
+            "{err}"
+        );
+        assert!(
+            temp_entries(f.repo.dir()).is_empty(),
+            "staging file must be removed on rename error"
+        );
+    }
+
+    #[test]
+    fn publish_delegation_stages_atomically_and_rejects_duplicate_run_directories() {
+        let f = fixture();
+        let (agent, _) = agent_key(Profile::Default);
+        let signed =
+            SignedRecord::sign(&delegation(&f, &agent), &f.device, f.repo.config().profile)
+                .unwrap();
+        let runs_dir = f.repo.dir().join("runs");
+        let run_dir = runs_dir.join(hex::encode(RUN));
+        let _ = crate::repo::dir_flush_log::take();
+
+        publish_delegation(&f.repo, &RUN, &signed, f.device.public()).unwrap();
+
+        let flushed = crate::repo::dir_flush_log::take();
+        assert_eq!(
+            flushed.len(),
+            2,
+            "expected staging dir and runs dir flushes"
+        );
+        assert!(
+            flushed[0].parent() == Some(f.repo.dir())
+                && flushed[0]
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("run.tmp-")),
+            "expected staging dir flush first, got {:?}",
+            flushed
+        );
+        assert_eq!(flushed[1], runs_dir);
+        let expected_bytes = StoredRecord::from_signed(&signed).encode().unwrap();
+        assert_eq!(
+            fs::read(delegation_path(&f.repo, &RUN)).unwrap(),
+            expected_bytes
+        );
+        assert!(temp_entries(f.repo.dir()).is_empty());
+        assert!(temp_entries(&runs_dir).is_empty());
+
+        // Publishing the same run again is rejected without touching the existing run.
+        let err = publish_delegation(&f.repo, &RUN, &signed, f.device.public()).unwrap_err();
+        assert!(
+            matches!(&err, CliError::Io { path, source }
+                if *path == run_dir && source.kind() == io::ErrorKind::AlreadyExists),
+            "{err}"
+        );
+        assert_eq!(
+            fs::read(delegation_path(&f.repo, &RUN)).unwrap(),
+            expected_bytes
+        );
+        assert!(temp_entries(f.repo.dir()).is_empty());
+
+        // An existing empty run directory is also rejected.
+        let empty_run = [9u8; 16];
+        let empty_run_dir = runs_dir.join(hex::encode(empty_run));
+        fs::create_dir(&empty_run_dir).unwrap();
+        let err = publish_delegation(&f.repo, &empty_run, &signed, f.device.public()).unwrap_err();
+        assert!(
+            matches!(&err, CliError::Io { path, source }
+                if *path == empty_run_dir && source.kind() == io::ErrorKind::AlreadyExists),
+            "{err}"
+        );
+        assert!(!delegation_path(&f.repo, &empty_run).exists());
+        assert!(temp_entries(f.repo.dir()).is_empty());
+    }
+
+    #[test]
+    fn publish_delegation_cleans_up_staging_dir_on_rename_error() {
+        let f = fixture();
+        let (agent, _) = agent_key(Profile::Default);
+        let signed =
+            SignedRecord::sign(&delegation(&f, &agent), &f.device, f.repo.config().profile)
+                .unwrap();
+        let runs_dir = f.repo.dir().join("runs");
+        fs::remove_dir_all(&runs_dir).unwrap();
+
+        let err = publish_delegation(&f.repo, &RUN, &signed, f.device.public()).unwrap_err();
+        assert!(
+            matches!(&err, CliError::Io { path, .. } if *path == runs_dir.join(hex::encode(RUN))),
+            "{err}"
+        );
+        assert!(
+            temp_entries(f.repo.dir()).is_empty(),
+            "staging directory must be removed on rename error"
+        );
     }
 
     #[test]

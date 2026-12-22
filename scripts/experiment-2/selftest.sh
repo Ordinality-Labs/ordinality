@@ -11,7 +11,15 @@ export E2E_ROOT
 source scripts/experiment-2/lib.sh
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+slow_pid=""
+cleanup() {
+    if [ -n "$slow_pid" ]; then
+        kill "$slow_pid" 2>/dev/null || true
+        wait "$slow_pid" 2>/dev/null || true
+    fi
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
 failures=0
 check() {
     local name="$1"
@@ -26,6 +34,12 @@ check() {
 
 # A `timeout` like BusyBox's that rejects --kill-after.
 mkdir -p "$tmp/rejecting" "$tmp/repo"
+if command -v timeout >/dev/null 2>&1; then
+    # Start the 1-second timeout check early so it overlaps with the other
+    # checks, using dedicated output/error files to avoid racing on $tmp/out.
+    E2E_SCENARIO_TIMEOUT=1 e2e_run_eval "$tmp/repo" 'sleep 10' "$tmp/slow.out" "$tmp/slow.err" "" "$tmp" "" >"$tmp/slow.code" &
+    slow_pid=$!
+fi
 cat > "$tmp/rejecting/timeout" <<'SH'
 #!/bin/sh
 echo "timeout: unrecognized option '$1'" >&2
@@ -97,10 +111,6 @@ if command -v timeout >/dev/null 2>&1; then
         ! e2e_launch_failed "$code" && [ "$code" != 0 ]
     }
     check 'scenarios run with set -u' unset_variable_fails
-    slow_scenario_times_out() {
-        [ "$(E2E_SCENARIO_TIMEOUT=1 run_eval 'sleep 10')" = 124 ]
-    }
-    check 'a slow scenario times out with 124' slow_scenario_times_out
 fi
 
 missing_fault_binary_fails() {
@@ -381,6 +391,17 @@ TSV
         && grep -q '^CMD_OK=3 CMD_FAIL=1 DRIFT_FAIL=1$' "$pdir/out-j4"
 }
 check 'parallel matrix execution assembles results in deterministic TSV order' parallel_assembly_deterministic
+
+if [ -n "$slow_pid" ]; then
+    slow_scenario_times_out() {
+        local rc=0 code
+        wait "$slow_pid" || rc=$?
+        slow_pid=""
+        code="$(cat "$tmp/slow.code" 2>/dev/null || true)"
+        [ "$rc" -eq 0 ] && [ "$code" = 124 ] && [ ! -e "$tmp/slow.out.started" ]
+    }
+    check 'a slow scenario times out with 124' slow_scenario_times_out
+fi
 
 if [ "$failures" -ne 0 ]; then
     printf 'experiment-2 self-test: %s failure(s)\n' "$failures" >&2
