@@ -1694,4 +1694,5 @@ fn cached_tree_lookup(
 /// Signature-dependent tests: they record signed Operations, so they run in
 /// both builds (the `backend_tests` marker of issue #20).
 #[cfg(test)]
+#[path = "revset_backend_tests.rs"]
 mod backend_tests;
