@@ -8,7 +8,15 @@
 - `crates/pqvcs-cli/` - `ord` command orchestration, repository, working copy, Git bridge.
 - `crates/pqvcs-wire/` - sans-I/O portable wire, policy, enrollment, and proof-carrying change codecs and verifiers.
 - `crates/pqvcs-wire-test-support/` - dev-only independent byte encoders for `pqvcs-wire` and `pqvcs-server-core` tests.
-- `crates/pqvcs-server-core/` - sans-I/O server and proof composition logic.
+- `crates/pqvcs-server-admission/` - sans-I/O server admission, object transfer, status routing, fault runners, and release closure.
+- `crates/pqvcs-server-concealment/` - sans-I/O server concealment ACL and borrow-checked `ScopePermit`.
+- `crates/pqvcs-server-foundation/` - sans-I/O server foundation types: identities, time, record codec, wire constants, config, seams, and storage.
+- `crates/pqvcs-server-governance/` - sans-I/O server governance workflows: reviews, carry-forward, holds, conflict resolution, detectors, and harnesses.
+- `crates/pqvcs-server-hosted/` - sans-I/O server hosted archive, exit, review, scope, backup, disposal, tombstones, and stop observation.
+- `crates/pqvcs-server-identity/` - sans-I/O server identity replay, certificates, signing, delegations, and hard authorization.
+- `crates/pqvcs-server-ops/` - sans-I/O server foundation-only operations: CAS, envelopes, merge, quota, holds, hosted incident, and operations.
+- `crates/pqvcs-server-proofs/` - sans-I/O server proof composition, change proofs, offline bundles, merkle projection, and witness quorum.
+- `crates/pqvcs-server-core/` - sans-I/O server core compatibility facade re-exporting extracted domain crates.
 - `crates/pqvcs-server-error/` - shared server error types.
 - `crates/pqvcs-server-qualification/` - server qualification contracts.
 - `crates/pqvcs-server-sim/` - integration simulation and scenarios.
