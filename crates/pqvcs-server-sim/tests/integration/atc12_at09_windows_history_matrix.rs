@@ -4,24 +4,29 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use pqvcs_server_core::history_checker::{
     HistoryCheckOutcome, HistoryContradictionKind, HistoryInconclusiveDimension,
 };
 use pqvcs_server_core::real_os_fault_runner::RealOsWriteStage;
-use pqvcs_server_core::real_process_recorder::{RealProcessRecorder, RealProcessWitness};
+use pqvcs_server_core::real_process_recorder::{
+    RealProcessCompletion, RealProcessRecorder, RealProcessWitness, WitnessBoundDimension,
+};
 use pqvcs_server_core::windows_history_matrix::{
     verify_windows_history_matrix, windows_matrix_fixture_digest, MatrixHostPlatform,
     WindowsHistoryCaseEvidence, WindowsHistoryMatrixCase, WindowsHistoryMatrixErrorKind,
     WindowsHistoryMatrixInput, WindowsMatrixAdapterFacts,
 };
-use pqvcs_server_sim::real_process_matrix::matrix_paths;
-use pqvcs_server_sim::RealFs;
+use pqvcs_server_core::StorageFailure;
+use pqvcs_server_sim::real_process_matrix::{
+    capture_matrix_case_complete, capture_restart_fault_recovery, capture_restart_fault_writer,
+    matrix_limits, matrix_metadata, matrix_paths,
+};
+use pqvcs_server_sim::{RealFs, SimFs, SimStorageOperation};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-static MATRIX_ROWS: LazyLock<Vec<WindowsHistoryCaseEvidence>> = LazyLock::new(execute_rows);
 
 struct TestDir {
     path: PathBuf,
@@ -146,27 +151,120 @@ fn execute_case(case: WindowsHistoryMatrixCase) -> WindowsHistoryCaseEvidence {
 }
 
 fn execute_rows() -> Vec<WindowsHistoryCaseEvidence> {
-    WindowsHistoryMatrixCase::all()
+    let cases = WindowsHistoryMatrixCase::all();
+    let next = AtomicUsize::new(0);
+    let results: Vec<Mutex<Option<WindowsHistoryCaseEvidence>>> =
+        (0..cases.len()).map(|_| Mutex::new(None)).collect();
+    let worker_count = crate::common::workers().min(cases.len()).max(1);
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&case) = cases.get(index) else {
+                    break;
+                };
+                let evidence = execute_case(case);
+                *results[index].lock().expect("matrix result slot lock") = Some(evidence);
+            });
+        }
+    });
+    results
         .into_iter()
-        .map(execute_case)
+        .map(|slot| {
+            slot.into_inner()
+                .expect("matrix slot")
+                .expect("matrix row populated")
+        })
         .collect()
 }
 
-fn rows() -> &'static [WindowsHistoryCaseEvidence] {
-    MATRIX_ROWS.as_slice()
+fn build_sim_case(case: WindowsHistoryMatrixCase) -> WindowsHistoryCaseEvidence {
+    let mut storage = SimFs::new();
+    let mut processes = 1u64;
+    if case == WindowsHistoryMatrixCase::RestartFault {
+        let mut writer = RealProcessRecorder::create(
+            &mut storage,
+            matrix_paths(),
+            matrix_metadata(case),
+            matrix_limits(case),
+        )
+        .expect("create sim restart writer");
+        // Fail the 4th publish (the late response after the uncertain invocation) so
+        // SimFs lands on the exact pre-recovery version 3 that the armed RealFs fault leaves.
+        storage.inject_failure_after(SimStorageOperation::Publish, 3, StorageFailure::Busy);
+        let _ = capture_restart_fault_writer(&mut writer, &mut storage)
+            .expect_err("simulated restart fault interrupts late response");
+        storage.clear_failure(SimStorageOperation::Publish);
+        let mut recovery = RealProcessRecorder::open(&mut storage, matrix_paths())
+            .expect("open sim restart recovery");
+        capture_restart_fault_recovery(&mut recovery, &mut storage)
+            .expect("capture sim restart recovery");
+        recovery
+            .seal(&mut storage, RealProcessCompletion::Complete)
+            .expect("seal sim restart recovery");
+        processes = 2;
+    } else {
+        let mut recorder = RealProcessRecorder::create(
+            &mut storage,
+            matrix_paths(),
+            matrix_metadata(case),
+            matrix_limits(case),
+        )
+        .expect("create sim matrix recorder");
+        capture_matrix_case_complete(&mut recorder, &mut storage, case)
+            .expect("capture sim matrix case");
+        let completion = if case == WindowsHistoryMatrixCase::BoundedWitness {
+            RealProcessCompletion::InconclusiveAtBound(WitnessBoundDimension::Events)
+        } else {
+            RealProcessCompletion::Complete
+        };
+        recorder
+            .seal(&mut storage, completion)
+            .expect("seal sim matrix case");
+    }
+
+    let canonical_history =
+        read_all(&mut storage, &matrix_paths().history).expect("read sim matrix history");
+    let recorder =
+        RealProcessRecorder::open(&mut storage, matrix_paths()).expect("open sim matrix history");
+    let witness: RealProcessWitness = recorder.witness().expect("sim matrix row is sealed");
+    WindowsHistoryCaseEvidence {
+        case,
+        platform: host_platform(),
+        canonical_history,
+        witness,
+        adapter: WindowsMatrixAdapterFacts {
+            real_process: true,
+            real_filesystem: true,
+            client_facing_processes: processes,
+            independent_restart: case == WindowsHistoryMatrixCase::RestartFault,
+            fault_stage: (case == WindowsHistoryMatrixCase::RestartFault)
+                .then_some(RealOsWriteStage::OperationReturned),
+        },
+    }
 }
 
-fn matrix_input() -> WindowsHistoryMatrixInput {
+fn sim_matrix_input() -> WindowsHistoryMatrixInput {
     WindowsHistoryMatrixInput {
         linux_fixture_digest: windows_matrix_fixture_digest(),
-        rows: rows().to_vec(),
+        rows: WindowsHistoryMatrixCase::all()
+            .into_iter()
+            .map(build_sim_case)
+            .collect(),
+    }
+}
+
+fn real_matrix_input() -> WindowsHistoryMatrixInput {
+    WindowsHistoryMatrixInput {
+        linux_fixture_digest: windows_matrix_fixture_digest(),
+        rows: execute_rows(),
     }
 }
 
 // Feature: m4-server-core, Property AT-C12/AT-09: real client-facing processes execute the exact Linux history-matrix fixture and the M-LAND checker returns the required legal, minimal-contradiction, or inconclusive row outcomes
 #[test]
 fn positive_real_process_history_matrix_matches_mland_model_and_bounded_witnesses() {
-    let input = matrix_input();
+    let input = real_matrix_input();
     let report = verify_windows_history_matrix(&input).expect("matrix evidence verifies");
     assert_eq!(report.platform, host_platform());
     assert_eq!(report.cases.len(), 9);
@@ -224,21 +322,24 @@ fn positive_real_process_history_matrix_matches_mland_model_and_bounded_witnesse
 // Feature: m4-server-core, Property AT-C12/AT-09: missing rows, duplicated rows, wrong platform labels, fabricated adapter claims and witness mutations fail with exact matrix refusal families
 #[test]
 fn negative_matrix_mutants_fail_exactly() {
-    let mut missing = matrix_input();
+    let baseline = sim_matrix_input();
+    verify_windows_history_matrix(&baseline).expect("in-memory baseline verifies");
+
+    let mut missing = baseline.clone();
     missing.rows.remove(0);
     let error = verify_windows_history_matrix(&missing).expect_err("missing row refused");
     assert_eq!(error.kind, WindowsHistoryMatrixErrorKind::MissingCase);
     assert_eq!(error.field, "rows");
     assert_eq!(error.position, 8);
 
-    let mut duplicate = matrix_input();
+    let mut duplicate = baseline.clone();
     duplicate.rows[1] = duplicate.rows[0].clone();
     let error = verify_windows_history_matrix(&duplicate).expect_err("duplicate row refused");
     assert_eq!(error.kind, WindowsHistoryMatrixErrorKind::DuplicateCase);
     assert_eq!(error.field, "rows.case");
     assert_eq!(error.position, 1);
 
-    let mut wrong_platform = matrix_input();
+    let mut wrong_platform = baseline.clone();
     wrong_platform.rows[0].platform = match host_platform() {
         MatrixHostPlatform::Linux => MatrixHostPlatform::Windows,
         MatrixHostPlatform::Windows => MatrixHostPlatform::Linux,
@@ -249,7 +350,7 @@ fn negative_matrix_mutants_fail_exactly() {
     assert_eq!(error.field, "metadata.platform");
     assert_eq!(error.position, 0);
 
-    let mut bad_witness = matrix_input();
+    let mut bad_witness = baseline.clone();
     bad_witness.rows[0].witness.event_count =
         bad_witness.rows[0].witness.event_count.saturating_add(1);
     let error = verify_windows_history_matrix(&bad_witness).expect_err("witness mutant refused");
@@ -257,7 +358,7 @@ fn negative_matrix_mutants_fail_exactly() {
     assert_eq!(error.field, "witness");
     assert_eq!(error.position, 0);
 
-    let mut bad_adapter = matrix_input();
+    let mut bad_adapter = baseline.clone();
     let restart = bad_adapter
         .rows
         .iter_mut()
@@ -272,7 +373,7 @@ fn negative_matrix_mutants_fail_exactly() {
     assert_eq!(error.field, "adapter.restart_fault");
     assert_eq!(error.position, 6);
 
-    let mut corrupt = matrix_input();
+    let mut corrupt = baseline;
     let byte = corrupt.rows[0]
         .canonical_history
         .last_mut()
