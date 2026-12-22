@@ -86,7 +86,9 @@ rustix = { workspace = true, features = ["process"] }
 windows-sys.workspace = true
 
 [dev-dependencies]
+pqvcs-dev-feature-unify.workspace = true
 proptest.workspace = true
+rand.workspace = true
 aws-lc-rs.workspace = true
 # Activates `test-utils` only for test builds without turning the default
 # signature backend back on in `--no-default-features` runs.
