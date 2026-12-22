@@ -439,10 +439,13 @@ fn scan_revision_with_store_and_preserved(
     };
     // Step 6.
     if new.keys().any(|p| !old.contains_key(p)) {
-        let paths: Vec<Vec<u8>> = new.keys().cloned().collect();
+        let paths: Vec<&[u8]> = new.keys().map(Vec::as_slice).collect();
         for (path, problem) in portability_warnings(repo.root(), &paths) {
-            if !old.contains_key(&path) {
-                report.warnings.push(Warning::Portability { path, problem });
+            if !old.contains_key(path) {
+                report.warnings.push(Warning::Portability {
+                    path: path.to_vec(),
+                    problem,
+                });
             }
         }
     }
