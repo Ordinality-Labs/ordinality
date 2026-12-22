@@ -39,7 +39,7 @@ use crate::output::{self, OutputMode};
 use crate::version::interim_key_note;
 
 pub use pqvcs_keystore::file::MAX_KEY_FILE_LEN;
-pub(crate) use pqvcs_keystore::file::{create_private, create_temp, sync_dir, write_key};
+pub(crate) use pqvcs_keystore::file::{create_private, create_temp, write_key};
 
 /// The environment variable that carries a CI_Key's Secret_Key_Text.
 pub const SIGNING_KEY_VAR: &str = "PQVCS_SIGNING_KEY";
@@ -327,6 +327,16 @@ fn laptop_key(
     env: impl Fn(&str) -> Option<OsString>,
     mode: OutputMode,
 ) -> Result<SelectedKey, ToolError> {
+    laptop_key_with(profile, ci, env, mode, &pqvcs_keystore::file::OsKeyStoreOps)
+}
+
+fn laptop_key_with(
+    profile: Profile,
+    ci: bool,
+    env: impl Fn(&str) -> Option<OsString>,
+    mode: OutputMode,
+    ops: &impl pqvcs_keystore::file::KeyStoreOps,
+) -> Result<SelectedKey, ToolError> {
     let store = locate_store(env, mode)?;
     let path = store.path(KEY_FILE_NAME);
     let (secret, created) = match store
@@ -335,13 +345,13 @@ fn laptop_key(
     {
         Some(secret) => {
             store
-                .confirm_durability(KEY_FILE_NAME)
+                .confirm_durability_with(KEY_FILE_NAME, ops)
                 .map_err(|e| store_error(e, &path, mode))?;
             (secret, Created::Existing)
         }
         None if ci => return Err(ToolError::CiNeedsKey),
         None => store
-            .load_or_create(KEY_FILE_NAME, profile)
+            .load_or_create_with(KEY_FILE_NAME, profile, ops)
             .map_err(|e| store_error(e, &path, mode))?,
     };
     let pair = secret.key_pair()?;
@@ -413,7 +423,7 @@ fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use pqvcs_keystore::file::{fail_next_dir_sync_for_test, DirSyncFault};
+    use pqvcs_keystore_test_support::{DirSyncFault, FaultingKeyStoreOps};
     use std::fs;
 
     /// Loading an existing Laptop_Key for signing repeats the durability
@@ -429,15 +439,18 @@ mod tests {
             .load_or_create(KEY_FILE_NAME, Profile::Strict)
             .unwrap();
         let env = |name: &str| (name == KEY_DIR_VAR).then(|| dir.clone().into_os_string());
-        fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+        let ops = FaultingKeyStoreOps::new();
+        ops.fail_next_dir_sync(&dir, DirSyncFault::Flush);
 
-        let err = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap_err();
+        let err =
+            laptop_key_with(Profile::Strict, false, env, OutputMode::Human, &ops).unwrap_err();
         assert!(
             matches!(err, ToolError::PublicationUncertain { ref path, .. } if path == &store.path(KEY_FILE_NAME)),
             "{err:?}"
         );
 
-        let selected = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap();
+        let selected =
+            laptop_key_with(Profile::Strict, false, env, OutputMode::Human, &ops).unwrap();
         assert_eq!(selected.pair.key_id(), created.key_id());
         fs::remove_dir_all(&dir).unwrap();
     }

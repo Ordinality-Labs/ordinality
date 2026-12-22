@@ -14,9 +14,6 @@ doctest = false
 # --no-default-features gives the Interim_Build (interim algorithm ID).
 default = ["mldsa-context"]
 mldsa-context = ["pqvcs-kernel/mldsa-context"]
-# Test hooks for this crate's own tests (KeyStore::without_hard_links).
-# Never turn it on in a build that ships.
-test-hooks = []
 
 [dependencies]
 # A path dependency, not the workspace entry: that one keeps the kernel's
@@ -33,5 +30,4 @@ rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 proptest.workspace = true
-# This crate again with its test hooks on, for the integration tests.
-pqvcs-keystore = { path = ".", default-features = false, features = ["test-hooks"] }
+pqvcs-keystore-test-support = { path = "../pqvcs-keystore-test-support" }

@@ -13,6 +13,7 @@ use std::sync::{Arc, Barrier};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
 use pqvcs_keystore::file::{DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR};
 use pqvcs_keystore::{device_entry_name, Created, KeyStore, KeyStoreError};
+use pqvcs_keystore_test_support::FaultingKeyStoreOps;
 use proptest::prelude::*;
 
 /// A directory under the system temp dir, removed on drop (no `tempfile`
@@ -64,7 +65,13 @@ fn entry_for(profile: Profile) -> &'static str {
 /// What one call returned: the Key_ID, if any, and whether it created it.
 type Outcome = (Call, Option<KeyId>, Option<Created>);
 
-fn run_calls(store: &KeyStore, entry: &str, profile: Profile, calls: &[Call]) -> Vec<Outcome> {
+fn run_calls(
+    store: &KeyStore,
+    ops: &FaultingKeyStoreOps,
+    entry: &str,
+    profile: Profile,
+    calls: &[Call],
+) -> Vec<Outcome> {
     calls
         .iter()
         .map(|call| match call {
@@ -73,7 +80,7 @@ fn run_calls(store: &KeyStore, entry: &str, profile: Profile, calls: &[Call]) ->
                 (*call, key.map(|k| k.key_id()), None)
             }
             Call::LoadOrCreate => {
-                let (key, created) = store.load_or_create(entry, profile).unwrap();
+                let (key, created) = store.load_or_create_with(entry, profile, ops).unwrap();
                 (*call, Some(key.key_id()), Some(created))
             }
         })
@@ -98,14 +105,15 @@ const FALLBACK_PUBLISHES: bool = cfg!(any(
     target_vendor = "apple"
 ));
 
-/// A store at `dir`, acting as if the filesystem had no hard links when
-/// `no_hard_links` is set (the fallback publish) and the fallback can run.
-fn store_at(dir: &Path, no_hard_links: bool) -> KeyStore {
-    let store = KeyStore::file(dir);
+/// Operations for a store at `dir`, acting as if the filesystem had no hard
+/// links when `no_hard_links` is set (the fallback publish) and the fallback
+/// can run.
+fn ops_for(no_hard_links: bool) -> FaultingKeyStoreOps {
+    let ops = FaultingKeyStoreOps::new();
     if no_hard_links && FALLBACK_PUBLISHES {
-        store.without_hard_links()
+        ops.without_hard_links()
     } else {
-        store
+        ops
     }
 }
 
@@ -151,11 +159,12 @@ proptest! {
 
         let barrier = Arc::new(Barrier::new(2));
         let spawn = |calls: Vec<Call>| {
-            let store = store_at(&dir, no_hard_links);
+            let store = KeyStore::file(&dir);
+            let ops = ops_for(no_hard_links);
             let barrier = Arc::clone(&barrier);
             std::thread::spawn(move || {
                 barrier.wait();
-                run_calls(&store, entry, profile, &calls)
+                run_calls(&store, &ops, entry, profile, &calls)
             })
         };
         let a = spawn(first);
@@ -311,12 +320,15 @@ fn concurrent_creators_without_hard_links_all_use_the_one_kept_key() {
                 // Half the callers only load, polling until the key is
                 // there, so they read while it is being put in place: a
                 // partial key file fails `load` with `Damaged`.
-                let store = KeyStore::file(&dir).without_hard_links();
+                let store = KeyStore::file(&dir);
+                let ops = FaultingKeyStoreOps::new().without_hard_links();
                 let barrier = Arc::clone(&barrier);
                 std::thread::spawn(move || {
                     barrier.wait();
                     if i % 2 == 0 {
-                        let (key, created) = store.load_or_create(entry, Profile::Default).unwrap();
+                        let (key, created) = store
+                            .load_or_create_with(entry, Profile::Default, &ops)
+                            .unwrap();
                         return (Some(key.key_id()), Some(created));
                     }
                     let deadline = Instant::now() + Duration::from_secs(60);

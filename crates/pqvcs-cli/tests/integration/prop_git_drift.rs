@@ -225,10 +225,72 @@ fn copy_template(template: &Template, seed: u64) -> Sor {
 }
 
 fn race_git() -> PathBuf {
-    env::var_os("NEXTEST_BIN_EXE_race_git")
-        .or_else(|| env::var_os("CARGO_BIN_EXE_race_git"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_race_git")))
+    use std::sync::OnceLock;
+
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        const SRC: &str = include_str!("../bin/race_git.rs");
+        let rustc = env::var_os("RUSTC").unwrap_or_else(|| std::ffi::OsString::from("rustc"));
+        let version = Command::new(&rustc)
+            .arg("--version")
+            .output()
+            .expect("invoke rustc --version for race_git shim");
+        assert!(
+            version.status.success(),
+            "rustc --version failed: {}",
+            String::from_utf8_lossy(&version.stderr)
+        );
+        // FNV-1a 64-bit hash over source + rustc version so cached binaries
+        // stay isolated across source edits and compiler upgrades.
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in SRC.as_bytes().iter().chain(version.stdout.iter()) {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let cache_dir = env::temp_dir().join("ord-race-git-cache");
+        fs::create_dir_all(&cache_dir).expect("create race_git cache dir");
+        let bin_path = cache_dir.join(format!("race_git-{hash:016x}{}", env::consts::EXE_SUFFIX));
+        if bin_path.is_file() {
+            return bin_path;
+        }
+        let pid = std::process::id();
+        let src_path = cache_dir.join(format!("race_git-{hash:016x}-{pid}.rs"));
+        let tmp_bin = cache_dir.join(format!(
+            "race_git-{hash:016x}-{pid}.tmp{}",
+            env::consts::EXE_SUFFIX
+        ));
+        fs::write(&src_path, SRC).expect("write race_git source");
+        let output = Command::new(&rustc)
+            .args(["--edition", "2021", "-C", "opt-level=1", "-o"])
+            .arg(&tmp_bin)
+            .arg(&src_path)
+            .output()
+            .expect("compile race_git shim with rustc");
+        let _ = fs::remove_file(&src_path);
+        assert!(
+            output.status.success(),
+            "failed to compile race_git shim:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        match fs::hard_link(&tmp_bin, &bin_path) {
+            Ok(()) => {
+                let _ = fs::remove_file(&tmp_bin);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(&tmp_bin);
+            }
+            Err(_) => {
+                if let Err(rename_err) = fs::rename(&tmp_bin, &bin_path) {
+                    if !bin_path.is_file() {
+                        panic!("publish race_git shim: {rename_err}");
+                    }
+                    let _ = fs::remove_file(&tmp_bin);
+                }
+            }
+        }
+        bin_path
+    })
+    .clone()
 }
 
 fn real_git() -> PathBuf {

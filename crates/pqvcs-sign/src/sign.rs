@@ -38,7 +38,7 @@ use crate::display::escape;
 use crate::error::ToolError;
 use crate::json::{self, Json};
 use crate::keys::{
-    create_temp, profile_name, select_key_with_env_and_mode, sync_dir, ProfileArg, SelectedKey,
+    create_temp, profile_name, select_key_with_env_and_mode, ProfileArg, SelectedKey,
 };
 use crate::output::{self, BatchOut, OutputMode};
 use crate::regular_file::open_regular_file;
@@ -335,6 +335,15 @@ pub fn name_bytes(file_name: &OsStr) -> Vec<u8> {
 
 /// Signs one input; returns its rendered Artifact_Digest.
 fn sign_one(p: &Plan<'_>, key: &KeyPair, args: &SignArgs) -> Result<String, ToolError> {
+    sign_one_with(p, key, args, &pqvcs_keystore::file::OsKeyStoreOps)
+}
+
+fn sign_one_with(
+    p: &Plan<'_>,
+    key: &KeyPair,
+    args: &SignArgs,
+    ops: &impl pqvcs_keystore::file::KeyStoreOps,
+) -> Result<String, ToolError> {
     let mut input_file = open_regular_file(p.input)?;
     let (digest, length) =
         ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file))
@@ -363,7 +372,7 @@ fn sign_one(p: &Plan<'_>, key: &KeyPair, args: &SignArgs) -> Result<String, Tool
     });
     // Only a file this call created is ever removed below.
     let file = file.map_err(|source| io_error(&tmp, source))?;
-    let result = write_and_place(p, key, args, &bytes, &tmp, file, &mut input_file);
+    let result = write_and_place(p, key, args, &bytes, &tmp, file, &mut input_file, ops);
     // Gone after a hard link or a rename; removes what a failure left.
     let _ = fs::remove_file(&tmp);
     result.map(|()| rendered)
@@ -371,6 +380,7 @@ fn sign_one(p: &Plan<'_>, key: &KeyPair, args: &SignArgs) -> Result<String, Tool
 
 /// Writes `bytes` to `file`, the new temporary file `tmp`, verifies them,
 /// and moves them to `p.out`.
+#[allow(clippy::too_many_arguments)]
 fn write_and_place(
     p: &Plan<'_>,
     key: &KeyPair,
@@ -379,6 +389,7 @@ fn write_and_place(
     tmp: &Path,
     mut file: File,
     input: &mut File,
+    ops: &impl pqvcs_keystore::file::KeyStoreOps,
 ) -> Result<(), ToolError> {
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
@@ -418,10 +429,11 @@ fn write_and_place(
             Err(_) => return Err(ToolError::NoHardLinks(p.out.clone())),
         }
     }
-    sync_dir(&p.dir).map_err(|source| ToolError::PublicationUncertain {
-        path: p.out.clone(),
-        source,
-    })?;
+    ops.sync_dir(&p.dir)
+        .map_err(|source| ToolError::PublicationUncertain {
+            path: p.out.clone(),
+            source,
+        })?;
     Ok(())
 }
 
@@ -532,7 +544,7 @@ mod backend_tests {
     #[cfg(unix)]
     #[test]
     fn directory_sync_failure_after_publication_is_uncertain() {
-        use pqvcs_keystore::file::{fail_next_dir_sync_for_test, DirSyncFault};
+        use pqvcs_keystore_test_support::{DirSyncFault, FaultingKeyStoreOps};
 
         let (key, _) = KeyPair::generate_exportable(Profile::Strict).unwrap();
         for force in [false, true] {
@@ -553,9 +565,10 @@ mod backend_tests {
                     dir: dir.clone(),
                     out: out.clone(),
                 };
-                fail_next_dir_sync_for_test(&dir, fault);
+                let ops = FaultingKeyStoreOps::new();
+                ops.fail_next_dir_sync(&dir, fault);
 
-                let err = sign_one(&p, &key, &args(force)).unwrap_err();
+                let err = sign_one_with(&p, &key, &args(force), &ops).unwrap_err();
                 match err {
                     ToolError::PublicationUncertain { path, source } => {
                         assert_eq!(path, out);
@@ -576,7 +589,7 @@ mod backend_tests {
                     "no temporary file left"
                 );
 
-                let retry = sign_one(&p, &key, &args(false)).unwrap_err();
+                let retry = sign_one_with(&p, &key, &args(false), &ops).unwrap_err();
                 assert!(
                     matches!(retry, ToolError::OutputExists(ref o) if o == &out),
                     "{retry:?}"
@@ -633,8 +646,17 @@ mod backend_tests {
             .create_new(true)
             .open(&tmp)
             .unwrap();
-        let err =
-            write_and_place(&p, &key, &args, &bytes, &tmp, file, &mut input_file).unwrap_err();
+        let err = write_and_place(
+            &p,
+            &key,
+            &args,
+            &bytes,
+            &tmp,
+            file,
+            &mut input_file,
+            &pqvcs_keystore::file::OsKeyStoreOps,
+        )
+        .unwrap_err();
         assert!(
             matches!(err, ToolError::NoHardLinks(ref o) if o == &out),
             "{err:?}"

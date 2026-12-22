@@ -5,8 +5,6 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-# race_git (below) is a second binary target, so name the one cargo run picks.
-default-run = "ord"
 
 [lib]
 doctest = false
@@ -17,16 +15,6 @@ doctest = false
 name = "ord"
 path = "src/main.rs"
 test = false
-
-# Test-only Git shim for the drift property. `required-features` keeps it out
-# of normal builds and installs; the self dev-dependency below enables that
-# feature only while Cargo is building this package's tests.
-[[bin]]
-name = "race_git"
-path = "tests/bin/race_git.rs"
-test = false
-bench = false
-required-features = ["test-utils"]
 
 [[test]]
 name = "cli_integration"
@@ -50,8 +38,6 @@ mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-keystore/mldsa-context"]
 # (design.md, "Testing Strategy"), including the ORD_TEST_FAULT process faults
 # Experiment 2 uses. Off by default; never in a release build.
 fault-injection = []
-# Enables test-only helper binaries through the self dev-dependency below.
-test-utils = []
 hosted-client = ["dep:pqvcs-hosted-net"]
 
 [dependencies]
@@ -79,6 +65,3 @@ windows-sys.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 aws-lc-rs.workspace = true
-# Activates `test-utils` only for test builds without turning the default
-# signature backend back on in `--no-default-features` runs.
-pqvcs-cli = { path = ".", default-features = false, features = ["test-utils"] }

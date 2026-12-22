@@ -33,5 +33,5 @@ zeroize.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-# Integration and unit tests inject directory-sync faults through these hooks.
-pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false, features = ["test-hooks"] }
+# Unit tests inject directory-sync faults through this dev-only helper crate.
+pqvcs-keystore-test-support = { path = "../pqvcs-keystore-test-support" }

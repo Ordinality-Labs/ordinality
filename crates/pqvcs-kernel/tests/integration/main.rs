@@ -6,6 +6,8 @@ mod der;
 mod reference;
 #[path = "../support/spec_records.rs"]
 mod spec_records;
+#[path = "../support/test_root_signer.rs"]
+mod test_root_signer;
 
 mod cases;
 mod strategies;
