@@ -24,7 +24,8 @@ use pqvcs_kernel::crypto::{KeyId, PublicKey, SigAlgorithm, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{
-    Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, TreeEntry, View,
+    Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind, MultiConflict, Tree,
+    TreeEntry, View,
 };
 use pqvcs_kernel::record::{
     op_id, op_type, LocalOperationRecord, Payload, PublicKeyFile, SignedRecord, StoredRecord,
@@ -40,6 +41,7 @@ const CHANGE: &str = include_str!("../../vectors/history/change.txt");
 const VIEW: &str = include_str!("../../vectors/history/view.txt");
 const VIEW_V2: &str = include_str!("../../vectors/history/view-v2.txt");
 const CONFLICT: &str = include_str!("../../vectors/history/conflict.txt");
+const CONFLICT_V2: &str = include_str!("../../vectors/history/conflict-v2.txt");
 const STORED_RECORD: &str = include_str!("../../vectors/history/stored-record.txt");
 const PUBLIC_KEY: &str = include_str!("../../vectors/history/public-key.txt");
 const OPERATIONS: &str = include_str!("../../vectors/history/operations.txt");
@@ -253,6 +255,53 @@ fn conflict_vectors() {
             other,
         };
         check_object(case, &conflict);
+    }
+}
+
+#[test]
+fn conflict_v2_vectors() {
+    let cases = parse(CONFLICT_V2);
+    assert_eq!(cases.len(), 2);
+    for case in &cases {
+        let parse_side_list = |prefix: &str| {
+            let kinds = case.all(&format!("{prefix}_kind"));
+            let spec_targets = spec_ids(case, prefix);
+            let targets = ids(case, prefix);
+            assert_eq!(kinds.len(), spec_targets.len(), "{}: {prefix}", case.id);
+            assert_eq!(kinds.len(), targets.len(), "{}: {prefix}", case.id);
+            let mut spec_sides = Vec::with_capacity(kinds.len());
+            let mut sides = Vec::with_capacity(kinds.len());
+            for ((k, spec_target), target) in kinds.into_iter().zip(spec_targets).zip(targets) {
+                let code = vector_file::be_u64(k);
+                spec_sides.push(spec::Side {
+                    kind: code,
+                    target: spec_target,
+                });
+                sides.push(ConflictSide {
+                    kind: EntryKind::from_code(code),
+                    target,
+                });
+            }
+            (spec_sides, sides)
+        };
+        let (spec_bases, bases) = parse_side_list("base");
+        let (spec_adds, adds) = parse_side_list("add");
+        check_reference(
+            case,
+            &spec::multi_conflict(case.u64("origin"), &spec_bases, &spec_adds),
+        );
+        let conflict = MultiConflict {
+            origin: ConflictOrigin::from_code(case.u64("origin")).unwrap(),
+            bases,
+            adds,
+        };
+        check_object(case, &conflict);
+        assert_eq!(
+            MultiConflict::decode_any(case.one("encoding")).unwrap(),
+            conflict,
+            "{}: decode_any",
+            case.id
+        );
     }
 }
 
@@ -538,6 +587,73 @@ Object_ID (one empty byte string when the kind is 0). Side targets are SHA-384 O
         out.ids_of(&enc);
     }
     out.write("vectors/history", "conflict.txt");
+
+    // ---- conflict-v2.txt
+    let conflict_v2_cases = [
+        (
+            "three-way-merge",
+            "A three-parent merge conflict with two base terms and three added terms.",
+            spec::ORIGIN_MERGE,
+            vec![
+                (spec::KIND_FILE, Some(&b"base one\n"[..])),
+                (spec::KIND_FILE, Some(&b"base two\n"[..])),
+            ],
+            vec![
+                (spec::KIND_FILE, Some(&b"side one\n"[..])),
+                (spec::KIND_EXECUTABLE, Some(&b"side two\n"[..])),
+                (spec::KIND_FILE, Some(&b"side three\n"[..])),
+            ],
+        ),
+        (
+            "rebase-with-absent-side",
+            "A multi-sided rebase conflict with an absent base and an absent added side.",
+            spec::ORIGIN_REBASE,
+            vec![
+                (spec::KIND_FILE, Some(&b"rebase base\n"[..])),
+                (spec::KIND_ABSENT, None),
+            ],
+            vec![
+                (spec::KIND_FILE, Some(&b"ours edit\n"[..])),
+                (spec::KIND_ABSENT, None),
+                (spec::KIND_FILE, Some(&b"theirs edit\n"[..])),
+            ],
+        ),
+    ];
+    let mut out = Out::new(&format!(
+        "Golden vectors for MultiConflict objects (pqvcs/conflict/v2). Part of the open file-format spec.
+Fields after the domain tag: origin (u64: 1 undo by agent run, 2 merge, 3 rebase), bases (non-empty
+list of sides), and adds (list of sides with len == bases.len() + 1). Each side is a kind (u64:
+0 absent, 1 file, 2 executable, 3 symlink, 4 directory; never 5) and an Object_ID (one empty byte
+string when the kind is 0). Side targets are SHA-384 Object_IDs of blobs.
+{FORMAT_NOTE}"
+    ));
+    for (id, comment, origin, bases, adds) in conflict_v2_cases {
+        out.case(id, comment);
+        out.kv("origin", &origin.to_be_bytes());
+        let mut spec_bases = Vec::new();
+        for (kind, content) in bases {
+            let s = match content {
+                Some(c) => side(kind, c),
+                None => spec::Side::absent(),
+            };
+            out.kv("base_kind", &kind.to_be_bytes());
+            out.id("base", &content.map(|c| id_of("sha384", &blob(c))));
+            spec_bases.push(s);
+        }
+        let mut spec_adds = Vec::new();
+        for (kind, content) in adds {
+            let s = match content {
+                Some(c) => side(kind, c),
+                None => spec::Side::absent(),
+            };
+            out.kv("add_kind", &kind.to_be_bytes());
+            out.id("add", &content.map(|c| id_of("sha384", &blob(c))));
+            spec_adds.push(s);
+        }
+        let enc = spec::multi_conflict(origin, &spec_bases, &spec_adds);
+        out.ids_of(&enc);
+    }
+    out.write("vectors/history", "conflict-v2.txt");
 
     // ---- tree.txt
     let every_kind: Vec<(&[u8], u64, RefId)> = vec![

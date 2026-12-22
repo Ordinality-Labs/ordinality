@@ -7,7 +7,7 @@
 
 use std::fs::Metadata;
 
-use pqvcs_kernel::history::{Conflict, EntryKind};
+use pqvcs_kernel::history::{Conflict, EntryKind, MultiConflict};
 
 use crate::display::escape;
 use crate::error::CliError;
@@ -32,6 +32,58 @@ impl ConflictSideKinds {
             other: conflict.other.kind,
             base: conflict.base.kind,
         }
+    }
+
+    /// Summarizes an arbitrary sequence of conflict side kinds in precedence
+    /// order (`adds` followed by `bases`) into [`ConflictSideKinds`].
+    pub fn from_kinds(kinds: impl IntoIterator<Item = Option<EntryKind>>) -> Self {
+        let mut preferred = None;
+        let mut has_symlink = false;
+        let mut has_regular_file = false;
+        for kind in kinds.into_iter().flatten() {
+            if preferred.is_none() {
+                preferred = Some(kind);
+            }
+            if kind == EntryKind::Symlink {
+                has_symlink = true;
+            }
+            if matches!(kind, EntryKind::File | EntryKind::Executable) {
+                has_regular_file = true;
+            }
+        }
+        let other = if has_symlink && preferred != Some(EntryKind::Symlink) {
+            Some(EntryKind::Symlink)
+        } else if has_regular_file
+            && !matches!(preferred, Some(EntryKind::File | EntryKind::Executable))
+        {
+            Some(EntryKind::File)
+        } else {
+            None
+        };
+        let base = if has_regular_file
+            && !matches!(preferred, Some(EntryKind::File | EntryKind::Executable))
+            && !matches!(other, Some(EntryKind::File | EntryKind::Executable))
+        {
+            Some(EntryKind::File)
+        } else {
+            None
+        };
+        Self {
+            current: preferred,
+            other,
+            base,
+        }
+    }
+
+    /// Extracts the top-level entry kinds from a [`MultiConflict`].
+    pub fn from_multi_conflict(conflict: &MultiConflict) -> Self {
+        Self::from_kinds(
+            conflict
+                .adds
+                .iter()
+                .chain(conflict.bases.iter())
+                .map(|s| s.kind),
+        )
     }
 
     /// Derives the prior entry kind using `(current, other, base)` precedence,

@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     git_object_id, parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType,
-    HeadState, Origin,
+    Origin,
 };
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Conflict, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::history::{Change, EntryKind, MultiConflict, Tree, TreeEntry, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -32,35 +32,9 @@ use crate::wc::conflict;
 use crate::wc::tree::{validate_ord_tree_budget, TreeBudget};
 use crate::CliError;
 
-/// A Git commit and its stored record, ready to be named by the sync step.
-#[derive(Debug)]
-pub struct ExportedCommit {
-    /// The commit's Git object ID.
-    pub git: GitId,
-    /// The Object_ID of the Git_Commit_Record.
-    pub record: ObjectId,
-    /// The exported Revision.
-    pub revision: ObjectId,
-}
+mod types;
 
-/// The outcome of an export to Git.
-#[derive(Debug)]
-pub struct ExportReport {
-    /// Git state at the start of planning, for compare-and-swap ref updates.
-    pub observed: GitState,
-    /// Changed branch and parked refs, before Git-side drift filtering.
-    pub updates: Vec<RefUpdate>,
-    /// The target HEAD, or `None` to leave HEAD alone.
-    pub head: Option<HeadState>,
-    /// The commit `HEAD` is intended to resolve to, or `None` when unborn or
-    /// unexportable. Used to verify that a post-filter attached branch holds
-    /// the intended commit before attaching `HEAD`.
-    pub head_commit: Option<GitId>,
-    /// Commits written or rebuilt, parents first, with their stored records.
-    pub commits: Vec<ExportedCommit>,
-    /// Targets that could not be exported, with the missing dependency.
-    pub warnings: Vec<String>,
-}
+pub use types::{ExportReport, ExportedCommit};
 
 /// Plans ref targets and writes saved Revisions and their records (steps 1 and 2).
 /// Steps 3 to 6 are in `sync.rs`; this function changes no refs, index or Operations.
@@ -72,7 +46,7 @@ pub fn export(
     git: &Git,
 ) -> Result<ExportReport, CliError> {
     let cfg = config::read(git, repo)?;
-    export_with_config(repo, idx, signer, mapping, git, &cfg)
+    export_with_config(repo, idx, signer, mapping, git, &cfg, None)
 }
 
 /// Plans an export with the configuration already read by the sync boundary.
@@ -86,8 +60,12 @@ pub(crate) fn export_with_config(
     mapping: &Mapping,
     git: &Git,
     cfg: &GitConfig,
+    observed: Option<GitState>,
 ) -> Result<ExportReport, CliError> {
-    let observed = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
+    let observed = match observed {
+        Some(state) => state,
+        None => refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?,
+    };
     let mut report = ExportReport {
         observed,
         updates: Vec::new(),
@@ -873,8 +851,10 @@ impl TreeBuilder<'_, '_> {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_sor, parent)? {
                     return Ok(Some(id));
                 }
-                let conflict = load::<Conflict>(self.objects.repo, &entry.target)?;
-                let Some(bytes) = conflict::render(store, &conflict)? else {
+                let raw = store.get(&entry.target).map_err(CliError::from)?;
+                let conflict = MultiConflict::decode_any(&raw)
+                    .map_err(|e| CliError::from(KernelError::from(e)))?;
+                let Some(bytes) = conflict::render_multi(store, &conflict)? else {
                     return Ok(None);
                 };
                 bytes
