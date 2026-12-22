@@ -61,11 +61,11 @@ fn annotate_and_blame_attribute_device_other_and_agent_lines() {
     );
     b.record_wc(By::Other, op_type::SNAPSHOT, &r3);
 
-    let sor = b.finish();
+    let ord = b.finish();
 
-    let annotate = sor.run(["file", "annotate", "app.rs"]);
+    let annotate = ord.run(["file", "annotate", "app.rs"]);
     assert_eq!(annotate.status.code(), Some(0), "{}", stderr(&annotate));
-    let blame = sor.run(["blame", "app.rs"]);
+    let blame = ord.run(["blame", "app.rs"]);
     assert_eq!(blame.status.code(), Some(0), "{}", stderr(&blame));
     assert_eq!(annotate.stdout, blame.stdout);
 
@@ -99,9 +99,9 @@ fn annotate_and_blame_attribute_device_other_and_agent_lines() {
     assert!(!text.contains('\x1b'));
 
     // Range filter -L 2,3 and JSON envelope via both `file annotate` and `blame`.
-    let range_json = sor.run(["file", "annotate", "-L", "2,3", "--json", "app.rs"]);
+    let range_json = ord.run(["file", "annotate", "-L", "2,3", "--json", "app.rs"]);
     assert_eq!(range_json.status.code(), Some(0), "{}", stderr(&range_json));
-    let blame_json = sor.run(["blame", "-L", "2,3", "--json", "app.rs"]);
+    let blame_json = ord.run(["blame", "-L", "2,3", "--json", "app.rs"]);
     assert_eq!(blame_json.status.code(), Some(0), "{}", stderr(&blame_json));
     assert_eq!(range_json.stdout, blame_json.stdout);
 
@@ -122,7 +122,7 @@ fn annotate_and_blame_attribute_device_other_and_agent_lines() {
     );
 
     // Historical revision `-r @-` sees state at r2.
-    let prev = sor.run(["blame", "-r", "@-", "app.rs"]);
+    let prev = ord.run(["blame", "-r", "@-", "app.rs"]);
     assert_eq!(prev.status.code(), Some(0), "{}", stderr(&prev));
     assert_eq!(stdout(&prev).lines().count(), 3);
 }
@@ -179,8 +179,8 @@ fn annotate_across_merge_attributes_each_branch_line_to_its_origin() {
     );
     b.record_wc(By::Other, op_type::SNAPSHOT, &r_merge);
 
-    let sor = b.finish();
-    let out = sor.run(["file", "annotate", "merged.txt"]);
+    let ord = b.finish();
+    let out = ord.run(["file", "annotate", "merged.txt"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = stdout(&out);
     let lines: Vec<&str> = text.lines().collect();
@@ -239,17 +239,17 @@ fn show_outputs_exact_blob_and_chunked_manifest_bytes_without_mutating_wc_or_ops
     b.record_wc(By::You, op_type::SNAPSHOT, &r2);
 
     let op_count_before = b.idx.ops().len();
-    let sor = b.finish();
+    let ord = b.finish();
 
     // Put distinct content in the working copy to prove `ord file show` never touches it.
-    let wc_file = sor.work().join("small.bin");
+    let wc_file = ord.work().join("small.bin");
     fs::write(&wc_file, b"untouched working copy").unwrap();
 
-    let show_small = sor.run(["file", "show", "-r", "@-", "small.bin"]);
+    let show_small = ord.run(["file", "show", "-r", "@-", "small.bin"]);
     assert_eq!(show_small.status.code(), Some(0), "{}", stderr(&show_small));
     assert_eq!(show_small.stdout, raw_small);
 
-    let show_chunked = sor.run(["file", "show", "-r", "@-", "big.bin"]);
+    let show_chunked = ord.run(["file", "show", "-r", "@-", "big.bin"]);
     assert_eq!(
         show_chunked.status.code(),
         Some(0),
@@ -260,7 +260,7 @@ fn show_outputs_exact_blob_and_chunked_manifest_bytes_without_mutating_wc_or_ops
 
     // Working copy and operation log must remain untouched.
     assert_eq!(fs::read(&wc_file).unwrap(), b"untouched working copy");
-    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     assert_eq!(idx.ops().len(), op_count_before);
 }
@@ -297,16 +297,16 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
     );
     b.record_wc(By::You, op_type::SNAPSHOT, &r2);
 
-    let sor = b.finish();
-    fs::create_dir_all(sor.work().join("src")).unwrap();
+    let ord = b.finish();
+    fs::create_dir_all(ord.work().join("src")).unwrap();
 
     // `ord file list -r @-` lists sorted tracked paths at historical revision.
-    let list_v1 = sor.run(["file", "list", "-r", "@-"]);
+    let list_v1 = ord.run(["file", "list", "-r", "@-"]);
     assert_eq!(list_v1.status.code(), Some(0), "{}", stderr(&list_v1));
     assert_eq!(stdout(&list_v1), "README.md\nsrc/bin.dat\nsrc/note.txt\n");
 
     // `ord file list --json` uses ordinality.cli.v1 envelope.
-    let list_json = sor.run(["file", "list", "-r", "@-", "--json", "src"]);
+    let list_json = ord.run(["file", "list", "-r", "@-", "--json", "src"]);
     assert_eq!(list_json.status.code(), Some(0), "{}", stderr(&list_json));
     let list_json_text = stdout(&list_json);
     assert!(
@@ -321,9 +321,9 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
     );
 
     // Path outside repository fails cleanly (both human and --json).
-    let outside = sor.run(["file", "list", "../outside"]);
+    let outside = ord.run(["file", "list", "../outside"]);
     assert_eq!(outside.status.code(), Some(1));
-    let outside_json = sor.run(["file", "list", "--json", "../outside"]);
+    let outside_json = ord.run(["file", "list", "--json", "../outside"]);
     assert_eq!(outside_json.status.code(), Some(1));
     assert!(
         stderr(&outside_json).starts_with(
@@ -334,7 +334,7 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
     );
 
     // `ord file search -r @-` finds text matches and skips binary `src/bin.dat`.
-    let search_v1 = sor.run(["file", "search", "-r", "@-", "target"]);
+    let search_v1 = ord.run(["file", "search", "-r", "@-", "target"]);
     assert_eq!(search_v1.status.code(), Some(0), "{}", stderr(&search_v1));
     assert_eq!(
         stdout(&search_v1),
@@ -342,14 +342,14 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
     );
 
     // Case-insensitive search (`-i`) and fixed-string search (`-F`).
-    let search_ci = sor.run(["file", "search", "-r", "@-", "-i", "second line"]);
+    let search_ci = ord.run(["file", "search", "-r", "@-", "-i", "second line"]);
     assert_eq!(search_ci.status.code(), Some(0), "{}", stderr(&search_ci));
     assert_eq!(
         stdout(&search_ci),
         "README.md:2:Second LINE\nsrc/note.txt:2:Second LINE\n"
     );
 
-    let search_fixed = sor.run(["file", "search", "-F", "other.value"]);
+    let search_fixed = ord.run(["file", "search", "-F", "other.value"]);
     assert_eq!(
         search_fixed.status.code(),
         Some(0),
@@ -358,7 +358,7 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
     );
     assert_eq!(stdout(&search_fixed), "src/lib.rs:2:other.value\n");
 
-    let search_json = sor.run(["file", "search", "-F", "--json", "other.value"]);
+    let search_json = ord.run(["file", "search", "-F", "--json", "other.value"]);
     assert_eq!(
         search_json.status.code(),
         Some(0),
@@ -380,27 +380,27 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
     );
 
     // Missing revision and invalid regex return non-zero exit code.
-    let bad_rev = sor.run(["file", "search", "-r", "nonexistent-rev", "target"]);
+    let bad_rev = ord.run(["file", "search", "-r", "nonexistent-rev", "target"]);
     assert_eq!(bad_rev.status.code(), Some(1));
-    let bad_regex = sor.run(["file", "search", "(unclosed"]);
+    let bad_regex = ord.run(["file", "search", "(unclosed"]);
     assert_eq!(bad_regex.status.code(), Some(1));
 
     // `-C` into subdirectory resolves relative paths from that subdirectory.
-    let src_dir = sor.work().join("src");
-    let show_c = sor.run(["-C", src_dir.to_str().unwrap(), "file", "show", "lib.rs"]);
+    let src_dir = ord.work().join("src");
+    let show_c = ord.run(["-C", src_dir.to_str().unwrap(), "file", "show", "lib.rs"]);
     assert_eq!(show_c.status.code(), Some(0), "{}", stderr(&show_c));
     assert_eq!(show_c.stdout, b"no match here\nother.value\n");
 
-    let list_c = sor.run(["-C", src_dir.to_str().unwrap(), "file", "list", "."]);
+    let list_c = ord.run(["-C", src_dir.to_str().unwrap(), "file", "list", "."]);
     assert_eq!(list_c.status.code(), Some(0), "{}", stderr(&list_c));
     assert_eq!(stdout(&list_c), "src/bin.dat\nsrc/lib.rs\n");
 
     // `-R` from outside the repository resolves repo-relative paths cleanly.
-    let outside_dir = sor.dir().join("outside-caller");
+    let outside_dir = ord.dir().join("outside-caller");
     fs::create_dir_all(&outside_dir).unwrap();
-    let mut cmd_r = sor.command([
+    let mut cmd_r = ord.command([
         "-R",
-        sor.work().to_str().unwrap(),
+        ord.work().to_str().unwrap(),
         "file",
         "search",
         "-r",
@@ -439,10 +439,10 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     b.record_wc(By::You, op_type::INIT, &rev);
     let rev_hex = hex::encode(rev.digest());
 
-    let sor = b.finish();
+    let ord = b.finish();
 
     // 1. `ord file list --json` matches exact DOM output for UTF-8 and non-UTF-8 paths.
-    let list_out = sor.run(["file", "list", "--json"]);
+    let list_out = ord.run(["file", "list", "--json"]);
     assert_eq!(list_out.status.code(), Some(0), "{}", stderr(&list_out));
     let expected_list = json::success(
         "file list",
@@ -461,7 +461,7 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     assert_eq!(stdout(&list_out), expected_list);
 
     // 2. `ord file annotate --json` on UTF-8 file with quotes, escapes, control chars, and multi-byte UTF-8.
-    let ann_utf8 = sor.run(["file", "annotate", "--json", "utf8.txt"]);
+    let ann_utf8 = ord.run(["file", "annotate", "--json", "utf8.txt"]);
     assert_eq!(ann_utf8.status.code(), Some(0), "{}", stderr(&ann_utf8));
     let expected_ann_utf8 = json::success(
         "file annotate",
@@ -499,7 +499,7 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     assert_eq!(stdout(&ann_utf8), expected_ann_utf8);
 
     // 3. `ord file annotate --json` on non-UTF-8 content.
-    let ann_non_utf8 = sor.run(["file", "annotate", "--json", "non_utf8.txt"]);
+    let ann_non_utf8 = ord.run(["file", "annotate", "--json", "non_utf8.txt"]);
     assert_eq!(
         ann_non_utf8.status.code(),
         Some(0),
@@ -528,7 +528,7 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     assert_eq!(stdout(&ann_non_utf8), expected_ann_non_utf8);
 
     // 4. `ord file search --json` on both UTF-8 and non-UTF-8 paths and lines.
-    let search_out = sor.run(["file", "search", "-F", "--json", "match"]);
+    let search_out = ord.run(["file", "search", "-F", "--json", "match"]);
     assert_eq!(search_out.status.code(), Some(0), "{}", stderr(&search_out));
     let expected_search = json::success(
         "file search",

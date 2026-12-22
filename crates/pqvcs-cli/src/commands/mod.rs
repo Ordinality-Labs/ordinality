@@ -33,7 +33,7 @@ pub mod verify;
 pub mod version;
 pub mod who;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -47,14 +47,18 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use crate::error::CliError;
+use crate::git::binary::Git;
+use crate::git::config::GitConfig;
 use crate::git::import::ImportSummary;
 use crate::git::mapping::{self, Mapping};
+use crate::git::refs::GitState;
 use crate::git::sync::ExportSummary;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
+use crate::wc::state::WcState;
 
 /// Explicit directory context for running an `ord` command without mutating the
 /// process working directory (`std::env::set_current_dir`).
@@ -233,6 +237,131 @@ pub(crate) fn open_index_write(repo: &Repo) -> Result<OpIndex, CliError> {
     Ok(idx)
 }
 
+/// Cached per-invocation Git bridge and working-copy state shared across
+/// [`prepare`], command rendering, and [`finish`] so routine colocated
+/// commands avoid repeating Git discovery, config reads, ref scans, mapping
+/// replays, working-copy state loads, and bridge-mark loads.
+#[derive(Debug, Default)]
+pub struct BridgeContext {
+    mapping: Option<(usize, Option<ObjectId>, Mapping)>,
+    git: Option<Git>,
+    config: Option<GitConfig>,
+    git_state: Option<GitState>,
+    wc_state: Option<WcState>,
+    bridge_marked: Option<BTreeSet<Vec<u8>>>,
+}
+
+impl BridgeContext {
+    /// Stores a [`Mapping`] keyed by the current `idx.git_syncs()` snapshot.
+    pub fn set_mapping(&mut self, idx: &OpIndex, mapping: Mapping) {
+        let syncs = idx.git_syncs();
+        self.mapping = Some((syncs.len(), syncs.last().cloned(), mapping));
+    }
+
+    /// Returns the cached [`Mapping`] if `idx.git_syncs()` has not changed
+    /// since it was cached.
+    pub fn mapping(&self, idx: &OpIndex) -> Option<&Mapping> {
+        let (count, last, mapping) = self.mapping.as_ref()?;
+        let syncs = idx.git_syncs();
+        (*count == syncs.len() && last.as_ref() == syncs.last()).then_some(mapping)
+    }
+
+    /// Takes the cached [`Mapping`] if `idx.git_syncs()` has not changed,
+    /// clearing any stale entry.
+    pub fn take_mapping(&mut self, idx: &OpIndex) -> Option<Mapping> {
+        let fresh = self.mapping(idx).is_some();
+        if fresh {
+            self.mapping.take().map(|(_, _, mapping)| mapping)
+        } else {
+            self.mapping = None;
+            None
+        }
+    }
+
+    /// Returns the cached [`Git`] handle, if any.
+    pub fn git(&self) -> Option<&Git> {
+        self.git.as_ref()
+    }
+
+    /// Takes the cached [`Git`] handle, if any.
+    pub fn take_git(&mut self) -> Option<Git> {
+        self.git.take()
+    }
+
+    /// Stores a [`Git`] handle for reuse in this command.
+    pub fn set_git(&mut self, git: Git) {
+        self.git = Some(git);
+    }
+
+    /// Returns the cached [`GitConfig`], if any.
+    pub fn config(&self) -> Option<&GitConfig> {
+        self.config.as_ref()
+    }
+
+    /// Takes the cached [`GitConfig`], if any.
+    pub fn take_config(&mut self) -> Option<GitConfig> {
+        self.config.take()
+    }
+
+    /// Stores a [`GitConfig`] for reuse in this command.
+    pub fn set_config(&mut self, config: GitConfig) {
+        self.config = Some(config);
+    }
+
+    /// Returns the cached [`GitState`], if any.
+    pub fn git_state(&self) -> Option<&GitState> {
+        self.git_state.as_ref()
+    }
+
+    /// Stores a [`GitState`] for reuse in this command.
+    pub fn set_git_state(&mut self, state: GitState) {
+        self.git_state = Some(state);
+    }
+
+    /// Returns the cached [`WcState`], if any.
+    pub fn wc_state(&self) -> Option<&WcState> {
+        self.wc_state.as_ref()
+    }
+
+    /// Stores a [`WcState`] for reuse in this command.
+    pub fn set_wc_state(&mut self, state: WcState) {
+        self.wc_state = Some(state);
+    }
+
+    /// Returns the cached bridge-marked paths, if any.
+    pub fn bridge_marked(&self) -> Option<&BTreeSet<Vec<u8>>> {
+        self.bridge_marked.as_ref()
+    }
+
+    /// Stores bridge-marked paths for reuse in this command.
+    pub fn set_bridge_marked(&mut self, marked: BTreeSet<Vec<u8>>) {
+        self.bridge_marked = Some(marked);
+    }
+
+    /// Clears the cached [`Mapping`].
+    pub fn invalidate_mapping(&mut self) {
+        self.mapping = None;
+    }
+
+    /// Clears the cached [`GitState`].
+    pub fn invalidate_git_state(&mut self) {
+        self.git_state = None;
+    }
+
+    /// Clears the cached [`WcState`].
+    pub fn invalidate_wc_state(&mut self) {
+        self.wc_state = None;
+    }
+
+    /// Clears state that a Git export mutates (`Mapping`, `GitState`, and
+    /// `bridge_marked`).
+    pub fn invalidate_after_export(&mut self) {
+        self.mapping = None;
+        self.git_state = None;
+        self.bridge_marked = None;
+    }
+}
+
 /// Pre-snapshot recovery and colocated Git import run before scanning the
 /// working copy (M3 design.md, "Architecture"): verify the key store is
 /// outside the repository, retry Pending_Paths, resume a pending Checkout,
@@ -243,8 +372,8 @@ pub fn prepare_before_snapshot(
     idx: &mut OpIndex,
     signer: &Signer,
     key_store: &KeyStore,
-) -> Result<(), CliError> {
-    prepare_before_snapshot_with_summary(repo, idx, signer, key_store).map(|_| ())
+) -> Result<BridgeContext, CliError> {
+    prepare_before_snapshot_with_summary(repo, idx, signer, key_store).map(|(_, ctx)| ctx)
 }
 
 fn prepare_before_snapshot_with_summary(
@@ -252,7 +381,7 @@ fn prepare_before_snapshot_with_summary(
     idx: &mut OpIndex,
     signer: &Signer,
     key_store: &KeyStore,
-) -> Result<ImportSummary, CliError> {
+) -> Result<(ImportSummary, BridgeContext), CliError> {
     crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
     wc::checkout::retry_pending(repo, idx, signer)?;
     wc::checkout::resume(repo, idx, signer)?;
@@ -261,11 +390,13 @@ fn prepare_before_snapshot_with_summary(
         crate::git::sync::resume_export(repo, idx, signer)?;
     }
     agent::close_dead_runs(repo, idx, key_store, signer)?;
-    if colocated {
-        crate::git::sync::import_before_snapshot_with_summary(repo, idx, signer)
+    let mut ctx = BridgeContext::default();
+    let summary = if colocated {
+        crate::git::sync::import_before_snapshot_with_context(repo, idx, signer, &mut ctx)?
     } else {
-        Ok(ImportSummary::default())
-    }
+        ImportSummary::default()
+    };
+    Ok((summary, ctx))
 }
 
 /// What every writing command does before its own work, in this order
@@ -280,9 +411,10 @@ pub fn prepare(
     signer: &Signer,
     key_store: &KeyStore,
     include: &[Vec<u8>],
-) -> Result<SnapshotReport, CliError> {
-    prepare_before_snapshot(repo, idx, signer, key_store)?;
-    wc::scan::snapshot_with(repo, idx, signer, include)
+) -> Result<(SnapshotReport, BridgeContext), CliError> {
+    let mut ctx = prepare_before_snapshot(repo, idx, signer, key_store)?;
+    let report = wc::scan::snapshot_with_context(repo, idx, signer, include, &mut ctx)?;
+    Ok((report, ctx))
 }
 
 /// Same pre-command preparation as [`prepare`], returning the Git import
@@ -292,10 +424,11 @@ pub(crate) fn prepare_sync(
     idx: &mut OpIndex,
     signer: &Signer,
     key_store: &KeyStore,
-) -> Result<(SnapshotReport, ImportSummary), CliError> {
-    let import_summary = prepare_before_snapshot_with_summary(repo, idx, signer, key_store)?;
-    let snapshot = wc::scan::snapshot_with(repo, idx, signer, &[])?;
-    Ok((snapshot, import_summary))
+) -> Result<(SnapshotReport, ImportSummary, BridgeContext), CliError> {
+    let (import_summary, mut ctx) =
+        prepare_before_snapshot_with_summary(repo, idx, signer, key_store)?;
+    let snapshot = wc::scan::snapshot_with_context(repo, idx, signer, &[], &mut ctx)?;
+    Ok((snapshot, import_summary, ctx))
 }
 
 /// Whether the Bridge runs for this Repository (Requirement 4.8).
@@ -342,7 +475,12 @@ fn mapping_lacks_exportable_revision(
 /// Whether this successful writing command needs a Git export: the first
 /// sync, a View different from the last Git sync boundary, or an Exportable
 /// Revision missing from the mapping.
-fn export_needed(repo: &Repo, idx: &OpIndex, mapping: &Mapping) -> Result<bool, CliError> {
+fn export_needed(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: &Mapping,
+    ctx: Option<&BridgeContext>,
+) -> Result<bool, CliError> {
     if mapping.sync_point().is_none() {
         return Ok(true);
     }
@@ -358,7 +496,9 @@ fn export_needed(repo: &Repo, idx: &OpIndex, mapping: &Mapping) -> Result<bool, 
     if changed_since_import {
         return Ok(true);
     }
-    if crate::git::sync::marks_need_update(repo)? {
+    let wc_state = ctx.and_then(BridgeContext::wc_state);
+    let bridge_marked = ctx.and_then(BridgeContext::bridge_marked);
+    if crate::git::sync::marks_need_update_with_cache(repo, wc_state, bridge_marked)? {
         return Ok(true);
     }
     let view: View = load_object(repo, current_id)?;
@@ -369,12 +509,32 @@ fn export_needed(repo: &Repo, idx: &OpIndex, mapping: &Mapping) -> Result<bool, 
 /// export to colocated Git when the View, skip-worktree marks, or exportable
 /// revision set requires it. Read-only commands never call this hook.
 pub fn finish(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+    finish_with_context(repo, idx, signer, None)
+}
+
+/// Same as [`finish`], reusing cached [`Mapping`], [`WcState`], and
+/// `bridge_marked` state from `ctx` when still valid.
+pub(crate) fn finish_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    mut ctx: Option<&mut BridgeContext>,
+) -> Result<(), CliError> {
     if !has_colocated_git(repo) {
         return Ok(());
     }
-    let mapping = mapping::load(repo, idx)?;
-    if export_needed(repo, idx, &mapping)? {
+    let cached_mapping = ctx.as_deref_mut().and_then(|c| c.take_mapping(idx));
+    let mapping = match cached_mapping {
+        Some(mapping) => mapping,
+        None => mapping::load(repo, idx)?,
+    };
+    if export_needed(repo, idx, &mapping, ctx.as_deref())? {
         crate::git::sync::export(repo, idx, signer, &mapping)?;
+        if let Some(ctx) = ctx {
+            ctx.invalidate_after_export();
+        }
+    } else if let Some(ctx) = ctx {
+        ctx.set_mapping(idx, mapping);
     }
     Ok(())
 }
@@ -387,11 +547,29 @@ pub fn finish_sync(
     idx: &mut OpIndex,
     signer: &Signer,
 ) -> Result<ExportSummary, CliError> {
+    finish_sync_with_context(repo, idx, signer, None)
+}
+
+/// Same as [`finish_sync`], reusing a cached [`Mapping`] from `ctx` when valid.
+pub(crate) fn finish_sync_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    mut ctx: Option<&mut BridgeContext>,
+) -> Result<ExportSummary, CliError> {
     if !has_colocated_git(repo) {
         return Err(CliError::NotColocated);
     }
-    let mapping = mapping::load(repo, idx)?;
-    crate::git::sync::export(repo, idx, signer, &mapping)
+    let cached_mapping = ctx.as_deref_mut().and_then(|c| c.take_mapping(idx));
+    let mapping = match cached_mapping {
+        Some(mapping) => mapping,
+        None => mapping::load(repo, idx)?,
+    };
+    let summary = crate::git::sync::export(repo, idx, signer, &mapping)?;
+    if let Some(ctx) = ctx {
+        ctx.invalidate_after_export();
+    }
+    Ok(summary)
 }
 
 #[cfg(test)]
@@ -447,5 +625,60 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bridge_context_invalidates_stale_mapping_and_after_export() {
+        use pqvcs_kernel::git::{GitSyncRecord, HeadState, ObjectFormat};
+        use pqvcs_kernel::history::ChangeId;
+
+        use crate::ops::record;
+        use crate::ops::test_support::{fixture, init, revision, view};
+
+        let mut f = fixture();
+        let wc = init(&mut f);
+        let mut ctx = BridgeContext::default();
+        ctx.set_mapping(&f.idx, Mapping::empty());
+        assert!(ctx.mapping(&f.idx).is_some());
+
+        // Appending a new GitSyncRecord invalidates the cached mapping automatically.
+        let rev = revision(&f.repo, ChangeId([7; 16]), None, b"sync");
+        let sync = GitSyncRecord::new(
+            ObjectFormat::Sha1,
+            HeadState::Unborn(b"refs/heads/main".to_vec()),
+            vec![],
+            vec![],
+            vec![rev.clone()],
+        )
+        .unwrap();
+        let sync_id = f.repo.store().put(&sync.encode().unwrap()).unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::GIT_EXPORT,
+            &view(&wc, None),
+            &[sync_id],
+            None,
+        )
+        .unwrap();
+        assert!(
+            ctx.mapping(&f.idx).is_none(),
+            "stale mapping must not be returned after git_syncs grows"
+        );
+        assert!(ctx.take_mapping(&f.idx).is_none());
+
+        // invalidate_after_export clears mapping, git_state, and bridge_marked.
+        ctx.set_mapping(&f.idx, Mapping::empty());
+        ctx.set_git_state(GitState {
+            head: HeadState::Unborn(b"refs/heads/main".to_vec()),
+            refs: std::collections::BTreeMap::new(),
+            raw_tag_oids: std::collections::BTreeMap::new(),
+        });
+        ctx.set_bridge_marked(BTreeSet::from([b"a.txt".to_vec()]));
+        ctx.invalidate_after_export();
+        assert!(ctx.mapping(&f.idx).is_none());
+        assert!(ctx.git_state().is_none());
+        assert!(ctx.bridge_marked().is_none());
     }
 }
