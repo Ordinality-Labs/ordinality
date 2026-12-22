@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,6 +16,7 @@ use pqvcs_kernel::store::ObjectStore;
 
 use super::binary::{Batch, Git};
 use crate::repo::flush_dir;
+use crate::temp_name;
 use crate::CliError;
 
 /// A writer of loose Git objects for one object format.
@@ -115,23 +116,8 @@ fn io_error(path: &Path, source: io::Error) -> CliError {
 }
 
 fn create_temp(dir: &Path) -> Result<(PathBuf, File), CliError> {
-    let pid = std::process::id();
-    for _ in 0..16 {
-        let random = hex::encode(ChangeId::random()?.0);
-        let path = dir.join(format!("tmp_obj_{pid}_{random}"));
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(io_error(&path, source)),
-        }
-    }
-    Err(io_error(
-        dir,
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "could not create a unique temporary Git object file",
-        ),
-    ))
+    temp_name::create_temp_file(dir, |suffix| format!("tmp_obj_{suffix}"))
+        .map_err(|(path, source)| io_error(&path, source))
 }
 
 fn write_stored_zlib(out: &mut impl Write, header: &[u8], body: &[u8]) -> io::Result<()> {
