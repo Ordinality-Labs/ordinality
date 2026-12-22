@@ -64,7 +64,9 @@ fn a_fresh_repository_verifies_and_ord_verify_lists_the_device_key() {
     let key_hex = hex::encode(h.device.key().key_id().as_bytes());
     assert_eq!(
         render(&s),
-        format!("verified 2 operations by 1 signers; 7 objects\n  {key_hex} device\n")
+        format!(
+            "verified 2 operations by 1 signers; 7 objects\n  objects: 2 views, 2 changes, 2 trees, 1 blob\n  {key_hex} device\n"
+        )
     );
     h.close();
 
@@ -485,10 +487,33 @@ fn agent_runs_verify_and_list_the_agent_signer() {
         ]
     );
     assert!(render(&s).contains(&format!(
-        "  {} agent run {}\n",
+        "    {} agent run {}\n",
         hex::encode(agent.key().key_id().as_bytes()),
         "09".repeat(16)
     )));
+    assert_eq!(s.signers[1].delegator, Some(h.device.key().key_id()));
+    assert_eq!(s.signers[2].delegator, Some(h.device.key().key_id()));
+
+    // If an agent's delegator is absent from the active device signer list,
+    // render still lists the agent with its delegator key prefix so no verified
+    // signer is hidden.
+    let mut orphan_summary = s.clone();
+    orphan_summary
+        .signers
+        .retain(|signer| signer.kind != SignerKind::Device);
+    let orphan_rendered = render(&orphan_summary);
+    let delegator_prefix: String = hex::encode(h.device.key().key_id().as_bytes())
+        .chars()
+        .take(12)
+        .collect();
+    assert!(
+        orphan_rendered.contains(&format!(
+            "  {} agent run {} (delegated by {delegator_prefix})\n",
+            hex::encode(agent.key().key_id().as_bytes()),
+            "09".repeat(16)
+        )),
+        "{orphan_rendered}"
+    );
 }
 
 #[test]

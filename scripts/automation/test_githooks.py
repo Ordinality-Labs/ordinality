@@ -346,7 +346,7 @@ class GitHooksTest(unittest.TestCase):
     def test_ci_scope_emits_action_pins_and_automation_flags(self):
         def classify(text):
             res = subprocess.run(
-                ["bash", str(ROOT / "scripts" / "ci-scope.sh"), "--classify-stdin"],
+                [shutil.which("bash"), (ROOT / "scripts" / "ci-scope.sh").as_posix(), "--classify-stdin"],
                 input=text,
                 capture_output=True,
                 text=True,
@@ -360,7 +360,7 @@ class GitHooksTest(unittest.TestCase):
             return {
                 key: value
                 for key, value in parsed.items()
-                if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab"}
+                if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab", "sign_action"}
             }
 
         self.assertEqual(
@@ -374,6 +374,7 @@ class GitHooksTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "true",
                 "m8_lab": "false",
+                "sign_action": "false",
             },
         )
         self.assertEqual(
@@ -403,6 +404,7 @@ class GitHooksTest(unittest.TestCase):
                 "action_pins": "false",
                 "automation": "true",
                 "m8_lab": "false",
+                "sign_action": "false",
             },
         )
         for m8_lab_path in (
@@ -420,6 +422,7 @@ class GitHooksTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "false",
                     "m8_lab": "true",
+                    "sign_action": "false",
                 },
             )
         for ci_runner_path in (
@@ -440,6 +443,7 @@ class GitHooksTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "sign_action": "false",
                 },
             )
         self.assertEqual(
@@ -465,6 +469,7 @@ class GitHooksTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "true",
                 "m8_lab": "true",
+                "sign_action": "true",
             },
         )
 
@@ -1575,6 +1580,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("FAILED [pre-push]: automation unit tests", failed_push.stderr)
         self.assertFalse(check_log.exists())
 
+    @unittest.skipIf(sys.platform == "win32", "Git for Windows sh prefers /usr/bin/uname over the fake Linux uname on PATH; Linux CI covers this")
     def test_cargo_env_exports_linux_split_debuginfo_defaults_and_respects_overrides(self):
         cargo_env = ROOT / "scripts" / "cargo-env.sh"
         probe_dir = self.tmp_root / "cargo_env_bin"

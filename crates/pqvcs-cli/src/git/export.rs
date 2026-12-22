@@ -8,7 +8,7 @@ use pqvcs_kernel::git::{
     HeadState, Origin,
 };
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Conflict, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::history::{Change, EntryKind, MultiConflict, Tree, TreeEntry, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -20,8 +20,8 @@ use super::convert::{self, AttributeScratch, Cleaned};
 use super::drift::{branch_for_ref, ref_for_tag, tag_for_ref};
 use super::mapping::Mapping;
 use super::objects::{
-    commit_body, parse_tree, read_blob_source, tree_body, CatFile, CatFileCheck, GitTreeEntry,
-    LooseWriter, NewCommit,
+    commit_body, loose_object_exists, parse_tree, read_blob_source, tree_body, CatFile,
+    CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
 };
 use super::refs::{self, GitState, RefUpdate};
 use crate::display::escape;
@@ -32,35 +32,9 @@ use crate::wc::conflict;
 use crate::wc::tree::{validate_ord_tree_budget, TreeBudget};
 use crate::CliError;
 
-/// A Git commit and its stored record, ready to be named by the sync step.
-#[derive(Debug)]
-pub struct ExportedCommit {
-    /// The commit's Git object ID.
-    pub git: GitId,
-    /// The Object_ID of the Git_Commit_Record.
-    pub record: ObjectId,
-    /// The exported Revision.
-    pub revision: ObjectId,
-}
+mod types;
 
-/// The outcome of an export to Git.
-#[derive(Debug)]
-pub struct ExportReport {
-    /// Git state at the start of planning, for compare-and-swap ref updates.
-    pub observed: GitState,
-    /// Changed branch and parked refs, before Git-side drift filtering.
-    pub updates: Vec<RefUpdate>,
-    /// The target HEAD, or `None` to leave HEAD alone.
-    pub head: Option<HeadState>,
-    /// The commit `HEAD` is intended to resolve to, or `None` when unborn or
-    /// unexportable. Used to verify that a post-filter attached branch holds
-    /// the intended commit before attaching `HEAD`.
-    pub head_commit: Option<GitId>,
-    /// Commits written or rebuilt, parents first, with their stored records.
-    pub commits: Vec<ExportedCommit>,
-    /// Targets that could not be exported, with the missing dependency.
-    pub warnings: Vec<String>,
-}
+pub use types::{ExportReport, ExportedCommit};
 
 /// Plans ref targets and writes saved Revisions and their records (steps 1 and 2).
 /// Steps 3 to 6 are in `sync.rs`; this function changes no refs, index or Operations.
@@ -72,7 +46,7 @@ pub fn export(
     git: &Git,
 ) -> Result<ExportReport, CliError> {
     let cfg = config::read(git, repo)?;
-    export_with_config(repo, idx, signer, mapping, git, &cfg)
+    export_with_config(repo, idx, signer, mapping, git, &cfg, None)
 }
 
 /// Plans an export with the configuration already read by the sync boundary.
@@ -86,8 +60,12 @@ pub(crate) fn export_with_config(
     mapping: &Mapping,
     git: &Git,
     cfg: &GitConfig,
+    observed: Option<GitState>,
 ) -> Result<ExportReport, CliError> {
-    let observed = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
+    let observed = match observed {
+        Some(state) => state,
+        None => refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?,
+    };
     let mut report = ExportReport {
         observed,
         updates: Vec::new(),
@@ -207,9 +185,7 @@ impl Exporter<'_> {
                         continue;
                     }
                     if let Some(git) = self.mapping.git_for_revision(&id) {
-                        if loose_object_exists(self.objects.git, git)
-                            || self.objects.read(git, GitObjectType::Commit)?.is_some()
-                        {
+                        if self.objects.exists(git, GitObjectType::Commit)? {
                             self.resolved.insert(id, Ok(git.clone()));
                             continue;
                         }
@@ -394,9 +370,7 @@ impl Exporter<'_> {
                     .mapping
                     .revision_for_git(parent)
                     .is_some_and(|id| revisions.contains(id));
-            if (keep_exact || !mapped)
-                && self.objects.read(parent, GitObjectType::Commit)?.is_none()
-            {
+            if (keep_exact || !mapped) && !self.objects.exists(parent, GitObjectType::Commit)? {
                 if !mapped {
                     return Err(BuildError::Missing(format!(
                         "boundary commit {} is missing from Git",
@@ -418,7 +392,7 @@ impl Exporter<'_> {
 }
 
 mod format;
-use self::format::{git_hex, identity, loose_object_exists, replace_tree_and_parents};
+use self::format::{git_hex, identity, replace_tree_and_parents};
 
 struct Objects<'a> {
     repo: &'a Repo,
@@ -497,14 +471,14 @@ impl Objects<'_> {
             if !visited.insert((kind, id.clone())) {
                 continue;
             }
-            let Some(body) = self.read(&id, kind)? else {
-                return Err(BuildError::Missing(format!(
-                    "Git object {} for foreign entry {} is missing",
-                    git_hex(&id),
-                    escape(&entry.path)
-                )));
-            };
             if kind == GitObjectType::Tree {
+                let Some(body) = self.read(&id, GitObjectType::Tree)? else {
+                    return Err(BuildError::Missing(format!(
+                        "Git object {} for foreign entry {} is missing",
+                        git_hex(&id),
+                        escape(&entry.path)
+                    )));
+                };
                 let entries = parse_tree(self.cfg.object_format, &body)?;
                 budget.enter_raw(
                     depth,
@@ -517,6 +491,12 @@ impl Objects<'_> {
                     let child_prefix_len = sep_prefix_len.saturating_add(child.name.len());
                     work.push((child_depth, child_prefix_len, child.mode, child.id));
                 }
+            } else if !self.exists(&id, kind)? {
+                return Err(BuildError::Missing(format!(
+                    "Git object {} for foreign entry {} is missing",
+                    git_hex(&id),
+                    escape(&entry.path)
+                )));
             }
         }
         Ok(())
@@ -871,8 +851,10 @@ impl TreeBuilder<'_, '_> {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_sor, parent)? {
                     return Ok(Some(id));
                 }
-                let conflict = load::<Conflict>(self.objects.repo, &entry.target)?;
-                let Some(bytes) = conflict::render(store, &conflict)? else {
+                let raw = store.get(&entry.target).map_err(CliError::from)?;
+                let conflict = MultiConflict::decode_any(&raw)
+                    .map_err(|e| CliError::from(KernelError::from(e)))?;
+                let Some(bytes) = conflict::render_multi(store, &conflict)? else {
                     return Ok(None);
                 };
                 bytes
@@ -1136,9 +1118,12 @@ pub(crate) fn rehydrate_commits(
         reader: None,
         checker: None,
     };
+    let mut written_commits: HashMap<GitId, GitId> = HashMap::new();
     for record_id in commit_records {
         let record: GitCommitRecord = load(repo, record_id)?;
-        if objects.read(&record.id, GitObjectType::Commit)?.is_some() {
+        if written_commits.contains_key(&record.id)
+            || objects.exists(&record.id, GitObjectType::Commit)?
+        {
             continue;
         }
         let parsed =
@@ -1150,18 +1135,29 @@ pub(crate) fn rehydrate_commits(
             ));
         }
         let mut missing_parent = None;
-        let mut first_parent_body = None;
+        let mut first_parent_git_tree = None;
         for (index, parent) in parsed.parents.iter().enumerate() {
-            match objects.read(parent, GitObjectType::Commit)? {
-                Some(body) => {
-                    if index == 0 {
-                        first_parent_body = Some(body);
+            if let Some(tree) = written_commits.get(parent) {
+                if index == 0 {
+                    first_parent_git_tree = Some(tree.clone());
+                }
+                continue;
+            }
+            if index == 0 {
+                match objects.read(parent, GitObjectType::Commit)? {
+                    Some(body) => {
+                        let parsed_parent =
+                            parse_commit_body(parent.format(), &body).map_err(KernelError::from)?;
+                        first_parent_git_tree = Some(parsed_parent.tree);
+                    }
+                    None => {
+                        missing_parent = Some(parent.clone());
+                        break;
                     }
                 }
-                None => {
-                    missing_parent = Some(parent.clone());
-                    break;
-                }
+            } else if !objects.exists(parent, GitObjectType::Commit)? {
+                missing_parent = Some(parent.clone());
+                break;
             }
         }
         if let Some(parent) = missing_parent {
@@ -1184,16 +1180,6 @@ pub(crate) fn rehydrate_commits(
             }
             Err(err) => return Err(err),
         };
-        let first_parent_git_tree = parsed
-            .parents
-            .first()
-            .zip(first_parent_body.as_deref())
-            .map(|(parent, body)| {
-                parse_commit_body(parent.format(), body)
-                    .map(|parsed_parent| parsed_parent.tree)
-                    .map_err(KernelError::from)
-            })
-            .transpose()?;
         let parent_sor = match change.parents.first() {
             Some(id) => match load::<Change>(repo, id) {
                 Ok(parent_change) => Some(parent_change.tree),
@@ -1239,10 +1225,7 @@ pub(crate) fn rehydrate_commits(
                     continue;
                 }
                 objects.writer.write(GitObjectType::Commit, &record.body)?;
-                // Reset cat-file so subsequent parent/target checks see the
-                // newly written loose commit immediately.
-                objects.reader = None;
-                objects.checker = None;
+                written_commits.insert(record.id, parsed.tree);
             }
             Err(BuildError::Missing(reason)) => {
                 warnings.push(format!(
