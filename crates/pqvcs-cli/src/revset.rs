@@ -23,7 +23,7 @@
 //! shortcut: prefixes read every created Revision's Change from the store on
 //! each call; add a Change_ID index to [`OpIndex`] if that shows in timings.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -37,6 +37,7 @@ use crate::commands::tree_path::{self, TreeEntry};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::ops::OpIndex;
+use crate::prefs::{LayeredPreferences, MAX_REVSET_ALIAS_DEPTH};
 use crate::repo::Repo;
 use crate::wc::tree_merge;
 
@@ -58,6 +59,19 @@ enum ParentStep {
 
 /// The Revision `expr` names.
 pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliError> {
+    let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
+    let mut seen = BTreeSet::new();
+    resolve_with_aliases(repo, idx, expr, &aliases, &mut seen, 0)
+}
+
+fn resolve_with_aliases(
+    repo: &Repo,
+    idx: &OpIndex,
+    expr: &str,
+    aliases: &BTreeMap<String, String>,
+    seen: &mut BTreeSet<String>,
+    depth: usize,
+) -> Result<ObjectId, CliError> {
     let unknown = || CliError::UnknownRevision(expr.to_owned());
     if expr.is_empty() {
         return Err(unknown());
@@ -67,6 +81,31 @@ pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliEr
     let mut steps: Vec<ParentStep> = Vec::new();
     loop {
         if let Some(base) = resolve_exact_base(view.as_ref(), remaining) {
+            return walk_parents(repo, base, &steps, expr);
+        }
+        if let Some(target) = aliases.get(remaining) {
+            if !seen.insert(remaining.to_owned()) {
+                return Err(CliError::InvalidRevset(format!(
+                    "recursive revset alias '{}'",
+                    escape(remaining.as_bytes())
+                )));
+            }
+            if depth >= MAX_REVSET_ALIAS_DEPTH {
+                seen.remove(remaining);
+                return Err(CliError::InvalidRevset(format!(
+                    "revset alias expansion exceeded maximum depth ({MAX_REVSET_ALIAS_DEPTH})"
+                )));
+            }
+            let base = resolve_with_aliases(
+                repo,
+                idx,
+                target.trim(),
+                aliases,
+                seen,
+                depth.saturating_add(1),
+            );
+            seen.remove(remaining);
+            let base = base?;
             return walk_parents(repo, base, &steps, expr);
         }
         if let Some(prefix) = remaining.strip_suffix('-') {
@@ -658,11 +697,14 @@ pub fn resolve_set(
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let view = current_view(repo, idx)?;
-    let ast = parse_revset(expr, view.as_ref())?;
+    let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
+    let mut seen = BTreeSet::new();
+    let ast = parse_revset_with_aliases(expr, view.as_ref(), &aliases, &mut seen, 0)?;
     let mut eval = Evaluator {
         repo,
         idx,
         ctx,
+        aliases: &aliases,
         all_cache: None,
         children_cache: None,
         now_ms: SystemClock.now(),
@@ -682,7 +724,9 @@ pub fn resolve_log_set(
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let view = current_view(repo, idx)?;
-    let ast = parse_revset(expr, view.as_ref())?;
+    let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
+    let mut seen = BTreeSet::new();
+    let ast = parse_revset_with_aliases(expr, view.as_ref(), &aliases, &mut seen, 0)?;
     let effective = match ast {
         RevsetExpr::Symbol(sym) => RevsetExpr::Ancestors(Box::new(RevsetExpr::Symbol(sym))),
         other => other,
@@ -691,6 +735,7 @@ pub fn resolve_log_set(
         repo,
         idx,
         ctx,
+        aliases: &aliases,
         all_cache: None,
         children_cache: None,
         now_ms: SystemClock.now(),
@@ -727,9 +772,13 @@ enum RevsetExpr {
     Diff(Box<RevsetExpr>, Box<RevsetExpr>),
 }
 
-/// Parses `input` into a [`RevsetExpr`], checking exact branch names in `view`
-/// before operator splitting.
-fn parse_revset(input: &str, view: Option<&View>) -> Result<RevsetExpr, CliError> {
+fn parse_revset_with_aliases(
+    input: &str,
+    view: Option<&View>,
+    aliases: &BTreeMap<String, String>,
+    seen: &mut BTreeSet<String>,
+    depth: usize,
+) -> Result<RevsetExpr, CliError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(CliError::InvalidRevset(
@@ -737,13 +786,17 @@ fn parse_revset(input: &str, view: Option<&View>) -> Result<RevsetExpr, CliError
         ));
     }
     // Exact branch name (or offset on an exact branch name) takes priority over
-    // operator ambiguity so branches containing `-`, `~`, `/`, `:` resolve cleanly.
+    // operator ambiguity and revset aliases so branches containing `-`, `~`,
+    // `/`, `:` resolve cleanly.
     if is_exact_branch_or_offset(view, trimmed) {
         return Ok(RevsetExpr::Symbol(trimmed.to_owned()));
     }
     let mut parser = Parser {
         rest: trimmed,
         view,
+        aliases,
+        seen,
+        depth,
     };
     let expr = parser.parse_union()?;
     parser.skip_ws();
@@ -795,6 +848,9 @@ fn is_exact_branch_or_offset(view: Option<&View>, word: &str) -> bool {
 struct Parser<'a> {
     rest: &'a str,
     view: Option<&'a View>,
+    aliases: &'a BTreeMap<String, String>,
+    seen: &'a mut BTreeSet<String>,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -935,6 +991,34 @@ impl<'a> Parser<'a> {
         if is_exact_branch_or_offset(self.view, word) {
             self.rest = after_word;
             return Ok(RevsetExpr::Symbol(word.to_owned()));
+        }
+
+        // Expand exact revset alias (when not shadowed by a branch or tag).
+        if resolve_exact_base(self.view, word).is_none() {
+            if let Some(target) = self.aliases.get(word) {
+                if !self.seen.insert(word.to_owned()) {
+                    return Err(CliError::InvalidRevset(format!(
+                        "recursive revset alias '{}'",
+                        escape(word.as_bytes())
+                    )));
+                }
+                if self.depth >= MAX_REVSET_ALIAS_DEPTH {
+                    self.seen.remove(word);
+                    return Err(CliError::InvalidRevset(format!(
+                        "revset alias expansion exceeded maximum depth ({MAX_REVSET_ALIAS_DEPTH})"
+                    )));
+                }
+                let expanded = parse_revset_with_aliases(
+                    target,
+                    self.view,
+                    self.aliases,
+                    self.seen,
+                    self.depth.saturating_add(1),
+                );
+                self.seen.remove(word);
+                self.rest = after_word;
+                return expanded;
+            }
         }
 
         // Split on the first `~` that is NOT a `~N` parent offset (where N is ASCII digits).
@@ -1194,6 +1278,7 @@ struct Evaluator<'a, C: RevsetContext> {
     repo: &'a Repo,
     idx: &'a OpIndex,
     ctx: &'a mut C,
+    aliases: &'a BTreeMap<String, String>,
     all_cache: Option<HashSet<ObjectId>>,
     children_cache: Option<HashMap<ObjectId, Vec<ObjectId>>>,
     now_ms: u64,
@@ -1232,7 +1317,9 @@ impl<C: RevsetContext> Evaluator<'_, C> {
     fn eval(&mut self, expr: &RevsetExpr) -> Result<HashSet<ObjectId>, CliError> {
         match expr {
             RevsetExpr::Symbol(sym) => {
-                let id = resolve(self.repo, self.idx, sym)?;
+                let mut seen = BTreeSet::new();
+                let id =
+                    resolve_with_aliases(self.repo, self.idx, sym, self.aliases, &mut seen, 0)?;
                 let mut set = HashSet::with_capacity(1);
                 set.insert(id);
                 Ok(set)

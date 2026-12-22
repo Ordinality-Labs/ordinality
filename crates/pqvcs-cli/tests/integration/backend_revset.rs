@@ -623,3 +623,89 @@ fn resolves_caret_parent_selection_and_preserves_exact_branch_priority() {
         );
     }
 }
+
+#[test]
+fn revset_aliases_expand_preserve_branch_priority_and_bound_recursion() {
+    let mut f = fixture();
+    init(&mut f);
+    let r0 = merge_revision(&f.repo, vec![], b"root", 100);
+    let r1 = merge_revision(&f.repo, vec![r0.clone()], b"one", 200);
+    let r2 = merge_revision(&f.repo, vec![r1.clone()], b"two", 300);
+    for rev in [&r0, &r1] {
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SNAPSHOT,
+            &view(rev, None),
+            std::slice::from_ref(rev),
+            None,
+        )
+        .unwrap();
+    }
+    let v = View::new(r2.clone(), vec![(b"main".to_vec(), r1.clone())]).unwrap();
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SNAPSHOT,
+        &v,
+        std::slice::from_ref(&r2),
+        None,
+    )
+    .unwrap();
+
+    // Isolate global preferences and configure local revset aliases.
+    let mut env = pqvcs_cli::test_env::EnvGuard::new();
+    env.set(
+        pqvcs_cli::prefs::CONFIG_HOME_ENV,
+        f.repo.root().join("isolated-config-home"),
+    );
+    let mut prefs = pqvcs_cli::prefs::Preferences::new();
+    prefs
+        .set(
+            pqvcs_cli::prefs::PrefKey::RevsetAlias("prev".to_owned()),
+            "@-".to_owned(),
+        )
+        .unwrap();
+    // Alias with same name as branch `main` must NOT shadow the branch.
+    prefs
+        .set(
+            pqvcs_cli::prefs::PrefKey::RevsetAlias("main".to_owned()),
+            "@".to_owned(),
+        )
+        .unwrap();
+    prefs
+        .set(
+            pqvcs_cli::prefs::PrefKey::RevsetAlias("cyc1".to_owned()),
+            "cyc2".to_owned(),
+        )
+        .unwrap();
+    prefs
+        .set(
+            pqvcs_cli::prefs::PrefKey::RevsetAlias("cyc2".to_owned()),
+            "cyc1".to_owned(),
+        )
+        .unwrap();
+    pqvcs_cli::prefs::write_preferences(
+        &pqvcs_cli::prefs::local_preferences_path(f.repo.dir()),
+        &prefs,
+    )
+    .unwrap();
+
+    // Bare alias and offset on alias resolve cleanly.
+    assert_eq!(resolve(&f.repo, &f.idx, "prev").unwrap(), r1);
+    assert_eq!(resolve(&f.repo, &f.idx, "prev-").unwrap(), r0);
+
+    // Exact branch `main` takes precedence over `revset-alias.main`.
+    assert_eq!(resolve(&f.repo, &f.idx, "main").unwrap(), r1);
+    let mut ctx = NoAuthorContext;
+    let main_set = resolve_set(&f.repo, &f.idx, "main", &mut ctx).unwrap();
+    assert_eq!(main_set, HashSet::from([r1.clone()]));
+
+    // Recursive revset alias fails cleanly without stack overflow.
+    let err = resolve(&f.repo, &f.idx, "cyc1").unwrap_err();
+    assert!(matches!(err, CliError::InvalidRevset(_)), "{err:?}");
+    let set_err = resolve_set(&f.repo, &f.idx, "cyc1", &mut ctx).unwrap_err();
+    assert!(matches!(set_err, CliError::InvalidRevset(_)), "{set_err:?}");
+}

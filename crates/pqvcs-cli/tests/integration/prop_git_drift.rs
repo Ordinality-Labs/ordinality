@@ -22,7 +22,7 @@ use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
 use crate::common::fixture::copy_dir;
-use crate::common::{checked, Sor};
+use crate::common::{checked, OrdHarness};
 use crate::git_common::{git, init_git, isolate_git};
 use crate::reference::drift_model::{
     self, branch_for_ref, Commit, CommitGraph, Head, Input, State,
@@ -147,40 +147,40 @@ fn case_input() -> impl Strategy<Value = CaseInput> {
         )
 }
 
-fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
-    checked(git(sor, args), "git", args)
+fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
+    checked(git(ord, args), "git", args)
 }
 
 fn text(bytes: &[u8]) -> String {
     std::str::from_utf8(bytes).unwrap().trim().to_owned()
 }
 
-fn sor_command(sor: &Sor, args: &[&str]) -> Command {
-    let mut command = sor.command(args);
-    isolate_git(&mut command, sor);
+fn ord_command(ord: &OrdHarness, args: &[&str]) -> Command {
+    let mut command = ord.command(args);
+    isolate_git(&mut command, ord);
     command.env_remove("ORD_GIT");
     command
 }
 
-fn sor_ok(sor: &Sor, args: &[&str]) {
-    checked(sor_command(sor, args).output().unwrap(), "ord", args);
+fn ord_ok(ord: &OrdHarness, args: &[&str]) {
+    checked(ord_command(ord, args).output().unwrap(), "ord", args);
 }
 
-fn write(sor: &Sor, path: &str, bytes: &[u8]) {
-    let absolute = sor.work().join(path);
+fn write(ord: &OrdHarness, path: &str, bytes: &[u8]) {
+    let absolute = ord.work().join(path);
     fs::create_dir_all(absolute.parent().unwrap()).unwrap();
     fs::write(absolute, bytes).unwrap();
 }
 
-fn commit_tree(sor: &Sor, parent: Option<&str>, message: &str) -> String {
+fn commit_tree(ord: &OrdHarness, parent: Option<&str>, message: &str) -> String {
     let base = parent.unwrap_or(MAIN_REF);
-    let tree = text(&git_ok(sor, &["rev-parse", &format!("{base}^{{tree}}")]));
+    let tree = text(&git_ok(ord, &["rev-parse", &format!("{base}^{{tree}}")]));
     let mut args = vec!["commit-tree", &tree];
     if let Some(parent) = parent {
         args.extend(["-p", parent]);
     }
     args.extend(["-m", message]);
-    text(&git_ok(sor, &args))
+    text(&git_ok(ord, &args))
 }
 
 /// Builds one synchronized repository with a head branch, a second branch,
@@ -188,40 +188,40 @@ fn commit_tree(sor: &Sor, parent: Option<&str>, message: &str) -> String {
 /// this template so a hundred signed setups do not cost a hundred key and
 /// object-store initializations.
 struct Template {
-    sor: Sor,
+    ord: OrdHarness,
     race_git: PathBuf,
 }
 
 fn template() -> Template {
-    let sor = Sor::new("git-drift-template");
-    sor_ok(&sor, &["init"]);
-    write(&sor, "story.txt", b"base\n");
-    sor_ok(&sor, &["save", "-m", "base"]);
-    let base = text(&git_ok(&sor, &["rev-parse", "--verify", MAIN_REF]));
-    git_ok(&sor, &["branch", "topic", &base]);
-    let parked = commit_tree(&sor, None, "historical parked commit");
-    git_ok(&sor, &["update-ref", PARKED_REF, &parked]);
-    let unmanaged = commit_tree(&sor, None, "unmanaged ord ref");
-    git_ok(&sor, &["update-ref", UNMANAGED_REF, &unmanaged]);
-    sor_ok(&sor, &["git", "sync"]);
+    let ord = OrdHarness::new("git-drift-template");
+    ord_ok(&ord, &["init"]);
+    write(&ord, "story.txt", b"base\n");
+    ord_ok(&ord, &["save", "-m", "base"]);
+    let base = text(&git_ok(&ord, &["rev-parse", "--verify", MAIN_REF]));
+    git_ok(&ord, &["branch", "topic", &base]);
+    let parked = commit_tree(&ord, None, "historical parked commit");
+    git_ok(&ord, &["update-ref", PARKED_REF, &parked]);
+    let unmanaged = commit_tree(&ord, None, "unmanaged ord ref");
+    git_ok(&ord, &["update-ref", UNMANAGED_REF, &unmanaged]);
+    ord_ok(&ord, &["git", "sync"]);
     assert_eq!(
-        text(&git_ok(&sor, &["rev-parse", "--verify", MAIN_REF])),
+        text(&git_ok(&ord, &["rev-parse", "--verify", MAIN_REF])),
         base
     );
     assert_eq!(
-        text(&git_ok(&sor, &["rev-parse", "--verify", PARKED_REF])),
+        text(&git_ok(&ord, &["rev-parse", "--verify", PARKED_REF])),
         parked
     );
     let race_git = race_git();
-    Template { sor, race_git }
+    Template { ord, race_git }
 }
 
-fn copy_template(template: &Template, seed: u64) -> Sor {
-    let sor = Sor::new(&format!("git-drift-case-{seed:016x}"));
-    copy_dir(&template.sor.work(), &sor.work());
-    copy_dir(&template.sor.key_dir(), &sor.key_dir());
-    copy_dir(&template.sor.sign_key_dir(), &sor.sign_key_dir());
-    sor
+fn copy_template(template: &Template, seed: u64) -> OrdHarness {
+    let ord = OrdHarness::new(&format!("git-drift-case-{seed:016x}"));
+    copy_dir(&template.ord.work(), &ord.work());
+    copy_dir(&template.ord.key_dir(), &ord.key_dir());
+    copy_dir(&template.ord.sign_key_dir(), &ord.sign_key_dir());
+    ord
 }
 
 fn race_git() -> PathBuf {
@@ -252,7 +252,7 @@ struct RaceGit {
 
 #[derive(Clone, Copy)]
 struct RaceEnv<'a> {
-    sor: &'a Sor,
+    ord: &'a OrdHarness,
     hashes: &'a Hashes,
     case: &'a CaseInput,
 }
@@ -263,14 +263,14 @@ struct RaceCommand<'a> {
 }
 
 impl RaceGit {
-    fn new(sor: &Sor, shim: &Path) -> Self {
-        let trace = sor.dir().join("race-git-trace");
+    fn new(ord: &OrdHarness, shim: &Path) -> Self {
+        let trace = ord.dir().join("race-git-trace");
         fs::write(&trace, "").unwrap();
         Self {
             exe: shim.to_path_buf(),
             real: real_git(),
             trace,
-            done: sor.dir().join("race-git-injected"),
+            done: ord.dir().join("race-git-injected"),
         }
     }
 
@@ -280,8 +280,8 @@ impl RaceGit {
         command
             .env("ORD_GIT", &self.exe)
             .env("TEST_REAL_GIT", &self.real)
-            .env("TEST_GIT_DIR", input.sor.work().join(".git"))
-            .env("TEST_WORK_TREE", input.sor.work())
+            .env("TEST_GIT_DIR", input.ord.work().join(".git"))
+            .env("TEST_WORK_TREE", input.ord.work())
             .env("TEST_TRACE", &self.trace)
             .env("TEST_DONE", &self.done)
             .env(
@@ -314,7 +314,7 @@ impl RaceGit {
     }
 
     fn command(&self, input: RaceCommand<'_>) -> Command {
-        let mut command = sor_command(input.env.sor, input.args);
+        let mut command = ord_command(input.env.ord, input.args);
         self.configure(&mut command, input.env);
         command
     }
@@ -336,9 +336,9 @@ fn injected_hash(hashes: &Hashes, label: Commit) -> &String {
     hashes.injected.get(&label).unwrap_or(&hashes.base)
 }
 
-fn refs(sor: &Sor) -> BTreeMap<String, String> {
+fn refs(ord: &OrdHarness) -> BTreeMap<String, String> {
     let out = git_ok(
-        sor,
+        ord,
         &["for-each-ref", "--format=%(refname) %(objectname)", "refs/"],
     );
     String::from_utf8_lossy(&out)
@@ -350,8 +350,8 @@ fn refs(sor: &Sor) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn hash_with_subject(sor: &Sor, subject: &str) -> Option<String> {
-    let out = git_ok(sor, &["log", "--all", "--format=%H%x09%s"]);
+fn hash_with_subject(ord: &OrdHarness, subject: &str) -> Option<String> {
+    let out = git_ok(ord, &["log", "--all", "--format=%H%x09%s"]);
     String::from_utf8_lossy(&out).lines().find_map(|line| {
         let (hash, found) = line.split_once('\t')?;
         (found == subject).then(|| hash.to_owned())
@@ -372,8 +372,8 @@ fn load_view(repo: &Repo, idx: &OpIndex) -> View {
     View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap()
 }
 
-fn head_disk(sor: &Sor) -> String {
-    fs::read_to_string(sor.work().join(".git/HEAD"))
+fn head_disk(ord: &OrdHarness) -> String {
+    fs::read_to_string(ord.work().join(".git/HEAD"))
         .unwrap()
         .trim()
         .to_owned()
@@ -491,7 +491,7 @@ fn hash_for_label<'a>(hashes: &'a Hashes, repository: &'a str, commit: Commit) -
 }
 
 struct PreparedCase {
-    sor: Sor,
+    ord: OrdHarness,
     hashes: Hashes,
     expected: drift_model::Output,
     subject: String,
@@ -503,7 +503,7 @@ struct ObservedCase {
 }
 
 struct CheckContext<'a> {
-    sor: &'a Sor,
+    ord: &'a OrdHarness,
     case: &'a CaseInput,
     hashes: &'a Hashes,
     expected: &'a drift_model::Output,
@@ -517,8 +517,8 @@ struct RepositoryState {
 }
 
 fn prepare_case(template: &Template, case: &CaseInput) -> PreparedCase {
-    let sor = copy_template(template, case.seed);
-    let before = refs(&sor);
+    let ord = copy_template(template, case.seed);
+    let before = refs(&ord);
     let mut hashes = Hashes {
         base: before[MAIN_REF].clone(),
         parked: before[PARKED_REF].clone(),
@@ -532,7 +532,7 @@ fn prepare_case(template: &Template, case: &CaseInput) -> PreparedCase {
     };
     for label in injected_labels(case) {
         let hash = commit_tree(
-            &sor,
+            &ord,
             Some(&parent),
             &format!("injected {label} race commit {:016x}", case.seed),
         );
@@ -541,20 +541,20 @@ fn prepare_case(template: &Template, case: &CaseInput) -> PreparedCase {
     let expected = model_for(case);
     let subject = format!("drift case {:016x}", case.seed);
     write(
-        &sor,
+        &ord,
         "story.txt",
         format!("repository edit {:016x}\n", case.seed).as_bytes(),
     );
     PreparedCase {
-        sor,
+        ord,
         hashes,
         expected,
         subject,
     }
 }
 
-fn converge(sor: &Sor, case: &CaseInput) -> Result<(), TestCaseError> {
-    let sync = sor_command(sor, &["git", "sync"]).output().unwrap();
+fn converge(ord: &OrdHarness, case: &CaseInput) -> Result<(), TestCaseError> {
+    let sync = ord_command(ord, &["git", "sync"]).output().unwrap();
     prop_assert!(
         sync.status.success(),
         "converging ord git sync failed for {case:?}: stdout {}; stderr {}",
@@ -569,11 +569,11 @@ fn run_race(
     template: &Template,
     case: &CaseInput,
 ) -> Result<(), TestCaseError> {
-    let race = RaceGit::new(&prepared.sor, &template.race_git);
+    let race = RaceGit::new(&prepared.ord, &template.race_git);
     let save_args = ["save", "-m", prepared.subject.as_str()];
     let mut command = race.command(RaceCommand {
         env: RaceEnv {
-            sor: &prepared.sor,
+            ord: &prepared.ord,
             hashes: &prepared.hashes,
             case,
         },
@@ -596,13 +596,13 @@ fn run_race(
     // imported after that export; the following export is the one that writes
     // its parked refs and winning HEAD. Finish that bounded convergence before
     // comparing with the model.
-    converge(&prepared.sor, case)
+    converge(&prepared.ord, case)
 }
 
 fn observe_after(prepared: &PreparedCase, case: &CaseInput) -> Result<ObservedCase, TestCaseError> {
-    let repository = hash_with_subject(&prepared.sor, &prepared.subject)
+    let repository = hash_with_subject(&prepared.ord, &prepared.subject)
         .ok_or_else(|| TestCaseError::fail(format!("exported commit missing: {case:?}")))?;
-    let refs = refs(&prepared.sor);
+    let refs = refs(&prepared.ord);
     Ok(ObservedCase { repository, refs })
 }
 
@@ -674,7 +674,7 @@ fn verify_refs(ctx: &CheckContext<'_>) -> Result<(), TestCaseError> {
 fn verify_detached_head(ctx: &CheckContext<'_>, commit: Commit) -> Result<(), TestCaseError> {
     let wanted = hash_for_label(ctx.hashes, &ctx.observed.repository, commit);
     prop_assert_eq!(
-        head_disk(ctx.sor),
+        head_disk(ctx.ord),
         wanted,
         "detached HEAD in {:?}",
         ctx.case
@@ -686,7 +686,7 @@ fn verify_head(ctx: &CheckContext<'_>) -> Result<(), TestCaseError> {
     match &ctx.expected.head {
         Head::Attached(name) | Head::Unborn(name) => {
             prop_assert_eq!(
-                head_disk(ctx.sor),
+                head_disk(ctx.ord),
                 format!("ref: {}", String::from_utf8_lossy(name)),
                 "HEAD link in {:?}",
                 ctx.case
@@ -697,8 +697,11 @@ fn verify_head(ctx: &CheckContext<'_>) -> Result<(), TestCaseError> {
     }
 }
 
-fn load_repository_state(sor: &Sor, case: &CaseInput) -> Result<RepositoryState, TestCaseError> {
-    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+fn load_repository_state(
+    ord: &OrdHarness,
+    case: &CaseInput,
+) -> Result<RepositoryState, TestCaseError> {
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, report) = OpIndex::open_read_only(&repo).unwrap();
     prop_assert_eq!(
         report.unrecovered_tail_bytes,
@@ -862,7 +865,7 @@ fn run_case(template: &Template, case: &CaseInput) -> Result<(), TestCaseError> 
     run_race(&prepared, template, case)?;
     let observed = observe_after(&prepared, case)?;
     let ctx = CheckContext {
-        sor: &prepared.sor,
+        ord: &prepared.ord,
         case,
         hashes: &prepared.hashes,
         expected: &prepared.expected,
@@ -870,7 +873,7 @@ fn run_case(template: &Template, case: &CaseInput) -> Result<(), TestCaseError> 
     };
     verify_refs(&ctx)?;
     verify_head(&ctx)?;
-    let state = load_repository_state(&prepared.sor, case)?;
+    let state = load_repository_state(&prepared.ord, case)?;
     verify_repository(&ctx, &state)
 }
 
@@ -951,24 +954,24 @@ fn drift_never_loses_a_commit_shard_7() {
 
 fn run_shim_update(race: &RaceGit, input: RaceEnv<'_>) -> Output {
     let mut command = Command::new(&race.exe);
-    command.current_dir(input.sor.work()).args([
+    command.current_dir(input.ord.work()).args([
         "update-ref",
         "refs/heads/test",
         input.hashes.base.as_str(),
     ]);
     race.configure(&mut command, input);
-    isolate_git(&mut command, input.sor);
+    isolate_git(&mut command, input.ord);
     command.output().unwrap()
 }
 
 #[test]
 fn race_git_injects_once_across_update_ref_retries() {
-    let sor = Sor::new("race-git-injects-once");
-    init_git(&sor, "false");
-    write(&sor, "story.txt", b"base\n");
-    git_ok(&sor, &["add", "story.txt"]);
-    git_ok(&sor, &["commit", "-m", "base"]);
-    let base = text(&git_ok(&sor, &["rev-parse", "--verify", "HEAD"]));
+    let ord = OrdHarness::new("race-git-injects-once");
+    init_git(&ord, "false");
+    write(&ord, "story.txt", b"base\n");
+    git_ok(&ord, &["add", "story.txt"]);
+    git_ok(&ord, &["commit", "-m", "base"]);
+    let base = text(&git_ok(&ord, &["rev-parse", "--verify", "HEAD"]));
     let shim = race_git();
     let injected = [
         INJECT_MAIN,
@@ -995,9 +998,9 @@ fn race_git_injects_once_across_update_ref_retries() {
         head: HeadAction::None,
         injected_parent_parked: false,
     };
-    let race = RaceGit::new(&sor, &shim);
+    let race = RaceGit::new(&ord, &shim);
     let input = RaceEnv {
-        sor: &sor,
+        ord: &ord,
         hashes: &hashes,
         case: &case,
     };

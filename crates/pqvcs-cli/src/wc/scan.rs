@@ -155,8 +155,22 @@ pub fn snapshot_with(
     signer: &Signer,
     include: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
-    let scan = scan_revision_with_preserved(repo, idx, include, &[])?;
+    let scan = scan_revision_with_preserved(repo, idx, include, &[], None)?;
     record_scan(repo, idx, signer, scan)
+}
+
+/// Same as [`snapshot_with`], reusing cached Git config/state from `ctx` and
+/// storing the saved [`WcState`] into `ctx` for downstream reuse in the same
+/// command.
+pub(crate) fn snapshot_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    include: &[Vec<u8>],
+    ctx: &mut crate::commands::BridgeContext,
+) -> Result<SnapshotReport, CliError> {
+    let scan = scan_revision_with_preserved(repo, idx, include, &[], Some(ctx))?;
+    record_scan_with_context(repo, idx, signer, scan, Some(ctx))
 }
 
 /// [`snapshot_with`] that preserves the existing `EntryKind::Conflict` entries
@@ -169,7 +183,7 @@ pub fn snapshot_preserving_conflicts(
     signer: &Signer,
     preserve_conflicts: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
-    let scan = scan_revision_with_preserved(repo, idx, &[], preserve_conflicts)?;
+    let scan = scan_revision_with_preserved(repo, idx, &[], preserve_conflicts, None)?;
     record_scan(repo, idx, signer, scan)
 }
 
@@ -181,6 +195,16 @@ pub fn record_scan(
     idx: &mut OpIndex,
     signer: &Signer,
     scan: RevisionScan,
+) -> Result<SnapshotReport, CliError> {
+    record_scan_with_context(repo, idx, signer, scan, None)
+}
+
+fn record_scan_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    scan: RevisionScan,
+    ctx: Option<&mut crate::commands::BridgeContext>,
 ) -> Result<SnapshotReport, CliError> {
     let RevisionScan {
         changed,
@@ -202,6 +226,9 @@ pub fn record_scan(
     }
     if did_change || save_state {
         state.save(repo)?;
+    }
+    if let Some(ctx) = ctx {
+        ctx.set_wc_state(state);
     }
     Ok(report)
 }
@@ -257,7 +284,10 @@ struct GitWcRules {
 /// Repository that isn't colocated, or whose bridge is off because Git is
 /// missing or refused ownership, has only the Windows rule. `sparse_paths`
 /// itself starts no Git process when sparse checkout is off.
-fn git_wc_rules(repo: &Repo) -> Result<GitWcRules, CliError> {
+fn git_wc_rules(
+    repo: &Repo,
+    mut ctx: Option<&mut crate::commands::BridgeContext>,
+) -> Result<GitWcRules, CliError> {
     let mut rules = GitWcRules {
         symlinks_as_files: cfg!(windows),
         sparse: Vec::new(),
@@ -265,7 +295,11 @@ fn git_wc_rules(repo: &Repo) -> Result<GitWcRules, CliError> {
     if !colocate::is_colocated(repo) {
         return Ok(rules);
     }
-    let cached = config::read_cache_valid(repo);
+    let cached = ctx
+        .as_deref()
+        .and_then(crate::commands::BridgeContext::config)
+        .cloned()
+        .or_else(|| config::read_cache_valid(repo));
     let (git, cfg) = if let Some(cfg) = cached {
         rules.symlinks_as_files |= !cfg.symlinks;
         let sparse_file = repo
@@ -274,16 +308,34 @@ fn git_wc_rules(repo: &Repo) -> Result<GitWcRules, CliError> {
             .try_exists()
             .unwrap_or(false);
         if !cfg.sparse_checkout && !sparse_file {
+            if let Some(ctx) = ctx.as_deref_mut() {
+                if ctx.config().is_none() {
+                    ctx.set_config(cfg);
+                }
+            }
             return Ok(rules);
         }
-        match Git::find(repo.root()) {
-            Ok(git) => (git, cfg),
-            Err(_) => return Ok(rules),
-        }
+        let git = match ctx
+            .as_deref_mut()
+            .and_then(crate::commands::BridgeContext::take_git)
+        {
+            Some(git) => git,
+            None => match Git::find(repo.root()) {
+                Ok(git) => git,
+                Err(_) => return Ok(rules),
+            },
+        };
+        (git, cfg)
     } else {
-        let git = match Git::find(repo.root()) {
-            Ok(git) => git,
-            Err(_) => return Ok(rules),
+        let git = match ctx
+            .as_deref_mut()
+            .and_then(crate::commands::BridgeContext::take_git)
+        {
+            Some(git) => git,
+            None => match Git::find(repo.root()) {
+                Ok(git) => git,
+                Err(_) => return Ok(rules),
+            },
         };
         let cfg = match config::read(&git, repo) {
             Ok(cfg) => cfg,
@@ -295,11 +347,25 @@ fn git_wc_rules(repo: &Repo) -> Result<GitWcRules, CliError> {
     };
     let sparse = index::sparse_paths(&git, &cfg)?;
     if !sparse.is_empty() {
-        let bridge = index::bridge_marked(repo)?;
+        let mut newly_loaded_bridge = None;
+        let bridge = match ctx
+            .as_deref()
+            .and_then(crate::commands::BridgeContext::bridge_marked)
+        {
+            Some(marked) => marked,
+            None => newly_loaded_bridge.insert(index::bridge_marked(repo)?),
+        };
         rules.sparse = sparse
             .into_iter()
             .filter(|path| !bridge.contains(path))
             .collect();
+        if let (Some(ctx), Some(marked)) = (ctx.as_deref_mut(), newly_loaded_bridge) {
+            ctx.set_bridge_marked(marked);
+        }
+    }
+    if let Some(ctx) = ctx {
+        ctx.set_git(git);
+        ctx.set_config(cfg);
     }
     Ok(rules)
 }
@@ -312,7 +378,7 @@ pub fn scan_revision(
     idx: &OpIndex,
     include: &[Vec<u8>],
 ) -> Result<RevisionScan, CliError> {
-    scan_revision_with_preserved(repo, idx, include, &[])
+    scan_revision_with_preserved(repo, idx, include, &[], None)
 }
 
 fn scan_revision_with_preserved(
@@ -320,6 +386,7 @@ fn scan_revision_with_preserved(
     idx: &OpIndex,
     include: &[Vec<u8>],
     preserve_conflicts: &[Vec<u8>],
+    ctx: Option<&mut crate::commands::BridgeContext>,
 ) -> Result<RevisionScan, CliError> {
     let batch = repo.store().batch();
     let scan = scan_revision_with_store_and_preserved(
@@ -329,6 +396,7 @@ fn scan_revision_with_preserved(
         preserve_conflicts,
         &batch,
         None,
+        ctx,
     )?;
     batch.finish()?;
     Ok(scan)
@@ -356,7 +424,7 @@ pub(crate) fn scan_revision_with_store_at(
     scan_store: &dyn ObjectStore,
     change_time: Option<u64>,
 ) -> Result<RevisionScan, CliError> {
-    scan_revision_with_store_and_preserved(repo, idx, include, &[], scan_store, change_time)
+    scan_revision_with_store_and_preserved(repo, idx, include, &[], scan_store, change_time, None)
 }
 
 fn scan_revision_with_store_and_preserved(
@@ -366,6 +434,7 @@ fn scan_revision_with_store_and_preserved(
     preserve_conflicts: &[Vec<u8>],
     scan_store: &dyn ObjectStore,
     change_time: Option<u64>,
+    ctx: Option<&mut crate::commands::BridgeContext>,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
     let store = repo.store();
@@ -401,7 +470,7 @@ fn scan_revision_with_store_and_preserved(
     } else {
         include.to_vec()
     };
-    let git_rules = git_wc_rules(repo)?;
+    let git_rules = git_wc_rules(repo, ctx)?;
     let mut skip_paths: BTreeSet<Vec<u8>> = git_rules.sparse.iter().cloned().collect();
     let mut kept = git_rules.sparse;
     for path in preserve_conflicts {
@@ -1266,217 +1335,4 @@ fn nested_repository(dir: &Path) -> io::Result<bool> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ops::test_support::{fixture, init, Fixture};
-    use pqvcs_kernel::chunk::read_file;
-    use std::path::PathBuf;
-    fn setup() -> Fixture {
-        let mut f = fixture();
-        init(&mut f);
-        f
-    }
-
-    fn root(f: &Fixture) -> PathBuf {
-        f.repo.root().to_path_buf()
-    }
-
-    fn write(f: &Fixture, path: &str, bytes: &[u8]) {
-        let p = root(f).join(path);
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, bytes).unwrap();
-    }
-
-    fn snap(f: &mut Fixture) -> SnapshotReport {
-        snap_with(f, &[])
-    }
-
-    fn snap_with(f: &mut Fixture, include: &[&str]) -> SnapshotReport {
-        let include: Vec<Vec<u8>> = include.iter().map(|p| p.as_bytes().to_vec()).collect();
-        snapshot_with(&f.repo, &mut f.idx, &f.device, &include).unwrap()
-    }
-
-    fn state(f: &Fixture) -> WcState {
-        WcState::load(&f.repo).unwrap()
-    }
-
-    /// The Working_Copy_Change's Tree: path to kind and content (the target's
-    /// rendered ID for directories and conflicts).
-    fn tree(f: &Fixture) -> BTreeMap<String, (EntryKind, Vec<u8>)> {
-        let store = f.repo.store();
-        let (_, change) = current_change(f);
-        let root = Tree::decode(&store.get(&change.tree).unwrap()).unwrap();
-        let mut flat = BTreeMap::new();
-        flatten(
-            store,
-            &root,
-            &mut flat,
-            Some(&mut Vec::new()),
-            EmptyDirs::Omit,
-        )
-        .unwrap();
-        flat.into_iter()
-            .map(|(p, e)| {
-                let content = match e.kind {
-                    EntryKind::Directory | EntryKind::Conflict | EntryKind::Submodule => {
-                        e.target.render().into_bytes()
-                    }
-                    _ => read_file(store, &e.target).unwrap(),
-                };
-                (String::from_utf8(p).unwrap(), (e.kind, content))
-            })
-            .collect()
-    }
-
-    const DEFAULT_CAP: u64 = crate::repo::DEFAULT_MAX_NEW_FILE_SIZE;
-
-    fn current_change(f: &Fixture) -> (ObjectId, Change) {
-        let store = f.repo.store();
-        let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
-        let change = Change::decode(&store.get(&view.working_copy).unwrap()).unwrap();
-        (view.working_copy, change)
-    }
-
-    #[test]
-    fn exact_include_does_not_pull_in_case_clash_sibling() {
-        let f = setup();
-        let big = vec![7u8; (DEFAULT_CAP + 1) as usize];
-        write(&f, "Big.bin", &big);
-        write(&f, "big.bin", &big);
-        // Only case-sensitive filesystems hold both files at once.
-        let entries = list_dir(&root(&f)).unwrap();
-        let has_both = entries
-            .iter()
-            .any(|(n, _)| n.as_deref() == Some(b"Big.bin"))
-            && entries
-                .iter()
-                .any(|(n, _)| n.as_deref() == Some(b"big.bin"));
-        if !has_both {
-            return;
-        }
-        let Fixture {
-            _dir,
-            repo,
-            idx,
-            device,
-        } = f;
-        let root_path = repo.root().to_path_buf();
-        drop(repo);
-        let config_path = root_path.join(".sor/config");
-        let text = fs::read_to_string(&config_path).unwrap();
-        fs::write(
-            &config_path,
-            text.replace("case_insensitive = false", "case_insensitive = true"),
-        )
-        .unwrap();
-        let repo = Repo::open(&root_path, crate::repo::LockMode::Write).unwrap();
-        let mut f = Fixture {
-            _dir,
-            repo,
-            idx,
-            device,
-        };
-
-        let r = snap_with(&mut f, &["Big.bin"]);
-        assert_eq!(r.too_large, [(b"big.bin".to_vec(), DEFAULT_CAP + 1)]);
-        let t = tree(&f);
-        assert!(t.contains_key("Big.bin"));
-        assert!(!t.contains_key("big.bin"));
-    }
-
-    #[test]
-    fn resolve_include_path_does_not_traverse_directory_symlinks() {
-        let f = setup();
-        let target = root(&f).join("Target");
-        fs::create_dir(&target).unwrap();
-        fs::write(target.join("Secret.bin"), b"x").unwrap();
-        let link = root(&f).join("Link");
-        #[cfg(unix)]
-        let linked = std::os::unix::fs::symlink(&target, &link).is_ok();
-        #[cfg(windows)]
-        let linked = std::os::windows::fs::symlink_dir(&target, &link).is_ok();
-        if !linked {
-            return;
-        }
-        // Must not follow `Link` to discover `Secret.bin`.
-        assert_eq!(
-            resolve_include_path(&root(&f), b"link/secret.bin"),
-            b"link/secret.bin"
-        );
-    }
-
-    #[test]
-    fn helpers() {
-        assert!(under(b"a/b", b"a"));
-        assert!(under(b"a", b"a"));
-        assert!(!under(b"ab", b"a"));
-        assert!(under(b"x", b""));
-        assert_eq!(ancestors(b"a/b/c").collect::<Vec<_>>(), [&b"a"[..], b"a/b"]);
-        let mut m = BTreeMap::new();
-        for k in ["a", "a.b", "a/x", "a/y/z", "a0", "b"] {
-            m.insert(k.as_bytes().to_vec(), ());
-        }
-        let mut got = keys_under(&m, b"a");
-        got.sort();
-        assert_eq!(got, [b"a".to_vec(), b"a/x".to_vec(), b"a/y/z".to_vec()]);
-    }
-
-    #[test]
-    fn clean_snapshot_skips_noop_wc_state_save_and_upgrades_freshness() {
-        let mut f = setup();
-        write(&f, "a.txt", b"hello");
-        // Set mtime 10s in the past so SystemClock.now() is past FAST_PATH_MARGIN_NS.
-        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
-        fs::OpenOptions::new()
-            .write(true)
-            .open(root(&f).join("a.txt"))
-            .unwrap()
-            .set_modified(past)
-            .unwrap();
-
-        // First snapshot: creates wc-state and records the file.
-        let report = snap(&mut f);
-        assert!(report.op.is_some());
-        let saved = state(&f);
-        let rec = saved.records.get(&b"a.txt"[..]).unwrap().clone();
-        assert!(saved.is_fresh(&rec, rec.size, rec.mtime_ns));
-
-        // Clean second snapshot: wc-state exists, records match, already fresh -> skip save.
-        let _ = crate::repo::dir_flush_log::take();
-        let report = snap(&mut f);
-        assert!(report.op.is_none());
-        let flushes = crate::repo::dir_flush_log::take();
-        assert!(
-            flushes.is_empty(),
-            "expected no dir flushes on clean no-op snapshot, got {flushes:?}"
-        );
-        assert_eq!(state(&f), saved);
-
-        // Simulate a wc-state written right at the file's mtime (not yet fresh).
-        let mut stale_written = saved.clone();
-        stale_written.written_ms = rec.mtime_ns / 1_000_000;
-        assert!(!stale_written.is_fresh(&rec, rec.size, rec.mtime_ns));
-        stale_written.save(&f.repo).unwrap();
-
-        // Snapshot now sees the record newly satisfy WcState::is_fresh -> saves wc-state.
-        let _ = crate::repo::dir_flush_log::take();
-        let report = snap(&mut f);
-        assert!(report.op.is_none());
-        let flushes = crate::repo::dir_flush_log::take();
-        assert!(
-            !flushes.is_empty(),
-            "expected wc-state save when record gains fast-path freshness"
-        );
-        let upgraded = state(&f);
-        assert!(upgraded.written_ms > stale_written.written_ms);
-        assert!(upgraded.is_fresh(&rec, rec.size, rec.mtime_ns));
-
-        // Missing wc-state on disk must still be written even with no tree change.
-        fs::remove_file(crate::wc::state::path(&f.repo)).unwrap();
-        let _ = crate::repo::dir_flush_log::take();
-        let report = snap(&mut f);
-        assert!(report.op.is_none());
-        assert!(crate::wc::state::path(&f.repo).exists());
-        assert!(!crate::repo::dir_flush_log::take().is_empty());
-    }
-}
+mod tests;
