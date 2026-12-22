@@ -96,6 +96,7 @@ cd "${GITHUB_WORKSPACE:-.}"
 shopt -s nullglob globstar
 files=()
 declare -A seen=()
+declare -A parent_cache=()
 while IFS= read -r pattern || [ -n "$pattern" ]; do
     pattern="${pattern#"${pattern%%[![:space:]]*}"}"
     pattern="${pattern%"${pattern##*[![:space:]]}"}"
@@ -109,9 +110,19 @@ while IFS= read -r pattern || [ -n "$pattern" ]; do
     for f in "${expanded[@]}"; do
         if [ -f "$f" ]; then
             matched=1
-            parent="$(dirname -- "$f")"
-            canonical_parent="$(cd -P -- "$parent" && pwd -P)"
-            dedupe_key="${canonical_parent%/}/$(basename -- "$f")"
+            if [[ "$f" == */* ]]; then
+                parent="${f%/*}"
+                [ -n "$parent" ] || parent="/"
+                base="${f##*/}"
+            else
+                parent="."
+                base="$f"
+            fi
+            if [ -z "${parent_cache[$parent]+x}" ]; then
+                parent_cache[$parent]="$(cd -P -- "$parent" && pwd -P)"
+            fi
+            canonical_parent="${parent_cache[$parent]}"
+            dedupe_key="${canonical_parent%/}/$base"
             if [ -z "${seen[$dedupe_key]+x}" ]; then
                 seen[$dedupe_key]=1
                 files+=("$f")
@@ -145,35 +156,45 @@ if [ -n "$repo" ] && [ -n "${GITHUB_RUN_ID-}" ]; then
 fi
 sign_json="$(PQVCS_SIGNING_KEY="$key" "$bin" "${args[@]}" -- "${files[@]}")" || fail "signing failed"
 unset key
-key_id="$(printf '%s\n' "$sign_json" | jq -er '.data.key_id')" || fail "could not read the signing Key_ID"
-[ -n "$key_id" ] || fail "could not read the signing Key_ID"
 
-# Verify every signature against the key's own Key_ID (Requirement 12.9).
+# Parse key_id and signed file records in one jq invocation, then batch-verify
+# every signature against the key's own Key_ID (Requirement 12.9).
+key_id=
+signed_files=()
 sigs=()
 digests=()
-while IFS= read -r -d '' f && IFS= read -r -d '' sig && IFS= read -r -d '' digest; do
-    # --opt=value, so a value starting with '-' isn't read as an option.
-    verify=("$bin" verify --quiet --key "$key_id" "--sig=$sig")
-    [ -n "$tag" ] && verify+=("--tag=$tag")
-    "${verify[@]}" -- "$f" || fail "the signature $sig did not verify"
-    sigs+=("$sig")
-    digests+=("$digest  $f")
-done < <(printf '%s\n' "$sign_json" | jq -rj '.data.files[] | .file, "\u0000", .signature, "\u0000", .digest, "\u0000"')
+{
+    IFS= read -r -d '' key_id || fail "could not read the signing Key_ID"
+    [ -n "$key_id" ] || fail "could not read the signing Key_ID"
+    while IFS= read -r -d '' f && IFS= read -r -d '' sig && IFS= read -r -d '' digest; do
+        signed_files+=("$f")
+        sigs+=("$sig")
+        digests+=("$digest  $f")
+    done
+} < <(printf '%s\n' "$sign_json" | jq -rj '(.data.key_id // ""), "\u0000", (.data.files[]? | .file, "\u0000", .signature, "\u0000", .digest, "\u0000")')
 [ "${#sigs[@]}" -eq "${#files[@]}" ] || fail "could not parse signing output"
 
+# --opt=value, so a value starting with '-' isn't read as an option.
+verify=("$bin" verify --quiet --key "$key_id")
+[ -n "$out_dir" ] && verify+=("--sig-dir=$out_dir")
+[ -n "$tag" ] && verify+=("--tag=$tag")
+"${verify[@]}" -- "${signed_files[@]}" || fail "signature verification failed"
+
 # Outputs, with random heredoc delimiters (Requirement 12.14).
-delimiter() { printf 'PQVCS_%s' "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"; }
 if [ -n "${GITHUB_OUTPUT-}" ]; then
+    rand_hex="$(od -An -N32 -tx1 /dev/urandom)"
+    rand_hex="${rand_hex//[[:space:]]/}"
+    [ "${#rand_hex}" -eq 64 ] || fail "could not generate output delimiters"
+    d1="PQVCS_${rand_hex:0:32}"
+    d2="PQVCS_${rand_hex:32:32}"
     {
         echo "key-id=$key_id"
-        d="$(delimiter)"
-        printf 'signatures<<%s\n' "$d"
+        printf 'signatures<<%s\n' "$d1"
         printf '%s\n' "${sigs[@]}"
-        printf '%s\n' "$d"
-        d="$(delimiter)"
-        printf 'digests<<%s\n' "$d"
+        printf '%s\n' "$d1"
+        printf 'digests<<%s\n' "$d2"
         printf '%s\n' "${digests[@]}"
-        printf '%s\n' "$d"
+        printf '%s\n' "$d2"
     } >> "$GITHUB_OUTPUT"
 fi
 echo "signed ${#files[@]} file(s) with key $key_id"
@@ -205,7 +226,7 @@ declare -A stage_signature=()
 declare -A used_asset_names=()
 for i in "${!sigs[@]}"; do
     sig="${sigs[$i]}"
-    base="$(basename -- "$sig")"
+    base="${sig##*/}"
     case $sig in
     *#*)
         stage_signature[$i]=1
@@ -227,7 +248,7 @@ upload_files=()
 asset_names=()
 for i in "${!sigs[@]}"; do
     sig="${sigs[$i]}"
-    base="$(basename -- "$sig")"
+    base="${sig##*/}"
     if [ "${stage_signature[$i]}" = 0 ]; then
         upload_files+=("$sig")
         asset_names+=("$base")

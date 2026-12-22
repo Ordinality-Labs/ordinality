@@ -10,33 +10,33 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::process::Output;
 
 use pqvcs_cli::keys::{device_signer, publish_delegation, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
-use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
-use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{
-    Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, View,
-};
+use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
-use crate::common::{self, inspect_read_only, join, Rng, Sor};
+use crate::common::fixture::{
+    disk_files as read_disk_files, tree_in_view as read_tree_in_view, DiskSkip,
+};
+use crate::common::{
+    self, inspect_read_only, key_store, run_ok, with_write_repo, write_work, OrdHarness, Rng,
+};
 use crate::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
 };
 
-fn init_repo(sor: &Sor) {
-    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+fn init_repo(ord: &OrdHarness) {
+    let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = key_store(sor);
+    let key_store = key_store(ord);
     let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
 
     let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
@@ -64,30 +64,8 @@ fn init_repo(sor: &Sor) {
     assert!(report.op.is_none());
 }
 
-fn key_store(sor: &Sor) -> KeyStore {
-    let dir = sor.key_dir();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    KeyStore::file(dir)
-}
-
-fn with_write_repo<T>(sor: &Sor, run: impl FnOnce(&Repo, &mut OpIndex, &Signer) -> T) -> T {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = key_store(sor);
-    let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
-    run(&repo, &mut idx, &signer)
-}
-
 fn load_view(repo: &Repo, id: &ObjectId) -> View {
     View::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Change {
-    Change::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn agent_for(repo: &Repo, device: &Signer, run: [u8; 16]) -> (Signer, SecretKey) {
@@ -128,24 +106,8 @@ fn record_boundary(repo: &Repo, idx: &mut OpIndex, agent: &Signer, kind: u64) {
     record(repo, idx, agent, kind, &view, &[], None).unwrap();
 }
 
-fn run_ok(out: Output, command: &str) {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{command} failed\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-fn write_work(sor: &Sor, path: &str, bytes: &[u8]) {
-    let path = sor.work().join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
-}
-
-fn remove_work(sor: &Sor, path: &str) {
-    let work = sor.work();
+fn remove_work(ord: &OrdHarness, path: &str) {
+    let work = ord.work();
     let path = work.join(path);
     fs::remove_file(&path).unwrap();
     for parent in path.ancestors().skip(1) {
@@ -158,94 +120,34 @@ fn remove_work(sor: &Sor, path: &str) {
     }
 }
 
-fn edit_work(sor: &Sor, before: &FileState, after: &FileState) {
+fn edit_work(ord: &OrdHarness, before: &FileState, after: &FileState) {
     for path in before.keys().filter(|path| !after.contains_key(*path)) {
-        remove_work(sor, std::str::from_utf8(path).unwrap());
+        remove_work(ord, std::str::from_utf8(path).unwrap());
     }
     for (path, bytes) in after {
         if before.get(path) != Some(bytes) {
-            write_work(sor, std::str::from_utf8(path).unwrap(), bytes);
+            write_work(ord, std::str::from_utf8(path).unwrap(), bytes);
         }
     }
 }
 
 fn disk_files(root: &Path) -> FileState {
-    let mut out = FileState::new();
-    collect_disk(root, b"", &mut out);
-    out
+    read_disk_files(root, DiskSkip::RootSor)
 }
 
-fn collect_disk(dir: &Path, prefix: &[u8], out: &mut FileState) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        let os_name = entry.file_name();
-        let name = os_name.to_str().unwrap().as_bytes();
-        if prefix.is_empty() && name == b".sor" {
-            continue;
-        }
-        let path = join(prefix, name);
-        let file_type = entry.file_type().unwrap();
-        if file_type.is_dir() {
-            collect_disk(&entry.path(), &path, out);
-        } else if file_type.is_file() {
-            out.insert(path, fs::read(entry.path()).unwrap());
-        } else {
-            panic!("unexpected non-file entry in the generated working copy: {entry:?}");
-        }
-    }
-}
-
-fn tree_in_view(repo: &Repo, view_id: &ObjectId) -> ResultTree {
-    let view = load_view(repo, view_id);
-    let change = load_change(repo, &view.working_copy);
-    let mut out = ResultTree::default();
-    flatten_tree(repo, &change.tree, b"", &mut out);
-    out
-}
-
-fn flatten_tree(repo: &Repo, tree_id: &ObjectId, prefix: &[u8], out: &mut ResultTree) {
-    let tree = Tree::decode(&repo.store().get(tree_id).unwrap()).unwrap();
-    assert!(prefix.is_empty() || !tree.entries().is_empty());
-    for entry in tree.entries() {
-        let path = join(prefix, &entry.name);
-        match entry.kind {
-            EntryKind::Directory => flatten_tree(repo, &entry.target, &path, out),
-            EntryKind::File => {
-                out.files
-                    .insert(path, read_file(repo.store(), &entry.target).unwrap());
-            }
-            EntryKind::Conflict => {
-                let conflict = Conflict::decode(&repo.store().get(&entry.target).unwrap()).unwrap();
-                assert_eq!(conflict.origin, ConflictOrigin::UndoRun);
-                out.conflicts.insert(
-                    path,
-                    ModelConflict {
-                        base: read_side(repo, &conflict.base),
-                        current: read_side(repo, &conflict.current),
-                        other: read_side(repo, &conflict.other),
-                    },
-                );
-            }
-            other => panic!("the generated trees contain no {other:?} entries"),
-        }
-    }
-}
-
-fn read_side(repo: &Repo, side: &ConflictSide) -> Option<Side> {
-    match (side.kind, &side.target) {
-        (None, None) => None,
-        (Some(EntryKind::File), Some(target)) => {
-            Some(Side::File(read_file(repo.store(), target).unwrap()))
-        }
-        (Some(EntryKind::Directory), Some(target)) => {
-            let mut subtree = ResultTree::default();
-            flatten_tree(repo, target, b"", &mut subtree);
-            assert!(subtree.conflicts.is_empty());
-            assert!(!subtree.files.is_empty());
-            Some(Side::Directory(subtree.files))
-        }
-        _ => panic!("unexpected conflict side: {side:?}"),
-    }
+pub(crate) fn tree_in_view(repo: &Repo, view_id: &ObjectId) -> ResultTree {
+    read_tree_in_view(
+        repo,
+        view_id,
+        Side::File,
+        Side::Directory,
+        |base, current, other| ModelConflict {
+            base,
+            current,
+            other,
+        },
+        |files, conflicts| ResultTree { files, conflicts },
+    )
 }
 
 fn object_inventory(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -268,9 +170,9 @@ fn collect_objects(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
     }
 }
 
-fn sync_model(sor: &Sor, expected: &FileState, context: &str) -> Vec<IndexedOp> {
-    inspect_read_only(sor, |repo, idx| {
-        assert_eq!(&disk_files(&sor.work()), expected, "disk after {context}");
+fn sync_model(ord: &OrdHarness, expected: &FileState, context: &str) -> Vec<IndexedOp> {
+    inspect_read_only(ord, |repo, idx| {
+        assert_eq!(&disk_files(&ord.work()), expected, "disk after {context}");
         assert_files_in_view(repo, idx.current_view().unwrap(), expected, context);
         idx.ops().to_vec()
     })
@@ -495,9 +397,9 @@ impl Scenario {
 
 fn run_case(case: u64) {
     let scenario = Scenario::generate(case);
-    let sor = Sor::new(&format!("prop-undo-run-{case}"));
-    init_repo(&sor);
-    let initial = sync_model(&sor, &FileState::new(), "init");
+    let ord = OrdHarness::new(&format!("prop-undo-run-{case}"));
+    init_repo(&ord);
+    let initial = sync_model(&ord, &FileState::new(), "init");
     let [init] = initial.as_slice() else {
         panic!("expected one init Operation");
     };
@@ -507,8 +409,8 @@ fn run_case(case: u64) {
 
     let run = u128::from(case).to_le_bytes();
     let run_hex = hex::encode(run);
-    let (agent, secret, active) = with_write_repo(&sor, |repo, idx, device| {
-        edit_work(&sor, &FileState::new(), &scenario.before);
+    let (agent, secret, active) = with_write_repo(&ord, |repo, idx, device| {
+        edit_work(&ord, &FileState::new(), &scenario.before);
         assert!(scan::snapshot(repo, idx, device).unwrap().is_some());
         let (agent, secret) = agent_for(repo, device, run);
         let active = OpenOptions::new()
@@ -519,14 +421,14 @@ fn run_case(case: u64) {
             .unwrap();
         active.lock().unwrap();
         record_boundary(repo, idx, &agent, op_type::RUN_START);
-        edit_work(&sor, &scenario.before, &scenario.first_agent);
+        edit_work(&ord, &scenario.before, &scenario.first_agent);
         assert!(scan::snapshot(repo, idx, &agent).unwrap().is_some());
         (agent, secret, active)
     });
     let agent_key = agent.key().key_id();
     let agent_run = Some(run.as_slice());
     model.record(OpKind::Agent, &scenario.first_agent);
-    let started = sync_model(&sor, &scenario.first_agent, "first agent snapshot");
+    let started = sync_model(&ord, &scenario.first_agent, "first agent snapshot");
     let [baseline, start, first] = appended(&initial, &started) else {
         panic!("expected baseline, run start and first agent snapshot");
     };
@@ -534,23 +436,23 @@ fn run_case(case: u64) {
     assert_op(start, op_type::RUN_START, agent_key, agent_run, None, 0);
     assert_eq!(baseline.output_view, start.output_view);
     assert_op(first, op_type::SNAPSHOT, agent_key, agent_run, None, 1);
-    inspect_read_only(&sor, |repo, _| {
+    inspect_read_only(&ord, |repo, _| {
         assert_files_in_view(repo, &baseline.output_view, &scenario.before, "run start");
     });
 
-    edit_work(&sor, &scenario.first_agent, &scenario.device);
-    run_ok(sor.run(["status"]), "ord status with active lock held");
+    edit_work(&ord, &scenario.first_agent, &scenario.device);
+    run_ok(ord.run(["status"]), "ord status with active lock held");
     model.record(OpKind::Device, &scenario.device);
-    let interleaved = sync_model(&sor, &scenario.device, "interleaved device status");
+    let interleaved = sync_model(&ord, &scenario.device, "interleaved device status");
     let [snapshot] = appended(&started, &interleaved) else {
         panic!("an active run must not be closed by the device command");
     };
     assert_op(snapshot, op_type::SNAPSHOT, device_key, None, None, 1);
 
-    edit_work(&sor, &scenario.device, &scenario.saved);
+    edit_work(&ord, &scenario.device, &scenario.saved);
     let secret_text = secret.to_text().unwrap();
     run_ok(
-        sor.command(["save", "--allow-empty", "-m", "undo run property"])
+        ord.command(["save", "--allow-empty", "-m", "undo run property"])
             .env(AGENT_RUN_VAR, &run_hex)
             .env(AGENT_KEY_VAR, secret_text.as_str())
             .output()
@@ -560,31 +462,31 @@ fn run_case(case: u64) {
     drop(secret_text);
     drop(secret);
     model.record(OpKind::Agent, &scenario.saved);
-    let saved = sync_model(&sor, &scenario.saved, "agent save");
+    let saved = sync_model(&ord, &scenario.saved, "agent save");
     let [snapshot, save] = appended(&interleaved, &saved) else {
         panic!("expected an agent snapshot and save");
     };
     assert_op(snapshot, op_type::SNAPSHOT, agent_key, agent_run, None, 1);
     assert_op(save, op_type::SAVE, agent_key, agent_run, None, 2);
-    let main = inspect_read_only(&sor, |repo, _| {
+    let main = inspect_read_only(&ord, |repo, _| {
         let view = load_view(repo, &save.output_view);
         assert_eq!(view.branch(b"main"), save.created.first());
         view.branches().to_vec()
     });
 
-    edit_work(&sor, &scenario.saved, &scenario.after);
+    edit_work(&ord, &scenario.saved, &scenario.after);
     let mut live = Some((agent, active));
     let history = match scenario.ending {
         Ending::Normal => {
             let (agent, active) = live.take().unwrap();
-            with_write_repo(&sor, |repo, idx, _| {
+            with_write_repo(&ord, |repo, idx, _| {
                 assert!(scan::snapshot(repo, idx, &agent).unwrap().is_some());
                 record_boundary(repo, idx, &agent, op_type::RUN_END);
             });
             drop(agent);
             drop(active);
             model.record(OpKind::Agent, &scenario.after);
-            let ended = sync_model(&sor, &scenario.after, "normal run end");
+            let ended = sync_model(&ord, &scenario.after, "normal run end");
             let [snapshot, end] = appended(&saved, &ended) else {
                 panic!("expected an agent end snapshot and run end");
             };
@@ -595,9 +497,9 @@ fn run_case(case: u64) {
         }
         Ending::Dead => {
             drop(live.take());
-            run_ok(sor.run(["status"]), "ord status after wrapper death");
+            run_ok(ord.run(["status"]), "ord status after wrapper death");
             model.record(OpKind::RunClosed, &scenario.after);
-            let closed = sync_model(&sor, &scenario.after, "dead run closure");
+            let closed = sync_model(&ord, &scenario.after, "dead run closure");
             let [close] = appended(&saved, &closed) else {
                 panic!("expected a single run closed Operation before the status snapshot");
             };
@@ -614,17 +516,17 @@ fn run_case(case: u64) {
         Ending::Live => saved,
     };
 
-    edit_work(&sor, &scenario.after, &scenario.later);
+    edit_work(&ord, &scenario.after, &scenario.later);
     let expected = model.undo(&scenario.later);
-    let objects = object_inventory(&sor.work());
-    let log_path = sor.work().join(".sor/oplog");
+    let objects = object_inventory(&ord.work());
+    let log_path = ord.work().join(".sor/oplog");
     let log_before = fs::read(&log_path).unwrap();
     run_ok(
-        sor.run(["undo", "--run", &run_hex, "--yes"]),
+        ord.run(["undo", "--run", &run_hex, "--yes"]),
         "ord undo --run",
     );
     drop(live);
-    inspect_read_only(&sor, |repo, idx| {
+    inspect_read_only(&ord, |repo, idx| {
         let [snapshot, undo] = appended(&history, idx.ops()) else {
             panic!("expected the later device snapshot and one undo-by-run Operation");
         };
@@ -656,10 +558,10 @@ fn run_case(case: u64) {
         );
     });
     let expected_disk = expected.disk();
-    assert_eq!(disk_files(&sor.work()), expected_disk, "undo checkout");
+    assert_eq!(disk_files(&ord.work()), expected_disk, "undo checkout");
     for path in expected.conflicts.keys() {
         if !expected_disk.contains_key(path) {
-            let path = sor.work().join(std::str::from_utf8(path).unwrap());
+            let path = ord.work().join(std::str::from_utf8(path).unwrap());
             assert!(!path.exists(), "unexpected materialization at {path:?}");
         }
     }
@@ -676,8 +578,11 @@ fn run_case(case: u64) {
     }
 }
 
+const UNDO_RUN_SHARD_OFFSET: usize = 4;
+
 fn undo_by_agent_run_reverts_exactly_the_run_shard(shard: usize) {
-    let cases = common::shard_indices(common::cases(100), shard, 8);
+    let cases =
+        common::shard_indices_with_offset(common::cases(100), shard, 8, UNDO_RUN_SHARD_OFFSET);
     common::run_parallel(
         &cases,
         |case| format!("undo-by-run property case seed {case} failed"),

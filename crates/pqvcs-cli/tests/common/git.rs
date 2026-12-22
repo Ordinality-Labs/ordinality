@@ -3,25 +3,37 @@
 
 #![allow(dead_code)]
 
+use std::env;
 use std::ffi::OsStr;
+use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::LazyLock;
 
-use super::Sor;
+use pqvcs_cli::git::config::{AutoCrlf, Eol};
+use pqvcs_cli::ops::OpIndex;
+use pqvcs_cli::repo::Repo;
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::GitSyncRecord;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::record::{op_type, LocalOperationRecord};
+use pqvcs_kernel::store::ObjectStore;
 
-/// Isolates Git configuration for a Git command or a ord command that runs Git.
-pub fn isolate_git(command: &mut Command, sor: &Sor) {
+use super::{checked_args, OrdHarness, TestDir};
+
+/// Isolates Git configuration for a Git command or an ord command that runs Git.
+pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
     command
-        .env("HOME", sor.dir())
-        .env("USERPROFILE", sor.dir())
-        .env("XDG_CONFIG_HOME", sor.dir().join(".config"))
+        .env("HOME", ord.dir())
+        .env("USERPROFILE", ord.dir())
+        .env("XDG_CONFIG_HOME", ord.dir().join(".config"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("LC_ALL", "C")
-        .env("GIT_AUTHOR_NAME", "Sor Test Author")
+        .env("GIT_AUTHOR_NAME", "Ord Test Author")
         .env("GIT_AUTHOR_EMAIL", "author@ord.invalid")
-        .env("GIT_COMMITTER_NAME", "Sor Test Committer")
+        .env("GIT_COMMITTER_NAME", "Ord Test Committer")
         .env("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
     for variable in [
         "GIT_DIR",
@@ -78,34 +90,40 @@ static GIT_VERSION_VERIFIED: LazyLock<()> = LazyLock::new(|| {
 
 /// Resolves the system Git executable on `PATH` once per test binary, reusing
 /// `pqvcs_cli::git::binary::find_on_path` so Windows unwraps `Git\cmd\git.exe`.
-fn git_executable() -> &'static Path {
+pub fn git_executable() -> &'static Path {
     RESOLVED_GIT.as_path()
 }
 
+/// Verifies once per test binary that the resolved Git executable is at least
+/// version 2.34.
+pub fn verify_git_version() {
+    LazyLock::force(&GIT_VERSION_VERIFIED);
+}
+
 /// Runs Git in the scratch work tree with isolated config and a fixed identity.
-pub fn git(sor: &Sor, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Output {
+pub fn git(ord: &OrdHarness, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Output {
     let mut command = Command::new(git_executable());
-    command.current_dir(sor.work()).args(args);
-    isolate_git(&mut command, sor);
+    command.current_dir(ord.work()).args(args);
+    isolate_git(&mut command, ord);
     command.output().expect("run Git in the scratch repository")
 }
 
 /// Initializes the scratch Git repository and sets its local core.autocrlf.
-pub fn init_git(sor: &Sor, autocrlf: &str) {
-    LazyLock::force(&GIT_VERSION_VERIFIED);
+pub fn init_git(ord: &OrdHarness, autocrlf: &str) {
+    verify_git_version();
 
     for args in [
         &["init", "--quiet", "--template="][..],
         &["config", "--local", "core.autocrlf", autocrlf],
     ] {
-        let out = git(sor, args);
+        let out = git(ord, args);
         assert!(out.status.success(), "git {args:?}: {out:?}");
     }
 }
 
-pub fn sor_command(sor: &Sor, args: &[&str]) -> Command {
-    let mut command = sor.command(args);
-    isolate_git(&mut command, sor);
+pub fn ord_command(ord: &OrdHarness, args: &[&str]) -> Command {
+    let mut command = ord.command(args);
+    isolate_git(&mut command, ord);
     command.env_remove("ORD_GIT");
     command
 }
@@ -116,8 +134,310 @@ pub fn ok(mut command: Command) -> Output {
     out
 }
 
-pub fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
-    let out = git(sor, args);
+pub fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
+    let out = git(ord, args);
     assert!(out.status.success(), "git {args:?}: {out:?}");
     out.stdout
+}
+
+pub fn git_sync_ids(index: &OpIndex) -> Vec<ObjectId> {
+    index
+        .ops()
+        .iter()
+        .zip(index.records())
+        .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+        .map(|(_, stored)| {
+            stored
+                .to_signed::<LocalOperationRecord>()
+                .unwrap()
+                .decode_record()
+                .unwrap()
+                .outputs
+                .into_iter()
+                .nth(1)
+                .unwrap()
+        })
+        .collect()
+}
+
+pub struct GitProbe {
+    pub exe: PathBuf,
+    real_git: PathBuf,
+    trace: PathBuf,
+    _exe_dir: TestDir,
+}
+
+impl GitProbe {
+    pub fn new(ord: &OrdHarness) -> Self {
+        #[cfg(windows)]
+        let git_name = "git.exe";
+        #[cfg(not(windows))]
+        let git_name = "git";
+        let real_git = env::split_paths(&env::var_os("PATH").unwrap())
+            .map(|dir| dir.join(git_name))
+            .find(|path| path.is_file())
+            .expect("Git on PATH");
+        let real_git = std::path::absolute(real_git).unwrap();
+        let exe_dir = TestDir::new_executable("git-probe");
+        let bin = exe_dir.path().join("probe bin");
+        fs::create_dir(&bin).unwrap();
+        #[cfg(windows)]
+        let exe = bin.join("git.bat");
+        #[cfg(not(windows))]
+        let exe = bin.join("git");
+        #[cfg(windows)]
+        fs::write(&exe, PROBE.replace('\n', "\r\n")).unwrap();
+        #[cfg(not(windows))]
+        fs::write(&exe, PROBE).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let trace = ord.dir().join("git-starts");
+        fs::write(&trace, "").unwrap();
+        Self {
+            exe,
+            real_git,
+            trace,
+            _exe_dir: exe_dir,
+        }
+    }
+
+    pub fn command(&self, ord: &OrdHarness, args: &[&str]) -> Command {
+        let mut command = ord_command(ord, args);
+        let path = env::var_os("PATH").unwrap();
+        let path = env::join_paths(
+            [self.exe.parent().unwrap().to_path_buf()]
+                .into_iter()
+                .chain(env::split_paths(&path)),
+        )
+        .unwrap();
+        command
+            .env("PATH", path)
+            .env("ORD_GIT", &self.exe)
+            .env("TEST_REAL_GIT", &self.real_git)
+            .env("TEST_GIT_STARTS", &self.trace)
+            .env_remove("TEST_GIT_MODE")
+            .env_remove("TEST_GIT_READY")
+            .env_remove("TEST_GIT_RELEASE");
+        command
+    }
+
+    pub fn starts(&self) -> String {
+        fs::read_to_string(&self.trace).unwrap()
+    }
+
+    pub fn clear(&self) {
+        fs::write(&self.trace, "").unwrap();
+    }
+}
+
+#[cfg(not(windows))]
+const PROBE: &str = r#"#!/bin/sh
+verb=other
+for arg in "$@"; do
+    case "$arg" in
+        version|config|rev-parse|rev-list|update-ref|write-tree|cat-file|read-tree|update-index|ls-files) verb=$arg; break ;;
+    esac
+done
+printf '%s\n' "$verb" >> "$TEST_GIT_STARTS"
+case "$TEST_GIT_MODE" in
+    old) printf 'git version 2.33.0\n'; exit 0 ;;
+    env)
+        if [ "${GIT_DIR+x}${GIT_INDEX_FILE+x}${ORD_AGENT_KEY+x}" != '' ]; then
+            echo 'caller environment leaked to Git' >> "$TEST_GIT_STARTS"
+            exit 43
+        fi ;;
+    unsafe)
+        if [ "$verb" = rev-parse ] && [ "$1" = rev-parse ]; then
+            echo 'fatal: detected dubious ownership' >&2
+            exit 128
+        fi ;;
+    fail)
+        if [ "$verb" = update-ref ]; then
+            printf 'test ref transaction failed\n' >&2
+            exit 42
+        fi ;;
+    pause)
+        if [ "$verb" = update-ref ]; then
+            : > "$TEST_GIT_READY"
+            attempts=0
+            while [ ! -f "$TEST_GIT_RELEASE" ]; do
+                [ "$attempts" -lt 400 ] || exit 44
+                attempts=$((attempts + 1))
+                sleep 0.05
+            done
+            "$TEST_REAL_GIT" "$@"
+            code=$?
+            : > "$TEST_GIT_RELEASE.done"
+            exit "$code"
+        fi ;;
+esac
+exec "$TEST_REAL_GIT" "$@"
+"#;
+
+#[cfg(windows)]
+const PROBE: &str = r#"@echo off
+setlocal
+set "verb=other"
+set "first=%~1"
+:scan
+if "%~1"=="" goto dispatch
+for %%v in (version config rev-parse rev-list update-ref write-tree cat-file read-tree update-index ls-files) do if "%~1"=="%%v" (
+    set "verb=%%v"
+    goto dispatch
+)
+shift
+goto scan
+:dispatch
+>>"%TEST_GIT_STARTS%" echo %verb%
+if "%TEST_GIT_MODE%"=="old" (
+    echo git version 2.33.0
+    exit /b 0
+)
+if "%TEST_GIT_MODE%"=="env" (
+    if defined GIT_DIR goto leak
+    if defined GIT_INDEX_FILE goto leak
+    if defined ORD_AGENT_KEY goto leak
+)
+if "%TEST_GIT_MODE%"=="unsafe" if "%first%"=="rev-parse" (
+    >&2 echo fatal: detected dubious ownership
+    exit /b 128
+)
+if "%verb%"=="update-ref" (
+    if "%TEST_GIT_MODE%"=="fail" (
+        >&2 echo test ref transaction failed
+        exit /b 42
+    )
+    if "%TEST_GIT_MODE%"=="pause" goto pause
+)
+:run
+"%TEST_REAL_GIT%" %*
+exit /b %errorlevel%
+:leak
+>>"%TEST_GIT_STARTS%" echo caller environment leaked to Git
+exit /b 43
+:pause
+type nul >"%TEST_GIT_READY%"
+for /l %%n in (1,1,20) do (
+    if exist "%TEST_GIT_RELEASE%" goto paused_run
+    ping -n 2 127.0.0.1 >nul
+)
+exit /b 44
+:paused_run
+"%TEST_REAL_GIT%" %*
+set code=%errorlevel%
+type nul >"%TEST_GIT_RELEASE%.done"
+exit /b %code%
+"#;
+
+/// Runs Git in the scratch work tree with isolated config and `input` piped to
+/// standard input.
+pub fn git_stdin<I, S>(ord: &OrdHarness, args: I, input: &[u8]) -> Output
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = Command::new(git_executable());
+    command
+        .current_dir(ord.work())
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    isolate_git(&mut command, ord);
+    let mut child = command.spawn().expect("spawn Git with piped input");
+    child
+        .stdin
+        .take()
+        .expect("Git stdin")
+        .write_all(input)
+        .expect("write Git stdin");
+    child.wait_with_output().expect("wait for Git")
+}
+
+/// Runs Git in the scratch work tree, asserts success, and returns trimmed UTF-8 stdout.
+pub fn git_text(ord: &OrdHarness, args: &[&str]) -> String {
+    String::from_utf8(git_ok(ord, args))
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+/// Runs `ord` with isolated Git environment and asserts success.
+pub fn ord_ok(ord: &OrdHarness, args: &[&str]) {
+    let mut command = ord_command(ord, args);
+    checked_args(command.output().unwrap(), args);
+}
+
+/// Iterates over decoded [`GitSyncRecord`] outputs for all Git import/export
+/// Operations in `index`.
+pub fn sync_records<'a>(
+    repo: &'a Repo,
+    index: &'a OpIndex,
+) -> impl Iterator<Item = GitSyncRecord> + 'a {
+    index
+        .ops()
+        .iter()
+        .zip(index.records())
+        .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+        .map(move |(_, stored)| {
+            let op = stored
+                .to_signed::<LocalOperationRecord>()
+                .unwrap()
+                .decode_record()
+                .unwrap();
+            GitSyncRecord::decode(&repo.store().get(&op.outputs[1]).unwrap()).unwrap()
+        })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum AutoCrlfSpec {
+    False,
+    True,
+    Input,
+}
+
+impl AutoCrlfSpec {
+    pub fn git(self) -> &'static str {
+        match self {
+            Self::False => "false",
+            Self::True => "true",
+            Self::Input => "input",
+        }
+    }
+
+    pub fn convert(self) -> AutoCrlf {
+        match self {
+            Self::False => AutoCrlf::False,
+            Self::True => AutoCrlf::True,
+            Self::Input => AutoCrlf::Input,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum EolSpec {
+    Native,
+    Lf,
+    Crlf,
+}
+
+impl EolSpec {
+    pub fn git(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Lf => "lf",
+            Self::Crlf => "crlf",
+        }
+    }
+
+    pub fn convert(self) -> Eol {
+        match self {
+            Self::Native => Eol::Native,
+            Self::Lf => Eol::Lf,
+            Self::Crlf => Eol::Crlf,
+        }
+    }
 }

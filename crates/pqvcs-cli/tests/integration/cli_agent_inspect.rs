@@ -2,66 +2,18 @@
 
 use std::fs::{self, File, OpenOptions};
 
-use pqvcs_cli::keys::{device_signer, publish_delegation, Signer};
+use pqvcs_cli::keys::{publish_delegation, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::HashAlgorithm;
-use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
-use crate::common::Sor;
-
-fn key_store(sor: &Sor) -> KeyStore {
-    let dir = sor.key_dir();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    KeyStore::file(dir)
-}
-
-fn init_repo(sor: &Sor) {
-    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let keys = key_store(sor);
-    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
-    let tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors: vec![],
-        tree,
-        description: vec![],
-        time: SystemClock.now(),
-    };
-    let revision = repo.store().put(&change.encode().unwrap()).unwrap();
-    let view = View::new(revision.clone(), vec![]).unwrap();
-    record(
-        &repo,
-        &mut idx,
-        &signer,
-        op_type::INIT,
-        &view,
-        &[revision],
-        None,
-    )
-    .unwrap();
-}
-
-fn with_write_repo<T>(sor: &Sor, f: impl FnOnce(&Repo, &mut OpIndex, &Signer) -> T) -> T {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let keys = key_store(sor);
-    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
-    f(&repo, &mut idx, &signer)
-}
+use crate::common::{init_repo, with_write_repo, OrdHarness};
 
 fn current_view(repo: &Repo, idx: &OpIndex) -> View {
     let id = idx.current_view().unwrap();
@@ -98,8 +50,8 @@ fn agent_signer(repo: &Repo, device: &Signer, run: [u8; 16], workload: &[u8]) ->
     }
 }
 
-fn create_active_file(sor: &Sor, run: &[u8; 16], lock: bool) -> File {
-    let dir = sor.work().join(".sor/runs").join(hex::encode(run));
+fn create_active_file(ord: &OrdHarness, run: &[u8; 16], lock: bool) -> File {
+    let dir = ord.work().join(".sor/runs").join(hex::encode(run));
     fs::create_dir_all(&dir).unwrap();
     let file = OpenOptions::new()
         .read(true)
@@ -124,20 +76,20 @@ fn snapshot_work(repo: &Repo, idx: &mut OpIndex, signer: &Signer) {
 
 #[test]
 fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
-    let sor = Sor::new("agent-list-statuses");
-    init_repo(&sor);
+    let ord = OrdHarness::new("agent-list-statuses");
+    init_repo(&ord);
 
     let ended_run = [0x11; 16];
     let closed_run = [0x22; 16];
     let dead_run = [0x33; 16];
     let active_run = [0x44; 16];
 
-    with_write_repo(&sor, |repo, idx, device| {
+    with_write_repo(&ord, |repo, idx, device| {
         // 1. Ended run with 1 file change (3 ops: start, snapshot, end).
         let a1 = agent_signer(repo, device, ended_run, b"local:ended-bot");
         let v = current_view(repo, idx);
         record(repo, idx, &a1, op_type::RUN_START, &v, &[], None).unwrap();
-        fs::write(sor.work().join("ended.txt"), b"hello\n").unwrap();
+        fs::write(ord.work().join("ended.txt"), b"hello\n").unwrap();
         snapshot_work(repo, idx, &a1);
         let v = current_view(repo, idx);
         record(repo, idx, &a1, op_type::RUN_END, &v, &[], None).unwrap();
@@ -162,7 +114,7 @@ fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
         let a3 = agent_signer(repo, device, dead_run, b"local:dead-bot");
         let v = current_view(repo, idx);
         record(repo, idx, &a3, op_type::RUN_START, &v, &[], None).unwrap();
-        drop(create_active_file(&sor, &dead_run, false));
+        drop(create_active_file(&ord, &dead_run, false));
 
         // 4. Active run (open in log, active lock held below).
         let a4 = agent_signer(repo, device, active_run, b"local:active-bot");
@@ -170,12 +122,12 @@ fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
         record(repo, idx, &a4, op_type::RUN_START, &v, &[], None).unwrap();
     });
 
-    let _active_lock = create_active_file(&sor, &active_run, true);
-    let oplog_path = sor.work().join(".sor/oplog");
+    let _active_lock = create_active_file(&ord, &active_run, true);
+    let oplog_path = ord.work().join(".sor/oplog");
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     // Unfiltered list: newest first, all four statuses present.
-    let list = sor.run(["agent", "list"]);
+    let list = ord.run(["agent", "list"]);
     assert_eq!(
         list.status.code(),
         Some(0),
@@ -223,7 +175,7 @@ fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
         ("closed", "22222222"),
         ("ended", "11111111"),
     ] {
-        let filtered = sor.run(["agent", "list", "--status", status]);
+        let filtered = ord.run(["agent", "list", "--status", status]);
         assert_eq!(filtered.status.code(), Some(0));
         let text = String::from_utf8(filtered.stdout).unwrap();
         let filtered_lines: Vec<&str> = text.lines().collect();
@@ -234,7 +186,7 @@ fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
         );
     }
 
-    let limited = sor.run(["agent", "list", "-n", "2"]);
+    let limited = ord.run(["agent", "list", "-n", "2"]);
     assert_eq!(limited.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(limited.stdout).unwrap().lines().count(),
@@ -242,7 +194,7 @@ fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
     );
 
     // JSON output.
-    let json = sor.run(["agent", "list", "--json"]);
+    let json = ord.run(["agent", "list", "--json"]);
     assert_eq!(
         json.status.code(),
         Some(0),
@@ -274,28 +226,28 @@ fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
 
 #[test]
 fn agent_show_displays_metadata_changed_files_and_errors() {
-    let sor = Sor::new("agent-show");
-    init_repo(&sor);
+    let ord = OrdHarness::new("agent-show");
+    init_repo(&ord);
 
     let run_a = [0xaa, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let run_b = [0xaa, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
-    with_write_repo(&sor, |repo, idx, device| {
-        fs::write(sor.work().join("modified.txt"), b"before\n").unwrap();
-        fs::write(sor.work().join("removed.txt"), b"bye\n").unwrap();
+    with_write_repo(&ord, |repo, idx, device| {
+        fs::write(ord.work().join("modified.txt"), b"before\n").unwrap();
+        fs::write(ord.work().join("removed.txt"), b"bye\n").unwrap();
         snapshot_work(repo, idx, device);
 
         let a = agent_signer(repo, device, run_a, b"local:inspector");
         let v = current_view(repo, idx);
         record(repo, idx, &a, op_type::RUN_START, &v, &[], None).unwrap();
 
-        fs::write(sor.work().join("modified.txt"), b"after\n").unwrap();
-        fs::write(sor.work().join("added.txt"), b"new\n").unwrap();
-        fs::remove_file(sor.work().join("removed.txt")).unwrap();
+        fs::write(ord.work().join("modified.txt"), b"after\n").unwrap();
+        fs::write(ord.work().join("added.txt"), b"new\n").unwrap();
+        fs::remove_file(ord.work().join("removed.txt")).unwrap();
         snapshot_work(repo, idx, &a);
 
         // Interleaved device edit should NOT be attributed to run_a.
-        fs::write(sor.work().join("device_only.txt"), b"device\n").unwrap();
+        fs::write(ord.work().join("device_only.txt"), b"device\n").unwrap();
         snapshot_work(repo, idx, device);
 
         let v = current_view(repo, idx);
@@ -309,11 +261,11 @@ fn agent_show_displays_metadata_changed_files_and_errors() {
         record(repo, idx, &b, op_type::RUN_END, &v, &[], None).unwrap();
     });
 
-    let oplog_path = sor.work().join(".sor/oplog");
+    let oplog_path = ord.work().join(".sor/oplog");
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     // Human output.
-    let show = sor.run(["agent", "show", "aa01"]);
+    let show = ord.run(["agent", "show", "aa01"]);
     assert_eq!(
         show.status.code(),
         Some(0),
@@ -331,7 +283,7 @@ fn agent_show_displays_metadata_changed_files_and_errors() {
     assert!(!text.contains("device_only.txt"), "{text}");
 
     // JSON output.
-    let json = sor.run(["agent", "show", "aa01", "--json"]);
+    let json = ord.run(["agent", "show", "aa01", "--json"]);
     assert_eq!(
         json.status.code(),
         Some(0),
@@ -352,11 +304,11 @@ fn agent_show_displays_metadata_changed_files_and_errors() {
     );
 
     // Unknown prefix (human + JSON).
-    let unknown = sor.run(["agent", "show", "deadbeef"]);
+    let unknown = ord.run(["agent", "show", "deadbeef"]);
     assert_eq!(unknown.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("unknown agent run deadbeef"));
 
-    let unknown_json = sor.run(["agent", "show", "deadbeef", "--json"]);
+    let unknown_json = ord.run(["agent", "show", "deadbeef", "--json"]);
     assert_eq!(unknown_json.status.code(), Some(1));
     assert!(unknown_json.stdout.is_empty());
     let err_text = String::from_utf8(unknown_json.stderr).unwrap();
@@ -368,11 +320,11 @@ fn agent_show_displays_metadata_changed_files_and_errors() {
     );
 
     // Ambiguous prefix (human + JSON).
-    let ambiguous = sor.run(["agent", "show", "aa"]);
+    let ambiguous = ord.run(["agent", "show", "aa"]);
     assert_eq!(ambiguous.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("ambiguous agent run prefix"));
 
-    let ambiguous_json = sor.run(["agent", "show", "aa", "--json"]);
+    let ambiguous_json = ord.run(["agent", "show", "aa", "--json"]);
     assert_eq!(ambiguous_json.status.code(), Some(1));
     assert!(ambiguous_json.stdout.is_empty());
     let amb_err = String::from_utf8(ambiguous_json.stderr).unwrap();
@@ -388,11 +340,11 @@ fn agent_show_displays_metadata_changed_files_and_errors() {
 
 #[test]
 fn agent_list_and_show_escape_untrusted_workload_and_paths() {
-    let sor = Sor::new("agent-escape");
-    init_repo(&sor);
+    let ord = OrdHarness::new("agent-escape");
+    init_repo(&ord);
 
     let run = [0x55; 16];
-    with_write_repo(&sor, |repo, idx, device| {
+    with_write_repo(&ord, |repo, idx, device| {
         let agent = agent_signer(repo, device, run, b"local:bad\x1b[31m\nname");
         let view = current_view(repo, idx);
         record(repo, idx, &agent, op_type::RUN_START, &view, &[], None).unwrap();
@@ -437,7 +389,7 @@ fn agent_list_and_show_escape_untrusted_workload_and_paths() {
         record(repo, idx, &agent, op_type::RUN_END, &next_view, &[], None).unwrap();
     });
 
-    let list = sor.run(["agent", "list"]);
+    let list = ord.run(["agent", "list"]);
     assert_eq!(list.status.code(), Some(0));
     let list_text = String::from_utf8(list.stdout).unwrap();
     assert!(!list_text.contains('\x1b'), "{list_text}");
@@ -446,7 +398,7 @@ fn agent_list_and_show_escape_untrusted_workload_and_paths() {
         "{list_text}"
     );
 
-    let show = sor.run(["agent", "show", "55555555"]);
+    let show = ord.run(["agent", "show", "55555555"]);
     assert_eq!(show.status.code(), Some(0));
     let show_text = String::from_utf8(show.stdout).unwrap();
     assert!(!show_text.contains('\x1b'), "{show_text}");
@@ -459,12 +411,12 @@ fn agent_list_and_show_escape_untrusted_workload_and_paths() {
 
 #[test]
 fn agent_list_and_show_outside_repo_emit_json_error_envelope() {
-    let sor = Sor::new("agent-no-repo-json");
+    let ord = OrdHarness::new("agent-no-repo-json");
     for (args, cmd) in [
         (&["agent", "list", "--json"][..], "agent list"),
         (&["agent", "show", "abcd", "--json"][..], "agent show"),
     ] {
-        let out = sor.run(args);
+        let out = ord.run(args);
         assert_eq!(out.status.code(), Some(1), "ord {args:?}");
         assert!(out.stdout.is_empty(), "ord {args:?}");
         let err = String::from_utf8(out.stderr).unwrap();
@@ -479,8 +431,8 @@ fn agent_list_and_show_outside_repo_emit_json_error_envelope() {
 
 #[test]
 fn agent_wrapper_invocation_and_usage_errors_still_work() {
-    let sor = Sor::new("agent-wrapper-regression");
-    init_repo(&sor);
+    let ord = OrdHarness::new("agent-wrapper-regression");
+    init_repo(&ord);
 
     // Usage errors must still exit 2.
     for bad in [
@@ -489,21 +441,21 @@ fn agent_wrapper_invocation_and_usage_errors_still_work() {
         &["agent", "--name", "test", "list"][..],
         &["agent", "--hours", "2", "show", "abcd"][..],
     ] {
-        let out = sor.run(bad);
+        let out = ord.run(bad);
         assert_eq!(out.status.code(), Some(2), "ord {bad:?}");
     }
 
     // Existing `ord agent --name test -- true` continues to work.
     #[cfg(unix)]
     {
-        let out = sor.run(["agent", "--name", "test", "--", "true"]);
+        let out = ord.run(["agent", "--name", "test", "--", "true"]);
         assert_eq!(
             out.status.code(),
             Some(0),
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let list = sor.run(["agent", "list"]);
+        let list = ord.run(["agent", "list"]);
         assert_eq!(list.status.code(), Some(0));
         let text = String::from_utf8(list.stdout).unwrap();
         assert!(

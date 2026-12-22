@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest::{digest, SHA384, SHA512};
@@ -15,38 +14,40 @@ use pqvcs_hosted_service::operators::{
     OperatorNoteComponent, OperatorNoteSignature, WitnessOperatorComponentPaths,
     WitnessPublicationArtifacts, WitnessRotationService,
 };
-use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
 use pqvcs_kernel::crypto::{
     verify_signature, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
 };
-use pqvcs_server_core::checkpoint_v2::{CheckpointKind, CheckpointPin};
-use pqvcs_server_core::config::ProfileSet;
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::identity_replay::KeyIdDerivation;
-use pqvcs_server_core::note_time::NoteSignatureVerifier;
-use pqvcs_server_core::proof_preimage::NativeHasher;
-use pqvcs_server_core::publication_pair::PublicationPins;
-use pqvcs_server_core::rec_codec::{put_b, put_u64, Ctx, HashAlg, Reader, SignedHeader, TypedId};
-use pqvcs_server_core::roster_transition::{
+use pqvcs_server_foundation::config::ProfileSet;
+use pqvcs_server_foundation::rec_codec::{
+    put_b, put_u64, Ctx, HashAlg, Reader, SignedHeader, TypedId,
+};
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_identity::checkpoint_v2::{CheckpointKind, CheckpointPin};
+use pqvcs_server_identity::identity_replay::KeyIdDerivation;
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_ops::strict_witness::StrictWitnessV1;
+use pqvcs_server_proofs::note_time::NoteSignatureVerifier;
+use pqvcs_server_proofs::proof_preimage::NativeHasher;
+use pqvcs_server_proofs::publication_pair::PublicationHead;
+use pqvcs_server_proofs::publication_pair::PublicationPins;
+use pqvcs_server_proofs::strict_heads::StrictWitnessSignatureVerifier;
+use pqvcs_server_proofs::witness_quorum::WitnessQuorumVerifiers;
+use pqvcs_server_proofs::witness_quorum_v2::{
+    WitnessQuorumV2Outcome, WitnessQuorumV2Paths, WitnessQuorumV2Pins,
+};
+use pqvcs_wire::roster_transition::{
     PolicyCommitFacts, PriorAuthorityFacts, RosterEpochScope, RosterPolicyPin, RosterScopePins,
     RosterTransition, RosterTransitionCut, RosterTransitionVerifier, VerifiedRosterEpoch,
 };
-use pqvcs_server_core::signer_roster::{Operator, Roster};
-use pqvcs_server_core::storage::StoragePath;
-use pqvcs_server_core::strict_heads::StrictWitnessSignatureVerifier;
-use pqvcs_server_core::strict_witness::StrictWitnessV1;
-use pqvcs_server_core::time::TimeIntervalMs;
-use pqvcs_server_core::witness_quorum::WitnessQuorumVerifiers;
-use pqvcs_server_core::witness_quorum_v2::{
-    WitnessQuorumV2Outcome, WitnessQuorumV2Paths, WitnessQuorumV2Pins,
-};
-use pqvcs_server_core::PublicationHead;
+use pqvcs_wire::signer_roster::{Operator, Roster};
 use serde_json::{json, Value};
 
 use super::common::{
-    array, digest_text, endpoint_for_logical, endpoint_socket, error, hex_lower,
-    perform_channel_probe, probe_postgres, profile_identity_digest, read_runtime_file, sha384,
-    string, tls_client, topology_refs, validate_binding_endpoint_pin, CaseExecution,
+    array, digest_text, endpoint_for_logical, endpoint_socket, error, hex_lower, open_pg_store,
+    perform_channel_probe, probe_postgres, probe_topology_channels, runtime_core_scope, sha384,
+    string, tls_client, topology_refs, validate_binding_endpoint_pin,
+    validate_distinct_endpoint_identities, validate_required_topology_refs, CaseExecution,
     ChannelObservation, PostgresObservation, RuntimeConfig, TlsClientBinding,
 };
 use super::unsupported;
@@ -78,60 +79,6 @@ struct LiveWitnessStatus {
     key_custody: String,
     failure_domain: String,
     rotation_floor_digest: [u8; 48],
-}
-
-fn validate_required_topology_refs(refs: &[String]) -> Result<(), String> {
-    for required in REQUIRED_TOPOLOGY_REFS {
-        if !refs.iter().any(|logical| logical == required) {
-            return error(
-                "ERR_M8_ADAPTER_CASE",
-                format!("witness case is missing required topology ref {required}"),
-            );
-        }
-    }
-    Ok(())
-}
-
-fn validate_distinct_endpoint_identities(request: &Value, refs: &[String]) -> Result<(), String> {
-    let mut endpoint_identities = BTreeSet::new();
-    for logical in refs {
-        if !endpoint_identities.insert(profile_identity_digest(request, logical)?) {
-            return error(
-                "ERR_M8_ADAPTER_CASE",
-                "endpoint identities are not distinct across the pinned topology",
-            );
-        }
-    }
-    Ok(())
-}
-
-fn probe_topology_channels(
-    runtime: &RuntimeConfig,
-    request: &Value,
-    case_id: &str,
-    refs: &[String],
-) -> Result<Vec<ChannelObservation>, String> {
-    let mut channels = Vec::new();
-    for logical in refs {
-        if logical == "STORE-PG-01" {
-            continue;
-        }
-        let binding = runtime
-            .client_bindings
-            .iter()
-            .find(|binding| &binding.logical_id == logical && !binding.negative_control)
-            .ok_or_else(|| {
-                format!("ERR_M8_ADAPTER_PREREQUISITE: no pinned client TLS binding for {logical}")
-            })?;
-        channels.push(perform_channel_probe(runtime, request, case_id, binding)?);
-    }
-    if channels.is_empty() {
-        return error(
-            "ERR_M8_ADAPTER_CASE",
-            "witness case selected no TLS channel",
-        );
-    }
-    Ok(channels)
 }
 
 fn find_primary_binding<'a>(
@@ -331,33 +278,6 @@ fn send_witness_negative_control(
             format!("{logical_id} {req_id} negative control failed with unexpected error: {err}"),
         ),
     }
-}
-
-fn open_pg_store(runtime: &RuntimeConfig) -> Result<PgHostedStore, String> {
-    let postgres = runtime.postgres.as_ref().ok_or_else(|| {
-        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no PostgreSQL connection environment reference"
-            .to_owned()
-    })?;
-    let scope = runtime.core_scope.clone().ok_or_else(|| {
-        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted store scope".to_owned()
-    })?;
-    let connection = env::var(&postgres.connection_env).map_err(|_| {
-        format!(
-            "ERR_M8_ADAPTER_PREREQUISITE: PostgreSQL connection env {} is absent",
-            postgres.connection_env
-        )
-    })?;
-    let mut config = StoreConfig::new(connection)
-        .map_err(|_| "ERR_M8_ADAPTER_CONFIG: invalid PostgreSQL store configuration".to_owned())?;
-    if let Some(path) = &postgres.root_certificate_pem {
-        config = config.with_root_certificate_pem(read_runtime_file(
-            path,
-            false,
-            "postgres.rootCertificatePem",
-        )?);
-    }
-    PgHostedStore::new(config, scope)
-        .map_err(|_| "ERR_M8_ADAPTER_CONFIG: invalid PostgreSQL hosted scope".to_owned())
 }
 
 fn storage_path(text: &str) -> Result<StoragePath, String> {
@@ -741,7 +661,7 @@ impl QuorumFixture {
         let mut out = Vec::from(b"pqvcs/checkpoint/v2\0".as_slice());
         let _ = put_b(&mut out, b"pqvcs-profile-strict-v1");
         let _ = put_b(&mut out, b"ML-DSA-87");
-        let _ = pqvcs_server_core::rec_codec::put_n(&mut out, 1);
+        let _ = pqvcs_server_foundation::rec_codec::put_n(&mut out, 1);
         let _ = put_b(&mut out, &[7; 48]);
         let _ = put_b(&mut out, &WIT_DOMAIN);
         let _ = put_b(&mut out, &log);
@@ -890,23 +810,23 @@ impl QuorumFixture {
                     let mut stmt = Vec::from(b"pqvcs/strict-witness/v1\0".as_slice());
                     let _ = put_b(&mut stmt, b"pqvcs-profile-strict-v1");
                     let _ = put_b(&mut stmt, b"ML-DSA-87");
-                    let _ = pqvcs_server_core::rec_codec::put_n(&mut stmt, 1);
+                    let _ = pqvcs_server_foundation::rec_codec::put_n(&mut stmt, 1);
                     let _ = put_b(&mut stmt, s_key.key_id().as_bytes());
                     let _ = put_b(&mut stmt, &self.op_ids[idx]);
-                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, roster_epoch);
+                    pqvcs_server_foundation::rec_codec::put_u64(&mut stmt, roster_epoch);
                     let _ = put_b(&mut stmt, &WIT_DOMAIN);
                     let _ = put_b(&mut stmt, &log_id);
-                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, kind);
-                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, cp_size);
+                    pqvcs_server_foundation::rec_codec::put_u64(&mut stmt, kind);
+                    pqvcs_server_foundation::rec_codec::put_u64(&mut stmt, cp_size);
                     let _ = put_b(&mut stmt, b"sha384");
                     let _ = put_b(&mut stmt, &cp_root);
-                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, eff_cut_size);
+                    pqvcs_server_foundation::rec_codec::put_u64(&mut stmt, eff_cut_size);
                     let _ = put_b(&mut stmt, b"sha384");
                     let _ = put_b(&mut stmt, &[cut_fill; 48]);
                     let _ = put_b(&mut stmt, b"sha384");
                     let _ = put_b(&mut stmt, &payload_id.digest);
                     let _ = put_b(&mut stmt, WIT_ORIGIN);
-                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, pub_pos);
+                    pqvcs_server_foundation::rec_codec::put_u64(&mut stmt, pub_pos);
                     let _ = put_b(&mut stmt, &sha384(&note_text));
 
                     let s_sig = s_key
@@ -963,7 +883,7 @@ impl QuorumFixture {
             .map_err(|_| "ERR_M8_ADAPTER_CASE: next roster encode failed".to_owned())?;
         let transition = RosterTransition {
             header: SignedHeader {
-                profile: pqvcs_server_core::Profile::Strict,
+                profile: pqvcs_server_foundation::config::Profile::Strict,
                 algorithm: b"ML-DSA-87".to_vec(),
                 key_ids: vec![self.policy_signer_id],
                 profile_offset: 0,
@@ -1156,10 +1076,10 @@ fn execute_wit_001(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let refs = topology_refs(case)?;
-    validate_required_topology_refs(&refs)?;
+    validate_required_topology_refs(&refs, "witness", REQUIRED_TOPOLOGY_REFS)?;
     validate_distinct_endpoint_identities(request, &refs)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "witness")?;
     let (statuses, _) = verify_four_live_witness_operators(runtime, request, &case_id)?;
 
     // Live negative control over mTLS against WITNESS-OP-01: mismatched strict count.
@@ -1198,7 +1118,7 @@ fn execute_wit_001(
         &fixture.scope_pins(policy0),
     )
     .map_err(|err| format!("ERR_M8_ADAPTER_CASE: genesis: {err}"))?;
-    let store = open_pg_store(runtime)?;
+    let store = open_pg_store(runtime, runtime_core_scope(runtime)?)?;
     let mut service = WitnessRotationService::new(
         store,
         paths,
@@ -1324,10 +1244,10 @@ fn execute_wit_002(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let refs = topology_refs(case)?;
-    validate_required_topology_refs(&refs)?;
+    validate_required_topology_refs(&refs, "witness", REQUIRED_TOPOLOGY_REFS)?;
     validate_distinct_endpoint_identities(request, &refs)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "witness")?;
     let (statuses, _) = verify_four_live_witness_operators(runtime, request, &case_id)?;
 
     // Live mTLS negative rotation control against WITNESS-OP-01 (invalid cut).
@@ -1363,7 +1283,7 @@ fn execute_wit_002(
     .map_err(|err| format!("ERR_M8_ADAPTER_CASE: genesis: {err}"))?;
 
     let mut service = WitnessRotationService::new(
-        open_pg_store(runtime)?,
+        open_pg_store(runtime, runtime_core_scope(runtime)?)?,
         paths,
         fixture.v2_pins(),
         fixture.bindings.clone(),
@@ -1486,10 +1406,10 @@ fn execute_wit_003(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let refs = topology_refs(case)?;
-    validate_required_topology_refs(&refs)?;
+    validate_required_topology_refs(&refs, "witness", REQUIRED_TOPOLOGY_REFS)?;
     validate_distinct_endpoint_identities(request, &refs)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "witness")?;
     let (statuses, _) = verify_four_live_witness_operators(runtime, request, &case_id)?;
 
     // Live mTLS negative control: epoch skip on WITNESS-OP-01.
@@ -1535,7 +1455,7 @@ fn execute_wit_003(
     .map_err(|err| format!("ERR_M8_ADAPTER_CASE: genesis: {err}"))?;
 
     let mut service = WitnessRotationService::new(
-        open_pg_store(runtime)?,
+        open_pg_store(runtime, runtime_core_scope(runtime)?)?,
         paths,
         fixture.v2_pins(),
         fixture.bindings.clone(),
@@ -1680,10 +1600,10 @@ fn execute_wit_004(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let refs = topology_refs(case)?;
-    validate_required_topology_refs(&refs)?;
+    validate_required_topology_refs(&refs, "witness", REQUIRED_TOPOLOGY_REFS)?;
     validate_distinct_endpoint_identities(request, &refs)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "witness")?;
     let (statuses, _) = verify_four_live_witness_operators(runtime, request, &case_id)?;
 
     // Repeat SVC-HOSTED-01 read to verify idempotent reread.
@@ -1717,7 +1637,7 @@ fn execute_wit_004(
     .map_err(|err| format!("ERR_M8_ADAPTER_CASE: genesis: {err}"))?;
 
     let mut service = WitnessRotationService::new(
-        open_pg_store(runtime)?,
+        open_pg_store(runtime, runtime_core_scope(runtime)?)?,
         paths.clone(),
         fixture.v2_pins(),
         fixture.bindings.clone(),
@@ -1774,7 +1694,7 @@ fn execute_wit_004(
     // Simulate lost response + restart by dropping and reopening WitnessRotationService on STORE-PG-01.
     drop(service);
     let mut restarted = WitnessRotationService::new(
-        open_pg_store(runtime)?,
+        open_pg_store(runtime, runtime_core_scope(runtime)?)?,
         paths,
         fixture.v2_pins(),
         fixture.bindings.clone(),
@@ -1871,10 +1791,10 @@ fn execute_wit_005(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let refs = topology_refs(case)?;
-    validate_required_topology_refs(&refs)?;
+    validate_required_topology_refs(&refs, "witness", REQUIRED_TOPOLOGY_REFS)?;
     validate_distinct_endpoint_identities(request, &refs)?;
     let before_pg = probe_postgres(runtime, request, &case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, &case_id, &refs)?;
+    let channels = probe_topology_channels(runtime, request, &case_id, &refs, "witness")?;
     let (statuses, _) = verify_four_live_witness_operators(runtime, request, &case_id)?;
 
     // Live mTLS fork probe against WITNESS-OP-01 (wrong predecessor floor).
@@ -1917,7 +1837,7 @@ fn execute_wit_005(
     .map_err(|err| format!("ERR_M8_ADAPTER_CASE: genesis: {err}"))?;
 
     let mut service = WitnessRotationService::new(
-        open_pg_store(runtime)?,
+        open_pg_store(runtime, runtime_core_scope(runtime)?)?,
         paths,
         fixture.v2_pins(),
         fixture.bindings.clone(),
@@ -2055,25 +1975,10 @@ pub(crate) fn execute(
 mod tests {
     use serde_json::json;
 
+    use super::super::test_support::{
+        digest_with_byte, empty_runtime, full_refs, request_with_pins,
+    };
     use super::*;
-
-    fn empty_runtime() -> RuntimeConfig {
-        RuntimeConfig {
-            services: Vec::new(),
-            scope: None,
-            core_scope: None,
-            postgres: None,
-            client_bindings: Vec::new(),
-            revoked_worker_binding_id: None,
-        }
-    }
-
-    fn full_refs() -> Vec<String> {
-        REQUIRED_TOPOLOGY_REFS
-            .iter()
-            .map(|id| (*id).to_owned())
-            .collect()
-    }
 
     fn test_case(case_id: &str) -> Value {
         json!({
@@ -2083,18 +1988,6 @@ mod tests {
             "assertions": [
                 {"id": "positive-exact-effect", "expect": "exact positive effect"}
             ]
-        })
-    }
-
-    fn digest_with_byte(hex_pair: &str) -> String {
-        format!("sha384:{}", hex_pair.repeat(48))
-    }
-
-    fn request_with_pins(pins: Vec<Value>) -> Value {
-        json!({
-            "profile": {
-                "endpointPins": pins
-            }
         })
     }
 
@@ -2155,7 +2048,7 @@ mod tests {
     fn witness_status_decode_validates_tag_and_fields() {
         let mut payload = Vec::from(WITNESS_STATUS_TAG);
         let _ = put_b(&mut payload, &[0x11; 16]);
-        pqvcs_server_core::rec_codec::put_u64(&mut payload, 1);
+        pqvcs_server_foundation::rec_codec::put_u64(&mut payload, 1);
         let _ = put_b(&mut payload, b"WITNESS-OP-01");
         let _ = put_b(&mut payload, b"custody-01");
         let _ = put_b(&mut payload, b"fd-01");
@@ -2170,27 +2063,29 @@ mod tests {
 
     #[test]
     fn required_topology_refs_accepts_full_and_rejects_missing() {
-        let refs = full_refs();
-        validate_required_topology_refs(&refs).expect("full topology should pass");
+        let refs = full_refs(REQUIRED_TOPOLOGY_REFS);
+        validate_required_topology_refs(&refs, "witness", REQUIRED_TOPOLOGY_REFS)
+            .expect("full topology should pass");
 
         let mut missing_witness = refs.clone();
         missing_witness.retain(|id| id != "WITNESS-OP-04");
-        let err = validate_required_topology_refs(&missing_witness)
-            .expect_err("missing witness operator must fail");
+        let err =
+            validate_required_topology_refs(&missing_witness, "witness", REQUIRED_TOPOLOGY_REFS)
+                .expect_err("missing witness operator must fail");
         assert!(err.starts_with("ERR_M8_ADAPTER_CASE"));
         assert!(err.contains("WITNESS-OP-04"));
 
         let mut missing_pg = refs;
         missing_pg.retain(|id| id != "STORE-PG-01");
-        let err =
-            validate_required_topology_refs(&missing_pg).expect_err("missing postgres must fail");
+        let err = validate_required_topology_refs(&missing_pg, "witness", REQUIRED_TOPOLOGY_REFS)
+            .expect_err("missing postgres must fail");
         assert!(err.starts_with("ERR_M8_ADAPTER_CASE"));
         assert!(err.contains("STORE-PG-01"));
     }
 
     #[test]
     fn distinct_endpoint_identities_accepts_unique_and_rejects_duplicates() {
-        let refs = full_refs();
+        let refs = full_refs(REQUIRED_TOPOLOGY_REFS);
         let unique_pins = vec![
             json!({"logicalId": "SVC-HOSTED-01", "identityDigest": digest_with_byte("01")}),
             json!({"logicalId": "STORE-PG-01", "identityDigest": digest_with_byte("02")}),

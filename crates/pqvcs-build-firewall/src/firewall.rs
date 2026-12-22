@@ -9,13 +9,15 @@ use std::process::Command;
 use crate::metadata::{
     parse_metadata, Metadata, NodeDep, Package, PackageDep, KIND_BUILD, KIND_NORMAL,
 };
+use crate::qualification::qualify_locked_graph_with_metadata;
 use crate::regular_file;
 use crate::toml_input::{
     inline_value, strip_comment as strip_toml_comment, unquote_key, unquote_string,
 };
-use crate::{qualify_locked_graph, FirewallError, QualificationReport};
+use crate::{FirewallError, QualificationReport};
 
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
+const DEV_ONLY_SUPPORT_CRATES: [&str; 2] = ["pqvcs-wire-test-support", "pqvcs-dev-feature-unify"];
 const TEST_DOUBLE_FEATURES: [&str; 6] = [
     "test-utils",
     "test-hooks",
@@ -104,6 +106,13 @@ pub enum Violation {
         /// Workspace crate whose graph reaches the simulator.
         dependent: String,
     },
+    /// A dev-only support crate is reachable through a production normal/build edge.
+    DevOnlyCrateInProduction {
+        /// Workspace crate whose graph reaches the dev-only crate.
+        dependent: String,
+        /// Dev-only workspace crate reached via normal/build edges.
+        dependency: String,
+    },
     /// A test-double feature is reachable from a production default/build edge.
     TestDoubleFeatureInRelease {
         /// Package with the offending activation.
@@ -160,6 +169,7 @@ impl Violation {
             | Self::DuplicateCryptoProvider { .. } => "ERR_CRYPTO_PROVIDER",
             Self::SecondaryCrypto { .. } => "ERR_SECONDARY_CRYPTO",
             Self::ServerSimInProduction { .. } => "ERR_SERVER_SIM_IN_PRODUCTION",
+            Self::DevOnlyCrateInProduction { .. } => "ERR_DEV_ONLY_CRATE_IN_PRODUCTION",
             Self::TestDoubleFeatureInRelease { .. }
             | Self::UngatedTestDouble { .. }
             | Self::MissingReleaseRefusal { .. } => "ERR_TEST_DOUBLE_IN_RELEASE",
@@ -273,11 +283,15 @@ fn check_workspace_with_options(
     // smaller feature selection checked by the scripts. It also matches the
     // cargo-deny `[graph] all-features = true` ruling.
     let metadata_json = cargo_metadata(&root, true, offline)?;
-    let qualification =
-        qualify_locked_graph(&cargo_lock, &metadata_json, &approved_policy, &cargo_deny)?;
+    let (qualification, metadata) = qualify_locked_graph_with_metadata(
+        &cargo_lock,
+        &metadata_json,
+        &approved_policy,
+        &cargo_deny,
+    )?;
 
-    let sources = load_sources(&root)?;
-    let mut report = analyze_workspace_inputs(&workspace_toml, &metadata_json, &sources)?;
+    let sources = load_sources(&metadata)?;
+    let mut report = analyze_metadata(&workspace_toml, &metadata, &sources);
     report.qualification = Some(qualification);
     Ok(report)
 }
@@ -289,11 +303,37 @@ fn read_string(path: &Path, max_bytes: u64) -> Result<String, FirewallError> {
     })
 }
 
-fn load_sources(root: &Path) -> Result<Vec<SourceFile>, FirewallError> {
+fn is_source_scan_target(name: &str) -> bool {
+    is_production_scan_target(name)
+        || name == "pqvcs-server-sim"
+        || DEV_ONLY_SUPPORT_CRATES.contains(&name)
+}
+
+fn load_sources(metadata: &Metadata) -> Result<Vec<SourceFile>, FirewallError> {
     let mut files = Vec::new();
-    collect_rs_files(&root.join("crates"), &mut files)?;
+    for package in workspace_packages(metadata) {
+        if !is_source_scan_target(&package.name) {
+            continue;
+        }
+        let Some(dir) = Path::new(&package.manifest_path).parent() else {
+            continue;
+        };
+        let src_dir = canonical_or_original(dir).join("src");
+        match fs::metadata(&src_dir) {
+            Ok(meta) if meta.is_dir() => collect_rs_files(&src_dir, &mut files)?,
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => {
+                return Err(FirewallError::Io {
+                    path: src_dir.display().to_string(),
+                    source,
+                });
+            }
+        }
+    }
     files.sort();
-    let mut sources = Vec::new();
+    files.dedup();
+    let mut sources = Vec::with_capacity(files.len());
     for path in files {
         sources.push(SourceFile {
             text: read_string(&path, regular_file::MAX_SOURCE_BYTES)?,
@@ -340,6 +380,7 @@ fn analyze_metadata(
     violations.extend(check_trust_boundaries(metadata));
     violations.extend(check_server_core(metadata, sources));
     violations.extend(check_server_sim(metadata, sources));
+    violations.extend(check_dev_only_support_crates(metadata, sources));
     violations.extend(check_test_doubles(metadata, sources));
     AnalysisReport {
         violations,
@@ -1070,10 +1111,10 @@ fn crate_source_files<'a>(package: &Package, sources: &'a [SourceFile]) -> Vec<&
     let Some(dir) = Path::new(&package.manifest_path).parent() else {
         return Vec::new();
     };
-    let dir = canonical_or_original(dir);
+    let src_dir = canonical_or_original(dir).join("src");
     sources
         .iter()
-        .filter(|source| source.path.starts_with(dir.join("src")))
+        .filter(|source| source.path.starts_with(&src_dir))
         .collect()
 }
 
@@ -1084,8 +1125,16 @@ fn is_production_scan_target(name: &str) -> bool {
             | "pqvcs-keystore"
             | "pqvcs-sign"
             | "pqvcs-cli"
+            | "pqvcs-server-admission"
+            | "pqvcs-server-concealment"
             | "pqvcs-server-core"
             | "pqvcs-server-error"
+            | "pqvcs-server-foundation"
+            | "pqvcs-server-governance"
+            | "pqvcs-server-hosted"
+            | "pqvcs-server-identity"
+            | "pqvcs-server-ops"
+            | "pqvcs-server-proofs"
             | "pqvcs-server-qualification"
             | "pqvcs-server"
             | "pqvcs-client"
@@ -1110,17 +1159,33 @@ fn check_test_doubles(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violat
         }
 
         let crate_sources = crate_source_files(package, sources);
-        for double in TEST_DOUBLES {
-            let mut found = false;
-            for source in &crate_sources {
-                let lines = production_source_lines(&source.text);
+        let mut found_doubles = [false; TEST_DOUBLES.len()];
+        let mut ungated_by_double: [Vec<Violation>; TEST_DOUBLES.len()] =
+            std::array::from_fn(|_| Vec::new());
+
+        for source in &crate_sources {
+            if !TEST_DOUBLES
+                .iter()
+                .any(|double| source.text.contains(double))
+            {
+                continue;
+            }
+            let lines = production_source_lines(&source.text);
+            for ((double, found), ungated) in TEST_DOUBLES
+                .iter()
+                .zip(found_doubles.iter_mut())
+                .zip(ungated_by_double.iter_mut())
+            {
+                if !source.text.contains(double) {
+                    continue;
+                }
                 for (position, (line_number, line)) in lines.iter().enumerate() {
                     if line.trim_start().starts_with("//") || !line.contains(double) {
                         continue;
                     }
-                    found = true;
+                    *found = true;
                     if !has_nearby_test_gate(&lines, position) {
-                        out.push(Violation::UngatedTestDouble {
+                        ungated.push(Violation::UngatedTestDouble {
                             package: package.name.clone(),
                             double,
                             path: source.path.clone(),
@@ -1129,6 +1194,14 @@ fn check_test_doubles(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violat
                     }
                 }
             }
+        }
+
+        for ((double, found), ungated) in TEST_DOUBLES
+            .iter()
+            .zip(found_doubles)
+            .zip(ungated_by_double)
+        {
+            out.extend(ungated);
             if found {
                 for feature in package
                     .features
@@ -1144,7 +1217,7 @@ fn check_test_doubles(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violat
                     if !has_refusal {
                         out.push(Violation::MissingReleaseRefusal {
                             package: package.name.clone(),
-                            double: double.to_owned(),
+                            double: (*double).to_owned(),
                         });
                     }
                 }
@@ -1181,11 +1254,49 @@ fn check_server_sim(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violatio
     out
 }
 
+fn check_dev_only_support_crates(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for dev_crate_name in DEV_ONLY_SUPPORT_CRATES {
+        let Some(dev_crate) = workspace_package(metadata, dev_crate_name) else {
+            continue;
+        };
+        for package in workspace_packages(metadata) {
+            if package.name == dev_crate_name {
+                continue;
+            }
+            if reachable_normal_build(metadata, &package.id).contains(&dev_crate.id) {
+                out.push(Violation::DevOnlyCrateInProduction {
+                    dependent: package.name.clone(),
+                    dependency: dev_crate_name.to_owned(),
+                });
+            }
+        }
+        let has_release_refusal = crate_source_files(dev_crate, sources).iter().any(|source| {
+            source.text.contains("not(debug_assertions)") && source.text.contains("compile_error!")
+        });
+        if !has_release_refusal {
+            out.push(Violation::MissingReleaseRefusal {
+                package: dev_crate.name.clone(),
+                double: dev_crate_name.to_owned(),
+            });
+        }
+    }
+    out
+}
+
 fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
     let mut out = Vec::new();
     for crate_name in [
+        "pqvcs-server-admission",
+        "pqvcs-server-concealment",
         "pqvcs-server-core",
         "pqvcs-server-error",
+        "pqvcs-server-foundation",
+        "pqvcs-server-governance",
+        "pqvcs-server-hosted",
+        "pqvcs-server-identity",
+        "pqvcs-server-ops",
+        "pqvcs-server-proofs",
         "pqvcs-server-qualification",
         "pqvcs-wire",
     ] {
@@ -1786,6 +1897,53 @@ mod tests {
     }
 
     #[test]
+    fn at_c20_dev_only_support_crates_refuse_normal_build_edges_and_allow_dev_edges() {
+        for crate_name in DEV_ONLY_SUPPORT_CRATES {
+            for (kind, expect_violation) in
+                [(KIND_NORMAL, true), (KIND_BUILD, true), (KIND_DEV, false)]
+            {
+                let mut metadata = fixture();
+                let support_id = add_workspace(&mut metadata, crate_name);
+                add_edge(&mut metadata, "pqvcs-sign", &support_id, kind);
+                let guard_source = SourceFile {
+                    path: PathBuf::from(format!("/workspace/crates/{crate_name}/src/lib.rs")),
+                    text: "#[cfg(not(debug_assertions))]\ncompile_error!(\"dev-only\");\n"
+                        .to_owned(),
+                };
+                let violations = analyze(&metadata, std::slice::from_ref(&guard_source));
+                assert_eq!(
+                    violations
+                        .iter()
+                        .any(|v| matches!(v, Violation::DevOnlyCrateInProduction { .. })),
+                    expect_violation
+                );
+                if expect_violation {
+                    assert_has(
+                        &violations,
+                        Violation::DevOnlyCrateInProduction {
+                            dependent: "pqvcs-sign".to_owned(),
+                            dependency: crate_name.to_owned(),
+                        },
+                    );
+                } else {
+                    assert!(
+                        violations.is_empty(),
+                        "unexpected violations for dev edge to {crate_name}: {violations:?}"
+                    );
+                }
+                let missing_guard_violations = analyze(&metadata, &[]);
+                assert_has(
+                    &missing_guard_violations,
+                    Violation::MissingReleaseRefusal {
+                        package: crate_name.to_owned(),
+                        double: crate_name.to_owned(),
+                    },
+                );
+            }
+        }
+    }
+
+    #[test]
     fn at_c20_forward_server_core_boundary_mutants_are_typed() {
         let safe = core_source("#![forbid(unsafe_code)]\n");
         for (dependency, expected) in [
@@ -1861,5 +2019,159 @@ mod tests {
                 },
             );
         }
+    }
+
+    #[test]
+    fn test_double_scan_ignores_comments_and_cfg_test_blocks() {
+        let mut metadata = fixture();
+        let kernel_id = workspace_id("pqvcs-kernel");
+        if let Some(kernel) = metadata.packages.get_mut(&kernel_id) {
+            kernel.features.insert("test-utils".to_owned(), Vec::new());
+        }
+        let source = SourceFile {
+            path: PathBuf::from("/workspace/crates/pqvcs-kernel/src/root.rs"),
+            text: concat!(
+                "// TestRootSigner and SimFs are only mentioned in comments.\n",
+                "pub fn production_fn() {}\n",
+                "#[cfg(test)]\n",
+                "mod tests {\n",
+                "    struct TestRootSigner;\n",
+                "    struct SimSigner;\n",
+                "}\n",
+            )
+            .to_owned(),
+        };
+        let violations = analyze(&metadata, std::slice::from_ref(&source));
+        assert!(
+            violations.is_empty(),
+            "comments and #[cfg(test)] references must not trigger test-double violations: {violations:?}"
+        );
+    }
+
+    #[test]
+    fn test_double_scan_reports_multiple_doubles_in_single_file_deterministically() {
+        let mut metadata = fixture();
+        let kernel_id = workspace_id("pqvcs-kernel");
+        if let Some(kernel) = metadata.packages.get_mut(&kernel_id) {
+            kernel.features.insert("test-utils".to_owned(), Vec::new());
+        }
+        let source = SourceFile {
+            path: PathBuf::from("/workspace/crates/pqvcs-kernel/src/multi.rs"),
+            text: concat!(
+                "pub struct SimSigner;\n",
+                "pub fn spacer_one() {}\n",
+                "pub fn spacer_two() {}\n",
+                "pub fn spacer_three() {}\n",
+                "pub fn spacer_four() {}\n",
+                "pub fn spacer_five() {}\n",
+                "#[cfg(all(debug_assertions, any(test, feature = \"test-utils\")))]\n",
+                "pub struct TestRootSigner;\n",
+                "pub fn spacer_six() {}\n",
+                "pub fn spacer_seven() {}\n",
+                "pub fn spacer_eight() {}\n",
+                "pub fn spacer_nine() {}\n",
+                "pub fn spacer_ten() {}\n",
+                "pub struct SimFs;\n",
+            )
+            .to_owned(),
+        };
+        let violations = analyze(&metadata, std::slice::from_ref(&source));
+        assert_eq!(
+            violations,
+            vec![
+                Violation::MissingReleaseRefusal {
+                    package: "pqvcs-kernel".to_owned(),
+                    double: "TestRootSigner".to_owned(),
+                },
+                Violation::UngatedTestDouble {
+                    package: "pqvcs-kernel".to_owned(),
+                    double: "SimFs",
+                    path: source.path.clone(),
+                    line: 14,
+                },
+                Violation::MissingReleaseRefusal {
+                    package: "pqvcs-kernel".to_owned(),
+                    double: "SimFs".to_owned(),
+                },
+                Violation::UngatedTestDouble {
+                    package: "pqvcs-kernel".to_owned(),
+                    double: "SimSigner",
+                    path: source.path.clone(),
+                    line: 1,
+                },
+                Violation::MissingReleaseRefusal {
+                    package: "pqvcs-kernel".to_owned(),
+                    double: "SimSigner".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn scoped_load_sources_reads_only_target_src_dirs_and_handles_missing_src() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_root = std::env::temp_dir().join(format!(
+            "pqvcs-build-firewall-scoped-sources-{}-{nonce}",
+            std::process::id()
+        ));
+        let kernel_dir = temp_root.join("crates/pqvcs-kernel");
+        let sim_dir = temp_root.join("crates/pqvcs-server-sim");
+        let core_dir = temp_root.join("crates/pqvcs-server-core");
+        let bench_dir = temp_root.join("crates/pqvcs-bench");
+
+        fs::create_dir_all(kernel_dir.join("src")).unwrap();
+        fs::create_dir_all(kernel_dir.join("tests")).unwrap();
+        fs::create_dir_all(sim_dir.join("src")).unwrap();
+        fs::create_dir_all(&core_dir).unwrap();
+        fs::create_dir_all(bench_dir.join("src")).unwrap();
+
+        fs::write(kernel_dir.join("src/lib.rs"), "pub fn k() {}\n").unwrap();
+        fs::write(
+            kernel_dir.join("tests/it.rs"),
+            "pub struct TestRootSigner;\n",
+        )
+        .unwrap();
+        fs::write(
+            sim_dir.join("src/lib.rs"),
+            "#[cfg(not(debug_assertions))] compile_error!(\"sim\");\n",
+        )
+        .unwrap();
+        fs::write(bench_dir.join("src/lib.rs"), "pub struct SimFs;\n").unwrap();
+
+        let mut metadata = fixture();
+        add_workspace(&mut metadata, "pqvcs-server-sim");
+        add_workspace(&mut metadata, "pqvcs-server-core");
+        add_workspace(&mut metadata, "pqvcs-bench");
+
+        for (name, dir) in [
+            ("pqvcs-kernel", &kernel_dir),
+            ("pqvcs-server-sim", &sim_dir),
+            ("pqvcs-server-core", &core_dir),
+            ("pqvcs-bench", &bench_dir),
+        ] {
+            let id = workspace_id(name);
+            if let Some(pkg) = metadata.packages.get_mut(&id) {
+                pkg.manifest_path = dir.join("Cargo.toml").display().to_string();
+            }
+        }
+
+        let loaded = load_sources(&metadata).unwrap();
+        let expected_kernel = canonical_or_original(&kernel_dir).join("src/lib.rs");
+        let expected_sim = canonical_or_original(&sim_dir).join("src/lib.rs");
+        let loaded_paths: Vec<PathBuf> = loaded.iter().map(|s| s.path.clone()).collect();
+        assert_eq!(loaded_paths, vec![expected_kernel, expected_sim]);
+
+        let violations = analyze(&metadata, &loaded);
+        assert_has(
+            &violations,
+            Violation::ServerCoreUnsafe {
+                path: canonical_or_original(&core_dir).join("src/lib.rs"),
+            },
+        );
+
+        let _ = fs::remove_dir_all(&temp_root);
     }
 }

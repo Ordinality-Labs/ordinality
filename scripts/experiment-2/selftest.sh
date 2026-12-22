@@ -11,7 +11,15 @@ export E2E_ROOT
 source scripts/experiment-2/lib.sh
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+slow_pid=""
+cleanup() {
+    if [ -n "$slow_pid" ]; then
+        kill "$slow_pid" 2>/dev/null || true
+        wait "$slow_pid" 2>/dev/null || true
+    fi
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
 failures=0
 check() {
     local name="$1"
@@ -26,6 +34,12 @@ check() {
 
 # A `timeout` like BusyBox's that rejects --kill-after.
 mkdir -p "$tmp/rejecting" "$tmp/repo"
+if command -v timeout >/dev/null 2>&1; then
+    # Start the 1-second timeout check early so it overlaps with the other
+    # checks, using dedicated output/error files to avoid racing on $tmp/out.
+    E2E_SCENARIO_TIMEOUT=1 e2e_run_eval "$tmp/repo" 'sleep 10' "$tmp/slow.out" "$tmp/slow.err" "" "$tmp" "" >"$tmp/slow.code" &
+    slow_pid=$!
+fi
 cat > "$tmp/rejecting/timeout" <<'SH'
 #!/bin/sh
 echo "timeout: unrecognized option '$1'" >&2
@@ -97,18 +111,297 @@ if command -v timeout >/dev/null 2>&1; then
         ! e2e_launch_failed "$code" && [ "$code" != 0 ]
     }
     check 'scenarios run with set -u' unset_variable_fails
-    slow_scenario_times_out() {
-        [ "$(E2E_SCENARIO_TIMEOUT=1 run_eval 'sleep 10')" = 124 ]
-    }
-    check 'a slow scenario times out with 124' slow_scenario_times_out
 fi
 
 missing_fault_binary_fails() {
     local code=0
-    E2E_SOR_FAULT_BIN='' sor_fault index-done "$tmp/fault" save 2>/dev/null || code=$?
+    E2E_ORD_FAULT_BIN='' ord_fault index-done "$tmp/fault" save 2>/dev/null || code=$?
     [ "$code" = 90 ]
 }
 check 'fault rows fail without a fault-injection ord binary' missing_fault_binary_fails
+
+jobs_rejected() {
+    ! e2e_validate_jobs "$1" 2>/dev/null
+}
+check 'non-numeric --jobs is rejected' jobs_rejected abc
+check 'zero --jobs is rejected' jobs_rejected 0
+check 'double-zero --jobs is rejected' jobs_rejected 00
+check 'negative --jobs is rejected' jobs_rejected -2
+
+jobs_accepted() {
+    local want="$2"
+    (
+        e2e_validate_jobs "$1"
+        [ "$E2E_JOBS" = "$want" ]
+    )
+}
+check 'positive integer --jobs is accepted' jobs_accepted 4 4
+check 'leading-zero --jobs normalizes to decimal' jobs_accepted 08 8
+
+cli_jobs_validation() {
+    local rc=0
+    bash scripts/experiment-2.sh --jobs 0 --list-only >/dev/null 2>&1 || rc=$?
+    [ "$rc" = 2 ] || return 1
+    rc=0
+    bash scripts/experiment-2.sh --jobs abc --list-only >/dev/null 2>&1 || rc=$?
+    [ "$rc" = 2 ] || return 1
+    rc=0
+    bash scripts/experiment-2.sh --jobs >/dev/null 2>&1 || rc=$?
+    [ "$rc" = 2 ] || return 1
+    bash scripts/experiment-2.sh --jobs 2 --list-only >/dev/null 2>&1
+}
+check 'experiment-2.sh validates --jobs before running rows' cli_jobs_validation
+
+normalize_parity() {
+    local dir="$tmp/norm"
+    mkdir -p "$dir/bin"
+    local repo="$dir/work/row.1/colocated"
+    local remote="$dir/work/row.1/remote-colocated.git"
+    local work="$dir/work"
+
+    # Empty file fast path
+    : > "$dir/empty.in"
+    e2e_normalize_file "$dir/empty.in" "$dir/empty.out" "$repo" "$remote" "$work"
+    [ -f "$dir/empty.out" ] && [ ! -s "$dir/empty.out" ] || return 1
+
+    # Non-empty file with POSIX paths, stripped .git remote, and simulated Windows paths
+    cat > "$dir/fake-cygpath.in" <<EOF
+repo=$repo
+remote=$remote
+remote_nogit=${remote%.git}
+work=$work/other
+win_repo=C:\tmp\work\row.1\colocated
+win_repo_fwd=C:/tmp/work/row.1/colocated
+win_remote=C:\tmp\work\row.1\remote-colocated.git
+win_remote_fwd=C:/tmp/work/row.1/remote-colocated.git
+win_work=C:\tmp\work\extra
+win_work_fwd=C:/tmp/work/extra
+EOF
+    cat > "$dir/expected.out" <<'EOF'
+repo=<repo>
+remote=<remote>
+remote_nogit=<remote>
+work=<work>/other
+win_repo=<repo>
+win_repo_fwd=<repo>
+win_remote=<remote>
+win_remote_fwd=<remote>
+win_work=<work>\extra
+win_work_fwd=<work>/extra
+EOF
+    cat > "$dir/bin/cygpath" <<EOF
+#!/bin/sh
+case "\$2" in
+    "$repo") printf '%s\n' 'C:\tmp\work\row.1\colocated' ;;
+    "$remote") printf '%s\n' 'C:\tmp\work\row.1\remote-colocated.git' ;;
+    "$work") printf '%s\n' 'C:\tmp\work' ;;
+    *) printf '%s\n' "\$2" ;;
+esac
+EOF
+    chmod +x "$dir/bin/cygpath"
+    PATH="$dir/bin:$PATH" e2e_normalize_file "$dir/fake-cygpath.in" "$dir/actual.out" "$repo" "$remote" "$work"
+    cmp -s "$dir/expected.out" "$dir/actual.out"
+}
+check 'e2e_normalize_file matches baseline on empty, POSIX, and Windows paths' normalize_parity
+
+file_manifest_parity() {
+    local dir="$tmp/manifest-repo"
+    mkdir -p "$dir/sub/deep" "$dir/.git" "$dir/.sor"
+    printf 'hello\n' > "$dir/README.md"
+    printf '#!/bin/sh\necho hi\n' > "$dir/sub/run.sh"
+    chmod +x "$dir/sub/run.sh" 2>/dev/null || true
+    printf 'nested file\n' > "$dir/sub/deep/a b.txt"
+    printf 'ignored git\n' > "$dir/.git/HEAD"
+    printf 'ignored sor\n' > "$dir/.sor/state"
+    ln -s README.md "$dir/link-to-readme" 2>/dev/null || true
+
+    # Reference per-file baseline
+    (
+        cd "$dir" || exit 1
+        find . \( -name .git -o -name .sor \) -prune -o -print0 2>/dev/null \
+            | LC_ALL=C sort -z \
+            | while IFS= read -r -d '' path; do
+                local_rel="${path#./}"
+                [ "$local_rel" = "." ] && continue
+                if [ -L "$path" ]; then
+                    target="$(readlink "$path")" || exit 1
+                    printf 'L %s -> %s\n' "$local_rel" "$target"
+                elif [ -f "$path" ]; then
+                    mode="$(stat -c '%a' -- "$path" 2>/dev/null || printf '?')" || exit 1
+                    hash="$(sha256sum -- "$path" 2>/dev/null | awk 'NR == 1 { print $1 }')" || exit 1
+                    printf 'F %s %s %s\n' "$mode" "$hash" "$local_rel"
+                elif [ -d "$path" ]; then
+                    printf 'D %s\n' "$local_rel"
+                else
+                    printf 'O %s\n' "$local_rel"
+                fi
+            done
+    ) > "$tmp/manifest.expected"
+    e2e_file_manifest "$dir" > "$tmp/manifest.actual"
+    cmp -s "$tmp/manifest.expected" "$tmp/manifest.actual"
+}
+check 'e2e_file_manifest matches per-file baseline byte for byte' file_manifest_parity
+
+file_state_ledger_parity() {
+    local dir="$tmp/ledger-repo"
+    mkdir -p "$dir"
+    (
+        export E2E_GIT_BIN="${ORD_GIT:-git}"
+        export GIT_CONFIG_NOSYSTEM=1
+        export GIT_CONFIG_GLOBAL="$tmp/ledger-gitconfig"
+        : > "$GIT_CONFIG_GLOBAL"
+        cd "$dir" || exit 1
+        git init -q --template= -b main .
+        git config user.name 'Selftest'
+        git config user.email 'selftest@example.invalid'
+        printf 'one\n' > a.txt
+        printf 'crlf\r\n' > b.crlf
+        printf '*.crlf text\n' > .gitattributes
+        ln -s a.txt link.txt 2>/dev/null || true
+        git add a.txt b.crlf .gitattributes 2>/dev/null
+        [ ! -L link.txt ] || git add link.txt 2>/dev/null
+        git commit -q -m 'initial'
+        printf 'modified\n' >> a.txt
+        printf 'untracked\n' > c.txt
+
+        # Reference per-file baseline
+        (
+            set -o pipefail
+            git ls-files -s -z | while IFS= read -r -d '' entry; do
+                meta="${entry%%$'\t'*}"
+                path="${entry#*$'\t'}"
+                read -r mode blob _ <<< "$meta"
+                printf 'I %s %s\n' "$blob" "$path"
+            done || exit 1
+            { git ls-files -z && git ls-files -z -o --exclude-standard; } \
+                | LC_ALL=C sort -zu \
+                | while IFS= read -r -d '' path; do
+                    if [ -L "$path" ]; then
+                        blob="$(printf '%s' "$(readlink -- "$path")" | git hash-object --stdin)" || exit 1
+                    elif [ -f "$path" ]; then
+                        blob="$(git hash-object -- "$path")" || exit 1
+                    else
+                        continue
+                    fi
+                    printf 'W %s %s\n' "$blob" "$path"
+                done
+        ) > "$tmp/ledger.expected"
+
+        e2e_file_state_ledger "$dir" > "$tmp/ledger.actual"
+    )
+    cmp -s "$tmp/ledger.expected" "$tmp/ledger.actual"
+}
+check 'e2e_file_state_ledger matches per-file baseline byte for byte' file_state_ledger_parity
+
+remote_detection_exact() {
+    local cmd_remotes=() drift_remotes=()
+    local cmd category setup scenario expected guide case_name steps
+    while IFS=$'\t' read -r cmd category setup scenario expected guide; do
+        [ "$cmd" = command ] && continue
+        if e2e_needs_remote "$cmd" "$setup" "$scenario"; then
+            cmd_remotes+=("$cmd")
+        fi
+    done < "$(e2e_commands_file)"
+    while IFS=$'\t' read -r case_name expected steps; do
+        [ "$case_name" = case ] && continue
+        if e2e_needs_remote "$case_name" "" "$steps"; then
+            drift_remotes+=("$case_name")
+        fi
+    done < "$(e2e_drift_file)"
+    [ "${cmd_remotes[*]}" = "clone fetch fetch-pack ls-remote pull push remote request-pull send-pack" ] \
+        && [ "${drift_remotes[*]}" = "pull-push-local-remote" ]
+}
+check 'e2e_needs_remote matches the exact 9 command rows and 1 drift row' remote_detection_exact
+
+parallel_assembly_deterministic() {
+    local pdir="$tmp/parallel"
+    mkdir -p "$pdir/scripts/experiment-2"
+    cat > "$pdir/scripts/experiment-2/commands.tsv" <<'TSV'
+command	category	setup	scenario	expected	guide
+alpha	inspect	-	sleep 0.25	0	-
+beta	inspect	-	sleep 0.10	0	-
+gamma	inspect	-	sleep 0.01	0	-
+delta	inspect	-	fail-row	0	-
+TSV
+    cat > "$pdir/scripts/experiment-2/drift.tsv" <<'TSV'
+case	expected	steps
+drift-slow	rule slow	sleep 0.20
+drift-fast	rule fast	sleep 0.01
+drift-fail	rule fail	fail-row
+TSV
+    run_fake_matrix() {
+        local jobs="$1" out="$2"
+        (
+            E2E_ROOT="$pdir"
+            E2E_WORK="$pdir/work-j$jobs"
+            E2E_JOBS="$jobs"
+            E2E_COMMAND_RESULTS=()
+            E2E_DRIFT_RESULTS=()
+            E2E_COMMAND_SAME_OR_DOCUMENTED=0
+            E2E_COMMAND_FAILURES=0
+            E2E_DRIFT_FAILURES=0
+            mkdir -p "$E2E_WORK/rows/commands" "$E2E_WORK/rows/drift"
+            e2e_command_available() { return 0; }
+            e2e_run_command_row() {
+                local line="$1" index="$2" cmd category setup scenario expected guide row status record
+                IFS=$'\t' read -r cmd category setup scenario expected guide <<< "$line"
+                row="$E2E_WORK/rows/commands/$(printf '%03d' "$index")-$cmd"
+                mkdir -p "$row"
+                case "$scenario" in
+                    sleep*) $scenario; status=ok; record="$cmd|$category|same as plain Git|ok-$index" ;;
+                    *) status=fail; record="$cmd|$category|failure|failed-$index" ;;
+                esac
+                printf '%s\n' "$record" > "$row/result.line"
+                printf '%s\n' "$status" > "$row/result.status"
+                if [ "$status" = ok ]; then
+                    E2E_COMMAND_SAME_OR_DOCUMENTED=$((E2E_COMMAND_SAME_OR_DOCUMENTED + 1))
+                else
+                    E2E_COMMAND_FAILURES=$((E2E_COMMAND_FAILURES + 1))
+                fi
+                E2E_COMMAND_RESULTS+=("$record")
+            }
+            e2e_run_drift_row() {
+                local line="$1" index="$2" case_name expected steps row status record
+                IFS=$'\t' read -r case_name expected steps <<< "$line"
+                row="$E2E_WORK/rows/drift/$(printf '%03d' "$index")-$case_name"
+                mkdir -p "$row"
+                case "$steps" in
+                    sleep*) $steps; status=ok; record="$case_name|$expected|pass|ok-$index" ;;
+                    *) status=fail; record="$case_name|$expected|failure|failed-$index" ;;
+                esac
+                printf '%s\n' "$record" > "$row/result.line"
+                printf '%s\n' "$status" > "$row/result.status"
+                if [ "$status" != ok ]; then
+                    E2E_DRIFT_FAILURES=$((E2E_DRIFT_FAILURES + 1))
+                fi
+                E2E_DRIFT_RESULTS+=("$record")
+            }
+            e2e_run_command_matrix >/dev/null
+            e2e_run_drift_matrix >/dev/null
+            {
+                printf 'CMD_OK=%d CMD_FAIL=%d DRIFT_FAIL=%d\n' "$E2E_COMMAND_SAME_OR_DOCUMENTED" "$E2E_COMMAND_FAILURES" "$E2E_DRIFT_FAILURES"
+                printf 'CMD:%s\n' "${E2E_COMMAND_RESULTS[@]}"
+                printf 'DRIFT:%s\n' "${E2E_DRIFT_RESULTS[@]}"
+            } > "$out"
+        )
+    }
+    run_fake_matrix 1 "$pdir/out-j1"
+    run_fake_matrix 4 "$pdir/out-j4"
+    cmp -s "$pdir/out-j1" "$pdir/out-j4" \
+        && grep -q '^CMD_OK=3 CMD_FAIL=1 DRIFT_FAIL=1$' "$pdir/out-j4"
+}
+check 'parallel matrix execution assembles results in deterministic TSV order' parallel_assembly_deterministic
+
+if [ -n "$slow_pid" ]; then
+    slow_scenario_times_out() {
+        local rc=0 code
+        wait "$slow_pid" || rc=$?
+        slow_pid=""
+        code="$(cat "$tmp/slow.code" 2>/dev/null || true)"
+        [ "$rc" -eq 0 ] && [ "$code" = 124 ] && [ ! -e "$tmp/slow.out.started" ]
+    }
+    check 'a slow scenario times out with 124' slow_scenario_times_out
+fi
 
 if [ "$failures" -ne 0 ]; then
     printf 'experiment-2 self-test: %s failure(s)\n' "$failures" >&2

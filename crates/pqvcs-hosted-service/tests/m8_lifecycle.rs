@@ -2,11 +2,11 @@
 //! All timestamps are logical fixture time; no test sleeps or reads a wall clock.
 
 use pqvcs_hosted_service::LifecycleWorker;
-use pqvcs_server_core::hosted_archive::ExportArtifact;
-use pqvcs_server_core::hosted_enrollment::HostedGrant;
-use pqvcs_server_core::hosted_exit::{verify_export_portable, TrustedServiceTime};
-use pqvcs_server_core::hosted_scope::{HostOutcome, HostedCaller};
-use pqvcs_server_core::time::TimeIntervalMs;
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_archive::ExportArtifact;
+use pqvcs_server_hosted::hosted_exit::{verify_export_portable, TrustedServiceTime};
+use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller};
+use pqvcs_wire::hosted_enrollment::HostedGrant;
 
 #[path = "support/exit_harness.rs"]
 mod exit_harness;
@@ -46,7 +46,7 @@ fn m8_lifecycle_checked_intervals_gate_freeze_release_expiry_and_purge() {
             )
             .unwrap(),
     );
-    let decoded = pqvcs_server_core::hosted_archive::verify_export_inventory(&export).unwrap();
+    let decoded = pqvcs_server_hosted::hosted_archive::verify_export_inventory(&export).unwrap();
     assert_eq!(decoded.proof_ids, vec![receipt.proof_id]);
     assert_eq!(decoded.proof_sets.len(), 1);
     assert_eq!(decoded.proof_sets[0].objects.len(), input.objects.len() + 1);
@@ -321,7 +321,7 @@ fn m8_lifecycle_interrupted_purge_resumes_without_duplication_or_resurrection() 
         .bytes
         .clone();
     let service =
-        pqvcs_server_core::hosted_archive::HostedArchiveService::decode_state_snapshot(&snapshot)
+        pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(&snapshot)
             .unwrap();
     assert!(matches!(
         service.read_proof_set(
@@ -330,6 +330,7 @@ fn m8_lifecycle_interrupted_purge_resumes_without_duplication_or_resurrection() 
             receipt.proof_id,
             expiry + 2,
             &fixture.scopes,
+            worker.store_mut(),
         ),
         HostOutcome::RetentionExpired
     ));
@@ -429,23 +430,23 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
             .unwrap(),
     );
 
-    let decoded = pqvcs_server_core::hosted_archive::verify_export_inventory(&artifact).unwrap();
+    let decoded = pqvcs_server_hosted::hosted_archive::verify_export_inventory(&artifact).unwrap();
     assert_eq!(decoded.proof_ids, vec![receipt.proof_id]);
     let replay = verify_export_portable(&artifact.bytes, &produced().trust_anchors).unwrap();
     assert_eq!(replay.proof_ids, vec![receipt.proof_id]);
     assert!(matches!(
         verify_export_portable(
             &artifact.bytes,
-            &pqvcs_server_core::change_proof::ProofTrustAnchors::empty(),
+            &pqvcs_server_proofs::change_proof::ProofTrustAnchors::empty(),
         ),
-        Err(pqvcs_server_core::hosted_exit::HostedExitError::PortableReplayRefused(_))
+        Err(pqvcs_server_hosted::hosted_exit::HostedExitError::PortableReplayRefused(_))
     ));
 
     let mut altered_package = artifact.bytes.clone();
     let last = altered_package.len() - 1;
     altered_package[last] ^= 1;
     assert!(
-        pqvcs_server_core::hosted_archive::verify_export_inventory(&ExportArtifact {
+        pqvcs_server_hosted::hosted_archive::verify_export_inventory(&ExportArtifact {
             receipt: artifact.receipt.clone(),
             bytes: altered_package,
         })
@@ -453,7 +454,7 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
     );
     let mut false_receipt = artifact.clone();
     false_receipt.receipt.object_count += 1;
-    assert!(pqvcs_server_core::hosted_archive::verify_export_inventory(&false_receipt).is_err());
+    assert!(pqvcs_server_hosted::hosted_archive::verify_export_inventory(&false_receipt).is_err());
 
     let snapshot = worker
         .store_mut()
@@ -463,18 +464,26 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
         .bytes
         .clone();
     assert!(
-        pqvcs_server_core::hosted_archive::HostedArchiveService::decode_state_snapshot(&snapshot)
+        pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(&snapshot)
             .is_ok()
     );
+    assert!(snapshot.starts_with(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG));
     let proof_bytes = produced().proof_bytes.as_slice();
-    let proof_offset = snapshot
-        .windows(proof_bytes.len())
-        .position(|window| window == proof_bytes)
-        .expect("archived proof bytes in lifecycle snapshot");
-    let mut rebuilt = snapshot;
-    rebuilt[proof_offset] ^= 1;
     assert!(
-        pqvcs_server_core::hosted_archive::HostedArchiveService::decode_state_snapshot(&rebuilt)
+        snapshot
+            .windows(proof_bytes.len())
+            .position(|window| window == proof_bytes)
+            .is_none(),
+        "compact v2 lifecycle snapshot must not inline proof bytes"
+    );
+    let digest_offset = snapshot
+        .windows(receipt.package_digest.len())
+        .position(|window| window == receipt.package_digest)
+        .expect("package digest in v2 lifecycle snapshot");
+    let mut rebuilt = snapshot;
+    rebuilt[digest_offset] ^= 1;
+    assert!(
+        pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(&rebuilt)
             .is_err()
     );
 }
@@ -545,7 +554,6 @@ mod f2_transactional_lifecycle {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use aws_lc_rs::digest::{digest, SHA384};
     use pqvcs_hosted_service::{
         ControlPlaneOperationsAudit, LifecycleTransactionContext, ARCHIVE_STATE_SUBJECT,
     };
@@ -557,19 +565,13 @@ mod f2_transactional_lifecycle {
         HostedAuditReplay, HostedStateStore, JournalSnapshot, PendingResolution, StateCommit,
         StateSnapshot,
     };
-    use pqvcs_server_core::error::StorageFailure;
-    use pqvcs_server_core::hosted_archive::HostedArchiveStore;
-    use pqvcs_server_core::hosted_enrollment::HostedScope;
-    use pqvcs_server_core::hosted_operations::{AuditAction, AuditChain, AuditEvent};
-    use pqvcs_server_core::storage::{FenceToken, StoragePath};
+    use pqvcs_server_error::StorageFailure;
+    use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
+    use pqvcs_server_hosted::hosted_archive::HostedArchiveStore;
+    use pqvcs_server_ops::hosted_operations::{AuditAction, AuditChain, AuditEvent};
+    use pqvcs_server_proofs::change_proof::sha384;
     use pqvcs_server_sim::SimArchiveStore;
-
-    fn sha384(bytes: &[u8]) -> [u8; 48] {
-        let d = digest(&SHA384, bytes);
-        let mut out = [0u8; 48];
-        out.copy_from_slice(d.as_ref());
-        out
-    }
+    use pqvcs_wire::hosted_enrollment::HostedScope;
 
     #[derive(Debug, Default)]
     struct SharedTxLifecycleState {
@@ -604,6 +606,91 @@ mod f2_transactional_lifecycle {
 
         fn inject_commit_failure(&self) {
             self.inner.lock().unwrap().fail_next_commit = true;
+        }
+
+        fn state_bytes(&self) -> Vec<u8> {
+            self.inner
+                .lock()
+                .unwrap()
+                .state
+                .as_ref()
+                .map(|s| s.bytes.clone())
+                .unwrap_or_default()
+        }
+
+        fn set_raw_state(
+            &self,
+            revision: u64,
+            fence: u64,
+            bytes: Vec<u8>,
+            audit_rows: Vec<Vec<u8>>,
+        ) {
+            let mut guard = self.inner.lock().unwrap();
+            guard.state = Some(StateSnapshot {
+                revision,
+                fence: FenceToken::new(fence),
+                bytes,
+            });
+            guard.audit_rows = audit_rows;
+            guard.fence_seq = guard.fence_seq.max(fence);
+        }
+
+        fn archive_counts(&self) -> pqvcs_server_sim::SimArchiveCounts {
+            self.inner.lock().unwrap().archive.counts()
+        }
+
+        fn is_published(&self, scope: &HostedScope, proof_id: [u8; 48]) -> bool {
+            self.inner
+                .lock()
+                .unwrap()
+                .archive
+                .is_published(scope, proof_id)
+        }
+
+        fn is_export_published(&self, scope: &HostedScope, export_digest: [u8; 48]) -> bool {
+            self.inner
+                .lock()
+                .unwrap()
+                .archive
+                .is_export_published(scope, export_digest)
+        }
+
+        fn published_bytes(&self, scope: &HostedScope, proof_id: [u8; 48]) -> Option<Vec<u8>> {
+            self.inner
+                .lock()
+                .unwrap()
+                .archive
+                .published_bytes(scope, proof_id)
+                .map(<[u8]>::to_vec)
+        }
+
+        fn export_bytes(&self, scope: &HostedScope, export_digest: [u8; 48]) -> Option<Vec<u8>> {
+            self.inner
+                .lock()
+                .unwrap()
+                .archive
+                .export_bytes(scope, export_digest)
+                .map(<[u8]>::to_vec)
+        }
+
+        fn corrupt_published_blob(&self, scope: &HostedScope, proof_id: [u8; 48]) {
+            let mut guard = self.inner.lock().unwrap();
+            let bytes = guard
+                .archive
+                .published_bytes_mut(scope, proof_id)
+                .expect("published blob exists");
+            let last = bytes.len() - 1;
+            bytes[last] ^= 0xff;
+        }
+
+        fn corrupt_export_blob(&self, scope: &HostedScope, export_digest: [u8; 48]) {
+            let mut guard = self.inner.lock().unwrap();
+            let bytes = guard
+                .archive
+                .export_bytes_mut(scope, export_digest)
+                .expect("export blob exists");
+            let last = bytes.len() - 1;
+            bytes[last] ^= 0xff;
         }
     }
 
@@ -682,6 +769,40 @@ mod f2_transactional_lifecycle {
             id: &[u8; 48],
         ) -> Result<(), StorageFailure> {
             self.inner.lock().unwrap().archive.delete_package(scope, id)
+        }
+        fn publish_export_no_replace(
+            &mut self,
+            scope: &HostedScope,
+            export_digest: &[u8; 48],
+            bytes: &[u8],
+        ) -> Result<bool, StorageFailure> {
+            self.inner
+                .lock()
+                .unwrap()
+                .archive
+                .publish_export_no_replace(scope, export_digest, bytes)
+        }
+        fn read_export_package(
+            &mut self,
+            scope: &HostedScope,
+            export_digest: &[u8; 48],
+        ) -> Result<Vec<u8>, StorageFailure> {
+            self.inner
+                .lock()
+                .unwrap()
+                .archive
+                .read_export_package(scope, export_digest)
+        }
+        fn delete_export_package(
+            &mut self,
+            scope: &HostedScope,
+            export_digest: &[u8; 48],
+        ) -> Result<(), StorageFailure> {
+            self.inner
+                .lock()
+                .unwrap()
+                .archive
+                .delete_export_package(scope, export_digest)
         }
     }
 
@@ -870,24 +991,19 @@ mod f2_transactional_lifecycle {
 
         fn write_no_replace(
             &mut self,
-            _path: &StoragePath,
+            path: &StoragePath,
             bytes: &[u8],
         ) -> Result<ImmutableWriteReceipt, StorageFailure> {
-            Ok(ImmutableWriteReceipt {
-                digest: sha384(bytes),
-                generation: 1,
-                fence: FenceToken::new(1),
-                existed: false,
-            })
+            test_store::stub_write_no_replace(path, bytes)
         }
 
         fn delete_no_replace(
             &mut self,
-            _path: &StoragePath,
-            _generation: u64,
-            _fence: FenceToken,
+            path: &StoragePath,
+            generation: u64,
+            fence: FenceToken,
         ) -> Result<(), StorageFailure> {
-            Ok(())
+            test_store::stub_delete_no_replace(path, generation, fence)
         }
 
         fn commit_operation(
@@ -896,6 +1012,9 @@ mod f2_transactional_lifecycle {
             _objects: &[ImmutableObject],
             commit: &CommitInput,
         ) -> Result<FencedCommitReceipt, StorageFailure> {
+            if commit.state.len() > 16_777_216 || commit.result.len() > 16_777_216 {
+                return Err(StorageFailure::BoundsExceeded);
+            }
             let mut guard = self.inner.lock().unwrap();
             if guard.fail_next_commit {
                 guard.fail_next_commit = false;
@@ -1355,5 +1474,801 @@ mod f2_transactional_lifecycle {
             .collect();
         let chain = AuditChain::replay(&events).expect("valid audit chain after custody retry");
         assert_eq!(chain.event_count(), 1);
+    }
+
+    fn padded_input(
+        scope: &HostedScope,
+        padding_bytes: usize,
+        label: &str,
+    ) -> pqvcs_server_hosted::hosted_archive::ProofSetInput {
+        let mut proof_input = input(scope);
+        let mut payload = vec![0x5a_u8; padding_bytes];
+        for (idx, b) in label.as_bytes().iter().enumerate() {
+            if idx < payload.len() {
+                payload[idx] = *b;
+            }
+        }
+        let object_id = sha384(&payload);
+        proof_input
+            .objects
+            .push(pqvcs_server_hosted::hosted_archive::ArchiveObjectInput {
+                name: format!("objects/{label}.bin"),
+                kind: pqvcs_server_hosted::hosted_archive::ArchiveObjectKind::Policy,
+                class: pqvcs_wire::hosted_enrollment::EvidenceClass::DependencyObjects,
+                object_id,
+                bytes: payload,
+                in_declared_closure: false,
+            });
+        proof_input
+            .objects
+            .sort_by(|left, right| left.name.cmp(&right.name));
+        proof_input
+    }
+
+    /// Rewrites a v2 state snapshot into an authentic legacy v1 snapshot with
+    /// inline proof and export package bytes while preserving the exact v1/v2
+    /// shared tail (intakes, cancellations, deletion markers, revisions, audit).
+    fn rewrite_v2_snapshot_as_legacy_v1(
+        v2_bytes: &[u8],
+        store: &SharedTxLifecycleStore,
+    ) -> Vec<u8> {
+        use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
+        let mut reader = Reader::new(v2_bytes);
+        reader
+            .tag(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG)
+            .expect("v2 tag");
+
+        let mut out = Vec::new();
+        out.extend_from_slice(b"pqvcs/hosted-archive-state/v1\0");
+
+        let entry_count = usize::try_from(reader.n().expect("entry count")).unwrap();
+        put_n(&mut out, entry_count).unwrap();
+        for _ in 0..entry_count {
+            let scope = HostedScope::decode(&mut reader).expect("scope");
+            let proof_id = reader.k().expect("proof_id");
+            let state = reader.u64().expect("state");
+            let input_digest = reader.k().expect("input_digest");
+            let _package_digest = reader.k().expect("package_digest");
+            let _package_len = reader.u64().expect("package_len");
+            let _intake_time_ms = reader.u64().expect("intake_time_ms");
+            let _expires_at_ms = reader.u64().expect("expires_at_ms");
+            let receipt_proof_id = reader.k().expect("r_proof_id");
+            let receipt_proof_digest = reader.k().expect("r_proof_digest");
+            let receipt_inv_rev = reader.u64().expect("r_inv_rev");
+            let receipt_pkg_digest = reader.k().expect("r_pkg_digest");
+            let receipt_expires_at = reader.u64().expect("r_expires_at");
+
+            let package = store
+                .published_bytes(&scope, proof_id)
+                .expect("published proof bytes for v1 snapshot");
+
+            scope.encode(&mut out).unwrap();
+            put_b(&mut out, &proof_id).unwrap();
+            put_u64(&mut out, state);
+            put_b(&mut out, &input_digest).unwrap();
+            put_b(&mut out, &package).unwrap();
+            put_b(&mut out, &receipt_proof_id).unwrap();
+            put_b(&mut out, &receipt_proof_digest).unwrap();
+            put_u64(&mut out, receipt_inv_rev);
+            put_b(&mut out, &receipt_pkg_digest).unwrap();
+            put_u64(&mut out, receipt_expires_at);
+        }
+
+        let export_count = usize::try_from(reader.n().expect("export count")).unwrap();
+        put_n(&mut out, export_count).unwrap();
+        for _ in 0..export_count {
+            let scope = HostedScope::decode(&mut reader).expect("export scope");
+            let request_id = reader.b().expect("request_id").bytes.to_vec();
+            let input_digest = reader.k().expect("export input_digest");
+            let export_revision = reader.u64().expect("export_revision");
+            let proof_count = usize::try_from(reader.n().expect("proof_count")).unwrap();
+            let mut proof_ids = Vec::with_capacity(proof_count);
+            for _ in 0..proof_count {
+                proof_ids.push(reader.k().expect("export proof_id"));
+            }
+            let aggregate_bytes = reader.u64().expect("aggregate_bytes");
+            let object_count = reader.u64().expect("object_count");
+            let export_digest = reader.k().expect("export_digest");
+
+            let package = store
+                .export_bytes(&scope, export_digest)
+                .expect("published export bytes for v1 snapshot");
+
+            scope.encode(&mut out).unwrap();
+            put_b(&mut out, &request_id).unwrap();
+            put_b(&mut out, &input_digest).unwrap();
+            put_u64(&mut out, export_revision);
+            put_n(&mut out, proof_ids.len()).unwrap();
+            for pid in &proof_ids {
+                put_b(&mut out, pid).unwrap();
+            }
+            put_u64(&mut out, aggregate_bytes);
+            put_u64(&mut out, object_count);
+            put_b(&mut out, &export_digest).unwrap();
+            put_b(&mut out, &package).unwrap();
+        }
+
+        // Append the exact shared tail bytes (intakes, cancellations, deletion markers, revisions, audit).
+        out.extend_from_slice(&v2_bytes[reader.pos()..]);
+        out
+    }
+
+    #[test]
+    fn v2_offload_legacy_v1_snapshot_reads_migrates_and_rewrites_v2() {
+        let keep = exit_fixture(60, EXIT_CANCEL_EXPORT_LONG, default_exit_client_grants());
+        let expire = exit_fixture(61, EXIT_CANCEL_EXPORT_LONG, default_exit_client_grants());
+        let added = exit_fixture(62, EXIT_CANCEL_EXPORT_LONG, default_exit_client_grants());
+        let seed_store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut seed_worker = open_tx_worker(seed_store.clone(), coverage.clone(), EXIT_NOW);
+
+        // 1. Archive a proof in `expire`, then archive a proof in `keep` later so
+        //    we can purge `expire` while `keep` stays unexpired.
+        let expire_input = input(&expire.scope);
+        let expire_expected = expected(&expire_input);
+        set_ctx(
+            &mut seed_worker,
+            "client-expire",
+            &expire.scope,
+            b"v1-exp-arch",
+        );
+        let HostOutcome::Accepted(expire_receipt) = seed_worker
+            .retain_proof_set_checked(
+                expire.client,
+                &request("v1-exp-arch"),
+                &expire_input,
+                interval(EXIT_NOW, EXIT_NOW),
+                &expire.scopes,
+                &expire_expected,
+            )
+            .unwrap()
+        else {
+            panic!("expected expire archive Accepted");
+        };
+
+        let keep_time = expire_receipt.expires_at_ms + 100;
+        let keep_input = padded_input(&keep.scope, 32 * 1024, "v1-keep");
+        let keep_expected = expected(&keep_input);
+        set_ctx(
+            &mut seed_worker,
+            "client-keep",
+            &keep.scope,
+            b"v1-keep-arch",
+        );
+        let HostOutcome::Accepted(keep_receipt) = seed_worker
+            .retain_proof_set_checked(
+                keep.client,
+                &request("v1-keep-arch"),
+                &keep_input,
+                interval(keep_time, keep_time),
+                &keep.scopes,
+                &keep_expected,
+            )
+            .unwrap()
+        else {
+            panic!("expected keep archive Accepted");
+        };
+
+        // Create an export on `keep`.
+        set_ctx(&mut seed_worker, "client-keep", &keep.scope, b"v1-keep-exp");
+        let export_orig = artifact_from(
+            seed_worker
+                .create_export_checked(
+                    keep.client,
+                    &request("v1-keep-exp"),
+                    &keep.scope,
+                    &[keep_receipt.proof_id],
+                    interval(keep_time + 10, keep_time + 10),
+                    &keep.scopes,
+                )
+                .unwrap(),
+        );
+
+        // Cancel `keep` exports (export remains downloadable until cutoff).
+        set_ctx(
+            &mut seed_worker,
+            "admin-keep",
+            &keep.scope,
+            b"v1-keep-cancel",
+        );
+        assert!(matches!(
+            seed_worker
+                .cancel_exports_checked(
+                    keep.admin,
+                    &request("v1-keep-cancel"),
+                    &keep.scope,
+                    interval(keep_time + 20, keep_time + 20),
+                    &keep.scopes,
+                )
+                .unwrap(),
+            HostOutcome::Accepted(_)
+        ));
+
+        // Purge `expire` to record a deletion marker.
+        set_ctx(&mut seed_worker, "op", &expire.scope, b"v1-exp-purge");
+        let HostOutcome::Accepted(purge_report) = seed_worker
+            .run_purge_checked(
+                &request("v1-exp-purge"),
+                &expire.scope,
+                interval(keep_time + 30, keep_time + 30),
+            )
+            .unwrap()
+        else {
+            panic!("expected expire purge Accepted");
+        };
+        assert_eq!(purge_report.purged_proof_ids, vec![expire_receipt.proof_id]);
+
+        // Convert the v2 snapshot into a legacy v1 snapshot.
+        let v1_bytes = rewrite_v2_snapshot_as_legacy_v1(&seed_store.state_bytes(), &seed_store);
+        assert!(v1_bytes.starts_with(b"pqvcs/hosted-archive-state/v1\0"));
+
+        // Seed a fresh store with ONLY the legacy v1 snapshot and the published
+        // proof blob (NO export blob in archive store, matching legacy v1).
+        let upgraded_store = SharedTxLifecycleStore::default();
+        let seed_rev = seed_store.state_revision();
+        upgraded_store.set_raw_state(
+            seed_rev,
+            seed_rev,
+            v1_bytes.clone(),
+            seed_store.audit_rows(),
+        );
+        {
+            let proof_blob = seed_store
+                .published_bytes(&keep.scope, keep_receipt.proof_id)
+                .unwrap();
+            let mut s = upgraded_store.clone();
+            s.publish_package_no_replace(&keep.scope, &keep_receipt.proof_id, &proof_blob)
+                .unwrap();
+        }
+        assert!(!upgraded_store.is_export_published(&keep.scope, export_orig.receipt.export_digest));
+
+        let mut upgraded = open_tx_worker(upgraded_store.clone(), coverage.clone(), keep_time + 40);
+
+        // Pre-upgrade export must be downloadable and migrated to archive store.
+        let downloaded = artifact_from(
+            upgraded
+                .download_export_checked(
+                    keep.client,
+                    &keep.scope,
+                    &request("v1-keep-exp"),
+                    interval(keep_time + 40, keep_time + 40),
+                    &keep.scopes,
+                )
+                .unwrap(),
+        );
+        assert_eq!(downloaded.receipt, export_orig.receipt);
+        assert_eq!(downloaded.bytes, export_orig.bytes);
+        assert!(upgraded_store.is_export_published(&keep.scope, export_orig.receipt.export_digest));
+
+        // Next mutation commits a compact v2 snapshot while preserving all state.
+        let added_input = input(&added.scope);
+        let added_expected = expected(&added_input);
+        set_ctx(&mut upgraded, "client-added", &added.scope, b"v2-after-v1");
+        assert!(matches!(
+            upgraded
+                .retain_proof_set_checked(
+                    added.client,
+                    &request("v2-after-v1"),
+                    &added_input,
+                    interval(keep_time + 50, keep_time + 50),
+                    &added.scopes,
+                    &added_expected,
+                )
+                .unwrap(),
+            HostOutcome::Accepted(_)
+        ));
+
+        let v2_after = upgraded_store.state_bytes();
+        assert!(v2_after.starts_with(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG));
+        assert!(
+            v2_after.len() < v1_bytes.len(),
+            "v2 snapshot ({} B) should be smaller than legacy v1 ({} B)",
+            v2_after.len(),
+            v1_bytes.len()
+        );
+
+        // Verify cancellation, export, and deletion marker are all preserved.
+        set_ctx(
+            &mut upgraded,
+            "client-keep",
+            &keep.scope,
+            b"v2-post-cancel-exp",
+        );
+        assert!(matches!(
+            upgraded
+                .create_export_checked(
+                    keep.client,
+                    &request("v2-post-cancel-exp"),
+                    &keep.scope,
+                    &[keep_receipt.proof_id],
+                    interval(keep_time + 60, keep_time + 60),
+                    &keep.scopes,
+                )
+                .unwrap(),
+            HostOutcome::DenyScope
+        ));
+        let decoded_service =
+            pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(
+                &v2_after,
+            )
+            .unwrap();
+        assert!(decoded_service
+            .deletion_marker_times(&expire.scope, expire_receipt.proof_id)
+            .is_some());
+    }
+
+    #[test]
+    fn v2_offload_capacity_exceeds_16mib_archive_and_keeps_snapshot_compact() {
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut worker = open_tx_worker(store.clone(), coverage, EXIT_NOW);
+        let five_mib = 5 * 1024 * 1024;
+
+        let mut first_fixture = None;
+        let mut first_proof_id = None;
+        for idx in 0..4_u8 {
+            let fixture = exit_fixture(
+                70 + idx,
+                EXIT_CANCEL_EXPORT_LONG,
+                default_exit_client_grants(),
+            );
+            let proof_input = padded_input(&fixture.scope, five_mib, &format!("cap-{idx}"));
+            let exp = expected(&proof_input);
+            set_ctx(
+                &mut worker,
+                "client-cap",
+                &fixture.scope,
+                format!("cap-arch-{idx}").as_bytes(),
+            );
+            let HostOutcome::Accepted(receipt) = worker
+                .retain_proof_set_checked(
+                    fixture.client,
+                    &request(&format!("cap-arch-{idx}")),
+                    &proof_input,
+                    interval(EXIT_NOW + u64::from(idx), EXIT_NOW + u64::from(idx)),
+                    &fixture.scopes,
+                    &exp,
+                )
+                .unwrap()
+            else {
+                panic!("expected 5 MiB archive #{idx} to succeed under 16 MiB MAX_RECORD_BYTES");
+            };
+            if idx == 0 {
+                first_fixture = Some(fixture);
+                first_proof_id = Some(receipt.proof_id);
+            }
+        }
+
+        // 20 MiB of archived proofs committed, yet state snapshot stays < 64 KiB.
+        let snapshot = store.state_bytes();
+        assert!(snapshot.starts_with(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG));
+        assert!(
+            snapshot.len() < 65_536,
+            "state snapshot should stay < 64 KiB for 20 MiB archived proofs, got {} bytes",
+            snapshot.len()
+        );
+
+        // Create and idempotently retry a 5 MiB export; CommitInput.result stays compact.
+        let fixture = first_fixture.unwrap();
+        let proof_id = first_proof_id.unwrap();
+        set_ctx(&mut worker, "client-cap", &fixture.scope, b"cap-export-0");
+        let exported = artifact_from(
+            worker
+                .create_export_checked(
+                    fixture.client,
+                    &request("cap-export-0"),
+                    &fixture.scope,
+                    &[proof_id],
+                    interval(EXIT_NOW + 10, EXIT_NOW + 10),
+                    &fixture.scopes,
+                )
+                .unwrap(),
+        );
+        assert!(exported.bytes.len() > five_mib);
+
+        set_ctx(&mut worker, "client-cap", &fixture.scope, b"cap-export-0");
+        let retried = worker
+            .create_export_checked(
+                fixture.client,
+                &request("cap-export-0"),
+                &fixture.scope,
+                &[proof_id],
+                interval(EXIT_NOW + 10, EXIT_NOW + 10),
+                &fixture.scopes,
+            )
+            .unwrap();
+        let HostOutcome::InertRetry(retry_artifact) = retried else {
+            panic!("expected InertRetry on export retry, got {retried:?}");
+        };
+        assert_eq!(retry_artifact.receipt, exported.receipt);
+        assert_eq!(retry_artifact.bytes.len(), exported.bytes.len());
+    }
+
+    #[test]
+    fn v2_offload_tampered_proof_and_export_blobs_fail_closed() {
+        let fixture_proof = exit_fixture(80, EXIT_CANCEL_EXPORT_LONG, default_exit_client_grants());
+        let fixture_export =
+            exit_fixture(81, EXIT_CANCEL_EXPORT_LONG, default_exit_client_grants());
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut worker = open_tx_worker(store.clone(), coverage, EXIT_NOW);
+
+        // 1. Tamper with published proof blob -> create_export fails closed with Incomplete.
+        let inp1 = input(&fixture_proof.scope);
+        let exp1 = expected(&inp1);
+        set_ctx(&mut worker, "c1", &fixture_proof.scope, b"tamper-p1");
+        let HostOutcome::Accepted(r1) = worker
+            .retain_proof_set_checked(
+                fixture_proof.client,
+                &request("tamper-p1"),
+                &inp1,
+                interval(EXIT_NOW, EXIT_NOW),
+                &fixture_proof.scopes,
+                &exp1,
+            )
+            .unwrap()
+        else {
+            panic!("archive 1 failed");
+        };
+        store.corrupt_published_blob(&fixture_proof.scope, r1.proof_id);
+        set_ctx(&mut worker, "c1", &fixture_proof.scope, b"tamper-e1");
+        let out1 = worker
+            .create_export_checked(
+                fixture_proof.client,
+                &request("tamper-e1"),
+                &fixture_proof.scope,
+                &[r1.proof_id],
+                interval(EXIT_NOW + 1, EXIT_NOW + 1),
+                &fixture_proof.scopes,
+            )
+            .unwrap();
+        assert!(
+            matches!(out1, HostOutcome::Incomplete),
+            "tampered proof blob must fail closed with Incomplete, got {out1:?}"
+        );
+
+        // 2. Tamper with published export blob -> download_export fails closed with Incomplete.
+        let inp2 = input(&fixture_export.scope);
+        let exp2 = expected(&inp2);
+        set_ctx(&mut worker, "c2", &fixture_export.scope, b"tamper-p2");
+        let HostOutcome::Accepted(r2) = worker
+            .retain_proof_set_checked(
+                fixture_export.client,
+                &request("tamper-p2"),
+                &inp2,
+                interval(EXIT_NOW + 2, EXIT_NOW + 2),
+                &fixture_export.scopes,
+                &exp2,
+            )
+            .unwrap()
+        else {
+            panic!("archive 2 failed");
+        };
+        set_ctx(&mut worker, "c2", &fixture_export.scope, b"tamper-e2");
+        let export2 = artifact_from(
+            worker
+                .create_export_checked(
+                    fixture_export.client,
+                    &request("tamper-e2"),
+                    &fixture_export.scope,
+                    &[r2.proof_id],
+                    interval(EXIT_NOW + 3, EXIT_NOW + 3),
+                    &fixture_export.scopes,
+                )
+                .unwrap(),
+        );
+        store.corrupt_export_blob(&fixture_export.scope, export2.receipt.export_digest);
+        let out2 = worker
+            .download_export_checked(
+                fixture_export.client,
+                &fixture_export.scope,
+                &request("tamper-e2"),
+                interval(EXIT_NOW + 4, EXIT_NOW + 4),
+                &fixture_export.scopes,
+            )
+            .unwrap();
+        assert!(
+            matches!(out2, HostOutcome::Incomplete),
+            "tampered export blob must fail closed with Incomplete, got {out2:?}"
+        );
+    }
+
+    #[test]
+    fn v2_offload_purge_deletes_expired_proof_and_export_blobs_and_preserves_tombstones() {
+        let fixture = exit_fixture(82, EXIT_CANCEL_EXPORT_LONG, default_exit_client_grants());
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut worker = open_tx_worker(store.clone(), coverage, EXIT_NOW);
+
+        let inp = input(&fixture.scope);
+        let exp = expected(&inp);
+        set_ctx(&mut worker, "c", &fixture.scope, b"purge-arch");
+        let HostOutcome::Accepted(receipt) = worker
+            .retain_proof_set_checked(
+                fixture.client,
+                &request("purge-arch"),
+                &inp,
+                interval(EXIT_NOW, EXIT_NOW),
+                &fixture.scopes,
+                &exp,
+            )
+            .unwrap()
+        else {
+            panic!("archive failed");
+        };
+        set_ctx(&mut worker, "c", &fixture.scope, b"purge-exp");
+        let export = artifact_from(
+            worker
+                .create_export_checked(
+                    fixture.client,
+                    &request("purge-exp"),
+                    &fixture.scope,
+                    &[receipt.proof_id],
+                    interval(EXIT_NOW + 10, EXIT_NOW + 10),
+                    &fixture.scopes,
+                )
+                .unwrap(),
+        );
+        assert!(store.is_published(&fixture.scope, receipt.proof_id));
+        assert!(store.is_export_published(&fixture.scope, export.receipt.export_digest));
+
+        let purge_time = receipt.expires_at_ms + 10;
+        set_ctx(&mut worker, "op", &fixture.scope, b"purge-run");
+        let HostOutcome::Accepted(report) = worker
+            .run_purge_checked(
+                &request("purge-run"),
+                &fixture.scope,
+                interval(purge_time, purge_time),
+            )
+            .unwrap()
+        else {
+            panic!("purge failed");
+        };
+        assert_eq!(report.purged_proof_ids, vec![receipt.proof_id]);
+        assert_eq!(report.purged_exports, 1);
+        assert!(!store.is_published(&fixture.scope, receipt.proof_id));
+        assert!(!store.is_export_published(&fixture.scope, export.receipt.export_digest));
+
+        let service =
+            pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(
+                &store.state_bytes(),
+            )
+            .unwrap();
+        assert!(service
+            .deletion_marker_times(&fixture.scope, receipt.proof_id)
+            .is_some());
+    }
+
+    #[test]
+    fn v2_offload_download_export_reads_single_blob_and_committed_retry_skips_snapshot_decode() {
+        let fixture1 = exit_fixture(83, EXIT_CANCEL_EXPORT_LONG, default_exit_client_grants());
+        let fixture2 = exit_fixture(84, EXIT_CANCEL_EXPORT_LONG, default_exit_client_grants());
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut worker = open_tx_worker(store.clone(), coverage, EXIT_NOW);
+
+        let inp1 = input(&fixture1.scope);
+        let exp1 = expected(&inp1);
+        set_ctx(&mut worker, "c1", &fixture1.scope, b"rc-arch-1");
+        let HostOutcome::Accepted(r1) = worker
+            .retain_proof_set_checked(
+                fixture1.client,
+                &request("rc-arch-1"),
+                &inp1,
+                interval(EXIT_NOW, EXIT_NOW),
+                &fixture1.scopes,
+                &exp1,
+            )
+            .unwrap()
+        else {
+            panic!("archive 1 failed");
+        };
+
+        let inp2 = input(&fixture2.scope);
+        let exp2 = expected(&inp2);
+        set_ctx(&mut worker, "c2", &fixture2.scope, b"rc-arch-2");
+        assert!(matches!(
+            worker
+                .retain_proof_set_checked(
+                    fixture2.client,
+                    &request("rc-arch-2"),
+                    &inp2,
+                    interval(EXIT_NOW + 1, EXIT_NOW + 1),
+                    &fixture2.scopes,
+                    &exp2,
+                )
+                .unwrap(),
+            HostOutcome::Accepted(_)
+        ));
+
+        set_ctx(&mut worker, "c1", &fixture1.scope, b"rc-exp-1");
+        let _export = artifact_from(
+            worker
+                .create_export_checked(
+                    fixture1.client,
+                    &request("rc-exp-1"),
+                    &fixture1.scope,
+                    &[r1.proof_id],
+                    interval(EXIT_NOW + 2, EXIT_NOW + 2),
+                    &fixture1.scopes,
+                )
+                .unwrap(),
+        );
+
+        // download_export reads exactly 1 export blob and 0 proof blobs.
+        let before_counts = store.archive_counts();
+        let downloaded = worker
+            .download_export_checked(
+                fixture1.client,
+                &fixture1.scope,
+                &request("rc-exp-1"),
+                interval(EXIT_NOW + 3, EXIT_NOW + 3),
+                &fixture1.scopes,
+            )
+            .unwrap();
+        assert!(matches!(downloaded, HostOutcome::InertRetry(_)));
+        let after_counts = store.archive_counts();
+        assert_eq!(after_counts.read_export - before_counts.read_export, 1);
+        assert_eq!(
+            after_counts.read_published - before_counts.read_published,
+            0
+        );
+
+        // Committed retries via TransactionCoordinator perform 0 decode_state_snapshot calls.
+        let decodes_before = pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count();
+        set_ctx(&mut worker, "c1", &fixture1.scope, b"rc-arch-1");
+        assert!(matches!(
+            worker
+                .retain_proof_set_checked(
+                    fixture1.client,
+                    &request("rc-arch-1"),
+                    &inp1,
+                    interval(EXIT_NOW + 3, EXIT_NOW + 3),
+                    &fixture1.scopes,
+                    &exp1,
+                )
+                .unwrap(),
+            HostOutcome::InertRetry(_)
+        ));
+        set_ctx(&mut worker, "c1", &fixture1.scope, b"rc-exp-1");
+        assert!(matches!(
+            worker
+                .create_export_checked(
+                    fixture1.client,
+                    &request("rc-exp-1"),
+                    &fixture1.scope,
+                    &[r1.proof_id],
+                    interval(EXIT_NOW + 3, EXIT_NOW + 3),
+                    &fixture1.scopes,
+                )
+                .unwrap(),
+            HostOutcome::InertRetry(_)
+        ));
+        let decodes_after = pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count();
+        assert_eq!(
+            decodes_after - decodes_before,
+            0,
+            "committed retries must not decode the archive state snapshot"
+        );
+    }
+
+    #[test]
+    #[ignore = "manual benchmark for v2 archive blob offloading"]
+    fn v2_offload_benchmark_50_archives_50_downloads_50_retries() {
+        use std::time::Instant;
+
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut worker = open_tx_worker(store.clone(), coverage, EXIT_NOW);
+        let payload_bytes = 512 * 1024; // 512 KiB per archive (25 MiB total)
+
+        let mut archive_durations_us = Vec::with_capacity(50);
+        let mut first_fixture = None;
+        let mut first_input = None;
+        let mut first_expected = None;
+        let mut first_proof_id = None;
+
+        for idx in 0..50_u8 {
+            let fixture = exit_fixture(
+                100 + idx,
+                EXIT_CANCEL_EXPORT_LONG,
+                default_exit_client_grants(),
+            );
+            let proof_input = padded_input(&fixture.scope, payload_bytes, &format!("bench-{idx}"));
+            let exp = expected(&proof_input);
+            set_ctx(
+                &mut worker,
+                "bench-client",
+                &fixture.scope,
+                format!("bench-arch-{idx}").as_bytes(),
+            );
+            let start = Instant::now();
+            let HostOutcome::Accepted(receipt) = worker
+                .retain_proof_set_checked(
+                    fixture.client,
+                    &request(&format!("bench-arch-{idx}")),
+                    &proof_input,
+                    interval(EXIT_NOW + u64::from(idx), EXIT_NOW + u64::from(idx)),
+                    &fixture.scopes,
+                    &exp,
+                )
+                .unwrap()
+            else {
+                panic!("benchmark archive #{idx} failed");
+            };
+            archive_durations_us.push(start.elapsed().as_micros());
+            if idx == 0 {
+                first_fixture = Some(fixture);
+                first_input = Some(proof_input);
+                first_expected = Some(exp);
+                first_proof_id = Some(receipt.proof_id);
+            }
+        }
+
+        let snapshot_len = store.state_bytes().len();
+        assert!(snapshot_len < 65_536);
+
+        let fixture = first_fixture.unwrap();
+        let inp0 = first_input.unwrap();
+        let exp0 = first_expected.unwrap();
+        let proof_id = first_proof_id.unwrap();
+
+        set_ctx(&mut worker, "bench-client", &fixture.scope, b"bench-exp-0");
+        let _export = artifact_from(
+            worker
+                .create_export_checked(
+                    fixture.client,
+                    &request("bench-exp-0"),
+                    &fixture.scope,
+                    &[proof_id],
+                    interval(EXIT_NOW + 60, EXIT_NOW + 60),
+                    &fixture.scopes,
+                )
+                .unwrap(),
+        );
+
+        let dl_start = Instant::now();
+        for _ in 0..50 {
+            let out = worker
+                .download_export_checked(
+                    fixture.client,
+                    &fixture.scope,
+                    &request("bench-exp-0"),
+                    interval(EXIT_NOW + 61, EXIT_NOW + 61),
+                    &fixture.scopes,
+                )
+                .unwrap();
+            assert!(matches!(out, HostOutcome::InertRetry(_)));
+        }
+        let dl_total_us = dl_start.elapsed().as_micros();
+
+        let decodes_before = pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count();
+        let retry_start = Instant::now();
+        for _ in 0..50 {
+            set_ctx(&mut worker, "bench-client", &fixture.scope, b"bench-arch-0");
+            let out = worker
+                .retain_proof_set_checked(
+                    fixture.client,
+                    &request("bench-arch-0"),
+                    &inp0,
+                    interval(EXIT_NOW + 61, EXIT_NOW + 61),
+                    &fixture.scopes,
+                    &exp0,
+                )
+                .unwrap();
+            assert!(matches!(out, HostOutcome::InertRetry(_)));
+        }
+        let retry_total_us = retry_start.elapsed().as_micros();
+        let decodes_delta =
+            pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count() - decodes_before;
+        assert_eq!(decodes_delta, 0);
+
+        let first10_avg = archive_durations_us[..10].iter().sum::<u128>() / 10;
+        let last10_avg = archive_durations_us[40..].iter().sum::<u128>() / 10;
+        println!(
+            "BENCH v2_offload: 50x512KiB snapshot_bytes={snapshot_len} first10_avg_us={first10_avg} last10_avg_us={last10_avg} downloads_50_avg_us={} retries_50_avg_us={} retry_snapshot_decodes={decodes_delta}",
+            dl_total_us / 50,
+            retry_total_us / 50
+        );
     }
 }

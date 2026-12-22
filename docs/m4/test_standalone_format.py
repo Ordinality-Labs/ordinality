@@ -51,8 +51,8 @@ class StandaloneFormatPositiveTests(unittest.TestCase):
         self.assertEqual(manifest["prerequisites"]["tasks"], ["1.48", "4.11", "4.32"])
         prerequisite_paths = {row["path"] for row in manifest["prerequisites"]["sources"]}
         self.assertIn("crates/pqvcs-server-qualification/src/conformance_index.rs", prerequisite_paths)
-        self.assertIn("crates/pqvcs-server-core/src/offline_bundle.rs", prerequisite_paths)
-        self.assertIn("crates/pqvcs-server-core/src/artifact_warm.rs", prerequisite_paths)
+        self.assertIn("crates/pqvcs-server-proofs/src/offline_bundle.rs", prerequisite_paths)
+        self.assertIn("crates/pqvcs-server-hosted/src/artifact_warm.rs", prerequisite_paths)
         self.assertTrue(all(len(row["sha256"]) == 64 for row in manifest["prerequisites"]["sources"]))
         self.assertEqual(manifest["proofSectionCount"], 12)
         self.assertEqual(manifest["independentFixtureCaseCount"], 144)
@@ -160,8 +160,27 @@ class StandaloneFormatPositiveTests(unittest.TestCase):
 
 
 class StandaloneFormatNegativeTests(unittest.TestCase):
+    _template_temp: tempfile.TemporaryDirectory
+    _template_root: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._template_temp = publication_root()
+        cls._template_root = Path(cls._template_temp.name)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._template_temp.cleanup()
+        super().tearDownClass()
+
+    def copied_publication_root(self) -> tempfile.TemporaryDirectory:
+        temp = tempfile.TemporaryDirectory()
+        shutil.copytree(self._template_root, temp.name, dirs_exist_ok=True)
+        return temp
+
     def test_publication_byte_mutation_fails_at_exact_offset(self) -> None:
-        with publication_root() as temp:
+        with self.copied_publication_root() as temp:
             root = Path(temp)
             target = root / sf.PUBLICATION_DIR / "README.md"
             data = bytearray(target.read_bytes())
@@ -175,14 +194,14 @@ class StandaloneFormatNegativeTests(unittest.TestCase):
             self.assertEqual(caught.exception.offset, at)
 
     def test_missing_and_unexpected_publication_files_are_refused(self) -> None:
-        with publication_root() as temp:
+        with self.copied_publication_root() as temp:
             root = Path(temp)
             (root / sf.PUBLICATION_DIR / "registry.json").unlink()
             with self.assertRaises(sf.PublicationError) as missing:
                 sf.validate_publication(root)
             self.assertEqual(missing.exception.kind, "MissingInput")
             self.assertEqual(missing.exception.offset, 0)
-        with publication_root() as temp:
+        with self.copied_publication_root() as temp:
             root = Path(temp)
             (root / sf.PUBLICATION_DIR / "unexpected.txt").write_bytes(b"orphan")
             with self.assertRaises(sf.PublicationError) as unused:

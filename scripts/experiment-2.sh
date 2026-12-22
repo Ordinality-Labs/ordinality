@@ -4,16 +4,17 @@
 # captured IDE command replays. Writes docs/m3/experiment-2.md and exits 1
 # when a matrix row fails. Usage (from anywhere):
 #
-#   scripts/experiment-2.sh [--git <path>] [--list-only] [--keep-work]
+#   scripts/experiment-2.sh [--git <path>] [--jobs <N>] [--list-only] [--keep-work]
 #
 #   --git <path>  use this Git binary for the matrix and for ord through ORD_GIT
+#   --jobs <N>    run up to N matrix rows concurrently (default: E2E_JOBS or nproc, fallback 4)
 #   --list-only   print the planned command, drift and IDE rows without
 #                 building ord or touching docs/m3/experiment-2.md
 #   --keep-work   keep the temporary fixture and row evidence directory
 #
 # ORD_EXPERIMENT_2_BIN may name an existing ord binary; otherwise the harness
 # builds the release ord binary in the active Cargo target directory. The
-# export fault rows also need a ord built with `--features fault-injection`:
+# export fault rows also need an ord built with `--features fault-injection`:
 # ORD_EXPERIMENT_2_FAULT_BIN may name one; otherwise the harness builds it
 # when it builds ord (only pqvcs-cli recompiles). With ORD_EXPERIMENT_2_BIN
 # set and no fault binary, those rows fail. E2E_SCENARIO_TIMEOUT (whole
@@ -39,11 +40,12 @@ fi
 
 usage() {
     cat <<'USAGE'
-usage: scripts/experiment-2.sh [--git <path>] [--list-only] [--keep-work]
+usage: scripts/experiment-2.sh [--git <path>] [--jobs <N>] [--list-only] [--keep-work]
 
 Run Experiment 2 and write docs/m3/experiment-2.md.
 
-  --git <path>  use this Git binary for the matrix and for sor through ORD_GIT
+  --git <path>  use this Git binary for the matrix and for ord through ORD_GIT
+  --jobs <N>    run up to N matrix rows concurrently (default: E2E_JOBS or nproc, fallback 4)
   --list-only   print the planned rows without building or running them
   --keep-work   keep the temporary row evidence directory
   --help        show this usage text
@@ -51,6 +53,7 @@ USAGE
 }
 
 git_bin="${ORD_GIT:-git}"
+jobs="${E2E_JOBS:-}"
 list_only=0
 keep_work=0
 while [ $# -gt 0 ]; do
@@ -59,6 +62,15 @@ while [ $# -gt 0 ]; do
             [ $# -ge 2 ] || { usage >&2; exit 2; }
             git_bin="$2"
             shift 2
+            ;;
+        --jobs)
+            [ $# -ge 2 ] || { usage >&2; exit 2; }
+            jobs="$2"
+            shift 2
+            ;;
+        --jobs=*)
+            jobs="${1#--jobs=}"
+            shift
             ;;
         --list-only)
             list_only=1
@@ -78,6 +90,8 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+e2e_validate_jobs "$jobs" || exit 2
 
 if [[ "$git_bin" == */* ]]; then
     [ -x "$git_bin" ] || { e2e_error "Git binary is not executable: $git_bin"; exit 2; }
@@ -106,6 +120,7 @@ e2e_validate_supervisor || exit 2
 
 tmp="$(mktemp -d)"
 cleanup() {
+    e2e_cleanup_workers
     if [ "$keep_work" -eq 0 ]; then
         rm -rf "$tmp" 2>/dev/null || e2e_error "warning: could not remove $tmp"
     else
@@ -113,6 +128,8 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
+trap 'e2e_cleanup_workers; exit 130' INT
+trap 'e2e_cleanup_workers; exit 143' TERM
 
 absolute() {
     case "$1" in
@@ -121,23 +138,23 @@ absolute() {
     esac
 }
 
-release_sor() {
-    local target_dir path
+release_bin() {
+    local name="${1:-ord}" target_dir path
     target_dir="${CARGO_TARGET_DIR:-$E2E_ROOT/target}"
     # Git for Windows bash: turn a native C:\ target directory into /c/...
     if command -v cygpath >/dev/null 2>&1 && printf '%s' "$target_dir" | grep -q '^[A-Za-z]:[/\\]'; then
         target_dir="$(cygpath "$target_dir")"
     fi
     target_dir="$(absolute "$target_dir")"
-    path="$target_dir/release/ord"
+    path="$target_dir/release/$name"
     if [ ! -x "$path" ] && [ -x "$path.exe" ]; then
         path="$path.exe"
     fi
-    [ -x "$path" ] || { e2e_error "no release ord binary at $path"; return 1; }
+    [ -x "$path" ] || { e2e_error "no release $name binary at $path"; return 1; }
     printf '%s' "$path"
 }
 
-sor_bin="${ORD_EXPERIMENT_2_BIN:-}"
+ord_bin="${ORD_EXPERIMENT_2_BIN:-}"
 fault_bin="${ORD_EXPERIMENT_2_FAULT_BIN:-}"
 if [ -n "$fault_bin" ]; then
     [ -x "$fault_bin" ] || { e2e_error "ORD_EXPERIMENT_2_FAULT_BIN is not executable: $fault_bin"; exit 2; }
@@ -147,32 +164,27 @@ if [ -n "$fault_bin" ]; then
     cp "$fault_bin" "$tmp/fault-bin/$(basename "$fault_bin")" || exit 2
     fault_bin="$tmp/fault-bin/$(basename "$fault_bin")"
 fi
-if [ -n "$sor_bin" ]; then
-    [ -x "$sor_bin" ] || { e2e_error "ORD_EXPERIMENT_2_BIN is not executable: $sor_bin"; exit 2; }
+if [ -n "$ord_bin" ]; then
+    [ -x "$ord_bin" ] || { e2e_error "ORD_EXPERIMENT_2_BIN is not executable: $ord_bin"; exit 2; }
     [ -n "$fault_bin" ] || e2e_error 'warning: ORD_EXPERIMENT_2_FAULT_BIN is not set; the export fault rows will fail'
 else
     if [ -z "$fault_bin" ]; then
-        # Build the fault-injection binary first and copy it out, so the plain
-        # release build below is the one left in the target directory.
-        e2e_log 'building ord --release --features fault-injection'
-        cargo build --release --locked -p pqvcs-cli --features fault-injection
-        built="$(release_sor)" || exit 1
-        mkdir -p "$tmp/fault-bin"
-        fault_bin="$tmp/fault-bin/$(basename "$built")"
-        cp "$built" "$fault_bin"
+        e2e_log 'building ord-fault --release --features fault-injection'
+        cargo build --release --locked -p pqvcs-cli --bin ord-fault --features fault-injection
+        fault_bin="$(release_bin ord-fault)" || exit 1
     fi
     e2e_log 'building ord --release'
-    cargo build --release --locked -p pqvcs-cli
-    sor_bin="$(release_sor)" || exit 1
+    cargo build --release --locked -p pqvcs-cli --bin ord
+    ord_bin="$(release_bin ord)" || exit 1
 fi
-E2E_SOR_BIN="$(absolute "$sor_bin")"
-export E2E_SOR_BIN
-E2E_SOR_FAULT_BIN=""
-[ -z "$fault_bin" ] || E2E_SOR_FAULT_BIN="$(absolute "$fault_bin")"
-export E2E_SOR_FAULT_BIN
+E2E_ORD_BIN="$(absolute "$ord_bin")"
+export E2E_ORD_BIN
+E2E_ORD_FAULT_BIN=""
+[ -z "$fault_bin" ] || E2E_ORD_FAULT_BIN="$(absolute "$fault_bin")"
+export E2E_ORD_FAULT_BIN
 
 set +e
-e2e_run_all "$tmp" "$E2E_GIT_BIN" "$E2E_SOR_BIN" "$E2E_ROOT/docs/m3/experiment-2.md"
+e2e_run_all "$tmp" "$E2E_GIT_BIN" "$E2E_ORD_BIN" "$E2E_ROOT/docs/m3/experiment-2.md"
 code=$?
 set -e
 exit "$code"

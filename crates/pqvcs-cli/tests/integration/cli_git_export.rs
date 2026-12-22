@@ -17,24 +17,18 @@ mod tests {
     use pqvcs_kernel::record::{op_type, LocalOperationRecord};
     use pqvcs_kernel::store::{FsStore, ObjectStore};
 
-    use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, sor_command, GitProbe};
-    use crate::common::Sor;
+    use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, ord_command, GitProbe};
+    use crate::common::git::git_text;
+    use crate::common::OrdHarness;
     use crate::git_common::{git, init_git};
 
     const CHILD_TIMEOUT: Duration = Duration::from_secs(15);
     const POLL: Duration = Duration::from_millis(10);
     const MARKER: &str = ".sor/git/export-pending";
 
-    fn save(sor: &Sor, text: &str) {
-        fs::write(sor.work().join("note.txt"), text).unwrap();
-        ok(sor_command(sor, &["save", "-m", text.trim()]));
-    }
-
-    fn git_text(sor: &Sor, args: &[&str]) -> String {
-        String::from_utf8(git_ok(sor, args))
-            .unwrap()
-            .trim()
-            .to_owned()
+    fn save(ord: &OrdHarness, text: &str) {
+        fs::write(ord.work().join("note.txt"), text).unwrap();
+        ok(ord_command(ord, &["save", "-m", text.trim()]));
     }
 
     struct Running(Option<Child>);
@@ -81,11 +75,11 @@ mod tests {
     }
 
     impl PausedExport {
-        fn start(sor: &Sor) -> Self {
-            let probe = GitProbe::new(sor);
-            let ready = sor.dir().join("ref-transaction-ready");
-            let release = sor.dir().join("release-ref-transaction");
-            let mut command = probe.command(sor, &["save", "-m", "paused export"]);
+        fn start(ord: &OrdHarness) -> Self {
+            let probe = GitProbe::new(ord);
+            let ready = ord.dir().join("ref-transaction-ready");
+            let release = ord.dir().join("release-ref-transaction");
+            let mut command = probe.command(ord, &["save", "-m", "paused export"]);
             command
                 .env("TEST_GIT_MODE", "pause")
                 .env("TEST_GIT_READY", &ready)
@@ -138,13 +132,13 @@ mod tests {
 
     #[test]
     fn commit_records_exist_before_the_export_operation_is_appended() {
-        let sor = Sor::new("export-record-order");
-        ok(sor_command(&sor, &["init"]));
-        fs::write(sor.work().join("note.txt"), "exported contents\n").unwrap();
-        git_ok(&sor, &["add", "note.txt"]);
-        let paused = PausedExport::start(&sor);
+        let ord = OrdHarness::new("export-record-order");
+        ok(ord_command(&ord, &["init"]));
+        fs::write(ord.work().join("note.txt"), "exported contents\n").unwrap();
+        git_ok(&ord, &["add", "note.txt"]);
+        let paused = PausedExport::start(&ord);
 
-        let root = sor.work();
+        let root = ord.work();
         let marker = fs::read_to_string(root.join(MARKER)).unwrap();
         let sync_id = marker
             .lines()
@@ -158,7 +152,7 @@ mod tests {
         let commit = GitCommitRecord::decode(&store.get(record_id).unwrap()).unwrap();
         assert_eq!(commit.origin, Origin::Exported);
         let git_id = hex::encode(commit.id.bytes());
-        assert_eq!(git_ok(&sor, &["cat-file", "commit", &git_id]), commit.body);
+        assert_eq!(git_ok(&ord, &["cat-file", "commit", &git_id]), commit.body);
 
         let (oplog, _) = OpLogFile::open_read_only(root.join(".sor/oplog")).unwrap();
         let saved = oplog
@@ -184,24 +178,24 @@ mod tests {
         let recorded =
             GitSyncRecord::decode(&repo.store().get(sync_ids.last().unwrap()).unwrap()).unwrap();
         assert_eq!(recorded.commits, planned.commits);
-        assert_eq!(git_text(&sor, &["rev-parse", "HEAD"]), git_id);
+        assert_eq!(git_text(&ord, &["rev-parse", "HEAD"]), git_id);
     }
 
     #[test]
     fn next_export_rebuilds_a_pruned_commit_after_undo() {
-        let sor = Sor::new("export-pruned");
-        ok(sor_command(&sor, &["init"]));
-        save(&sor, "first\n");
-        let first = git_text(&sor, &["rev-parse", "HEAD"]);
-        save(&sor, "second\n");
-        let second = git_text(&sor, &["rev-parse", "HEAD"]);
-        let body = git_ok(&sor, &["cat-file", "commit", &second]);
+        let ord = OrdHarness::new("export-pruned");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "first\n");
+        let first = git_text(&ord, &["rev-parse", "HEAD"]);
+        save(&ord, "second\n");
+        let second = git_text(&ord, &["rev-parse", "HEAD"]);
+        let body = git_ok(&ord, &["cat-file", "commit", &second]);
         assert_ne!(first, second);
 
-        ok(sor_command(&sor, &["undo"]));
-        assert_eq!(git_text(&sor, &["rev-parse", "HEAD"]), first);
+        ok(ord_command(&ord, &["undo"]));
+        assert_eq!(git_text(&ord, &["rev-parse", "HEAD"]), first);
         let undo_id = {
-            let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+            let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
             let (index, _) = OpIndex::open_read_only(&repo).unwrap();
             index
                 .ops()
@@ -213,21 +207,21 @@ mod tests {
                 .render()
         };
         git_ok(
-            &sor,
+            &ord,
             &["-c", "gc.reflogExpireUnreachable=now", "gc", "--prune=now"],
         );
-        let missing = git(&sor, ["cat-file", "-e", &second]);
+        let missing = git(&ord, ["cat-file", "-e", &second]);
         assert!(!missing.status.success(), "git gc did not prune {second}");
 
-        ok(sor_command(&sor, &["undo", "--op", &undo_id]));
-        assert_eq!(git_text(&sor, &["rev-parse", "HEAD"]), second);
-        assert_eq!(git_ok(&sor, &["cat-file", "commit", &second]), body);
-        assert_eq!(git_ok(&sor, &["show", "HEAD:note.txt"]), b"second\n");
-        git_ok(&sor, &["fsck", "--strict"]);
+        ok(ord_command(&ord, &["undo", "--op", &undo_id]));
+        assert_eq!(git_text(&ord, &["rev-parse", "HEAD"]), second);
+        assert_eq!(git_ok(&ord, &["cat-file", "commit", &second]), body);
+        assert_eq!(git_ok(&ord, &["show", "HEAD:note.txt"]), b"second\n");
+        git_ok(&ord, &["fsck", "--strict"]);
     }
 
-    fn mapping_lines(sor: &Sor) -> Vec<String> {
-        let out = ok(sor_command(sor, &["git", "mapping"]));
+    fn mapping_lines(ord: &OrdHarness) -> Vec<String> {
+        let out = ok(ord_command(ord, &["git", "mapping"]));
         assert!(out.stderr.is_empty(), "{out:?}");
         String::from_utf8(out.stdout)
             .unwrap()
@@ -238,24 +232,24 @@ mod tests {
 
     #[test]
     fn mapping_lists_a_commit_git_gc_pruned_after_undo() {
-        let sor = Sor::new("mapping-pruned");
-        ok(sor_command(&sor, &["init"]));
-        save(&sor, "first\n");
-        let first = git_text(&sor, &["rev-parse", "HEAD"]);
-        save(&sor, "second\n");
-        let second = git_text(&sor, &["rev-parse", "HEAD"]);
-        ok(sor_command(&sor, &["undo"]));
+        let ord = OrdHarness::new("mapping-pruned");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "first\n");
+        let first = git_text(&ord, &["rev-parse", "HEAD"]);
+        save(&ord, "second\n");
+        let second = git_text(&ord, &["rev-parse", "HEAD"]);
+        ok(ord_command(&ord, &["undo"]));
         git_ok(
-            &sor,
+            &ord,
             &["-c", "gc.reflogExpireUnreachable=now", "gc", "--prune=now"],
         );
-        assert!(!git(&sor, ["cat-file", "-e", &second]).status.success());
+        assert!(!git(&ord, ["cat-file", "-e", &second]).status.success());
 
-        let lines = mapping_lines(&sor);
+        let lines = mapping_lines(&ord);
         let mut sorted = lines.clone();
         sorted.sort();
         assert_eq!(lines, sorted, "sorted output");
-        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         let mut recorded = Vec::new();
         for sync_id in git_sync_ids(&index) {
@@ -281,32 +275,32 @@ mod tests {
                 "{id} is not listed in {lines:?}"
             );
         }
-        assert_eq!(git_text(&sor, &["rev-parse", "HEAD"]), first);
+        assert_eq!(git_text(&ord, &["rev-parse", "HEAD"]), first);
     }
 
     #[test]
     fn mapping_is_empty_without_colocated_git() {
-        let sor = Sor::new("mapping-no-git");
-        ok(sor_command(&sor, &["init", "--no-git"]));
-        save(&sor, "first\n");
-        assert!(mapping_lines(&sor).is_empty());
-        assert!(!sor.work().join(".git").exists());
+        let ord = OrdHarness::new("mapping-no-git");
+        ok(ord_command(&ord, &["init", "--no-git"]));
+        save(&ord, "first\n");
+        assert!(mapping_lines(&ord).is_empty());
+        assert!(!ord.work().join(".git").exists());
     }
 
     #[test]
     fn index_lock_leaves_pending_update_until_the_next_command() {
-        let sor = Sor::new("export-index-lock");
-        ok(sor_command(&sor, &["init"]));
-        save(&sor, "first\n");
-        let index_path = sor.work().join(".git/index");
+        let ord = OrdHarness::new("export-index-lock");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "first\n");
+        let index_path = ord.work().join(".git/index");
         let before = fs::read(&index_path).unwrap();
-        let lock_path = sor.work().join(".git/index.lock");
+        let lock_path = ord.work().join(".git/index.lock");
         fs::write(&lock_path, "external Git lock\n").unwrap();
         let lock = fs::OpenOptions::new().write(true).open(&lock_path).unwrap();
-        fs::write(sor.work().join("note.txt"), "second\n").unwrap();
+        fs::write(ord.work().join("note.txt"), "second\n").unwrap();
 
         let start = Instant::now();
-        let out = ok(sor_command(&sor, &["save", "-m", "second"]));
+        let out = ok(ord_command(&ord, &["save", "-m", "second"]));
         assert!(
             start.elapsed() >= Duration::from_millis(1550),
             "index retries were skipped"
@@ -314,41 +308,41 @@ mod tests {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains("Git index update is pending"), "{stderr}");
         assert!(stderr.contains(".git/index.lock"), "{stderr}");
-        let marker = sor.work().join(MARKER);
+        let marker = ord.work().join(MARKER);
         assert!(fs::read_to_string(&marker)
             .unwrap()
             .lines()
             .any(|line| line == "index = pending"));
         assert_eq!(fs::read(&index_path).unwrap(), before);
-        assert_eq!(git_ok(&sor, &["show", "HEAD:note.txt"]), b"second\n");
-        assert_eq!(git_ok(&sor, &["show", ":note.txt"]), b"first\n");
+        assert_eq!(git_ok(&ord, &["show", "HEAD:note.txt"]), b"second\n");
+        assert_eq!(git_ok(&ord, &["show", ":note.txt"]), b"first\n");
         drop(lock);
         assert_eq!(fs::read(&lock_path).unwrap(), b"external Git lock\n");
         fs::remove_file(&lock_path).unwrap();
 
-        ok(sor_command(&sor, &["git", "sync"]));
+        ok(ord_command(&ord, &["git", "sync"]));
         assert!(!marker.exists());
         assert!(!lock_path.exists());
-        assert_eq!(git_ok(&sor, &["show", ":note.txt"]), b"second\n");
-        assert!(git_ok(&sor, &["status", "--porcelain"]).is_empty());
+        assert_eq!(git_ok(&ord, &["show", ":note.txt"]), b"second\n");
+        assert!(git_ok(&ord, &["status", "--porcelain"]).is_empty());
     }
 
     #[test]
-    fn second_sor_waits_for_the_repository_lock_during_export() {
-        let sor = Sor::new("export-repo-lock");
-        ok(sor_command(&sor, &["init"]));
-        fs::write(sor.work().join("note.txt"), "only one writer\n").unwrap();
-        let paused = PausedExport::start(&sor);
+    fn second_ord_waits_for_the_repository_lock_during_export() {
+        let ord = OrdHarness::new("export-repo-lock");
+        ok(ord_command(&ord, &["init"]));
+        fs::write(ord.work().join("note.txt"), "only one writer\n").unwrap();
+        let paused = PausedExport::start(&ord);
         for path in [".git/index.lock", ".git/refs/heads/main.lock"] {
-            assert!(!sor.work().join(path).exists(), "Bridge wrote {path}");
+            assert!(!ord.work().join(path).exists(), "Bridge wrote {path}");
         }
 
-        let mut wait = sor_command(&sor, &["git", "sync"]);
+        let mut wait = ord_command(&ord, &["git", "sync"]);
         wait.env(LOCK_WAIT_ENV, "60000");
         let mut waiting = Running::start(wait);
 
         for wait_ms in [0, 250] {
-            let mut probe = sor_command(&sor, &["git", "sync"]);
+            let mut probe = ord_command(&ord, &["git", "sync"]);
             probe.env(LOCK_WAIT_ENV, wait_ms.to_string());
             let start = Instant::now();
             let out = Running::start(probe).finish();
@@ -371,13 +365,13 @@ mod tests {
         paused.finish();
         let out = waiting.finish();
         assert_eq!(out.status.code(), Some(0), "{out:?}");
-        assert!(!sor.work().join(MARKER).exists());
+        assert!(!ord.work().join(MARKER).exists());
         assert_eq!(
-            git_ok(&sor, &["show", "HEAD:note.txt"]),
+            git_ok(&ord, &["show", "HEAD:note.txt"]),
             b"only one writer\n"
         );
 
-        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         assert_eq!(
             git_sync_ids(&index).len(),
@@ -388,24 +382,24 @@ mod tests {
 
     #[test]
     fn export_error_reports_git_failure_and_the_already_recorded_operation() {
-        let sor = Sor::new("export-failure-status");
-        let mut init = sor_command(&sor, &["init"]);
+        let ord = OrdHarness::new("export-failure-status");
+        let mut init = ord_command(&ord, &["init"]);
         init.env("GIT_DEFAULT_REF_FORMAT", "files");
         ok(init);
-        let usage = sor_command(&sor, &["git", "sync", "--invalid"])
+        let usage = ord_command(&ord, &["git", "sync", "--invalid"])
             .output()
             .unwrap();
         assert_eq!(usage.status.code(), Some(2), "{usage:?}");
-        save(&sor, "before failure\n");
-        let head = git_text(&sor, &["rev-parse", "HEAD"]);
+        save(&ord, "before failure\n");
+        let head = git_text(&ord, &["rev-parse", "HEAD"]);
         let syncs = {
-            let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+            let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
             git_sync_ids(&OpIndex::open_read_only(&repo).unwrap().0)
         };
-        let lock_path = sor.work().join(".git/refs/heads/main.lock");
+        let lock_path = ord.work().join(".git/refs/heads/main.lock");
         fs::write(lock_path, "external Git ref lock\n").unwrap();
-        let out = sor_command(
-            &sor,
+        let out = ord_command(
+            &ord,
             &["save", "--allow-empty", "-m", "recorded but not exported"],
         )
         .output()
@@ -422,9 +416,9 @@ mod tests {
         );
         assert!(stderr.contains(r"\x0a"), "{stderr}");
         assert_eq!(stderr.lines().count(), 1, "unescaped Git stderr: {stderr}");
-        assert_eq!(git_text(&sor, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git_text(&ord, &["rev-parse", "HEAD"]), head);
 
-        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         assert_eq!(git_sync_ids(&index), syncs);
         let saved = index.ops().last().unwrap();
@@ -440,7 +434,7 @@ mod tests {
 
     #[test]
     fn recovery_warns_and_keeps_a_ref_whose_target_commit_is_missing() {
-        let sor = Sor::new("export-missing-target-warning");
+        let ord = OrdHarness::new("export-missing-target-warning");
         struct ReleaseOnDrop(PathBuf);
 
         impl Drop for ReleaseOnDrop {
@@ -449,15 +443,15 @@ mod tests {
             }
         }
 
-        ok(sor_command(&sor, &["init"]));
-        save(&sor, "first\n");
-        let before = git_text(&sor, &["rev-parse", "refs/heads/main"]);
-        fs::write(sor.work().join("note.txt"), "second\n").unwrap();
-        let probe = GitProbe::new(&sor);
-        let export_ready = sor.dir().join("missing-target-save-ready");
-        let export_release = sor.dir().join("missing-target-save-release");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "first\n");
+        let before = git_text(&ord, &["rev-parse", "refs/heads/main"]);
+        fs::write(ord.work().join("note.txt"), "second\n").unwrap();
+        let probe = GitProbe::new(&ord);
+        let export_ready = ord.dir().join("missing-target-save-ready");
+        let export_release = ord.dir().join("missing-target-save-release");
         let _release_on_drop = ReleaseOnDrop(export_release.clone());
-        let mut command = probe.command(&sor, &["save", "-m", "paused export"]);
+        let mut command = probe.command(&ord, &["save", "-m", "paused export"]);
         command
             .env("TEST_GIT_MODE", "pause")
             .env("TEST_GIT_READY", &export_ready)
@@ -471,7 +465,7 @@ mod tests {
         }
         drop(export_running);
 
-        let marker = sor.work().join(MARKER);
+        let marker = ord.work().join(MARKER);
         let text = fs::read_to_string(&marker).unwrap();
         let missing = GitId::new(pqvcs_kernel::git::ObjectFormat::Sha1, &[0xee; 20]).unwrap();
         let planned = GitSyncRecord::new(
@@ -482,7 +476,7 @@ mod tests {
             vec![],
         )
         .unwrap();
-        let store = FsStore::new(sor.work().join(".sor"), HashAlgorithm::Sha384);
+        let store = FsStore::new(ord.work().join(".sor"), HashAlgorithm::Sha384);
         let sync_id = store.put(&planned.encode().unwrap()).unwrap();
         let missing_hex = hex::encode(missing.bytes());
         let rewritten: String = text
@@ -500,9 +494,9 @@ mod tests {
             .collect();
         fs::write(&marker, rewritten).unwrap();
 
-        let ready = sor.dir().join("missing-target-ref-transaction-ready");
-        let release = sor.dir().join("missing-target-release-ref-transaction");
-        let mut command = probe.command(&sor, &["git", "sync"]);
+        let ready = ord.dir().join("missing-target-ref-transaction-ready");
+        let release = ord.dir().join("missing-target-release-ref-transaction");
+        let mut command = probe.command(&ord, &["git", "sync"]);
         command
             .env("TEST_GIT_MODE", "pause")
             .env("TEST_GIT_READY", &ready)
@@ -514,7 +508,7 @@ mod tests {
             assert!(start.elapsed() < CHILD_TIMEOUT, "never reached update-ref");
             thread::sleep(POLL);
         }
-        assert_eq!(git_text(&sor, &["rev-parse", "refs/heads/main"]), before);
+        assert_eq!(git_text(&ord, &["rev-parse", "refs/heads/main"]), before);
 
         fs::write(&release, "release\n").unwrap();
         let out = running.finish();
@@ -545,14 +539,14 @@ mod tests {
 
     #[test]
     fn recovery_warns_when_git_moved_head() {
-        let sor = Sor::new("export-head-drift-warning");
-        ok(sor_command(&sor, &["init"]));
-        fs::write(sor.work().join("note.txt"), "first\n").unwrap();
-        let mut paused = PausedExport::start(&sor);
+        let ord = OrdHarness::new("export-head-drift-warning");
+        ok(ord_command(&ord, &["init"]));
+        fs::write(ord.work().join("note.txt"), "first\n").unwrap();
+        let mut paused = PausedExport::start(&ord);
         drop(paused.child.take());
-        git_ok(&sor, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
+        git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
 
-        let out = ok(sor_command(&sor, &["git", "sync"]));
+        let out = ok(ord_command(&ord, &["git", "sync"]));
 
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -565,14 +559,14 @@ mod tests {
 
     #[test]
     fn legacy_recovery_warns_and_keeps_a_ref_git_moved() {
-        let sor = Sor::new("export-legacy-drift-warning");
-        ok(sor_command(&sor, &["init"]));
-        save(&sor, "first\n");
-        fs::write(sor.work().join("note.txt"), "second\n").unwrap();
-        let mut paused = PausedExport::start(&sor);
+        let ord = OrdHarness::new("export-legacy-drift-warning");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "first\n");
+        fs::write(ord.work().join("note.txt"), "second\n").unwrap();
+        let mut paused = PausedExport::start(&ord);
         drop(paused.child.take());
 
-        let marker = sor.work().join(MARKER);
+        let marker = ord.work().join(MARKER);
         let text = fs::read_to_string(&marker).unwrap();
         let legacy: String = text
             .lines()
@@ -585,12 +579,12 @@ mod tests {
             .collect();
         fs::write(&marker, legacy).unwrap();
         git_ok(
-            &sor,
+            &ord,
             &["commit", "-q", "--allow-empty", "-m", "made in Git"],
         );
-        let moved = git_text(&sor, &["rev-parse", "refs/heads/main"]);
+        let moved = git_text(&ord, &["rev-parse", "refs/heads/main"]);
 
-        let out = ok(sor_command(&sor, &["git", "sync"]));
+        let out = ok(ord_command(&ord, &["git", "sync"]));
 
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -599,13 +593,13 @@ mod tests {
             ),
             "{stderr}"
         );
-        assert_eq!(git_text(&sor, &["rev-parse", "refs/heads/main"]), moved);
+        assert_eq!(git_text(&ord, &["rev-parse", "refs/heads/main"]), moved);
         assert!(!marker.exists());
     }
 
-    fn loose_object_exists(sor: &Sor, hex_id: &str) -> bool {
+    fn loose_object_exists(ord: &OrdHarness, hex_id: &str) -> bool {
         let (shard, name) = hex_id.split_at(2);
-        sor.work()
+        ord.work()
             .join(".git/objects")
             .join(shard)
             .join(name)
@@ -614,16 +608,16 @@ mod tests {
 
     #[test]
     fn consecutive_clean_saves_skip_git_write_tree() {
-        let sor = Sor::new("export-index-cache-clean");
-        let probe = GitProbe::new(&sor);
-        ok(probe.command(&sor, &["init"]));
-        fs::write(sor.work().join("note.txt"), "first\n").unwrap();
-        ok(probe.command(&sor, &["save", "-m", "first"]));
-        assert!(sor.work().join(".sor/git/last-index-state").is_file());
+        let ord = OrdHarness::new("export-index-cache-clean");
+        let probe = GitProbe::new(&ord);
+        ok(probe.command(&ord, &["init"]));
+        fs::write(ord.work().join("note.txt"), "first\n").unwrap();
+        ok(probe.command(&ord, &["save", "-m", "first"]));
+        assert!(ord.work().join(".sor/git/last-index-state").is_file());
         probe.clear();
 
-        fs::write(sor.work().join("note.txt"), "second\n").unwrap();
-        ok(probe.command(&sor, &["save", "-m", "second"]));
+        fs::write(ord.work().join("note.txt"), "second\n").unwrap();
+        ok(probe.command(&ord, &["save", "-m", "second"]));
         let starts = probe.starts();
         assert!(
             !starts.lines().any(|verb| verb == "write-tree"),
@@ -633,23 +627,23 @@ mod tests {
 
     #[test]
     fn git_add_invalidates_the_index_cache_and_is_rescued() {
-        let sor = Sor::new("export-index-cache-rescue");
-        let probe = GitProbe::new(&sor);
-        ok(probe.command(&sor, &["init"]));
-        fs::write(sor.work().join("note.txt"), "first\n").unwrap();
-        ok(probe.command(&sor, &["save", "-m", "first"]));
+        let ord = OrdHarness::new("export-index-cache-rescue");
+        let probe = GitProbe::new(&ord);
+        ok(probe.command(&ord, &["init"]));
+        fs::write(ord.work().join("note.txt"), "first\n").unwrap();
+        ok(probe.command(&ord, &["save", "-m", "first"]));
         probe.clear();
 
-        fs::write(sor.work().join("note.txt"), "staged\n").unwrap();
-        git_ok(&sor, &["add", "note.txt"]);
-        fs::write(sor.work().join("note.txt"), "unstaged\n").unwrap();
-        ok(probe.command(&sor, &["save", "-m", "after staging"]));
+        fs::write(ord.work().join("note.txt"), "staged\n").unwrap();
+        git_ok(&ord, &["add", "note.txt"]);
+        fs::write(ord.work().join("note.txt"), "unstaged\n").unwrap();
+        ok(probe.command(&ord, &["save", "-m", "after staging"]));
         let starts = probe.starts();
         assert!(
             starts.lines().any(|verb| verb == "write-tree"),
             "the mutated index did not refresh the staged-tree capture: {starts}"
         );
-        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         assert_eq!(
             index
@@ -663,44 +657,44 @@ mod tests {
 
     #[test]
     fn packed_mapped_commits_still_resolve_without_being_rehydrated() {
-        let sor = Sor::new("export-packed-mapped-commit");
-        ok(sor_command(&sor, &["init"]));
-        save(&sor, "first\n");
-        let first = git_text(&sor, &["rev-parse", "HEAD"]);
-        git_ok(&sor, &["gc", "--prune=now"]);
+        let ord = OrdHarness::new("export-packed-mapped-commit");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "first\n");
+        let first = git_text(&ord, &["rev-parse", "HEAD"]);
+        git_ok(&ord, &["gc", "--prune=now"]);
         assert!(
-            !loose_object_exists(&sor, &first),
+            !loose_object_exists(&ord, &first),
             "git gc left the first commit loose"
         );
 
-        save(&sor, "second\n");
-        let second = git_text(&sor, &["rev-parse", "HEAD"]);
-        assert_eq!(git_text(&sor, &["rev-parse", "HEAD^"]), first);
+        save(&ord, "second\n");
+        let second = git_text(&ord, &["rev-parse", "HEAD"]);
+        assert_eq!(git_text(&ord, &["rev-parse", "HEAD^"]), first);
         assert!(
-            !loose_object_exists(&sor, &first),
+            !loose_object_exists(&ord, &first),
             "the packed parent commit was unnecessarily rehydrated"
         );
-        assert!(loose_object_exists(&sor, &second));
-        git_ok(&sor, &["fsck", "--strict"]);
+        assert!(loose_object_exists(&ord, &second));
+        git_ok(&ord, &["fsck", "--strict"]);
     }
 
     #[test]
     fn no_change_on_the_files_ref_store_starts_no_git_child() {
-        let sor = Sor::new("export-no-change");
-        init_git(&sor, "false");
-        let probe = GitProbe::new(&sor);
-        ok(probe.command(&sor, &["init"]));
-        fs::write(sor.work().join("note.txt"), "packed tip\n").unwrap();
-        ok(probe.command(&sor, &["save", "-m", "packed tip"]));
+        let ord = OrdHarness::new("export-no-change");
+        init_git(&ord, "false");
+        let probe = GitProbe::new(&ord);
+        ok(probe.command(&ord, &["init"]));
+        fs::write(ord.work().join("note.txt"), "packed tip\n").unwrap();
+        ok(probe.command(&ord, &["save", "-m", "packed tip"]));
         assert!(probe.starts().lines().any(|verb| verb == "update-ref"));
-        git_ok(&sor, &["pack-refs", "--all"]);
-        assert!(sor.work().join(".git/packed-refs").is_file());
-        assert!(!sor.work().join(".git/refs/heads/main").exists());
-        let oplog = sor.work().join(".sor/oplog");
+        git_ok(&ord, &["pack-refs", "--all"]);
+        assert!(ord.work().join(".git/packed-refs").is_file());
+        assert!(!ord.work().join(".git/refs/heads/main").exists());
+        let oplog = ord.work().join(".sor/oplog");
         let before = fs::read(&oplog).unwrap();
         probe.clear();
 
-        ok(probe.command(&sor, &["status"]));
+        ok(probe.command(&ord, &["status"]));
         assert_eq!(
             probe.starts(),
             "",

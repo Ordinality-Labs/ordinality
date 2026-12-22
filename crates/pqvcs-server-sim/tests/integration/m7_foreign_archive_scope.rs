@@ -20,24 +20,26 @@ use pqvcs_server_core::hosted_scope::{
 };
 use pqvcs_server_sim::{SimArchiveCounts, SimArchiveStore};
 
-use crate::m6_export::{produce_real_proof, ProducedProof};
+use crate::common::m6_signed_proof::{
+    scope_from_proof, signed_agent_proof_for_scope, SignedM6Proof, POSITIVE_PROOF,
+};
 
-fn real_proof() -> &'static ProducedProof {
-    static PROOF: LazyLock<ProducedProof> = LazyLock::new(produce_real_proof);
+const FIXTURE_RETENTION_MS: u64 = 1_209_600_000;
+
+fn signed_proof() -> &'static SignedM6Proof {
+    static PROOF: LazyLock<SignedM6Proof> = LazyLock::new(|| {
+        let alpha = scope_from_proof([1; 16], POSITIVE_PROOF);
+        signed_agent_proof_for_scope(&alpha, 1_000, FIXTURE_RETENTION_MS + 10_000_000)
+    });
     &PROOF
 }
 
 fn positive_proof_bytes() -> &'static [u8] {
-    &real_proof().proof_bytes
+    &signed_proof().proof_bytes
 }
 
 fn closure_objects() -> Vec<ArchiveObjectInput> {
-    real_proof()
-        .objects
-        .iter()
-        .filter(|object| object.in_declared_closure)
-        .cloned()
-        .collect()
+    signed_proof().closure_objects.clone()
 }
 
 const CLIENT_A1: [u8; 16] = [11; 16];
@@ -89,12 +91,7 @@ fn flip_id(mut id: [u8; 16]) -> [u8; 16] {
 }
 
 fn beta_scope() -> HostedScope {
-    let mut scope = proof_scope([3; 16]);
-    scope.repository.repository_id = flip_id(scope.repository.repository_id);
-    scope.authority_journal_id = flip_id(scope.authority_journal_id);
-    scope.target_log_id = flip_id(scope.target_log_id);
-    scope.target = b"refs/heads/beta".to_vec();
-    scope
+    crate::common::hosted::beta_scope(crate::common::m6_signed_proof::POSITIVE_PROOF)
 }
 
 fn preview(scope: &HostedScope) -> EnrollmentPreview {
@@ -172,7 +169,7 @@ fn service_with_scope(
     let mut scopes = HostedScopeService::new();
     let caller = enroll_scope(&mut scopes, scope, "scope-enroll", principal);
     scopes
-        .set_proof_trust_anchors(scope, real_proof().trust_anchors.clone())
+        .set_proof_trust_anchors(scope, signed_proof().trust_anchors.clone())
         .expect("enroll proof trust anchors");
     (scopes, caller)
 }
@@ -224,7 +221,14 @@ fn m7_foreign_archive_beta_copy_denies_before_intake_effects() {
     assert_eq!(outcome.token(), "host-deny-scope");
     assert_no_intake_effects(&archive, &store, &beta);
     assert_eq!(
-        archive.read_proof_set(b1, &beta, sha384(positive_proof_bytes()), NOW_MS, &scopes),
+        archive.read_proof_set(
+            b1,
+            &beta,
+            sha384(positive_proof_bytes()),
+            NOW_MS,
+            &scopes,
+            &mut store
+        ),
         HostOutcome::Incomplete
     );
 }

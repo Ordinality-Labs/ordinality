@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aws_lc_rs::digest::{digest, SHA384};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 use pqvcs_hosted_net::tls::{
@@ -23,7 +22,8 @@ use pqvcs_hosted_service::admission::{
     ControlCredential, FixtureControlDomain, ScopedServiceAdmission, SignedRevisionInputs,
 };
 use pqvcs_hosted_service::ingress::{
-    route_operation, DynamicIngressContext, EncryptedIntakeListener, IdentityBoundNonceGuard,
+    route_operation, with_control_plane_scope_admission, ControlPlaneAdmissionContext,
+    DynamicIngressContext, EncryptedIntakeListener, IdentityBoundNonceGuard,
     IngressContextProvider, IngressError, IngressEvaluationSnapshot, IngressEvaluationView,
     PayloadScopeError, PayloadScopeExtractor, ProductionDispatcher, DENY_SCOPE_OUTCOME,
 };
@@ -33,31 +33,31 @@ use pqvcs_hosted_store::transaction::{
     ImmutableWriteReceipt, OperationIntent, OperationRequest, TransactionCoordinator,
     TransactionCoverage, TransactionDisposition, TransactionFailure,
 };
-use pqvcs_hosted_store::{HostedStateStore, PendingResolution, StateCommit, StateSnapshot};
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    RetentionTerms, TransferChoices, TransferKind,
-};
-use pqvcs_server_core::hosted_scope::{
+use pqvcs_server_error::StorageFailure;
+use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_scope::{
     HostOutcome, HostedOperation, HostedRequestId, HostedScopeService,
 };
-use pqvcs_server_core::hosted_terms::{
+use pqvcs_server_ops::hosted_terms::{
     ExternalApprovalV1, ExternalTermsV1, G1Signature, G2Disposition, RolloutAuthority,
     TenantConsent,
 };
-use pqvcs_server_core::storage::{FenceToken, StoragePath};
-use pqvcs_server_core::time::TimeIntervalMs;
+use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_wire::hosted_enrollment::{
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
+    RetentionTerms, TransferChoices, TransferKind,
+};
+
+#[path = "support/real_proof.rs"]
+mod real_proof;
+#[path = "support/test_store.rs"]
+mod test_store;
+
+use test_store::TestStore;
 
 const BUILD: [u8; 48] = [0xBB; 48];
 const TENANT: [u8; 16] = [0xAA; 16];
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let d = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(d.as_ref());
-    out
-}
 
 fn principal_id(identity: &str) -> [u8; 16] {
     let mut preimage = b"pqvcs/hosted-principal/v1\0".to_vec();
@@ -503,23 +503,18 @@ impl FencedTransactionStore for MemTxStore {
     }
     fn write_no_replace(
         &mut self,
-        _path: &StoragePath,
+        path: &StoragePath,
         bytes: &[u8],
     ) -> Result<ImmutableWriteReceipt, StorageFailure> {
-        Ok(ImmutableWriteReceipt {
-            digest: sha384(bytes),
-            generation: 1,
-            fence: FenceToken::new(1),
-            existed: false,
-        })
+        test_store::stub_write_no_replace(path, bytes)
     }
     fn delete_no_replace(
         &mut self,
-        _path: &StoragePath,
-        _generation: u64,
-        _fence: FenceToken,
+        path: &StoragePath,
+        generation: u64,
+        fence: FenceToken,
     ) -> Result<(), StorageFailure> {
-        Ok(())
+        test_store::stub_delete_no_replace(path, generation, fence)
     }
     fn commit_operation(
         &mut self,
@@ -580,6 +575,8 @@ fn m8_ingress_fenced_store_exact_retry_conflict_and_coverage() {
             audit: b"audit-v1".to_vec(),
             outbox: Vec::new(),
             quota: Vec::new(),
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         },
     };
     let first = coord.execute(make_req([0x11; 48])).unwrap();
@@ -870,183 +867,8 @@ fn m8_ingress_tls13_end_to_end_dispatch() {
     assert_eq!(c_rec[0].failure_phase, None);
 }
 
-type PendingEntry = ([u8; 48], Option<Vec<u8>>);
-
-#[derive(Default)]
-struct MemHostedStateStore {
-    snapshots: BTreeMap<Vec<u8>, StateSnapshot>,
-    journals: BTreeMap<Vec<u8>, Vec<pqvcs_hosted_store::JournalEntry>>,
-    pending: BTreeMap<(Vec<u8>, Vec<u8>), PendingEntry>,
-}
-
-impl HostedStateStore for MemHostedStateStore {
-    fn load(&mut self, subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
-        Ok(self.snapshots.get(subject).cloned())
-    }
-
-    fn commit(
-        &mut self,
-        subject: &[u8],
-        expected_revision: u64,
-        expected_fence: FenceToken,
-        next_fence: FenceToken,
-        state: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
-    ) -> Result<StateCommit, StorageFailure> {
-        let current = self.snapshots.get(subject);
-        let actual_revision = current.map_or(0, |s| s.revision);
-        let actual_fence = current.map_or(0, |s| s.fence.get());
-        if actual_revision != expected_revision {
-            return Err(StorageFailure::GenerationMismatch {
-                expected: expected_revision,
-                actual: actual_revision,
-            });
-        }
-        if actual_fence != expected_fence.get() {
-            return Err(StorageFailure::FenceMismatch {
-                expected: expected_fence.get(),
-                actual: actual_fence,
-            });
-        }
-        let revision = expected_revision + 1;
-        self.snapshots.insert(
-            subject.to_vec(),
-            StateSnapshot {
-                bytes: state.to_vec(),
-                revision,
-                fence: next_fence,
-            },
-        );
-        Ok(StateCommit {
-            revision,
-            fence: next_fence,
-        })
-    }
-
-    fn load_journal(
-        &mut self,
-        subject: &[u8],
-    ) -> Result<Option<pqvcs_hosted_store::JournalSnapshot>, StorageFailure> {
-        Ok(self
-            .snapshots
-            .get(subject)
-            .cloned()
-            .map(|head| pqvcs_hosted_store::JournalSnapshot {
-                head,
-                entries: self.journals.get(subject).cloned().unwrap_or_default(),
-            }))
-    }
-
-    fn append_journal(
-        &mut self,
-        subject: &[u8],
-        expected_revision: u64,
-        expected_fence: FenceToken,
-        next_fence: FenceToken,
-        head: &[u8],
-        event: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
-    ) -> Result<StateCommit, StorageFailure> {
-        let current = self.snapshots.get(subject);
-        let actual_revision = current.map_or(0, |s| s.revision);
-        let actual_fence = current.map_or(0, |s| s.fence.get());
-        if actual_revision != expected_revision {
-            return Err(StorageFailure::GenerationMismatch {
-                expected: expected_revision,
-                actual: actual_revision,
-            });
-        }
-        if actual_fence != expected_fence.get() {
-            return Err(StorageFailure::FenceMismatch {
-                expected: expected_fence.get(),
-                actual: actual_fence,
-            });
-        }
-        let revision = expected_revision + 1;
-        self.snapshots.insert(
-            subject.to_vec(),
-            StateSnapshot {
-                bytes: head.to_vec(),
-                revision,
-                fence: next_fence,
-            },
-        );
-        self.journals
-            .entry(subject.to_vec())
-            .or_default()
-            .push(pqvcs_hosted_store::JournalEntry {
-                sequence: revision,
-                payload: event.to_vec(),
-            });
-        Ok(StateCommit {
-            revision,
-            fence: next_fence,
-        })
-    }
-
-    fn reserve_pending(
-        &mut self,
-        operation: &[u8],
-        request_id: &[u8],
-        _subject: &[u8],
-        request_digest: [u8; 48],
-    ) -> Result<(), StorageFailure> {
-        let key = (operation.to_vec(), request_id.to_vec());
-        if let Some((existing, _)) = self.pending.get(&key) {
-            return if *existing == request_digest {
-                Ok(())
-            } else {
-                Err(StorageFailure::AlreadyExists)
-            };
-        }
-        self.pending.insert(key, (request_digest, None));
-        Ok(())
-    }
-
-    fn complete_pending(
-        &mut self,
-        operation: &[u8],
-        request_id: &[u8],
-        request_digest: [u8; 48],
-        result: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
-    ) -> Result<(), StorageFailure> {
-        let key = (operation.to_vec(), request_id.to_vec());
-        let Some((existing, _)) = self.pending.get(&key) else {
-            return Err(StorageFailure::NotFound);
-        };
-        if *existing != request_digest {
-            return Err(StorageFailure::Corrupted);
-        }
-        self.pending
-            .insert(key, (request_digest, Some(result.to_vec())));
-        Ok(())
-    }
-
-    fn resolve(
-        &mut self,
-        operation: &[u8],
-        request_id: &[u8],
-    ) -> Result<PendingResolution, StorageFailure> {
-        let key = (operation.to_vec(), request_id.to_vec());
-        match self.pending.get(&key) {
-            None => Ok(PendingResolution::Absent),
-            Some((digest, None)) => Ok(PendingResolution::Pending {
-                request_digest: *digest,
-            }),
-            Some((digest, Some(result))) => Ok(PendingResolution::Completed {
-                request_digest: *digest,
-                result: result.clone(),
-            }),
-        }
-    }
-}
-
 struct BorrowedControlPlaneProvider {
-    service: Arc<ControlPlaneService<MemHostedStateStore>>,
+    service: Arc<ControlPlaneService<TestStore>>,
     credential: ControlCredential,
     tenant_id: [u8; 16],
     terms_revision: u64,
@@ -1070,30 +892,17 @@ impl IngressContextProvider for BorrowedControlPlaneProvider {
         wire_scope: &WireScope,
         f: impl FnOnce(&IngressEvaluationView<'_>) -> Result<R, IngressError>,
     ) -> Result<R, IngressError> {
-        self.service
-            .with_admission_scope(wire_scope, |scope_service, replayed_core| {
-                let core_scope = match (self.configured_scopes.get(wire_scope), replayed_core) {
-                    (Some(configured), Some(replayed)) if configured != replayed => {
-                        return Err(IngressError::InternalError);
-                    }
-                    (Some(configured), _) => configured,
-                    (None, Some(replayed)) => replayed,
-                    (None, None) => return Err(IngressError::UnknownScope),
-                };
-                let view = IngressEvaluationView {
-                    scope_service,
-                    core_scope,
-                    credential: self.credential,
-                    tenant_id: self.tenant_id,
-                    terms_revision: self.terms_revision,
-                    terms_digest: Some(self.terms_digest),
-                    build_digest: self.build_digest,
-                    trusted_time: Some(self.trusted_time),
-                    revoked_signer_keys: &self.revoked_signer_keys,
-                };
-                f(&view)
-            })
-            .map_err(|_| IngressError::InternalError)?
+        let ctx = ControlPlaneAdmissionContext {
+            configured_scopes: &self.configured_scopes,
+            credential: self.credential,
+            tenant_id: self.tenant_id,
+            terms_revision: self.terms_revision,
+            terms_digest: Some(self.terms_digest),
+            build_digest: self.build_digest,
+            trusted_time: Some(self.trusted_time),
+            revoked_signer_keys: &self.revoked_signer_keys,
+        };
+        with_control_plane_scope_admission(&self.service, &ctx, wire_scope, f)
     }
 }
 
@@ -1101,8 +910,8 @@ fn enroll_control_plane(
     cs: &HostedScope,
     client_identity: &str,
     grants: BTreeSet<HostedGrant>,
-) -> Arc<ControlPlaneService<MemHostedStateStore>> {
-    let service = Arc::new(ControlPlaneService::open(MemHostedStateStore::default()).unwrap());
+) -> Arc<ControlPlaneService<TestStore>> {
+    let service = Arc::new(ControlPlaneService::open(TestStore::default()).unwrap());
     let preview = EnrollmentPreview::new(
         cs.clone(),
         [7; 48],

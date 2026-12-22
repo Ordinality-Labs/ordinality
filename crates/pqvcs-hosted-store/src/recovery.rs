@@ -6,7 +6,7 @@
 
 use std::{error::Error, fmt};
 
-use pqvcs_server_core::error::StorageFailure;
+use pqvcs_server_error::StorageFailure;
 
 use crate::pool::{DurableTx, PooledClient};
 use crate::{sha384, PgHostedStore, CORRUPT, MAX_ID_BYTES, MAX_RECORD_BYTES};
@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.recovery_journal (
  scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), sequence BIGINT NOT NULL CHECK(sequence>0),
  entry_hash BYTEA NOT NULL CHECK(octet_length(entry_hash)=48), entry BYTEA NOT NULL CHECK(octet_length(entry)>0),
  custody_receipt BYTEA NOT NULL CHECK(octet_length(custody_receipt)>0), PRIMARY KEY(scope_key,sequence));
+CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.recovery_journal_digests (
+ scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48),
+ coverage_digest BYTEA NOT NULL CHECK(octet_length(coverage_digest)=48),
+ sequence BIGINT NOT NULL CHECK(sequence>0), PRIMARY KEY(scope_key,coverage_digest));
+CREATE INDEX IF NOT EXISTS recovery_journal_digests_scope_sequence_idx
+ ON pqvcs_hosted_store.recovery_journal_digests (scope_key,sequence);
 CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.recovery_snapshots (
  scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), snapshot_id BYTEA NOT NULL CHECK(octet_length(snapshot_id)=48),
  sequence BIGINT NOT NULL CHECK(sequence>=0), key_version BIGINT NOT NULL CHECK(key_version>0),
@@ -645,6 +651,15 @@ pub trait IndependentRecoveryCustodian {
     fn safety_floors(&self, scope: &[u8; 48]) -> Result<SignedSafetyFloors, RecoveryError>;
 }
 
+/// Point-lookup result against the durable recovery journal commit digest index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RecoveryJournalDigestLookup {
+    /// Indexed journal sequence matching the queried coverage digest, if any.
+    pub matched_sequence: Option<u64>,
+    /// Lowest journal sequence currently indexed for this scope, if any.
+    pub lowest_indexed_sequence: Option<u64>,
+}
+
 /// Durable local persistence surface for recovery artifacts and quarantine state.
 /// The checked state remains quarantined; this trait has no traffic-enable method.
 pub trait RecoveryStore {
@@ -656,6 +671,35 @@ pub trait RecoveryStore {
         entry: &SealedJournalEntry,
         receipt: &CustodyReceipt,
     ) -> Result<RecoveryJournalHead, StorageFailure>;
+    /// Appends one contiguous record and durably indexes its commit coverage
+    /// digest in the same atomic transaction.
+    fn append_recovery_journal_with_digest(
+        &mut self,
+        entry: &SealedJournalEntry,
+        receipt: &CustodyReceipt,
+        coverage_digest: &[u8; 48],
+    ) -> Result<RecoveryJournalHead, StorageFailure> {
+        let _ = coverage_digest;
+        self.append_recovery_journal(entry, receipt)
+    }
+    /// Looks up a commit coverage digest in this scope's durable digest index,
+    /// returning any matched sequence together with the lowest indexed sequence.
+    fn lookup_recovery_journal_digest(
+        &mut self,
+        coverage_digest: &[u8; 48],
+    ) -> Result<RecoveryJournalDigestLookup, StorageFailure> {
+        let _ = coverage_digest;
+        Ok(RecoveryJournalDigestLookup::default())
+    }
+    /// Backfills `(coverage_digest, sequence)` mappings discovered while
+    /// scanning pre-existing unindexed legacy journal entries.
+    fn record_recovery_journal_digests(
+        &mut self,
+        entries: &[([u8; 48], u64)],
+    ) -> Result<(), StorageFailure> {
+        let _ = entries;
+        Ok(())
+    }
     /// Stores an encrypted snapshot whose sequence and hash match the local journal head.
     fn store_recovery_snapshot(
         &mut self,
@@ -1501,16 +1545,12 @@ fn read_recovery_journal_on(
     Ok(entries)
 }
 
-impl RecoveryStore for PgHostedStore {
-    fn recovery_journal_head(&mut self) -> Result<RecoveryJournalHead, StorageFailure> {
-        let mut fresh = self.checkout()?;
-        read_recovery_head_on(&mut fresh, &self.scope_key)
-    }
-
-    fn append_recovery_journal(
+impl PgHostedStore {
+    fn append_recovery_journal_inner(
         &mut self,
         entry: &SealedJournalEntry,
         receipt: &CustodyReceipt,
+        coverage_digest: Option<&[u8; 48]>,
     ) -> Result<RecoveryJournalHead, StorageFailure> {
         validate_entry(&self.scope_key, entry)?;
         validate_receipt(receipt)?;
@@ -1532,6 +1572,13 @@ impl RecoveryStore for PgHostedStore {
                 .as_ref()
                 == Some(entry);
             if entry.sequence == head.sequence && exact {
+                if let Some(digest) = coverage_digest {
+                    tx.execute(
+                        "INSERT INTO pqvcs_hosted_store.recovery_journal_digests(scope_key,coverage_digest,sequence) \
+                         VALUES($1,$2,$3) ON CONFLICT(scope_key,coverage_digest) DO NOTHING",
+                        &[&&self.scope_key[..], &&digest[..], &sequence_i64],
+                    )?;
+                }
                 tx.commit()?;
                 return Ok(head);
             }
@@ -1557,6 +1604,13 @@ impl RecoveryStore for PgHostedStore {
         if changed != 1 {
             return Err(CORRUPT);
         }
+        if let Some(digest) = coverage_digest {
+            tx.execute(
+                "INSERT INTO pqvcs_hosted_store.recovery_journal_digests(scope_key,coverage_digest,sequence) \
+                 VALUES($1,$2,$3) ON CONFLICT(scope_key,coverage_digest) DO NOTHING",
+                &[&&self.scope_key[..], &&digest[..], &sequence_i64],
+            )?;
+        }
         tx.commit()?;
         let (_held, mut fresh) = self.checkout_verification(client)?;
         let stored =
@@ -1569,6 +1623,85 @@ impl RecoveryStore for PgHostedStore {
             return Err(CORRUPT);
         }
         Ok(new_head)
+    }
+}
+
+impl RecoveryStore for PgHostedStore {
+    fn recovery_journal_head(&mut self) -> Result<RecoveryJournalHead, StorageFailure> {
+        let mut fresh = self.checkout()?;
+        read_recovery_head_on(&mut fresh, &self.scope_key)
+    }
+
+    fn append_recovery_journal(
+        &mut self,
+        entry: &SealedJournalEntry,
+        receipt: &CustodyReceipt,
+    ) -> Result<RecoveryJournalHead, StorageFailure> {
+        self.append_recovery_journal_inner(entry, receipt, None)
+    }
+
+    fn append_recovery_journal_with_digest(
+        &mut self,
+        entry: &SealedJournalEntry,
+        receipt: &CustodyReceipt,
+        coverage_digest: &[u8; 48],
+    ) -> Result<RecoveryJournalHead, StorageFailure> {
+        self.append_recovery_journal_inner(entry, receipt, Some(coverage_digest))
+    }
+
+    fn lookup_recovery_journal_digest(
+        &mut self,
+        coverage_digest: &[u8; 48],
+    ) -> Result<RecoveryJournalDigestLookup, StorageFailure> {
+        let mut fresh = self.checkout()?;
+        let row = fresh.query_one(
+            "SELECT \
+             (SELECT sequence FROM pqvcs_hosted_store.recovery_journal_digests WHERE scope_key=$1 AND coverage_digest=$2), \
+             (SELECT MIN(sequence) FROM pqvcs_hosted_store.recovery_journal_digests WHERE scope_key=$1)",
+            &[&&self.scope_key[..], &&coverage_digest[..]],
+        )?;
+        let matched_sequence = row.get::<_, Option<i64>>(0).map(u64_exact).transpose()?;
+        let lowest_indexed_sequence = row.get::<_, Option<i64>>(1).map(u64_exact).transpose()?;
+        if matched_sequence == Some(0) || lowest_indexed_sequence == Some(0) {
+            return Err(CORRUPT);
+        }
+        Ok(RecoveryJournalDigestLookup {
+            matched_sequence,
+            lowest_indexed_sequence,
+        })
+    }
+
+    fn record_recovery_journal_digests(
+        &mut self,
+        entries: &[([u8; 48], u64)],
+    ) -> Result<(), StorageFailure> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        if entries.len() > MAX_RECOVERY_JOURNAL_ENTRIES {
+            return Err(StorageFailure::BoundsExceeded);
+        }
+        let mut digests = Vec::with_capacity(entries.len());
+        let mut sequences = Vec::with_capacity(entries.len());
+        for (digest, sequence) in entries {
+            if *sequence == 0 {
+                return Err(StorageFailure::BoundsExceeded);
+            }
+            digests.push(digest.as_slice());
+            sequences.push(i64_exact(*sequence)?);
+        }
+        let mut client = self.checkout()?;
+        let mut tx = client.begin_durable(self.config.statement_timeout)?;
+        lock_scope(&mut tx, &self.scope_key)?;
+        tx.execute(
+            "INSERT INTO pqvcs_hosted_store.recovery_journal_digests(scope_key,coverage_digest,sequence) \
+             SELECT $1,u.coverage_digest,u.sequence \
+             FROM unnest($2::bytea[],$3::bigint[]) AS u(coverage_digest,sequence) \
+             ON CONFLICT(scope_key,coverage_digest) DO NOTHING",
+            &[&&self.scope_key[..], &digests, &sequences],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn store_recovery_snapshot(
@@ -2777,6 +2910,9 @@ mod tests {
     #[test]
     fn recovery_schema_contains_partitioned_backup_and_quarantine_tables() {
         assert!(RECOVERY_SCHEMA_SQL.contains("recovery_journal"));
+        assert!(RECOVERY_SCHEMA_SQL.contains("recovery_journal_digests"));
+        assert!(RECOVERY_SCHEMA_SQL.contains("PRIMARY KEY(scope_key,coverage_digest)"));
+        assert!(RECOVERY_SCHEMA_SQL.contains("recovery_journal_digests_scope_sequence_idx"));
         assert!(RECOVERY_SCHEMA_SQL.contains("recovery_snapshots"));
         assert!(RECOVERY_SCHEMA_SQL.contains("recovery_keys"));
         assert!(RECOVERY_SCHEMA_SQL.contains("recovery_restores"));

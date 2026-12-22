@@ -3,7 +3,8 @@ use std::env;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::tls::{
@@ -11,8 +12,9 @@ use pqvcs_hosted_net::tls::{
     TlsPhase, TlsTrust, TLS13_PROTOCOL,
 };
 use pqvcs_hosted_net::{
-    CancellationToken, Deadline, HostedRequest, HostedScope as WireScope, HostedTransport,
-    OperatorTransport, PeerCredential, PeerRole,
+    CancellationToken, Deadline, HostedRequest, HostedResponse, HostedScope as WireScope,
+    HostedTransport, OperatorTransport, PeerCredential, PeerRole, TransportError, MAX_FRAME_BYTES,
+    MAX_PAYLOAD_BYTES,
 };
 use pqvcs_hosted_service::daemon_backup::{
     encode_key_field as backup_encode_key_field, encode_request as backup_encode_request,
@@ -21,10 +23,18 @@ use pqvcs_hosted_service::daemon_backup::{
 use pqvcs_hosted_service::daemon_telemetry::{
     encode_request as telemetry_encode_request, ACTION_READ_STATUS,
 };
-use pqvcs_hosted_store::transaction::FencedTransactionStore;
+use pqvcs_hosted_service::ingress::canonical_scope_digest;
+use pqvcs_hosted_store::transaction::{
+    FencedCommitReceipt, FencedTransactionStore, TransactionCoverage,
+};
 use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
-use pqvcs_server_core::hosted_enrollment::HostedScope as CoreScope;
-use serde_json::{Map, Value};
+use pqvcs_server_error::StorageFailure;
+use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
+use serde_json::{json, Map, Value};
+
+use super::unsupported;
+
+pub(crate) const BACKUP_CUSTODY_LOGICAL_ID: &str = "BACKUP-CUSTODY-01";
 
 pub(crate) fn sha384(bytes: &[u8]) -> [u8; 48] {
     let digest = digest(&SHA384, bytes);
@@ -366,6 +376,55 @@ pub(crate) fn tls_trust(
     })
 }
 
+const MAX_CACHED_TLS_CLIENTS: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct TlsClientCacheKey {
+    endpoint: SocketAddr,
+    binding_id: String,
+    logical_id: String,
+    role: u8,
+    identity: String,
+    service_identity: String,
+    secret_file: PathBuf,
+    certificate_chain_der: Vec<PathBuf>,
+    private_key_pkcs8_der: PathBuf,
+    root_certificates_der: Vec<PathBuf>,
+    service_leaf_digests: BTreeSet<[u8; 48]>,
+    revoked_leaf_digests: BTreeSet<[u8; 48]>,
+}
+
+impl TlsClientCacheKey {
+    fn from_bindings(
+        binding: &TlsClientBinding,
+        endpoint: SocketAddr,
+        server_binding: &TlsClientBinding,
+    ) -> Self {
+        Self {
+            endpoint,
+            binding_id: binding.binding_id.clone(),
+            logical_id: binding.logical_id.clone(),
+            role: match binding.role {
+                PeerRole::Client => 0,
+                PeerRole::Operator => 1,
+            },
+            identity: binding.identity.clone(),
+            service_identity: server_binding.service_identity.clone(),
+            secret_file: binding.secret_file.clone(),
+            certificate_chain_der: binding.certificate_chain_der.clone(),
+            private_key_pkcs8_der: binding.private_key_pkcs8_der.clone(),
+            root_certificates_der: binding.root_certificates_der.clone(),
+            service_leaf_digests: server_binding.service_leaf_digests.clone(),
+            revoked_leaf_digests: binding.revoked_leaf_digests.clone(),
+        }
+    }
+}
+
+fn tls_client_cache() -> &'static Mutex<BTreeMap<TlsClientCacheKey, TlsClient>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<TlsClientCacheKey, TlsClient>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
 pub(crate) fn tls_client(
     binding: &TlsClientBinding,
     endpoint: SocketAddr,
@@ -380,6 +439,16 @@ pub(crate) fn tls_client_for_server(
     server_binding: &TlsClientBinding,
     wrong_service_pin: bool,
 ) -> Result<TlsClient, String> {
+    let cacheable = !wrong_service_pin && !binding.negative_control;
+    let cache_key =
+        cacheable.then(|| TlsClientCacheKey::from_bindings(binding, endpoint, server_binding));
+    if let Some(key) = &cache_key {
+        if let Ok(cache) = tls_client_cache().lock() {
+            if let Some(cached) = cache.get(key) {
+                return Ok(cached.with_fresh_observations());
+            }
+        }
+    }
     let secret = read_runtime_file(&binding.secret_file, true, "secretFile")?;
     if secret.len() < 32 || secret.len() > 256 {
         return error(
@@ -393,14 +462,23 @@ pub(crate) fn tls_client_for_server(
     };
     let material = load_tls_material(binding)?;
     let trust = tls_trust(binding, server_binding, wrong_service_pin)?;
-    TlsClient::new(
+    let client = TlsClient::new(
         endpoint,
         credential,
         &material,
         trust,
         &server_binding.service_identity,
     )
-    .map_err(|error| format!("ERR_M8_ADAPTER_PREREQUISITE: TLS client pin invalid: {error}"))
+    .map_err(|error| format!("ERR_M8_ADAPTER_PREREQUISITE: TLS client pin invalid: {error}"))?;
+    if let Some(key) = cache_key {
+        if let Ok(mut cache) = tls_client_cache().lock() {
+            if cache.len() >= MAX_CACHED_TLS_CLIENTS {
+                cache.clear();
+            }
+            cache.insert(key, client.clone());
+        }
+    }
+    Ok(client.with_fresh_observations())
 }
 
 pub(crate) fn endpoint_record_fact(logical_id: &str, record: &EndpointRecord) -> String {
@@ -729,4 +807,571 @@ pub(crate) fn topology_refs(case: &Value) -> Result<Vec<String>, String> {
             })
         })
         .collect()
+}
+
+pub(crate) struct AllowCoverage;
+
+impl TransactionCoverage for AllowCoverage {
+    fn covers_commit(&mut self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
+        Ok(true)
+    }
+}
+
+pub(crate) struct LiveTopologyObservation {
+    pub(crate) before_pg: PostgresObservation,
+    pub(crate) channels: Vec<ChannelObservation>,
+    pub(crate) after_pg: PostgresObservation,
+}
+
+pub(crate) fn require_live_runtime(runtime: &RuntimeConfig, suite: &str) -> Result<(), String> {
+    if runtime.postgres.is_none()
+        || runtime.scope.is_none()
+        || runtime.core_scope.is_none()
+        || runtime.client_bindings.is_empty()
+    {
+        return error(
+            "ERR_M8_ADAPTER_PREREQUISITE",
+            format!(
+                "live {suite} execution requires postgres, hosted scope, core scope, and TLS client bindings"
+            ),
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_distinct_endpoint_identities(
+    request: &Value,
+    refs: &[String],
+) -> Result<(), String> {
+    let mut endpoint_identities = BTreeSet::new();
+    for logical in refs {
+        if !endpoint_identities.insert(profile_identity_digest(request, logical)?) {
+            return error(
+                "ERR_M8_ADAPTER_CASE",
+                "endpoint identities are not distinct across the pinned topology",
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_required_topology_refs(
+    refs: &[String],
+    suite: &str,
+    required_refs: &[&str],
+) -> Result<(), String> {
+    for required in required_refs {
+        if !refs.iter().any(|logical| logical == required) {
+            return error(
+                "ERR_M8_ADAPTER_CASE",
+                format!("{suite} case is missing required topology ref {required}"),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_backup_custody_separation(
+    request: &Value,
+    refs: &[String],
+    suite: &str,
+) -> Result<(), String> {
+    if !refs
+        .iter()
+        .any(|logical| logical == BACKUP_CUSTODY_LOGICAL_ID)
+    {
+        return error(
+            "ERR_M8_ADAPTER_CASE",
+            format!("{suite} case must include BACKUP-CUSTODY-01 in topologyRefs"),
+        );
+    }
+    validate_distinct_endpoint_identities(request, refs)?;
+    let custody_digest = profile_identity_digest(request, BACKUP_CUSTODY_LOGICAL_ID)?;
+    for logical in refs {
+        if logical == BACKUP_CUSTODY_LOGICAL_ID {
+            continue;
+        }
+        if profile_identity_digest(request, logical)? == custody_digest {
+            return error(
+                "ERR_M8_ADAPTER_CASE",
+                format!(
+                    "{BACKUP_CUSTODY_LOGICAL_ID} endpoint identity is not separate from {logical}"
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn find_binding<'a>(
+    runtime: &'a RuntimeConfig,
+    logical_id: &str,
+) -> Result<&'a TlsClientBinding, String> {
+    runtime
+        .client_bindings
+        .iter()
+        .find(|binding| binding.logical_id == logical_id && !binding.negative_control)
+        .ok_or_else(|| {
+            format!("ERR_M8_ADAPTER_PREREQUISITE: no pinned client TLS binding for {logical_id}")
+        })
+}
+
+pub(crate) fn probe_topology_channels(
+    runtime: &RuntimeConfig,
+    request: &Value,
+    case_id: &str,
+    refs: &[String],
+    suite: &str,
+) -> Result<Vec<ChannelObservation>, String> {
+    let mut channels = Vec::new();
+    for logical in refs {
+        if logical == "STORE-PG-01" {
+            continue;
+        }
+        let binding = find_binding(runtime, logical)?;
+        channels.push(perform_channel_probe(runtime, request, case_id, binding)?);
+    }
+    if channels.is_empty() {
+        return error(
+            "ERR_M8_ADAPTER_CASE",
+            format!("{suite} case selected no TLS channel"),
+        );
+    }
+    Ok(channels)
+}
+
+pub(crate) fn run_live_probes(
+    case: &Value,
+    request: &Value,
+    runtime: &RuntimeConfig,
+    case_id: &str,
+    suite: &str,
+) -> Result<LiveTopologyObservation, String> {
+    let refs = topology_refs(case)?;
+    validate_distinct_endpoint_identities(request, &refs)?;
+    let before_pg = probe_postgres(runtime, request, case_id, "before")?;
+    let channels = probe_topology_channels(runtime, request, case_id, &refs, suite)?;
+    let after_pg = probe_postgres(runtime, request, case_id, "after")?;
+    Ok(LiveTopologyObservation {
+        before_pg,
+        channels,
+        after_pg,
+    })
+}
+
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(1_700_000_000_000)
+        .max(1)
+}
+
+pub(crate) fn case_scope(
+    runtime: &RuntimeConfig,
+    label: &str,
+) -> Result<(WireScope, [u8; 48]), String> {
+    let base = runtime.scope.as_ref().ok_or_else(|| {
+        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
+    })?;
+    let wire = case_wire_scope(base, label)?;
+    let digest = canonical_scope_digest(&wire);
+    Ok((wire, digest))
+}
+
+pub(crate) fn runtime_core_scope(runtime: &RuntimeConfig) -> Result<CoreScope, String> {
+    runtime.core_scope.clone().ok_or_else(|| {
+        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted store scope".to_owned()
+    })
+}
+
+pub(crate) fn open_pg_store(
+    runtime: &RuntimeConfig,
+    scope: CoreScope,
+) -> Result<PgHostedStore, String> {
+    let postgres = runtime.postgres.as_ref().ok_or_else(|| {
+        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no PostgreSQL connection environment reference"
+            .to_owned()
+    })?;
+    let connection = env::var(&postgres.connection_env).map_err(|_| {
+        format!(
+            "ERR_M8_ADAPTER_PREREQUISITE: PostgreSQL connection env {} is absent",
+            postgres.connection_env
+        )
+    })?;
+    let mut config = StoreConfig::new(connection)
+        .map_err(|_| "ERR_M8_ADAPTER_CONFIG: invalid PostgreSQL store configuration".to_owned())?;
+    if let Some(path) = &postgres.root_certificate_pem {
+        config = config.with_root_certificate_pem(read_runtime_file(
+            path,
+            false,
+            "postgres.rootCertificatePem",
+        )?);
+    }
+    PgHostedStore::new(config, scope)
+        .map_err(|_| "ERR_M8_ADAPTER_CONFIG: invalid PostgreSQL hosted scope".to_owned())
+}
+
+pub(crate) fn foreign_scope_copy(scope: &WireScope) -> Result<WireScope, String> {
+    let mut foreign_team = scope.team;
+    foreign_team[0] ^= 0xff;
+    let target = if scope.target.len() + "-beta-copy".len() <= 256 {
+        format!("{}-beta-copy", scope.target)
+    } else {
+        "m8-beta-copy".to_owned()
+    };
+    WireScope::new(
+        foreign_team,
+        scope.repository,
+        scope.authority_journal,
+        scope.target_log,
+        target,
+    )
+    .map_err(|_| "ERR_M8_ADAPTER_CASE: could not construct foreign scope copy".to_owned())
+}
+
+pub(crate) fn wrong_scope_probe(
+    runtime: &RuntimeConfig,
+    request: &Value,
+    logical_id: &str,
+    request_id: &[u8],
+    error_label: &str,
+    fact_prefix: &str,
+) -> Result<String, String> {
+    let binding = runtime
+        .client_bindings
+        .iter()
+        .find(|binding| binding.logical_id == logical_id && !binding.negative_control)
+        .ok_or_else(|| {
+            format!("ERR_M8_ADAPTER_PREREQUISITE: no client TLS binding for {logical_id}")
+        })?;
+    validate_binding_endpoint_pin(request, binding)?;
+    let endpoint = endpoint_socket(&endpoint_for_logical(request, logical_id)?)?;
+    let scope = runtime.scope.clone().ok_or_else(|| {
+        "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
+    })?;
+    let foreign = foreign_scope_copy(&scope)?;
+    let client = tls_client(binding, endpoint, false)?;
+    let result = client.exchange(
+        HostedRequest {
+            scope: foreign,
+            operation: "policy-fetch".to_owned(),
+            request_id: request_id.to_vec(),
+            expected_revision: 0,
+            payload: Vec::new(),
+        },
+        Deadline::after(Duration::from_secs(3)),
+        &CancellationToken::new(),
+    );
+    let outcome = match result {
+        Ok(response) if response.outcome == "host-deny-scope" => "host-deny-scope",
+        Err(TransportError::ScopeDenied) => "scope-denied",
+        Err(TransportError::AuthenticationFailed) => "authentication-failed",
+        Ok(response) => {
+            return error(
+                "ERR_M8_ADAPTER_CASE",
+                format!("{error_label} unexpectedly returned {}", response.outcome),
+            );
+        }
+        Err(transport_error) => {
+            return error(
+                "ERR_M8_ADAPTER_CASE",
+                format!(
+                    "{error_label} returned unexpected transport error {}",
+                    transport_error.code()
+                ),
+            );
+        }
+    };
+    let fact = format!("{fact_prefix}\0{logical_id}\0{outcome}");
+    Ok(digest_text(fact.as_bytes()))
+}
+
+pub(crate) fn validate_frame_limit_bounds(
+    scope: &WireScope,
+    at_limit_request_id: &[u8],
+    one_over_request_id: &[u8],
+    fact_prefix: &str,
+) -> Result<String, String> {
+    if MAX_FRAME_BYTES != 1_048_576 || MAX_PAYLOAD_BYTES != MAX_FRAME_BYTES - 256 {
+        return error(
+            "ERR_M8_ADAPTER_CASE",
+            "pinned frame or payload limit constant does not match 1 MiB contract",
+        );
+    }
+    let at_limit = HostedRequest {
+        scope: scope.clone(),
+        operation: "policy-fetch".to_owned(),
+        request_id: at_limit_request_id.to_vec(),
+        expected_revision: 0,
+        payload: vec![0u8; MAX_PAYLOAD_BYTES],
+    };
+    let encoded_len = at_limit
+        .encode()
+        .map_err(|err| format!("ERR_M8_ADAPTER_CASE: at-limit frame encode failed: {err}"))?
+        .len();
+    if encoded_len > MAX_FRAME_BYTES {
+        return error(
+            "ERR_M8_ADAPTER_CASE",
+            "at-limit encoded frame exceeded MAX_FRAME_BYTES",
+        );
+    }
+    let one_over = HostedRequest {
+        scope: scope.clone(),
+        operation: "policy-fetch".to_owned(),
+        request_id: one_over_request_id.to_vec(),
+        expected_revision: 0,
+        payload: vec![0u8; MAX_PAYLOAD_BYTES + 1],
+    };
+    if one_over.encode().err() != Some(TransportError::MalformedFrame("request")) {
+        return error(
+            "ERR_M8_ADAPTER_CASE",
+            "one-over-limit payload was not rejected before dispatch",
+        );
+    }
+    let fact = format!(
+        "{fact_prefix}\0max={MAX_FRAME_BYTES}\0payload={MAX_PAYLOAD_BYTES}\0encoded={encoded_len}"
+    );
+    Ok(digest_text(fact.as_bytes()))
+}
+
+pub(crate) fn send_service_action(
+    runtime: &RuntimeConfig,
+    request: &Value,
+    logical_id: &str,
+    wire_scope: &WireScope,
+    request_id: &[u8],
+    operation: &str,
+    payload: Vec<u8>,
+) -> Result<(HostedResponse, String), String> {
+    let binding = find_binding(runtime, logical_id)?;
+    validate_binding_endpoint_pin(request, binding)?;
+    let endpoint = endpoint_socket(&endpoint_for_logical(request, logical_id)?)?;
+    let client = tls_client(binding, endpoint, false)?;
+    let response = client
+        .exchange(
+            HostedRequest {
+                scope: wire_scope.clone(),
+                operation: operation.to_owned(),
+                request_id: request_id.to_vec(),
+                expected_revision: 0,
+                payload,
+            },
+            Deadline::after(Duration::from_secs(5)),
+            &CancellationToken::new(),
+        )
+        .map_err(|err| format!("ERR_M8_ADAPTER_CASE: {logical_id} {operation} failed: {err}"))?;
+    let records = client.observations().records();
+    let (record_digest, _) = validate_positive_endpoint_record(logical_id, &records)?;
+    Ok((response, record_digest))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn send_backup_expect_rejected(
+    runtime: &RuntimeConfig,
+    request: &Value,
+    wire_scope: &WireScope,
+    request_id: &[u8],
+    operation: &str,
+    payload: Vec<u8>,
+    label: &str,
+    fact_prefix: &str,
+) -> Result<String, String> {
+    let binding = find_binding(runtime, BACKUP_CUSTODY_LOGICAL_ID)?;
+    validate_binding_endpoint_pin(request, binding)?;
+    let endpoint = endpoint_socket(&endpoint_for_logical(request, BACKUP_CUSTODY_LOGICAL_ID)?)?;
+    let client = tls_client(binding, endpoint, false)?;
+    let result = client.exchange(
+        HostedRequest {
+            scope: wire_scope.clone(),
+            operation: operation.to_owned(),
+            request_id: request_id.to_vec(),
+            expected_revision: 0,
+            payload,
+        },
+        Deadline::after(Duration::from_secs(5)),
+        &CancellationToken::new(),
+    );
+    match result {
+        Err(err @ (TransportError::Rejected(_) | TransportError::MalformedFrame(_))) => {
+            let fact = format!("{fact_prefix}\0{label}\0{}", err.code());
+            Ok(digest_text(fact.as_bytes()))
+        }
+        Err(err) => error(
+            "ERR_M8_ADAPTER_CASE",
+            format!("{label}: unexpected transport failure {err}"),
+        ),
+        Ok(resp) => error(
+            "ERR_M8_ADAPTER_CASE",
+            format!(
+                "{label}: negative control unexpectedly succeeded with {}",
+                resp.outcome
+            ),
+        ),
+    }
+}
+
+pub(crate) fn unsupported_assertion(
+    suite: &str,
+    id: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    error(
+        "ERR_M8_ADAPTER_UNSUPPORTED",
+        format!("no real {suite} execution is registered for assertion {id}"),
+    )
+}
+
+pub(crate) fn build_assertion_details(
+    case: &Value,
+    known: &BTreeMap<&'static str, String>,
+    suite: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut details = BTreeMap::new();
+    for assertion in array(case, "assertions", "$.cases")? {
+        let id = string(assertion, "id", "$.cases.assertions[]")?;
+        let Some(detail) = known.get(id.as_str()) else {
+            return unsupported_assertion(suite, &id);
+        };
+        details.insert(id, detail.clone());
+    }
+    Ok(details)
+}
+
+pub(crate) fn map_assertions(
+    case: &Value,
+    resolved: &BTreeMap<&'static str, String>,
+    suite: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut details = BTreeMap::new();
+    for assertion in array(case, "assertions", "$.cases")? {
+        let id = assertion
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "ERR_M8_ADAPTER_CASE: assertion id absent".to_owned())?;
+        let Some(detail) = resolved.get(id) else {
+            return unsupported_assertion(suite, id);
+        };
+        details.insert(id.to_owned(), detail.clone());
+    }
+    Ok(details)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_case_execution(
+    before_pg: &PostgresObservation,
+    after_pg: &PostgresObservation,
+    channels: &[ChannelObservation],
+    durable_effect_count: u64,
+    assertion_details: BTreeMap<String, String>,
+    extra_evidence: Vec<Value>,
+    extra_rereads: Vec<Value>,
+    custody_sequences: Vec<String>,
+    faults_injected: Vec<String>,
+) -> CaseExecution {
+    let mut evidence_refs = vec![
+        json!({"kind": "postgresql-authoritative-reread", "digest": before_pg.resolution_digest}),
+        json!({"kind": "postgresql-authoritative-reread", "digest": after_pg.resolution_digest}),
+        json!({"kind": "postgresql-tls-endpoint-record", "digest": before_pg.tls_endpoint_digest}),
+        json!({"kind": "postgresql-tls-session-record", "digest": before_pg.tls_session_digest}),
+    ];
+    evidence_refs.extend(extra_evidence);
+    let mut authoritative_rereads = vec![
+        json!({"subjectDigest": before_pg.resolution_digest, "freshConnection": true}),
+        json!({"subjectDigest": after_pg.resolution_digest, "freshConnection": true}),
+    ];
+    authoritative_rereads.extend(extra_rereads);
+    for ch in channels {
+        evidence_refs
+            .push(json!({"kind": "tls-endpoint-record", "digest": ch.endpoint_record_digest}));
+        evidence_refs.push(json!({"kind": "application-reread", "digest": ch.response_digest}));
+        authoritative_rereads
+            .push(json!({"subjectDigest": ch.response_digest, "freshConnection": true}));
+    }
+    CaseExecution {
+        before_state_digest: before_pg.state_digest.clone(),
+        after_state_digest: after_pg.state_digest.clone(),
+        durable_effect_count,
+        assertion_details,
+        evidence_refs,
+        authoritative_rereads,
+        database_sequences: vec![
+            format!("pg-before:{}", before_pg.resolution_digest),
+            format!("pg-after:{}", after_pg.resolution_digest),
+        ],
+        custody_sequences,
+        state_before_after: vec![
+            before_pg.state_digest.clone(),
+            after_pg.state_digest.clone(),
+        ],
+        faults_injected,
+    }
+}
+
+pub(crate) fn build_execution(
+    case: &Value,
+    obs: &LiveTopologyObservation,
+    case_digest: &str,
+    case_kind: &str,
+    durable_effect_count: u64,
+    assertion_details: BTreeMap<String, String>,
+    faults_injected: Vec<String>,
+) -> Result<CaseExecution, String> {
+    let case_id = string(case, "caseId", "$.cases")?;
+    let suite = string(case, "suite", "$.cases")?;
+    for assertion in array(case, "assertions", "$.cases")? {
+        let id = assertion
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "ERR_M8_ADAPTER_REQUEST: assertion id absent".to_owned())?;
+        if !assertion_details.contains_key(id) {
+            return unsupported(&format!("{case_id}#{id}"), &suite);
+        }
+    }
+
+    let mut evidence_refs = vec![json!({"kind": case_kind, "digest": case_digest})];
+    let mut authoritative_rereads = Vec::new();
+    let mut custody_sequences = vec![format!("{case_kind}:{case_digest}")];
+    for channel in &obs.channels {
+        evidence_refs
+            .push(json!({"kind": "tls-endpoint-record", "digest": channel.endpoint_record_digest}));
+        evidence_refs
+            .push(json!({"kind": "application-reread", "digest": channel.response_digest}));
+        authoritative_rereads
+            .push(json!({"subjectDigest": channel.response_digest, "freshConnection": true}));
+        if channel.logical_id == "BACKUP-CUSTODY-01" {
+            custody_sequences.push(format!("journal-head-reread:{}", channel.response_digest));
+        }
+    }
+    evidence_refs.push(
+        json!({"kind": "postgresql-authoritative-reread", "digest": obs.before_pg.resolution_digest}),
+    );
+    evidence_refs.push(
+        json!({"kind": "postgresql-authoritative-reread", "digest": obs.after_pg.resolution_digest}),
+    );
+    evidence_refs.push(
+        json!({"kind": "postgresql-tls-endpoint-record", "digest": obs.before_pg.tls_endpoint_digest}),
+    );
+    evidence_refs.push(
+        json!({"kind": "postgresql-tls-session-record", "digest": obs.before_pg.tls_session_digest}),
+    );
+
+    Ok(CaseExecution {
+        before_state_digest: obs.before_pg.state_digest.clone(),
+        after_state_digest: obs.after_pg.state_digest.clone(),
+        durable_effect_count,
+        assertion_details,
+        evidence_refs,
+        authoritative_rereads,
+        database_sequences: vec![
+            format!("postgres-before:{}", obs.before_pg.resolution_digest),
+            format!("postgres-after:{}", obs.after_pg.resolution_digest),
+            format!("postgres-tls-session:{}", obs.before_pg.tls_session_digest),
+        ],
+        custody_sequences,
+        state_before_after: vec![
+            format!("before:{}", obs.before_pg.state_digest),
+            format!("after:{}", obs.after_pg.state_digest),
+        ],
+        faults_injected,
+    })
 }

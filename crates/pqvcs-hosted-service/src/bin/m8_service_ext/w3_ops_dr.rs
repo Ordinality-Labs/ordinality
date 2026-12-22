@@ -8,8 +8,8 @@ use std::sync::Mutex;
 
 use pqvcs_hosted_net::{HostedRequest, HostedResponse, PeerRole, TransportError};
 use pqvcs_hosted_service::recovery::{CanaryRolloutController, RecoveryCoordinator, RoutingPin};
-use pqvcs_server_core::hosted_incident::DeploymentCutoverState;
-use pqvcs_server_core::rec_codec::{put_b, put_u64, Reader};
+use pqvcs_server_foundation::rec_codec::{put_b, put_u64, Reader};
+use pqvcs_server_ops::hosted_incident::DeploymentCutoverState;
 
 /// Canonical request/response tag for W3 ops/DR service probes.
 pub const W3_OPS_DR_TAG: &[u8] = b"pqvcs/m8/w3-ops-dr/v1\0";
@@ -21,15 +21,6 @@ pub const W3_ACTION_ADMIT_WRITE_CHECK: u64 = 3;
 /// Returns true when `operation` is handled by [`handle_w3_ops_dr_request`].
 pub fn is_w3_ops_dr_operation(operation: &str) -> bool {
     matches!(operation, "w3-restore" | "w3-incident" | "w3-rollout")
-}
-
-/// Encodes a W3 ops/DR request payload.
-#[allow(dead_code)]
-pub fn encode_w3_request(action: u64, encode_fields: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
-    let mut out = Vec::from(W3_OPS_DR_TAG);
-    put_u64(&mut out, action);
-    encode_fields(&mut out);
-    out
 }
 
 /// Handles `w3-restore`, `w3-incident`, and `w3-rollout` requests against the

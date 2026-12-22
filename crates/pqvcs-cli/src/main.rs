@@ -17,6 +17,7 @@
 )]
 #![deny(unsafe_code)]
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -35,15 +36,22 @@ use pqvcs_cli::commands::rebase::{self, RebaseArgs};
 use pqvcs_cli::commands::resolve::{self, ResolveArgs};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
+use pqvcs_cli::commands::tag::{self, TagCommand};
 use pqvcs_cli::commands::undo::{self, UndoArgs};
 use pqvcs_cli::commands::verify::VerifyArgs;
 use pqvcs_cli::commands::version::{self, VersionArgs};
 use pqvcs_cli::commands::who::{self, WhoArgs};
 use pqvcs_cli::commands::{status, undo_run, verify, RunContext};
+use pqvcs_cli::prefs::{self, LayeredPreferences};
+use pqvcs_cli::repo::Repo;
 use pqvcs_cli::CliError;
 
-/// Signed, undoable version control for one computer. Every change is
-/// recorded as a signed operation, and `ord undo` takes it back.
+/// Local-first signed, undoable version control with Git colocation,
+/// coding-agent attribution, and offline proof verification.
+///
+/// Early developer preview: runs entirely locally with no remote server
+/// or daemon. Every change is recorded as a signed operation, and
+/// `ord undo` takes it back.
 #[derive(Debug, Parser)]
 #[command(name = "ord", arg_required_else_help = true)]
 struct Cli {
@@ -106,7 +114,9 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
-    /// Preview or pin hosted enrollment, import signed policy, and control local sync.
+    /// Manage local-only enrollment pins, signed policies, and sync gates (no remote server).
+    ///
+    /// These subcommands manage local pins and policy state and never contact a remote host.
     #[command(subcommand)]
     Hosted(Box<HostedCommand>),
     /// Set up or sync a colocated Git repository.
@@ -117,6 +127,9 @@ enum Command {
     File(FileCommand),
     /// Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`).
     Blame(FileAnnotateArgs),
+    /// Create, list, or delete lightweight tags.
+    #[command(subcommand)]
+    Tag(TagCommand),
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
@@ -143,6 +156,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Git(command) => git::git(command, &ctx),
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
+        Command::Tag(command) => tag::tag(command, &ctx),
     }
 }
 
@@ -176,6 +190,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
             _ => None,
         },
         Command::Blame(args) if args.json => Some("file annotate"),
+        Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),
@@ -185,8 +200,104 @@ fn json_command(command: &Command) -> Option<&'static str> {
     }
 }
 
-fn main() -> ExitCode {
-    let cli = Cli::parse();
+fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
+    let mut change_dir: Vec<PathBuf> = Vec::new();
+    let mut repository: Option<PathBuf> = None;
+    let mut idx: usize = 1;
+
+    while let Some(arg) = raw_args.get(idx) {
+        let Some(text) = arg.to_str() else {
+            break;
+        };
+        if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
+            return Ok(raw_args);
+        }
+        if text == "-C" {
+            if let Some(dir) = raw_args.get(idx.saturating_add(1)) {
+                change_dir.push(PathBuf::from(dir));
+                idx = idx.saturating_add(2);
+                continue;
+            }
+            return Ok(raw_args);
+        }
+        if let Some(rest) = text.strip_prefix("-C") {
+            if !rest.is_empty() {
+                change_dir.push(PathBuf::from(rest));
+                idx = idx.saturating_add(1);
+                continue;
+            }
+        }
+        if text == "-R" || text == "--repository" {
+            if let Some(dir) = raw_args.get(idx.saturating_add(1)) {
+                repository = Some(PathBuf::from(dir));
+                idx = idx.saturating_add(2);
+                continue;
+            }
+            return Ok(raw_args);
+        }
+        if let Some(rest) = text.strip_prefix("--repository=") {
+            repository = Some(PathBuf::from(rest));
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        if let Some(rest) = text.strip_prefix("-R") {
+            if !rest.is_empty() {
+                repository = Some(PathBuf::from(rest));
+                idx = idx.saturating_add(1);
+                continue;
+            }
+        }
+        if text.starts_with('-') {
+            return Ok(raw_args);
+        }
+        // Found candidate subcommand token at `idx`.
+        if prefs::is_builtin_command(text) {
+            return Ok(raw_args);
+        }
+        let repo_dir = if !change_dir.is_empty() && repository.is_some() {
+            // Let clap report the conflict between -C and -R.
+            return Ok(raw_args);
+        } else {
+            match RunContext::resolve(&change_dir, repository.as_deref()) {
+                Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
+                Err(_) => None,
+            }
+        };
+        let layered = LayeredPreferences::load(repo_dir.as_deref())?;
+        let aliases = layered.command_aliases();
+        let Some(expanded) = prefs::expand_command_alias(text, &aliases)? else {
+            return Ok(raw_args);
+        };
+
+        let mut out = Vec::with_capacity(
+            raw_args
+                .len()
+                .saturating_sub(1)
+                .saturating_add(expanded.len()),
+        );
+        if let Some(head) = raw_args.get(..idx) {
+            out.extend_from_slice(head);
+        }
+        out.extend(expanded.into_iter().map(OsString::from));
+        if let Some(tail) = raw_args.get(idx.saturating_add(1)..) {
+            out.extend_from_slice(tail);
+        }
+        return Ok(out);
+    }
+
+    Ok(raw_args)
+}
+
+pub fn main() -> ExitCode {
+    let raw_args: Vec<OsString> = std::env::args_os().collect();
+    let expanded_args = match expand_cli_aliases(raw_args) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("ord: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let cli = Cli::parse_from(expanded_args);
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
