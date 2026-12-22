@@ -8,6 +8,8 @@
 
 #[path = "reference/mod.rs"]
 mod reference;
+#[path = "support/spec_git.rs"]
+mod spec_git;
 #[path = "support/spec_records.rs"]
 mod spec_records;
 #[path = "integration/strategies.rs"]
@@ -22,6 +24,7 @@ use pqvcs_kernel::DecodeError;
 use proptest::prelude::*;
 use reference::encoding::{encode_record, Field};
 use reference::git as spec;
+use spec_git::spec_format;
 use spec_records::alg_name;
 use strategies::{
     byte_string, git_commit_record_for, git_id_for, git_link_for, git_record, git_sync_record_for,
@@ -34,13 +37,6 @@ fn spec_object_id(id: &ObjectId) -> Vec<Field> {
 
 fn spec_object_ids(ids: &[ObjectId]) -> Vec<Vec<Field>> {
     ids.iter().map(spec_object_id).collect()
-}
-
-fn spec_format(format: ObjectFormat) -> spec::ObjectFormat {
-    match format {
-        ObjectFormat::Sha1 => spec::ObjectFormat::Sha1,
-        ObjectFormat::Sha256 => spec::ObjectFormat::Sha256,
-    }
 }
 
 fn spec_foreign_entries(entries: &[ForeignEntry]) -> Vec<spec::ForeignEntry> {
@@ -93,6 +89,7 @@ fn raw_commit_encoding(
     fields.extend(revision.iter().cloned());
     fields.push(Field::U64(origin));
     fields.push(Field::List(foreign.iter().map(foreign_item).collect()));
+    fields.push(Field::List(Vec::new()));
     encode_record(spec::TAG_GIT_COMMIT, &fields)
 }
 
@@ -294,6 +291,7 @@ fn build_malformed(
                 &revision,
                 commit.origin.code(),
                 &foreign,
+                &[],
             ),
             DecoderKind::Commit,
         ),
@@ -320,6 +318,7 @@ fn build_malformed(
                     mode: u64::from(mode),
                     id: id.clone(),
                 }],
+                &[],
             ),
             DecoderKind::Commit,
         ),
@@ -334,6 +333,7 @@ fn build_malformed(
                     foreign_entry(&hi, mode, &ids.0),
                     foreign_entry(&lo, mode, &ids.1),
                 ],
+                &[],
             ),
             DecoderKind::Commit,
         ),
@@ -348,6 +348,7 @@ fn build_malformed(
                     foreign_entry(&lo, mode, &ids.0),
                     foreign_entry(&lo, mode, &ids.1),
                 ],
+                &[],
             ),
             DecoderKind::Commit,
         ),
