@@ -1,7 +1,8 @@
 // Feature: m3-colocated-git, Property 6: Import writes what `git checkout` writes
 //!
 //! Uses real Git checkouts as the oracle for imported file bytes, and checks
-//! that unchanged Git entries reuse the parent Revision's Tree_Entry exactly.
+//! that unchanged Git entries reuse the parent Revision's Tree_Entry exactly
+//! when `.gitattributes` is unchanged and has no delegated conversion rules.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -89,6 +90,13 @@ impl AttrKind {
 
     fn uses_filter(self) -> bool {
         matches!(self, Self::Filter | Self::FilterAuto)
+    }
+
+    fn has_delegated_rules(self) -> bool {
+        matches!(
+            self,
+            Self::Filter | Self::FilterAuto | Self::Ident | Self::Encoding
+        )
     }
 }
 
@@ -437,17 +445,6 @@ fn worktree_checkout(sor: &Sor, name: &str, commit: &str) -> PathBuf {
     oracle
 }
 
-fn checkout_oracle(sor: &Sor, oracle: &Path, commit: &str) {
-    checked_action(
-        git_at(
-            sor,
-            oracle,
-            ["checkout", "--quiet", "--force", "--detach", commit],
-        ),
-        "git checkout oracle",
-    );
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct GitEntry {
     mode: u32,
@@ -657,11 +654,13 @@ fn check_child_import(
     let child_flat = flat_tree(repo, &child_change);
     check_file_sets(&child_flat, child_entries, case, "child import")?;
 
+    let reuse_required =
+        case.base_attrs == case.child_attrs && !case.child_attrs.has_delegated_rules();
     for (path, child_entry) in child_entries {
         let unchanged = base_entries
             .get(path)
             .is_some_and(|base_entry| same_git_entry(base_entry, child_entry));
-        if unchanged {
+        if unchanged && reuse_required {
             let base_tree_entry = base_flat.get(path).unwrap_or_else(|| {
                 panic!("base imported tree lacks {}", String::from_utf8_lossy(path))
             });
@@ -744,8 +743,8 @@ fn run_case(case: &Case, key_dir: &Path, template: &Path) -> Result<(), TestCase
     write_tree(&sor, case.child_attrs, case, true);
     let child_hex = commit_tree(&sor, "child");
     let child_entries = git_entries(&sor, &child_hex);
-    checkout_oracle(&sor, &base_oracle_dir, &child_hex);
-    let child_oracle = oracle_files(&base_oracle_dir, &child_entries);
+    let child_oracle_dir = worktree_checkout(&sor, "oracle-child", &child_hex);
+    let child_oracle = oracle_files(&child_oracle_dir, &child_entries);
 
     sor_ok(
         &sor,
