@@ -3,7 +3,7 @@
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree};
 
-use super::tree::{EmptyDirs, EntryClass, TreeBudget, TreeCache};
+use super::tree::{EntryClass, TreeBudget, TreeCache};
 use crate::error::CliError;
 
 impl TreeCache<'_> {
@@ -53,7 +53,7 @@ impl TreeCache<'_> {
         Ok(false)
     }
 
-    /// Counts flattened leaf entries in `root` under [`EmptyDirs::Keep`] semantics
+    /// Counts flattened leaf entries in `root` under `EmptyDirs::Keep` semantics
     /// and [`TreeBudget`] bounds.
     pub(crate) fn leaf_count(&mut self, root: &ObjectId) -> Result<usize, CliError> {
         let tree = self.load(root)?;
@@ -77,7 +77,7 @@ impl TreeCache<'_> {
         let child_depth = depth.saturating_add(1);
         let mut count = 0usize;
         for entry in tree.entries() {
-            match self.classify_entry_with(entry, EmptyDirs::Keep)? {
+            match self.classify_entry(entry)? {
                 EntryClass::ExpandedDir(sub) => {
                     let sub_count = self.subtree_leaf_count(
                         &sub,
