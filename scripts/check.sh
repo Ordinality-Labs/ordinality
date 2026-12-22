@@ -361,6 +361,7 @@ fi
 
 if [[ -n "$ci_static" ]]; then
     step "cargo fmt --check" "$python" scripts/check_fmt.py
+    step "file-size ratchet" "$python" scripts/check-file-size-ratchet.py
     step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
     step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
     # The default pass above already lints every workspace target. Secondary
@@ -504,6 +505,7 @@ fi
 
 if [[ -z "$compile_only" ]]; then
     step "cargo fmt --check" "$python" scripts/check_fmt.py
+    step "file-size ratchet" "$python" scripts/check-file-size-ratchet.py
 fi
 step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
 step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
@@ -528,7 +530,7 @@ if (( ${#worker_tests[@]} )); then
     if [[ -n "$review" ]]; then
         printf '%s\n' "$review"
         step_tests "worker: M4 binding, retry and durability regressions" "${nextest[@]}" \
-            -p pqvcs-server-core -p pqvcs-server-sim --lib --test integration \
+            -p pqvcs-server-proofs -p pqvcs-server-sim --lib --test integration \
             -E 'test(/^proof_composition::tests::(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)'
     fi
     printf 'Worker checks passed (targeted tests only; full CI still required).\n'
@@ -552,7 +554,19 @@ if command -v cargo-nextest >/dev/null 2>&1; then
         fi
         # Extra caller-selected features are outside the canonical qualification matrix.
         if [[ ${#feature_args[@]} -gt 0 ]]; then
-            step_tests "cargo nextest run (extra features)" "${nextest[@]}" --workspace --exclude pqvcs-server-core ${feature_args[@]+"${feature_args[@]}"}
+            e5_exclude=(
+                --exclude pqvcs-server-admission
+                --exclude pqvcs-server-concealment
+                --exclude pqvcs-server-core
+                --exclude pqvcs-server-foundation
+                --exclude pqvcs-server-governance
+                --exclude pqvcs-server-hosted
+                --exclude pqvcs-server-identity
+                --exclude pqvcs-server-ops
+                --exclude pqvcs-server-proofs
+                --exclude pqvcs-server-qualification
+            )
+            step_tests "cargo nextest run (extra features)" "${nextest[@]}" --workspace "${e5_exclude[@]}" ${feature_args[@]+"${feature_args[@]}"}
         else
             e5_adapter_args+=(--e5-only)
         fi
