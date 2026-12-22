@@ -19,6 +19,21 @@ def write_executable(path, content):
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(content)
     path.chmod(0o755)
+    if os.name == "nt" and content.startswith("#!") and path.suffix == "":
+        sh_exe = shutil.which("sh")
+        if sh_exe:
+            cmd_path = path.with_suffix(".cmd")
+            with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as handle:
+                handle.write(f'@echo off\n"{sh_exe}" "%~dp0{path.name}" %*\n')
+
+
+def link_tool(found, target):
+    if target.exists():
+        return
+    if os.name == "nt":
+        write_executable(target, f'#!/bin/sh\nexec "{shell_path(found)}" "$@"\n')
+    else:
+        os.symlink(found, target)
 
 
 def write_text(path, content):
@@ -46,6 +61,84 @@ def git(repo, *args):
     "hook regression tests need git, sh, and bash",
 )
 class GitHooksTest(unittest.TestCase):
+    @classmethod
+    def _copy_hook_support_into(cls, repo):
+        for relative in (
+            ".githooks/pre-commit",
+            ".githooks/pre-push",
+            "scripts/ci-scope.sh",
+            "scripts/cargo-env.sh",
+            "scripts/privacy-guard.py",
+        ):
+            source = ROOT / relative
+            target = repo / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+
+    @classmethod
+    def setUpClass(cls):
+        cls._template_tmp = tempfile.TemporaryDirectory()
+        template_root = Path(cls._template_tmp.name)
+
+        rename_repo = template_root / "rename_repo"
+        rename_repo.mkdir()
+        git(rename_repo, "init")
+        git(rename_repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(rename_repo, "config", "user.name", "Hook Test")
+        git(rename_repo, "config", "user.email", NOREPLY_EMAIL)
+        git(rename_repo, "config", "commit.gpgsign", "false")
+        git(rename_repo, "config", "diff.renames", "true")
+        with open(rename_repo / "deny.toml", "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("[graph]\nall-features = true\n")
+        git(rename_repo, "add", "deny.toml")
+        git(rename_repo, "commit", "-m", "initial policy")
+        cls._template_rename_old_sha = git(rename_repo, "rev-parse", "HEAD")
+        (rename_repo / "docs").mkdir()
+        git(rename_repo, "mv", "deny.toml", "docs/deny.md")
+        cls._template_rename_repo = rename_repo
+
+        hook_repo = template_root / "hook_repo"
+        hook_repo.mkdir()
+        git(hook_repo, "init")
+        git(hook_repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(hook_repo, "config", "user.name", "Hook Test")
+        git(hook_repo, "config", "user.email", NOREPLY_EMAIL)
+        git(hook_repo, "config", "commit.gpgsign", "false")
+        cls._copy_hook_support_into(hook_repo)
+        shutil.copy2(
+            ROOT / "scripts" / "check-action-pins.py",
+            hook_repo / "scripts" / "check-action-pins.py",
+        )
+        write_text(
+            hook_repo / ".github" / "workflows" / "sample.yml",
+            f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+        )
+        write_text(
+            hook_repo / "scripts" / "automation" / "test_sample.py",
+            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        write_text(
+            hook_repo / "scripts" / "m8-lab" / "test_sample.py",
+            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
+        )
+        write_executable(
+            hook_repo / "scripts" / "check.sh",
+            "#!/usr/bin/env bash\n"
+            "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
+            "  printf 'git environment leaked\\n' >&2\n"
+            "  exit 99\n"
+            "fi\n"
+            "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
+        )
+        git(hook_repo, "add", ".")
+        git(hook_repo, "commit", "-m", "initial")
+        cls._template_hook_head_sha = git(hook_repo, "rev-parse", "HEAD")
+        cls._template_hook_repo = hook_repo
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._template_tmp.cleanup()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -55,33 +148,11 @@ class GitHooksTest(unittest.TestCase):
         self.sh = shutil.which("sh")
 
     def init_rename_repo(self):
-        git(self.repo, "init")
-        git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(self.repo, "config", "user.name", "Hook Test")
-        git(self.repo, "config", "user.email", NOREPLY_EMAIL)
-        git(self.repo, "config", "commit.gpgsign", "false")
-        git(self.repo, "config", "diff.renames", "true")
-        with open(self.repo / "deny.toml", "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("[graph]\nall-features = true\n")
-        git(self.repo, "add", "deny.toml")
-        git(self.repo, "commit", "-m", "initial policy")
-        old_sha = git(self.repo, "rev-parse", "HEAD")
-        (self.repo / "docs").mkdir()
-        git(self.repo, "mv", "deny.toml", "docs/deny.md")
-        return old_sha
+        shutil.copytree(self._template_rename_repo, self.repo, dirs_exist_ok=True)
+        return self._template_rename_old_sha
 
     def copy_hook_support(self):
-        for relative in (
-            ".githooks/pre-commit",
-            ".githooks/pre-push",
-            "scripts/ci-scope.sh",
-            "scripts/cargo-env.sh",
-            "scripts/privacy-guard.py",
-        ):
-            source = ROOT / relative
-            target = self.repo / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
+        self._copy_hook_support_into(self.repo)
 
     def make_cargo_stubs(self, include_rustfmt=True):
         bin_dir = self.tmp_root / "bin"
@@ -216,6 +287,8 @@ class GitHooksTest(unittest.TestCase):
         pre_commit = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(pre_commit.returncode, 0, pre_commit.stdout + pre_commit.stderr)
         log_text = cargo_log.read_text(encoding="utf-8")
+        # The renamed Rust source is staged as a deletion, so there is no
+        # existing Rust file for the targeted rustfmt invocation.
         self.assertIn("no staged .rs files; skipping rustfmt", pre_commit.stdout)
         self.assertNotIn("fmt --all -- --check", log_text)
         self.assertIn("clippy --locked --workspace --all-targets -- -D warnings", log_text)
@@ -247,45 +320,13 @@ class GitHooksTest(unittest.TestCase):
         self.assertEqual(check_log.read_text(encoding="utf-8").strip(), "ran")
 
     def init_hook_repo(self, cargo_env_fails=False):
-        git(self.repo, "init")
-        git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(self.repo, "config", "user.name", "Hook Test")
-        git(self.repo, "config", "user.email", NOREPLY_EMAIL)
-        git(self.repo, "config", "commit.gpgsign", "false")
-        self.copy_hook_support()
-        shutil.copy2(
-            ROOT / "scripts" / "check-action-pins.py",
-            self.repo / "scripts" / "check-action-pins.py",
-        )
+        shutil.copytree(self._template_hook_repo, self.repo, dirs_exist_ok=True)
         if cargo_env_fails:
             write_executable(
                 self.repo / "scripts" / "cargo-env.sh",
                 "#!/bin/sh\necho 'cargo-env should not be sourced' >&2\nexit 99\n",
             )
-        write_text(
-            self.repo / ".github" / "workflows" / "sample.yml",
-            f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
-        )
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import subprocess\nimport tempfile\nimport unittest\nfrom pathlib import Path\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        with tempfile.TemporaryDirectory() as temp:\n            subprocess.run([\"git\", \"-C\", temp, \"init\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.name\", \"Sample\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.email\", \"sample@example.invalid\"], check=True, capture_output=True)\n            Path(temp, \"ok.txt\").write_text(\"ok\\n\")\n            subprocess.run([\"git\", \"-C\", temp, \"add\", \"ok.txt\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"commit\", \"-m\", \"sample\"], check=True, capture_output=True)\n",
-        )
-        write_text(
-            self.repo / "scripts" / "m8-lab" / "test_sample.py",
-            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
-        )
-        write_executable(
-            self.repo / "scripts" / "check.sh",
-            "#!/usr/bin/env bash\n"
-            "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
-            "  printf 'git environment leaked\\n' >&2\n"
-            "  exit 99\n"
-            "fi\n"
-            "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
-        )
-        git(self.repo, "add", ".")
-        git(self.repo, "commit", "-m", "initial")
-        return git(self.repo, "rev-parse", "HEAD")
+        return self._template_hook_head_sha
 
     def make_minimal_path_without_python3(self, include_python=False):
         bin_dir = self.tmp_root / ("minbin_py" if include_python else "minbin_nopy")
@@ -293,13 +334,11 @@ class GitHooksTest(unittest.TestCase):
         for tool in ("git", "bash", "sh", "tr", "cat", "uname"):
             found = shutil.which(tool)
             self.assertIsNotNone(found, f"missing required tool {tool}")
-            link = bin_dir / tool
-            if not link.exists():
-                os.symlink(found, link)
+            link_tool(found, bin_dir / tool)
         if include_python:
             write_executable(
                 bin_dir / "python",
-                f"#!/bin/sh\nexec \"{sys.executable}\" \"$@\"\n",
+                f'#!/bin/sh\nexec "{shell_path(sys.executable)}" "$@"\n',
             )
         return bin_dir
 
@@ -312,21 +351,36 @@ class GitHooksTest(unittest.TestCase):
                 text=True,
                 check=True,
             )
-            return dict(
+            parsed = dict(
                 line.split("=", 1)
                 for line in res.stdout.splitlines()
                 if "=" in line
             )
+            return {
+                key: value
+                for key, value in parsed.items()
+                if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation"}
+            }
 
         self.assertEqual(
             classify(".github/workflows/privacy-guard.yml\n"),
             {
                 "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
                 "deps": "false",
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "true",
             },
+        )
+        self.assertEqual(
+            classify(".github/actions/demo/action.yml\n")["action_pins"],
+            "true",
+        )
+        self.assertEqual(
+            classify(".github/actions/demo/action.yml\n")["actions"],
+            "true",
         )
         self.assertEqual(
             classify("actions/sign/action.yaml\n")["action_pins"],
@@ -340,6 +394,8 @@ class GitHooksTest(unittest.TestCase):
             classify("scripts/automation/test_githooks.py\n"),
             {
                 "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
                 "deps": "false",
                 "actions": "false",
                 "action_pins": "false",
@@ -354,6 +410,8 @@ class GitHooksTest(unittest.TestCase):
                 classify(f"{m8_lab_path}\n"),
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -371,6 +429,8 @@ class GitHooksTest(unittest.TestCase):
                 classify(f"{ci_runner_path}\n"),
                 {
                     "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
                     "deps": "false",
                     "actions": "false",
                     "action_pins": "false",
@@ -393,6 +453,8 @@ class GitHooksTest(unittest.TestCase):
             classify(""),
             {
                 "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
                 "deps": "true",
                 "actions": "true",
                 "action_pins": "true",
@@ -443,7 +505,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/automation/test_sample.py")
         passed = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
-        self.assertIn("automation unit tests", passed.stdout)
+        self.assertIn("touched Python unit tests", passed.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", passed.stdout)
         self.assertFalse(cargo_log.exists())
 
@@ -455,7 +517,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/automation/test_sample.py")
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("FAILED [pre-commit]: automation unit tests", failed.stderr)
+        self.assertIn("FAILED [pre-commit]: touched Python unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_m8_lab_only_passes_and_fails_without_cargo(self):
@@ -472,8 +534,8 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/m8-lab/test_sample.py")
         passed = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
-        self.assertIn("automation unit tests", passed.stdout)
-        self.assertIn("M8 lab unit tests", passed.stdout)
+        self.assertIn("touched Python unit tests", passed.stdout)
+        self.assertNotIn("M8 lab unit tests", passed.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", passed.stdout)
         self.assertFalse(cargo_log.exists())
 
@@ -485,7 +547,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/m8-lab/test_sample.py")
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("FAILED [pre-commit]: M8 lab unit tests", failed.stderr)
+        self.assertIn("FAILED [pre-commit]: touched Python unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_ci_runner_only_runs_automation_tests_without_cargo(self):
@@ -502,7 +564,7 @@ class GitHooksTest(unittest.TestCase):
         git(self.repo, "add", "scripts/ci-runner/runner_staleness.py")
         passed = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
-        self.assertIn("automation unit tests", passed.stdout)
+        self.assertNotIn("touched Python unit tests", passed.stdout)
         self.assertNotIn("GitHub Actions SHA pinning", passed.stdout)
         self.assertFalse(cargo_log.exists())
 
@@ -511,9 +573,10 @@ class GitHooksTest(unittest.TestCase):
             self.repo / "scripts" / "automation" / "test_sample.py",
             "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_broken_ci_runner_case(self):\n        self.assertEqual(1, 2)\n",
         )
+        git(self.repo, "add", "scripts/automation/test_sample.py")
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("FAILED [pre-commit]: automation unit tests", failed.stderr)
+        self.assertIn("FAILED [pre-commit]: touched Python unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_python_fallback_and_missing_python_failure(self):
@@ -536,12 +599,18 @@ class GitHooksTest(unittest.TestCase):
         py_bin = self.make_minimal_path_without_python3(include_python=True)
         env_py = os.environ.copy()
         env_py["PATH"] = str(py_bin)
+        if os.name == "nt":
+            env_py["PATH"] += os.pathsep + str(Path(shutil.which("git")).parent)
         fallback = self.run_hook(".githooks/pre-commit", env_py)
         self.assertEqual(fallback.returncode, 0, fallback.stdout + fallback.stderr)
         self.assertIn("GitHub Actions SHA pinning", fallback.stdout)
 
     def test_python_checks_are_isolated_from_hook_git_environment(self):
         self.init_hook_repo()
+        write_text(
+            self.repo / "scripts" / "automation" / "test_sample.py",
+            "import subprocess\nimport tempfile\nimport unittest\nfrom pathlib import Path\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        with tempfile.TemporaryDirectory() as temp:\n            subprocess.run([\"git\", \"-C\", temp, \"init\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.name\", \"Sample\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.email\", \"sample@example.invalid\"], check=True, capture_output=True)\n            Path(temp, \"ok.txt\").write_text(\"ok\\n\")\n            subprocess.run([\"git\", \"-C\", temp, \"add\", \"ok.txt\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"commit\", \"-m\", \"sample\"], check=True, capture_output=True)\n",
+        )
         bin_dir = self.make_cargo_stubs()
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=self.tmp_root / "cargo.log")
         env["GIT_DIR"] = str(self.repo / ".git")
@@ -550,7 +619,7 @@ class GitHooksTest(unittest.TestCase):
 
         pre_commit = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(pre_commit.returncode, 0, pre_commit.stdout + pre_commit.stderr)
-        self.assertIn("automation unit tests", pre_commit.stdout)
+        self.assertNotIn("touched Python unit tests", pre_commit.stdout)
 
         write_executable(
             bin_dir / "pwsh",
@@ -994,7 +1063,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("mod missing_child;", rustfmt_stdin.read_text(encoding="utf-8"))
         cargo_calls = cargo_log.read_text(encoding="utf-8")
         self.assertNotIn("fmt --all -- --check", cargo_calls)
-        self.assertIn("clippy --locked --workspace --all-targets -- -D warnings", cargo_calls)
+        self.assertIn("clippy --locked -p sample --all-targets -- -D warnings", cargo_calls)
 
     def test_pre_commit_skips_formatting_when_rust_true_has_zero_staged_rs_files(self):
         self.init_hook_repo()
@@ -1197,10 +1266,10 @@ class GitHooksTest(unittest.TestCase):
         # 4. Missing rustfmt on PATH.
         no_rustfmt_bin = self.tmp_root / "no_rustfmt_bin"
         no_rustfmt_bin.mkdir()
-        for tool in ("git", "bash", "sh", "tr", "cat", "uname"):
+        for tool in ("git", "bash", "sh", "tr", "cat", "uname", "sort"):
             found = shutil.which(tool)
             self.assertIsNotNone(found, f"missing required tool {tool}")
-            os.symlink(found, no_rustfmt_bin / tool)
+            link_tool(found, no_rustfmt_bin / tool)
         write_executable(
             no_rustfmt_bin / "python3",
             f'#!/bin/sh\nexec "{shell_path(sys.executable)}" "$@"\n',
@@ -1212,6 +1281,8 @@ class GitHooksTest(unittest.TestCase):
         write_executable(no_rustfmt_bin / "cargo-deny", "#!/bin/sh\nexit 0\n")
         env_no_rustfmt = os.environ.copy()
         env_no_rustfmt["PATH"] = str(no_rustfmt_bin)
+        if os.name == "nt":
+            env_no_rustfmt["PATH"] += os.pathsep + str(Path(shutil.which("git")).parent)
         env_no_rustfmt["HOOK_TEST_CARGO_LOG"] = shell_path(cargo_log)
         env_no_rustfmt["HOOK_TEST_RUSTFMT_LOG"] = shell_path(rustfmt_log)
         run_expect_fallback("missing rustfmt", custom_env=env_no_rustfmt)
@@ -1316,14 +1387,16 @@ class GitHooksTest(unittest.TestCase):
         for tool in ("git", "bash", "sh", "tr", "cat", "uname"):
             found = shutil.which(tool)
             self.assertIsNotNone(found)
-            os.symlink(found, no_deny_bin / tool)
+            link_tool(found, no_deny_bin / tool)
         write_executable(
             no_deny_bin / "python3",
-            f"#!/bin/sh\nexec \"{sys.executable}\" \"$@\"\n",
+            f'#!/bin/sh\nexec "{shell_path(sys.executable)}" "$@"\n',
         )
         write_executable(no_deny_bin / "cargo", "#!/bin/sh\nexit 0\n")
         missing_env = os.environ.copy()
         missing_env["PATH"] = str(no_deny_bin)
+        if os.name == "nt":
+            missing_env["PATH"] += os.pathsep + str(Path(shutil.which("git")).parent)
         missing_res = self.run_hook(
             ".githooks/pre-push",
             missing_env,
@@ -1361,7 +1434,7 @@ class GitHooksTest(unittest.TestCase):
                 self.assertEqual(pc_res.returncode, 0, pc_res.stdout + pc_res.stderr)
                 self.assertFalse(cargo_log.exists())
                 if expects_automation:
-                    self.assertIn("automation unit tests", pc_res.stdout)
+                    self.assertNotIn("touched Python unit tests", pc_res.stdout)
                 else:
                     self.assertIn("skipping remaining checks", pc_res.stdout)
 
@@ -1383,6 +1456,100 @@ class GitHooksTest(unittest.TestCase):
                     self.assertIn("skipping remaining checks", pp_res.stdout)
                 prev_sha = new_sha
 
+    def test_hooks_use_parallel_runner_when_present(self):
+        base_sha = self.init_hook_repo(cargo_env_fails=True)
+        shutil.copy2(
+            ROOT / "scripts" / "automation" / "run_tests.py",
+            self.repo / "scripts" / "automation" / "run_tests.py",
+        )
+        git(self.repo, "add", "scripts/automation/run_tests.py")
+        git(self.repo, "commit", "-m", "add parallel runner")
+        pass_sha = git(self.repo, "rev-parse", "HEAD")
+
+        bin_dir = self.make_cargo_stubs()
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        check_log = self.tmp_root / "check.log"
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CARGO_LOG=self.tmp_root / "cargo.log",
+            HOOK_TEST_CHECK_LOG=check_log,
+        )
+
+        passed_push = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {pass_sha} refs/heads/main {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(passed_push.returncode, 0, passed_push.stdout + passed_push.stderr)
+        self.assertIn("automation unit tests", passed_push.stdout)
+        self.assertRegex(passed_push.stderr, r"Ran \d+ tests? in [\d.]+s \(\d+ workers?\)")
+        self.assertFalse(check_log.exists())
+
+        # Failing test under run_tests.py must exit non-zero and print FAIL details.
+        write_text(
+            self.repo / "scripts" / "automation" / "test_sample.py",
+            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_broken(self):\n        self.assertEqual(1, 2)\n",
+        )
+        git(self.repo, "add", "scripts/automation/test_sample.py")
+        git(self.repo, "commit", "-m", "break automation test")
+        fail_sha = git(self.repo, "rev-parse", "HEAD")
+
+        failed_push = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {fail_sha} refs/heads/main {pass_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(failed_push.returncode, 0)
+        self.assertIn("FAIL: test_broken", failed_push.stderr)
+        self.assertIn("FAILED (failures=1)", failed_push.stderr)
+        self.assertIn("FAILED [pre-push]: automation unit tests", failed_push.stderr)
+        self.assertFalse(check_log.exists())
+
+    def test_cargo_env_exports_linux_split_debuginfo_defaults_and_respects_overrides(self):
+        cargo_env = ROOT / "scripts" / "cargo-env.sh"
+        probe_dir = self.tmp_root / "cargo_env_bin"
+        probe_dir.mkdir()
+        write_executable(
+            probe_dir / "uname",
+            "#!/bin/sh\nif [ \"$1\" = \"-m\" ]; then echo x86_64; else echo Linux; fi\n",
+        )
+        base_env = os.environ.copy()
+        base_env["PATH"] = str(probe_dir) + os.pathsep + base_env.get("PATH", "")
+        base_env.pop("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO", None)
+        base_env.pop("CARGO_PROFILE_TEST_SPLIT_DEBUGINFO", None)
+
+        cmd = (
+            f'. "{shell_path(cargo_env)}" && '
+            'printf "DEV=%s\\nTEST=%s\\n" '
+            '"${CARGO_PROFILE_DEV_SPLIT_DEBUGINFO:-}" '
+            '"${CARGO_PROFILE_TEST_SPLIT_DEBUGINFO:-}"'
+        )
+        default_res = subprocess.run(
+            [self.sh, "-c", cmd],
+            env=base_env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(default_res.returncode, 0, default_res.stdout + default_res.stderr)
+        self.assertEqual(default_res.stdout, "DEV=unpacked\nTEST=unpacked\n")
+
+        override_env = base_env.copy()
+        override_env["CARGO_PROFILE_DEV_SPLIT_DEBUGINFO"] = "off"
+        override_env["CARGO_PROFILE_TEST_SPLIT_DEBUGINFO"] = "packed"
+        override_res = subprocess.run(
+            [self.sh, "-c", cmd],
+            env=override_env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(override_res.returncode, 0, override_res.stdout + override_res.stderr)
+        self.assertEqual(override_res.stdout, "DEV=off\nTEST=packed\n")
+
 
 class PrePushLauncherTest(unittest.TestCase):
     def extract_python_snippet(self, function_name, hook_name="pre-push"):
@@ -1397,7 +1564,7 @@ class PrePushLauncherTest(unittest.TestCase):
         child_script.write_text(
             "import json, os, sys, time\n"
             "from pathlib import Path\n"
-            "time.sleep(0.2)\n"
+            "time.sleep(0.02)\n"
             "leaked = sorted(k for k in os.environ if k.startswith('GIT_'))\n"
             "payload = {'leaked': leaked, 'args': sys.argv[2:]}\n"
             "Path(sys.argv[1]).write_text(json.dumps(payload), encoding='utf-8')\n"
@@ -1539,4 +1706,144 @@ class PrePushLauncherTest(unittest.TestCase):
                     self.assertIn("child-stdout-line", result.stdout)
                     self.assertIn("child-stderr-line", result.stderr)
                     self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
+
+
+@unittest.skipUnless(
+    shutil.which("sh"),
+    "cargo-env regression tests need sh",
+)
+class CargoEnvWindowsLinkerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tmp_root = Path(self.tmp.name)
+        self.sh = shutil.which("sh")
+
+    def make_stub_bin(
+        self,
+        name,
+        *,
+        uname_s="MINGW64_NT-10.0",
+        with_lld_link=False,
+        rustc_script=None,
+    ):
+        bin_dir = self.tmp_root / name
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        write_executable(
+            bin_dir / "uname",
+            f"#!/bin/sh\nif [ \"${{1:-}}\" = \"-m\" ]; then\n  printf 'x86_64\\n'\nelse\n  printf '{uname_s}\\n'\nfi\n",
+        )
+        if with_lld_link:
+            write_executable(bin_dir / "lld-link", "#!/bin/sh\nexit 0\n")
+        if rustc_script is not None:
+            write_executable(bin_dir / "rustc", rustc_script)
+        return bin_dir
+
+    def make_sysroot(self, name, *, with_gcc_ld=False, with_rust_lld=False):
+        sysroot = self.tmp_root / name
+        bin_dir = sysroot / "lib" / "rustlib" / "x86_64-pc-windows-msvc" / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        if with_gcc_ld:
+            write_text(bin_dir / "gcc-ld" / "lld-link.exe", "stub")
+        if with_rust_lld:
+            write_text(bin_dir / "rust-lld.exe", "stub")
+        return sysroot
+
+    def source_cargo_env(self, bin_dir, *, preset_linker=None):
+        env = {"PATH": str(bin_dir)}
+        if preset_linker is not None:
+            env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"] = preset_linker
+        script = (
+            "set -eu\n"
+            f'. "{shell_path(ROOT / "scripts" / "cargo-env.sh")}"\n'
+            'printf \'LINKER=%s\\n\' "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER-<unset>}"\n'
+            "if command -v _cargo_env_mold_link_works >/dev/null 2>&1; then\n"
+            "  printf 'LEAKED_FN=_cargo_env_mold_link_works\\n'\n"
+            "fi\n"
+            "printf '===VARS===\\n'\n"
+            "set\n"
+        )
+        result = subprocess.run(
+            [self.sh, "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        header, _, vars_dump = result.stdout.partition("===VARS===\n")
+        linker = None
+        for line in header.splitlines():
+            if line.startswith("LINKER="):
+                linker = line.split("=", 1)[1]
+            self.assertFalse(line.startswith("LEAKED_FN="), f"leaked helper function: {line}")
+        leaked_vars = [
+            line.split("=", 1)[0]
+            for line in vars_dump.splitlines()
+            if line.startswith("_cargo_env_")
+        ]
+        self.assertEqual(leaked_vars, [], f"leaked temporary variables: {leaked_vars}")
+        return linker
+
+    def test_preserves_caller_override(self):
+        sysroot = self.make_sysroot("sysroot_override", with_gcc_ld=True, with_rust_lld=True)
+        bin_dir = self.make_stub_bin(
+            "bin_override",
+            with_lld_link=True,
+            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
+        )
+        linker = self.source_cargo_env(bin_dir, preset_linker="custom-linker.exe")
+        self.assertEqual(linker, "custom-linker.exe")
+
+    def test_prefers_path_lld_link_over_sysroot(self):
+        sysroot = self.make_sysroot("sysroot_path_first", with_gcc_ld=True, with_rust_lld=True)
+        bin_dir = self.make_stub_bin(
+            "bin_path_first",
+            with_lld_link=True,
+            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
+        )
+        linker = self.source_cargo_env(bin_dir)
+        self.assertEqual(linker, "lld-link")
+
+    def test_falls_back_to_sysroot_gcc_ld_lld_link_with_crlf_output(self):
+        sysroot = self.make_sysroot("sysroot_gcc_ld", with_gcc_ld=True, with_rust_lld=True)
+        bin_dir = self.make_stub_bin(
+            "bin_gcc_ld",
+            with_lld_link=False,
+            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
+        )
+        linker = self.source_cargo_env(bin_dir)
+        self.assertEqual(
+            linker,
+            f"{shell_path(sysroot)}/lib/rustlib/x86_64-pc-windows-msvc/bin/gcc-ld/lld-link.exe",
+        )
+
+    def test_falls_back_to_sysroot_rust_lld_when_gcc_ld_is_absent(self):
+        sysroot = self.make_sysroot("sysroot_rust_lld", with_gcc_ld=False, with_rust_lld=True)
+        bin_dir = self.make_stub_bin(
+            "bin_rust_lld",
+            with_lld_link=False,
+            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
+        )
+        linker = self.source_cargo_env(bin_dir)
+        self.assertEqual(
+            linker,
+            f"{shell_path(sysroot)}/lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe",
+        )
+
+    def test_noop_when_sysroot_binaries_and_rustc_are_absent_or_failing(self):
+        empty_sysroot = self.make_sysroot("sysroot_empty", with_gcc_ld=False, with_rust_lld=False)
+        cases = (
+            ("missing_binaries", f"#!/bin/sh\nprintf '{shell_path(empty_sysroot)}\\r\\n'\n"),
+            ("failing_rustc", "#!/bin/sh\nexit 1\n"),
+            ("missing_rustc", None),
+        )
+        for name, rustc_script in cases:
+            with self.subTest(case=name):
+                bin_dir = self.make_stub_bin(
+                    f"bin_{name}",
+                    with_lld_link=False,
+                    rustc_script=rustc_script,
+                )
+                linker = self.source_cargo_env(bin_dir)
+                self.assertEqual(linker, "<unset>")
 

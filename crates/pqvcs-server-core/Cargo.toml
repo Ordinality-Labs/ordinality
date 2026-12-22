@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 aws-lc-rs.workspace = true
+crc32c.workspace = true
 pqvcs-server-error.workspace = true
 pqvcs-server-qualification.workspace = true
 pqvcs-wire.workspace = true
@@ -15,5 +16,5 @@ zeroize.workspace = true
 
 [dev-dependencies]
 pqvcs-kernel = { path = "../pqvcs-kernel" }
-pqvcs-wire = { path = "../pqvcs-wire", features = ["test-utils"] }
+pqvcs-wire-test-support.workspace = true
 serde_json.workspace = true

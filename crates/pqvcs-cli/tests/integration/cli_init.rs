@@ -33,7 +33,14 @@ fn init_builds_the_layout_init_operation_and_first_snapshot() {
 
     let out = sor.run(["init", "--no-git"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "initialized ord repository\n");
+    assert_eq!(
+        text(&out.stdout),
+        concat!(
+            "initialized ord repository\n",
+            "git colocation: off (skipped with --no-git)\n",
+            "next: ord status, ord save -m \"<message>\", ord verify\n",
+        )
+    );
     assert!(
         text(&out.stderr).contains("Created device key "),
         "{}",
@@ -223,6 +230,14 @@ fn init_imports_existing_git_history_before_the_first_snapshot() {
     isolate_git(&mut command, &sor);
     let out = command.output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        concat!(
+            "initialized ord repository\n",
+            "git colocation: active\n",
+            "next: ord status, ord save -m \"<message>\", ord verify\n",
+        )
+    );
     assert!(sor.work().join(".sor").is_dir());
     assert!(sor.work().join(".sor/git/config").is_file());
     assert_no_init_leftovers(&sor);
@@ -252,4 +267,22 @@ fn init_imports_existing_git_history_before_the_first_snapshot() {
         "{}",
         String::from_utf8_lossy(&record.body)
     );
+}
+
+#[test]
+fn init_colocated_reports_active_status_and_next_steps() {
+    let sor = Sor::new("init-colocated-stdout");
+    let mut command = sor.command(["init"]);
+    isolate_git(&mut command, &sor);
+    let out = command.output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        concat!(
+            "initialized ord repository\n",
+            "git colocation: active\n",
+            "next: ord status, ord save -m \"<message>\", ord verify\n",
+        )
+    );
+    assert!(sor.work().join(".sor/git/config").is_file());
 }

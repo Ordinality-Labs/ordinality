@@ -936,7 +936,7 @@ def main() -> int:
         if args.substitute:
             for required in (args.base_descriptor, args.base_reconciliation, args.donor_request, args.donor_receipt, args.source_objects):
                 if not required:
-                    raise ValueError("substitute mode requires base descriptor, donor evidence and source objects")
+                    raise ValueError("substitute mode requires base descriptor, base reconciliation, donor evidence and source objects")
             metadata = build_substituted(args)
         else:
             metadata = build(args)
