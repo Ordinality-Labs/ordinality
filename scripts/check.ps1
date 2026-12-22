@@ -448,8 +448,10 @@ try {
         ClippyFaultHostedClient = "static"
         ClippyNoDefault = "static"
         StandaloneFormat = "static"
+        CliDocsCoverage = "static"
         M5Corpus = "static"
         M8Lab = "static"
+        ArtifactSchemas = "static"
         CheckFmtTests = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
@@ -465,7 +467,7 @@ try {
             return ($name -in @("Format", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
         }
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab" -or $name -eq "CheckFmtTests")) {
+            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
                 return $false
             }
             return $true
@@ -846,6 +848,10 @@ try {
         $pythonCommand = Resolve-PythonCommand "the standalone format publication conformance tests"
         Step "standalone format publication conformance" { & $pythonCommand -m unittest discover -s docs/m4 -p test_standalone_format.py }
     }
+    if (Test-StepEnabled "CliDocsCoverage") {
+        $pythonCommand = Resolve-PythonCommand "the CLI user-guide documentation coverage check"
+        Step "CLI user-guide documentation coverage" { & $pythonCommand scripts/check-cli-docs-coverage.py }
+    }
     if (Test-StepEnabled "M5Corpus") {
         $pythonCommand = Resolve-PythonCommand "the M5/M6 mutation, refusal, demo, and baseline corpus tests"
         Step "M5/M6 mutation, refusal, demo, and baseline corpus" { & $pythonCommand -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py }
@@ -853,6 +859,10 @@ try {
     if (Test-StepEnabled "M8Lab") {
         $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
         Step "M8 lab harness unit tests" { & $pythonCommand -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
+    }
+    if (Test-StepEnabled "ArtifactSchemas") {
+        $pythonCommand = Resolve-PythonCommand "the artifact JSON Schema validation tests"
+        Step "artifact JSON Schema validation" { & $pythonCommand -m unittest scripts/test_artifact_schemas.py }
     }
     if (Test-StepEnabled "CheckFmtTests") {
         $pythonCommand = Resolve-PythonCommand "the parallel rustfmt helper unit tests"
