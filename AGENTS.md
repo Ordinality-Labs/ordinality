@@ -14,7 +14,7 @@ Read .entire/agent-guide.md for this repository's workflow, source inspection, a
 ## Validation and hooks
 
 - **Full CI-parity suites:** `scripts/check.sh` (POSIX; `--compile-only` skips tests) or `pwsh scripts/check.ps1` (Windows; `-Quick` short loop). Shard/lane flags live in `.github/workflows/check.yml`.
-- **Targeted worker loop:** `bash scripts/check.sh --worker -p <pkg> -E '<nextest filter>'` (fmt, firewall, all four Clippy configs, selected tests, conditional M4 regressions). Does not replace `pre-push`.
+- **Targeted worker loop:** `bash scripts/check.sh --worker -p <pkg> -E '<nextest filter>'` (fmt, firewall, all three Clippy configs, selected tests, conditional M4 regressions). Does not replace `pre-push`.
 - **Core guardrails** (full command list & prereqs in [conventions.md](docs/agent-context/conventions.md)): `cargo fmt --all -- --check`, `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .`, `cargo deny --locked --all-features check`, `python3 scripts/privacy-guard.py`, `python3 scripts/check-action-pins.py`, `git diff --check`.
 - **Install tracked hooks once per clone (`core.hooksPath=.githooks`):** `scripts/install-hooks.sh` or `pwsh scripts/install-hooks.ps1`.
   - `pre-commit`: always runs `python3 scripts/privacy-guard.py --staged` on all staged paths (including `docs/`-only changes), then runs scoped `check-action-pins.py`, `scripts/automation` and `scripts/m8-lab` (`python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'`) unit tests, `fmt` + workspace `clippy -D warnings` for Rust, and `pqvcs-build-firewall` + `cargo deny` for manifest/lockfile/policy changes.
