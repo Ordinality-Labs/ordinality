@@ -148,7 +148,7 @@ def main():
             return 76
         if time.monotonic() >= deadline:
             return 75
-        time.sleep(0.05)
+        time.sleep(0.005)
 
     write_change(root, "demo/out-of-scope.txt", "refused Ordinality Proof demo change\n")
     negative = subprocess.run(
@@ -557,7 +557,7 @@ class ProductionDriver:
             if time.monotonic() >= deadline:
                 self.abort_agent()
                 fail("ERR_M5_COMMAND_TIMEOUT", "positive.agent", "positive proof creation did not finish within 90s")
-            time.sleep(0.05)
+            time.sleep(0.005)
 
         if not positive_capture.is_file():
             self.abort_agent()
