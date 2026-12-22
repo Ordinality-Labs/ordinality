@@ -1,22 +1,32 @@
 #!/usr/bin/env python3
-"""Zero-clutter and CLI naming audit gate for 1280px Ordinality HTML prototypes.
+"""Zero-clutter, CLI naming, and core workflow coverage audit gate for 1280px Ordinality prototypes.
 
-Scans prototype HTML files for forbidden decorative clutter classes
-(`backdrop-blur*`, `animate-pulse-dot`, `bg-hero-aura`, `shadow-2xl`),
-legacy `sor` naming, unshipped `forge --port` commands, and unverified
-compliance labels. Fails with a non-zero exit status if any violation is found.
+Checks:
+  1. HTML prototype clutter classes (`backdrop-blur*`, `animate-pulse-dot`, `bg-hero-aura`, `shadow-2xl`),
+     legacy `sor` naming, unshipped `forge --port` commands, and unverified compliance labels.
+  2. Core workflow prototype suite (`index.html`, `styles.css`, `fixtures.js`, `app.js`, `README.md`):
+     - Zero legacy naming mentions.
+     - Zero unsupported compliance claims.
+     - Zero decorative clutter patterns (gradients, box-shadow, backdrop-filter, animations, emojis).
+     - 100% (5/5) core view prototype coverage across `ord` workflows.
+     - Baseline accessibility landmarks and semantic attributes.
 
 Usage:
     python3 docs/prototypes/prototype_audit.py [PATH ...]
+    python3 docs/prototypes/prototype_audit.py --json
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+PROTOTYPE_DIR = Path(__file__).resolve().parent
+ASSET_FILES = ("index.html", "styles.css", "fixtures.js", "app.js", "README.md")
 
 CLUTTER_PATTERNS: dict[str, re.Pattern[str]] = {
     "backdrop-blur": re.compile(r"backdrop-blur[\w-]*"),
@@ -38,6 +48,41 @@ UNSHIPPED_PATTERNS: dict[str, re.Pattern[str]] = {
         re.IGNORECASE,
     ),
 }
+
+LEGACY_PATTERNS = (
+    (f"legacy_{_LEGACY_TOKEN}_word", re.compile(rf"\b{_LEGACY_TOKEN}\b", re.IGNORECASE)),
+    (f"legacy_dot_{_LEGACY_TOKEN}", re.compile(rf"\.{_LEGACY_TOKEN}\b", re.IGNORECASE)),
+    (f"legacy_refs_{_LEGACY_TOKEN}", re.compile(rf"refs/{_LEGACY_TOKEN}", re.IGNORECASE)),
+    (f"legacy_{_LEGACY_TOKEN}_change", re.compile(rf"{_LEGACY_TOKEN}-change", re.IGNORECASE)),
+    ("legacy_successor_ordinal", re.compile(r"successor-ordinal", re.IGNORECASE)),
+    ("legacy_ordinalitylabs", re.compile(r"ordinalitylabs", re.IGNORECASE)),
+)
+
+HONESTY_PATTERNS = (
+    ("unsupported_fips", re.compile(r"\bFIPS\b", re.IGNORECASE)),
+    ("unsupported_cnsa", re.compile(r"\bCNSA\b", re.IGNORECASE)),
+    ("unsupported_hsm", re.compile(r"\bHSM\b|\bhardware-backed\b", re.IGNORECASE)),
+    ("unsupported_soc2", re.compile(r"\bSOC\s*2\b|\bISO\s*27001\b|\bFedRAMP\b", re.IGNORECASE)),
+)
+
+SUITE_CLUTTER_PATTERNS = (
+    ("css_gradient", re.compile(r"(?:linear|radial|conic)-gradient\s*\(", re.IGNORECASE)),
+    ("css_box_shadow", re.compile(r"box-shadow\s*:", re.IGNORECASE)),
+    ("css_backdrop_filter", re.compile(r"backdrop-filter\s*:", re.IGNORECASE)),
+    ("css_keyframes", re.compile(r"@keyframes\b|\banimation\s*:", re.IGNORECASE)),
+    (
+        "emoji_glyph",
+        re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]"),
+    ),
+)
+
+CORE_VIEWS = (
+    ("action-log", 'data-view-panel="action-log"'),
+    ("conflict-resolver", 'data-view-panel="conflict-resolver"'),
+    ("offline-proofs", 'data-view-panel="offline-proofs"'),
+    ("git-bridge", 'data-view-panel="git-bridge"'),
+    ("cli-command-drawer", 'id="cli-drawer"'),
+)
 
 
 @dataclass(frozen=True)
@@ -116,9 +161,82 @@ def run_audit(targets: list[Path]) -> tuple[list[FileAudit], int, int, int]:
     return results, total_clutter, total_sor, total_unshipped
 
 
+def audit() -> dict[str, object]:
+    legacy_hits: list[dict[str, object]] = []
+    honesty_hits: list[dict[str, object]] = []
+    clutter_hits: list[dict[str, object]] = []
+    a11y_errors: list[str] = []
+
+    for rel_name in ASSET_FILES:
+        path = PROTOTYPE_DIR / rel_name
+        if not path.exists():
+            a11y_errors.append(f"missing required prototype file: {rel_name}")
+            continue
+        text = path.read_text(encoding="utf-8")
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in LEGACY_PATTERNS:
+                if pattern.search(line):
+                    legacy_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+            for rule, pattern in HONESTY_PATTERNS:
+                if pattern.search(line):
+                    honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+            if rel_name in ("index.html", "styles.css"):
+                for rule, pattern in SUITE_CLUTTER_PATTERNS:
+                    if pattern.search(line):
+                        clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+
+    html_path = PROTOTYPE_DIR / "index.html"
+    html_text = html_path.read_text(encoding="utf-8") if html_path.exists() else ""
+
+    covered_views = [name for name, marker in CORE_VIEWS if marker in html_text]
+    missing_views = [name for name, marker in CORE_VIEWS if marker not in html_text]
+
+    for required_token in (
+        '<html lang="en">',
+        "<header",
+        '<nav aria-label="Primary"',
+        "<main>",
+        'aria-current="page"',
+    ):
+        if required_token not in html_text:
+            a11y_errors.append(f"missing accessibility/semantic token in index.html: {required_token}")
+
+    passed = (
+        len(legacy_hits) == 0
+        and len(honesty_hits) == 0
+        and len(clutter_hits) == 0
+        and len(missing_views) == 0
+        and len(a11y_errors) == 0
+    )
+
+    return {
+        "passed": passed,
+        "core_view_prototype_coverage": {
+            "covered": len(covered_views),
+            "total": len(CORE_VIEWS),
+            "percent": round(100.0 * len(covered_views) / len(CORE_VIEWS), 1),
+            "views": covered_views,
+            "missing": missing_views,
+        },
+        "legacy_naming_count": len(legacy_hits),
+        "legacy_naming_hits": legacy_hits,
+        "honesty_violation_count": len(honesty_hits),
+        "honesty_violations": honesty_hits,
+        "decorative_clutter_count": len(clutter_hits),
+        "decorative_clutter_hits": clutter_hits,
+        "a11y_error_count": len(a11y_errors),
+        "a11y_errors": a11y_errors,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Audit 1280px Ordinality HTML prototypes for decorative clutter and legacy sor naming."
+        description="Audit 1280px Ordinality HTML prototypes for decorative clutter, legacy naming, and core workflow coverage."
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit the JSON audit report for the core workflow prototype suite.",
     )
     parser.add_argument(
         "paths",
@@ -127,7 +245,13 @@ def main(argv: list[str] | None = None) -> int:
         help="HTML files or directories to audit (defaults to docs/prototypes/).",
     )
     args = parser.parse_args(argv)
-    targets = args.paths if args.paths else [Path(__file__).resolve().parent]
+
+    if args.json:
+        report = audit()
+        print(json.dumps(report, indent=2))
+        return 0 if report["passed"] else 1
+
+    targets = args.paths if args.paths else [PROTOTYPE_DIR]
 
     results, total_clutter, total_sor, total_unshipped = run_audit(targets)
     for res in results:
@@ -146,6 +270,19 @@ def main(argv: list[str] | None = None) -> int:
     assert total_clutter == 0, f"Expected total_clutter == 0, found {total_clutter}"
     assert total_sor == 0, f"Expected total_sor == 0, found {total_sor}"
     assert total_unshipped == 0, f"Expected total_unshipped == 0, found {total_unshipped}"
+
+    if any(target.resolve() == PROTOTYPE_DIR for target in targets):
+        report = audit()
+        cov = report["core_view_prototype_coverage"]
+        print(
+            f"CORE SUITE: coverage={cov['covered']}/{cov['total']} ({cov['percent']}%), "
+            f"legacy={report['legacy_naming_count']}, "
+            f"honesty={report['honesty_violation_count']}, "
+            f"clutter={report['decorative_clutter_count']}, "
+            f"a11y={report['a11y_error_count']}"
+        )
+        assert report["passed"], f"Core workflow prototype suite audit failed: {json.dumps(report)}"
+
     return 0
 
 
