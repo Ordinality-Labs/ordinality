@@ -9,15 +9,18 @@
 # Modes:
 #   scripts/ci-scope.sh [--mode check|codeql]
 #                                       GitHub Actions mode (writes rust=<bool>,
-#                                       linux_rust=<bool>, windows_rust=<bool>, and
-#                                       actions=<bool> to GITHUB_OUTPUT; in check mode,
-#                                       deps=true promotes rust=true, linux_rust=true, and
-#                                       windows_rust=true so policy checks run)
+#                                       linux_rust=<bool>, windows_rust=<bool>,
+#                                       actions=<bool>, tier=<tier>, and
+#                                       affected_crates=<csv> to GITHUB_OUTPUT;
+#                                       in check mode, deps=true promotes rust=true,
+#                                       linux_rust=true, and windows_rust=true
+#                                       so policy checks run)
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
 #                                       Reads newline-delimited paths from stdin and prints
 #                                       rust=<bool>, linux_rust=<bool>, windows_rust=<bool>,
 #                                       deps=<bool>, actions=<bool>, action_pins=<bool>,
-#                                       and automation=<bool> to stdout.
+#                                       automation=<bool>, tier=<tier>, and
+#                                       affected_crates=<csv> to stdout.
 set -euo pipefail
 
 mode="${SCOPE_MODE:-check}"
@@ -67,6 +70,25 @@ is_zero_oid() {
     esac
 }
 
+tier_rank() {
+    case "$1" in
+        docs) echo 0 ;;
+        automation) echo 1 ;;
+        milestone-python) echo 2 ;;
+        tests-only) echo 3 ;;
+        crate-local) echo 4 ;;
+        high-risk-core) echo 5 ;;
+        *) echo 5 ;;
+    esac
+}
+
+promote_tier() {
+    local candidate="$1"
+    if [[ "$(tier_rank "$candidate")" -gt "$(tier_rank "$tier")" ]]; then
+        tier="$candidate"
+    fi
+}
+
 classify_paths() {
     local changed="$1"
     rust=true
@@ -76,12 +98,15 @@ classify_paths() {
     actions=true
     action_pins=true
     automation=true
+    tier=high-risk-core
+    affected_crates=""
 
     if [[ -z "$changed" ]]; then
         return 0
     fi
 
     local saw_path=false
+    local crates_list=""
     rust=false
     linux_rust=false
     windows_rust=false
@@ -89,10 +114,14 @@ classify_paths() {
     actions=false
     action_pins=false
     automation=false
+    tier=docs
     while IFS= read -r path; do
         path="${path%$'\r'}"
         [[ -z "${path//[[:space:]]/}" ]] && continue
         saw_path=true
+        local path_automation=false
+        local path_rust=false
+        local path_deps=false
         case "$path" in
             .github/workflows/*|.github/actions/*|actions/*)
                 actions=true
@@ -106,6 +135,7 @@ classify_paths() {
         case "$path" in
             scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|.githooks/*|scripts/ci-scope.sh|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/repro.yml|.github/workflows/bencher.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml)
                 automation=true
+                path_automation=true
                 ;;
         esac
         if [[ "$mode" == "codeql" ]]; then
@@ -113,15 +143,18 @@ classify_paths() {
                 .github/workflows/codeql.yml)
                     linux_rust=true
                     windows_rust=true
+                    path_rust=true
                     actions=true
                     ;;
                 .github/codeql/*)
                     linux_rust=true
                     windows_rust=true
+                    path_rust=true
                     ;;
                 scripts/*.rs|scripts/Cargo.toml|scripts/*/Cargo.toml|scripts/Cargo.lock|scripts/*/Cargo.lock)
                     linux_rust=true
                     windows_rust=true
+                    path_rust=true
                     ;;
                 .github/workflows/*|.github/actions/*|actions/*|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|scripts/*|LICENSE*|NOTICE|.gitignore|.mergify.yml) ;;
                 crates/pqvcs-server-sim/*|crates/pqvcs-bench/*|crates/pqvcs-e5-test-adapter/*|crates/pqvcs-feature-qualification-adapter/*|crates/pqvcs-nextest-adapter-common/*|crates/pqvcs-evidence-gate-adapter/*) ;;
@@ -129,6 +162,7 @@ classify_paths() {
                     if [[ ! "$path" =~ ^crates/[^/]+/tests/ ]]; then
                         linux_rust=true
                         windows_rust=true
+                        path_rust=true
                     fi
                     ;;
             esac
@@ -137,12 +171,15 @@ classify_paths() {
                 .github/workflows/check.yml)
                     linux_rust=true
                     windows_rust=true
+                    path_rust=true
                     ;;
                 scripts/check.sh|scripts/cargo-env.sh|scripts/sccache-probe.sh)
                     linux_rust=true
+                    path_rust=true
                     ;;
                 scripts/check.ps1)
                     windows_rust=true
+                    path_rust=true
                     ;;
                 .github/workflows/*|.github/dependabot.yml|.github/hooks/*|.github/codeql/*|.githooks/*|.gitleaks.toml|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|sidecars/sentry-telemetry/*|scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|LICENSE*|NOTICE|.gitignore|.mergify.yml|\
                 scripts/ci-scope.sh|scripts/privacy-guard.py|scripts/check-action-pins.py|scripts/diff-pe-summary.py|scripts/install-hooks.*|scripts/install-ord.sh|scripts/prune-gha-target-caches.py|scripts/restore-git-mtime.py|\
@@ -152,18 +189,47 @@ classify_paths() {
                 *)
                     linux_rust=true
                     windows_rust=true
+                    path_rust=true
                     ;;
             esac
         fi
         case "$path" in
             Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|deny.toml|supply-chain/*|crates/pqvcs-build-firewall/*|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml)
                 deps=true
+                path_deps=true
                 ;;
         esac
+
+        if [[ "$path" =~ ^crates/([^/]+)/ ]]; then
+            local crate_name="${BASH_REMATCH[1]}"
+            crates_list+="${crate_name}"$'\n'
+        fi
+
+        if [[ "$path_deps" == true ]]; then
+            promote_tier "high-risk-core"
+        elif [[ "$path" =~ ^crates/[^/]+/(tests|benches|examples)/ ]]; then
+            promote_tier "tests-only"
+        elif [[ "$path" =~ ^crates/(pqvcs-crypto|pqvcs-kernel|pqvcs-keystore|pqvcs-wire|pqvcs-server-core|pqvcs-sync)/ ]]; then
+            promote_tier "high-risk-core"
+        elif [[ "$path" =~ ^crates/[^/]+/ ]]; then
+            promote_tier "crate-local"
+        elif [[ "$path" == scripts/m[4-8]* || "$path" == scripts/qualify_common.py || ( "$path" == docs/m[4-8]/* && "$path" == *.py ) ]]; then
+            promote_tier "milestone-python"
+        elif [[ "$path_automation" == true ]]; then
+            promote_tier "automation"
+        elif [[ "$path_rust" == true ]]; then
+            promote_tier "high-risk-core"
+        else
+            promote_tier "docs"
+        fi
     done <<< "$changed"
 
     if [[ "$linux_rust" == true || "$windows_rust" == true ]]; then
         rust=true
+    fi
+
+    if [[ -n "$crates_list" ]]; then
+        affected_crates="$(printf '%s' "$crates_list" | sort -u | paste -sd, -)"
     fi
 
     if [[ "$saw_path" != true ]]; then
@@ -174,6 +240,8 @@ classify_paths() {
         actions=true
         action_pins=true
         automation=true
+        tier=high-risk-core
+        affected_crates=""
     fi
 }
 
@@ -188,9 +256,11 @@ if [[ "$classify_stdin" == true ]]; then
         actions=true
         action_pins=true
         automation=true
+        tier=high-risk-core
+        affected_crates=""
     fi
-    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\n' \
-        "$rust" "$linux_rust" "$windows_rust" "$deps" "$actions" "$action_pins" "$automation"
+    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\ntier=%s\naffected_crates=%s\n' \
+        "$rust" "$linux_rust" "$windows_rust" "$deps" "$actions" "$action_pins" "$automation" "$tier" "$affected_crates"
     exit 0
 fi
 
@@ -239,6 +309,8 @@ linux_rust=true
 windows_rust=true
 deps=true
 actions=true
+tier=high-risk-core
+affected_crates=""
 if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; then
     changed=""
     can_diff=true
@@ -304,6 +376,8 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         windows_rust=true
         deps=true
         actions=true
+        tier=high-risk-core
+        affected_crates=""
     else
         classify_paths "$changed"
     fi
@@ -318,8 +392,10 @@ if [[ "$mode" == "check" && "$deps" == "true" ]]; then
     gha_windows_rust=true
 fi
 
-echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust actions=$actions"
+echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust actions=$actions tier=$tier affected_crates=$affected_crates"
 echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
 echo "linux_rust=$gha_linux_rust" >> "$GITHUB_OUTPUT"
 echo "windows_rust=$gha_windows_rust" >> "$GITHUB_OUTPUT"
 echo "actions=$actions" >> "$GITHUB_OUTPUT"
+echo "tier=$tier" >> "$GITHUB_OUTPUT"
+echo "affected_crates=$affected_crates" >> "$GITHUB_OUTPUT"
