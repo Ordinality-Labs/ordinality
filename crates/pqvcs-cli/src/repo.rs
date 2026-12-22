@@ -688,22 +688,8 @@ pub fn flush_dir(dir: &Path) -> Result<(), CliError> {
 /// Test-only record of directory barriers, thread-local because unit tests
 /// run in parallel. Production builds do not carry the counter.
 #[cfg(test)]
-pub(crate) mod dir_flush_log {
-    use std::cell::RefCell;
-    use std::path::{Path, PathBuf};
-
-    thread_local! {
-        static FLUSHED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
-    }
-
-    pub(crate) fn record(dir: &Path) {
-        FLUSHED.with(|dirs| dirs.borrow_mut().push(dir.to_path_buf()));
-    }
-
-    pub(crate) fn take() -> Vec<PathBuf> {
-        FLUSHED.with(|dirs| std::mem::take(&mut *dirs.borrow_mut()))
-    }
-}
+#[path = "repo_test_support.rs"]
+pub(crate) mod dir_flush_log;
 
 /// Finds out whether names under `dir` are case-insensitive: creates
 /// `case-probe-<lowercase letters>` there, looks up its uppercase form,
@@ -901,4 +887,5 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 #[cfg(test)]
+#[path = "repo_tests.rs"]
 mod tests;

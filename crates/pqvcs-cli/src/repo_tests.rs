@@ -47,8 +47,8 @@ fn config_text_is_exact_and_round_trips() {
         text,
         format!(
             "format = 1\nrepository = {}\nhash = sha384\nprofile = default\n\
-             case_insensitive = false\nnormalization = none\n\
-             max_new_file_size = 1048576\n",
+                 case_insensitive = false\nnormalization = none\n\
+                 max_new_file_size = 1048576\n",
             "ab".repeat(16)
         )
     );
@@ -523,9 +523,9 @@ fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
     for path in &paths {
         if let Err(error) = set_owner(path, &administrators) {
             println!(
-                "SKIP administrators ownership: cannot assign BUILTIN\\Administrators to {} without elevation: {error}",
-                path.display()
-            );
+                    "SKIP administrators ownership: cannot assign BUILTIN\\Administrators to {} without elevation: {error}",
+                    path.display()
+                );
             return;
         }
     }

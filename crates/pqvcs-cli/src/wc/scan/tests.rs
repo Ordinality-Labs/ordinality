@@ -8,7 +8,6 @@ use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide};
 use super::*;
 use crate::git::binary::test_support::{isolate_git_env, EnvGuard, TestDir as GitTestDir};
 use crate::ops::test_support::{fixture, init, Fixture, TestDir};
-use crate::wc::portable::Problem;
 
 fn setup() -> Fixture {
     let mut f = fixture();
