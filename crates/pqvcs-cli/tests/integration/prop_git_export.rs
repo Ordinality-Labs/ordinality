@@ -29,7 +29,7 @@ use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 
 use crate::common::{self, checked_args, Sor};
-use crate::git_common::{git, isolate_git};
+use crate::git_common::{git, isolate_git, RepoTemplate};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const MAIN: &str = "refs/heads/main";
@@ -134,6 +134,7 @@ fn mode_fixture(repo: &Repo) -> ObjectId {
     put(repo, &fixture_revision(3, tree))
 }
 
+#[derive(Clone)]
 struct Observed {
     revision: ObjectId,
     foreign: ForeignEntry,
@@ -828,8 +829,58 @@ fn edit(sor: &Sor, position: usize, input: u64) {
     .unwrap();
 }
 
-/// Runs one seeded case in `ord`, a fresh environment.
-fn run_case(seed: u64, sor: Sor) {
+struct ExportTemplates {
+    unseeded: (RepoTemplate, Refs),
+    seeded: (RepoTemplate, Refs, Observed),
+}
+
+impl ExportTemplates {
+    fn new() -> Self {
+        let mut unseeded_protected = None;
+        let unseeded_repo = RepoTemplate::new("git-export-template-unseeded", |sor| {
+            let (protected, observed) = setup(sor, false);
+            assert!(observed.is_none());
+            unseeded_protected = Some(protected);
+        });
+        let mut seeded_state = None;
+        let seeded_repo =
+            RepoTemplate::sharing_keys("git-export-template-seeded", unseeded_repo.sor(), |sor| {
+                let (protected, observed) = setup(sor, true);
+                seeded_state = Some((protected, observed.expect("seeded template state")));
+            });
+        let (seeded_protected, seeded_observed) = seeded_state.expect("seeded template state");
+        Self {
+            unseeded: (
+                unseeded_repo,
+                unseeded_protected.expect("unseeded template state"),
+            ),
+            seeded: (seeded_repo, seeded_protected, seeded_observed),
+        }
+    }
+
+    fn instantiate(&self, seeded: bool) -> (Sor, Refs, Option<Observed>) {
+        if seeded {
+            let (template, protected, observed) = &self.seeded;
+            (
+                template.instantiate("git-export"),
+                protected.clone(),
+                Some(observed.clone()),
+            )
+        } else {
+            let (template, protected) = &self.unseeded;
+            (template.instantiate("git-export"), protected.clone(), None)
+        }
+    }
+}
+
+/// Runs one seeded case in `sor` using pre-initialized setup state.
+fn run_case_with_setup(
+    seed: u64,
+    sor: Sor,
+    seeded: bool,
+    protected: Refs,
+    observed: Option<Observed>,
+) {
     use Step::{Move, Restore, Save};
     const ORDERS: [[Step; 3]; 6] = [
         [Save, Restore, Move],
@@ -839,8 +890,6 @@ fn run_case(seed: u64, sor: Sor) {
         [Move, Save, Restore],
         [Move, Restore, Save],
     ];
-    let seeded = seed.rotate_right(8).is_multiple_of(4);
-    let (protected, observed) = setup(&sor, seeded);
     let head = if seeded {
         HeadState::Attached(TOPIC.as_bytes().to_vec())
     } else {
@@ -900,7 +949,11 @@ fn run_case(seed: u64, sor: Sor) {
 
 #[test]
 fn crlf_only_edit_after_save_and_restore_is_clean() {
-    run_case(8_475_185_118_070_501_896, Sor::new("git-export"));
+    let seed: u64 = 8_475_185_118_070_501_896;
+    let seeded = seed.rotate_right(8).is_multiple_of(4);
+    let sor = Sor::new("git-export");
+    let (protected, observed) = setup(&sor, seeded);
+    run_case_with_setup(seed, sor, seeded, protected, observed);
 }
 
 const EXPORT_SHARD_SEEDS: [u64; 8] = [
@@ -922,13 +975,15 @@ fn exported_history_is_what_git_expects_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let keys = Sor::key_holder("git-export-keys");
+    let templates = ExportTemplates::new();
     common::run_property_shard(
         count,
         EXPORT_SHARD_SEEDS[shard],
         || any::<u64>().no_shrink(),
         |&seed| {
-            run_case(seed, Sor::sharing_keys("git-export", &keys));
+            let seeded = seed.rotate_right(8).is_multiple_of(4);
+            let (sor, protected, observed) = templates.instantiate(seeded);
+            run_case_with_setup(seed, sor, seeded, protected, observed);
             Ok(())
         },
     )

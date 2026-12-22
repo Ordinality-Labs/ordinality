@@ -27,7 +27,7 @@ use proptest::prelude::*;
 
 use crate::cli_git_colocate::{ok, GitProbe};
 use crate::common::{self, checked, Rng, Sor};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{git, init_git, isolate_git, RepoTemplate};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -915,12 +915,9 @@ fn run_sor(probe: &GitProbe, sor: &Sor, args: &[&str]) {
     ok(probe.command(sor, args));
 }
 
-fn run_case(seed: u64, keys: &Sor) -> Result<(), TestCaseError> {
-    let sor = Sor::sharing_keys("git-import-prop", keys);
-    init_git(&sor, "false");
-    git_ok(&sor, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+fn run_case(seed: u64, template: &RepoTemplate) -> Result<(), TestCaseError> {
+    let sor = template.instantiate("git-import-prop");
     let probe = GitProbe::new(&sor);
-    run_sor(&probe, &sor, &["init"]);
 
     write_worktree(&sor, "base.txt", format!("base {seed:016x}\n").as_bytes());
     git_ok(&sor, &["add", "--", "base.txt"]);
@@ -999,12 +996,15 @@ fn import_then_export_changes_nothing_in_git_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let keys = Sor::key_holder("git-import-keys");
+    let template = RepoTemplate::new("git-import-template", |sor| {
+        init_git(sor, "false");
+        ok(crate::common::git::sor_command(sor, &["init"]));
+    });
     common::run_property_shard(
         count,
         IMPORT_SHARD_SEEDS[shard],
         || any::<u64>().no_shrink(),
-        |&seed| run_case(seed, &keys),
+        |&seed| run_case(seed, &template),
     )
     .unwrap_or_else(|failure| panic!("{failure}"));
 }

@@ -17,7 +17,7 @@ use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
 use crate::common::{self, checked, inspect_read_only_clean, Sor};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{git, init_git, isolate_git, RepoTemplate};
 
 const EDIT: &str = "edit.txt";
 const REMOVE: &str = "remove.txt";
@@ -295,9 +295,8 @@ fn check_index(
     Ok(head)
 }
 
-fn run_case(case: &Case, keys: &Sor) -> Result<(), TestCaseError> {
-    let sor = Sor::sharing_keys("git-index-prop", keys);
-    colocated(&sor);
+fn run_case(case: &Case, template: &RepoTemplate) -> Result<(), TestCaseError> {
+    let sor = template.instantiate("git-index-prop");
     let base: Files = [
         EDIT,
         REMOVE,
@@ -525,9 +524,9 @@ fn index_follows_head_and_staged_work_is_rescued_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let keys = Sor::key_holder("git-index-keys");
+    let template = RepoTemplate::new("git-index-template", colocated);
     common::run_property_shard(count, INDEX_SHARD_SEEDS[shard], case_input, |case| {
-        run_case(case, &keys)
+        run_case(case, &template)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }
