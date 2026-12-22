@@ -4,11 +4,20 @@
 #![allow(dead_code)]
 
 use std::ffi::OsStr;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::LazyLock;
 
-use super::Sor;
+use pqvcs_cli::git::config::{AutoCrlf, Eol};
+use pqvcs_cli::ops::OpIndex;
+use pqvcs_cli::repo::Repo;
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::GitSyncRecord;
+use pqvcs_kernel::record::{op_type, LocalOperationRecord};
+use pqvcs_kernel::store::ObjectStore;
+
+use super::{checked_args, Sor};
 
 /// Isolates Git configuration for a Git command or a ord command that runs Git.
 pub fn isolate_git(command: &mut Command, sor: &Sor) {
@@ -78,8 +87,14 @@ static GIT_VERSION_VERIFIED: LazyLock<()> = LazyLock::new(|| {
 
 /// Resolves the system Git executable on `PATH` once per test binary, reusing
 /// `pqvcs_cli::git::binary::find_on_path` so Windows unwraps `Git\cmd\git.exe`.
-fn git_executable() -> &'static Path {
+pub fn git_executable() -> &'static Path {
     RESOLVED_GIT.as_path()
+}
+
+/// Verifies once per test binary that the resolved Git executable is at least
+/// version 2.34.
+pub fn verify_git_version() {
+    LazyLock::force(&GIT_VERSION_VERIFIED);
 }
 
 /// Runs Git in the scratch work tree with isolated config and a fixed identity.
@@ -92,7 +107,7 @@ pub fn git(sor: &Sor, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Outp
 
 /// Initializes the scratch Git repository and sets its local core.autocrlf.
 pub fn init_git(sor: &Sor, autocrlf: &str) {
-    LazyLock::force(&GIT_VERSION_VERIFIED);
+    verify_git_version();
 
     for args in [
         &["init", "--quiet", "--template="][..],
@@ -120,4 +135,114 @@ pub fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
     let out = git(sor, args);
     assert!(out.status.success(), "git {args:?}: {out:?}");
     out.stdout
+}
+
+/// Runs Git in the scratch work tree with isolated config and `input` piped to
+/// standard input.
+pub fn git_stdin<I, S>(sor: &Sor, args: I, input: &[u8]) -> Output
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = Command::new(git_executable());
+    command
+        .current_dir(sor.work())
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    isolate_git(&mut command, sor);
+    let mut child = command.spawn().expect("spawn Git with piped input");
+    child
+        .stdin
+        .take()
+        .expect("Git stdin")
+        .write_all(input)
+        .expect("write Git stdin");
+    child.wait_with_output().expect("wait for Git")
+}
+
+/// Runs Git in the scratch work tree, asserts success, and returns trimmed UTF-8 stdout.
+pub fn git_text(sor: &Sor, args: &[&str]) -> String {
+    String::from_utf8(git_ok(sor, args))
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+/// Runs `ord` with isolated Git environment and asserts success.
+pub fn sor_ok(sor: &Sor, args: &[&str]) {
+    let mut command = sor_command(sor, args);
+    checked_args(command.output().unwrap(), args);
+}
+
+/// Iterates over decoded [`GitSyncRecord`] outputs for all Git import/export
+/// Operations in `index`.
+pub fn sync_records<'a>(
+    repo: &'a Repo,
+    index: &'a OpIndex,
+) -> impl Iterator<Item = GitSyncRecord> + 'a {
+    index
+        .ops()
+        .iter()
+        .zip(index.records())
+        .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+        .map(move |(_, stored)| {
+            let op = stored
+                .to_signed::<LocalOperationRecord>()
+                .unwrap()
+                .decode_record()
+                .unwrap();
+            GitSyncRecord::decode(&repo.store().get(&op.outputs[1]).unwrap()).unwrap()
+        })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum AutoCrlfSpec {
+    False,
+    True,
+    Input,
+}
+
+impl AutoCrlfSpec {
+    pub fn git(self) -> &'static str {
+        match self {
+            Self::False => "false",
+            Self::True => "true",
+            Self::Input => "input",
+        }
+    }
+
+    pub fn convert(self) -> AutoCrlf {
+        match self {
+            Self::False => AutoCrlf::False,
+            Self::True => AutoCrlf::True,
+            Self::Input => AutoCrlf::Input,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum EolSpec {
+    Native,
+    Lf,
+    Crlf,
+}
+
+impl EolSpec {
+    pub fn git(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Lf => "lf",
+            Self::Crlf => "crlf",
+        }
+    }
+
+    pub fn convert(self) -> Eol {
+        match self {
+            Self::Native => Eol::Native,
+            Self::Lf => Eol::Lf,
+            Self::Crlf => Eol::Crlf,
+        }
+    }
 }
