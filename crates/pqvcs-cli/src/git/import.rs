@@ -2031,7 +2031,7 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
     if !super::colocate::is_colocated(repo) {
         return Ok(false);
     }
-    let mapping = super::mapping::load(repo, idx)?;
+    let mapping = super::mapping::load_read_only(repo, idx)?;
     let effective_sync = mapping.sync_point();
     let mut fast_fallback = None;
     if let Some(sync) = effective_sync {
@@ -2084,11 +2084,15 @@ fn import_impl(
     signer: &Signer,
     baseline: Option<&GitSyncRecord>,
     publish: Option<&GitSyncRecord>,
+    mut ctx: Option<&mut crate::commands::BridgeContext>,
 ) -> Result<Option<(GitState, ImportSummary)>, CliError> {
     if !super::colocate::is_colocated(repo) {
         return Ok(None);
     }
-    let mapping = super::mapping::load(repo, idx)?;
+    let mapping = match ctx.as_deref_mut().and_then(|c| c.take_mapping(idx)) {
+        Some(mapping) => mapping,
+        None => super::mapping::load(repo, idx)?,
+    };
     let effective_sync = baseline.or_else(|| mapping.sync_point());
     let mut fast_fallback = None;
     if baseline.is_none() {
@@ -2097,6 +2101,10 @@ fn import_impl(
                 match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
                     FastFilesRead::State(state) => {
                         if same_state(&state, sync) {
+                            if let Some(ctx) = ctx.as_deref_mut() {
+                                ctx.set_mapping(idx, mapping);
+                                ctx.set_git_state(state.clone());
+                            }
                             return Ok(Some((state, ImportSummary::default())));
                         }
                     }
@@ -2108,26 +2116,38 @@ fn import_impl(
             }
         }
     }
-    let git = match Git::find(repo.root()) {
-        Ok(git) => git,
-        Err(unavailable) => {
-            print_warning(&format!(
-                "Git bridge is off for this command ({}); install or repair Git 2.34 or newer, then run 'ord git sync'",
-                unavailable.0
-            ));
-            return Ok(None);
-        }
+    let git = match ctx
+        .as_deref_mut()
+        .and_then(crate::commands::BridgeContext::take_git)
+    {
+        Some(git) => git,
+        None => match Git::find(repo.root()) {
+            Ok(git) => git,
+            Err(unavailable) => {
+                print_warning(&format!(
+                    "Git bridge is off for this command ({}); install or repair Git 2.34 or newer, then run 'ord git sync'",
+                    unavailable.0
+                ));
+                return Ok(None);
+            }
+        },
     };
-    let cfg = match config::read(&git, repo) {
-        Ok(cfg) => cfg,
-        Err(CliError::GitOwnershipRefused(message)) => {
-            print_warning(&format!(
-                "Git bridge is off for this command: Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
-                escape(message.trim().as_bytes())
-            ));
-            return Ok(None);
-        }
-        Err(error) => return Err(error),
+    let cfg = match ctx
+        .as_deref_mut()
+        .and_then(crate::commands::BridgeContext::take_config)
+    {
+        Some(cfg) => cfg,
+        None => match config::read(&git, repo) {
+            Ok(cfg) => cfg,
+            Err(CliError::GitOwnershipRefused(message)) => {
+                print_warning(&format!(
+                    "Git bridge is off for this command: Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
+                    escape(message.trim().as_bytes())
+                ));
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        },
     };
     let state = if matches!(cfg.ref_storage, RefStorage::Files)
         && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
@@ -2138,12 +2158,24 @@ fn import_impl(
         refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping))?
     };
     if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
+        if let Some(ctx) = ctx.as_deref_mut() {
+            ctx.set_mapping(idx, mapping);
+            ctx.set_git(git);
+            ctx.set_config(cfg);
+            ctx.set_git_state(state.clone());
+        }
         return Ok(Some((state, ImportSummary::default())));
     }
     if effective_sync.is_none()
         && state.refs.is_empty()
         && matches!(state.head, HeadState::Unborn(_))
     {
+        if let Some(ctx) = ctx.as_deref_mut() {
+            ctx.set_mapping(idx, mapping);
+            ctx.set_git(git);
+            ctx.set_config(cfg);
+            ctx.set_git_state(state.clone());
+        }
         return Ok(Some((state, ImportSummary::default())));
     }
     let observed = copy_state(&state);
@@ -2188,12 +2220,18 @@ fn import_impl(
     for parked in &prepared.parked {
         print_parked(repo, parked)?;
     }
+    if let Some(ctx) = ctx {
+        ctx.invalidate_mapping();
+        ctx.set_git(git);
+        ctx.set_config(cfg);
+        ctx.set_git_state(observed.clone());
+    }
     Ok(Some((observed, summary)))
 }
 
 /// Imports Git-side changes using the command's signer.
 pub fn import(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
-    import_impl(repo, idx, signer, None, None)?;
+    import_impl(repo, idx, signer, None, None, None)?;
     Ok(())
 }
 
@@ -2204,7 +2242,20 @@ pub fn import_with_summary(
     idx: &mut OpIndex,
     signer: &Signer,
 ) -> Result<ImportSummary, CliError> {
-    Ok(import_impl(repo, idx, signer, None, None)?
+    Ok(import_impl(repo, idx, signer, None, None, None)?
+        .map(|(_, summary)| summary)
+        .unwrap_or_default())
+}
+
+/// Imports Git-side changes using the command's signer, populating `ctx` with
+/// any `Mapping`, `Git`, `GitConfig`, and `GitState` read during the import.
+pub(crate) fn import_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    ctx: &mut crate::commands::BridgeContext,
+) -> Result<ImportSummary, CliError> {
+    Ok(import_impl(repo, idx, signer, None, None, Some(ctx))?
         .map(|(_, summary)| summary)
         .unwrap_or_default())
 }
@@ -2218,7 +2269,7 @@ pub(crate) fn import_with_baseline(
     signer: &Signer,
     baseline: Option<&GitSyncRecord>,
 ) -> Result<(), CliError> {
-    import_impl(repo, idx, signer, baseline, None)?;
+    import_impl(repo, idx, signer, baseline, None, None)?;
     Ok(())
 }
 
@@ -2234,7 +2285,7 @@ pub(crate) fn import_transient(
     baseline: Option<&GitSyncRecord>,
     publish: Option<&GitSyncRecord>,
 ) -> Result<Option<(GitState, ImportSummary)>, CliError> {
-    import_impl(repo, idx, signer, baseline, publish)
+    import_impl(repo, idx, signer, baseline, publish, None)
 }
 
 #[cfg(test)]

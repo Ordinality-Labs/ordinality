@@ -236,4 +236,121 @@ mod tests {
         assert!(text.contains("imported 1 commit"), "{text}");
         assert!(text.contains("refs/heads/main"), "{text}");
     }
+
+    #[cfg(not(windows))]
+    fn make_counting_git_wrapper(
+        dir: &std::path::Path,
+        log_path: &std::path::Path,
+    ) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let wrapper = dir.join("counting-git.sh");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec git \"$@\"\n",
+            log_path.display()
+        );
+        fs::write(&wrapper, script).unwrap();
+        let mut perms = fs::metadata(&wrapper).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&wrapper, perms).unwrap();
+        wrapper
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn init_git_does_not_spawn_duplicate_rev_parse_or_config_list() {
+        let sor = Sor::new("git-init-spawn-budget");
+        init_git(&sor, "false");
+        fs::write(sor.work().join("a.txt"), b"hello\n").unwrap();
+        assert!(git(&sor, ["add", "a.txt"]).status.success());
+        assert!(git(&sor, ["commit", "-q", "-m", "initial"])
+            .status
+            .success());
+
+        let log_path = sor.dir().join("init-git-spawns.log");
+        let wrapper = make_counting_git_wrapper(sor.dir(), &log_path);
+        let mut cmd = sor_command(&sor, &["init", "--git"]);
+        cmd.env("ORD_GIT", &wrapper);
+        ok(cmd);
+
+        let lines: Vec<String> = fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .map(ToOwned::to_owned)
+            .collect();
+        assert!(
+            lines.len() <= 5,
+            "expected at most 5 Git spawns on ord init --git, got {}:\n{}",
+            lines.len(),
+            lines.join("\n")
+        );
+        let rev_parse_count = lines
+            .iter()
+            .filter(|line| line.contains("rev-parse --absolute-git-dir"))
+            .count();
+        let config_list_count = lines
+            .iter()
+            .filter(|line| line.contains("config -z --list --show-origin"))
+            .count();
+        assert_eq!(
+            rev_parse_count,
+            1,
+            "expected exactly 1 rev-parse discovery call, got {rev_parse_count}:\n{}",
+            lines.join("\n")
+        );
+        assert_eq!(
+            config_list_count,
+            1,
+            "expected exactly 1 config --list call, got {config_list_count}:\n{}",
+            lines.join("\n")
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn clean_reftable_status_spawns_at_most_two_git_processes() {
+        let sor = Sor::new("git-reftable-status-spawn-budget");
+        let init_reftable = git(&sor, ["init", "-q", "--ref-format=reftable"]);
+        if !init_reftable.status.success() {
+            // Git older than 2.45 does not support reftable; skip cleanly.
+            return;
+        }
+        assert!(git(&sor, ["config", "user.name", "Test"]).status.success());
+        assert!(git(&sor, ["config", "user.email", "test@ord.invalid"])
+            .status
+            .success());
+        fs::write(sor.work().join("a.txt"), b"hello\n").unwrap();
+        assert!(git(&sor, ["add", "a.txt"]).status.success());
+        assert!(git(&sor, ["commit", "-q", "-m", "initial"])
+            .status
+            .success());
+
+        ok(sor_command(&sor, &["init", "--git"]));
+
+        let log_path = sor.dir().join("status-reftable-spawns.log");
+        let wrapper = make_counting_git_wrapper(sor.dir(), &log_path);
+
+        // Warm config-cache with wrapper path once.
+        let mut warm = sor_command(&sor, &["status"]);
+        warm.env("ORD_GIT", &wrapper);
+        ok(warm);
+        fs::write(&log_path, b"").unwrap();
+
+        // Clean warm status on Reftable must spawn at most 2 Git processes.
+        let mut status = sor_command(&sor, &["status"]);
+        status.env("ORD_GIT", &wrapper);
+        ok(status);
+
+        let lines: Vec<String> = fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .map(ToOwned::to_owned)
+            .collect();
+        assert!(
+            lines.len() <= 2,
+            "expected at most 2 Git spawns on clean Reftable status, got {}:\n{}",
+            lines.len(),
+            lines.join("\n")
+        );
+    }
 }
