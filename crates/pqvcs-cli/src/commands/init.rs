@@ -15,8 +15,10 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::save::id_prefix;
 use super::RunContext;
 use crate::error::CliError;
+use crate::helpers::write_warning;
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
@@ -178,7 +180,16 @@ fn finish_snapshot(cwd: &Path, key_store: &KeyStore, colocate: bool) -> Result<(
     for warning in &report.warnings {
         write_warning(&warning.to_string());
     }
-    write_stdout("initialized ord repository\n")?;
+    let git_status = if !colocate {
+        "off (skipped with --no-git)"
+    } else if crate::git::colocate::is_colocated(&repo) {
+        "active"
+    } else {
+        "off (git unavailable)"
+    };
+    write_stdout(&format!(
+        "initialized ord repository\ngit colocation: {git_status}\nnext: ord status, ord save -m \"<message>\", ord verify\n"
+    ))?;
     super::finish(&repo, &mut idx, &signer)
 }
 
@@ -223,12 +234,6 @@ fn io_error(path: &Path, source: io::Error) -> CliError {
     }
 }
 
-fn id_prefix(id: &ObjectId) -> String {
-    let hex = hex::encode(id.digest());
-    let prefix: String = hex.chars().take(12).collect();
-    format!("{}:{prefix}", id.alg().name())
-}
-
 fn write_stdout(text: &str) -> Result<(), CliError> {
     let mut out = io::stdout().lock();
     out.write_all(text.as_bytes())
@@ -237,9 +242,4 @@ fn write_stdout(text: &str) -> Result<(), CliError> {
             path: PathBuf::from("<standard output>"),
             source,
         })
-}
-
-fn write_warning(text: &str) {
-    let mut err = io::stderr().lock();
-    let _ = writeln!(err, "ord: warning: {text}");
 }

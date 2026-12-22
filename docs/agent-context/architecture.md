@@ -7,6 +7,7 @@
 - `crates/pqvcs-keystore/` - key storage and key lifecycle.
 - `crates/pqvcs-cli/` - `ord` command orchestration, repository, working copy, Git bridge.
 - `crates/pqvcs-wire/` - sans-I/O portable wire, policy, enrollment, and proof-carrying change codecs and verifiers.
+- `crates/pqvcs-wire-test-support/` - dev-only independent byte encoders for `pqvcs-wire` and `pqvcs-server-core` tests.
 - `crates/pqvcs-server-core/` - sans-I/O server and proof composition logic.
 - `crates/pqvcs-server-error/` - shared server error types.
 - `crates/pqvcs-server-qualification/` - server qualification contracts.
@@ -19,6 +20,7 @@
 - `crates/pqvcs-feature-qualification-adapter/` - feature qualification executable adapter.
 - `crates/pqvcs-e5-test-adapter/` - E5 test lane adapter.
 - `crates/pqvcs-build-firewall/` - dependency, trust-boundary, and release checks.
+- `crates/pqvcs-dev-feature-unify/` - dev-only workspace feature unification crate keeping host `syn` features aligned across workspace and interim builds.
 - `crates/pqvcs-bench/` - benchmarks.
 
 ## Entry points
