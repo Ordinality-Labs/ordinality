@@ -1,4 +1,6 @@
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, ObjectFormat};
+use pqvcs_kernel::history::{Change, Conflict, Tree};
 use pqvcs_kernel::object::Blob;
 
 use super::*;
@@ -78,7 +80,8 @@ fn unreadable_attributes_file_keeps_plain_line_endings_label() {
         .store()
         .put(&Tree::empty().encode().unwrap())
         .unwrap();
-    let attrs = status_attributes(&f.repo, &tree, &config).unwrap();
+    let mut cache = TreeCache::new(f.repo.store());
+    let attrs = status_attributes(&f.repo, &mut cache, &tree, &config).unwrap();
     assert!(attrs.is_none());
     let path = b"a.txt".to_vec();
     let mut parent = BTreeMap::new();
@@ -182,6 +185,196 @@ fn pending_index_update_rejects_oversized_and_non_regular_files() {
         ));
         std::fs::remove_file(&path).unwrap();
     }
+}
+
+#[test]
+fn render_status_handles_clean_dirty_empty_dirs_conflicts_portability_and_rescues() {
+    use pqvcs_kernel::history::{ChangeId, ConflictOrigin, ConflictSide, TreeEntry};
+    use pqvcs_kernel::store::ObjectStore;
+
+    use crate::ops::test_support::init;
+    use crate::wc::tree::build_tree;
+
+    let mut f = fixture();
+    init(&mut f);
+
+    let empty_dir = f
+        .repo
+        .store()
+        .put(&Tree::empty().encode().unwrap())
+        .unwrap();
+    let file_v1 = file_entry(&f.repo, b"v1\n");
+    let file_v2 = file_entry(&f.repo, b"v2\n");
+    let conflict_obj = Conflict {
+        origin: ConflictOrigin::from_code(1).unwrap(),
+        base: ConflictSide::entry(EntryKind::File, file_v1.target.clone()),
+        current: ConflictSide::entry(EntryKind::File, file_v1.target.clone()),
+        other: ConflictSide::entry(EntryKind::File, file_v2.target.clone()),
+    };
+    let conflict_id = f.repo.store().put(&conflict_obj.encode().unwrap()).unwrap();
+
+    let mut parent_flat = BTreeMap::new();
+    parent_flat.insert(b"kept.txt".to_vec(), file_v1.clone());
+    parent_flat.insert(b"removed.txt".to_vec(), file_v1.clone());
+    parent_flat.insert(
+        b"opaque_empty".to_vec(),
+        Entry {
+            kind: EntryKind::Directory,
+            target: empty_dir.clone(),
+        },
+    );
+    let parent_tree = build_tree(f.repo.store(), &parent_flat).unwrap();
+
+    let parent_change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: Vec::new(),
+        predecessors: Vec::new(),
+        tree: parent_tree.clone(),
+        description: b"parent".to_vec(),
+        time: 1,
+    };
+    let parent_rev = f
+        .repo
+        .store()
+        .put(&parent_change.encode().unwrap())
+        .unwrap();
+
+    // Clean working copy: current tree equals parent tree.
+    let wc_id = ChangeId::random().unwrap();
+    let clean_wc = Change {
+        id: wc_id,
+        parents: vec![parent_rev.clone()],
+        predecessors: Vec::new(),
+        tree: parent_tree.clone(),
+        description: Vec::new(),
+        time: 2,
+    };
+    let clean_rev = f.repo.store().put(&clean_wc.encode().unwrap()).unwrap();
+    let clean_view = View::new(clean_rev.clone(), Vec::new()).unwrap();
+    crate::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SNAPSHOT,
+        &clean_view,
+        &[clean_rev],
+        None,
+    )
+    .unwrap();
+
+    let report = scan::SnapshotReport::default();
+    let mut bridge = BridgeContext::default();
+    bridge.set_wc_state(WcState::new(0));
+    let clean_text = render_status(&f.repo, &f.idx, &report, &mut bridge, Style::plain()).unwrap();
+    assert!(clean_text.contains("changes: none\n"), "{clean_text}");
+
+    // Dirty working copy with modified, added, deleted, conflict, portability warning,
+    // and an added opaque empty dir (which must be omitted under EmptyDirs::Omit).
+    let mut dirty_flat = BTreeMap::new();
+    dirty_flat.insert(b"kept.txt".to_vec(), file_v2.clone());
+    dirty_flat.insert(b"CON.txt".to_vec(), file_v1.clone());
+    dirty_flat.insert(
+        b"conflicted.txt".to_vec(),
+        Entry {
+            kind: EntryKind::Conflict,
+            target: conflict_id,
+        },
+    );
+    dirty_flat.insert(
+        b"new_empty".to_vec(),
+        Entry {
+            kind: EntryKind::Directory,
+            target: empty_dir,
+        },
+    );
+    let dirty_tree = build_tree(f.repo.store(), &dirty_flat).unwrap();
+    let dirty_wc = Change {
+        id: wc_id,
+        parents: vec![parent_rev],
+        predecessors: Vec::new(),
+        tree: dirty_tree,
+        description: Vec::new(),
+        time: 3,
+    };
+    let dirty_rev = f.repo.store().put(&dirty_wc.encode().unwrap()).unwrap();
+    let dirty_view = View::new(dirty_rev.clone(), Vec::new()).unwrap();
+    crate::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SNAPSHOT,
+        &dirty_view,
+        std::slice::from_ref(&dirty_rev),
+        None,
+    )
+    .unwrap();
+
+    // Also record a RESCUE operation relative to dirty_view.
+    let rescue_tree = f
+        .repo
+        .store()
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"rescued.txt".to_vec(),
+                kind: EntryKind::File,
+                target: file_v2.target,
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let rescue_change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: Vec::new(),
+        predecessors: Vec::new(),
+        tree: rescue_tree,
+        description: b"rescue".to_vec(),
+        time: 4,
+    };
+    let rescue_rev = f
+        .repo
+        .store()
+        .put(&rescue_change.encode().unwrap())
+        .unwrap();
+    crate::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::RESCUE,
+        &dirty_view,
+        &[rescue_rev],
+        None,
+    )
+    .unwrap();
+
+    let dirty_text = render_status(&f.repo, &f.idx, &report, &mut bridge, Style::plain()).unwrap();
+    assert!(dirty_text.contains("  added CON.txt\n"), "{dirty_text}");
+    assert!(
+        dirty_text.contains("  added conflicted.txt\n"),
+        "{dirty_text}"
+    );
+    assert!(dirty_text.contains("  modified kept.txt\n"), "{dirty_text}");
+    assert!(
+        dirty_text.contains("  deleted removed.txt\n"),
+        "{dirty_text}"
+    );
+    assert!(
+        !dirty_text.contains("opaque_empty") && !dirty_text.contains("new_empty"),
+        "empty dirs must be omitted under EmptyDirs::Omit:\n{dirty_text}"
+    );
+    assert!(dirty_text.contains("conflicts:\n"), "{dirty_text}");
+    assert!(dirty_text.contains("  conflicted.txt ("), "{dirty_text}");
+    assert!(
+        dirty_text.contains("portability warnings:\n"),
+        "{dirty_text}"
+    );
+    assert!(dirty_text.contains("  CON.txt:"), "{dirty_text}");
+    assert!(dirty_text.contains("rescues:\n"), "{dirty_text}");
+    assert!(
+        dirty_text.contains("  rescued 5 files into "),
+        "{dirty_text}"
+    );
 }
 
 #[test]

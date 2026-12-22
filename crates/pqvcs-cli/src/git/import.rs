@@ -36,7 +36,7 @@ use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
 use crate::wc::state::{Entry, PathState, WcState};
-use crate::wc::tree::{validate_ord_tree_budget, TreeBudget};
+use crate::wc::tree::{validate_ord_tree_budget_cached, TreeBudget, TreeCache};
 use crate::CliError;
 
 mod probe;
@@ -990,38 +990,9 @@ mod checkout;
 use checkout::checkout_tree_for_unborn;
 use move_checkout::{checkout_tree_for_move, CheckoutMove};
 
-fn flatten_tree(
-    repo: &Repo,
-    tree: &ObjectId,
-    prefix: &[u8],
-    out: &mut BTreeMap<Vec<u8>, Entry>,
-) -> Result<(), CliError> {
-    #[cfg(test)]
-    record_flatten_tree_call();
-    validate_ord_tree_budget(repo.store(), tree, prefix)?;
-    let mut budget = TreeBudget::default();
-    let mut work = vec![(tree.clone(), prefix.to_vec())];
-    while let Some((tree_id, dir_prefix)) = work.pop() {
-        let tree: Tree = load(repo, &tree_id)?;
-        budget.enter(&tree, &dir_prefix)?;
-        let mut subdirs = Vec::new();
-        for entry in tree.entries() {
-            let path = join(&dir_prefix, &entry.name);
-            out.insert(
-                path.clone(),
-                Entry {
-                    kind: entry.kind,
-                    target: entry.target.clone(),
-                },
-            );
-            if entry.kind == EntryKind::Directory {
-                subdirs.push((entry.target.clone(), path));
-            }
-        }
-        work.extend(subdirs.into_iter().rev());
-    }
-    Ok(())
-}
+#[path = "import_tree.rs"]
+mod import_tree;
+use import_tree::*;
 
 fn latest_revisions(repo: &Repo, idx: &OpIndex) -> Result<HashMap<ChangeId, ObjectId>, CliError> {
     let mut latest = HashMap::new();
