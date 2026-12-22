@@ -7,4 +7,4 @@ pub use pqvcs_wire::rec_codec::{
 };
 
 #[cfg(test)]
-pub(crate) use pqvcs_wire::rec_codec::testenc;
+pub(crate) use pqvcs_wire_test_support::rec_codec as testenc;
