@@ -42,6 +42,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks"),
+    "scripts/ci-scope-graph.py": ("test_ci_scope",),
     "scripts/cargo-env.sh": ("test_githooks",),
     "scripts/check-action-pins.py": ("test_githooks",),
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks"),
