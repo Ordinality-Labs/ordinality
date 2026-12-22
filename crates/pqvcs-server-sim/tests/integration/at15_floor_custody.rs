@@ -139,7 +139,7 @@ impl FloorStorageFs for FailOneSync {
     }
 }
 
-pub(crate) use crate::common::encoding::deterministic_native_digest as native_digest;
+use crate::common::encoding::native_digest;
 use crate::common::operations::floor_operator as operator;
 
 fn signature(payload: &[u8]) -> Vec<u8> {
@@ -218,7 +218,7 @@ fn base_entry(fence: u64, prev_hash: Vec<u8>, marker: u8) -> DenyEntry {
 }
 
 fn chain(len: usize) -> Vec<DenyEntry> {
-    let mut entries = Vec::new();
+    let mut entries = Vec::with_capacity(len);
     for index in 0..len {
         let fence = index as u64;
         let prev_hash = entries

@@ -572,6 +572,8 @@ fn m8_ingress_fenced_store_exact_retry_conflict_and_coverage() {
             audit: b"audit-v1".to_vec(),
             outbox: Vec::new(),
             quota: Vec::new(),
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         },
     };
     let first = coord.execute(make_req([0x11; 48])).unwrap();

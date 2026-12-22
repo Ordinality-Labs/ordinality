@@ -821,6 +821,13 @@ license = "Apache-2.0"
 features = ["default", "fault-injection", "hosted-client", "mldsa-context", "test-utils"]
 
 [[package]]
+name = "pqvcs-dev-feature-unify"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-e5-test-adapter"
 version = "0.1.0"
 kind = "workspace"
@@ -923,7 +930,14 @@ name = "pqvcs-wire"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["test-utils"]
+features = []
+
+[[package]]
+name = "pqvcs-wire-test-support"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
 
 [[package]]
 name = "proc-macro-crate"
