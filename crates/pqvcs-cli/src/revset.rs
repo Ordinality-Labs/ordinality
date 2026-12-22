@@ -87,13 +87,20 @@ fn resolve_cached(
     }
 }
 
-/// Resolves `@` or an exact branch name in `view`.
+/// Resolves `@`, `tag:<name>`, or an exact branch/tag name in `view`.
+/// When a branch and a tag share the same name, the branch takes precedence;
+/// `tag:<name>` always resolves from `view.tags()`.
 fn resolve_exact_base(view: Option<&View>, name: &str) -> Option<ObjectId> {
     let view = view?;
     if name == "@" {
         return Some(view.working_copy.clone());
     }
-    view.branch(name.as_bytes()).cloned()
+    if let Some(tag_name) = name.strip_prefix("tag:") {
+        return view.tag(tag_name.as_bytes()).cloned();
+    }
+    view.branch(name.as_bytes())
+        .or_else(|| view.tag(name.as_bytes()))
+        .cloned()
 }
 
 /// Strips a trailing `~N` offset with `N >= 1` (ASCII digits only).
@@ -259,16 +266,17 @@ impl RevsetContext for NoAuthorContext {
     }
 }
 
-/// All Revisions reachable from `view.working_copy` and every branch in
-/// `View::branches`, following every parent in `Change.parents`.
+/// All Revisions reachable from `view.working_copy`, every branch in
+/// `View::branches`, and every tag in `View::tags`, following every parent in
+/// `Change.parents`.
 pub fn all_reachable(repo: &Repo, idx: &OpIndex) -> Result<HashSet<ObjectId>, CliError> {
     let mut cache = HashMap::new();
     all_reachable_cached(repo.store(), idx, &mut cache)
 }
 
-/// All Revisions reachable from `view.working_copy` and every branch in
-/// `View::branches`, populating `cache` so callers can reuse decoded `Change`
-/// structs without re-reading from `store`.
+/// All Revisions reachable from `view.working_copy`, every branch in
+/// `View::branches`, and every tag in `View::tags`, populating `cache` so
+/// callers can reuse decoded `Change` structs without re-reading from `store`.
 pub(crate) fn all_reachable_cached(
     store: &impl ObjectStore,
     idx: &OpIndex,
@@ -277,9 +285,17 @@ pub(crate) fn all_reachable_cached(
     let Some(view) = current_view_from(store, idx)? else {
         return Ok(HashSet::new());
     };
-    let mut roots = Vec::with_capacity(view.branches().len().saturating_add(1));
+    let mut roots = Vec::with_capacity(
+        view.branches()
+            .len()
+            .saturating_add(view.tags().len())
+            .saturating_add(1),
+    );
     roots.push(view.working_copy.clone());
     for (_, rev) in view.branches() {
+        roots.push(rev.clone());
+    }
+    for (_, rev) in view.tags() {
         roots.push(rev.clone());
     }
     ancestors_of_cached(store, roots, cache)

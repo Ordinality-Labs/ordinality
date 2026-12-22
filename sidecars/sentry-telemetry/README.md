@@ -34,7 +34,7 @@ DSN must use HTTPS. Do not commit the DSN or put it in shell history, command
 arguments, files, CI logs, or pull requests. Configure it as a local user
 environment variable or a CI secret.
 
-Linux/macOS-style shell example with a placeholder value:
+Linux/POSIX shell example with a placeholder value:
 
 ```bash
 export SENTRY_DSN='https://<public-key>@<organization>.ingest.sentry.io/<project-id>'
@@ -136,3 +136,4 @@ commands, including `cargo run -q --locked -p pqvcs-build-firewall -- .` and
   Sentry receives the sidecar capture time.
 - Verification against a live Sentry project requires a real DSN and network
   access and is intentionally not part of unit tests.
+- Only Linux and Windows are targeted; macOS is not supported or tested in CI.
