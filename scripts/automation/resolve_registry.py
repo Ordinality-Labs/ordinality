@@ -36,7 +36,19 @@ def parse(source):
         names.add(name)
         modules[name] = match[0]
         body = body[match.end():]
-    require(modules and list(modules) == sorted(modules))
+    uses = [v for v in modules.values() if v.startswith("pub use ")]
+    mods = [k for k, v in modules.items() if not v.startswith("pub use ")]
+    require(
+        modules
+        and (
+            list(modules) == sorted(modules)
+            or (
+                uses == sorted(uses)
+                and mods == sorted(mods)
+                and list(modules.values())[: len(uses)] == uses
+            )
+        )
+    )
     while body:
         match = EXPORT.match(body)
         require(match and match[1] in modules and match[1] not in exports)

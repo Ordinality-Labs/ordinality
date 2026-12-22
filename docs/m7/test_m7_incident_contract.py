@@ -48,12 +48,12 @@ class IncidentContractOracleTests(unittest.TestCase):
     def _copy_validation_surface(self, root: Path) -> None:
         contract = json.loads((REPO / "docs/m7/incident-contract.json").read_text(encoding="utf-8"))
         (root / "docs/m7").mkdir(parents=True)
-        (root / "crates/pqvcs-server-core/src/hosted_incident").mkdir(parents=True)
+        (root / "crates/pqvcs-server-ops/src/hosted_incident").mkdir(parents=True)
         (root / "scripts").mkdir()
         (root / "docs/m7/incident-contract.json").write_text(json.dumps(contract), encoding="utf-8")
         for source, target in [
-            (REPO / "crates/pqvcs-server-core/src/hosted_incident.rs", root / "crates/pqvcs-server-core/src/hosted_incident.rs"),
-            (REPO / "crates/pqvcs-server-core/src/hosted_incident/tests.rs", root / "crates/pqvcs-server-core/src/hosted_incident/tests.rs"),
+            (REPO / "crates/pqvcs-server-ops/src/hosted_incident.rs", root / "crates/pqvcs-server-ops/src/hosted_incident.rs"),
+            (REPO / "crates/pqvcs-server-ops/src/hosted_incident/tests.rs", root / "crates/pqvcs-server-ops/src/hosted_incident/tests.rs"),
             (REPO / "docs/m7/incident-response-runbook.md", root / "docs/m7/incident-response-runbook.md"),
             (REPO / "docs/m7/operations-contract.json", root / "docs/m7/operations-contract.json"),
             (ORACLE_PATH, root / "scripts/m7_incident_contract.py"),
@@ -86,7 +86,7 @@ class IncidentContractOracleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             self._copy_validation_surface(root)
-            test_path = root / "crates/pqvcs-server-core/src/hosted_incident/tests.rs"
+            test_path = root / "crates/pqvcs-server-ops/src/hosted_incident/tests.rs"
             test_path.write_text(
                 test_path.read_text(encoding="utf-8").replace(
                     "m7inc_release_gate_permits_only_fully_authorized_synthetic_control", "removed", 1
