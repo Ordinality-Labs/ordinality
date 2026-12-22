@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: check-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  group: check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   linux_scope:
@@ -30,6 +30,7 @@ jobs:
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
       rust: ${{ steps.scope.outputs.rust }}
+      tier: ${{ steps.scope.outputs.tier }}
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -91,6 +92,8 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -330,6 +333,7 @@ jobs:
         lane: [NoDefaultBackend, FaultInjection, E5]
     env:
       CARGO_INCREMENTAL: 0
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -450,51 +454,27 @@ jobs:
         shard: [1, 2, 3, 4]
     env:
       CARGO_INCREMENTAL: 0
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Select preinstalled Rust toolchain
-        shell: bash
-        run: |
-          toolchain=""
-          if default_output="$(rustup default 2>/dev/null)" && [[ -n "$default_output" ]]; then
-            default_line="${default_output%%$'\n'*}"
-            candidate="${default_line%%[[:space:]]*}"
-            if [[ -n "$candidate" ]]; then
-              rustc_output="$(rustc "+$candidate" --version 2>/dev/null || true)"
-              rustc_line="${rustc_output%%$'\n'*}"
-              if [[ "$rustc_line" =~ ^rustc[[:space:]]+([0-9]+)\.([0-9]+)\. ]]; then
-                major="${BASH_REMATCH[1]}"
-                minor="${BASH_REMATCH[2]}"
-                if (( major > 1 || (major == 1 && minor >= 78) )); then
-                  if cargo "+$candidate" --version >/dev/null 2>&1; then
-                    toolchain="$candidate"
-                  fi
-                fi
-              fi
-            fi
-          fi
-          if [[ -z "$toolchain" ]]; then
-            toolchain="$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*["'\'']([^"'\'']+)["'\''].*/\1/p' rust-toolchain.toml)"
-            toolchain="${toolchain%%$'\n'*}"
-            if [[ -z "$toolchain" ]]; then
-              echo "Could not determine toolchain channel from rust-toolchain.toml" >&2
-              exit 1
-            fi
-            echo "No compatible preinstalled Rust toolchain found; installing minimal $toolchain."
-            rustup toolchain install "$toolchain" --profile minimal --no-self-update
-          fi
-          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
-          echo "Using Rust toolchain: $toolchain"
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Restore ~/.cargo/bin and ~/.cargo/registry populated by linux_build on main (read-only).
+          # Restore ~/.cargo/bin and ~/.cargo/registry populated by linux_static on main (read-only).
           cache-targets: false
           shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
           save-if: false
+      - name: Restore cargo-nextest cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest*
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         run: |
@@ -630,6 +610,7 @@ jobs:
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
       rust: ${{ steps.scope.outputs.rust }}
+      tier: ${{ steps.scope.outputs.tier }}
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -672,6 +653,8 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
       RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
@@ -809,6 +792,8 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
       RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
@@ -1201,6 +1186,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - name: Disable Defender real-time scanning
         shell: pwsh
@@ -1235,62 +1221,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Select preinstalled Rust toolchain
-        shell: pwsh
-        run: |
-          $toolchain = $null
-          try {
-            $defaultOutput = & {
-              $PSNativeCommandUseErrorActionPreference = $false
-              rustup default 2>$null
-            }
-            if ($LASTEXITCODE -eq 0 -and $defaultOutput) {
-              $candidateLine = ($defaultOutput | Select-Object -First 1)
-              if (-not [string]::IsNullOrWhiteSpace($candidateLine)) {
-                $candidate = ($candidateLine.Trim() -split '\s+')[0]
-                $rustcVersion = & {
-                  $PSNativeCommandUseErrorActionPreference = $false
-                  rustc "+$candidate" --version 2>$null
-                }
-                $rustcVersionLine = ($rustcVersion | Select-Object -First 1)
-                if ($LASTEXITCODE -eq 0 -and $rustcVersionLine -match '^rustc\s+(\d+)\.(\d+)\.') {
-                  $major = [int]$Matches[1]
-                  $minor = [int]$Matches[2]
-                  if ($major -gt 1 -or ($major -eq 1 -and $minor -ge 78)) {
-                    $null = & {
-                      $PSNativeCommandUseErrorActionPreference = $false
-                      cargo "+$candidate" --version 2>$null
-                    }
-                    if ($LASTEXITCODE -eq 0) {
-                      $toolchain = $candidate
-                    }
-                  }
-                }
-              }
-            }
-          } catch {
-            $toolchain = $null
-          }
-          if (-not $toolchain) {
-            $channelMatch = [regex]::Match((Get-Content -LiteralPath "rust-toolchain.toml" -Raw), '(?m)^\s*channel\s*=\s*["'']([^"'']+)["'']')
-            if (-not $channelMatch.Success) {
-              throw "Could not determine toolchain channel from rust-toolchain.toml"
-            }
-            $toolchain = $channelMatch.Groups[1].Value
-            Write-Host "No compatible preinstalled Rust toolchain found; installing minimal $toolchain."
-            rustup toolchain install $toolchain --profile minimal --no-self-update
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          "RUSTUP_TOOLCHAIN=$toolchain" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Using Rust toolchain: $toolchain"
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_build on main (read-only).
+          # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_static on main (read-only).
           cache-targets: false
           shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
           save-if: false
+      - name: Restore cargo-nextest cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest*
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         shell: bash
@@ -1315,7 +1261,7 @@ jobs:
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})
     needs: [windows_scope, windows_build]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -1325,6 +1271,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - name: Disable Defender real-time scanning
         shell: pwsh
@@ -1359,62 +1306,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Select preinstalled Rust toolchain
-        shell: pwsh
-        run: |
-          $toolchain = $null
-          try {
-            $defaultOutput = & {
-              $PSNativeCommandUseErrorActionPreference = $false
-              rustup default 2>$null
-            }
-            if ($LASTEXITCODE -eq 0 -and $defaultOutput) {
-              $candidateLine = ($defaultOutput | Select-Object -First 1)
-              if (-not [string]::IsNullOrWhiteSpace($candidateLine)) {
-                $candidate = ($candidateLine.Trim() -split '\s+')[0]
-                $rustcVersion = & {
-                  $PSNativeCommandUseErrorActionPreference = $false
-                  rustc "+$candidate" --version 2>$null
-                }
-                $rustcVersionLine = ($rustcVersion | Select-Object -First 1)
-                if ($LASTEXITCODE -eq 0 -and $rustcVersionLine -match '^rustc\s+(\d+)\.(\d+)\.') {
-                  $major = [int]$Matches[1]
-                  $minor = [int]$Matches[2]
-                  if ($major -gt 1 -or ($major -eq 1 -and $minor -ge 78)) {
-                    $null = & {
-                      $PSNativeCommandUseErrorActionPreference = $false
-                      cargo "+$candidate" --version 2>$null
-                    }
-                    if ($LASTEXITCODE -eq 0) {
-                      $toolchain = $candidate
-                    }
-                  }
-                }
-              }
-            }
-          } catch {
-            $toolchain = $null
-          }
-          if (-not $toolchain) {
-            $channelMatch = [regex]::Match((Get-Content -LiteralPath "rust-toolchain.toml" -Raw), '(?m)^\s*channel\s*=\s*["'']([^"'']+)["'']')
-            if (-not $channelMatch.Success) {
-              throw "Could not determine toolchain channel from rust-toolchain.toml"
-            }
-            $toolchain = $channelMatch.Groups[1].Value
-            Write-Host "No compatible preinstalled Rust toolchain found; installing minimal $toolchain."
-            rustup toolchain install $toolchain --profile minimal --no-self-update
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          "RUSTUP_TOOLCHAIN=$toolchain" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Using Rust toolchain: $toolchain"
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_build on main (read-only).
+          # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_static on main (read-only).
           cache-targets: false
           shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
           save-if: false
+      - name: Restore cargo-nextest cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest*
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         shell: bash
@@ -1449,6 +1356,9 @@ jobs:
           WINDOWS_SCOPE_RESULT: ${{ needs.windows_scope.result }}
           WINDOWS_SCOPE_SKIP: ${{ needs.windows_scope.outputs.skip }}
           WINDOWS_SCOPE_RUST: ${{ needs.windows_scope.outputs.rust }}
+          WINDOWS_SCOPE_TIER: ${{ needs.windows_scope.outputs.tier }}
+          EVENT_NAME: ${{ github.event_name }}
+          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           WINDOWS_BUILD_RESULT: ${{ needs.windows_build.result }}
           WINDOWS_FAULT_BUILD_RESULT: ${{ needs.windows_fault_build.result }}
           WINDOWS_STATIC_RESULT: ${{ needs.windows_static.result }}
@@ -1456,7 +1366,7 @@ jobs:
           WINDOWS_FAULT_RESULT: ${{ needs.windows_fault.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
         run: |
-          echo "windows_scope result: $WINDOWS_SCOPE_RESULT (skip=$WINDOWS_SCOPE_SKIP, rust=$WINDOWS_SCOPE_RUST)"
+          echo "windows_scope result: $WINDOWS_SCOPE_RESULT (skip=$WINDOWS_SCOPE_SKIP, rust=$WINDOWS_SCOPE_RUST, tier=$WINDOWS_SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_fault_build result: $WINDOWS_FAULT_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
@@ -1484,8 +1394,7 @@ jobs:
             "windows_fault_build:$WINDOWS_FAULT_BUILD_RESULT" \
             "windows_static:$WINDOWS_STATIC_RESULT" \
             "windows_secondary:$WINDOWS_SECONDARY_RESULT" \
-            "windows_fault:$WINDOWS_FAULT_RESULT" \
-            "windows_shard:$WINDOWS_SHARD_RESULT"; do
+            "windows_fault:$WINDOWS_FAULT_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
             if [[ "$result" != "success" ]]; then
@@ -1493,6 +1402,15 @@ jobs:
               failed=1
             fi
           done
+          if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
+            if [[ "$WINDOWS_SHARD_RESULT" != "skipped" && "$WINDOWS_SHARD_RESULT" != "success" ]]; then
+              echo "windows_shard failed, was cancelled, or did not complete (result=$WINDOWS_SHARD_RESULT)."
+              failed=1
+            fi
+          elif [[ "$WINDOWS_SHARD_RESULT" != "success" ]]; then
+            echo "windows_shard failed, was cancelled, or did not complete (result=$WINDOWS_SHARD_RESULT)."
+            failed=1
+          fi
           exit "$failed"
 
   prune_target_caches:
