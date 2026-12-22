@@ -302,6 +302,13 @@ def run_git(
     return run(["git", *args], cwd, env)
 
 
+_LINUX_UNSHARE_PROBE_CACHE: dict[tuple[str, str | None], tuple[tuple[str, ...], str] | None] = {}
+
+
+def reset_linux_unshare_probe_cache() -> None:
+    _LINUX_UNSHARE_PROBE_CACHE.clear()
+
+
 def resolve_offline_command(
     command: list[str],
     *,
@@ -325,16 +332,26 @@ def resolve_offline_command(
         isolation = "m7-offline-runner" if is_m7_runner else "caller-supplied"
         return [*prefix, *command], isolation
     if sys.platform.startswith("linux"):
-        unshare = shutil.which("unshare", path=env.get("PATH"))
+        path_env = env.get("PATH")
+        unshare = shutil.which("unshare", path=path_env)
         if unshare:
-            candidates = [
-                ("linux-unshare-user-net", [unshare, "--user", "--map-root-user", "--net"]),
-                ("linux-unshare-net", [unshare, "--net"]),
-            ]
-            for label, prefix in candidates:
-                probe = run_probe([*prefix, sys.executable, "-c", "pass"], probe_cwd, env)
-                if probe.exit_code == 0:
-                    return [*prefix, *command], label
+            cache_key = (unshare, path_env)
+            if cache_key not in _LINUX_UNSHARE_PROBE_CACHE:
+                candidates = [
+                    ("linux-unshare-user-net", [unshare, "--user", "--map-root-user", "--net"]),
+                    ("linux-unshare-net", [unshare, "--net"]),
+                ]
+                cached: tuple[tuple[str, ...], str] | None = None
+                for label, prefix in candidates:
+                    probe = run_probe([*prefix, sys.executable, "-c", "pass"], probe_cwd, env)
+                    if probe.exit_code == 0:
+                        cached = (tuple(prefix), label)
+                        break
+                _LINUX_UNSHARE_PROBE_CACHE[cache_key] = cached
+            cached_result = _LINUX_UNSHARE_PROBE_CACHE[cache_key]
+            if cached_result is not None:
+                cached_prefix, label = cached_result
+                return [*cached_prefix, *command], label
     fail(
         unavailable_code,
         "offline.runner",

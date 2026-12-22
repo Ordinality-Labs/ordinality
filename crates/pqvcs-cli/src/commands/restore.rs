@@ -36,7 +36,7 @@ pub struct RestoreArgs {
     /// The revision to take files from (default `@-`, the parent).
     #[arg(long)]
     pub from: Option<String>,
-    /// Allow restore during a Git operation (reserved for the Git bridge).
+    /// Allow restore during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
     /// Show what restore would change without modifying the repository or working copy.

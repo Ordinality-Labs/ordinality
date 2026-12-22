@@ -44,7 +44,7 @@ pub struct DuplicateArgs {
         action = ArgAction::Append
     )]
     pub destination: Vec<String>,
-    /// Allow duplicate during a Git operation (reserved for the Git bridge).
+    /// Allow duplicate during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
     /// Show what duplicate would change without modifying the repository or working copy.
