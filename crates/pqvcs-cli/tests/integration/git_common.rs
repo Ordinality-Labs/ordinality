@@ -58,7 +58,7 @@ mod tests {
             let out = run_sor(&sor, args);
             assert!(out.status.success(), "ord {args:?}: {out:?}");
         }
-        assert!(sor.work().join(".sor/git/config").is_file());
+        assert!(sor.work().join(".ord/git/config").is_file());
 
         for action in ["colocate", "sync"] {
             let out = run_sor(&sor, &["git", action]);
@@ -72,28 +72,28 @@ mod tests {
         let init = run_sor(&sor, &["init", "--no-git"]);
         assert!(init.status.success(), "{init:?}");
         assert!(!sor.work().join(".git").exists());
-        assert!(!sor.work().join(".sor/git/config").exists());
+        assert!(!sor.work().join(".ord/git/config").exists());
 
         let first = run_sor(&sor, &["git", "colocate"]);
         assert!(first.status.success(), "{first:?}");
         let stdout = String::from_utf8_lossy(&first.stdout);
         assert!(stdout.contains("colocated with Git"), "{stdout}");
         assert!(sor.work().join(".git").is_dir());
-        assert!(sor.work().join(".sor/.git").is_dir());
-        assert!(sor.work().join(".sor/git/config").is_file());
+        assert!(sor.work().join(".ord/.git").is_dir());
+        assert!(sor.work().join(".ord/git/config").is_file());
         assert!(
             op_types(&sor).contains(&op_type::GIT_EXPORT),
             "colocate did not record the first export: {:?}",
             op_types(&sor)
         );
 
-        let oplog_before = fs::read(sor.work().join(".sor/oplog")).unwrap();
+        let oplog_before = fs::read(sor.work().join(".ord/oplog")).unwrap();
         let second = run_sor(&sor, &["git", "colocate"]);
         assert!(second.status.success(), "{second:?}");
         let stdout = String::from_utf8_lossy(&second.stdout);
         assert!(stdout.contains("already colocated"), "{stdout}");
         assert_eq!(
-            fs::read(sor.work().join(".sor/oplog")).unwrap(),
+            fs::read(sor.work().join(".ord/oplog")).unwrap(),
             oplog_before,
             "a second colocate changed the operation log"
         );
@@ -104,7 +104,7 @@ mod tests {
         let sor = Sor::new("git-sync-live");
         let init = run_sor(&sor, &["init"]);
         assert!(init.status.success(), "{init:?}");
-        assert!(sor.work().join(".sor/git/config").is_file());
+        assert!(sor.work().join(".ord/git/config").is_file());
         fs::write(sor.work().join("new.txt"), b"new\n").unwrap();
         let before = op_types(&sor);
 
@@ -142,7 +142,7 @@ mod tests {
         let init = run_sor(&opted_out, &["init", "--no-git"]);
         assert!(init.status.success(), "{init:?}");
         assert!(!opted_out.work().join(".git").exists());
-        assert!(!opted_out.work().join(".sor/git/config").exists());
+        assert!(!opted_out.work().join(".ord/git/config").exists());
         assert!(fs::read_dir(opted_out.key_dir()).unwrap().next().is_some());
         let status = run_sor(&opted_out, &["status"]);
         assert!(status.status.success(), "{status:?}");
@@ -162,7 +162,7 @@ mod tests {
         );
         assert!(stderr.contains("ord git colocate"), "{stderr}");
         assert!(!no_git.work().join(".git").exists());
-        assert!(!no_git.work().join(".sor/git/config").exists());
+        assert!(!no_git.work().join(".ord/git/config").exists());
         assert!(fs::read_dir(no_git.key_dir()).unwrap().next().is_some());
         let status = no_git.run(["status"]);
         assert!(status.status.success(), "{status:?}");
@@ -173,12 +173,12 @@ mod tests {
         let sor = Sor::new("git-readonly-commands");
         let init = run_sor(&sor, &["init"]);
         assert!(init.status.success(), "{init:?}");
-        assert!(sor.work().join(".sor/git/config").is_file());
+        assert!(sor.work().join(".ord/git/config").is_file());
 
         // A malformed pending export would make `prepare` fail before the
         // command's own work. The read-only commands must not call it.
         fs::write(
-            sor.work().join(".sor/git/export-pending"),
+            sor.work().join(".ord/git/export-pending"),
             b"not a valid marker\n",
         )
         .unwrap();
@@ -209,7 +209,7 @@ mod tests {
         let init = run_sor(&["init"]);
         assert!(init.status.success(), "{init:?}");
         assert!(sor.work().join(".git").is_dir());
-        assert!(sor.work().join(".sor/git/config").is_file());
+        assert!(sor.work().join(".ord/git/config").is_file());
 
         std::fs::write(sor.work().join("git-only.txt"), "from git\n").unwrap();
         let add = git(&sor, ["add", "git-only.txt"]);
@@ -272,7 +272,7 @@ mod tests {
         fs::write(sor.work().join("docs/readme"), "readme\n").unwrap();
         ok(git(&sor, ["add", "docs/readme"]));
         let data = ok(git(&sor, ["hash-object", "-w", "--stdin"]));
-        let alias = format!("100644,{data},docs/sor~1/data");
+        let alias = format!("100644,{data},docs/ord~1/data");
         ok(git(&sor, ["update-index", "--add", "--cacheinfo", &alias]));
         ok(git(
             &sor,
@@ -291,7 +291,7 @@ mod tests {
             ["ls-tree", "-r", "--name-only", "refs/heads/main"],
         ));
         assert!(
-            paths.lines().any(|path| path == "docs/sor~1/data"),
+            paths.lines().any(|path| path == "docs/ord~1/data"),
             "{paths}"
         );
         let readme = ok(git(&sor, ["show", "refs/heads/main:docs/readme"]));

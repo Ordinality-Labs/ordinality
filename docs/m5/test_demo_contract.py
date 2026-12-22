@@ -122,7 +122,7 @@ class HarnessValidationTests(unittest.TestCase):
 
     def test_success_shaped_refusal_fails_closed(self) -> None:
         refusal = self.valid_refusal()
-        refusal["proof_path"] = ".sor/proofs/fake.ocp"
+        refusal["proof_path"] = ".ord/proofs/fake.ocp"
         with self.assertRaises(demo_contract.HarnessFailure):
             demo_contract.validate_refusal(refusal)
 

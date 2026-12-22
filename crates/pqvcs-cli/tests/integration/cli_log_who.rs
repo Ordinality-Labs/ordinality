@@ -36,7 +36,7 @@ enum By {
 
 /// A repository in the test's working directory, open for building.
 struct Built {
-    sor: Sor,
+    ord: Sor,
     repo: Repo,
     idx: OpIndex,
     you: Signer,
@@ -80,7 +80,7 @@ impl Built {
         };
         let other = Signer::Device(KeyPair::generate(profile).unwrap());
         Self {
-            sor,
+            ord: sor,
             repo,
             idx,
             you,
@@ -201,10 +201,10 @@ impl Built {
 
     /// Releases the repository lock and returns the environment.
     fn finish(self) -> Sor {
-        let Self { sor, repo, idx, .. } = self;
+        let Self { ord, repo, idx, .. } = self;
         drop(idx);
         drop(repo);
-        sor
+        ord
     }
 }
 
@@ -277,7 +277,7 @@ fn listing(dir: &Path) -> Vec<(String, u64)> {
 /// Returns the environment with, newest first, the Revisions `log` lists and
 /// the Operations `log --ops` lists.
 struct History {
-    sor: Sor,
+    ord: Sor,
     you_key: String,
     other_key: String,
     changes: Vec<(ChangeId, ObjectId)>,
@@ -361,7 +361,7 @@ fn history() -> History {
     let you_key = key12(&b.you);
     let other_key = key12(&b.other);
     History {
-        sor: b.finish(),
+        ord: b.finish(),
         you_key,
         other_key,
         // Newest first, as `log` lists them.
@@ -381,7 +381,7 @@ fn history() -> History {
 #[test]
 fn log_lists_revisions_with_each_signer_kind() {
     let h = history();
-    let out = ok(h.sor.run(["log"]));
+    let out = ok(h.ord.run(["log"]));
     let rows = lines(&out);
     let [x, a1, o1, d1, r0] = &h.changes[..] else {
         unreachable!()
@@ -426,7 +426,7 @@ fn log_lists_revisions_with_each_signer_kind() {
     assert_eq!(rows, expected);
 
     // `--no-graph` prints flat lines without graph characters.
-    let flat_rows = lines(&ok(h.sor.run(["log", "--no-graph"])));
+    let flat_rows = lines(&ok(h.ord.run(["log", "--no-graph"])));
     let expected_flat = [
         row(
             "@",
@@ -465,20 +465,20 @@ fn log_lists_revisions_with_each_signer_kind() {
 #[test]
 fn log_count_limits_the_revisions() {
     let h = history();
-    let all = lines(&ok(h.sor.run(["log"])));
+    let all = lines(&ok(h.ord.run(["log"])));
     assert_eq!(all.len(), 5);
     for n in 0..=7usize {
-        let shown = lines(&ok(h.sor.run(["log", "-n", &n.to_string()])));
+        let shown = lines(&ok(h.ord.run(["log", "-n", &n.to_string()])));
         assert_eq!(shown, all[..n.min(5)], "-n {n}");
     }
-    let out = h.sor.run(["log", "-n", "many"]);
+    let out = h.ord.run(["log", "-n", "many"]);
     assert_eq!(out.status.code(), Some(2));
 }
 
 #[test]
 fn log_ops_lists_operations_newest_first() {
     let h = history();
-    let out = ok(h.sor.run(["log", "--ops"]));
+    let out = ok(h.ord.run(["log", "--ops"]));
     let rows = lines(&out);
     assert_eq!(rows.len(), 9);
     let you = format!("you {}", h.you_key);
@@ -504,7 +504,7 @@ fn log_ops_lists_operations_newest_first() {
         assert_eq!(f[2], type_name, "{row}");
         assert_eq!(f[3], signer.as_str(), "{row}");
     }
-    let one = lines(&ok(h.sor.run(["log", "--ops", "-n", "2"])));
+    let one = lines(&ok(h.ord.run(["log", "--ops", "-n", "2"])));
     assert_eq!(one, rows[..2]);
 }
 
@@ -561,7 +561,7 @@ fn log_ops_marks_undone_operations() {
 fn every_listing_is_printable_ascii() {
     let h = history();
     for args in [&["log"][..], &["log", "--ops"]] {
-        let out = ok(h.sor.run(args));
+        let out = ok(h.ord.run(args));
         assert!(
             out.stdout
                 .iter()
@@ -570,7 +570,7 @@ fn every_listing_is_printable_ascii() {
         );
     }
     // The hostile description and workload are shown as `escape` shows them.
-    let shown = text(&ok(h.sor.run(["log"])));
+    let shown = text(&ok(h.ord.run(["log"])));
     assert!(shown.contains(HOSTILE_SHOWN));
     assert!(shown.contains(WORKLOAD_SHOWN));
 }
@@ -579,26 +579,26 @@ fn every_listing_is_printable_ascii() {
 fn log_and_who_read_without_writing() {
     let h = history();
     // Untracked work that a Snapshot would record.
-    std::fs::write(h.sor.work().join("new.txt"), b"not yet snapshotted").unwrap();
-    let before = listing(&h.sor.work().join(".sor"));
+    std::fs::write(h.ord.work().join("new.txt"), b"not yet snapshotted").unwrap();
+    let before = listing(&h.ord.work().join(".ord"));
     for args in [
         &["log"][..],
         &["log", "--ops"],
         &["who"],
         &["who", "new.txt"],
     ] {
-        ok(h.sor.run(args));
+        ok(h.ord.run(args));
     }
-    assert_eq!(listing(&h.sor.work().join(".sor")), before);
+    assert_eq!(listing(&h.ord.work().join(".ord")), before);
 }
 
 #[test]
 fn log_runs_from_a_subdirectory() {
     let h = history();
-    let sub = h.sor.work().join("a").join("b");
+    let sub = h.ord.work().join("a").join("b");
     std::fs::create_dir_all(&sub).unwrap();
-    let from_sub = ok(h.sor.command_in(&sub, ["log"]).output().unwrap());
-    assert_eq!(text(&from_sub), text(&ok(h.sor.run(["log"]))));
+    let from_sub = ok(h.ord.command_in(&sub, ["log"]).output().unwrap());
+    assert_eq!(text(&from_sub), text(&ok(h.ord.run(["log"]))));
 }
 
 #[test]
@@ -614,18 +614,18 @@ fn an_empty_operation_log_lists_nothing() {
 #[test]
 fn readers_share_the_lock_and_a_writer_excludes_them() {
     let h = history();
-    let work = h.sor.work();
+    let work = h.ord.work();
     {
         // Another reader holds the shared lock: log, log --ops and who go on.
         let _reader = Repo::open(&work, LockMode::Read).unwrap();
         for args in [&["log"][..], &["log", "--ops"], &["who"]] {
-            ok(h.sor.run(args));
+            ok(h.ord.run(args));
         }
     }
     let _writer = Repo::open(&work, LockMode::Write).unwrap();
     for args in [&["log"][..], &["log", "--ops"], &["who"], &["who", "a"]] {
         let out = h
-            .sor
+            .ord
             .command(args)
             .env(LOCK_WAIT_ENV, "200")
             .output()
@@ -721,7 +721,7 @@ fn log_shows_every_signer_as_another_device_without_a_device_key() {
 /// - V4 (you, hostile description): changes `a.txt`.
 /// - V5 (you): deletes `dir`.
 struct Files {
-    sor: Sor,
+    ord: Sor,
     revisions: Vec<ObjectId>,
     you_key: String,
     other_key: String,
@@ -777,7 +777,7 @@ fn files() -> Files {
     let you_key = key12(&b.you);
     let other_key = key12(&b.other);
     Files {
-        sor: b.finish(),
+        ord: b.finish(),
         revisions,
         you_key,
         other_key,
@@ -808,7 +808,7 @@ fn who_path_lists_the_revisions_that_changed_it() {
     let other = format!("other device {}", f.other_key);
     let agent = "agent c3c3c3c3 local:helper".to_owned();
 
-    let a = rows_without_ids(&f, &ok(f.sor.run(["who", "a.txt"])));
+    let a = rows_without_ids(&f, &ok(f.ord.run(["who", "a.txt"])));
     assert_eq!(
         a,
         [
@@ -817,7 +817,7 @@ fn who_path_lists_the_revisions_that_changed_it() {
         ]
     );
 
-    let b = rows_without_ids(&f, &ok(f.sor.run(["who", "dir/b.txt"])));
+    let b = rows_without_ids(&f, &ok(f.ord.run(["who", "dir/b.txt"])));
     assert_eq!(
         b,
         [
@@ -828,18 +828,18 @@ fn who_path_lists_the_revisions_that_changed_it() {
     );
 
     // A directory changes when anything below it does.
-    let dir = rows_without_ids(&f, &ok(f.sor.run(["who", "dir"])));
+    let dir = rows_without_ids(&f, &ok(f.ord.run(["who", "dir"])));
     assert_eq!(dir, b);
 
     // The root changes with every Revision.
-    let root = rows_without_ids(&f, &ok(f.sor.run(["who", "."])));
+    let root = rows_without_ids(&f, &ok(f.ord.run(["who", "."])));
     assert_eq!(root.len(), 6);
     assert!(root[0].starts_with("V5 "));
     assert!(root[5].starts_with("V0 added "));
 
     // A path that was never there, below a file, or below nothing.
     for path in ["nothing", "a.txt/below", "dir/nested/deeper"] {
-        let out = ok(f.sor.run(["who", path]));
+        let out = ok(f.ord.run(["who", path]));
         assert_eq!(text(&out), format!("no revision changed {path}\n"));
     }
 }
@@ -847,23 +847,23 @@ fn who_path_lists_the_revisions_that_changed_it() {
 #[test]
 fn who_path_is_read_from_the_current_directory() {
     let f = files();
-    let dir = f.sor.work().join("dir");
+    let dir = f.ord.work().join("dir");
     std::fs::create_dir_all(&dir).unwrap();
-    let from_root = text(&ok(f.sor.run(["who", "dir/b.txt"])));
-    let from_dir = |arg: &str| text(&ok(f.sor.command_in(&dir, ["who", arg]).output().unwrap()));
+    let from_root = text(&ok(f.ord.run(["who", "dir/b.txt"])));
+    let from_dir = |arg: &str| text(&ok(f.ord.command_in(&dir, ["who", arg]).output().unwrap()));
     assert_eq!(from_dir("b.txt"), from_root);
     assert_eq!(from_dir("./b.txt"), from_root);
     assert_eq!(from_dir("../dir/b.txt"), from_root);
     assert_eq!(
         text(&ok(f
-            .sor
+            .ord
             .command_in(&dir, ["who", "../a.txt"])
             .output()
             .unwrap())),
-        text(&ok(f.sor.run(["who", "a.txt"])))
+        text(&ok(f.ord.run(["who", "a.txt"])))
     );
     // `who` with no argument from a subdirectory is still the device key.
-    ok(f.sor.command_in(&dir, ["who"]).output().unwrap());
+    ok(f.ord.command_in(&dir, ["who"]).output().unwrap());
 }
 
 #[test]
@@ -871,14 +871,14 @@ fn who_path_shows_hostile_names_escaped() {
     let f = files();
     // A Tree entry whose name holds an escape sequence is found by that name.
     let evil = String::from_utf8_lossy(EVIL).into_owned();
-    let out = ok(f.sor.run(["who", &format!("dir/{evil}")]));
+    let out = ok(f.ord.run(["who", &format!("dir/{evil}")]));
     assert_eq!(lines(&out).len(), 3, "added, changed, deleted");
     // A name no Revision has is shown as `escape` shows it.
     for (name, shown) in [
         ("ghost\u{1b}[31m", "ghost\\x1b[31m"),
         ("caf\u{e9}", "caf\\xc3\\xa9"),
     ] {
-        let out = ok(f.sor.run(["who", name]));
+        let out = ok(f.ord.run(["who", name]));
         assert_eq!(text(&out), format!("no revision changed {shown}\n"));
     }
 }
@@ -886,7 +886,7 @@ fn who_path_shows_hostile_names_escaped() {
 fn who_rejects_paths_outside_the_repository() {
     let f = files();
     for path in ["..", "../x", "dir/../../x"] {
-        let out = f.sor.run(["who", path]);
+        let out = f.ord.run(["who", path]);
         assert_eq!(out.status.code(), Some(1), "{path}");
         assert!(out.stdout.is_empty());
         assert!(String::from_utf8_lossy(&out.stderr).contains("outside the repository"));
@@ -975,7 +975,7 @@ fn who_treats_a_directory_entry_that_is_not_a_tree_as_absent() {
 fn a_missing_operation_log_is_an_error_not_an_empty_listing() {
     let b = Built::new("no-oplog", Profile::Default, true);
     let sor = b.finish();
-    let oplog = sor.work().join(".sor").join("oplog");
+    let oplog = sor.work().join(".ord").join("oplog");
     std::fs::remove_file(&oplog).unwrap();
     for args in [&["log"][..], &["log", "--ops"], &["who", "a"]] {
         let out = sor.run(args);
@@ -1056,14 +1056,14 @@ fn reader_outputs(sor: &Sor) -> Vec<String> {
 #[test]
 fn log_and_who_work_on_a_read_only_repository() {
     let h = history();
-    let sor_dir = h.sor.work().join(".sor");
-    let expected = reader_outputs(&h.sor);
+    let sor_dir = h.ord.work().join(".ord");
+    let expected = reader_outputs(&h.ord);
     let before = listing(&sor_dir);
     let oplog = std::fs::read(sor_dir.join("oplog")).unwrap();
     {
         let _read_only = ReadOnlyTree::new(&sor_dir);
         for (args, want) in READERS.iter().zip(&expected) {
-            let out = ok(h.sor.run(*args));
+            let out = ok(h.ord.run(*args));
             assert_eq!(&text(&out), want, "ord {args:?}");
             assert!(out.stderr.is_empty(), "ord {args:?}");
         }
@@ -1075,9 +1075,9 @@ fn log_and_who_work_on_a_read_only_repository() {
 #[test]
 fn a_torn_tail_is_not_shown_and_is_left_for_the_next_writer() {
     let h = history();
-    let sor_dir = h.sor.work().join(".sor");
+    let sor_dir = h.ord.work().join(".ord");
     let oplog = sor_dir.join("oplog");
-    let expected = reader_outputs(&h.sor);
+    let expected = reader_outputs(&h.ord);
     // The start of a frame whose write never finished.
     let mut torn = std::fs::read(&oplog).unwrap();
     let start: Vec<u8> = torn.iter().take(40).copied().collect();
@@ -1086,7 +1086,7 @@ fn a_torn_tail_is_not_shown_and_is_left_for_the_next_writer() {
     let before = listing(&sor_dir);
     let check = || {
         for (args, want) in READERS.iter().zip(&expected) {
-            let out = ok(h.sor.run(*args));
+            let out = ok(h.ord.run(*args));
             assert_eq!(&text(&out), want, "ord {args:?}");
             let stderr = String::from_utf8_lossy(&out.stderr);
             let warned = stderr.contains("warning: the operation log ends in 40 bytes");
@@ -1103,12 +1103,12 @@ fn a_torn_tail_is_not_shown_and_is_left_for_the_next_writer() {
     }
     // A writer, under the exclusive lock, recovers the tail.
     {
-        let repo = Repo::open(&h.sor.work(), LockMode::Write).unwrap();
+        let repo = Repo::open(&h.ord.work(), LockMode::Write).unwrap();
         let (_, report) = OpIndex::open(&repo).unwrap();
         assert_eq!(report.discarded_tail_bytes, 40);
         assert!(report.sidecar.is_some());
     }
-    let out = ok(h.sor.run(["log", "--ops"]));
+    let out = ok(h.ord.run(["log", "--ops"]));
     assert_eq!(text(&out), expected[1]);
     assert!(out.stderr.is_empty());
 }
@@ -1116,19 +1116,19 @@ fn a_torn_tail_is_not_shown_and_is_left_for_the_next_writer() {
 #[test]
 fn a_tail_longer_than_one_frame_fails_and_changes_nothing() {
     let h = history();
-    let oplog = h.sor.work().join(".sor").join("oplog");
+    let oplog = h.ord.work().join(".ord").join("oplog");
     let mut bytes = std::fs::read(&oplog).unwrap();
     bytes.resize(bytes.len() + MAX_OP_RECORD + 9, 0);
     std::fs::write(&oplog, &bytes).unwrap();
-    let before = listing(&h.sor.work().join(".sor"));
+    let before = listing(&h.ord.work().join(".ord"));
     for args in [&["log"][..], &["log", "--ops"], &["who", "a"]] {
-        let out = h.sor.run(args);
+        let out = h.ord.run(args);
         assert_eq!(out.status.code(), Some(1), "ord {args:?}");
         assert!(out.stdout.is_empty(), "ord {args:?}");
         assert!(!out.stderr.is_empty(), "ord {args:?}");
     }
     assert_eq!(std::fs::read(&oplog).unwrap(), bytes);
-    assert_eq!(listing(&h.sor.work().join(".sor")), before);
+    assert_eq!(listing(&h.ord.work().join(".ord")), before);
 }
 
 #[test]
@@ -1241,10 +1241,10 @@ fn log_revision_starts_at_branch_or_offset_and_marks_only_working_copy() {
 #[test]
 fn log_path_filters_and_who_revision_and_count() {
     let f = files();
-    let before = listing(&f.sor.work().join(".sor"));
+    let before = listing(&f.ord.work().join(".ord"));
 
     // `ord log a.txt` lists only V4 and V1 (neither is V5 = @, so neither has '@').
-    let a_rows = lines(&ok(f.sor.run(["log", "a.txt"])));
+    let a_rows = lines(&ok(f.ord.run(["log", "a.txt"])));
     assert_eq!(a_rows.len(), 2, "{a_rows:?}");
     assert!(a_rows[0].starts_with("o "), "{a_rows:?}");
     assert!(!a_rows[0].starts_with("@ "), "{a_rows:?}");
@@ -1252,14 +1252,14 @@ fn log_path_filters_and_who_revision_and_count() {
     assert!(a_rows[1].contains(&hex12(&f.revisions[1])));
 
     // `ord log dir` lists V5 (@), V3, V2.
-    let dir_rows = lines(&ok(f.sor.run(["log", "dir"])));
+    let dir_rows = lines(&ok(f.ord.run(["log", "dir"])));
     assert_eq!(dir_rows.len(), 3, "{dir_rows:?}");
     assert!(dir_rows[0].starts_with("@ ") && dir_rows[0].contains(&hex12(&f.revisions[5])));
     assert!(dir_rows[1].starts_with("o ") && dir_rows[1].contains(&hex12(&f.revisions[3])));
     assert!(dir_rows[2].starts_with("o ") && dir_rows[2].contains(&hex12(&f.revisions[2])));
 
     // Multiple paths match the union: V5, V4, V3, V2, V1.
-    let both = lines(&ok(f.sor.run(["log", "a.txt", "dir/b.txt"])));
+    let both = lines(&ok(f.ord.run(["log", "a.txt", "dir/b.txt"])));
     assert_eq!(both.len(), 5, "{both:?}");
     assert!(both[0].starts_with("@ ") && both[0].contains(&hex12(&f.revisions[5])));
     assert!(both[1].contains(&hex12(&f.revisions[4])));
@@ -1268,35 +1268,35 @@ fn log_path_filters_and_who_revision_and_count() {
     assert!(both[4].contains(&hex12(&f.revisions[1])));
 
     // `-r @~2` starts at V3, so `dir/b.txt` matches V3 and V2 only; `-n 1` caps to V3.
-    let from_v3 = lines(&ok(f.sor.run(["log", "-r", "@~2", "dir/b.txt"])));
+    let from_v3 = lines(&ok(f.ord.run(["log", "-r", "@~2", "dir/b.txt"])));
     assert_eq!(from_v3.len(), 2, "{from_v3:?}");
     assert!(from_v3[0].starts_with("o ") && from_v3[0].contains(&hex12(&f.revisions[3])));
     assert!(from_v3[1].starts_with("o ") && from_v3[1].contains(&hex12(&f.revisions[2])));
 
-    let from_v3_one = lines(&ok(f.sor.run(["log", "-r", "@~2", "-n", "1", "dir/b.txt"])));
+    let from_v3_one = lines(&ok(f.ord.run(["log", "-r", "@~2", "-n", "1", "dir/b.txt"])));
     assert_eq!(from_v3_one, from_v3[..1]);
 
     // Unmatched path produces empty output and exit 0.
-    let none = ok(f.sor.run(["log", "missing.txt"]));
+    let none = ok(f.ord.run(["log", "missing.txt"]));
     assert!(none.stdout.is_empty());
 
     // `ord who -r @~2 -n 1 dir/b.txt` starts at V3 and stops after 1 match.
-    let who_v3 = rows_without_ids(&f, &ok(f.sor.run(["who", "-r", "@~2", "dir/b.txt"])));
+    let who_v3 = rows_without_ids(&f, &ok(f.ord.run(["who", "-r", "@~2", "dir/b.txt"])));
     assert_eq!(who_v3.len(), 2);
     assert!(who_v3[0].starts_with("V3 changed "));
     assert!(who_v3[1].starts_with("V2 added "));
 
     let who_v3_one = rows_without_ids(
         &f,
-        &ok(f.sor.run(["who", "-r", "@~2", "-n", "1", "dir/b.txt"])),
+        &ok(f.ord.run(["who", "-r", "@~2", "-n", "1", "dir/b.txt"])),
     );
     assert_eq!(who_v3_one, who_v3[..1]);
 
-    let who_zero = ok(f.sor.run(["who", "-n", "0", "dir/b.txt"]));
+    let who_zero = ok(f.ord.run(["who", "-n", "0", "dir/b.txt"]));
     assert!(who_zero.stdout.is_empty());
 
-    // Neither `ord log` nor `ord who` wrote anything to `.sor`.
-    assert_eq!(listing(&f.sor.work().join(".sor")), before);
+    // Neither `ord log` nor `ord who` wrote anything to `.ord`.
+    assert_eq!(listing(&f.ord.work().join(".ord")), before);
 }
 
 #[test]
@@ -1313,7 +1313,7 @@ fn log_and_who_reject_conflicting_or_missing_arguments() {
         &["who", "-n", "5"],
         &["who", "-r", "@", "-n", "5"],
     ] {
-        let out = f.sor.run(args);
+        let out = f.ord.run(args);
         assert_eq!(out.status.code(), Some(2), "ord {args:?}");
         assert!(!out.stderr.is_empty(), "ord {args:?}");
     }
@@ -1403,7 +1403,7 @@ fn log_dag_graph_all_ranges_filters_and_invalid_revsets() {
     );
 
     let sor = b.finish();
-    let before = listing(&sor.work().join(".sor"));
+    let before = listing(&sor.work().join(".ord"));
 
     // 1. Default `ord log` walks all parents of `@` (including non-first merge parent `f1`)
     //    and renders an ASCII DAG graph with `@`, `|\`, `|/`, and `[main]`.
@@ -1495,6 +1495,6 @@ fn log_dag_graph_all_ranges_filters_and_invalid_revsets() {
         String::from_utf8_lossy(&invalid.stderr)
     );
 
-    // Read-only guarantee: `.sor` is completely untouched.
-    assert_eq!(listing(&sor.work().join(".sor")), before);
+    // Read-only guarantee: `.ord` is completely untouched.
+    assert_eq!(listing(&sor.work().join(".ord")), before);
 }

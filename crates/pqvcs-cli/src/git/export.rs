@@ -303,7 +303,7 @@ impl Exporter<'_> {
                 let parsed = parse_commit_body(record.id.format(), &record.body)
                     .map_err(KernelError::from)?;
                 Ok::<_, CliError>(ParentDir {
-                    sor: Some(change.tree),
+                    ord: Some(change.tree),
                     git: parsed.tree,
                 })
             })
@@ -316,7 +316,7 @@ impl Exporter<'_> {
         let attrs = Attributes::from_tree(self.objects.repo, &change.tree, self.objects.cfg)?;
         let parent_attrs = parent
             .as_ref()
-            .and_then(|parent| parent.sor.as_ref())
+            .and_then(|parent| parent.ord.as_ref())
             .map(|tree| Attributes::from_tree(self.objects.repo, tree, self.objects.cfg))
             .transpose()?;
         let mut scratch = AttributeScratch::new(self.objects.repo, self.objects.cfg);
@@ -548,7 +548,7 @@ impl Objects<'_> {
 }
 
 struct ParentDir {
-    sor: Option<ObjectId>,
+    ord: Option<ObjectId>,
     git: GitId,
 }
 
@@ -596,7 +596,7 @@ impl TreeBuilder<'_, '_> {
         let prefix = join(&path, b"");
         let parent_git = if let Some(parent) = &parent {
             if let Some(body) = self.objects.read(&parent.git, GitObjectType::Tree)? {
-                if sor == parent.sor.as_ref() && foreign == below(self.inherited, &prefix) {
+                if sor == parent.ord.as_ref() && foreign == below(self.inherited, &prefix) {
                     for entry in foreign {
                         self.objects.require_foreign(entry)?;
                     }
@@ -615,7 +615,7 @@ impl TreeBuilder<'_, '_> {
             .map(|entry| (entry.name.clone(), entry))
             .collect();
         let parent_sor = parent
-            .and_then(|parent| parent.sor)
+            .and_then(|parent| parent.ord)
             .map(|id| load::<Tree>(self.objects.repo, &id))
             .transpose()?
             .unwrap_or_default();
@@ -914,7 +914,7 @@ impl TreeBuilder<'_, '_> {
 fn parent_dir(sor: Option<&TreeEntry>, git: Option<&GitTreeEntry>) -> Option<ParentDir> {
     let git = git.filter(|entry| entry.mode & 0o170000 == mode(EntryKind::Directory))?;
     Some(ParentDir {
-        sor: sor
+        ord: sor
             .filter(|entry| entry.kind == EntryKind::Directory)
             .map(|entry| entry.target.clone()),
         git: git.id.clone(),
@@ -954,7 +954,7 @@ fn ref_name(branch: &[u8]) -> Vec<u8> {
         let mut parts = parked.rsplitn(2, |&byte| byte == b':');
         if let (Some(number), Some(name)) = (parts.next(), parts.next()) {
             if !name.is_empty() && !number.is_empty() && number.iter().all(u8::is_ascii_digit) {
-                return [b"refs/sor/parked/", name, b"/", number].concat();
+                return [b"refs/ord/parked/", name, b"/", number].concat();
             }
         }
     }
@@ -1493,7 +1493,7 @@ mod tests {
                 b"Export Test <export@ord.invalid> 1700000000 +0000"
             );
             assert_eq!(body.committer, body.author);
-            assert_eq!(body.sor_change, Some(ChangeId([3; 16])));
+            assert_eq!(body.ord_change, Some(ChangeId([3; 16])));
             assert_eq!(body.message, b"revision 3\n");
             let expected = [
                 (b"regular".as_slice(), 0o100644, b"one\ntwo\n".as_slice()),
@@ -1571,7 +1571,7 @@ mod tests {
             let new_body = parse_commit_body(FORMAT, &new.body).unwrap();
             assert_eq!(new_body.author, parsed.author);
             assert_eq!(new_body.committer, parsed.committer);
-            assert_eq!(new_body.sor_change, parsed.sor_change);
+            assert_eq!(new_body.ord_change, parsed.ord_change);
             assert_eq!(new_body.message, parsed.message);
             assert_eq!(
                 scratch.raw("blob", &get(&scratch.tree_of(&new_body.tree), b"file").id),
@@ -1659,7 +1659,7 @@ mod tests {
             assert_eq!(blocked.commits[0].revision, independent);
             assert!(blocked.head.is_none());
             assert_eq!(blocked.updates.len(), 1);
-            assert_eq!(blocked.updates[0].name, b"refs/sor/parked/other/topic/2");
+            assert_eq!(blocked.updates[0].name, b"refs/ord/parked/other/topic/2");
             assert!(blocked
                 .warnings
                 .iter()
@@ -2013,7 +2013,7 @@ mod tests {
             for _ in 0..300 {
                 deep_path.extend_from_slice(b"d/");
             }
-            deep_path.extend_from_slice(b".sor");
+            deep_path.extend_from_slice(b".ord");
             let foreign = [ForeignEntry {
                 path: deep_path,
                 mode: 0o100644,

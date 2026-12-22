@@ -1,6 +1,6 @@
 # M2 local daily driver formats (DRAFT)
 
-> **Status: DRAFT (Dec 6, 2026).** The formats the `ord` command-line program (PROPOSED working name) writes in a repository's `.sor` directory. Like the rest of the [file-format specification](../format-spec/README.md), they are not frozen until M8, and any byte layout may still change before 1.0. Nothing has been published in these formats yet.
+> **Status: DRAFT (Dec 6, 2026).** The formats the `ord` command-line program (PROPOSED working name) writes in a repository's `.ord` directory. Like the rest of the [file-format specification](../format-spec/README.md), they are not frozen until M8, and any byte layout may still change before 1.0. Nothing has been published in these formats yet.
 
 This document defines the M2 history objects, the Operation_Log and the files next to it, so that an independent verifier can be written from it and the M1 format specification alone. M2 changes no M1 tag or encoding (M2 Requirement 2.1).
 
@@ -25,13 +25,13 @@ M2 adds seven tags to M1's table ([01-encoding.md, 1.3](../format-spec/01-encodi
 
 | Tag | Kind | Hashed? | Where it lives |
 | --- | --- | --- | --- |
-| `pqvcs/tree/v1` | Object | Yes: Object_ID | `.sor/objects/` |
-| `pqvcs/change/v1` | Object (one Revision of a Change) | Yes: Object_ID | `.sor/objects/` |
-| `pqvcs/view/v1` | Object | Yes: Object_ID | `.sor/objects/` |
-| `pqvcs/conflict/v1` | Object | Yes: Object_ID | `.sor/objects/` |
-| `pqvcs/storedrecord/v1` | Container, like M1's `pqvcs/storedentry/v1` | No | each Operation_Log frame; `.sor/runs/<Run_ID hex>/delegation` |
-| `pqvcs/publickey/v1` | Container | No | `.sor/signers/<Key_ID hex>` |
-| `pqvcs/wcstate/v1` | Container for a local cache, never exchanged | No | `.sor/wc-state` |
+| `pqvcs/tree/v1` | Object | Yes: Object_ID | `.ord/objects/` |
+| `pqvcs/change/v1` | Object (one Revision of a Change) | Yes: Object_ID | `.ord/objects/` |
+| `pqvcs/view/v1` | Object | Yes: Object_ID | `.ord/objects/` |
+| `pqvcs/conflict/v1` | Object | Yes: Object_ID | `.ord/objects/` |
+| `pqvcs/storedrecord/v1` | Container, like M1's `pqvcs/storedentry/v1` | No | each Operation_Log frame; `.ord/runs/<Run_ID hex>/delegation` |
+| `pqvcs/publickey/v1` | Container | No | `.ord/signers/<Key_ID hex>` |
+| `pqvcs/wcstate/v1` | Container for a local cache, never exchanged | No | `.ord/wc-state` |
 
 The object store accepts Trees, Changes, Views and Conflicts as object kinds in addition to M1's blobs, chunks and file manifests, and chooses the decoder by tag (Requirement 2.11). Every other tag, including the three M2 containers and any later version such as `pqvcs/tree/v2`, is `UnknownRecord` to the object store. That is how an M2 reader fails cleanly on a Phase 2 object kind (section 4).
 
@@ -61,9 +61,9 @@ The kind is not the target's object kind; the target's own tag is (section 4). A
 **Name rules** (Requirements 2.8, 2.9). A decoder rejects a Tree with any entry name that:
 
 1. is empty, longer than 255 bytes, `.` or `..`, or contains a `/` (0x2f) or zero byte; or
-2. after removing every trailing space (0x20) and period (0x2e), and folding each character to its Unicode simple uppercase, equals `.SOR` or `.GIT`, or equals `SOR~` or `GIT~` followed by one or more ASCII digits. The simple uppercase of a character is its uppercase mapping when that mapping is exactly one character, and the character itself otherwise. A name that isn't valid UTF-8 is folded with ASCII uppercase only.
+2. after removing every trailing space (0x20) and period (0x2e), and folding each character to its Unicode simple uppercase, equals `.ORD` or `.GIT`, or equals `ORD~` or `GIT~` followed by one or more ASCII digits. The simple uppercase of a character is its uppercase mapping when that mapping is exactly one character, and the character itself otherwise. A name that isn't valid UTF-8 is folded with ASCII uppercase only.
 
-The second rule keeps a Tree from writing into the repository's own directory, or Git's, on disks that ignore case, drop trailing dots and spaces, or answer to 8.3 short names. Rejected examples: `.sor`, `.Git`, `.git.`, `.sor  `, `GIT~1`, `sor~12`, and `.ſor` and `.gıt`, whose `ſ` and `ı` fold to `S` and `I`. Accepted examples: `.sorx`, `git~`, `GIT~1a`, `.gitignore`. These are format rules: a reader on any platform refuses such a Tree.
+The second rule keeps a Tree from writing into the repository's own directory, or Git's, on disks that ignore case, drop trailing dots and spaces, or answer to 8.3 short names. Rejected examples: `.ord`, `.Git`, `.git.`, `.ord  `, `GIT~1`, `ord~12`, and `.gıt`, whose `ı` folds to `I`. Accepted examples: `.ordx`, `git~`, `GIT~1a`, `.gitignore`. These are format rules: a reader on any platform refuses such a Tree.
 
 A writer sorts entries by name bytes before encoding. A Tree can be empty.
 
@@ -320,7 +320,7 @@ Every change to the repository's View is exactly one Operation (Requirement 5.1)
 | --- | --- | --- |
 | H1 to H4 | signed header | the signer's profile, algorithm ID and component Key_IDs |
 | 1 | operation type | a code from the table below (Requirement 5.2) |
-| 2 | repository ID | the 16 bytes of `repository` in `.sor/config` (Requirement 5.6) |
+| 2 | repository ID | the 16 bytes of `repository` in `.ord/config` (Requirement 5.6) |
 | 3 | signer Key_ID | the device key's, or the agent key's for an agent's Operation |
 | 4 | delegation Entry_ID | present exactly when the signer is an agent key: the Entry_ID of the run's Delegation |
 | 5 | agent run ID | present exactly when the signer is an agent key: the run's Run_ID |
@@ -445,11 +445,11 @@ ee79da22c134dc1da0fdb0531ba3d3d7efe562d63b659bfeb6523f4552d46cb7d60238c0703229a8
 
 The vector file's chains: the device's Operations, in order, are `init`, `snapshot`, `save`, `undo`, `restore`, `undo-run`, `rescue` and `run-closed`, each with `previous` equal to the Op_ID of the one before; the agent's are `run-start` and `run-end`.
 
-## 9. The Operation_Log (`.sor/oplog`)
+## 9. The Operation_Log (`.ord/oplog`)
 
 ### Stored_Record (`pqvcs/storedrecord/v1`)
 
-A signed payload and its signature, as stored. Each Operation_Log frame and each `.sor/runs/<Run_ID hex>/delegation` file holds one.
+A signed payload and its signature, as stored. Each Operation_Log frame and each `.ord/runs/<Run_ID hex>/delegation` file holds one.
 
 | # | Field | Encoding | Decoder checks |
 | --- | --- | --- | --- |
@@ -516,7 +516,7 @@ Opening the log checks framing and decoding only. It doesn't verify signatures o
 
 ### PublicKeyFile (`pqvcs/publickey/v1`)
 
-The content of `.sor/signers/<Key_ID hex>`: one signer's public key (Requirement 4.8). Neither hashed nor signed.
+The content of `.ord/signers/<Key_ID hex>`: one signer's public key (Requirement 4.8). Neither hashed nor signed.
 
 | # | Field | Encoding | Decoder checks |
 | --- | --- | --- | --- |
@@ -557,11 +557,11 @@ The two composite cases hold the same key bytes bound to different algorithm IDs
 
 ### Delegation files
 
-`.sor/runs/<Run_ID hex>/delegation` is a Stored_Record (section 9) whose payload is an M1 Delegation record ([04-signed-records.md, 4.6](../format-spec/04-signed-records.md#46-delegation-record)), signed by a device key. Its repository ID is the config's `repository` (Requirement 5.6). The agent-signed Operations of that run name its Entry_ID in field 4.
+`.ord/runs/<Run_ID hex>/delegation` is a Stored_Record (section 9) whose payload is an M1 Delegation record ([04-signed-records.md, 4.6](../format-spec/04-signed-records.md#46-delegation-record)), signed by a device key. Its repository ID is the config's `repository` (Requirement 5.6). The agent-signed Operations of that run name its Entry_ID in field 4.
 
 ### WC_State (`pqvcs/wcstate/v1`)
 
-`.sor/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The design's layout, which the CLI's `wc/state.rs` implements in M2 task 7.1 (not yet written, so there is no vector for it):
+`.ord/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The design's layout, which the CLI's `wc/state.rs` implements in M2 task 7.1 (not yet written, so there is no vector for it):
 
 | # | Field | Encoding |
 | --- | --- | --- |
@@ -581,7 +581,7 @@ An independent verifier never needs this file.
 
 ### Checking a repository (informative)
 
-`ord verify` (Requirement 16) checks, offline: each signer's Operations with the M1 local-operation chain check ([06-verifier.md, 6.9](../format-spec/06-verifier.md#69-local-operation-chains)), using `.sor/signers/` for device keys and the named Delegation's agent key for agent keys; that each signer file's name is its Key_ID and each Delegation verifies under a device key there; that each agent-signed Operation names its Delegation's Entry_ID and Run_ID, is signed by that Delegation's agent key, has a client time inside the Delegation's window, and that the Delegation lasts at most 7 days; that each Operation's first input is the previous Operation's first output; that every undo's second input names an earlier Operation; and that every object reachable from any Operation's outputs is stored, hashes to its Object_ID, and decodes as its kind when that kind is known. Success proves the history is consistent and which Key_IDs signed it. It doesn't prove a key belongs to a given person until M4's identity log.
+`ord verify` (Requirement 16) checks, offline: each signer's Operations with the M1 local-operation chain check ([06-verifier.md, 6.9](../format-spec/06-verifier.md#69-local-operation-chains)), using `.ord/signers/` for device keys and the named Delegation's agent key for agent keys; that each signer file's name is its Key_ID and each Delegation verifies under a device key there; that each agent-signed Operation names its Delegation's Entry_ID and Run_ID, is signed by that Delegation's agent key, has a client time inside the Delegation's window, and that the Delegation lasts at most 7 days; that each Operation's first input is the previous Operation's first output; that every undo's second input names an earlier Operation; and that every object reachable from any Operation's outputs is stored, hashes to its Object_ID, and decodes as its kind when that kind is known. Success proves the history is consistent and which Key_IDs signed it. It doesn't prove a key belongs to a given person until M4's identity log.
 
 ## 11. How the worked examples were checked
 

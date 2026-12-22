@@ -2,7 +2,7 @@
 //! 10.5; design.md, "CLI: checkout", "Crash safety" and "Windows").
 //!
 //! A command that rewrites the Working_Copy calls [`begin`] (the
-//! `.sor/checkout-pending` marker, flushed), appends its Operation, and then
+//! `.ord/checkout-pending` marker, flushed), appends its Operation, and then
 //! calls [`checkout`]. Every writing command first calls [`retry_pending`] and
 //! [`resume`], before its Snapshot.
 //!
@@ -56,7 +56,7 @@ use crate::wc::portable::{is_hfs_repository_alias, windows_name_problem, NameFol
 use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 use crate::wc::tree::{build_tree, flatten, join, EmptyDirs, TreeBudget};
 
-/// The marker's file name in `.sor` (Requirement 9.7).
+/// The marker's file name in `.ord` (Requirement 9.7).
 pub const MARKER: &str = "checkout-pending";
 
 /// The description of every Rescue_Revision (Requirement 9.4).
@@ -221,12 +221,12 @@ mod fault {
 
 use fault::Point;
 
-/// The path of `.sor/checkout-pending`.
+/// The path of `.ord/checkout-pending`.
 pub fn marker_path(repo: &Repo) -> PathBuf {
     repo.dir().join(MARKER)
 }
 
-/// Which stage of checkout `.sor/checkout-pending` represents.
+/// Which stage of checkout `.ord/checkout-pending` represents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MarkerDirty {
     /// Legacy marker written before planned dirty directories were persisted.
@@ -238,7 +238,7 @@ enum MarkerDirty {
     Planned(BTreeSet<Vec<u8>>),
 }
 
-/// The decoded `.sor/checkout-pending` marker.
+/// The decoded `.ord/checkout-pending` marker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Marker {
     from: ObjectId,
@@ -299,7 +299,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     flush_dir(dir)
 }
 
-/// Writes `.sor/checkout-pending` naming the source and target Trees, flushed,
+/// Writes `.ord/checkout-pending` naming the source and target Trees, flushed,
 /// before the command appends its Operation (Requirement 9.7).
 ///
 /// The text is `from = <Object_ID>`, `to = <Object_ID>`, `nonce = <hex>`, and
@@ -1141,7 +1141,7 @@ fn random_hex() -> Result<String, KernelError> {
     Ok(hex::encode(id.0.get(..6).unwrap_or_default()))
 }
 
-/// `.<name>.sor-tmp-<nonce>-<seq>` next to `abs`; the name is cut to 64
+/// `.<name>.ord-tmp-<nonce>-<seq>` next to `abs`; the name is cut to 64
 /// bytes (on a character boundary) so the temporary name stays within 255.
 fn temp_path_with(abs: &Path, nonce: &str, seq: u64) -> PathBuf {
     let parent = abs.parent().unwrap_or(Path::new("."));
@@ -1150,7 +1150,7 @@ fn temp_path_with(abs: &Path, nonce: &str, seq: u64) -> PathBuf {
         .map(OsStr::to_string_lossy)
         .unwrap_or_default();
     let name = name.get(..name.floor_char_boundary(64)).unwrap_or_default();
-    parent.join(format!(".{name}.sor-tmp-{nonce}-{seq}"))
+    parent.join(format!(".{name}.ord-tmp-{nonce}-{seq}"))
 }
 
 #[cfg(test)]
@@ -1326,7 +1326,7 @@ struct Ctx<'a> {
     /// Working-copy directories whose entries this checkout changed. They are
     /// flushed before WC_State and marker removal may commit the checkout.
     dirty_dirs: BTreeSet<PathBuf>,
-    /// Active `.sor/checkout-pending` marker while Step 4 runs, so a directory
+    /// Active `.ord/checkout-pending` marker while Step 4 runs, so a directory
     /// recreated after planning persists its parent before `create_dir`.
     marker: Option<Marker>,
 }
@@ -2411,7 +2411,7 @@ impl<'a> Ctx<'a> {
         nonce: &str,
         staging: &BTreeSet<Vec<u8>>,
     ) -> Result<(), CliError> {
-        let tag = format!(".sor-tmp-{nonce}-");
+        let tag = format!(".ord-tmp-{nonce}-");
         let root = self.root();
         let dirs: BTreeSet<Vec<u8>> = std::iter::once(Vec::new())
             .chain(self.to_dirs.iter().cloned())
@@ -3244,7 +3244,7 @@ fn run(
                     write_marker(repo, m)?;
                 } else {
                     // The previous attempt may have renamed the planned marker
-                    // into place and stopped before syncing `.sor`. Flush `.sor`
+                    // into place and stopped before syncing `.ord`. Flush `.ord`
                     // before mutating or finalizing on replay so a later power
                     // loss cannot revert the marker to `dirty = pending`.
                     flush_dir(repo.dir())?;
@@ -3477,9 +3477,9 @@ mod tests {
         for e in fs::read_dir(dir).unwrap() {
             let e = e.unwrap();
             let name = e.file_name().to_string_lossy().into_owned();
-            assert!(!name.contains(".sor-tmp-"), "temporary file left: {name}");
+            assert!(!name.contains(".ord-tmp-"), "temporary file left: {name}");
             let ft = e.file_type().unwrap();
-            if ft.is_dir() && !ft.is_symlink() && name != ".sor" {
+            if ft.is_dir() && !ft.is_symlink() && name != ".ord" {
                 assert_no_temp_files(&e.path());
             }
         }
@@ -3934,7 +3934,7 @@ mod tests {
         let mut entries = BTreeMap::new();
         let aliases = [
             ".g\u{200c}it",
-            ".s\u{feff}or",
+            ".o\u{feff}rd",
             "d/\u{200e}.GIT",
             ".g\u{206f}i\u{202a}t",
         ];
@@ -4254,7 +4254,7 @@ mod tests {
         } = f;
         let root_path = repo.root().to_path_buf();
         drop(repo);
-        let config_path = root_path.join(".sor/config");
+        let config_path = root_path.join(".ord/config");
         let text = fs::read_to_string(&config_path).unwrap();
         let text: String = text
             .lines()
@@ -4695,7 +4695,7 @@ mod tests {
             .collect();
         assert!(
             sor_flushes.len() >= 2,
-            "WC_State and marker removal must flush .sor: {flushed:?}"
+            "WC_State and marker removal must flush .ord: {flushed:?}"
         );
         let state_flush = sor_flushes[sor_flushes.len() - 2];
         for expected in [root(&f), root(&f).join("dir"), root(&f).join("new")] {
@@ -4751,7 +4751,7 @@ mod tests {
             .collect();
         assert!(
             sor_flushes.len() >= 3,
-            "resume must flush .sor for marker durability, WC_State, and marker removal: {flushed:?}"
+            "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
         );
         let marker_flush = sor_flushes[0];
         let state_flush = sor_flushes[sor_flushes.len() - 2];
@@ -4821,7 +4821,7 @@ mod tests {
             .collect();
         assert!(
             sor_flushes.len() >= 3,
-            "resume must flush .sor for marker durability, WC_State, and marker removal: {flushed:?}"
+            "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
         );
         let state_flush = sor_flushes[sor_flushes.len() - 2];
         let docs_flush = flushed.iter().position(|dir| dir == &docs);
@@ -4895,7 +4895,7 @@ mod tests {
             .collect();
         assert!(
             sor_flushes.len() >= 3,
-            "resume must flush .sor for marker durability, WC_State, and marker removal: {flushed:?}"
+            "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
         );
         let state_flush = sor_flushes[sor_flushes.len() - 2];
         for expected in [private.clone(), private.join("sub")] {
@@ -4958,7 +4958,7 @@ mod tests {
             .collect();
         assert!(
             sor_flushes.len() >= 3,
-            "resume must flush .sor for marker durability, WC_State, and marker removal: {flushed:?}"
+            "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
         );
         let state_flush = sor_flushes[sor_flushes.len() - 2];
         for expected in [root(&f), dir, sub] {
@@ -5236,7 +5236,7 @@ mod tests {
         let prefix = temp
             .strip_prefix('.')
             .unwrap()
-            .split(".sor-tmp-")
+            .split(".ord-tmp-")
             .next()
             .unwrap();
         assert!(prefix.len() <= 64);
@@ -5368,7 +5368,7 @@ mod tests {
             .unwrap()
             .filter_map(|e| {
                 let name = e.unwrap().file_name().to_string_lossy().into_owned();
-                (name != ".sor").then_some(name)
+                (name != ".ord").then_some(name)
             })
             .collect();
         out.sort();
@@ -5711,7 +5711,7 @@ mod tests {
 
         let temps_before: Vec<String> = dir_entries(root(&f))
             .into_iter()
-            .filter(|n| n.contains(".sor-tmp-"))
+            .filter(|n| n.contains(".ord-tmp-"))
             .collect();
         assert_eq!(
             temps_before.len(),
@@ -5721,7 +5721,7 @@ mod tests {
 
         // An unrelated file with a different nonce and a user backup that adds
         // a suffix to our own temp name must both be preserved by recovery.
-        write(&f, ".other.sor-tmp-0000000000000000-1", b"keep");
+        write(&f, ".other.ord-tmp-0000000000000000-1", b"keep");
         let backup = format!("{}.bak", temps_before[0]);
         write(&f, &backup, b"user backup");
 
@@ -5731,7 +5731,7 @@ mod tests {
         assert_eq!(r.written, vec![b"config.toml".to_vec()]);
         assert_eq!(read(&f, "config.toml").unwrap(), b"new");
         assert_eq!(
-            read(&f, ".other.sor-tmp-0000000000000000-1").unwrap(),
+            read(&f, ".other.ord-tmp-0000000000000000-1").unwrap(),
             b"keep"
         );
         assert_eq!(read(&f, &backup).unwrap(), b"user backup");
@@ -5740,7 +5740,7 @@ mod tests {
             "abandoned temp file {} was not cleaned up",
             temps_before[0]
         );
-        fs::remove_file(root(&f).join(".other.sor-tmp-0000000000000000-1")).unwrap();
+        fs::remove_file(root(&f).join(".other.ord-tmp-0000000000000000-1")).unwrap();
         fs::remove_file(root(&f).join(&backup)).unwrap();
         assert!(!snap(&mut f));
         assert_eq!(current_tree(&f), to);
@@ -6059,7 +6059,7 @@ mod tests {
             .collect();
         assert!(
             sor_flushes.len() >= 3,
-            "resume must flush .sor for marker durability, WC_State, and marker removal: {flushed:?}"
+            "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
         );
         let state_flush = sor_flushes[sor_flushes.len() - 2];
         for expected in [
@@ -6089,11 +6089,11 @@ mod tests {
 
         let d2_temps: Vec<String> = dir_entries(root(&f).join("d2"))
             .into_iter()
-            .filter(|n| n.contains(".sor-tmp-"))
+            .filter(|n| n.contains(".ord-tmp-"))
             .collect();
         let d3_temps: Vec<String> = dir_entries(root(&f).join("d3"))
             .into_iter()
-            .filter(|n| n.contains(".sor-tmp-"))
+            .filter(|n| n.contains(".ord-tmp-"))
             .collect();
         assert_eq!(
             d2_temps.len(),
@@ -6101,7 +6101,7 @@ mod tests {
             "expected only d2/c.txt abandoned temp in d2: {d2_temps:?}"
         );
         assert!(
-            d2_temps[0].starts_with(".c.txt.sor-tmp-"),
+            d2_temps[0].starts_with(".c.txt.ord-tmp-"),
             "unexpected temp in d2: {d2_temps:?}"
         );
         assert!(

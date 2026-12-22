@@ -647,7 +647,7 @@ fn valid_guard_segment(segment: &[u8], pattern: bool) -> bool {
     if segment == b"**" {
         return pattern;
     }
-    if segment.eq_ignore_ascii_case(b".git") || segment.eq_ignore_ascii_case(b".sor") {
+    if segment.eq_ignore_ascii_case(b".git") || segment.eq_ignore_ascii_case(b".ord") {
         return false;
     }
     let byte_ok = |byte: &u8| {

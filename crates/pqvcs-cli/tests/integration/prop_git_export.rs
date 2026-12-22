@@ -37,7 +37,7 @@ const TOPIC: &str = "refs/heads/topic";
 const IDENTITY: &str = "Export Test <export@ord.invalid>";
 const STORY: &str = "story.txt";
 const ATTRIBUTES: &[u8] = b"/story.txt text eol=lf\n";
-const FOREIGN_PATH: &str = "SOR~17";
+const FOREIGN_PATH: &str = "ORD~17";
 
 type Refs = BTreeMap<String, GitId>;
 type GitEntries = BTreeMap<String, (u32, GitId)>;
@@ -168,7 +168,7 @@ fn seed_history(sor: &Sor, writer: &LooseWriter) -> Observed {
     let tree_id = writer.write(GitObjectType::Tree, &tree).unwrap();
     let body = format!(
         "tree {}\nauthor {IDENTITY} 1700000000 +0000\ncommitter {IDENTITY} 1700000000 +0000\n\
-         sor-change {}\n\n{}",
+         ord-change {}\n\n{}",
         git_hex(&tree_id),
         first.id.render(),
         std::str::from_utf8(&first.description).unwrap(),
@@ -258,7 +258,7 @@ fn setup(sor: &Sor, seeded: bool) -> (Refs, Option<Observed>) {
     let sentinel = writer
         .write(GitObjectType::Blob, b"keep this ref\n")
         .unwrap();
-    let protected: Refs = ["refs/tags/fixture", "refs/sor/parked/topic/not-a-number"]
+    let protected: Refs = ["refs/tags/fixture", "refs/ord/parked/topic/not-a-number"]
         .into_iter()
         .map(|name| {
             fixture_ref(sor, name, &sentinel);
@@ -267,10 +267,10 @@ fn setup(sor: &Sor, seeded: bool) -> (Refs, Option<Observed>) {
         .collect();
     let observed = seeded.then(|| seed_history(sor, &writer));
 
-    git_ok(sor, &["init", "--bare", "-q", "--template=", ".sor/.git"]);
+    git_ok(sor, &["init", "--bare", "-q", "--template=", ".ord/.git"]);
     fs::create_dir_all(dot_git.join("info")).unwrap();
-    fs::write(dot_git.join("info/exclude"), b"/.sor/\n*.local\n").unwrap();
-    let bridge = sor.work().join(".sor/git");
+    fs::write(dot_git.join("info/exclude"), b"/.ord/\n*.local\n").unwrap();
+    let bridge = sor.work().join(".ord/git");
     fs::create_dir_all(bridge.join("no-hooks")).unwrap();
     fs::write(bridge.join("config"), b"format = 1\nobject_format = sha1\n").unwrap();
     (protected, observed)
@@ -401,7 +401,7 @@ fn verify_commit(
         let expected = format!("{role} {IDENTITY} {seconds} +0000");
         assert_eq!(lines.next(), Some(expected.as_str()));
     }
-    let header = format!("sor-change {}", revision.id.render());
+    let header = format!("ord-change {}", revision.id.render());
     assert_eq!(lines.next(), Some(header.as_str()));
     assert_eq!(lines.next(), None);
     assert_eq!(message.as_bytes(), revision.description.as_slice());
@@ -483,7 +483,7 @@ fn ref_name(name: &[u8]) -> String {
     let name = std::str::from_utf8(name).unwrap();
     if let Some(parked) = name.strip_prefix("parked:") {
         let (branch, number) = parked.rsplit_once(':').unwrap();
-        format!("refs/sor/parked/{branch}/{number}")
+        format!("refs/ord/parked/{branch}/{number}")
     } else {
         format!("refs/heads/{name}")
     }
@@ -544,7 +544,7 @@ fn working_files(root: &Path, prefix: &str, files: &mut BTreeMap<String, GitId>)
         let entry = entry.unwrap();
         let name = entry.file_name();
         let name = name.to_str().unwrap();
-        if prefix.is_empty() && matches!(name, ".git" | ".sor") {
+        if prefix.is_empty() && matches!(name, ".git" | ".ord") {
             continue;
         }
         let path = format!("{prefix}{name}");
@@ -653,7 +653,7 @@ fn actual_commits(sor: &Sor) -> HashSet<GitId> {
 }
 
 struct Oracle<'a> {
-    sor: &'a Sor,
+    ord: &'a Sor,
     protected: Refs,
     observed: Option<Observed>,
     head: HeadState,
@@ -665,7 +665,7 @@ impl Oracle<'_> {
         // These repositories never get a commit-graph or multi-pack index, so
         // skip the two verify processes fsck would start for them.
         git_ok(
-            self.sor,
+            self.ord,
             &[
                 "-c",
                 "core.commitGraph=false",
@@ -675,7 +675,7 @@ impl Oracle<'_> {
                 "--strict",
             ],
         );
-        let repo = Repo::open(&self.sor.work(), LockMode::Read).unwrap();
+        let repo = Repo::open(&self.ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         let view: View = load(&repo, index.current_view().unwrap());
         let working: Change = load(&repo, &view.working_copy);
@@ -707,7 +707,7 @@ impl Oracle<'_> {
                         "non-exportable revision"
                     );
                     let verified = verify_commit(
-                        self.sor,
+                        self.ord,
                         &repo,
                         &self.verified,
                         self.observed.as_ref(),
@@ -723,7 +723,7 @@ impl Oracle<'_> {
             "{step}: exportable revision missing"
         );
         assert_eq!(
-            actual_commits(self.sor),
+            actual_commits(self.ord),
             ids,
             "{step}: Git contains missing or unrecorded commits, including dangling ones",
         );
@@ -736,13 +736,13 @@ impl Oracle<'_> {
         let mut expected = self.protected.clone();
         expected.extend(managed.clone());
         assert_eq!(
-            actual_refs(self.sor),
+            actual_refs(self.ord),
             expected,
             "{step}: refs disagree with the View",
         );
         let first = working.parents.first();
         let parent = first.map(|id| &self.verified[id]);
-        self.head = check_head(self.sor, &self.head, parent, &managed);
+        self.head = check_head(self.ord, &self.head, parent, &managed);
         let sync = last_sync.expect("colocated command must have recorded a sync point");
         assert_eq!(sync.head, self.head);
         assert_eq!(
@@ -752,7 +752,7 @@ impl Oracle<'_> {
                 .map(|(name, id)| (name.into_bytes(), id))
                 .collect::<Vec<_>>(),
         );
-        check_status(self.sor, parent);
+        check_status(self.ord, parent);
         first.cloned()
     }
 }
@@ -847,7 +847,7 @@ fn run_case(seed: u64, sor: Sor) {
         HeadState::Unborn(MAIN.as_bytes().to_vec())
     };
     let mut oracle = Oracle {
-        sor: &sor,
+        ord: &sor,
         protected,
         observed,
         head,

@@ -773,8 +773,8 @@ fn git_stdout(work: &Path, args: &[&str]) -> String {
 }
 
 fn proof_scope_negative(work: &Path, first_warrant: &str, artifacts: &Path) {
-    let proofs = work.join(".sor/proofs");
-    let before_oplog = fs::read(work.join(".sor/oplog")).unwrap();
+    let proofs = work.join(".ord/proofs");
+    let before_oplog = fs::read(work.join(".ord/oplog")).unwrap();
     let before_proofs: BTreeSet<_> = fs::read_dir(&proofs)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -797,7 +797,7 @@ fn proof_scope_negative(work: &Path, first_warrant: &str, artifacts: &Path) {
     }
     assert!(!refusal.contains("\"proof_path\""));
     fs::write(artifacts.join("epoch0-acw-refusal.json"), &refusal).unwrap();
-    assert_eq!(fs::read(work.join(".sor/oplog")).unwrap(), before_oplog);
+    assert_eq!(fs::read(work.join(".ord/oplog")).unwrap(), before_oplog);
     let after_proofs: BTreeSet<_> = fs::read_dir(&proofs)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -1247,10 +1247,10 @@ fn publish_policy(
 type RawTrustKey = (Vec<u8>, Vec<u8>);
 
 fn load_repo_trust_anchors(work: &Path) -> (ProofTrustAnchors, Vec<RawTrustKey>) {
-    let signers_dir = work.join(".sor/signers");
+    let signers_dir = work.join(".ord/signers");
     let mut keys = Vec::new();
     let mut raw_keys = Vec::new();
-    for entry in fs::read_dir(&signers_dir).expect("read .sor/signers") {
+    for entry in fs::read_dir(&signers_dir).expect("read .ord/signers") {
         let entry = entry.expect("signer entry");
         if !entry.file_type().expect("file type").is_file() {
             continue;
@@ -1744,7 +1744,7 @@ fn process_proof(
         root,
         &proof_path,
         &git_evidence,
-        &sor.work().join(".sor/objects/sha384"),
+        &sor.work().join(".ord/objects/sha384"),
         &artifact,
         epoch,
         tree_size,

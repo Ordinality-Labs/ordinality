@@ -953,7 +953,7 @@ pub fn capture_git_publication(
 
         let ordinal_id = ObjectId::from_digest(HashAlgorithm::Sha384, &input.ordinal_head)?;
         let ordinal_change = decode_change(repo.store(), &ordinal_id)?;
-        if parsed.sor_change != Some(ordinal_change.id) {
+        if parsed.ord_change != Some(ordinal_change.id) {
             return Err(publication_refusal(
                 RefusalCode::PccPublicationMismatch,
                 "publication.ordinalHead",

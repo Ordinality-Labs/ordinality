@@ -241,18 +241,18 @@ mod tests {
         let root = sor.work();
         assert!(root.join(".git/HEAD").is_file());
         assert_eq!(
-            fs::read(root.join(".sor/git/config")).unwrap(),
+            fs::read(root.join(".ord/git/config")).unwrap(),
             b"format = 1\nobject_format = sha1\n"
         );
         assert_eq!(
             git_ok(
                 sor,
-                &["--git-dir=.sor/.git", "rev-parse", "--is-bare-repository"],
+                &["--git-dir=.ord/.git", "rev-parse", "--is-bare-repository"],
             ),
             b"true\n"
         );
-        assert!(git_ok(sor, &["--git-dir=.sor/.git", "for-each-ref"]).is_empty());
-        assert!(fs::read_dir(root.join(".sor/git/no-hooks"))
+        assert!(git_ok(sor, &["--git-dir=.ord/.git", "for-each-ref"]).is_empty());
+        assert!(fs::read_dir(root.join(".ord/git/no-hooks"))
             .unwrap()
             .next()
             .is_none());
@@ -260,7 +260,7 @@ mod tests {
             fs::read_to_string(root.join(".git/info/exclude"))
                 .unwrap()
                 .lines()
-                .filter(|line| *line == "/.sor/")
+                .filter(|line| *line == "/.ord/")
                 .count(),
             1
         );
@@ -292,7 +292,7 @@ mod tests {
         ok(sor_command(&sor, &["init"]));
         ok(sor_command(&sor, &["git", "colocate"]));
         assert_colocated(&sor);
-        assert_eq!(fs::read(&exclude).unwrap(), b"/local-only\n/.sor/\n");
+        assert_eq!(fs::read(&exclude).unwrap(), b"/local-only\n/.ord/\n");
     }
 
     #[test]
@@ -309,7 +309,7 @@ mod tests {
         let probe = GitProbe::new(&sor);
         ok(probe.command(&sor, &["init", "--no-git"]));
         assert!(probe.starts().is_empty());
-        for path in [".git", ".sor/.git", ".sor/git/config"] {
+        for path in [".git", ".ord/.git", ".ord/git/config"] {
             assert!(!sor.work().join(path).exists(), "unexpected {path}");
         }
         ok(sor_command(&sor, &["git", "colocate"]));
@@ -322,11 +322,11 @@ mod tests {
         init_git(&sor, "false");
         let exclude = sor.work().join(".git/info/exclude");
         fs::create_dir_all(exclude.parent().unwrap()).unwrap();
-        let original = b"/.sor/\r\n/local-only\r\n";
+        let original = b"/.ord/\r\n/local-only\r\n";
         fs::write(&exclude, original).unwrap();
 
         ok(sor_command(&sor, &["init", "--no-git"]));
-        assert!(!sor.work().join(".sor/git/config").exists());
+        assert!(!sor.work().join(".ord/git/config").exists());
         assert_eq!(fs::read(&exclude).unwrap(), original);
         ok(sor_command(&sor, &["git", "colocate"]));
         assert_colocated(&sor);
@@ -341,7 +341,7 @@ mod tests {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains(reason), "{stderr}");
         assert!(stderr.contains("ord init --no-git"), "{stderr}");
-        assert!(!sor.work().join(".sor").exists());
+        assert!(!sor.work().join(".ord").exists());
         assert_eq!(tree(&dot_git), before);
 
         ok(sor_command(sor, &["init", "--no-git"]));
@@ -353,8 +353,8 @@ mod tests {
             "{out:?}"
         );
         assert_eq!(tree(&dot_git), before);
-        assert!(!sor.work().join(".sor/git/config").exists());
-        assert!(!sor.work().join(".sor/.git").exists());
+        assert!(!sor.work().join(".ord/git/config").exists());
+        assert!(!sor.work().join(".ord/.git").exists());
     }
 
     #[test]
@@ -401,7 +401,7 @@ mod tests {
             ],
         );
         ok(sor_command(&sor, &["init"]));
-        assert!(sor.work().join(".sor/git/config").exists());
+        assert!(sor.work().join(".ord/git/config").exists());
     }
 
     // Task 6.1 replaces the one-way bridge's deliberate history refusal with import.
@@ -481,9 +481,9 @@ mod tests {
         let starts = probe.starts();
         assert!(!starts.is_empty());
         assert!(starts.lines().all(|verb| verb == "version"), "{starts}");
-        assert!(sor.work().join(".sor/oplog").is_file());
+        assert!(sor.work().join(".ord/oplog").is_file());
         assert!(!sor.work().join(".git").exists());
-        assert!(!sor.work().join(".sor/git/config").exists());
+        assert!(!sor.work().join(".ord/git/config").exists());
     }
 
     #[test]
@@ -495,9 +495,9 @@ mod tests {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(stderr.matches("git not found").count(), 1, "{stderr}");
         assert!(stderr.contains("ord git colocate"), "{stderr}");
-        assert!(sor.work().join(".sor/oplog").is_file());
+        assert!(sor.work().join(".ord/oplog").is_file());
         assert!(!sor.work().join(".git").exists());
-        assert!(!sor.work().join(".sor/git/config").exists());
+        assert!(!sor.work().join(".ord/git/config").exists());
     }
 
     #[test]
@@ -600,9 +600,9 @@ mod tests {
             "working-copy change\n",
         )
         .unwrap();
-        let pending = sor.work().join(".sor/git/export-pending");
+        let pending = sor.work().join(".ord/git/export-pending");
         fs::write(&pending, "unreadable to export recovery\n").unwrap();
-        let oplog = sor.work().join(".sor/oplog");
+        let oplog = sor.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
         let probe = GitProbe::new(&sor);
         for verb in ["log", "who"] {
@@ -628,7 +628,7 @@ mod tests {
         ok(sor_command(&sor, &["init"]));
         fs::rename(sor.work().join(".git"), sor.dir().join("offline-git")).unwrap();
         let probe = GitProbe::new(&sor);
-        let oplog = sor.work().join(".sor/oplog");
+        let oplog = sor.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
         let out = probe.command(&sor, &["verify"]).output().unwrap();
         assert!(probe.starts().is_empty(), "verify started Git");
@@ -692,13 +692,13 @@ mod tests {
         fs::write(root.join("note.txt"), b"first export\n").unwrap();
         ok(sor_command(&sor, &["save", "-m", "First export"]));
 
-        git_ok(&sor, &["init", "--bare", "-q", "--template=", ".sor/.git"]);
+        git_ok(&sor, &["init", "--bare", "-q", "--template=", ".ord/.git"]);
         fs::create_dir_all(root.join(".git/info")).unwrap();
-        fs::write(root.join(".git/info/exclude"), b"/.sor/\n").unwrap();
-        let hooks = root.join(".sor/git/no-hooks");
+        fs::write(root.join(".git/info/exclude"), b"/.ord/\n").unwrap();
+        let hooks = root.join(".ord/git/no-hooks");
         fs::create_dir_all(&hooks).unwrap();
         fs::write(
-            root.join(".sor/git/config"),
+            root.join(".ord/git/config"),
             b"format = 1\nobject_format = sha1\n",
         )
         .unwrap();
@@ -742,7 +742,7 @@ mod tests {
         fs::create_dir_all(exclude.parent().unwrap()).unwrap();
         fs::write(exclude, b"/ignored/\n").unwrap();
         ok(sor_command(&sor, &["init"]));
-        let oplog = sor.work().join(".sor/oplog");
+        let oplog = sor.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
 
         for flag in ["-fdx", "-fdX"] {
@@ -755,7 +755,7 @@ mod tests {
                 "git clean {flag} did not remove the control"
             );
             assert_eq!(fs::read(&oplog).unwrap(), before, "git clean {flag}");
-            assert!(sor.work().join(".sor/.git/HEAD").is_file(), "{flag}");
+            assert!(sor.work().join(".ord/.git/HEAD").is_file(), "{flag}");
         }
     }
 
@@ -827,7 +827,7 @@ mod tests {
         let sor = Sor::new("colocate-sync-without-git");
         ok(sor_command(&sor, &["init", "--no-git"]));
         fs::write(sor.work().join("dirty.txt"), b"unsnapshotted\n").unwrap();
-        let oplog_path = sor.work().join(".sor/oplog");
+        let oplog_path = sor.work().join(".ord/oplog");
         let oplog_before = fs::read(&oplog_path).unwrap();
 
         let out = sor_command(&sor, &["git", "sync"]).output().unwrap();

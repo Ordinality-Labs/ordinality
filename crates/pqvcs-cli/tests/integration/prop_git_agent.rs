@@ -389,7 +389,7 @@ fn write_work(sor: &Sor, path: &str, bytes: &[u8]) {
 }
 
 struct Template {
-    sor: Sor,
+    ord: Sor,
     base_head: String,
 }
 
@@ -405,7 +405,10 @@ fn build_template() -> Template {
     let head = git_ok(&sor, &["rev-parse", "--verify", "HEAD"]);
     let base_head = String::from_utf8(head).unwrap().trim().to_owned();
     assert_eq!(base_head.len(), 40);
-    Template { sor, base_head }
+    Template {
+        ord: sor,
+        base_head,
+    }
 }
 
 fn template() -> &'static Template {
@@ -446,9 +449,9 @@ fn make_private_key_copy(dir: &Path) {
 fn make_private_key_copy(_dir: &Path) {}
 
 fn copy_template(template: &Template, sor: &Sor) {
-    copy_contents(&template.sor.work(), &sor.work());
-    copy_contents(&template.sor.key_dir(), &sor.key_dir());
-    copy_contents(&template.sor.sign_key_dir(), &sor.sign_key_dir());
+    copy_contents(&template.ord.work(), &sor.work());
+    copy_contents(&template.ord.key_dir(), &sor.key_dir());
+    copy_contents(&template.ord.sign_key_dir(), &sor.sign_key_dir());
     make_private_key_copy(&sor.key_dir());
     make_private_key_copy(&sor.sign_key_dir());
 }
@@ -484,7 +487,7 @@ fn collect_disk(dir: &Path, prefix: &[u8], out: &mut FileState) {
         let entry = entry.unwrap();
         let os_name = entry.file_name();
         let name = os_name.to_str().unwrap().as_bytes();
-        if prefix.is_empty() && (name == b".sor" || name == b".git") {
+        if prefix.is_empty() && (name == b".ord" || name == b".git") {
             continue;
         }
         let path = join(prefix, name);
@@ -670,7 +673,7 @@ fn validate_agent_imports(sor: &Sor, base_head: &str, head_id: &str, expected_me
 }
 
 fn only_run_hex(sor: &Sor) -> String {
-    let runs = sor.work().join(".sor").join("runs");
+    let runs = sor.work().join(".ord").join("runs");
     let names: Vec<String> = fs::read_dir(&runs)
         .unwrap()
         .map(|entry| {

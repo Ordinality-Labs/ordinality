@@ -186,7 +186,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Read-only preview of `ord undo --run <prefix> --dry-run`. Opens under the
 /// shared lock and never calls `commands::prepare`, `confirm`, or mutates
-/// `.sor/oplog`, `.sor/objects`, `.sor/wc-state`, or the working copy.
+/// `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, or the working copy.
 fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;

@@ -180,7 +180,7 @@ fn collect_disk(dir: &Path, prefix: &[u8], out: &mut FileState) {
         let entry = entry.unwrap();
         let os_name = entry.file_name();
         let name = os_name.to_str().unwrap().as_bytes();
-        if prefix.is_empty() && name == b".sor" {
+        if prefix.is_empty() && name == b".ord" {
             continue;
         }
         let path = join(prefix, name);
@@ -249,7 +249,7 @@ fn read_side(repo: &Repo, side: &ConflictSide) -> Option<Side> {
 }
 
 fn object_inventory(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let objects = root.join(".sor").join("objects");
+    let objects = root.join(".ord").join("objects");
     let mut out = BTreeMap::new();
     collect_objects(&objects, &mut out);
     out
@@ -617,7 +617,7 @@ fn run_case(case: u64) {
     edit_work(&sor, &scenario.after, &scenario.later);
     let expected = model.undo(&scenario.later);
     let objects = object_inventory(&sor.work());
-    let log_path = sor.work().join(".sor/oplog");
+    let log_path = sor.work().join(".ord/oplog");
     let log_before = fs::read(&log_path).unwrap();
     run_ok(
         sor.run(["undo", "--run", &run_hex, "--yes"]),

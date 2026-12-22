@@ -1706,7 +1706,7 @@ def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary
     if self_contained:
         helper_command.append("--self-contained")
     else:
-        helper_command += ["--object-source", work / ".sor" / "objects" / "sha384"]
+        helper_command += ["--object-source", work / ".ord" / "objects" / "sha384"]
     _run_replay_process(helper_command, case, "replay protected-evidence generation", timeout=120, env=env)
     protected = case / "protected.ocp"
     protect_command = [

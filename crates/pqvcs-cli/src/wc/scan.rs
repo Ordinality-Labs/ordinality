@@ -41,7 +41,7 @@ pub enum Warning {
         /// The error, as text.
         error: String,
     },
-    /// A directory below the root holds `.sor` or `.git`; its previous
+    /// A directory below the root holds `.ord` or `.git`; its previous
     /// entries were kept (Requirement 8.5).
     NestedRepository {
         /// The directory.
@@ -140,7 +140,7 @@ pub fn snapshot(
 /// Paths are relative to the root, `/`-separated.
 ///
 /// 1. Walks the root with `read_dir`, entries in name-byte order.
-/// 2. Skips `.sor` and `.git` everywhere, `.sor-init-*` at the root, nested
+/// 2. Skips `.ord` and `.git` everywhere, `.ord-init-*` at the root, nested
 ///    repositories (keeping their tracked entries) and ignored untracked paths.
 /// 3. Records each file (reusing the WC_State Object_ID on the fast path),
 ///    symlink and directory; keeps the previous entries of anything it can't read.
@@ -790,9 +790,9 @@ impl Scan<'_> {
                 });
                 continue;
             };
-            if name == b".sor"
+            if name == b".ord"
                 || name == b".git"
-                || (rel.is_empty() && name.starts_with(b".sor-init-"))
+                || (rel.is_empty() && name.starts_with(b".ord-init-"))
             {
                 continue;
             }
@@ -1233,9 +1233,9 @@ fn list_dir(dir: &Path) -> io::Result<Vec<(Option<Vec<u8>>, OsString)>> {
     Ok(names)
 }
 
-/// Whether the directory `dir` holds a `.sor` or `.git` entry of any kind.
+/// Whether the directory `dir` holds a `.ord` or `.git` entry of any kind.
 fn nested_repository(dir: &Path) -> io::Result<bool> {
-    for name in [".sor", ".git"] {
+    for name in [".ord", ".git"] {
         match fs::symlink_metadata(dir.join(name)) {
             Ok(_) => return Ok(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -1529,12 +1529,12 @@ mod tests {
         write(&f, "src/local", b"ignored");
         write(&f, "src/main.rs", b"fn main() {}");
         write(&f, ".git/config", b"x");
-        write(&f, "sub/.sor/config", b"x");
+        write(&f, "sub/.ord/config", b"x");
         write(&f, "sub/file", b"x");
-        write(&f, ".sor-init-abc/config", b"x");
+        write(&f, ".ord-init-abc/config", b"x");
         write(
             &f,
-            "deep/.sor-init-abc",
+            "deep/.ord-init-abc",
             b"kept: only the root's are skipped",
         );
         let r = snap(&mut f);
@@ -1544,7 +1544,7 @@ mod tests {
             paths,
             [
                 ".gitignore",
-                "deep/.sor-init-abc",
+                "deep/.ord-init-abc",
                 "src/.gitignore",
                 "src/main.rs",
                 "tracked.log"
@@ -1681,7 +1681,7 @@ mod tests {
             } = f;
             let root_path = repo.root().to_path_buf();
             drop(repo);
-            let config_path = root_path.join(".sor/config");
+            let config_path = root_path.join(".ord/config");
             let text = fs::read_to_string(&config_path).unwrap();
             let updated = if ci {
                 text.replace("case_insensitive = false", "case_insensitive = true")
@@ -1736,7 +1736,7 @@ mod tests {
         } = f;
         let root_path = repo.root().to_path_buf();
         drop(repo);
-        let config_path = root_path.join(".sor/config");
+        let config_path = root_path.join(".ord/config");
         let text = fs::read_to_string(&config_path).unwrap();
         fs::write(
             &config_path,
@@ -2372,16 +2372,16 @@ mod tests {
         let mut f = setup();
         write(&f, ".git/info/exclude", b"*.log\n");
         write(&f, "a.log", b"a");
-        // Not colocated, `.sor/git/config` missing: the Snapshot reads no Git
+        // Not colocated, `.ord/git/config` missing: the Snapshot reads no Git
         // file and the log file stays (Requirement 5.1).
         snap(&mut f);
         assert_eq!(tree(&f)["a.log"], file("a"));
-        // Colocation writes `.sor/git/config` (Requirement 4.4); from then on
+        // Colocation writes `.ord/git/config` (Requirement 4.4); from then on
         // `.git/info/exclude` keeps new files out, but a recorded path stays.
         init_git_repo(&f);
         write(
             &f,
-            ".sor/git/config",
+            ".ord/git/config",
             b"format = 1\nobject_format = sha384\n",
         );
         write(&f, "b.log", b"b");
@@ -2401,7 +2401,7 @@ mod tests {
         let mut env = EnvGuard::new();
         isolate_git_env(&mut env, home.path());
         let mut f = setup();
-        write(&f, ".sor/git/config", b"format = 1\n");
+        write(&f, ".ord/git/config", b"format = 1\n");
         // Colocation needs `.git` to be a directory too (Requirement 4.4).
         fs::create_dir_all(root(&f).join(".git")).unwrap();
         init_git_repo(&f);
@@ -2444,7 +2444,7 @@ mod tests {
         // Colocated, with a `.git/info/exclude` that is a directory, so it
         // can't be read: its patterns are missing, so the whole working copy
         // is kept as it was.
-        write(&f, ".sor/git/config", b"format = 1\n");
+        write(&f, ".ord/git/config", b"format = 1\n");
         fs::create_dir_all(root(&f).join(".git").join("info").join("exclude")).unwrap();
         init_git_repo(&f);
         write(&f, "a", b"two");
@@ -2490,7 +2490,7 @@ mod tests {
         }
 
         fn mark_colocated(f: &Fixture) {
-            write(f, ".sor/git/config", b"format = 1\nobject_format = sha1\n");
+            write(f, ".ord/git/config", b"format = 1\nobject_format = sha1\n");
         }
 
         #[test]
@@ -2608,7 +2608,7 @@ mod tests {
 
             // The same index bit is not a sparse-checkout rule when the Bridge
             // made it itself; then WC_State alone decides whether to keep it.
-            write(&f, ".sor/git/skip-worktree", b"sparse/keep\0");
+            write(&f, ".ord/git/skip-worktree", b"sparse/keep\0");
             let r = snap(&mut f);
             assert!(r.op.is_some());
             assert!(!tree(&f).contains_key("sparse/keep"));
@@ -2672,7 +2672,7 @@ mod tests {
             assert_eq!(r.op, None, "the sparse file enables the mark");
             assert_eq!(tree(&f)["sparse/keep"], file("base"));
             assert!(
-                root(&f).join(".sor/git/config-cache").is_file(),
+                root(&f).join(".ord/git/config-cache").is_file(),
                 "test setup: the second snapshot must use the config cache"
             );
 
@@ -2739,7 +2739,7 @@ mod tests {
         isolate_git_env(&mut env, home.path());
         let mut f = setup();
         init_git_repo(&f);
-        write(&f, ".sor/git/config", b"format = 1\nobject_format = sha1\n");
+        write(&f, ".ord/git/config", b"format = 1\nobject_format = sha1\n");
 
         // Oversized .git/info/exclude fails closed with Warning::Unreadable.
         let info_exclude = root(&f).join(".git/info/exclude");

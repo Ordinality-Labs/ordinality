@@ -285,7 +285,7 @@ fn status_shows_conflicts_special_paths_large_files_rescues_and_portability() {
     init(&sor);
     rescue_fixture(&sor);
     inject_checkout_states(&sor);
-    let config_path = sor.work().join(".sor/config");
+    let config_path = sor.work().join(".ord/config");
     let config = fs::read_to_string(&config_path)
         .unwrap()
         .replace("max_new_file_size = 1048576", "max_new_file_size = 16");

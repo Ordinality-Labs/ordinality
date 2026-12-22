@@ -82,7 +82,7 @@ pub(crate) fn is_hfs_repository_alias(name: &[u8]) -> bool {
             .map(|c| c.to_ascii_lowercase())
             .eq(alias.chars())
     };
-    matches(".git") || matches(".sor")
+    matches(".git") || matches(".ord")
 }
 
 /// Why Windows can't hold `name` as a file name, or `None` when it can.
@@ -192,7 +192,7 @@ impl Normalization {
         self != Self::None
     }
 
-    /// The `.sor/config` spelling of this rule.
+    /// The `.ord/config` spelling of this rule.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",

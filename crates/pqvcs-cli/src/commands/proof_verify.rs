@@ -88,7 +88,7 @@ fn validate_read_only(path: &Path) -> Result<(), CliError> {
 }
 
 fn read_repo_config(repo: &Path) -> Result<Option<Config>, CliError> {
-    let config_path = repo.join(".sor").join("config");
+    let config_path = repo.join(".ord").join("config");
     let file = match fs::File::open(&config_path) {
         Ok(file) => file,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -529,7 +529,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 }
             }
         }
-        let objects_dir = repo.join(".sor").join("objects");
+        let objects_dir = repo.join(".ord").join("objects");
         match fs::metadata(&objects_dir) {
             Ok(_) => {
                 validate_read_only(&objects_dir)?;
@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(candidate_object_id(&flat), Some(digest));
 
         let (shard, rest) = hex_digest.split_at(2);
-        let sharded = PathBuf::from("/tmp/repo/.sor/objects/sha384")
+        let sharded = PathBuf::from("/tmp/repo/.ord/objects/sha384")
             .join(shard)
             .join(rest);
         assert_eq!(candidate_object_id(&sharded), Some(digest));

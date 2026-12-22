@@ -194,7 +194,7 @@ fn build_template() -> Template {
     )
     .unwrap();
 
-    // Scan a matching working copy so `.sor/wc-state` is a real non-empty
+    // Scan a matching working copy so `.ord/wc-state` is a real non-empty
     // WC_State file rather than only an empty encoding.
     fs::write(sor.work().join("file.txt"), SMALL_CONTENT).unwrap();
     fs::write(sor.work().join("big.bin"), &big).unwrap();
@@ -246,7 +246,7 @@ fn build_template() -> Template {
     )
     .unwrap();
 
-    // A dead agent run: real delegation and active files in `.sor/runs`.
+    // A dead agent run: real delegation and active files in `.ord/runs`.
     let run = [0x42; 16];
     let agent_key = KeyPair::generate(PROFILE).unwrap();
     let delegation_record = DelegationRecord {
@@ -315,7 +315,7 @@ fn build_template() -> Template {
     drop(idx);
     drop(repo);
     let template = Template {
-        sor_files: capture_tree(&sor.work().join(".sor")),
+        sor_files: capture_tree(&sor.work().join(".ord")),
         key_files: capture_tree(&sor.key_dir()),
         paths,
     };
@@ -396,14 +396,14 @@ const TARGETS: [Target; 15] = [
 impl Target {
     fn label(self) -> &'static str {
         match self {
-            Self::Config => ".sor/config",
-            Self::Oplog => ".sor/oplog",
-            Self::WcState => ".sor/wc-state",
-            Self::CheckoutPending => ".sor/checkout-pending",
+            Self::Config => ".ord/config",
+            Self::Oplog => ".ord/oplog",
+            Self::WcState => ".ord/wc-state",
+            Self::CheckoutPending => ".ord/checkout-pending",
             Self::Active => "run active file",
             Self::Delegation => "run delegation",
             Self::Signer => "signer file",
-            Self::Lock => ".sor/lock",
+            Self::Lock => ".ord/lock",
             Self::ObjectView => "View object",
             Self::ObjectChange => "Change object",
             Self::ObjectTree => "Tree object",
@@ -568,7 +568,7 @@ fn find_file<'a>(files: &'a [FileBytes], rel: &Path) -> &'a [u8] {
 fn instantiate(seed: u64, input: &[u8], target: Target) -> Sor {
     let t = template();
     let sor = Sor::new("no-panic-case");
-    let sor_root = sor.work().join(".sor");
+    let sor_root = sor.work().join(".ord");
     write_tree(&sor_root, &t.sor_files);
     write_tree(&sor.key_dir(), &t.key_files);
     protect_key_dir(&sor.key_dir(), &t.key_files);
@@ -677,7 +677,7 @@ fn decode_in_process(seed: u64, input: &[u8], sor: &Sor) {
     no_decoder_panic(seed, "WC_State", input, || {
         let _ = WcState::decode(input);
     });
-    no_decoder_panic(seed, ".sor/config", input, || {
+    no_decoder_panic(seed, ".ord/config", input, || {
         let _ = Config::parse(input);
     });
 

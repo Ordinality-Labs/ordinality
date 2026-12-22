@@ -83,8 +83,8 @@ impl Hist {
         self.idx.as_ref().unwrap()
     }
 
-    pub(crate) fn sor(&self) -> PathBuf {
-        self.root.join(".sor")
+    pub(crate) fn ord(&self) -> PathBuf {
+        self.root.join(".ord")
     }
 
     pub(crate) fn alg(&self) -> HashAlgorithm {
@@ -336,7 +336,7 @@ impl Hist {
     }
 
     /// An Agent signer for a new run, with its Delegation written to
-    /// `.sor/runs/<run>/delegation`, valid from an hour ago for `hours`.
+    /// `.ord/runs/<run>/delegation`, valid from an hour ago for `hours`.
     pub(crate) fn agent(&self, run: [u8; 16], hours: u64) -> Signer {
         let key = KeyPair::generate(self.profile).unwrap();
         let now = SystemClock.now();
@@ -400,7 +400,7 @@ impl Hist {
         self.idx = None;
         let key = signer.unwrap_or(&self.device).key();
         let signed = SignedRecord::sign(rec, key, self.profile).unwrap();
-        let (mut log, _) = pqvcs_kernel::log::OpLogFile::open(self.sor().join("oplog")).unwrap();
+        let (mut log, _) = pqvcs_kernel::log::OpLogFile::open(self.ord().join("oplog")).unwrap();
         log.append(&StoredRecord::from_signed(&signed)).unwrap();
         drop(log);
         self.idx = Some(OpIndex::open(self.repo()).unwrap().0);

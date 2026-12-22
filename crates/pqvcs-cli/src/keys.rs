@@ -8,12 +8,12 @@
 //!   17.5).
 //! - **Agent runs.** With both [`AGENT_RUN_VAR`] and [`AGENT_KEY_VAR`] set,
 //!   the signer is the Agent_Key, accepted only when the run's Delegation in
-//!   `.sor/runs/<Run_ID hex>/delegation` verifies under a device key in
-//!   `.sor/signers/`, is for this run, a local workload and this Repository,
+//!   `.ord/runs/<Run_ID hex>/delegation` verifies under a device key in
+//!   `.ord/signers/`, is for this run, a local workload and this Repository,
 //!   names this key, and covers the current time (Requirements 13.6, 13.7;
 //!   M1 Requirement 11.18). Exactly one of the two set is
 //!   [`CliError::AgentEnv`].
-//! - **Signer files.** [`ensure_signer_file`] writes `.sor/signers/<Key_ID
+//! - **Signer files.** [`ensure_signer_file`] writes `.ord/signers/<Key_ID
 //!   hex>` before a signer's first Operation (Requirements 5.9, 7.8).
 //!
 //! Key text is read into a `Zeroizing` buffer, and no error, notice or
@@ -264,12 +264,12 @@ fn parse_run(value: &OsString) -> Option<[u8; 16]> {
     Some(run)
 }
 
-/// `.sor/signers/<Key_ID hex>`.
+/// `.ord/signers/<Key_ID hex>`.
 pub fn signer_path(repo: &Repo, id: &KeyId) -> PathBuf {
     repo.dir().join("signers").join(hex::encode(id.as_bytes()))
 }
 
-/// `.sor/runs/<Run_ID hex>/delegation`.
+/// `.ord/runs/<Run_ID hex>/delegation`.
 pub fn delegation_path(repo: &Repo, run: &[u8; 16]) -> PathBuf {
     repo.dir()
         .join("runs")
@@ -309,7 +309,7 @@ pub(crate) fn read_signer(repo: &Repo, id: &KeyId) -> Result<Option<PublicKey>, 
     }
 }
 
-/// Makes sure `.sor/signers/<Key_ID hex>` holds `key` (Requirements 5.9, 7.8).
+/// Makes sure `.ord/signers/<Key_ID hex>` holds `key` (Requirements 5.9, 7.8).
 ///
 /// A new file is created with `create_new`, written, flushed with
 /// `sync_all`, and its directory flushed, before this returns. An existing
@@ -347,7 +347,7 @@ pub fn ensure_signer_file(repo: &Repo, key: &PublicKey) -> Result<(), CliError> 
 
 /// Publishes run `run`'s Delegation (Requirements 5.9, 13.2): first the
 /// delegator's signer file through [`ensure_signer_file`], then the new
-/// `.sor/runs/<Run_ID hex>/delegation`, each flushed with its directory. A
+/// `.ord/runs/<Run_ID hex>/delegation`, each flushed with its directory. A
 /// Delegation file therefore never exists without the signer file it verifies
 /// under, even in a repository where the delegator has recorded nothing yet.
 ///

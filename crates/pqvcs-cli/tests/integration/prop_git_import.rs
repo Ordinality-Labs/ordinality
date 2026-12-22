@@ -152,7 +152,7 @@ impl History {
         let link_blob = String::from_utf8(link_blob.trim_ascii_end().to_vec()).unwrap();
         let module = head_hex(sor);
         for (mode, id, path) in [
-            ("100644", blob.as_str(), format!("docs/sor~1/data-{n}")),
+            ("100644", blob.as_str(), format!("docs/ord~1/data-{n}")),
             ("120000", link_blob.as_str(), format!("link-{n}")),
             ("160000", module.as_str(), format!("sub-{n}")),
         ] {
@@ -589,7 +589,7 @@ fn branch_for_ref(name: &[u8]) -> Option<Vec<u8>> {
     if let Some(branch) = name.strip_prefix(b"refs/heads/") {
         return (!branch.is_empty()).then(|| branch.to_vec());
     }
-    let parked = name.strip_prefix(b"refs/sor/parked/")?;
+    let parked = name.strip_prefix(b"refs/ord/parked/")?;
     let slash = parked.iter().rposition(|b| *b == b'/')?;
     let branch = parked.get(..slash)?;
     let number = parked.get(slash + 1..)?;
@@ -875,7 +875,7 @@ fn validate_import(
             .collect();
         prop_assert_eq!(&change.parents, &parents);
 
-        let takes_working = parsed.sor_change.is_none()
+        let takes_working = parsed.ord_change.is_none()
             && before.wc_first_git.is_some()
             && parsed.parents.first() == before.wc_first_git.as_ref()
             && !working_taken;
@@ -883,7 +883,7 @@ fn validate_import(
             working_taken = true;
         }
         let expected_change = parsed
-            .sor_change
+            .ord_change
             .or_else(|| takes_working.then_some(before.working.id));
         if let Some(expected) = expected_change {
             prop_assert_eq!(change.id, expected);

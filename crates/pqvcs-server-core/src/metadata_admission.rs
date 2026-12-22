@@ -320,7 +320,7 @@ fn valid_segment(segment: &[u8], pattern: bool) -> bool {
     if segment == b"**" {
         return pattern;
     }
-    if segment.eq_ignore_ascii_case(b".git") || segment.eq_ignore_ascii_case(b".sor") {
+    if segment.eq_ignore_ascii_case(b".git") || segment.eq_ignore_ascii_case(b".ord") {
         return false;
     }
     let stem = segment
@@ -485,7 +485,7 @@ mod tests {
             b"/a",
             b"a//b",
             b"dir/.git/x",
-            b"x/.SOR",
+            b"x/.ORD",
             b"a\\b",
             b"a\0b",
             b"trail.",

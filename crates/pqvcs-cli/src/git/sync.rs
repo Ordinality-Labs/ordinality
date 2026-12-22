@@ -46,7 +46,7 @@ use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::state::{PathState, WcState};
 use crate::CliError;
 
-/// The marker's file name in `.sor/git` (Requirement 13.2).
+/// The marker's file name in `.ord/git` (Requirement 13.2).
 pub const MARKER: &str = "export-pending";
 
 /// Test-only: overrides each index-lock retry sleep in milliseconds in place of
@@ -554,12 +554,12 @@ fn parse_marker(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Result<
         }
         Ok(BoundedFile::NotRegular) => {
             return Err(CliError::GitData(
-                ".sor/git/export-pending is not a regular file",
+                ".ord/git/export-pending is not a regular file",
             ));
         }
         Ok(BoundedFile::TooLarge) => {
             return Err(CliError::GitData(
-                ".sor/git/export-pending exceeds size limit",
+                ".ord/git/export-pending exceeds size limit",
             ));
         }
         Err(e) => return Err(io_err(&path, e)),
@@ -3286,7 +3286,7 @@ mod tests {
         let raced = raced.lock().unwrap().clone();
         assert_eq!(raced.len(), 1);
         assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/main/1"]))
+            String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/main/1"]))
                 .unwrap()
                 .trim(),
             raced[0]
@@ -3343,7 +3343,7 @@ mod tests {
         scratch.export().unwrap();
         assert_eq!(scratch.git(&["symbolic-ref", "HEAD"]), b"refs/heads/main\n");
         assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/HEAD/1"]))
+            String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/HEAD/1"]))
                 .unwrap()
                 .trim(),
             detached
@@ -3395,7 +3395,7 @@ mod tests {
 
         scratch.export().unwrap();
         assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/HEAD/1"]))
+            String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/HEAD/1"]))
                 .unwrap()
                 .trim(),
             detached
@@ -3413,7 +3413,7 @@ mod tests {
         scratch.export().unwrap();
 
         assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/main/1"]))
+            String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/main/1"]))
                 .unwrap()
                 .trim(),
             raced
@@ -3470,7 +3470,7 @@ mod tests {
             "the retried export must still delete refs/heads/topic: {topic:?}"
         );
         assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/topic/1"]))
+            String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/topic/1"]))
                 .unwrap()
                 .trim(),
             raced
@@ -3530,7 +3530,7 @@ mod tests {
             "the carried deletion must be deferred while the cherry-pick is in progress"
         );
         assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/topic/1"]))
+            String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/topic/1"]))
                 .unwrap()
                 .trim(),
             raced
@@ -3669,7 +3669,7 @@ mod tests {
         assert!(
             real_git(
                 scratch.fixture.repo.root(),
-                &["rev-parse", "--verify", "-q", "refs/sor/parked/topic/1"],
+                &["rev-parse", "--verify", "-q", "refs/ord/parked/topic/1"],
             )
             .status
             .success(),
@@ -3812,7 +3812,7 @@ mod tests {
         );
         let parked = real_git(
             scratch.fixture.repo.root(),
-            &["rev-parse", "--verify", "-q", "refs/sor/parked/topic/1"],
+            &["rev-parse", "--verify", "-q", "refs/ord/parked/topic/1"],
         );
         assert!(
             !parked.status.success(),
@@ -3856,7 +3856,7 @@ mod tests {
         scratch.export().unwrap();
 
         assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/main/1"]))
+            String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/main/1"]))
                 .unwrap()
                 .trim(),
             raced
@@ -3925,7 +3925,7 @@ mod tests {
         );
         let parked = real_git(
             scratch.fixture.repo.root(),
-            &["rev-parse", "--verify", "-q", "refs/sor/parked/topic/1"],
+            &["rev-parse", "--verify", "-q", "refs/ord/parked/topic/1"],
         );
         assert!(
             !parked.status.success(),
@@ -5007,7 +5007,7 @@ mod tests {
         let marker_dir_flush = flushed
             .iter()
             .rposition(|dir| *dir == scratch.fixture.repo.dir().join("git"))
-            .expect("marker removal must flush .sor/git");
+            .expect("marker removal must flush .ord/git");
         for expected in [
             git_dir.clone(),
             git_dir.join("refs"),
@@ -5072,7 +5072,7 @@ mod tests {
         let marker_dir_flush = flushed
             .iter()
             .rposition(|dir| *dir == scratch.fixture.repo.dir().join("git"))
-            .expect("marker removal must flush .sor/git");
+            .expect("marker removal must flush .ord/git");
         let head_dir_flush = flushed.iter().position(|dir| *dir == git_dir);
         assert!(
             head_dir_flush.is_some_and(|pos| pos < marker_dir_flush),

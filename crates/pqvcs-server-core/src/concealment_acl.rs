@@ -436,7 +436,7 @@ fn segment_invalid_position(segment: &[u8], start: usize) -> Option<usize> {
                 .map_or(start, |position| start.saturating_add(position)),
         );
     }
-    if segment.eq_ignore_ascii_case(b".git") || segment.eq_ignore_ascii_case(b".sor") {
+    if segment.eq_ignore_ascii_case(b".git") || segment.eq_ignore_ascii_case(b".ord") {
         return Some(start);
     }
     let stem = segment

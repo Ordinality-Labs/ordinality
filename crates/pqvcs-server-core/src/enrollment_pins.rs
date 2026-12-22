@@ -19,7 +19,7 @@
 //! head, and enforce monotone size/floor/policy epoch ordering. A rollback or
 //! same-size root change is refused before any state or storage mutation.
 //!
-//! The first-land gate treats `.sor/signers/` material as lookup material
+//! The first-land gate treats `.ord/signers/` material as lookup material
 //! only. Its public typed key is resolved against the exact replayed identity
 //! pre-state; absent, pending, suspended, expired or revoked keys have no
 //! landing power. Even an active key must present a fresh PoP over the exact
@@ -655,7 +655,7 @@ pub trait PopVerifier {
 }
 
 /// One first-land enrollment proof. `lookup_typed_pk` is public lookup material
-/// extracted from `.sor/signers/`; it is never authority by itself.
+/// extracted from `.ord/signers/`; it is never authority by itself.
 #[derive(Debug, Clone, Copy)]
 pub struct FirstLandProof<'a> {
     /// Exact scope and challenge.

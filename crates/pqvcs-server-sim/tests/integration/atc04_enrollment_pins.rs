@@ -73,7 +73,7 @@ fn advance(state: &EnrollmentPins) -> EnrollmentPins {
 }
 
 fn path() -> StoragePath {
-    StoragePath::parse(b".sor/remotes/main.pin").expect("path")
+    StoragePath::parse(b".ord/remotes/main.pin").expect("path")
 }
 
 fn metadata(sim: &mut SimStorageFs, path: &StoragePath) -> StorageObjectMetadata {

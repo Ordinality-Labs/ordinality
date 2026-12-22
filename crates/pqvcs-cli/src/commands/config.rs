@@ -1,8 +1,8 @@
-//! `ord config`: inspect and safely update `.sor/config`.
+//! `ord config`: inspect and safely update `.ord/config`.
 //!
 //! `list`, `get`, and `path` run under `LockMode::Read`. `set` and `unset`
 //! validate keys and values before acquiring `LockMode::Write`, reject writes
-//! to keys fixed at repository initialization, and write `.sor/config`
+//! to keys fixed at repository initialization, and write `.ord/config`
 //! atomically via [`Repo::write_config`].
 
 use clap::{Args, Subcommand};
@@ -18,13 +18,13 @@ use crate::repo::{bad, parse_size, Config, LockMode, Repo, DEFAULT_MAX_NEW_FILE_
 pub enum ConfigCommand {
     /// List all repository configuration keys and values.
     List(ConfigListArgs),
-    /// Read one configuration key from `.sor/config`.
+    /// Read one configuration key from `.ord/config`.
     Get(ConfigGetArgs),
-    /// Update a mutable configuration key in `.sor/config`.
+    /// Update a mutable configuration key in `.ord/config`.
     Set(ConfigSetArgs),
-    /// Reset a mutable configuration key in `.sor/config` to its default value.
+    /// Reset a mutable configuration key in `.ord/config` to its default value.
     Unset(ConfigUnsetArgs),
-    /// Print the path to the repository's `.sor/config` file.
+    /// Print the path to the repository's `.ord/config` file.
     Path(ConfigPathArgs),
 }
 

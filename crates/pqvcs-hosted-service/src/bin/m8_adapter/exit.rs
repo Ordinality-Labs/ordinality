@@ -296,9 +296,9 @@ fn build_live_export_bundles(request: &Value, case_id: &str) -> Result<LiveExpor
     fs::write(&obj_proof_path, &proof_bytes)
         .map_err(|err| format!("ERR_M8_ADAPTER_CASE: write object-root proof failed: {err}"))?;
 
-    // Collect sorted content-addressed objects from .sor/objects/sha384
+    // Collect sorted content-addressed objects from .ord/objects/sha384
     let mut object_entries = BTreeMap::new();
-    let sha384_dir = work.join(".sor").join("objects").join("sha384");
+    let sha384_dir = work.join(".ord").join("objects").join("sha384");
     if sha384_dir.is_dir() {
         for shard in fs::read_dir(&sha384_dir)
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: read objects shard dir: {err}"))?

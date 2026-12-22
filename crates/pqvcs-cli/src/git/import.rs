@@ -357,9 +357,9 @@ fn sor_alias(name: &[u8]) -> bool {
         Ok(s) => fold(s).into_bytes(),
         Err(_) => trimmed.to_ascii_uppercase(),
     };
-    folded == b".SOR"
+    folded == b".ORD"
         || folded
-            .strip_prefix(b"SOR~")
+            .strip_prefix(b"ORD~")
             .is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
 }
 
@@ -370,7 +370,7 @@ fn sor_alias_in_path(path: &[u8]) -> bool {
 fn foreign_warning(path: &[u8], commit: &GitId) -> Option<String> {
     sor_alias_in_path(path).then(|| {
         format!(
-            "imported commit {} leaves Git path {} inside .sor as a foreign entry",
+            "imported commit {} leaves Git path {} inside .ord as a foreign entry",
             hex::encode(commit.bytes()),
             escape(path)
         )
@@ -1601,7 +1601,7 @@ fn filter_wc_state(repo: &Repo, tree: &ObjectId) -> Result<(), CliError> {
 pub struct ImportSummary {
     /// Number of Git commits imported into the repository.
     pub commits: usize,
-    /// Parked Git refs created during import (for example, `refs/sor/parked/main/1`).
+    /// Parked Git refs created during import (for example, `refs/ord/parked/main/1`).
     pub parked_refs: Vec<Vec<u8>>,
 }
 
@@ -1777,11 +1777,11 @@ fn prepare_import(
             print_warning(warning);
         }
 
-        let takes_working_id = parsed.sor_change.is_none()
+        let takes_working_id = parsed.ord_change.is_none()
             && wc_first_git.is_some()
             && git_parents.first() == wc_first_git
             && !used_working_change;
-        let change_id = if let Some(id) = parsed.sor_change {
+        let change_id = if let Some(id) = parsed.ord_change {
             id
         } else if takes_working_id {
             old_working.id
@@ -1940,7 +1940,7 @@ fn copy_state(state: &GitState) -> GitState {
 /// Reports whether colocated Git refs or `HEAD` have drifted from the last
 /// recorded sync point and would be imported by `commands::prepare`.
 ///
-/// Strictly read-only: never invokes mutating Git commands or writes to `.sor/`.
+/// Strictly read-only: never invokes mutating Git commands or writes to `.ord/`.
 /// Returns `Ok(false)` if the repository is not colocated or if Git is
 /// unavailable or refuses ownership.
 pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> {
@@ -2608,7 +2608,7 @@ mod tests {
                 "update-index",
                 "--add",
                 "--cacheinfo",
-                &format!("100644,{blob},docs/sor~1/data"),
+                &format!("100644,{blob},docs/ord~1/data"),
             ],
         );
         commit_empty(&f, "foreign-only directory");
@@ -2708,7 +2708,7 @@ mod tests {
             ("100644", blob.as_str(), "file"),
             ("100644", attrs_blob.as_str(), ".gitattributes"),
             ("100644", lf_blob.as_str(), "crlf.txt"),
-            ("100644", blob.as_str(), ".sor/in"),
+            ("100644", blob.as_str(), ".ord/in"),
             ("120000", link_blob.as_str(), "link"),
             ("160000", base.as_str(), "sub"),
         ] {
@@ -2743,11 +2743,11 @@ mod tests {
         );
         let link: GitLink = object(&f, &flat[b"sub".as_slice()].target);
         assert_eq!(hex::encode(link.id.bytes()), base);
-        assert!(!flat.contains_key(b".sor/in".as_slice()));
+        assert!(!flat.contains_key(b".ord/in".as_slice()));
         assert_eq!(record.foreign_entries().len(), 1);
-        assert_eq!(record.foreign_entries()[0].path, b".sor");
-        let warning = foreign_warning(b".sor", &record.id).unwrap();
-        assert!(warning.contains(".sor"));
+        assert_eq!(record.foreign_entries()[0].path, b".ord");
+        let warning = foreign_warning(b".ord", &record.id).unwrap();
+        assert!(warning.contains(".ord"));
         assert!(warning.contains(&hex::encode(record.id.bytes())));
     }
 
@@ -2767,7 +2767,7 @@ mod tests {
         ));
         for (oid, path) in [
             (readme.as_str(), "docs/readme"),
-            (data.as_str(), "docs/sor~1/data"),
+            (data.as_str(), "docs/ord~1/data"),
         ] {
             git(
                 &root,
@@ -2788,7 +2788,7 @@ mod tests {
             .iter()
             .map(|entry| entry.path.clone())
             .collect();
-        assert_eq!(docs_alias, vec![b"docs/sor~1".to_vec()]);
+        assert_eq!(docs_alias, vec![b"docs/ord~1".to_vec()]);
 
         fs::write(root.join("top"), b"top").unwrap();
         git(&root, &["add", "top"]);
@@ -2804,7 +2804,7 @@ mod tests {
             assert_eq!(record.foreign_entries(), base.foreign_entries());
         }
 
-        git(&root, &["rm", "-q", "--cached", "-r", "docs/sor~1"]);
+        git(&root, &["rm", "-q", "--cached", "-r", "docs/ord~1"]);
         commit_empty(&f, "remove the alias");
         import_now(&mut f);
         let record: GitCommitRecord = object(&f, latest_sync(&f).commits.last().unwrap());
@@ -2866,7 +2866,7 @@ mod tests {
         let tree = text(&git(&root, &["rev-parse", "HEAD^{tree}"]));
         let parent = text(&git(&root, &["rev-parse", "HEAD"]));
         let body = format!(
-            "tree {tree}\nparent {parent}\nauthor A <a@example> 100 +0000\ncommitter C <c@example> 100 +0000\nsor-change {}\n\nheader wins\n",
+            "tree {tree}\nparent {parent}\nauthor A <a@example> 100 +0000\ncommitter C <c@example> 100 +0000\nord-change {}\n\nheader wins\n",
             "z".repeat(32)
         );
         let commit = text(&git_stdin(
@@ -2977,7 +2977,7 @@ mod tests {
         let mapping = super::super::mapping::load(&f.repo, &f.idx).unwrap();
         super::super::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
         assert_eq!(
-            text(&git(&root, &["rev-parse", "refs/sor/parked/main/1"])),
+            text(&git(&root, &["rev-parse", "refs/ord/parked/main/1"])),
             git_side
         );
         assert_eq!(
@@ -3005,7 +3005,7 @@ mod tests {
                 &root,
                 &[
                     "update-ref",
-                    &format!("refs/sor/parked/main/{n}"),
+                    &format!("refs/ord/parked/main/{n}"),
                     &git_side,
                 ],
             );
@@ -3014,7 +3014,7 @@ mod tests {
         let mapping = super::super::mapping::load(&f.repo, &f.idx).unwrap();
         super::super::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
         assert_eq!(
-            text(&git(&root, &["rev-parse", "refs/sor/parked/main/1"])),
+            text(&git(&root, &["rev-parse", "refs/ord/parked/main/1"])),
             git_side
         );
 
@@ -3023,7 +3023,7 @@ mod tests {
         for n in 1..=64 {
             git(
                 &root,
-                &["update-ref", "-d", &format!("refs/sor/parked/main/{n}")],
+                &["update-ref", "-d", &format!("refs/ord/parked/main/{n}")],
             );
         }
         import_now(&mut f);
@@ -3058,7 +3058,7 @@ mod tests {
         let mapping = super::super::mapping::load(&f.repo, &f.idx).unwrap();
         super::super::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
 
-        git(&root, &["update-ref", "-d", "refs/sor/parked/main/1"]);
+        git(&root, &["update-ref", "-d", "refs/ord/parked/main/1"]);
         import_now(&mut f);
 
         assert!(current_view(&f)

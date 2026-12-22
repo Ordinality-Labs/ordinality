@@ -69,7 +69,7 @@ impl Mapping {
 
 /// Loads the mapping from recorded Git sync operations.
 ///
-/// shortcut: O(git operations) object reads per command; cache in .sor/git/ if
+/// shortcut: O(git operations) object reads per command; cache in .ord/git/ if
 /// logs grow past ~10k syncs.
 pub fn load(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
     let mut mapping = Mapping::empty();

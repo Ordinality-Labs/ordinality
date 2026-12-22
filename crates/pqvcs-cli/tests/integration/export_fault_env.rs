@@ -13,7 +13,7 @@ use crate::common::git::{git, git_ok, init_git, ok, sor_command};
 use crate::common::Sor;
 
 const FAULT_EXIT: i32 = 86;
-const MARKER: &str = ".sor/git/export-pending";
+const MARKER: &str = ".ord/git/export-pending";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn colocated(name: &str) -> Sor {

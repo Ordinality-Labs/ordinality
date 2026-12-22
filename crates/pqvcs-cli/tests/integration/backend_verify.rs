@@ -110,7 +110,7 @@ fn an_unreadable_signer_entry_does_not_hide_operation_signature_failures() {
     h.close();
 
     let name = hex::encode([0u8; 48]);
-    fs::create_dir(h.sor().join("signers").join(&name)).unwrap();
+    fs::create_dir(h.ord().join("signers").join(&name)).unwrap();
     let out = sor.run(["verify"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
@@ -121,7 +121,7 @@ fn an_unreadable_signer_entry_does_not_hide_operation_signature_failures() {
         "{stderr}"
     );
 
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let mut bodies = frames(&oplog);
     let mut stored = StoredRecord::decode(&bodies[1]).unwrap();
     let n = stored.payload.len();
@@ -425,7 +425,7 @@ fn forged_operation(
 fn append_detached(h: &mut Hist, rec: &LocalOperationRecord) {
     h.idx = None;
     let signed = SignedRecord::sign(rec, h.device.key(), h.profile).unwrap();
-    let (mut log, _) = OpLogFile::open(h.sor().join("oplog")).unwrap();
+    let (mut log, _) = OpLogFile::open(h.ord().join("oplog")).unwrap();
     log.append(&StoredRecord::from_signed(&signed)).unwrap();
     drop(log);
     h.close();

@@ -81,14 +81,14 @@ fn colocated(sor: &Sor) {
     sor_ok(sor, &["init", "--no-git"]);
     git_ok(
         sor,
-        &["init", "--bare", "--quiet", "--template=", ".sor/.git"],
+        &["init", "--bare", "--quiet", "--template=", ".ord/.git"],
     );
     let work = sor.work();
-    fs::create_dir_all(work.join(".sor/git/no-hooks")).unwrap();
+    fs::create_dir_all(work.join(".ord/git/no-hooks")).unwrap();
     fs::create_dir_all(work.join(".git/info")).unwrap();
-    fs::write(work.join(".git/info/exclude"), b"/.sor/\n").unwrap();
+    fs::write(work.join(".git/info/exclude"), b"/.ord/\n").unwrap();
     fs::write(
-        work.join(".sor/git/config"),
+        work.join(".ord/git/config"),
         b"format = 1\nobject_format = sha1\n",
     )
     .unwrap();
@@ -461,7 +461,7 @@ fn rescue_order_child() {
     fault::set(move |point| {
         if matches!(point, Point::RescueRecorded) {
             assert!(!observed.replace(true));
-            let (log, report) = OpLogFile::open_read_only(".sor/oplog").unwrap();
+            let (log, report) = OpLogFile::open_read_only(".ord/oplog").unwrap();
             assert_eq!(report.unrecovered_tail_bytes, 0);
             let op = log
                 .records()

@@ -1129,14 +1129,14 @@ pub fn entry_name() -> impl Strategy<Value = Vec<u8>> {
     .prop_filter("valid name", |n| check_entry_name(n).is_ok())
 }
 
-/// A name that is an alias of `.sor` or `.git` (M2 Requirement 2.9): any
+/// A name that is an alias of `.ord` or `.git` (M2 Requirement 2.9): any
 /// case, `ſ` for `s` and `ı` for `i`, short-name forms with digits, and
 /// trailing spaces and periods.
 pub fn alias_name() -> impl Strategy<Value = Vec<u8>> {
     let base = prop_oneof![
-        Just(".sor".to_owned()),
+        Just(".ord".to_owned()),
         Just(".git".to_owned()),
-        "[0-9]{1,4}".prop_map(|d| format!("sor~{d}")),
+        "[0-9]{1,4}".prop_map(|d| format!("ord~{d}")),
         "[0-9]{1,4}".prop_map(|d| format!("git~{d}")),
     ];
     (base, prop::collection::vec(0u8..4, 8), "[ .]{0,3}").prop_map(|(base, styles, tail)| {
@@ -1458,7 +1458,7 @@ pub fn managed_ref_name() -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![
         branch_ref_name(),
         (byte_string(), any::<u64>()).prop_map(|(suffix, n)| {
-            let mut name = b"refs/sor/parked/x".to_vec();
+            let mut name = b"refs/ord/parked/x".to_vec();
             name.extend(suffix);
             name.push(b'/');
             name.extend(n.to_string().as_bytes());

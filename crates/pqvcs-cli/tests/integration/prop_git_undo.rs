@@ -87,7 +87,7 @@ fn collect_disk(dir: &Path, prefix: &[u8], out: &mut FileState) {
         let entry = entry.unwrap();
         let name = entry.file_name();
         let name = name.to_str().unwrap().as_bytes();
-        if prefix.is_empty() && matches!(name, b".git" | b".sor") {
+        if prefix.is_empty() && matches!(name, b".git" | b".ord") {
             continue;
         }
         let path = join(prefix, name);
@@ -129,7 +129,7 @@ fn flatten_tree(repo: &Repo, tree_id: &ObjectId, prefix: &[u8], out: &mut FileSt
 }
 
 fn object_inventory(root: &Path) -> BTreeMap<String, Vec<u8>> {
-    let objects = root.join(".sor").join("objects");
+    let objects = root.join(".ord").join("objects");
     let mut out = BTreeMap::new();
     if objects.exists() {
         collect_objects(&objects, &objects, &mut out);

@@ -427,7 +427,7 @@ fn child_commit(work: &Path, mode: DropMode) {
     git(work, &["commit", "--quiet", "-m", "move HEAD"]);
 }
 
-/// A fixture whose `.git` and `.sor` already hold the base import and the
+/// A fixture whose `.git` and `.ord` already hold the base import and the
 /// objects the two deterministic child imports will construct. Copying it is
 /// cheap; building it once keeps the required 100 cases inside the lane's
 /// runtime budget without reducing the case count.
@@ -442,7 +442,7 @@ fn probe_child_objects(clean: &Path, probe: &Path, key_dir: &Path, mode: DropMod
     let (repo, mut idx, signer) = open_sor(probe, key_dir);
     child_commit(probe, mode);
     import::import(&repo, &mut idx, &signer).unwrap();
-    copy_missing(&probe.join(".sor/objects"), &clean.join(".sor/objects"));
+    copy_missing(&probe.join(".ord/objects"), &clean.join(".ord/objects"));
     copy_missing(&probe.join(".git/objects"), &clean.join(".git/objects"));
 }
 

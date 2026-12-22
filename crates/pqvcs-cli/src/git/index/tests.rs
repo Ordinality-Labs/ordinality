@@ -1003,7 +1003,7 @@ fn capture_reuses_the_last_index_cache_and_git_add_invalidates_it() {
         "clean capture spawned write-tree: {starts}"
     );
 
-    let state = scratch.work.join(".sor/git/last-index-state");
+    let state = scratch.work.join(".ord/git/last-index-state");
     let text = fs::read_to_string(&state).unwrap();
     let tree_line = text
         .lines()

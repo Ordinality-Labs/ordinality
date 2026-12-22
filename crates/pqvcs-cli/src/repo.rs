@@ -1,9 +1,9 @@
 //! The repository layout, config, lock and discovery (Requirement 6).
 //!
-//! [`Repo::init`] builds the whole layout in `<root>/.sor-init-<random>` and
-//! renames it to `<root>/.sor`, so a crash never leaves a half-made `.sor`.
-//! [`Repo::open`] walks up to the nearest `.sor`, parses `.sor/config`
-//! strictly and takes the lock on `.sor/lock`.
+//! [`Repo::init`] builds the whole layout in `<root>/.ord-init-<random>` and
+//! renames it to `<root>/.ord`, so a crash never leaves a half-made `.ord`.
+//! [`Repo::open`] walks up to the nearest `.ord`, parses `.ord/config`
+//! strictly and takes the lock on `.ord/lock`.
 //!
 //! The init Operation, the signer file and the device key belong to later
 //! tasks (6.2, 6.3, 9.1): this module builds the empty layout only.
@@ -22,9 +22,9 @@ use crate::error::CliError;
 use crate::wc::portable::{NameFolding, Normalization};
 
 /// The repository directory's name (`Repo_Dir`).
-const REPO_DIR: &str = ".sor";
+const REPO_DIR: &str = ".ord";
 /// Prefix of the temporary directory `init` builds in.
-const INIT_PREFIX: &str = ".sor-init-";
+const INIT_PREFIX: &str = ".ord-init-";
 /// The only `format` value this build knows.
 const FORMAT: u64 = 1;
 /// `max_new_file_size` when `ord init` writes the config (Requirement 6.2).
@@ -49,7 +49,7 @@ pub enum LockMode {
     Read,
 }
 
-/// The parsed `.sor/config` (Requirement 6.2).
+/// The parsed `.ord/config` (Requirement 6.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// The repository format; only 1 exists.
@@ -215,8 +215,8 @@ impl Repo {
     /// Object_Store, `signers/`, `runs/` and the lock file, and returns it
     /// opened for writing (Requirements 6.1, 6.4, 6.5, 5.9).
     ///
-    /// Everything is built in `<root>/.sor-init-<random>`, flushed, and then
-    /// renamed to `.sor`. If `.sor` exists, or appears before the rename, the
+    /// Everything is built in `<root>/.ord-init-<random>`, flushed, and then
+    /// renamed to `.ord`. If `.ord` exists, or appears before the rename, the
     /// temporary directory is removed and the error is
     /// [`CliError::RepositoryExists`]. Any other failure also removes it.
     pub fn init(root: &Path, hash: HashAlgorithm, profile: Profile) -> Result<Self, CliError> {
@@ -224,7 +224,7 @@ impl Repo {
     }
 
     /// [`init`](Self::init), calling `before_rename` after the layout is built.
-    /// Tests use it to make `.sor` appear in that window.
+    /// Tests use it to make `.ord` appear in that window.
     fn init_with(
         root: &Path,
         hash: HashAlgorithm,
@@ -294,8 +294,8 @@ impl Repo {
         for root in cwd.ancestors() {
             let dir = root.join(REPO_DIR);
             // Only a real directory with something in it counts: a file or a link
-            // named `.sor` is not a repository, an empty `.sor` is not either,
-            // and `.sor-init-*` never matches this name.
+            // named `.ord` is not a repository, an empty `.ord` is not either,
+            // and `.ord-init-*` never matches this name.
             let Ok(metadata) = fs::symlink_metadata(&dir) else {
                 continue;
             };
@@ -325,12 +325,12 @@ impl Repo {
         })
     }
 
-    /// The directory that holds `.sor`: the Working_Copy root.
+    /// The directory that holds `.ord`: the Working_Copy root.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// The `.sor` directory.
+    /// The `.ord` directory.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -340,21 +340,21 @@ impl Repo {
         &self.config
     }
 
-    /// The Object_Store, `.sor/objects`.
+    /// The Object_Store, `.ord/objects`.
     pub fn store(&self) -> &FsStore {
         &self.store
     }
 
-    /// Atomically replaces `.sor/config` under the repository's write lock.
+    /// Atomically replaces `.ord/config` under the repository's write lock.
     ///
     /// Renders `config` via [`Config::render`], verifies it round-trips through
-    /// [`Config::parse`], writes to a sibling temporary file in `.sor`, flushes
-    /// with `sync_all`, renames atomically over `.sor/config`, and calls
-    /// [`flush_dir`] on `.sor`.
+    /// [`Config::parse`], writes to a sibling temporary file in `.ord`, flushes
+    /// with `sync_all`, renames atomically over `.ord/config`, and calls
+    /// [`flush_dir`] on `.ord`.
     pub fn write_config(&mut self, config: Config) -> Result<(), CliError> {
         if self.mode != LockMode::Write {
             return Err(pqvcs_kernel::KernelError::InvalidParams(
-                "writing .sor/config requires LockMode::Write",
+                "writing .ord/config requires LockMode::Write",
             )
             .into());
         }
@@ -381,7 +381,7 @@ impl Repo {
     }
 }
 
-/// Creates a unique sibling temporary file in `.sor` for atomic config writes.
+/// Creates a unique sibling temporary file in `.ord` for atomic config writes.
 fn make_config_temp(repo_dir: &Path) -> Result<(PathBuf, File), CliError> {
     for _ in 0..INIT_TRIES {
         let path = repo_dir.join(format!("config.tmp-{}", hex::encode(random16()?)));
@@ -696,18 +696,18 @@ pub fn normalization_probe(dir: &Path) -> Result<Normalization, CliError> {
     })
 }
 
-/// Takes the name `.sor` just before the rename (Requirement 6.5, issue #31).
+/// Takes the name `.ord` just before the rename (Requirement 6.5, issue #31).
 ///
 /// `rename` replaces an empty directory on Unix, and on Windows too (std's
 /// rename uses POSIX semantics there; the Windows run showed it), so a
-/// rival's empty `.sor` would be silently replaced. Creating `.sor` with
+/// rival's empty `.ord` would be silently replaced. Creating `.ord` with
 /// `create_dir` fails if anything is there; the rename then replaces only
 /// this empty claim.
 // shortcut: on NTFS (checked on Windows 11) std's rename uses POSIX semantics
 // and replaces the empty claim. On a Windows volume without POSIX rename (FAT,
 // exFAT), std falls back to a rename that can't replace a directory, so init
 // there reports an I/O error and removes its claim; a retry without the claim
-// could replace a rival's `.sor` on NTFS, so there is none. Upgrade if std
+// could replace a rival's `.ord` on NTFS, so there is none. Upgrade if std
 // gains a no-replace rename.
 fn claim(target: &Path) -> Result<(), CliError> {
     match fs::create_dir(target) {
@@ -725,7 +725,7 @@ fn unclaim(target: &Path) {
     let _ = fs::remove_dir(target);
 }
 
-/// Creates a new `.sor-init-<random>` directory in `root`, never reusing one.
+/// Creates a new `.ord-init-<random>` directory in `root`, never reusing one.
 fn make_init_dir(root: &Path) -> Result<PathBuf, CliError> {
     for _ in 0..INIT_TRIES {
         let path = root.join(format!("{INIT_PREFIX}{}", hex::encode(random16()?)));
@@ -1078,22 +1078,22 @@ mod tests {
     fn init_builds_the_layout_and_open_finds_it_from_a_subdirectory() {
         let dir = TestDir::new();
         let repo = Repo::init(&dir.0, HashAlgorithm::Sha512, Profile::Strict).unwrap();
-        assert_eq!(repo.dir(), dir.0.join(".sor"));
+        assert_eq!(repo.dir(), dir.0.join(".ord"));
         assert_eq!(repo.config().hash, HashAlgorithm::Sha512);
         assert_eq!(repo.config().profile, Profile::Strict);
         assert_eq!(repo.config().max_new_file_size, 1_048_576);
         assert_ne!(repo.config().repository, [0; 16]);
         assert_eq!(repo.store().alg(), HashAlgorithm::Sha512);
         for d in ["objects", "signers", "runs"] {
-            assert!(dir.0.join(".sor").join(d).is_dir(), "{d}");
+            assert!(dir.0.join(".ord").join(d).is_dir(), "{d}");
         }
-        assert_eq!(fs::metadata(dir.0.join(".sor/oplog")).unwrap().len(), 0);
+        assert_eq!(fs::metadata(dir.0.join(".ord/oplog")).unwrap().len(), 0);
         assert_eq!(
             fs::read_dir(&dir.0).unwrap().count(),
             1,
-            "only .sor in the root"
+            "only .ord in the root"
         );
-        let config = fs::read(dir.0.join(".sor/config")).unwrap();
+        let config = fs::read(dir.0.join(".ord/config")).unwrap();
         assert_eq!(Config::parse(&config).unwrap(), *repo.config());
         let want = repo.config().clone();
         drop(repo);
@@ -1109,17 +1109,17 @@ mod tests {
     fn init_twice_reports_the_repository_exists_and_changes_nothing() {
         let dir = TestDir::new();
         drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
-        let before = fs::read(dir.0.join(".sor/config")).unwrap();
+        let before = fs::read(dir.0.join(".ord/config")).unwrap();
         let r = Repo::init(&dir.0, HashAlgorithm::Sha512, Profile::Strict);
         assert!(matches!(r, Err(CliError::RepositoryExists(_))));
-        assert_eq!(fs::read(dir.0.join(".sor/config")).unwrap(), before);
+        assert_eq!(fs::read(dir.0.join(".ord/config")).unwrap(), before);
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
     }
 
     #[test]
     fn a_sor_dir_created_before_the_rename_leaves_no_temporary_directory() {
         let dir = TestDir::new();
-        let rival = dir.0.join(".sor");
+        let rival = dir.0.join(".ord");
         let r = Repo::init_with(&dir.0, HashAlgorithm::Sha384, Profile::Default, || {
             fs::create_dir(&rival).unwrap();
             fs::write(rival.join("theirs"), b"keep").unwrap();
@@ -1130,13 +1130,13 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names, [std::ffi::OsString::from(".sor")]);
+        assert_eq!(names, [std::ffi::OsString::from(".ord")]);
     }
 
     #[test]
     fn an_empty_sor_dir_created_before_the_rename_is_not_replaced() {
         let dir = TestDir::new();
-        let rival = dir.0.join(".sor");
+        let rival = dir.0.join(".ord");
         let r = Repo::init_with(&dir.0, HashAlgorithm::Sha384, Profile::Default, || {
             fs::create_dir(&rival).unwrap();
         });
@@ -1147,7 +1147,7 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names, [std::ffi::OsString::from(".sor")]);
+        assert_eq!(names, [std::ffi::OsString::from(".ord")]);
     }
 
     #[test]
@@ -1166,13 +1166,13 @@ mod tests {
             Repo::open(&dir.0, LockMode::Read),
             Err(CliError::NoRepository)
         ));
-        fs::create_dir(dir.0.join(".sor-init-0123")).unwrap();
-        fs::create_dir(dir.0.join(".sor-init-0123/config")).unwrap();
+        fs::create_dir(dir.0.join(".ord-init-0123")).unwrap();
+        fs::create_dir(dir.0.join(".ord-init-0123/config")).unwrap();
         assert!(matches!(
             Repo::open(&dir.0, LockMode::Read),
             Err(CliError::NoRepository)
         ));
-        fs::write(dir.0.join(".sor"), b"not a directory").unwrap();
+        fs::write(dir.0.join(".ord"), b"not a directory").unwrap();
         assert!(matches!(
             Repo::open(&dir.0, LockMode::Read),
             Err(CliError::NoRepository)
@@ -1182,12 +1182,12 @@ mod tests {
     #[test]
     fn an_empty_sor_dir_is_not_a_repository_and_init_names_rmdir() {
         let dir = TestDir::new();
-        let sor = dir.0.join(".sor");
+        let sor = dir.0.join(".ord");
         fs::create_dir(&sor).unwrap();
 
         let open = Repo::open(&dir.0, LockMode::Read);
         let init = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default);
-        let init_error = init.expect_err("init must refuse an empty .sor");
+        let init_error = init.expect_err("init must refuse an empty .ord");
         let shown = init_error.to_string();
         let open_is_no_repository = matches!(&open, Err(CliError::NoRepository));
         let init_refuses = matches!(&init_error, CliError::RepositoryExists(_));
@@ -1201,7 +1201,7 @@ mod tests {
             (true, true, true, true),
             "open: {open:?}, init error: {shown}"
         );
-        assert_eq!(fs::read_dir(&sor).unwrap().count(), 0, ".sor left empty");
+        assert_eq!(fs::read_dir(&sor).unwrap().count(), 0, ".ord left empty");
 
         fs::write(sor.join("stray"), b"not empty").unwrap();
         assert!(matches!(
@@ -1213,7 +1213,7 @@ mod tests {
         fs::write(sor.join("lock"), b"").unwrap();
         let inner = dir.0.join("inner");
         fs::create_dir(&inner).unwrap();
-        fs::create_dir(inner.join(".sor")).unwrap();
+        fs::create_dir(inner.join(".ord")).unwrap();
         let repo = Repo::open(&inner, LockMode::Read).unwrap();
         assert_eq!(repo.root(), dir.0);
     }
@@ -1273,7 +1273,7 @@ mod tests {
         assert!(matches!(
             result,
             Err(CliError::Io { path, source })
-                if path == dir.0.join(".sor") && source.kind() == io::ErrorKind::PermissionDenied
+                if path == dir.0.join(".ord") && source.kind() == io::ErrorKind::PermissionDenied
         ));
     }
 
@@ -1296,7 +1296,7 @@ mod tests {
         assert!(matches!(
             result,
             Err(CliError::Io { path, source })
-                if path == dir.0.join(".sor") && source.kind() == io::ErrorKind::PermissionDenied
+                if path == dir.0.join(".ord") && source.kind() == io::ErrorKind::PermissionDenied
         ));
     }
 
@@ -1304,7 +1304,7 @@ mod tests {
     #[test]
     fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
         let dir = TestDir::new();
-        let sor = dir.0.join(".sor");
+        let sor = dir.0.join(".ord");
         fs::create_dir(&sor).unwrap();
         fs::write(sor.join("config"), sample().render()).unwrap();
         fs::write(sor.join("lock"), b"").unwrap();
@@ -1355,13 +1355,13 @@ mod tests {
         drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
         let user = crate::windows_owner::current_process_sid().unwrap();
         for path in [
-            ".sor",
-            ".sor/config",
-            ".sor/lock",
-            ".sor/oplog",
-            ".sor/objects",
-            ".sor/signers",
-            ".sor/runs",
+            ".ord",
+            ".ord/config",
+            ".ord/lock",
+            ".ord/oplog",
+            ".ord/objects",
+            ".ord/signers",
+            ".ord/runs",
         ] {
             assert!(owner_sid_is(&dir.0.join(path), &user).unwrap(), "{path}");
         }
@@ -1423,8 +1423,8 @@ mod tests {
         }
         let root = dir.0.join("a".repeat(250 - base_units - 1));
         assert_eq!(path_units(&root), 250);
-        assert_eq!(path_units(&root.join(".sor")), 255);
-        assert_eq!(path_units(&root.join(".sor/config")), 262);
+        assert_eq!(path_units(&root.join(".ord")), 255);
+        assert_eq!(path_units(&root.join(".ord/config")), 262);
         fs::create_dir(&root).unwrap();
         drop(Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap());
         let inner = root.join("inner");
@@ -1445,7 +1445,7 @@ mod tests {
                     path.file_name()
                         .unwrap()
                         .to_string_lossy()
-                        .starts_with(".sor-init-")
+                        .starts_with(".ord-init-")
                 })
                 .unwrap();
             fs::remove_file(staging.join("config")).unwrap();
@@ -1462,7 +1462,7 @@ mod tests {
     fn open_refuses_an_unknown_config_value_without_waiting_for_the_lock() {
         let dir = TestDir::new();
         let held = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-        let config = dir.0.join(".sor/config");
+        let config = dir.0.join(".ord/config");
         let text = fs::read_to_string(&config)
             .unwrap()
             .replace("sha384", "md5");
@@ -1544,7 +1544,7 @@ mod tests {
         let flushed = dir_flush_log::take();
         assert!(
             flushed.iter().any(|path| path == repo.dir()),
-            "expected flush_dir on .sor, got {flushed:?}"
+            "expected flush_dir on .ord, got {flushed:?}"
         );
 
         let raw = fs::read(repo.dir().join("config")).unwrap();

@@ -12,14 +12,14 @@ use crate::display::{escape, shell_quote};
 /// The View branch for a Managed_Ref, or `None` when the ref is not managed.
 ///
 /// `refs/heads/<branch>` maps to `<branch>` and a well-formed
-/// `refs/sor/parked/<branch>/<n>` maps to `parked:<branch>:<n>`. The number
+/// `refs/ord/parked/<branch>/<n>` maps to `parked:<branch>:<n>`. The number
 /// is kept as its decimal bytes: Git ref names are byte strings and the spec
 /// puts no u64 bound on `<n>`.
 pub(crate) fn branch_for_ref(name: &[u8]) -> Option<Vec<u8>> {
     if let Some(branch) = name.strip_prefix(b"refs/heads/") {
         return (!branch.is_empty()).then(|| branch.to_vec());
     }
-    let parked = name.strip_prefix(b"refs/sor/parked/")?;
+    let parked = name.strip_prefix(b"refs/ord/parked/")?;
     let slash = parked.iter().rposition(|&b| b == b'/')?;
     let branch = parked.get(..slash)?;
     let number = parked.get(slash.saturating_add(1)..)?;
@@ -30,13 +30,13 @@ pub(crate) fn branch_for_ref(name: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The Managed_Ref for a View branch. A well-formed Parked_Branch is exported
-/// under `refs/sor/parked/`; every other branch is a head ref.
+/// under `refs/ord/parked/`; every other branch is a head ref.
 pub(crate) fn ref_for_branch(branch: &[u8]) -> Vec<u8> {
     if let Some(parked) = branch.strip_prefix(b"parked:") {
         let mut parts = parked.rsplitn(2, |&byte| byte == b':');
         if let (Some(number), Some(name)) = (parts.next(), parts.next()) {
             if !name.is_empty() && !number.is_empty() && number.iter().all(u8::is_ascii_digit) {
-                return [b"refs/sor/parked/", name, b"/", number].concat();
+                return [b"refs/ord/parked/", name, b"/", number].concat();
             }
         }
     }
@@ -55,7 +55,7 @@ pub(crate) fn base_for_ref(name: &[u8]) -> Option<Vec<u8>> {
     if let Some(branch) = name.strip_prefix(b"refs/heads/") {
         return (!branch.is_empty()).then(|| branch.to_vec());
     }
-    let parked = name.strip_prefix(b"refs/sor/parked/")?;
+    let parked = name.strip_prefix(b"refs/ord/parked/")?;
     let slash = parked.iter().rposition(|&b| b == b'/')?;
     let branch = parked.get(..slash)?;
     let number = parked.get(slash.saturating_add(1)..)?;
@@ -118,7 +118,7 @@ fn increment_decimal(digits: &[u8]) -> Vec<u8> {
 pub(crate) struct ParkedName {
     /// The View branch `parked:<branch>:<n>`.
     pub branch: Vec<u8>,
-    /// The Git ref `refs/sor/parked/<branch>/<n>`.
+    /// The Git ref `refs/ord/parked/<branch>/<n>`.
     pub git_ref: Vec<u8>,
 }
 
@@ -142,7 +142,7 @@ impl ParkedNumbering {
 
     /// Records one Managed_Ref if it is a well-formed parked ref.
     pub(crate) fn observe_ref(&mut self, name: &[u8]) {
-        let Some(parked) = name.strip_prefix(b"refs/sor/parked/") else {
+        let Some(parked) = name.strip_prefix(b"refs/ord/parked/") else {
             return;
         };
         let Some(slash) = parked.iter().rposition(|&b| b == b'/') else {
@@ -177,7 +177,7 @@ impl ParkedNumbering {
         self.highest.insert(base.to_vec(), number.clone());
         ParkedName {
             branch: [b"parked:", base, b":", &number].concat(),
-            git_ref: [b"refs/sor/parked/", base, b"/", &number].concat(),
+            git_ref: [b"refs/ord/parked/", base, b"/", &number].concat(),
         }
     }
 }
@@ -224,11 +224,11 @@ mod tests {
             Some(b"feature/topic".to_vec())
         );
         assert_eq!(
-            branch_for_ref(b"refs/sor/parked/feature/topic/12"),
+            branch_for_ref(b"refs/ord/parked/feature/topic/12"),
             Some(b"parked:feature/topic:12".to_vec())
         );
-        assert_eq!(branch_for_ref(b"refs/sor/parked/main/x1"), None);
-        assert_eq!(branch_for_ref(b"refs/sor/other/main/1"), None);
+        assert_eq!(branch_for_ref(b"refs/ord/parked/main/x1"), None);
+        assert_eq!(branch_for_ref(b"refs/ord/other/main/1"), None);
         assert_eq!(branch_for_ref(b"refs/tags/v1"), None);
     }
 
@@ -237,7 +237,7 @@ mod tests {
         assert_eq!(ref_for_branch(b"main"), b"refs/heads/main");
         assert_eq!(
             ref_for_branch(b"parked:feature/topic:12"),
-            b"refs/sor/parked/feature/topic/12"
+            b"refs/ord/parked/feature/topic/12"
         );
         assert_eq!(
             ref_for_branch(b"parked:not-a-number"),
@@ -249,11 +249,11 @@ mod tests {
     fn parked_numbering_uses_the_highest_decimal_number() {
         let mut numbering = ParkedNumbering::default();
         numbering.observe_branch(b"parked:main:009");
-        numbering.observe_ref(b"refs/sor/parked/main/10");
-        numbering.observe_ref(b"refs/sor/parked/feature/x/1");
+        numbering.observe_ref(b"refs/ord/parked/main/10");
+        numbering.observe_ref(b"refs/ord/parked/feature/x/1");
         let first = numbering.allocate(b"main");
         assert_eq!(first.branch, b"parked:main:11");
-        assert_eq!(first.git_ref, b"refs/sor/parked/main/11");
+        assert_eq!(first.git_ref, b"refs/ord/parked/main/11");
         assert_eq!(numbering.allocate(b"main").branch, b"parked:main:12");
         assert_eq!(
             numbering.allocate(b"feature/x").branch,
@@ -265,7 +265,7 @@ mod tests {
     #[test]
     fn parked_numbering_does_not_overflow_large_decimal_refs() {
         let mut numbering = ParkedNumbering::default();
-        numbering.observe_ref(b"refs/sor/parked/main/99999999999999999999999999");
+        numbering.observe_ref(b"refs/ord/parked/main/99999999999999999999999999");
         assert_eq!(
             numbering.allocate(b"main").branch,
             b"parked:main:100000000000000000000000000"
@@ -276,16 +276,16 @@ mod tests {
     fn parked_message_shell_quotes_cherry_pick_ref() {
         let message = parked_message(
             b"parked:main/'$(id):1",
-            b"refs/sor/parked/main/'$(id)/1",
+            b"refs/ord/parked/main/'$(id)/1",
             b"shell branch",
             "zzyxwvut",
         );
         assert!(
-            message.contains("git cherry-pick 'refs/sor/parked/main/'\\''$(id)/1'"),
+            message.contains("git cherry-pick 'refs/ord/parked/main/'\\''$(id)/1'"),
             "{message}"
         );
         assert!(
-            !message.contains("git cherry-pick refs/sor/parked/main/'$(id)/1"),
+            !message.contains("git cherry-pick refs/ord/parked/main/'$(id)/1"),
             "{message}"
         );
     }
@@ -294,13 +294,13 @@ mod tests {
     fn parked_message_escapes_git_derived_text() {
         let message = parked_message(
             b"parked:feature\nx:2",
-            b"refs/sor/parked/feature\nx/2",
+            b"refs/ord/parked/feature\nx/2",
             b"line one\x1b[31m\nline two",
             "zzyxwvut",
         );
         assert_eq!(
             message,
-            "parked parked:feature\\x0ax:2 (git ref refs/sor/parked/feature\\x0ax/2): line one\\x1b[31m; get it back with 'ord restore --from zzyxwvut' or 'git cherry-pick 'refs/sor/parked/feature\\x0ax/2''"
+            "parked parked:feature\\x0ax:2 (git ref refs/ord/parked/feature\\x0ax/2): line one\\x1b[31m; get it back with 'ord restore --from zzyxwvut' or 'git cherry-pick 'refs/ord/parked/feature\\x0ax/2''"
         );
         assert!(!message.contains(['\x1b', '\n']));
     }

@@ -25,7 +25,7 @@ use crate::common::Sor;
 use crate::git_common::{git, isolate_git};
 
 struct ScratchRepo {
-    sor: Sor,
+    ord: Sor,
     format: ObjectFormat,
     fixture_parents: Vec<GitId>,
 }
@@ -64,14 +64,14 @@ impl ScratchRepo {
         let first = write_fixture_commit(&writer, empty_tree.clone(), &[], 0x31);
         let second = write_fixture_commit(&writer, empty_tree, std::slice::from_ref(&first), 0x32);
         Self {
-            sor,
+            ord: sor,
             format,
             fixture_parents: vec![first, second],
         }
     }
 
     fn writer(&self) -> LooseWriter {
-        LooseWriter::new(self.sor.work().join(".git").join("objects"), self.format)
+        LooseWriter::new(self.ord.work().join(".git").join("objects"), self.format)
     }
 }
 
@@ -138,12 +138,12 @@ fn output_summary(output: &Output) -> String {
 fn git_with_stdin(repo: &ScratchRepo, args: &[&str], input: &[u8]) -> Result<Output, String> {
     let mut command = Command::new("git");
     command
-        .current_dir(repo.sor.work())
+        .current_dir(repo.ord.work())
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    isolate_git(&mut command, &repo.sor);
+    isolate_git(&mut command, &repo.ord);
     let mut child = command
         .spawn()
         .map_err(|error| format!("spawn git {args:?}: {error}"))?;
@@ -214,7 +214,7 @@ fn write_and_check(repo: &ScratchRepo, ty: GitObjectType, body: &[u8]) -> Result
         ));
     }
 
-    let type_out = git(&repo.sor, ["cat-file", "-t", hex_id.as_str()]);
+    let type_out = git(&repo.ord, ["cat-file", "-t", hex_id.as_str()]);
     if !type_out.status.success() {
         return Err(format!(
             "git cat-file -t {hex_id} failed: {}",
@@ -231,7 +231,7 @@ fn write_and_check(repo: &ScratchRepo, ty: GitObjectType, body: &[u8]) -> Result
         ));
     }
 
-    let body_out = git(&repo.sor, ["cat-file", ty.as_str(), hex_id.as_str()]);
+    let body_out = git(&repo.ord, ["cat-file", ty.as_str(), hex_id.as_str()]);
     if !body_out.status.success() {
         return Err(format!(
             "git cat-file {} {hex_id} failed: {}",
@@ -276,7 +276,7 @@ fn check_fsck(repo: &ScratchRepo) -> Result<(), String> {
     // Loose objects only: no commit-graph or multi-pack index to verify, so
     // skip the two processes fsck would start for them.
     let out = git(
-        &repo.sor,
+        &repo.ord,
         [
             "-c",
             "core.commitGraph=false",
@@ -304,7 +304,7 @@ fn check_fsck(repo: &ScratchRepo) -> Result<(), String> {
 fn object_path(repo: &ScratchRepo, id: &GitId) -> PathBuf {
     let hex_id = hex::encode(id.bytes());
     let (shard, name) = hex_id.split_at(2);
-    repo.sor
+    repo.ord
         .work()
         .join(".git")
         .join("objects")

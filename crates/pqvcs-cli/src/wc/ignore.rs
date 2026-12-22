@@ -1143,7 +1143,7 @@ mod tests {
         let mut env = EnvGuard::new();
         isolate_git_env(&mut env, home.path());
         let root = dir.path();
-        let sor = root.join(".sor");
+        let sor = root.join(".ord");
         fs::create_dir_all(root.join(".git").join("info")).unwrap();
         fs::create_dir_all(sor.join("git")).unwrap();
         // `.git` alone: not colocated yet, so no Git file is read.
@@ -1162,7 +1162,7 @@ mod tests {
         // A `.git` that is a file names another repository, so this one isn't
         // colocated either (Requirement 4.5).
         let other = TestDir::new("excludes-file");
-        let other_sor = other.path().join(".sor");
+        let other_sor = other.path().join(".ord");
         fs::create_dir_all(other_sor.join("git")).unwrap();
         fs::write(other.path().join(".git"), b"gitdir: ../elsewhere\n").unwrap();
         fs::write(other_sor.join("git").join("config"), b"format = 1\n").unwrap();

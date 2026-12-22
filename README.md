@@ -14,15 +14,15 @@ also implemented. These are implementation facts, not cryptographic
 certification or compliance claims.
 
 Ordinality is also a Git-compatible working environment. A repository can keep
-Ordinality's signed history in `.sor` next to an ordinary Git repository in
+Ordinality's signed history in `.ord` next to an ordinary Git repository in
 `.git`. The bridge imports Git-side commits and exports saved Ordinality
 revisions as ordinary Git commits, so existing Git tools, IDEs, hooks, and
 local workflows can inspect the same working copy. The default `ord` preview
 has no daemon and no server component.
 
-> The names `.sor`, `refs/sor/`, `sor-change`, and `pqvcs-*` are intentionally
-> preserved format and compatibility identifiers from before the Ordinality
-> rename. They are wire- or fixture-reserved names, not leftover branding.
+> Ordinality uses `.ord`, `refs/ord/`, and `ord-change` for its repository
+> layout, Git bridge refs, and commit headers. The internal `pqvcs-*` crate and
+> package names are intentionally preserved workspace identifiers.
 
 ## Implemented in this preview
 

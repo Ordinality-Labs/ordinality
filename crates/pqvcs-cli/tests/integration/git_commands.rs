@@ -96,7 +96,7 @@ fn undo_in_a_noncolocated_repository_ignores_git_markers() {
     let sor = Sor::new("git-undo-no-git");
     init_git(&sor, "false");
     ok(sor_command(&sor, &["init", "--no-git"]));
-    assert!(!sor.work().join(".sor/git/config").exists());
+    assert!(!sor.work().join(".ord/git/config").exists());
     merge_in_progress(&sor);
 
     let out = run_sor(&sor, &["undo"]);

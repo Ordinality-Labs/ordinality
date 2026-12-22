@@ -112,7 +112,7 @@ fn object_path(sor: &Sor, id: &ObjectId) -> std::path::PathBuf {
     let hex = hex::encode(id.digest());
     let (shard, rest) = hex.split_at(2);
     sor.work()
-        .join(".sor")
+        .join(".ord")
         .join("objects")
         .join(id.alg().name())
         .join(shard)
@@ -156,7 +156,7 @@ fn restore_defaults_to_parent_restores_everything_and_records_one_revision() {
     assert_eq!(read(&sor, "a"), b"two");
     assert_eq!(read(&sor, "b"), b"two");
     assert!(!sor.work().join("extra").exists());
-    assert!(!sor.work().join(".sor/checkout-pending").exists());
+    assert!(!sor.work().join(".ord/checkout-pending").exists());
 
     let op = last_restore(&sor);
     assert_eq!(op.created.len(), 1);
@@ -305,7 +305,7 @@ fn a_restore_checkout_failure_after_recording_reports_the_operation() {
 }
 
 fn set_case_insensitive(sor: &Sor, ci: bool) {
-    let path = sor.work().join(".sor/config");
+    let path = sor.work().join(".ord/config");
     let text = fs::read_to_string(&path).unwrap();
     let updated = if ci {
         text.replace("case_insensitive = false", "case_insensitive = true")
@@ -357,7 +357,7 @@ fn restore_keeps_an_ignored_normalization_equivalent_sibling() {
     }
     write(&sor, nfc, b"edited");
     set_case_insensitive(&sor, true);
-    let config = fs::read_to_string(sor.work().join(".sor/config")).unwrap();
+    let config = fs::read_to_string(sor.work().join(".ord/config")).unwrap();
     assert!(config.contains("normalization = none"), "{config}");
 
     let out = ok(sor.run(["restore", nfc]));

@@ -213,9 +213,9 @@ fn prepare_case(
     let git_evidence = case.join("git-evidence.bin");
     fs::write(&git_evidence, receipt).unwrap();
     let store_objects = case.join("store-objects");
-    copy_dir(&sor.work().join(".sor/objects/sha384"), &store_objects);
+    copy_dir(&sor.work().join(".ord/objects/sha384"), &store_objects);
     let trust_anchors = case.join("trust-anchors");
-    copy_dir(&sor.work().join(".sor/signers"), &trust_anchors);
+    copy_dir(&sor.work().join(".ord/signers"), &trust_anchors);
     let artifact = case.join("artifact");
     run_evidence_helper(&root, &v1, &git_evidence, &artifact, self_contained);
     (v1, artifact, trust_anchors)

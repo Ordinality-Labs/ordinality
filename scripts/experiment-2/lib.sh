@@ -499,9 +499,9 @@ prepare_sor_paths_source() {
     git init -q --template= -b main "$source"
     (
         cd "$source" || exit 1
-        mkdir -p .sor
-        printf 'hostile\n' > .sor/poison.txt
-        git add .sor/poison.txt
+        mkdir -p .ord
+        printf 'hostile\n' > .ord/poison.txt
+        git add .ord/poison.txt
         git commit -q -m 'commit holding ord paths'
     )
 }
@@ -518,7 +518,7 @@ dr_make_parked_ref() {
     local commit
     commit="$(git rev-parse HEAD)"
     git reset --hard -q HEAD~1
-    git update-ref refs/sor/parked/main/1 "$commit"
+    git update-ref refs/ord/parked/main/1 "$commit"
 }
 
 dr_capture_commit_for_retention() {
@@ -590,14 +590,14 @@ run_and_maybe_kill() {
 }
 
 start_oplog_killer() {
-    before=\$(stat -c %s .sor/oplog 2>/dev/null || printf 0)
+    before=\$(stat -c %s .ord/oplog 2>/dev/null || printf 0)
     (
         watch_iterations=0
         while [ "\$watch_iterations" -lt 2000 ]; do
             if [ -z "\${E2E_SOR_TARGET_PID:-}" ] && ! kill -0 "\$sor_pid" 2>/dev/null; then
                 break
             fi
-            now=\$(stat -c %s .sor/oplog 2>/dev/null || printf 0)
+            now=\$(stat -c %s .ord/oplog 2>/dev/null || printf 0)
             if [ "\$now" != "\$before" ]; then
                 mark_kill
                 break
@@ -718,7 +718,7 @@ run_export_fault_case() {
         printf 'ord did not stop at export point %s (reached=%s exit=%s)\n' "$point" "$([ -f "$dir/$point.reached" ] && printf yes || printf no)" "$code" >&2
         return 90
     fi
-    if [ ! -f .sor/git/export-pending ]; then
+    if [ ! -f .ord/git/export-pending ]; then
         printf 'ord stopped at %s but left no export marker to recover from\n' "$point" >&2
         return 90
     fi
@@ -808,9 +808,9 @@ run_ref_transaction_injection() {
 
 e2e_strip_sor_from_plain() {
     local plain="$1"
-    rm -rf "$plain/.sor" || return 1
+    rm -rf "$plain/.ord" || return 1
     if [ -f "$plain/.git/info/exclude" ]; then
-        awk '$0 != "/.sor/"' "$plain/.git/info/exclude" > "$plain/.git/info/exclude.experiment" || return 1
+        awk '$0 != "/.ord/"' "$plain/.git/info/exclude" > "$plain/.git/info/exclude.experiment" || return 1
         mv "$plain/.git/info/exclude.experiment" "$plain/.git/info/exclude" || return 1
     fi
 }
@@ -1001,7 +1001,7 @@ e2e_file_manifest() {
     local root="$1"
     (
         cd "$root" || exit 1
-        find . \( -name .git -o -name .sor \) -prune -o -print0 2>/dev/null \
+        find . \( -name .git -o -name .ord \) -prune -o -print0 2>/dev/null \
             | LC_ALL=C sort -z \
             | while IFS= read -r -d '' path; do
                 local_rel="${path#./}"
@@ -1031,7 +1031,7 @@ e2e_capture_state() {
             git symbolic-ref -q HEAD || printf '<detached-or-unborn>\n'
             git rev-parse --verify HEAD 2>/dev/null || printf '<no-head>\n'
             printf '[refs]\n'
-            git for-each-ref --format='%(refname) %(objectname) %(objecttype)' 2>/dev/null | grep -v '^refs/sor/' || true
+            git for-each-ref --format='%(refname) %(objectname) %(objecttype)' 2>/dev/null | grep -v '^refs/ord/' || true
             printf '[index]\n'
             git ls-files --stage || exit 1
             printf '[index-tags]\n'
@@ -1098,11 +1098,11 @@ e2e_run_postchecks() {
         inspect|helper|service) return 0 ;;
     esac
 
-    if [ ! -d "$colocated/.sor" ]; then
+    if [ ! -d "$colocated/.ord" ]; then
         if [ "$guide" = "-" ]; then
-            e2e_problem "the colocated scenario removed .sor unexpectedly"
+            e2e_problem "the colocated scenario removed .ord unexpectedly"
         else
-            e2e_note ".sor was removed by the documented scenario, so ord post-checks do not apply"
+            e2e_note ".ord was removed by the documented scenario, so ord post-checks do not apply"
         fi
         return 0
     fi
@@ -1443,7 +1443,7 @@ e2e_file_state_ledger() {
 }
 
 # Every object a later reader can still get a file state from: objects
-# reachable from any Git ref (including refs/stash and refs/sor/), the index,
+# reachable from any Git ref (including refs/stash and refs/ord/), the index,
 # the working files, and the trees of commits kept in the Repository (in the
 # ord git mapping or proven by scratch undo recovery). Recovered commits are
 # read from that copy because the original `.git` may have pruned them exactly
@@ -1574,7 +1574,7 @@ e2e_run_drift_row() {
         } | LC_ALL=C sort -u > "$row/commits-union"
         union="$row/commits-union"
         e2e_file_state_ledger "$repo" > "$row/file-states-after-steps" 2>"$row/file-states-after-steps.err" || e2e_problem "could not capture the post-drift file-state ledger"
-        if [ -f "$repo/.sor/git/export-pending" ] && ! cp "$repo/.sor/git/export-pending" "$row/export-marker-before-sync"; then
+        if [ -f "$repo/.ord/git/export-pending" ] && ! cp "$repo/.ord/git/export-pending" "$row/export-marker-before-sync"; then
             e2e_problem "could not preserve the pre-recovery export marker"
         fi
 
@@ -1626,12 +1626,12 @@ e2e_prepare_ide_pair() {
     e2e_prepare_pair "$row" "$setup"
 }
 
-# A colocated status run with --ignored lists the excluded /.sor/ directory as
+# A colocated status run with --ignored lists the excluded /.ord/ directory as
 # ignored (docs/m3/README.md#git-status-and-git-add). Removes exactly that entry,
 # in short, porcelain v1 or v2 form, NUL- or newline-terminated.
 e2e_strip_sor_ignored() {
-    LC_ALL=C sed -e 's#^!! \.sor/\x00##' -e 's#\x00!! \.sor/\x00#\x00#g' -e 's#^! \.sor/\x00##' -e 's#\x00! \.sor/\x00#\x00#g' \
-        -e '/^!\{1,2\} \.sor\/$/d' "$1" > "$2"
+    LC_ALL=C sed -e 's#^!! \.ord/\x00##' -e 's#\x00!! \.ord/\x00#\x00#g' -e 's#^! \.ord/\x00##' -e 's#\x00! \.ord/\x00#\x00#g' \
+        -e '/^!\{1,2\} \.ord\/$/d' "$1" > "$2"
 }
 
 e2e_run_ide_file() {
@@ -1673,7 +1673,7 @@ e2e_run_ide_file() {
     done
     if [ "$failures" -eq 0 ]; then
         if [ "$documented" -gt 0 ]; then
-            E2E_IDE_RESULTS+=("$ide|pass|replayed $comparisons captured command lines after save, undo and drift; $documented differed only by listing .sor/ as ignored (documented, docs/m3/README.md#git-status-and-git-add)")
+            E2E_IDE_RESULTS+=("$ide|pass|replayed $comparisons captured command lines after save, undo and drift; $documented differed only by listing .ord/ as ignored (documented, docs/m3/README.md#git-status-and-git-add)")
         else
             E2E_IDE_RESULTS+=("$ide|pass|replayed $comparisons captured command lines after save, undo and drift")
         fi
@@ -1794,7 +1794,7 @@ e2e_write_combined_report() {
     {
         printf '# Experiment 2: colocated Git compatibility\n\n'
         printf 'Generated by `scripts/experiment-2.sh`; last merge or run at `%s`.\n\n' "$generated"
-        printf 'Absolute scratch paths are normalized in comparisons. User refs are compared exactly; `refs/sor/` is the bridge-owned namespace and is checked through the drift and retention rules rather than as a plain-Git ref. `.git/config` and `.git/hooks` are compared after normalization of the row-local bare-remote path.\n\n'
+        printf 'Absolute scratch paths are normalized in comparisons. User refs are compared exactly; `refs/ord/` is the bridge-owned namespace and is checked through the drift and retention rules rather than as a plain-Git ref. `.git/config` and `.git/hooks` are compared after normalization of the row-local bare-remote path.\n\n'
         printf '<!-- experiment-2:linux:begin -->\n'
         cat "$linux_section"
         printf '\n<!-- experiment-2:linux:end -->\n\n'

@@ -37,10 +37,10 @@ pub struct ProofProtectArgs {
     /// Content-addressed evidence object root; repeat for disjoint roots.
     #[arg(long = "object-root")]
     pub object_roots: Vec<PathBuf>,
-    /// Explicit trusted signer public key file or directory (such as `.sor/signers`); repeatable.
+    /// Explicit trusted signer public key file or directory (such as `.ord/signers`); repeatable.
     #[arg(long = "trust-anchors", value_name = "PATH")]
     pub trust_anchors: Vec<PathBuf>,
-    /// Optional read-only repository path whose `.sor/signers` directory supplies trust anchors.
+    /// Optional read-only repository path whose `.ord/signers` directory supplies trust anchors.
     #[arg(long = "repo", value_name = "PATH")]
     pub repo: Option<PathBuf>,
     /// Output path for the protected v2 proof; must not already exist.
@@ -189,7 +189,7 @@ fn load_trust_anchors(
         load_trust_anchor_path(&resolved, &mut keys)?;
     }
     if let Some(repo) = &args.repo {
-        let signers_dir = ctx.resolve_external(repo).join(".sor").join("signers");
+        let signers_dir = ctx.resolve_external(repo).join(".ord").join("signers");
         let meta = fs::metadata(&signers_dir).map_err(|source| CliError::Io {
             path: signers_dir.clone(),
             source,

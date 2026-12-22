@@ -347,7 +347,7 @@ pub struct NewCommit {
     pub email: Vec<u8>,
     /// The Change's UTC time in milliseconds since the Unix epoch.
     pub time_ms: u64,
-    /// The Change_ID to render in the `sor-change` header.
+    /// The Change_ID to render in the `ord-change` header.
     pub change_id: ChangeId,
     /// The Change description, copied verbatim as the commit message.
     pub message: Vec<u8>,
@@ -432,7 +432,7 @@ fn valid_identity_field(field: &[u8]) -> bool {
             .any(|&byte| matches!(byte, 0 | b'\n' | b'\r' | b'<' | b'>'))
 }
 
-/// Builds a commit body with a `sor-change` header and the exact message bytes.
+/// Builds a commit body with a `ord-change` header and the exact message bytes.
 pub fn commit_body(commit: &NewCommit) -> Result<Vec<u8>, CliError> {
     if !valid_identity_field(&commit.name) || !valid_identity_field(&commit.email) {
         return Err(CliError::GitData("commit identity"));
@@ -454,7 +454,7 @@ pub fn commit_body(commit: &NewCommit) -> Result<Vec<u8>, CliError> {
         body.extend_from_slice(&commit.email);
         body.extend_from_slice(date.as_bytes());
     }
-    body.extend_from_slice(format!("sor-change {}\n\n", commit.change_id.render()).as_bytes());
+    body.extend_from_slice(format!("ord-change {}\n\n", commit.change_id.render()).as_bytes());
     body.extend_from_slice(&commit.message);
     Ok(body)
 }
@@ -951,17 +951,17 @@ printf '%s blob 5\nhi' "$id"
     fn parse_tree_accepts_unmapped_modes_and_raw_names() {
         let format = ObjectFormat::Sha256;
         let id = git_object_id(format, GitObjectType::Blob, b"foreign");
-        let mut body = b"0100640 .sor\xff\0".to_vec();
+        let mut body = b"0100640 .ord\xff\0".to_vec();
         body.extend_from_slice(id.bytes());
         let parsed = parse_tree(format, &body).unwrap();
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].mode, 0o100640);
-        assert_eq!(parsed[0].name, b".sor\xff");
+        assert_eq!(parsed[0].name, b".ord\xff");
         assert_eq!(parsed[0].id, id);
     }
 
     #[test]
-    fn commit_keeps_parent_order_and_exact_message_with_sor_change() {
+    fn commit_keeps_parent_order_and_exact_message_with_ord_change() {
         let format = ObjectFormat::Sha256;
         let commit = NewCommit {
             tree: git_object_id(format, GitObjectType::Tree, b""),
@@ -983,7 +983,7 @@ printf '%s blob 5\nhi' "$id"
         assert_eq!(parsed.author, expected_identity);
         assert_eq!(parsed.committer, expected_identity);
         assert_eq!(parsed.committer_time, Some(1_700_000_000));
-        assert_eq!(parsed.sor_change, Some(commit.change_id));
+        assert_eq!(parsed.ord_change, Some(commit.change_id));
         assert_eq!(parsed.message, commit.message);
     }
 

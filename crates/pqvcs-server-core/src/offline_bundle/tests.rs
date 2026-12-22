@@ -280,12 +280,12 @@ fn local_proof_artifact_identity_and_paths_are_deterministic() {
     assert_eq!(first, second);
     assert_eq!(first.proof_id, first.proof_digest);
     assert_eq!(first.proof_id, sha384(&envelope));
-    assert!(first.target_path().as_bytes().starts_with(b".sor/proofs/"));
+    assert!(first.target_path().as_bytes().starts_with(b".ord/proofs/"));
     assert!(first.target_path().as_bytes().ends_with(b".ocp"));
     assert!(first
         .temporary_path()
         .as_bytes()
-        .starts_with(b".sor/proofs/."));
+        .starts_with(b".ord/proofs/."));
     assert!(first.temporary_path().as_bytes().ends_with(b".7.tmp"));
     assert_ne!(first.target_path(), first.temporary_path());
 }
@@ -345,8 +345,8 @@ fn local_proof_artifact_emission_rejects_mismatched_spool_paths_and_cleans() {
     let envelope = crate::change_proof::tests::positive_bytes();
     let durable = crate::change_proof::tests::positive_durable_acceptance();
     let wrong_target =
-        crate::storage::StoragePath::parse(b".sor/proofs/wrong.ocp").expect("valid wrong target");
-    let wrong_temporary = crate::storage::StoragePath::parse(b".sor/proofs/.wrong.tmp")
+        crate::storage::StoragePath::parse(b".ord/proofs/wrong.ocp").expect("valid wrong target");
+    let wrong_temporary = crate::storage::StoragePath::parse(b".ord/proofs/.wrong.tmp")
         .expect("valid wrong temporary");
     let mut spool = MemorySpool {
         target_path: Some(wrong_target),
@@ -467,8 +467,8 @@ fn change_proof_export_and_emit_preserve_durable_acceptance_error_ordering() {
 
     // In emit_local_proof_artifact, spool path mismatch surfaces before durable_acceptance.
     let wrong_target =
-        crate::storage::StoragePath::parse(b".sor/proofs/wrong.ocp").expect("valid wrong target");
-    let wrong_temporary = crate::storage::StoragePath::parse(b".sor/proofs/.wrong.tmp")
+        crate::storage::StoragePath::parse(b".ord/proofs/wrong.ocp").expect("valid wrong target");
+    let wrong_temporary = crate::storage::StoragePath::parse(b".ord/proofs/.wrong.tmp")
         .expect("valid wrong temporary");
     let mut wrong_path_spool = MemorySpool {
         target_path: Some(wrong_target),

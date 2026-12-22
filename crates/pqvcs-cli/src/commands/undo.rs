@@ -136,7 +136,7 @@ pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 /// Read-only preview of `ord undo [--op <prefix>] --dry-run`. Opens under the
-/// shared lock and never mutates `.sor/oplog`, `.sor/objects`, `.sor/wc-state`,
+/// shared lock and never mutates `.ord/oplog`, `.ord/objects`, `.ord/wc-state`,
 /// or the working copy.
 fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;

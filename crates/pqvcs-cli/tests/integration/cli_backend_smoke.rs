@@ -40,8 +40,8 @@ mod backend_tests {
         let sor = Sor::new("backend-smoke-init");
         success(sor.run(["init", "--no-git"]));
 
-        assert!(sor.work().join(".sor/config").is_file());
-        assert!(sor.work().join(".sor/oplog").is_file());
+        assert!(sor.work().join(".ord/config").is_file());
+        assert!(sor.work().join(".ord/oplog").is_file());
         assert!(sor.key_dir().read_dir().unwrap().any(|entry| entry
             .unwrap()
             .file_name()

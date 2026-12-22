@@ -400,6 +400,7 @@ try {
     # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
         Format = "static"
+        LegacyNames = "static"
         BuildFirewall = "static"
         ClippyDefault = "static"
         ClippyFaultHostedClient = "static"
@@ -640,6 +641,10 @@ try {
 
     if (Test-StepEnabled "Format") {
         Step "cargo fmt --check" { cargo fmt --all -- --check }
+    }
+    if (Test-StepEnabled "LegacyNames") {
+        $pythonCommand = Resolve-PythonCommand "the legacy naming guard"
+        Step "legacy naming guard" { & $pythonCommand scripts/check-legacy-names.py }
     }
     if (Test-StepEnabled "BuildFirewall") {
         Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }

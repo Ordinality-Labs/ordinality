@@ -54,7 +54,7 @@ mod tests {
         let blob = git_ok(&sor, &["hash-object", "-w", "payload.tmp"]);
         let blob = std::str::from_utf8(&blob).unwrap().trim().to_owned();
         fs::remove_file(sor.work().join("payload.tmp")).unwrap();
-        for path in [".sor/oplog", "sor~1/x"] {
+        for path in [".ord/oplog", "ord~1/x"] {
             let cacheinfo = format!("100644,{blob},{path}");
             let out = git(
                 &sor,
@@ -71,13 +71,13 @@ mod tests {
         let err = stderr(&out);
         assert!(
             err.contains(&format!(
-                "imported commit {commit_id} leaves Git path .sor inside .sor as a foreign entry"
+                "imported commit {commit_id} leaves Git path .ord inside .ord as a foreign entry"
             )),
             "{err}"
         );
         assert!(
             err.contains(&format!(
-                "imported commit {commit_id} leaves Git path sor~1 inside .sor as a foreign entry"
+                "imported commit {commit_id} leaves Git path ord~1 inside .ord as a foreign entry"
             )),
             "{err}"
         );
@@ -97,7 +97,7 @@ mod tests {
             .iter()
             .map(|entry| entry.path.as_slice())
             .collect();
-        assert_eq!(paths, [b".sor".as_slice(), b"sor~1".as_slice()]);
+        assert_eq!(paths, [b".ord".as_slice(), b"ord~1".as_slice()]);
     }
 
     #[test]
@@ -112,17 +112,17 @@ mod tests {
             .unwrap_or_else(|| panic!("no parked report: {err}"));
         assert!(
             line.starts_with(
-                "parked parked:main:1 (git ref refs/sor/parked/main/1): git side \\x1b[31mfirst; get it back with 'ord restore --from "
+                "parked parked:main:1 (git ref refs/ord/parked/main/1): git side \\x1b[31mfirst; get it back with 'ord restore --from "
             ),
             "{line}"
         );
         assert!(
-            line.contains("' or 'git cherry-pick refs/sor/parked/main/1'"),
+            line.contains("' or 'git cherry-pick refs/ord/parked/main/1'"),
             "{line}"
         );
         assert!(!line.contains(['\u{1b}', '\n']), "{line}");
 
-        let parked = git_ok(&sor, &["rev-parse", "refs/sor/parked/main/1"]);
+        let parked = git_ok(&sor, &["rev-parse", "refs/ord/parked/main/1"]);
         let parked = std::str::from_utf8(&parked).unwrap().trim().to_owned();
         let subject = git_ok(&sor, &["show", "-s", "--format=%B", &parked]);
         let shown = format!("{message}\n\n");

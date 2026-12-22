@@ -128,7 +128,7 @@ pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
 /// path, size and modification time, and the environment that selects those
 /// files must be unchanged.
 pub(crate) fn cached_version(root: &Path, exe: &Path) -> Option<(u32, u32, u32)> {
-    let cache_path = root.join(".sor").join("git").join("config-cache");
+    let cache_path = root.join(".ord").join("git").join("config-cache");
     let cache = read_cache(&cache_path)?;
     let binary = stat_key(exe).ok()?;
     cache_key_matches(&cache, &binary).then_some(cache.version)
@@ -170,7 +170,7 @@ fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
 }
 
 /// Reads the effective Git configuration without a Repository or its cache,
-/// for checks that run before `.sor` exists. Like a fresh [`read`], it first
+/// for checks that run before `.ord` exists. Like a fresh [`read`], it first
 /// lets Git discover the repository itself, so its ownership check can
 /// refuse a repository owned by someone else before any repository-controlled
 /// configuration is processed.

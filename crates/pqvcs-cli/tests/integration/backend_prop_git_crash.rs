@@ -328,7 +328,7 @@ fn interrupt_export(sor: &Sor, seed: u64, point: &sync::fault::Point) -> Reposit
         let export_error =
             result.expect_err(&format!("seed {seed:#x}: export did not stop at {point:?}"));
         assert!(
-            sor.work().join(".sor/git/export-pending").is_file(),
+            sor.work().join(".ord/git/export-pending").is_file(),
             "seed {seed:#x}: no export marker after {point:?}: {export_error:?}"
         );
     }
@@ -387,7 +387,7 @@ fn recover_export(
         let signer = device_signer(&repo, &KeyStore::file(sor.key_dir()), &mut Vec::new()).unwrap();
         sync::resume_export(&repo, &mut idx, &signer).unwrap();
         assert!(
-            !sor.work().join(".sor/git/export-pending").exists(),
+            !sor.work().join(".ord/git/export-pending").exists(),
             "seed {seed:#x}: marker left after recovery at {point:?}"
         );
         after_repo_payloads = repository_payloads(&repo, &idx);

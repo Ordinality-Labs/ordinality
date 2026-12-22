@@ -185,7 +185,7 @@ fn put_main_elsewhere(sor: &Sor, main: ObjectId) {
 }
 
 fn set_size_limit_zero(sor: &Sor) {
-    let path = sor.work().join(".sor/config");
+    let path = sor.work().join(".ord/config");
     let text = fs::read_to_string(&path).unwrap();
     fs::write(
         path,
@@ -330,7 +330,7 @@ fn include_is_relative_to_the_command_directory() {
 }
 
 fn set_case_insensitive(sor: &Sor, ci: bool) {
-    let path = sor.work().join(".sor/config");
+    let path = sor.work().join(".ord/config");
     let text = fs::read_to_string(&path).unwrap();
     let updated = if ci {
         text.replace("case_insensitive = false", "case_insensitive = true")

@@ -1,6 +1,6 @@
 //! Operations, the operation index and undo targets (Requirements 5, 12).
 //!
-//! - [`OpIndex`] opens `.sor/oplog` and replays it: every Operation's
+//! - [`OpIndex`] opens `.ord/oplog` and replays it: every Operation's
 //!   position, Op_ID, signer, type, Views, created Revisions and undone
 //!   flag; each signer's Op_Log_Head_Hash; and which Operation created each
 //!   Revision. Writers open it with [`OpIndex::open`] under the exclusive
@@ -179,7 +179,7 @@ impl IndexData {
 }
 
 impl OpIndex {
-    /// Opens `.sor/oplog` (the Requirement 4 recovery rules apply) and
+    /// Opens `.ord/oplog` (the Requirement 4 recovery rules apply) and
     /// replays it. A record whose payload doesn't decode, or that has no
     /// output View, is [`KernelError::Corrupt`] at its position. Git sync
     /// Operations must also name a decodable Git_Sync_Record.
@@ -188,7 +188,7 @@ impl OpIndex {
         Ok((Self::replay(repo, log, operations)?, report))
     }
 
-    /// Replays `.sor/oplog` without changing it, for readers holding the
+    /// Replays `.ord/oplog` without changing it, for readers holding the
     /// shared lock: the same Operations [`open`](Self::open) would give, but a
     /// torn tail is left in place and reported, a missing log is
     /// [`CliError::Io`], and [`record`] on the result fails without writing.

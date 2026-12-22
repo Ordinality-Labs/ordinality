@@ -39,8 +39,8 @@ const INJECT_UNMANAGED: Commit = 7;
 const INJECT_HEAD: Commit = 8;
 const MAIN_REF: &str = "refs/heads/main";
 const TOPIC_REF: &str = "refs/heads/topic";
-const PARKED_REF: &str = "refs/sor/parked/main/1";
-const UNMANAGED_REF: &str = "refs/sor/other";
+const PARKED_REF: &str = "refs/ord/parked/main/1";
+const UNMANAGED_REF: &str = "refs/ord/other";
 const MAIN_BRANCH: &[u8] = b"main";
 const TOPIC_BRANCH: &[u8] = b"topic";
 const PARKED_BRANCH: &[u8] = b"parked:main:1";
@@ -184,11 +184,11 @@ fn commit_tree(sor: &Sor, parent: Option<&str>, message: &str) -> String {
 }
 
 /// Builds one synchronized repository with a head branch, a second branch,
-/// a historical parked branch, and an unmanaged `refs/sor/` ref. Cases copy
+/// a historical parked branch, and an unmanaged `refs/ord/` ref. Cases copy
 /// this template so a hundred signed setups do not cost a hundred key and
 /// object-store initializations.
 struct Template {
-    sor: Sor,
+    ord: Sor,
     race_git: PathBuf,
 }
 
@@ -213,14 +213,14 @@ fn template() -> Template {
         parked
     );
     let race_git = race_git();
-    Template { sor, race_git }
+    Template { ord: sor, race_git }
 }
 
 fn copy_template(template: &Template, seed: u64) -> Sor {
     let sor = Sor::new(&format!("git-drift-case-{seed:016x}"));
-    copy_dir(&template.sor.work(), &sor.work());
-    copy_dir(&template.sor.key_dir(), &sor.key_dir());
-    copy_dir(&template.sor.sign_key_dir(), &sor.sign_key_dir());
+    copy_dir(&template.ord.work(), &sor.work());
+    copy_dir(&template.ord.key_dir(), &sor.key_dir());
+    copy_dir(&template.ord.sign_key_dir(), &sor.sign_key_dir());
     sor
 }
 
@@ -252,7 +252,7 @@ struct RaceGit {
 
 #[derive(Clone, Copy)]
 struct RaceEnv<'a> {
-    sor: &'a Sor,
+    ord: &'a Sor,
     hashes: &'a Hashes,
     case: &'a CaseInput,
 }
@@ -280,8 +280,8 @@ impl RaceGit {
         command
             .env("ORD_GIT", &self.exe)
             .env("TEST_REAL_GIT", &self.real)
-            .env("TEST_GIT_DIR", input.sor.work().join(".git"))
-            .env("TEST_WORK_TREE", input.sor.work())
+            .env("TEST_GIT_DIR", input.ord.work().join(".git"))
+            .env("TEST_WORK_TREE", input.ord.work())
             .env("TEST_TRACE", &self.trace)
             .env("TEST_DONE", &self.done)
             .env(
@@ -314,7 +314,7 @@ impl RaceGit {
     }
 
     fn command(&self, input: RaceCommand<'_>) -> Command {
-        let mut command = sor_command(input.env.sor, input.args);
+        let mut command = sor_command(input.env.ord, input.args);
         self.configure(&mut command, input.env);
         command
     }
@@ -491,7 +491,7 @@ fn hash_for_label<'a>(hashes: &'a Hashes, repository: &'a str, commit: Commit) -
 }
 
 struct PreparedCase {
-    sor: Sor,
+    ord: Sor,
     hashes: Hashes,
     expected: drift_model::Output,
     subject: String,
@@ -503,7 +503,7 @@ struct ObservedCase {
 }
 
 struct CheckContext<'a> {
-    sor: &'a Sor,
+    ord: &'a Sor,
     case: &'a CaseInput,
     hashes: &'a Hashes,
     expected: &'a drift_model::Output,
@@ -546,7 +546,7 @@ fn prepare_case(template: &Template, case: &CaseInput) -> PreparedCase {
         format!("repository edit {:016x}\n", case.seed).as_bytes(),
     );
     PreparedCase {
-        sor,
+        ord: sor,
         hashes,
         expected,
         subject,
@@ -569,11 +569,11 @@ fn run_race(
     template: &Template,
     case: &CaseInput,
 ) -> Result<(), TestCaseError> {
-    let race = RaceGit::new(&prepared.sor, &template.race_git);
+    let race = RaceGit::new(&prepared.ord, &template.race_git);
     let save_args = ["save", "-m", prepared.subject.as_str()];
     let mut command = race.command(RaceCommand {
         env: RaceEnv {
-            sor: &prepared.sor,
+            ord: &prepared.ord,
             hashes: &prepared.hashes,
             case,
         },
@@ -596,13 +596,13 @@ fn run_race(
     // imported after that export; the following export is the one that writes
     // its parked refs and winning HEAD. Finish that bounded convergence before
     // comparing with the model.
-    converge(&prepared.sor, case)
+    converge(&prepared.ord, case)
 }
 
 fn observe_after(prepared: &PreparedCase, case: &CaseInput) -> Result<ObservedCase, TestCaseError> {
-    let repository = hash_with_subject(&prepared.sor, &prepared.subject)
+    let repository = hash_with_subject(&prepared.ord, &prepared.subject)
         .ok_or_else(|| TestCaseError::fail(format!("exported commit missing: {case:?}")))?;
-    let refs = refs(&prepared.sor);
+    let refs = refs(&prepared.ord);
     Ok(ObservedCase { repository, refs })
 }
 
@@ -674,7 +674,7 @@ fn verify_refs(ctx: &CheckContext<'_>) -> Result<(), TestCaseError> {
 fn verify_detached_head(ctx: &CheckContext<'_>, commit: Commit) -> Result<(), TestCaseError> {
     let wanted = hash_for_label(ctx.hashes, &ctx.observed.repository, commit);
     prop_assert_eq!(
-        head_disk(ctx.sor),
+        head_disk(ctx.ord),
         wanted,
         "detached HEAD in {:?}",
         ctx.case
@@ -686,7 +686,7 @@ fn verify_head(ctx: &CheckContext<'_>) -> Result<(), TestCaseError> {
     match &ctx.expected.head {
         Head::Attached(name) | Head::Unborn(name) => {
             prop_assert_eq!(
-                head_disk(ctx.sor),
+                head_disk(ctx.ord),
                 format!("ref: {}", String::from_utf8_lossy(name)),
                 "HEAD link in {:?}",
                 ctx.case
@@ -862,7 +862,7 @@ fn run_case(template: &Template, case: &CaseInput) -> Result<(), TestCaseError> 
     run_race(&prepared, template, case)?;
     let observed = observe_after(&prepared, case)?;
     let ctx = CheckContext {
-        sor: &prepared.sor,
+        ord: &prepared.ord,
         case,
         hashes: &prepared.hashes,
         expected: &prepared.expected,
@@ -870,7 +870,7 @@ fn run_case(template: &Template, case: &CaseInput) -> Result<(), TestCaseError> 
     };
     verify_refs(&ctx)?;
     verify_head(&ctx)?;
-    let state = load_repository_state(&prepared.sor, case)?;
+    let state = load_repository_state(&prepared.ord, case)?;
     verify_repository(&ctx, &state)
 }
 
@@ -944,13 +944,13 @@ fn drift_never_loses_a_commit_shard_7() {
 
 fn run_shim_update(race: &RaceGit, input: RaceEnv<'_>) -> Output {
     let mut command = Command::new(&race.exe);
-    command.current_dir(input.sor.work()).args([
+    command.current_dir(input.ord.work()).args([
         "update-ref",
         "refs/heads/test",
         input.hashes.base.as_str(),
     ]);
     race.configure(&mut command, input);
-    isolate_git(&mut command, input.sor);
+    isolate_git(&mut command, input.ord);
     command.output().unwrap()
 }
 
@@ -990,7 +990,7 @@ fn race_git_injects_once_across_update_ref_retries() {
     };
     let race = RaceGit::new(&sor, &shim);
     let input = RaceEnv {
-        sor: &sor,
+        ord: &sor,
         hashes: &hashes,
         case: &case,
     };

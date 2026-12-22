@@ -148,7 +148,7 @@ pub struct LocalProofArtifact {
 }
 
 impl LocalProofArtifact {
-    /// Returns the default .sor/proofs/<proof-id>.ocp publication path.
+    /// Returns the default .ord/proofs/<proof-id>.ocp publication path.
     pub fn target_path(&self) -> &StoragePath {
         &self.target_path
     }

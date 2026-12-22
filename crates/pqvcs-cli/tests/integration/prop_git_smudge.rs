@@ -769,7 +769,7 @@ fn copy_tree(source: &Path, target: &Path) {
 }
 
 fn copy_initialized_repo(template: &Path, sor: &Sor) {
-    let target = sor.work().join(".sor");
+    let target = sor.work().join(".ord");
     copy_tree(template, &target);
     fs::remove_file(target.join("git/config-cache")).unwrap();
     let exclude = sor.work().join(".git/info/exclude");
@@ -778,7 +778,7 @@ fn copy_initialized_repo(template: &Path, sor: &Sor) {
     if !lines.ends_with(b"\n") {
         lines.push(b'\n');
     }
-    lines.extend_from_slice(b"/.sor/\n");
+    lines.extend_from_slice(b"/.ord/\n");
     fs::write(exclude, lines).unwrap();
 }
 
@@ -861,7 +861,7 @@ fn import_writes_what_git_checkout_writes_shard(shard: usize) {
         &["init"],
         "initialize template repository",
     );
-    let template = template_repo.work().join(".sor");
+    let template = template_repo.work().join(".ord");
     common::run_property_shard(count, SMUDGE_SHARD_SEEDS[shard], case_input, |case| {
         run_case(case, &key_dir, &template)
     })

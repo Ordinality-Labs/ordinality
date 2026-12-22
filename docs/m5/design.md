@@ -251,8 +251,8 @@ Human output is short and actionable:
 
 ```text
 accepted change 7f2…
-  warrant: .sor/proofs/warrants/2c1….acw
-  proof:   .sor/proofs/7f2….ocp
+  warrant: .ord/proofs/warrants/2c1….acw
+  proof:   .ord/proofs/7f2….ocp
   durable: journal=184 objects=6
   publish: git refs/heads/feature/demo -> 91e…
 ```

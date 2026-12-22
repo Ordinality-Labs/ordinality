@@ -96,7 +96,7 @@ enum Command {
     Who(WhoArgs),
     /// Check the whole repository offline.
     Verify(VerifyArgs),
-    /// Inspect or update repository configuration in `.sor/config`.
+    /// Inspect or update repository configuration in `.ord/config`.
     #[command(subcommand)]
     Config(ConfigCommand),
     /// Inspect or verify a proof bundle.

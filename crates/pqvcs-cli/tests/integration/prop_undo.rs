@@ -216,7 +216,7 @@ fn collect_disk(dir: &Path, prefix: &[u8], out: &mut FileState) {
         let entry = entry.unwrap();
         let os_name = entry.file_name();
         let name = os_name.to_str().unwrap().as_bytes().to_vec();
-        if name == b".sor" || name == b".git" {
+        if name == b".ord" || name == b".git" {
             continue;
         }
         let path = join(prefix, &name);
@@ -254,7 +254,7 @@ fn flatten_tree(repo: &Repo, tree_id: &ObjectId, prefix: &[u8], out: &mut FileSt
 }
 
 fn object_inventory(root: &Path) -> BTreeMap<String, u64> {
-    let objects = root.join(".sor").join("objects");
+    let objects = root.join(".ord").join("objects");
     let mut out = BTreeMap::new();
     if objects.exists() {
         collect_objects(&objects, &objects, &mut out);

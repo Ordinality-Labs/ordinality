@@ -104,12 +104,12 @@ fn row(platform: ExperimentPlatform, ide: IdeKind, topology: ExperimentTopology)
             PathObservation {
                 actor: PathActor::IdeGitCommand,
                 access: PathAccess::Metadata,
-                path: b".sor".to_vec(),
+                path: b".ord".to_vec(),
             },
             PathObservation {
                 actor: PathActor::RemoteFetch,
                 access: PathAccess::Write,
-                path: b".sor/remotes/origin/cursor".to_vec(),
+                path: b".ord/remotes/origin/cursor".to_vec(),
             },
         ],
         local_operations: vec![LocalOperationObservation {
@@ -154,15 +154,15 @@ fn m4e2_complete_linux_windows_matrix_is_platform_separated() {
         .all(|row| matches!(row.status, MatrixRowStatus::Missing)));
 }
 
-// Feature: m4-server-core, Task 7.2: Windows .sor spelling/separators and restore op type match colocated client semantics
+// Feature: m4-server-core, Task 7.2: Windows .ord spelling/separators and restore op type match colocated client semantics
 #[test]
 fn m4e2_windows_path_semantics_and_restore_lane_boundary() {
     assert_eq!(
-        classify_repository_path(ExperimentPlatform::Windows, br"repo\.SOR\oplog"),
+        classify_repository_path(ExperimentPlatform::Windows, br"repo\.ORD\oplog"),
         RepositoryArea::OrdOperationLog
     );
     assert_eq!(
-        classify_repository_path(ExperimentPlatform::Linux, br"repo\.SOR\oplog"),
+        classify_repository_path(ExperimentPlatform::Linux, br"repo\.ORD\oplog"),
         RepositoryArea::WorkingTree
     );
     assert_eq!(

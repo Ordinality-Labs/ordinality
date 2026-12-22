@@ -183,7 +183,7 @@ fn commit_body(tree: &GitId, parents: &[GitId], message: &[u8]) -> Vec<u8> {
     body
 }
 
-/// Writes encoded object bytes into the store under `.sor` with a plain file
+/// Writes encoded object bytes into the store under `.ord` with a plain file
 /// write. The bytes are exactly what the durable production path persists;
 /// only the crash-durability syscalls are skipped.
 fn put_object(sor_dir: &Path, encoded: &[u8]) -> ObjectId {
@@ -349,7 +349,7 @@ fn import_records(
 
 /// What a built case needs for tampering and for independent positions.
 struct Built {
-    sor: Sor,
+    ord: Sor,
     root: PathBuf,
     tree_id: GitId,
     tree_object: ObjectId,
@@ -368,7 +368,7 @@ struct Built {
 
 impl Built {
     fn sor_dir(&self) -> PathBuf {
-        self.root.join(".sor")
+        self.root.join(".ord")
     }
 }
 
@@ -446,8 +446,8 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
     }
 
     // The repository skeleton, copied from the template made once per run.
-    copy_dir(template, &root.join(".sor"));
-    let sor_dir = root.join(".sor");
+    copy_dir(template, &root.join(".ord"));
+    let sor_dir = root.join(".ord");
 
     // Objects: the Git_Link, the shared submodule Tree, the revisions, the
     // view and the bridge records.
@@ -584,7 +584,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
     write_frames(&sor_dir.join("oplog"), &writer.bodies);
 
     Built {
-        sor,
+        ord: sor,
         root,
         tree_id,
         tree_object,
@@ -746,8 +746,8 @@ fn run_case(
     verify_at(&built.root).unwrap();
 
     // Tamper a copy; the original still verifies afterwards.
-    let copy_root = built.sor.dir().join("copy");
-    let copy_sor = copy_root.join(".sor");
+    let copy_root = built.ord.dir().join("copy");
+    let copy_sor = copy_root.join(".ord");
     copy_dir(&built.sor_dir(), &copy_sor);
     let (expected, needle) = tamper(case, &built, &copy_sor, key, repository);
 
@@ -780,14 +780,14 @@ fn run_case(
     Ok(())
 }
 
-/// A keypair and `.sor` skeleton made once per test binary: copies of it are
+/// A keypair and `.ord` skeleton made once per test binary: copies of it are
 /// byte-identical to what `Repo::init` and the first recorded Operation would
 /// persist, without repeating key generation or durable-write cost per shard.
 fn shared_fixture() -> &'static (KeyPair, TestDir, PathBuf, Vec<u8>) {
     static FIXTURE: LazyLock<(KeyPair, TestDir, PathBuf, Vec<u8>)> = LazyLock::new(|| {
         let key = KeyPair::generate(PROFILE).unwrap();
         let dir = TestDir::new("prop-git-verify-template");
-        let sor_dir = dir.path().join(".sor");
+        let sor_dir = dir.path().join(".ord");
         let repository = {
             let repo = Repo::init(dir.path(), ALG, PROFILE).unwrap();
             repo.config().repository.to_vec()

@@ -362,7 +362,7 @@ fn main() {
 }
 
 struct Template {
-    sor: Sor,
+    ord: Sor,
     commit_hex: String,
 }
 
@@ -379,14 +379,14 @@ fn copy_any(from: &Path, to: &Path) {
 
 fn instantiate(template: &Template, seed: u64) -> Sor {
     let sor = Sor::new(&format!("git-no-panic-case-{seed}"));
-    fixture::copy_dir(&template.sor.work().join(".sor"), &sor.work().join(".sor"));
-    fixture::copy_dir(&template.sor.work().join(".git"), &sor.work().join(".git"));
-    fixture::copy_dir(&template.sor.key_dir(), &sor.key_dir());
-    fixture::copy_dir(&template.sor.sign_key_dir(), &sor.sign_key_dir());
-    for entry in fs::read_dir(template.sor.work()).unwrap() {
+    fixture::copy_dir(&template.ord.work().join(".ord"), &sor.work().join(".ord"));
+    fixture::copy_dir(&template.ord.work().join(".git"), &sor.work().join(".git"));
+    fixture::copy_dir(&template.ord.key_dir(), &sor.key_dir());
+    fixture::copy_dir(&template.ord.sign_key_dir(), &sor.sign_key_dir());
+    for entry in fs::read_dir(template.ord.work()).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name();
-        if name == ".sor" || name == ".git" {
+        if name == ".ord" || name == ".git" {
             continue;
         }
         copy_any(&entry.path(), &sor.work().join(name));
@@ -410,7 +410,7 @@ fn write_loose_ref(sor: &Sor, hex: &str) {
 
 fn sync_objects(root: &Path) -> Vec<(ObjectId, Vec<u8>, Vec<ObjectId>)> {
     let repo = Repo::open(root, LockMode::Read).unwrap();
-    let prefix = OpLogFile::scan_read_only_prefix(root.join(".sor/oplog")).unwrap();
+    let prefix = OpLogFile::scan_read_only_prefix(root.join(".ord/oplog")).unwrap();
     let mut out = Vec::new();
     for stored in prefix.records() {
         let op = stored
@@ -448,7 +448,10 @@ impl Template {
             !sync_objects(&sor.work()).is_empty(),
             "template did not record a Git import or export"
         );
-        Self { sor, commit_hex }
+        Self {
+            ord: sor,
+            commit_hex,
+        }
     }
 }
 
@@ -617,9 +620,9 @@ fn target_attributes(seed: u64, template: &Template) {
 fn target_export_pending(seed: u64, template: &Template) {
     let sor = instantiate(template, seed);
     let input = input_for(seed, &valid_export_marker());
-    write_file(&sor.work().join(".sor/git/export-pending"), &input);
+    write_file(&sor.work().join(".ord/git/export-pending"), &input);
     let output = sor_output(&sor, &["status"]);
-    check_process(seed, ".sor/git/export-pending", &input, &output);
+    check_process(seed, ".ord/git/export-pending", &input, &output);
 }
 
 fn git_write_object(sor: &Sor, kind: &str, body: &[u8]) -> String {
@@ -803,7 +806,7 @@ fn run_git_no_panic_shard(shard: usize) {
         return;
     }
     let template = Template::build();
-    let helper = compile_fake_git(&template.sor);
+    let helper = compile_fake_git(&template.ord);
     let seeds: Vec<u64> = range.collect();
     let worker_count = crate::common::workers().min(seeds.len()).max(1);
     thread::scope(|scope| {

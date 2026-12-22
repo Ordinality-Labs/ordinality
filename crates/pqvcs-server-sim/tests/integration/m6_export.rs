@@ -231,7 +231,7 @@ pub(crate) fn archive_objects_for_proof(
     for object_id in &roots {
         let hex = hex_bytes(object_id);
         let store_path = work
-            .join(".sor/objects/sha384")
+            .join(".ord/objects/sha384")
             .join(&hex[..2])
             .join(&hex[2..]);
         let bytes = fs::read(&store_path).unwrap_or_else(|error| {

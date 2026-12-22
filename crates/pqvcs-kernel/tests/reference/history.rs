@@ -311,7 +311,7 @@ pub fn render_change_id(id: &[u8]) -> String {
 /// Invalid: empty; longer than 255 bytes; `.` or `..`; containing `/` or a
 /// zero byte; or, after removing trailing spaces and periods and folding each
 /// character to its Unicode simple uppercase (ASCII uppercase for a name that
-/// isn't valid UTF-8), equal to `.SOR` or `.GIT`, or to `SOR~` or `GIT~`
+/// isn't valid UTF-8), equal to `.ORD` or `.GIT`, or to `ORD~` or `GIT~`
 /// followed by one or more digits.
 pub fn name_is_valid(name: &[u8]) -> bool {
     if name.is_empty() || name.len() > 255 || name == b"." || name == b".." {
@@ -338,10 +338,10 @@ pub fn name_is_valid(name: &[u8]) -> bool {
         }
         Err(_) => stripped.iter().map(u8::to_ascii_uppercase).collect(),
     };
-    if folded == b".SOR" || folded == b".GIT" {
+    if folded == b".ORD" || folded == b".GIT" {
         return false;
     }
-    for stem in [&b"SOR~"[..], b"GIT~"] {
+    for stem in [&b"ORD~"[..], b"GIT~"] {
         if folded.len() > stem.len()
             && folded.starts_with(stem)
             && folded[stem.len()..].iter().all(|b| b.is_ascii_digit())

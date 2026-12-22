@@ -60,7 +60,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         None => ctx.repo_dir().to_path_buf(),
     };
     prepare_target_dir(&root)?;
-    let target = root.join(".sor");
+    let target = root.join(".ord");
     if exists(&target)? {
         return Err(CliError::RepositoryExists(target));
     }
@@ -77,7 +77,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
             return Err(error);
         }
     };
-    let staged_repo = staging.join(".sor");
+    let staged_repo = staging.join(".ord");
     if let Err(error) = validate_repo_owner(&staged_repo) {
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
@@ -124,8 +124,8 @@ fn prepare_target_dir(root: &Path) -> Result<(), CliError> {
     }
 }
 
-/// Builds the complete `.sor` inside a temporary root. `Repo::init` owns the
-/// empty-layout dance; closing it here lets the finished `.sor` be renamed to
+/// Builds the complete `.ord` inside a temporary root. `Repo::init` owns the
+/// empty-layout dance; closing it here lets the finished `.ord` be renamed to
 /// the real root as one atomic directory entry.
 fn build_repository(
     staging_root: &Path,
@@ -198,7 +198,7 @@ fn colocate_after_init(repo: &Repo) -> Result<(), CliError> {
 fn make_staging_dir(root: &Path) -> Result<PathBuf, CliError> {
     for _ in 0..16 {
         let random = ChangeId::random()?;
-        let path = root.join(format!(".sor-init-{}", hex::encode(random.0)));
+        let path = root.join(format!(".ord-init-{}", hex::encode(random.0)));
         match fs::create_dir(&path) {
             Ok(()) => return Ok(path),
             Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}

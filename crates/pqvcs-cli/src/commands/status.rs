@@ -339,7 +339,7 @@ fn observe_git(repo: &Repo) -> Result<Option<GitObservation>, CliError> {
     }))
 }
 
-/// Whether `.sor/git/export-pending` records a pending Git index update.
+/// Whether `.ord/git/export-pending` records a pending Git index update.
 fn pending_index_update(repo: &Repo) -> Result<bool, CliError> {
     let path = repo.dir().join("git").join("export-pending");
     match read_bounded(&path, MAX_EXPORT_MARKER_BYTES) {
@@ -348,10 +348,10 @@ fn pending_index_update(repo: &Repo) -> Result<bool, CliError> {
             .any(|line| line == b"index = pending")),
         Ok(BoundedFile::NotFound) => Ok(false),
         Ok(BoundedFile::NotRegular) => Err(CliError::GitData(
-            ".sor/git/export-pending is not a regular file",
+            ".ord/git/export-pending is not a regular file",
         )),
         Ok(BoundedFile::TooLarge) => Err(CliError::GitData(
-            ".sor/git/export-pending exceeds size limit",
+            ".ord/git/export-pending exceeds size limit",
         )),
         Err(source) => Err(CliError::Io { path, source }),
     }
@@ -468,7 +468,7 @@ fn parked_git_ref(name: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::new();
-    out.extend_from_slice(b"refs/sor/parked/");
+    out.extend_from_slice(b"refs/ord/parked/");
     out.extend_from_slice(branch);
     out.push(b'/');
     out.extend_from_slice(number);
@@ -814,7 +814,7 @@ mod tests {
         let branch = b"refs/heads/fe\x1bature".to_vec();
         let mut refs = BTreeMap::new();
         refs.insert(branch.clone(), id.clone());
-        let parked_ref = b"refs/sor/parked/main/1".to_vec();
+        let parked_ref = b"refs/ord/parked/main/1".to_vec();
         refs.insert(parked_ref.clone(), id.clone());
         let revision = ObjectId::of_encoded(f.repo.config().hash, b"revision");
         let view = View::new(
@@ -838,7 +838,7 @@ mod tests {
         assert!(out.contains("  branch: fe\\x1bature\n"), "{out}");
         assert!(out.contains("  HEAD: abababababab\n"), "{out}");
         assert!(
-            out.contains("  parked branch parked:main:1: refs/sor/parked/main/1 abababababab\n"),
+            out.contains("  parked branch parked:main:1: refs/ord/parked/main/1 abababababab\n"),
             "{out}"
         );
         assert!(out.contains("  index update: pending"), "{out}");

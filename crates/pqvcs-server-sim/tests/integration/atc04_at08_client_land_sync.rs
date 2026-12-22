@@ -184,10 +184,10 @@ fn install_pins(sim: &mut SimFs, paths: &ClientRemotePaths, pins: &EnrollmentPin
 
 fn paths() -> ClientRemotePaths {
     ClientRemotePaths::new(
-        StoragePath::parse(b".sor/remotes/origin/pins").expect("pins"),
-        StoragePath::parse(b".sor/remotes/origin/land-outbox").expect("outbox"),
-        StoragePath::parse(b".sor/remotes/origin/cursor").expect("cursor"),
-        StoragePath::parse(b".sor/remotes/origin/objects").expect("objects"),
+        StoragePath::parse(b".ord/remotes/origin/pins").expect("pins"),
+        StoragePath::parse(b".ord/remotes/origin/land-outbox").expect("outbox"),
+        StoragePath::parse(b".ord/remotes/origin/cursor").expect("cursor"),
+        StoragePath::parse(b".ord/remotes/origin/objects").expect("objects"),
     )
     .expect("paths")
 }
@@ -308,7 +308,7 @@ fn at08_fetch_flushes_and_rereads_objects_before_remote_cursor_without_localop()
     assert!(!report.moves_local_main);
     assert!(sim.dir_was_synced(paths.objects()));
     let object_parent =
-        StoragePath::parse(b".sor/remotes/origin/objects/sha384").expect("object parent");
+        StoragePath::parse(b".ord/remotes/origin/objects/sha384").expect("object parent");
     assert!(sim.dir_was_synced(&object_parent));
     assert!(sim.dir_was_synced(&paths.cursor().parent()));
 
@@ -339,7 +339,7 @@ fn atc04_fetch_cursor_rollback_and_existing_object_mutation_fail_before_cursor_s
 
     let object_path = StoragePath::parse(
         &[
-            b".sor/remotes/origin/objects/sha384/".to_vec(),
+            b".ord/remotes/origin/objects/sha384/".to_vec(),
             hex(&content_id(&bytes).digest),
         ]
         .concat(),

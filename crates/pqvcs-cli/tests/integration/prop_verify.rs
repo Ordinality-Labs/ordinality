@@ -317,7 +317,7 @@ fn run_case(case: &Case) {
     // The links, read independently from the log: first output to next
     // first input, and each record's previous hash is its predecessor's
     // payload hash (the zero hash first), never covering the signature.
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let bodies = frames(&oplog);
     assert_eq!(bodies.len(), n);
     let decoded: Vec<_> = bodies.iter().map(|b| decode(b)).collect();
@@ -339,7 +339,7 @@ fn run_case(case: &Case) {
     // the entire log for each variant and restoring each other file after use.
     let to = dir.path().join("tampered");
     copy_dir(&root, &to);
-    let log = to.join(".sor/oplog");
+    let log = to.join(".ord/oplog");
 
     // 1. One changed byte in one Operation's payload.
     {
@@ -425,7 +425,7 @@ fn run_case(case: &Case) {
         ids.sort_by_key(|id| id.render());
         let id = (*p.object.get(&ids)).clone();
         let expected = first_reach[&id] as u64;
-        let store = FsStore::new(to.join(".sor"), hash);
+        let store = FsStore::new(to.join(".ord"), hash);
         let path = store.object_path(&id);
         if p.object_remove {
             std::fs::remove_file(&path).unwrap();
@@ -441,7 +441,7 @@ fn run_case(case: &Case) {
             "object {}",
             id.render()
         );
-        let original = FsStore::new(root.join(".sor"), hash);
+        let original = FsStore::new(root.join(".ord"), hash);
         std::fs::copy(original.object_path(&id), &path).unwrap();
     }
 

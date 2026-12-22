@@ -156,7 +156,7 @@ fn object_path(sor: &Sor, id: &ObjectId) -> PathBuf {
     let hex = hex::encode(id.digest());
     let (shard, rest) = hex.split_at(2);
     sor.work()
-        .join(".sor")
+        .join(".ord")
         .join("objects")
         .join(id.alg().name())
         .join(shard)
@@ -378,7 +378,7 @@ fn undo_op_refuses_a_prefix_matching_two_operations() {
     write_work(&sor, "a.txt", b"one");
     let first = snapshot(&sor);
 
-    let log_path = sor.work().join(".sor/oplog");
+    let log_path = sor.work().join(".ord/oplog");
     let (mut log, _) = OpLogFile::open(&log_path).unwrap();
     let duplicate = log.records().last().unwrap().clone();
     log.append(&duplicate).unwrap();
@@ -562,7 +562,7 @@ fn undo_dry_run_previews_latest_and_op_without_mutating_oplog_or_working_copy() 
     init_repo(&sor);
 
     // Fresh repo: dry-run reports nothing to undo without touching oplog.
-    let oplog_path = sor.work().join(".sor/oplog");
+    let oplog_path = sor.work().join(".ord/oplog");
     let fresh_oplog = fs::read(&oplog_path).unwrap();
     let empty = sor.run(["undo", "--dry-run"]);
     assert_eq!(empty.status.code(), Some(1));
@@ -652,7 +652,7 @@ struct SorStoreSnapshot {
 }
 
 fn sor_store_snapshot(sor: &Sor) -> SorStoreSnapshot {
-    let sor_dir = sor.work().join(".sor");
+    let sor_dir = sor.work().join(".ord");
     let oplog = fs::read(sor_dir.join("oplog")).unwrap();
     let wc_state = fs::read(sor_dir.join("wc-state")).ok();
     let mut objects = std::collections::BTreeMap::new();
@@ -815,7 +815,7 @@ fn undo_dry_run_refuses_active_git_operation_unless_forced() {
         assert_eq!(sor_store_snapshot(&sor), state_before);
     }
 
-    // Passing --force bypasses the refusal and previews without mutating .sor/.
+    // Passing --force bypasses the refusal and previews without mutating .ord/.
     let forced = run_isolated(&["undo", "--dry-run", "--force"]);
     assert_eq!(
         forced.status.code(),
@@ -851,8 +851,8 @@ fn undo_dry_run_warns_on_pending_markers_and_colocated_git_drift() {
     assert!(commit.status.success(), "{commit:?}");
 
     // Also plant pending checkout and export markers to verify read-only warnings.
-    fs::write(sor.work().join(".sor/checkout-pending"), b"pending\n").unwrap();
-    fs::write(sor.work().join(".sor/git/export-pending"), b"pending\n").unwrap();
+    fs::write(sor.work().join(".ord/checkout-pending"), b"pending\n").unwrap();
+    fs::write(sor.work().join(".ord/git/export-pending"), b"pending\n").unwrap();
 
     let state_before = sor_store_snapshot(&sor);
     let dry = run_isolated(&["undo", "--dry-run"]);

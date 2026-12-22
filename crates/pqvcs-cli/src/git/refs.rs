@@ -145,7 +145,7 @@ fn valid_head_ref_name(name: &[u8]) -> bool {
 }
 
 fn is_parked_ref_name(name: &[u8]) -> bool {
-    let Some(parked) = name.strip_prefix(b"refs/sor/parked/") else {
+    let Some(parked) = name.strip_prefix(b"refs/ord/parked/") else {
         return false;
     };
     match parked.iter().rposition(|&b| b == b'/') {
@@ -353,8 +353,8 @@ fn scan_loose_refs(
     if scan_loose_dir(&heads, b"refs/heads", format, refs, budget)? {
         return Ok(true);
     }
-    let parked = git_dir.join("refs").join("sor").join("parked");
-    scan_loose_dir(&parked, b"refs/sor/parked", format, refs, budget)
+    let parked = git_dir.join("refs").join("ord").join("parked");
+    scan_loose_dir(&parked, b"refs/ord/parked", format, refs, budget)
 }
 
 fn parse_files_head(
@@ -605,7 +605,7 @@ fn read_state_fallback(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<Git
     let format = OsStr::new("--format=%(refname) %(objectname)");
     let end_of_options = OsStr::new("--");
     let heads = OsStr::new("refs/heads");
-    let parked = OsStr::new("refs/sor/parked");
+    let parked = OsStr::new("refs/ord/parked");
     let out = git.run(&[command, format, end_of_options, heads, parked], &[])?;
     let refs = parse_for_each_ref(&out, cfg.object_format)?;
     let head = read_head_fallback(git_dir, cfg, git, &refs)?;
@@ -1306,9 +1306,9 @@ mod tests {
         git_ok(&scratch, &["branch", "topic", &first_hex]);
         git_ok(
             &scratch,
-            &["update-ref", "refs/sor/parked/topic/1", &first_hex],
+            &["update-ref", "refs/ord/parked/topic/1", &first_hex],
         );
-        git_ok(&scratch, &["update-ref", "refs/sor/other", &first_hex]);
+        git_ok(&scratch, &["update-ref", "refs/ord/other", &first_hex]);
         git_ok(&scratch, &["pack-refs", "--all"]);
         assert!(
             !scratch.git_dir().join("refs/heads/topic").exists(),
@@ -1323,10 +1323,10 @@ mod tests {
             "the loose value must override the packed value"
         );
         assert_eq!(
-            ref_get(&state.refs, b"refs/sor/parked/topic/1"),
+            ref_get(&state.refs, b"refs/ord/parked/topic/1"),
             Some(&first)
         );
-        assert_eq!(ref_get(&state.refs, b"refs/sor/other"), None);
+        assert_eq!(ref_get(&state.refs, b"refs/ord/other"), None);
         assert_eq!(state.head, HeadState::Attached(b"refs/heads/main".to_vec()));
     }
 
@@ -1342,11 +1342,11 @@ mod tests {
     fn unmanaged_refs_sor_parked_file_is_ignored() {
         let scratch = init_scratch("sor-parked-file");
         let id = commit_file(&scratch, "x", "x");
-        let sor = scratch.git_dir().join("refs").join("sor");
+        let sor = scratch.git_dir().join("refs").join("ord");
         fs::create_dir_all(&sor).unwrap();
         fs::write(sor.join("parked"), hex::encode(id.bytes())).unwrap();
         let state = files_state(&scratch);
-        assert!(ref_get(&state.refs, b"refs/sor/parked").is_none());
+        assert!(ref_get(&state.refs, b"refs/ord/parked").is_none());
         assert_eq!(ref_get(&state.refs, b"refs/heads/main"), Some(&id));
     }
 
@@ -1419,7 +1419,7 @@ mod tests {
             b"refs/heads/foo]bar",
             b"refs/heads/foo{bar",
             b"refs/heads/foo@bar",
-            b"refs/sor/parked/main/1",
+            b"refs/ord/parked/main/1",
         ] {
             assert!(valid_ref_name(name), "valid: {}", escape_bytes(name));
         }
@@ -1869,7 +1869,7 @@ commit: ok
         let first_hex = hex::encode(first.bytes());
         git_ok(
             &scratch,
-            &["update-ref", "refs/sor/parked/main/1", &first_hex],
+            &["update-ref", "refs/ord/parked/main/1", &first_hex],
         );
         let Some(git) = find_git(&scratch) else {
             return;
@@ -1879,7 +1879,7 @@ commit: ok
         assert_eq!(state.head, HeadState::Attached(b"refs/heads/main".to_vec()));
         assert_eq!(ref_get(&state.refs, b"refs/heads/main"), Some(&first));
         assert_eq!(
-            ref_get(&state.refs, b"refs/sor/parked/main/1"),
+            ref_get(&state.refs, b"refs/ord/parked/main/1"),
             Some(&first)
         );
     }
