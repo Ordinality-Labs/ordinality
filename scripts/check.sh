@@ -380,6 +380,7 @@ if [[ -n "$ci_static" ]]; then
     step "M8 lab harness unit tests" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
     step "artifact JSON Schema validation" "$python" -m unittest scripts/test_artifact_schemas.py
     step "parallel rustfmt helper unit tests" "$python" -m unittest scripts/test_check_fmt.py
+    step "documentation honesty check" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
     step_tests "cargo test (hosted-client)" cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
     step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
     run_onramp_action_tests
@@ -588,6 +589,7 @@ step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest 
 step "M8 lab harness unit tests" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
 step "artifact JSON Schema validation" "$python" -m unittest scripts/test_artifact_schemas.py
 step "parallel rustfmt helper unit tests" "$python" -m unittest scripts/test_check_fmt.py
+step "documentation honesty check" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
 run_onramp_action_tests
 step "cargo deny check" run_cargo_deny
