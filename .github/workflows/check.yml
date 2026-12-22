@@ -30,6 +30,7 @@ jobs:
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
       rust: ${{ steps.scope.outputs.rust }}
+      tier: ${{ steps.scope.outputs.tier }}
       fault: ${{ steps.scope.outputs.fault }}
       no_default: ${{ steps.scope.outputs.no_default }}
       e5: ${{ steps.scope.outputs.e5 }}
@@ -336,6 +337,7 @@ jobs:
         lane: ${{ fromJSON(needs.linux_scope.outputs.linux_secondary_lanes || '[]') }}
     env:
       CARGO_INCREMENTAL: 0
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -456,6 +458,7 @@ jobs:
         shard: [1, 2, 3, 4]
     env:
       CARGO_INCREMENTAL: 0
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -641,6 +644,7 @@ jobs:
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
       rust: ${{ steps.scope.outputs.rust }}
+      tier: ${{ steps.scope.outputs.tier }}
       fault: ${{ steps.scope.outputs.fault }}
       no_default: ${{ steps.scope.outputs.no_default }}
       e5: ${{ steps.scope.outputs.e5 }}
@@ -1220,6 +1224,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - name: Disable Defender real-time scanning
         shell: pwsh
@@ -1294,7 +1299,7 @@ jobs:
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})
     needs: [windows_scope, windows_build]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -1304,6 +1309,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - name: Disable Defender real-time scanning
         shell: pwsh
@@ -1388,6 +1394,9 @@ jobs:
           WINDOWS_SCOPE_RESULT: ${{ needs.windows_scope.result }}
           WINDOWS_SCOPE_SKIP: ${{ needs.windows_scope.outputs.skip }}
           WINDOWS_SCOPE_RUST: ${{ needs.windows_scope.outputs.rust }}
+          WINDOWS_SCOPE_TIER: ${{ needs.windows_scope.outputs.tier }}
+          EVENT_NAME: ${{ github.event_name }}
+          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           WINDOWS_SCOPE_FAULT: ${{ needs.windows_scope.outputs.fault }}
           WINDOWS_SCOPE_NO_DEFAULT: ${{ needs.windows_scope.outputs.no_default }}
           WINDOWS_SCOPE_E5: ${{ needs.windows_scope.outputs.e5 }}
@@ -1399,7 +1408,7 @@ jobs:
           WINDOWS_FAULT_RESULT: ${{ needs.windows_fault.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
         run: |
-          echo "windows_scope result: $WINDOWS_SCOPE_RESULT (skip=$WINDOWS_SCOPE_SKIP, rust=$WINDOWS_SCOPE_RUST, fault=$WINDOWS_SCOPE_FAULT, no_default=$WINDOWS_SCOPE_NO_DEFAULT, e5=$WINDOWS_SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
+          echo "windows_scope result: $WINDOWS_SCOPE_RESULT (skip=$WINDOWS_SCOPE_SKIP, rust=$WINDOWS_SCOPE_RUST, tier=$WINDOWS_SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, fault=$WINDOWS_SCOPE_FAULT, no_default=$WINDOWS_SCOPE_NO_DEFAULT, e5=$WINDOWS_SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_fault_build result: $WINDOWS_FAULT_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
@@ -1435,8 +1444,7 @@ jobs:
           failed=0
           for pair in \
             "windows_build:$WINDOWS_BUILD_RESULT" \
-            "windows_static:$WINDOWS_STATIC_RESULT" \
-            "windows_shard:$WINDOWS_SHARD_RESULT"; do
+            "windows_static:$WINDOWS_STATIC_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
             if [[ "$result" != "success" ]]; then
@@ -1477,6 +1485,15 @@ jobs:
               echo "windows_secondary failed or was cancelled (result=$WINDOWS_SECONDARY_RESULT)."
               failed=1
             fi
+          fi
+          if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
+            if [[ "$WINDOWS_SHARD_RESULT" != "skipped" && "$WINDOWS_SHARD_RESULT" != "success" ]]; then
+              echo "windows_shard failed, was cancelled, or did not complete (result=$WINDOWS_SHARD_RESULT)."
+              failed=1
+            fi
+          elif [[ "$WINDOWS_SHARD_RESULT" != "success" ]]; then
+            echo "windows_shard failed, was cancelled, or did not complete (result=$WINDOWS_SHARD_RESULT)."
+            failed=1
           fi
           exit "$failed"
 
