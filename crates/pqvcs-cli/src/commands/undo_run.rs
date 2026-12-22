@@ -751,7 +751,11 @@ fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
         time: SystemClock.now(),
     };
     let revision = repo.store().put(&revision_change.encode()?)?;
-    let view = View::new(revision.clone(), prepared.current_view.branches().to_vec())?;
+    let view = View::new_with_tags(
+        revision.clone(),
+        prepared.current_view.branches().to_vec(),
+        prepared.current_view.tags().to_vec(),
+    )?;
     Ok(Target {
         tree,
         revision,
