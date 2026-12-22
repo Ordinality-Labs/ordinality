@@ -1,5 +1,10 @@
 # Ordinality
 
+[![CI check](https://github.com/danielrwhitaker/ordinality/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/danielrwhitaker/ordinality/actions/workflows/check.yml)
+[![CodeQL](https://github.com/danielrwhitaker/ordinality/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/danielrwhitaker/ordinality/actions/workflows/codeql.yml)
+[![Reproducible build](https://github.com/danielrwhitaker/ordinality/actions/workflows/repro.yml/badge.svg?branch=main)](https://github.com/danielrwhitaker/ordinality/actions/workflows/repro.yml)
+[![License: Apache-2.0](.github/badges/license-apache-2.0.svg)](LICENSE)
+
 > **Early developer preview.** Ordinality is local-first preview software under
 > active development—no server, no daemon, and no production hosted service.
 > This is a source-only preview for building, inspecting, and evaluating the
@@ -140,11 +145,31 @@ history editing, agent attribution, portable proofs, and Git colocation.
   timestamp, revocation mechanism, or completeness proof.
 - The default composite profile is not represented as CNSA 2.0 compliant, and
   no FIPS-validated build or cryptographic certification is offered.
-- macOS is not a supported platform for the local CLI in this preview. Linux
-  and Windows-specific behavior is implemented, but this remains preview
-  software.
+- macOS is not a supported platform for native local CLI builds in this
+  preview. Linux and Windows-specific behavior is implemented, and macOS
+  evaluators can run the Linux CLI inside the evaluation container below, but
+  this remains preview software.
 - No binaries, release tags, packages, Marketplace listings, or production
   migration path are published as part of this source snapshot.
+
+## Evaluate in a container
+
+If you want to evaluate `ord` and `pqvcs-sign` on macOS, Linux, or Windows
+without installing Rust 1.100.1 or MSVC Build Tools locally, build and run the
+Linux evaluation container from the repository root. Native macOS CLI builds
+remain unsupported; macOS evaluation runs inside this Linux container.
+
+```console
+docker build -t ordinality-eval .
+docker run --rm ordinality-eval ord version --json
+docker run --rm -it ordinality-eval
+```
+
+The container builds `pqvcs-cli` and `pqvcs-sign` with the pinned Rust 1.100.1
+toolchain and includes `ord`, `ordinality`, `pqvcs-sign`, `git`, `bash`, and
+`python3` ready for the disposable-repository quickstart. VS Code Dev
+Containers and GitHub Codespaces users can also open the repository directly
+using `.devcontainer/devcontainer.json`.
 
 ## Build from source
 
@@ -153,10 +178,13 @@ Prerequisites:
 - A Rust toolchain managed by [rustup](https://rustup.rs/). The repository
   pins Rust 1.100.1 in `rust-toolchain.toml` and rustup uses that pin.
 - Git 2.34 or newer for Git colocation.
+- Python 3 (`python3`) for the Linux quickstart JSON parsing and validation
+  checks.
 - On Linux, Bash for the validation scripts.
 - On native Windows, Visual Studio 2022 Build Tools with the **Desktop
   development with C++** workload, including the MSVC x64 compiler and linker,
-  plus PowerShell 7 (`pwsh`) for `scripts/check.ps1`.
+  plus PowerShell 7 (`pwsh`) for `scripts/install-ord.ps1` and
+  `scripts/check.ps1`.
 - `cargo-deny` for the complete validation script. `cargo-nextest` is used
   when installed; the scripts fall back to `cargo test` when it is absent.
 
@@ -177,20 +205,29 @@ target\release\pqvcs-sign.exe   # Windows
 ```
 
 `ord` is a short name that may already be used by unrelated software. Invoke
-the freshly built binary by path, or use the collision-aware installer on a
-POSIX system. The installer never overwrites or shadows an unrelated `ord`; it
-can install only the explicit `ordinality` invocation name:
+the freshly built binary by path, or use the collision-aware installer. The
+installer never overwrites or shadows an unrelated `ord`; it can install only
+the explicit `ordinality` invocation name:
+
+On Linux / POSIX:
 
 ```console
 scripts/install-ord.sh --alias-only
 ordinality version --json
 ```
 
-`scripts/install-ord.sh` is POSIX-only. On native Windows, evaluate or install
-the tools by invoking `target\release\ord.exe` and
-`target\release\pqvcs-sign.exe` directly, or by copying those executables into
-a directory on your `PATH`. If an unrelated `ord` already resolves first on
-`PATH`, do not replace it; use the exact binary path instead.
+On native Windows (PowerShell 7):
+
+```powershell
+pwsh scripts/install-ord.ps1 -AliasOnly
+ordinality version --json
+```
+
+`scripts/install-ord.ps1` installs into `%LOCALAPPDATA%\Ordinality\bin` by
+default (override with `-Prefix DIR`), supports `-Bin PATH` and `-Upgrade`,
+verifies binary identity through `ord version --json`, and refuses to overwrite
+or shadow an unrelated `ord` on `PATH`. If `%LOCALAPPDATA%\Ordinality\bin` is
+not yet on your `PATH`, add it or invoke the installed binary by its full path.
 
 Run the complete local validation suite on Linux with:
 
@@ -221,6 +258,32 @@ pwsh scripts/install-hooks.ps1  # Windows
 ```
 
 ## Disposable-repository quickstart
+
+### Five-minute agent-proof demo
+
+After building `ord` with `cargo build --locked --release -p pqvcs-cli -p pqvcs-sign`,
+run the automated five-minute Ordinality Proof demo in one command (requires
+Python 3):
+
+```bash
+# Linux
+bash scripts/m5-demo-contract.sh
+```
+
+```powershell
+# Native Windows PowerShell
+pwsh scripts/m5-demo-contract.ps1
+```
+
+The runner automatically detects `target/release/ord` (or `target\release\ord.exe`
+on Windows) and falls back to `target/debug/ord` when no release build is present;
+pass `--ord <path>` or set `ORD_BIN` to override the binary. It runs entirely
+locally in a temporary Git-colocated repository with disposable software keys,
+draft file formats, and no server or daemon—exercising an in-scope agent change
+with a portable proof receipt, an out-of-scope refusal (`ERR_ACW_SCOPE`) with
+zero durable or Git mutations, and offline copied-bundle verification. See
+[`docs/m5/demand-test-kit.md`](docs/m5/demand-test-kit.md) for the presenter
+walkthrough and archive options.
 
 ### Linux shell
 
@@ -261,7 +324,7 @@ git commit -q -m "git-side edit"
 
 # Sign and verify a release-like file with a disposable key.
 printf 'release bytes\n' > artifact.txt
-KEY_ID="$("$PQSIGN" keygen --out preview-key --json | jq -r '.data.key_id')"
+KEY_ID="$("$PQSIGN" keygen --out preview-key --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["key_id"])')"
 "$PQSIGN" sign --key-file preview-key --tag v0.0-preview artifact.txt
 "$PQSIGN" verify artifact.txt --key "$KEY_ID" --tag v0.0-preview
 
@@ -326,9 +389,8 @@ Remove-Item Env:PQVCS_KEY_DIR
 
 For installation-independent evaluation, prefer invoking binaries by their
 full build paths as shown. If another `ord` exists on `PATH`, do not replace
-it; use `ordinality` or the exact binary path. On native Windows, copying the
-executables into a `PATH` directory is the simple install path; the POSIX
-installer script does not apply.
+it; use `ordinality` (via `scripts/install-ord.sh --alias-only` on POSIX or
+`pwsh scripts/install-ord.ps1 -AliasOnly` on Windows) or the exact binary path.
 
 ## Technical architecture
 
@@ -364,6 +426,10 @@ resulting history offline against byte-exact golden vectors.
 
 ## Technical documentation
 
+Browse the [documentation hub](docs/README.md) for a topic-indexed guide to all
+user documentation, draft format specifications, and archived engineering
+directories, or jump directly to a guide below:
+
 - [Five-minute proof demo and demand-test kit](docs/m5/demand-test-kit.md)
 - [Local CLI user guide](docs/m2/README.md)
 - [Git colocation user guide](docs/m3/README.md)
@@ -394,6 +460,9 @@ published test keys only; never use them for real signatures.
 
 Ordinality is licensed under the Apache License, Version 2.0; see
 [LICENSE](LICENSE). Third-party package notices are in [NOTICE](NOTICE).
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local build prerequisites,
+validation checks, and pull request guidelines.
 
 Report vulnerabilities privately through the instructions in
 [SECURITY.md](SECURITY.md). Do not open public issues, discussions, or pull
