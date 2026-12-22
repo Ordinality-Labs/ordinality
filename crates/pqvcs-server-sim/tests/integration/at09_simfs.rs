@@ -380,3 +380,183 @@ fn at09_positive_list_prefix_is_sorted_bounded_and_crash_counted() {
     assert_eq!(runs[0].plan(), CrashPlan::before(1));
     assert_eq!(runs[1].plan(), CrashPlan::after(1));
 }
+
+#[test]
+fn at09_positive_enumerate_crash_plans_matches_run_crash_plan_with_faults_and_overrides() {
+    use pqvcs_server_core::PhysicalDisposalFs;
+
+    let fault = StorageFailure::Backend(BackendError::with_detail(
+        BackendErrorKind::Unavailable,
+        "at09 equivalence fault",
+    ));
+    let delayed_fault = StorageFailure::Backend(BackendError::with_detail(
+        BackendErrorKind::Unavailable,
+        "at09 delayed equivalence fault",
+    ));
+
+    let workload = |fs: &mut SimFs| {
+        let dir = path("objects");
+        let a = path("objects/a");
+        let b = path("objects/b");
+
+        fs.create_exclusive(&a, b"alpha-payload").expect("create a");
+        assert!(fs.override_data_durable(&a, false));
+        fs.sync_dir(&dir).expect("sync a with unsynced data");
+
+        let mut buf = [0u8; 5];
+        assert_eq!(fs.read_at(&a, 0, &mut buf).expect("read a"), 5);
+
+        let receipt = fs
+            .publish(&b, b"beta-v1", PublishMode::NoReplace)
+            .expect("publish b");
+        assert_eq!(receipt.generation, 0);
+
+        // Second publish hits the injected `inject_failure_after` fault.
+        assert_eq!(
+            fs.publish(
+                &b,
+                b"beta-v2",
+                PublishMode::ReplaceExpected {
+                    generation: receipt.generation,
+                    fence: receipt.fence,
+                },
+            ),
+            Err(delayed_fault)
+        );
+
+        // Next publish succeeds because `inject_failure_after` fired once.
+        let receipt2 = fs
+            .publish(
+                &b,
+                b"beta-v2",
+                PublishMode::ReplaceExpected {
+                    generation: receipt.generation,
+                    fence: receipt.fence,
+                },
+            )
+            .expect("replace b after delayed fault");
+        fs.sync_dir(&dir).expect("sync updated dir");
+
+        // Unlink hits persistent `inject_failure`, then succeeds after clearing.
+        assert_eq!(
+            fs.unlink_expected(&b, receipt2.generation, receipt2.fence),
+            Err(fault)
+        );
+        fs.clear_failure(SimStorageOperation::Unlink);
+        fs.unlink_expected(&b, receipt2.generation, receipt2.fence)
+            .expect("unlink b");
+        fs.sync_dir(&dir).expect("sync unlink");
+    };
+
+    for crash_mode in [CrashMode::DropUnsynced, CrashMode::KeepTornPrefix(4)] {
+        let mut seed = SimFs::with_crash_mode(crash_mode);
+        seed.create_exclusive(&path("seed/initial"), b"seed-bytes")
+            .expect("seed setup");
+        seed.sync_dir(&path("seed")).expect("sync seed");
+        seed.inject_failure(SimStorageOperation::Unlink, fault);
+        seed.inject_failure_after(SimStorageOperation::Publish, 1, delayed_fault);
+
+        let enumerated =
+            SimFs::enumerate_crash_plans(&seed, workload).expect("enumerate crash plans");
+        assert!(!enumerated.is_empty());
+        assert_eq!(enumerated.len() % 2, 0);
+
+        let total_ops = u64::try_from(enumerated.len() / 2).expect("op count fits in u64");
+        let mut idx = 0usize;
+        for operation in 1..=total_ops {
+            for position in [CrashPosition::Before, CrashPosition::After] {
+                let expected_plan = match position {
+                    CrashPosition::Before => CrashPlan::before(operation),
+                    CrashPosition::After => CrashPlan::after(operation),
+                };
+                let run = &enumerated[idx];
+                idx += 1;
+
+                let single = SimFs::run_crash_plan(&seed, expected_plan, workload)
+                    .expect("single run_crash_plan");
+
+                assert_eq!(run.plan(), expected_plan);
+                assert_eq!(run.fs().crash_mode(), single.crash_mode());
+                assert_eq!(run.fs().crash_mode(), crash_mode);
+                assert_eq!(run.fs().operation_count(), single.operation_count());
+                assert_eq!(run.fs().counts(), single.counts());
+                assert_eq!(run.fs().bytes_read(), single.bytes_read());
+                assert_eq!(run.fs().bytes_written(), single.bytes_written());
+                assert_eq!(run.fs().metadata_reads(), single.metadata_reads());
+                assert_eq!(run.fs().volatile_snapshot(), single.volatile_snapshot());
+                assert_eq!(run.fs().durable_snapshot(), single.durable_snapshot());
+                assert_eq!(run.fs().crash_plan(), None);
+
+                // Verify post-crash simulator state (including next_create_fences and faults_after)
+                // evolves identically after crashing.
+                let mut enum_post = run.fs().clone();
+                let mut single_post = single.clone();
+                let probe_path = path("objects/b");
+                let enum_res = enum_post.publish(&probe_path, b"probe", PublishMode::NoReplace);
+                let single_res = single_post.publish(&probe_path, b"probe", PublishMode::NoReplace);
+                assert_eq!(enum_res, single_res);
+                assert_eq!(
+                    enum_post.volatile_snapshot(),
+                    single_post.volatile_snapshot()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn at09_positive_enumerate_crash_plans_invokes_closure_once() {
+    let seed = SimFs::new();
+    let mut invocations = 0usize;
+    let runs = SimFs::enumerate_crash_plans(&seed, |fs| {
+        invocations += 1;
+        create_publish_sync(fs);
+    })
+    .expect("single-pass enumeration");
+
+    assert_eq!(invocations, 1);
+    assert_eq!(runs.len(), 6);
+}
+
+#[test]
+fn at09_positive_sync_dir_preserves_durable_flag_after_override_false() {
+    let dir = path("objects");
+    let file = path("objects/durable");
+    let mut fs = SimFs::with_crash_mode(CrashMode::DropUnsynced);
+
+    fs.create_exclusive(&file, b"persisted").expect("create");
+    fs.sync_dir(&dir).expect("initial sync");
+    assert_eq!(fs.durable_bytes(&file), Some(b"persisted".to_vec()));
+
+    // Clearing data_durable on an already-durable version must not revoke durability on re-sync.
+    assert!(fs.override_data_durable(&file, false));
+    fs.sync_dir(&dir).expect("re-sync after override false");
+    assert_eq!(
+        fs.durable_file(&file).map(|state| state.data_durable),
+        Some(true)
+    );
+    assert_eq!(fs.durable_bytes(&file), Some(b"persisted".to_vec()));
+
+    fs.crash();
+    assert_eq!(fs.volatile_bytes(&file), Some(b"persisted".as_slice()));
+
+    // Conversely, if a version was first synced with data_durable=false, setting it true
+    // and re-syncing must promote durable data_durable to true.
+    let file2 = path("objects/promoted");
+    fs.create_exclusive(&file2, b"promoted").expect("create2");
+    assert!(fs.override_data_durable(&file2, false));
+    fs.sync_dir(&dir).expect("sync2 unsynced");
+    assert_eq!(
+        fs.durable_file(&file2).map(|state| state.data_durable),
+        Some(false)
+    );
+    assert_eq!(fs.durable_bytes(&file2), Some(Vec::new()));
+
+    assert!(fs.override_data_durable(&file2, true));
+    fs.sync_dir(&dir).expect("sync2 promoted");
+    assert_eq!(
+        fs.durable_file(&file2).map(|state| state.data_durable),
+        Some(true)
+    );
+    assert_eq!(fs.durable_bytes(&file2), Some(b"promoted".to_vec()));
+}
