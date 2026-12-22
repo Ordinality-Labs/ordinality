@@ -451,6 +451,7 @@ try {
         ConformanceStatic = "static"
         ConformanceBinary = "lane:E5"
         M8Lab = "static"
+        CheckFmtTests = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
         CargoDeny = "static"
@@ -465,7 +466,7 @@ try {
             return ($name -in @("Format", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
         }
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab")) {
+            if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab" -or $name -eq "CheckFmtTests")) {
                 return $false
             }
             return $true
@@ -767,7 +768,8 @@ try {
     }
 
     if (Test-StepEnabled "Format") {
-        Step "cargo fmt --check" { cargo fmt --all -- --check }
+        $pythonCommand = Resolve-PythonCommand "the parallel rustfmt check"
+        Step "cargo fmt --check" { & $pythonCommand scripts/check_fmt.py }
     }
     if (Test-StepEnabled "BuildFirewall") {
         if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
@@ -888,6 +890,10 @@ try {
     if (Test-StepEnabled "M8Lab") {
         $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
         Step "M8 lab harness unit tests" { & $pythonCommand -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
+    }
+    if (Test-StepEnabled "CheckFmtTests") {
+        $pythonCommand = Resolve-PythonCommand "the parallel rustfmt helper unit tests"
+        Step "parallel rustfmt helper unit tests" { & $pythonCommand -m unittest scripts/test_check_fmt.py }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
