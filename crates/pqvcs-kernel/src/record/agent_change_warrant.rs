@@ -351,17 +351,10 @@ pub fn warrant_object_id(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::{KeyPair, Profile, SigAlgorithm};
+    use crate::crypto::{KeyPair, Profile};
     use crate::encoding::Canonical;
-    use crate::record::{Payload, SignedHeader};
-
-    fn header() -> SignedHeader {
-        SignedHeader {
-            profile: Profile::Strict,
-            alg: SigAlgorithm::MlDsa87,
-            component_key_ids: vec![KeyId([2; 48])],
-        }
-    }
+    use crate::record::Payload;
+    use crate::test_helpers::strict_header;
 
     fn object(byte: u8) -> ObjectId {
         ObjectId::of_encoded(HashAlgorithm::Sha384, &[byte])
@@ -398,7 +391,7 @@ mod tests {
 
     fn payload(record: AgentChangeWarrant) -> Payload<AgentChangeWarrant> {
         Payload {
-            header: header(),
+            header: strict_header(),
             record,
         }
     }
@@ -427,7 +420,7 @@ mod tests {
 
     fn unchecked_payload(record: &AgentChangeWarrant) -> Vec<u8> {
         let mut e = Encoder::new(DomainTag::AGENT_CHANGE_WARRANT);
-        header().encode_into(&mut e);
+        strict_header().encode_into(&mut e);
         write_fields_unchecked(&mut e, record);
         e.finish().unwrap()
     }
@@ -577,7 +570,7 @@ mod tests {
     fn agent_change_warrant_rejects_too_many_paths_before_allocation() {
         let r = record(KeyId([1; 48]));
         let mut e = Encoder::new(DomainTag::AGENT_CHANGE_WARRANT);
-        header().encode_into(&mut e);
+        strict_header().encode_into(&mut e);
         e.bytes(&r.warrant_id);
         e.bytes(&r.nonce);
         e.bytes(&r.repository);

@@ -581,7 +581,10 @@ fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
 /// Verifies that `git_dir` is a real local directory and `.git/config` is a
 /// bounded regular file (refusing missing `.git/config` when `require_exists`
 /// is true, i.e., for an already-colocated repository).
-fn check_repo_config_regular(git_dir: &Path, require_exists: bool) -> Result<(), CliError> {
+pub(crate) fn check_repo_config_regular(
+    git_dir: &Path,
+    require_exists: bool,
+) -> Result<(), CliError> {
     super::colocate::validate_git_dir(git_dir)?;
     let path = git_dir.join("config");
     match read_bounded(&path, MAX_GIT_CONFIG_BYTES) {

@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-use crate::common::git::{git, isolate_git};
+use crate::common::git::{git, isolate_git, sor_ok};
 use crate::common::{self, checked_args, Sor};
 use pqvcs_cli::git::{colocate, mapping, sync};
 use pqvcs_cli::keys::device_signer;
@@ -81,13 +81,6 @@ fn isolate_process_environment(sor: &Sor) -> EnvGuard {
 
 fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
     checked_args(git(sor, args), args)
-}
-
-fn sor_ok(sor: &Sor, args: &[&str]) {
-    let mut command = sor.command(args);
-    isolate_git(&mut command, sor);
-    command.env_remove("ORD_GIT");
-    checked_args(command.output().unwrap(), args);
 }
 
 /// Runs a ord command while colocation is configured but Git is temporarily
@@ -488,9 +481,15 @@ fn run_case(seed: u64, sor: Sor) {
 }
 
 const CRASH_SHARDS: usize = 8;
+const CRASH_SHARD_OFFSET: usize = 0;
 
 fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
-    let cases = common::shard_indices(common::cases(100), shard, CRASH_SHARDS);
+    let cases = common::shard_indices_with_offset(
+        common::cases(100),
+        shard,
+        CRASH_SHARDS,
+        CRASH_SHARD_OFFSET,
+    );
     if cases.is_empty() {
         return;
     }

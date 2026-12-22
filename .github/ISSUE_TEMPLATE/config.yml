@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability report
+    url: https://github.com/danielrwhitaker/ordinality/security/advisories/new
+    about: Report vulnerabilities privately through GitHub Security Advisories (see SECURITY.md). Do not open public issues for security bugs.
+  - name: Preview questions and general discussion
+    url: https://github.com/danielrwhitaker/ordinality/discussions
+    about: Ask preview usage questions, share evaluation feedback, or start general discussions in GitHub Discussions.
