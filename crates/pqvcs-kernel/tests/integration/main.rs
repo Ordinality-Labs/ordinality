@@ -2,6 +2,8 @@
 
 #[path = "../support/der.rs"]
 mod der;
+#[path = "../support/golden.rs"]
+mod golden;
 #[path = "../reference/mod.rs"]
 mod reference;
 #[path = "../support/spec_records.rs"]
@@ -10,6 +12,7 @@ mod spec_records;
 mod test_root_signer;
 
 mod cases;
+mod fixtures;
 mod strategies;
 mod test_dir;
 mod vector_file;

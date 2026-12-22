@@ -87,8 +87,14 @@ static GIT_VERSION_VERIFIED: LazyLock<()> = LazyLock::new(|| {
 
 /// Resolves the system Git executable on `PATH` once per test binary, reusing
 /// `pqvcs_cli::git::binary::find_on_path` so Windows unwraps `Git\cmd\git.exe`.
-fn git_executable() -> &'static Path {
+pub fn git_executable() -> &'static Path {
     RESOLVED_GIT.as_path()
+}
+
+/// Verifies once per test binary that the resolved Git executable is at least
+/// version 2.34.
+pub fn verify_git_version() {
+    LazyLock::force(&GIT_VERSION_VERIFIED);
 }
 
 /// Runs Git in the scratch work tree with isolated config and a fixed identity.
@@ -101,7 +107,7 @@ pub fn git(sor: &Sor, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Outp
 
 /// Initializes the scratch Git repository and sets its local core.autocrlf.
 pub fn init_git(sor: &Sor, autocrlf: &str) {
-    LazyLock::force(&GIT_VERSION_VERIFIED);
+    verify_git_version();
 
     for args in [
         &["init", "--quiet", "--template="][..],
@@ -189,6 +195,75 @@ pub fn sync_records<'a>(
                 .unwrap();
             GitSyncRecord::decode(&repo.store().get(&op.outputs[1]).unwrap()).unwrap()
         })
+}
+
+/// Compiles a standalone test-only Git shim source file on demand with `rustc`
+/// into a content- and compiler-version-hashed cache executable so `pqvcs-cli`
+/// needs no self dev-dependency or `[[bin]]` test shim target.
+pub fn compile_git_shim(name: &str, src: &str) -> PathBuf {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| std::ffi::OsString::from("rustc"));
+    let version = Command::new(&rustc)
+        .arg("--version")
+        .output()
+        .unwrap_or_else(|err| panic!("invoke rustc --version for {name} shim: {err}"));
+    assert!(
+        version.status.success(),
+        "rustc --version failed: {}",
+        String::from_utf8_lossy(&version.stderr)
+    );
+    // FNV-1a 64-bit hash over source + rustc version so cached binaries
+    // stay isolated across source edits and compiler upgrades.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in src.as_bytes().iter().chain(version.stdout.iter()) {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let cache_dir = std::env::temp_dir().join("ord-git-shim-cache");
+    std::fs::create_dir_all(&cache_dir)
+        .unwrap_or_else(|err| panic!("create {name} cache dir: {err}"));
+    let bin_path = cache_dir.join(format!(
+        "{name}-{hash:016x}{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    if bin_path.is_file() {
+        return bin_path;
+    }
+    let pid = std::process::id();
+    let src_path = cache_dir.join(format!("{name}-{hash:016x}-{pid}.rs"));
+    let tmp_bin = cache_dir.join(format!(
+        "{name}-{hash:016x}-{pid}.tmp{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    std::fs::write(&src_path, src).unwrap_or_else(|err| panic!("write {name} source: {err}"));
+    let output = Command::new(&rustc)
+        .args(["--edition", "2021", "-C", "opt-level=1", "-o"])
+        .arg(&tmp_bin)
+        .arg(&src_path)
+        .output()
+        .unwrap_or_else(|err| panic!("compile {name} shim with rustc: {err}"));
+    let _ = std::fs::remove_file(&src_path);
+    assert!(
+        output.status.success(),
+        "failed to compile {name} shim:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    match std::fs::hard_link(&tmp_bin, &bin_path) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&tmp_bin);
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = std::fs::remove_file(&tmp_bin);
+        }
+        Err(_) => {
+            if let Err(rename_err) = std::fs::rename(&tmp_bin, &bin_path) {
+                if !bin_path.is_file() {
+                    panic!("publish {name} shim: {rename_err}");
+                }
+                let _ = std::fs::remove_file(&tmp_bin);
+            }
+        }
+    }
+    bin_path
 }
 
 #[derive(Clone, Copy, Debug)]
