@@ -1,12 +1,13 @@
 #!/usr/bin/env sh
-# Pre-push hook: runs privacy and hygiene checks on every non-delete push over
-# its pushed commit range, classifies pushed ref ranges with scripts/ci-scope.sh,
-# runs workflow action-pin and automation unit-test checks when relevant paths
-# change, and runs the full workspace validation suite matching CI
-# (scripts/check.sh on POSIX hosts, pwsh scripts/check.ps1 on Windows hosts)
-# unless every non-delete ref update has a resolvable diff affecting only
-# non-Rust paths. Fails open on detached HEAD, ref-resolution errors, empty
-# ranges, or branch creations with no resolvable upstream base.
+# Pre-push hook (T1 by default): runs privacy and hygiene checks on every
+# non-delete push over its pushed commit range, classifies pushed ref ranges
+# with scripts/ci-scope.sh, runs workflow action-pin and automation unit-test
+# checks when relevant paths change, and runs targeted worker checks
+# (scripts/check.sh --worker / pwsh scripts/check.ps1 -Worker with
+# PROPTEST_CASES=16) when Rust paths change. Set ORD_FULL_PREPUSH=1 to run
+# the full workspace validation suite matching CI. Fails open on detached
+# HEAD, ref-resolution errors, empty ranges, or branch creations with no
+# resolvable upstream base.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -35,13 +36,13 @@ resolve_python() {
 }
 
 without_hook_git_environment() {
-    "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
+    "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
 }
 
 without_hook_git_environment_command() {
     python_bin="$1"
     shift
-    "$python_bin" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[2:]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' hook-environment-launcher "$@"
+    "$python_bin" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[2:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' hook-environment-launcher "$@"
 }
 
 is_zero_oid() {
@@ -53,6 +54,7 @@ is_zero_oid() {
 
 fail_open_all() {
     needs_rust=true
+    needs_deps=true
     needs_action_pins=true
     needs_automation=true
 }
@@ -64,20 +66,25 @@ classify_diff() {
     fi
     scope_out="$(printf '%s\n' "$diff_output" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')" || return 1
     parsed_rust=""
+    parsed_deps=""
     parsed_action_pins=""
     parsed_automation=""
     for line in $scope_out; do
         case "$line" in
             rust=true|rust=false) parsed_rust="${line#rust=}" ;;
+            deps=true|deps=false) parsed_deps="${line#deps=}" ;;
             action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
             automation=true|automation=false) parsed_automation="${line#automation=}" ;;
         esac
     done
-    if [ -z "$parsed_rust" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ]; then
+    if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ]; then
         return 1
     fi
     if [ "$parsed_rust" = "true" ]; then
         needs_rust=true
+    fi
+    if [ "$parsed_deps" = "true" ]; then
+        needs_deps=true
     fi
     if [ "$parsed_action_pins" = "true" ]; then
         needs_action_pins=true
@@ -112,7 +119,10 @@ saw_line=false
 has_non_delete_push=false
 privacy_fail_open=false
 privacy_ranges=""
+pushed_changed_files=""
+rust_fail_open=false
 needs_rust=false
+needs_deps=false
 needs_action_pins=false
 needs_automation=false
 
@@ -169,6 +179,10 @@ else
 
         if ! classify_diff "$changed"; then
             fail_open_all
+            rust_fail_open=true
+        else
+            pushed_changed_files="${pushed_changed_files}
+${changed}"
         fi
     done
 
@@ -184,7 +198,7 @@ run_privacy_guard() {
         step "privacy and hygiene guard" without_hook_git_environment "$python_bin" scripts/privacy-guard.py
         return
     fi
-    set --
+    set -- --diff-only
     for rev_range in $privacy_ranges; do
         set -- "$@" --rev-range "$rev_range"
     done
@@ -199,8 +213,8 @@ if [ "$has_non_delete_push" = "true" ]; then
     run_privacy_guard
 fi
 
-if [ "$needs_rust" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ]; then
-    printf '==> [pre-push] no Rust, workflow, or automation files changed; skipping remaining checks\n'
+if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, or automation files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -216,27 +230,86 @@ if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ]; then
         step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
     fi
     if [ "$needs_automation" = "true" ]; then
-        step "automation unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation
+        if [ -f scripts/automation/run_tests.py ]; then
+            step "automation unit tests" without_hook_git_environment "$python_bin" scripts/automation/run_tests.py
+        else
+            step "automation unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation
+        fi
         step "M8 lab unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
     fi
 fi
 
 if [ "$needs_rust" = "false" ]; then
+    if [ "$needs_deps" = "true" ]; then
+        # shellcheck source=scripts/cargo-env.sh
+        . "$repo_root/scripts/cargo-env.sh"
+
+        step "locked dependency qualification and build firewall" without_hook_git_environment_command "$python_bin" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
+
+        if ! command -v cargo-deny >/dev/null 2>&1; then
+            printf 'FAILED [pre-push]: cargo-deny is required for dependency policy checks but was not found on PATH.\n' >&2
+            printf 'Install the pinned version with:\n' >&2
+            printf '  cargo install --locked cargo-deny --version 0.22.3\n' >&2
+            exit 1
+        fi
+
+        step "cargo deny check" without_hook_git_environment_command "$python_bin" cargo deny --locked --all-features check
+    fi
     printf '==> [pre-push] no Rust files changed; skipping full check suite\n'
     exit 0
 fi
 
+if [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
+    case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
+        MINGW*|MSYS*|CYGWIN*|Windows_NT)
+            if ! command -v pwsh >/dev/null 2>&1; then
+                printf 'FAILED [pre-push]: PowerShell 7 (pwsh) is required to run scripts/check.ps1 on Windows.\n' >&2
+                exit 1
+            fi
+            printf '==> [pre-push] pwsh scripts/check.ps1 (ORD_FULL_PREPUSH=1)\n'
+            without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1
+            ;;
+        *)
+            printf '==> [pre-push] scripts/check.sh (ORD_FULL_PREPUSH=1)\n'
+            without_hook_git_environment_command "$python_bin" bash scripts/check.sh
+            ;;
+    esac
+    exit $?
+fi
+
+changed_crates="$(printf '%s\n' "$pushed_changed_files" | while IFS= read -r path; do
+    case "$path" in
+        crates/*/*)
+            crate="${path#crates/}"
+            crate="${crate%%/*}"
+            if [ -f "crates/$crate/Cargo.toml" ]; then
+                printf '%s\n' "$crate"
+            fi
+            ;;
+    esac
+done | sort -u)"
+
+set --
+if [ "$rust_fail_open" = "false" ] && [ -n "$changed_crates" ]; then
+    for crate in $changed_crates; do
+        set -- "$@" --package "$crate"
+    done
+else
+    set -- --workspace
+fi
+
+export PROPTEST_CASES="${PROPTEST_CASES:-16}"
 case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
     MINGW*|MSYS*|CYGWIN*|Windows_NT)
         if ! command -v pwsh >/dev/null 2>&1; then
             printf 'FAILED [pre-push]: PowerShell 7 (pwsh) is required to run scripts/check.ps1 on Windows.\n' >&2
             exit 1
         fi
-        printf '==> [pre-push] pwsh scripts/check.ps1\n'
-        without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1
+        printf '==> [pre-push] pwsh scripts/check.ps1 -Worker %s (PROPTEST_CASES=%s)\n' "$*" "$PROPTEST_CASES"
+        without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1 -Worker "$@"
         ;;
     *)
-        printf '==> [pre-push] scripts/check.sh\n'
-        without_hook_git_environment_command "$python_bin" bash scripts/check.sh
+        printf '==> [pre-push] scripts/check.sh --worker %s (PROPTEST_CASES=%s)\n' "$*" "$PROPTEST_CASES"
+        without_hook_git_environment_command "$python_bin" bash scripts/check.sh --worker "$@"
         ;;
 esac

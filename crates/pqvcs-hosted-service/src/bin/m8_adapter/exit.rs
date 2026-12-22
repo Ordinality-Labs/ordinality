@@ -5,15 +5,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pqvcs_server_core::hosted_exit::{
+use pqvcs_server_hosted::hosted_exit::{
     evaluate_exit_access, BackupKeyErasure, CustodyCopyLedger, ExitAccess, HostedCopyClass,
     TrustedServiceTime,
 };
 use serde_json::{json, Value};
 
 use super::common::{
-    array, digest_text, error, perform_channel_probe, probe_postgres, profile_identity_digest,
-    string, topology_refs, CaseExecution, ChannelObservation, PostgresObservation, RuntimeConfig,
+    build_execution, digest_text, error, run_live_probes, string, CaseExecution, RuntimeConfig,
 };
 use super::unsupported;
 
@@ -49,69 +48,6 @@ impl Drop for TempExportDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-struct LiveTopologyObservation {
-    before_pg: PostgresObservation,
-    channels: Vec<ChannelObservation>,
-    after_pg: PostgresObservation,
-}
-
-fn validate_distinct_endpoint_identities(request: &Value, refs: &[String]) -> Result<(), String> {
-    let mut endpoint_identities = BTreeSet::new();
-    for logical in refs {
-        if !endpoint_identities.insert(profile_identity_digest(request, logical)?) {
-            return error(
-                "ERR_M8_ADAPTER_CASE",
-                "endpoint identities are not distinct across the pinned topology",
-            );
-        }
-    }
-    Ok(())
-}
-
-fn probe_topology_channels(
-    runtime: &RuntimeConfig,
-    request: &Value,
-    case_id: &str,
-    refs: &[String],
-) -> Result<Vec<ChannelObservation>, String> {
-    let mut channels = Vec::new();
-    for logical in refs {
-        if logical == "STORE-PG-01" {
-            continue;
-        }
-        let binding = runtime
-            .client_bindings
-            .iter()
-            .find(|binding| &binding.logical_id == logical && !binding.negative_control)
-            .ok_or_else(|| {
-                format!("ERR_M8_ADAPTER_PREREQUISITE: no pinned client TLS binding for {logical}")
-            })?;
-        channels.push(perform_channel_probe(runtime, request, case_id, binding)?);
-    }
-    if channels.is_empty() {
-        return error("ERR_M8_ADAPTER_CASE", "exit case selected no TLS channel");
-    }
-    Ok(channels)
-}
-
-fn run_live_probes(
-    case: &Value,
-    request: &Value,
-    runtime: &RuntimeConfig,
-    case_id: &str,
-) -> Result<LiveTopologyObservation, String> {
-    let refs = topology_refs(case)?;
-    validate_distinct_endpoint_identities(request, &refs)?;
-    let before_pg = probe_postgres(runtime, request, case_id, "before")?;
-    let channels = probe_topology_channels(runtime, request, case_id, &refs)?;
-    let after_pg = probe_postgres(runtime, request, case_id, "after")?;
-    Ok(LiveTopologyObservation {
-        before_pg,
-        channels,
-        after_pg,
-    })
 }
 
 fn resolve_ord_binary(request: &Value) -> Result<PathBuf, String> {
@@ -517,75 +453,6 @@ fn validate_post_purge_clock_order() -> Result<String, String> {
     Ok(digest_text(fact.as_bytes()))
 }
 
-fn build_execution(
-    case: &Value,
-    obs: &LiveTopologyObservation,
-    case_digest: &str,
-    case_kind: &str,
-    durable_effect_count: u64,
-    assertion_details: BTreeMap<String, String>,
-    faults_injected: Vec<String>,
-) -> Result<CaseExecution, String> {
-    let case_id = string(case, "caseId", "$.cases")?;
-    let suite = string(case, "suite", "$.cases")?;
-    for assertion in array(case, "assertions", "$.cases")? {
-        let id = assertion
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "ERR_M8_ADAPTER_REQUEST: assertion id absent".to_owned())?;
-        if !assertion_details.contains_key(id) {
-            return unsupported(&format!("{case_id}#{id}"), &suite);
-        }
-    }
-
-    let mut evidence_refs = vec![json!({"kind": case_kind, "digest": case_digest})];
-    let mut authoritative_rereads = Vec::new();
-    let mut custody_sequences = vec![format!("{case_kind}:{case_digest}")];
-    for channel in &obs.channels {
-        evidence_refs
-            .push(json!({"kind": "tls-endpoint-record", "digest": channel.endpoint_record_digest}));
-        evidence_refs
-            .push(json!({"kind": "application-reread", "digest": channel.response_digest}));
-        authoritative_rereads
-            .push(json!({"subjectDigest": channel.response_digest, "freshConnection": true}));
-        if channel.logical_id == "BACKUP-CUSTODY-01" {
-            custody_sequences.push(format!("journal-head-reread:{}", channel.response_digest));
-        }
-    }
-    evidence_refs.push(
-        json!({"kind": "postgresql-authoritative-reread", "digest": obs.before_pg.resolution_digest}),
-    );
-    evidence_refs.push(
-        json!({"kind": "postgresql-authoritative-reread", "digest": obs.after_pg.resolution_digest}),
-    );
-    evidence_refs.push(
-        json!({"kind": "postgresql-tls-endpoint-record", "digest": obs.before_pg.tls_endpoint_digest}),
-    );
-    evidence_refs.push(
-        json!({"kind": "postgresql-tls-session-record", "digest": obs.before_pg.tls_session_digest}),
-    );
-
-    Ok(CaseExecution {
-        before_state_digest: obs.before_pg.state_digest.clone(),
-        after_state_digest: obs.after_pg.state_digest.clone(),
-        durable_effect_count,
-        assertion_details,
-        evidence_refs,
-        authoritative_rereads,
-        database_sequences: vec![
-            format!("postgres-before:{}", obs.before_pg.resolution_digest),
-            format!("postgres-after:{}", obs.after_pg.resolution_digest),
-            format!("postgres-tls-session:{}", obs.before_pg.tls_session_digest),
-        ],
-        custody_sequences,
-        state_before_after: vec![
-            format!("before:{}", obs.before_pg.state_digest),
-            format!("after:{}", obs.after_pg.state_digest),
-        ],
-        faults_injected,
-    })
-}
-
 fn execute_exit_001(
     case: &Value,
     request: &Value,
@@ -593,7 +460,7 @@ fn execute_exit_001(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let clock = validate_self_contained_clock_bounds()?;
-    let obs = run_live_probes(case, request, runtime, &case_id)?;
+    let obs = run_live_probes(case, request, runtime, &case_id, "exit")?;
     let bundles = build_live_export_bundles(request, &case_id)?;
 
     // Negative control: changed evaluation time pin cannot match explicit original pin.
@@ -657,7 +524,7 @@ fn execute_exit_002(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let isolation = validate_object_root_isolation()?;
-    let obs = run_live_probes(case, request, runtime, &case_id)?;
+    let obs = run_live_probes(case, request, runtime, &case_id, "exit")?;
     let bundles = build_live_export_bundles(request, &case_id)?;
 
     if bundles.self_contained_verify_stdout != bundles.object_root_verify_stdout {
@@ -722,7 +589,7 @@ fn execute_exit_003(
     runtime: &RuntimeConfig,
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
-    let obs = run_live_probes(case, request, runtime, &case_id)?;
+    let obs = run_live_probes(case, request, runtime, &case_id, "exit")?;
     let bundles = build_live_export_bundles(request, &case_id)?;
 
     let mut names: Vec<&str> = vec!["change.ocp", "manifest.json"];
@@ -831,7 +698,7 @@ fn execute_exit_004(
 ) -> Result<CaseExecution, String> {
     let case_id = string(case, "caseId", "$.cases")?;
     let clock = validate_post_purge_clock_order()?;
-    let obs = run_live_probes(case, request, runtime, &case_id)?;
+    let obs = run_live_probes(case, request, runtime, &case_id, "exit")?;
     let bundles = build_live_export_bundles(request, &case_id)?;
 
     // Execute service-side purge on CustodyCopyLedger after DELETE_JOB_MS.
@@ -974,18 +841,9 @@ pub(crate) fn execute(
 mod tests {
     use serde_json::json;
 
+    use super::super::common::{LiveTopologyObservation, PostgresObservation};
+    use super::super::test_support::empty_runtime;
     use super::*;
-
-    fn empty_runtime() -> RuntimeConfig {
-        RuntimeConfig {
-            services: Vec::new(),
-            scope: None,
-            core_scope: None,
-            postgres: None,
-            client_bindings: Vec::new(),
-            revoked_worker_binding_id: None,
-        }
-    }
 
     fn test_case(case_id: &str) -> Value {
         json!({

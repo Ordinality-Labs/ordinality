@@ -19,18 +19,18 @@ use pqvcs_hosted_net::{
     CancellationToken, Deadline, HostedRequest, HostedScope as WireScope, OperatorTransport,
     TransportError,
 };
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::rec_codec::{put_b, put_n, put_u64, Reader};
-use pqvcs_server_core::roster_transition::VerifiedRosterEpoch;
-use pqvcs_server_core::signer_roster::Roster;
-use pqvcs_server_core::storage::StoragePath;
-use pqvcs_server_core::time::TimeIntervalMs;
-use pqvcs_server_core::witness_quorum::{WitnessQuorumInput, WitnessQuorumVerifiers};
-use pqvcs_server_core::witness_quorum_v2::{
+use pqvcs_server_error::StorageFailure;
+use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_proofs::publication_pair::PublicationHead;
+use pqvcs_server_proofs::witness_quorum::{WitnessQuorumInput, WitnessQuorumVerifiers};
+use pqvcs_server_proofs::witness_quorum_v2::{
     WitnessCutoverReport, WitnessQuorumFloor, WitnessQuorumPublisherV2, WitnessQuorumV2Error,
     WitnessQuorumV2Outcome, WitnessQuorumV2Paths, WitnessQuorumV2Pins,
 };
-use pqvcs_server_core::PublicationHead;
+use pqvcs_wire::roster_transition::VerifiedRosterEpoch;
+use pqvcs_wire::signer_roster::Roster;
 
 /// Canonical operator-challenge tag, including its terminal NUL.
 pub const OPERATOR_CHALLENGE_TAG: &[u8] = b"pqvcs/hosted-witness-operator-challenge/v1\0";
@@ -77,7 +77,8 @@ fn finish(reader: &Reader<'_>, len: usize) -> Result<(), OperatorExchangeError> 
     }
 }
 
-fn base64_encode(bytes: &[u8]) -> Vec<u8> {
+#[doc(hidden)]
+pub fn base64_encode(bytes: &[u8]) -> Vec<u8> {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = Vec::new();
     for chunk in bytes.chunks(3) {
@@ -221,7 +222,7 @@ impl WitnessOperatorComponentPaths {
     }
 }
 
-fn read_exact_object<S: pqvcs_server_core::floor_custody::FloorStorageFs>(
+fn read_exact_object<S: pqvcs_server_proofs::floor_custody::FloorStorageFs>(
     storage: &mut S,
     path: &StoragePath,
     expected: &[u8],
@@ -238,7 +239,7 @@ fn read_exact_object<S: pqvcs_server_core::floor_custody::FloorStorageFs>(
     Ok(true)
 }
 
-fn put_immutable_component<S: pqvcs_server_core::floor_custody::FloorStorageFs>(
+fn put_immutable_component<S: pqvcs_server_proofs::floor_custody::FloorStorageFs>(
     storage: &mut S,
     path: &StoragePath,
     bytes: &[u8],
@@ -849,7 +850,7 @@ pub struct WitnessRotationService<S> {
     component_paths: WitnessOperatorComponentPaths,
 }
 
-impl<S: pqvcs_server_core::floor_custody::FloorStorageFs> WitnessRotationService<S> {
+impl<S: pqvcs_server_proofs::floor_custody::FloorStorageFs> WitnessRotationService<S> {
     /// Constructs a service wrapper after checking static pins and independence.
     pub fn new(
         storage: S,
@@ -971,5 +972,5 @@ impl<S: pqvcs_server_core::floor_custody::FloorStorageFs> WitnessRotationService
 fn verifiers_strict_required(verified: &VerifiedRosterEpoch) -> bool {
     verified
         .profiles()
-        .contains(pqvcs_server_core::config::Profile::Strict)
+        .contains(pqvcs_server_foundation::config::Profile::Strict)
 }

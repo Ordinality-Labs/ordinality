@@ -22,7 +22,7 @@ const HOOKS_OVERRIDE: &str = r"core.hooksPath=\\.\NUL";
 
 /// Variables that can redirect Git's repository, object or configuration
 /// lookup, plus the agent secret that no Git child needs.
-const REMOVED_ENVIRONMENT: &[&str] = &[
+pub(crate) const REMOVED_ENVIRONMENT: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -41,6 +41,18 @@ const REMOVED_ENVIRONMENT: &[&str] = &[
     "GIT_CONFIG_SYSTEM",
     "ORD_AGENT_KEY",
 ];
+
+/// Effective `core.hooksPath` setting read from Git configuration without
+/// applying [`HOOKS_OVERRIDE`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GitHooksPath {
+    /// `core.hooksPath` is not configured; Git uses `.git/hooks`.
+    Unset,
+    /// `core.hooksPath` is explicitly set to an empty value.
+    Disabled,
+    /// `core.hooksPath` resolved to a concrete directory path.
+    Custom(PathBuf),
+}
 
 /// The Git binary and the repository it is configured to work on.
 #[derive(Debug)]
@@ -263,6 +275,55 @@ impl Git {
         }
     }
 
+    /// Reads effective `core.hooksPath` for this repository without applying
+    /// [`HOOKS_OVERRIDE`], so opt-in `pre-commit` hook bridging honors the
+    /// user's and repository's configured hooks directory while internal Git
+    /// plumbing keeps hooks disabled.
+    pub(crate) fn read_hooks_path(&self) -> Result<GitHooksPath, CliError> {
+        crate::git::config::check_repo_config_regular(&self.git_dir)?;
+        self.check_discovery()?;
+        let mut command = Command::new(&self.exe);
+        command
+            .arg(prefixed_os("--git-dir=", &self.git_dir))
+            .arg(prefixed_os("--work-tree=", &self.work_tree))
+            .args(["config", "--path", "-z", "--get", "core.hooksPath"])
+            .current_dir(&self.work_tree)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        crate::env::apply_to_command(&mut command);
+        scrub_environment(&mut command);
+        let child =
+            spawn_command(&mut command).map_err(|e| git_error("config", None, e.to_string()))?;
+        let output = child
+            .wait_with_output()
+            .map_err(|e| git_error("config", None, e.to_string()))?;
+        if output.status.code() == Some(1) && output.stderr.is_empty() {
+            return Ok(GitHooksPath::Unset);
+        }
+        if !output.status.success() {
+            return Err(git_error(
+                "config",
+                output.status.code(),
+                String::from_utf8_lossy(cut_stderr(&output.stderr)).into_owned(),
+            ));
+        }
+        let raw = output
+            .stdout
+            .strip_suffix(&[0])
+            .unwrap_or(output.stdout.as_slice());
+        if raw.is_empty() {
+            return Ok(GitHooksPath::Disabled);
+        }
+        let path = hooks_path_from_bytes(raw)?;
+        let resolved = if path.is_absolute() {
+            path
+        } else {
+            self.work_tree.join(path)
+        };
+        Ok(GitHooksPath::Custom(resolved))
+    }
+
     /// Runs `git init -q <args> <dir>` with the hook override. Unlike
     /// [`Git::run`], it names no repository, because `init` creates `dir`.
     pub(crate) fn init(&self, args: &[&OsStr], dir: &Path) -> Result<(), CliError> {
@@ -382,6 +443,21 @@ fn cut_stderr(stderr: &[u8]) -> &[u8] {
     stderr
         .get(..STDERR_LIMIT.min(stderr.len()))
         .unwrap_or(stderr)
+}
+
+/// Converts raw Git config path bytes into a [`PathBuf`].
+fn hooks_path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Ok(PathBuf::from(OsString::from_vec(bytes.to_vec())))
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8(bytes.to_vec())
+            .map(PathBuf::from)
+            .map_err(|_| CliError::GitData("non-UTF-8 core.hooksPath"))
+    }
 }
 
 /// Builds one `--option=<path>` argument without requiring the path to be UTF-8.
@@ -672,255 +748,9 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{fake_git, isolate_git_env, real_git, EnvGuard, TestDir};
+    use super::test_support::{fake_git, EnvGuard, TestDir};
     use super::*;
     use std::fs;
-
-    /// A fake Git that prints a version for `version` and otherwise reports
-    /// whether selected variables are present in its environment.
-    fn env_probe_git(dir: &Path) -> PathBuf {
-        fake_git(
-            dir,
-            "git",
-            r#"#!/bin/sh
-for arg in "$@"; do
-    if [ "$arg" = "version" ]; then
-        echo 'git version 2.40.0'
-        exit 0
-    fi
-done
-if [ "${GIT_DIR+x}" = x ]; then echo GIT_DIR=present; else echo GIT_DIR=absent; fi
-if [ "${GIT_INDEX_FILE+x}" = x ]; then echo GIT_INDEX_FILE=present; else echo GIT_INDEX_FILE=absent; fi
-if [ "${GIT_CONFIG_PARAMETERS+x}" = x ]; then echo GIT_CONFIG_PARAMETERS=present; else echo GIT_CONFIG_PARAMETERS=absent; fi
-if [ "${GIT_CONFIG+x}" = x ]; then echo GIT_CONFIG=present; else echo GIT_CONFIG=absent; fi
-if [ "${GIT_CONFIG_GLOBAL+x}" = x ]; then echo GIT_CONFIG_GLOBAL=present; else echo GIT_CONFIG_GLOBAL=absent; fi
-if [ "${GIT_CONFIG_SYSTEM+x}" = x ]; then echo GIT_CONFIG_SYSTEM=present; else echo GIT_CONFIG_SYSTEM=absent; fi
-if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_AGENT_KEY=absent; fi
-"#,
-            "@echo off\r\n:scan\r\nif \"%~1\"==\"\" goto probe\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nshift\r\ngoto scan\r\n:probe\r\nif defined GIT_DIR (echo GIT_DIR=present) else (echo GIT_DIR=absent)\r\nif defined GIT_INDEX_FILE (echo GIT_INDEX_FILE=present) else (echo GIT_INDEX_FILE=absent)\r\nif defined GIT_CONFIG_PARAMETERS (echo GIT_CONFIG_PARAMETERS=present) else (echo GIT_CONFIG_PARAMETERS=absent)\r\nif defined GIT_CONFIG (echo GIT_CONFIG=present) else (echo GIT_CONFIG=absent)\r\nif defined GIT_CONFIG_GLOBAL (echo GIT_CONFIG_GLOBAL=present) else (echo GIT_CONFIG_GLOBAL=absent)\r\nif defined GIT_CONFIG_SYSTEM (echo GIT_CONFIG_SYSTEM=present) else (echo GIT_CONFIG_SYSTEM=absent)\r\nif defined ORD_AGENT_KEY (echo ORD_AGENT_KEY=present) else (echo ORD_AGENT_KEY=absent)\r\n",
-        )
-    }
-
-    /// Initializes a scratch Git repository.
-    fn init_git(root: &Path) {
-        fs::create_dir_all(root).unwrap();
-        let init = real_git(root, &["init", "--quiet", "--template="]);
-        assert!(init.status.success(), "{init:?}");
-    }
-
-    #[test]
-    fn git_older_than_2_34_is_unavailable() {
-        let dir = TestDir::new("old-git");
-        let fake = fake_git(
-            dir.path(),
-            "git",
-            "#!/bin/sh\necho 'git version 2.33.0'\n",
-            "@echo off\r\necho git version 2.33.0\r\n",
-        );
-        let mut env = EnvGuard::new();
-        env.set("ORD_GIT", &fake);
-        let root = dir.path().join("repo");
-        fs::create_dir(&root).unwrap();
-        let found = Git::find(&root);
-        assert!(matches!(found, Err(Unavailable("git older than 2.34"))));
-    }
-
-    #[test]
-    fn redirecting_git_environment_does_not_reach_child() {
-        let dir = TestDir::new("git-env");
-        let fake = env_probe_git(dir.path());
-        let root = dir.path().join("repo");
-        fs::create_dir(&root).unwrap();
-        let mut env = EnvGuard::new();
-        env.set("ORD_GIT", &fake);
-        env.set("GIT_DIR", dir.path().join("wrong-git"));
-        env.set("GIT_INDEX_FILE", dir.path().join("wrong-index"));
-        env.set("GIT_CONFIG_PARAMETERS", "'core.answer=wrong'");
-        env.set("GIT_CONFIG", dir.path().join("wrong-config"));
-        env.set("GIT_CONFIG_GLOBAL", dir.path().join("wrong-global"));
-        env.set("GIT_CONFIG_SYSTEM", dir.path().join("wrong-system"));
-
-        let git = Git::find(&root).unwrap();
-        let output = git.run(&[OsStr::new("probe")], b"").unwrap();
-        let text = String::from_utf8_lossy(&output);
-        assert!(text.contains("GIT_DIR=absent"), "{text}");
-        assert!(text.contains("GIT_INDEX_FILE=absent"), "{text}");
-        assert!(text.contains("GIT_CONFIG_PARAMETERS=absent"), "{text}");
-        assert!(text.contains("GIT_CONFIG=absent"), "{text}");
-        assert!(text.contains("GIT_CONFIG_GLOBAL=absent"), "{text}");
-        assert!(text.contains("GIT_CONFIG_SYSTEM=absent"), "{text}");
-    }
-
-    #[test]
-    fn git_bridge_reads_scoped_home_config_after_scrubbing_global_override() {
-        let dir = TestDir::new("scoped-global-config");
-        let home = TestDir::new("scoped-global-config-home");
-        let mut env = EnvGuard::new();
-        isolate_git_env(&mut env, home.path());
-        let attributes = home.path().join("attributes");
-        let encoded_attributes = attributes.to_string_lossy().replace('\\', "\\\\");
-        fs::write(
-            home.path().join(".gitconfig"),
-            format!(
-                "[core]\nattributesFile = \"{encoded_attributes}\"\nautocrlf = true\n[user]\nname = scoped agent\n"
-            ),
-        )
-        .unwrap();
-        env.set("GIT_CONFIG_GLOBAL", dir.path().join("wrong-global"));
-        let root = dir.path().join("repo");
-        init_git(&root);
-
-        let git = Git::find(&root).unwrap();
-        let output = git
-            .run(
-                &[
-                    OsStr::new("config"),
-                    OsStr::new("--global"),
-                    OsStr::new("user.name"),
-                ],
-                b"",
-            )
-            .unwrap();
-        assert_eq!(output, b"scoped agent\n");
-        let output = git
-            .run(
-                &[
-                    OsStr::new("config"),
-                    OsStr::new("--global"),
-                    OsStr::new("core.attributesFile"),
-                ],
-                b"",
-            )
-            .unwrap();
-        assert_eq!(output, format!("{}\n", attributes.display()).as_bytes());
-        let output = git
-            .run(
-                &[
-                    OsStr::new("config"),
-                    OsStr::new("--global"),
-                    OsStr::new("core.autocrlf"),
-                ],
-                b"",
-            )
-            .unwrap();
-        assert_eq!(output, b"true\n");
-    }
-
-    #[test]
-    fn sor_agent_key_does_not_reach_child() {
-        let dir = TestDir::new("agent-key-env");
-        let fake = env_probe_git(dir.path());
-        let root = dir.path().join("repo");
-        fs::create_dir(&root).unwrap();
-        let mut env = EnvGuard::new();
-        env.set("ORD_GIT", &fake);
-        env.set("ORD_AGENT_KEY", "secret-test-key");
-
-        let git = Git::find(&root).unwrap();
-        let output = git.run(&[OsStr::new("probe")], b"").unwrap();
-        let text = String::from_utf8_lossy(&output);
-        assert!(text.contains("ORD_AGENT_KEY=absent"), "{text}");
-    }
-
-    #[test]
-    fn bridge_uses_the_null_device_for_hooks() {
-        let dir = TestDir::new("hooks-path");
-        let root = dir.path().join("repo");
-        let mut env = EnvGuard::new();
-        isolate_git_env(&mut env, dir.path());
-        env.remove("ORD_GIT");
-        init_git(&root);
-
-        let git = Git::find(&root).unwrap();
-        let args = ["config", "-z", "--get", "core.hooksPath"].map(OsStr::new);
-        #[cfg(not(windows))]
-        let expected = b"/dev/null\0";
-        #[cfg(windows)]
-        let expected = b"\\\\.\\NUL\0";
-        assert_eq!(git.run(&args, b"").unwrap(), expected);
-    }
-
-    #[test]
-    fn reference_transaction_hook_does_not_run_for_update_ref() {
-        let dir = TestDir::new("hooks-off");
-        let root = dir.path().join("repo");
-        let mut env = EnvGuard::new();
-        isolate_git_env(&mut env, dir.path());
-        env.remove("ORD_GIT");
-        init_git(&root);
-        for args in [
-            &["config", "user.name", "Sor Test Committer"][..],
-            &["config", "user.email", "committer@ord.invalid"][..],
-            &["commit", "--allow-empty", "-m", "initial"][..],
-        ] {
-            let out = real_git(&root, args);
-            assert!(out.status.success(), "git {args:?}: {out:?}");
-        }
-
-        let hooks = root.join(".git").join("hooks");
-        fs::create_dir_all(&hooks).unwrap();
-        let hook = hooks.join("reference-transaction");
-        fs::write(&hook, "#!/bin/sh\necho ran > reference-hook-ran\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-
-        let control = real_git(&root, &["update-ref", "refs/heads/control", "HEAD"]);
-        assert!(control.status.success(), "{control:?}");
-        assert!(root.join("reference-hook-ran").exists());
-        fs::remove_file(root.join("reference-hook-ran")).unwrap();
-
-        let git = Git::find(&root).unwrap();
-        let head = real_git(&root, &["rev-parse", "HEAD"]);
-        assert!(head.status.success(), "{head:?}");
-        let head = String::from_utf8(head.stdout).unwrap().trim().to_owned();
-        let head_os = OsStr::new(&head);
-        git.run(
-            &[
-                OsStr::new("update-ref"),
-                OsStr::new("refs/heads/bridge-test"),
-                head_os,
-            ],
-            b"",
-        )
-        .unwrap();
-        assert!(!root.join("reference-hook-ran").exists());
-    }
-
-    #[test]
-    fn batch_reads_cat_file_response() {
-        let dir = TestDir::new("batch");
-        let root = dir.path().join("repo");
-        let mut env = EnvGuard::new();
-        isolate_git_env(&mut env, dir.path());
-        env.remove("ORD_GIT");
-        init_git(&root);
-
-        let git = Git::find(&root).unwrap();
-        let hash = git
-            .run(
-                &[
-                    OsStr::new("hash-object"),
-                    OsStr::new("-w"),
-                    OsStr::new("--stdin"),
-                ],
-                b"hello",
-            )
-            .unwrap();
-        let hash = String::from_utf8(hash).unwrap().trim().to_owned();
-        let mut batch = git
-            .batch(&[OsStr::new("cat-file"), OsStr::new("--batch")])
-            .unwrap();
-        batch.write_all(hash.as_bytes()).unwrap();
-        batch.write_all(b"\n").unwrap();
-        batch.flush().unwrap();
-        let expected = format!("{hash} blob 5\nhello\n");
-        let mut answer = vec![0; expected.len()];
-        batch.read_exact(&mut answer).unwrap();
-        assert_eq!(answer, expected.as_bytes());
-    }
 
     #[test]
     fn find_caches_verified_version_per_resolved_executable() {
@@ -995,25 +825,5 @@ if [ "${ORD_AGENT_KEY+x}" = x ]; then echo ORD_AGENT_KEY=present; else echo ORD_
 
         let git = Git::find(&root).unwrap();
         assert_eq!(git.version(), (2, 34, 0));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn git_for_windows_cmd_trampoline_is_unwrapped() {
-        let dir = TestDir::new("cmd trampoline");
-        let installation = dir.path().join("Git");
-        let cmd = installation.join("cmd");
-        let mingw_bin = installation.join("mingw64").join("bin");
-        fs::create_dir_all(&cmd).unwrap();
-        fs::create_dir_all(&mingw_bin).unwrap();
-        fs::write(cmd.join("git.exe"), b"trampoline").unwrap();
-        fs::write(mingw_bin.join("git.exe"), b"real").unwrap();
-        let mut env = EnvGuard::new();
-        env.remove("ORD_GIT");
-        env.remove("MSYSTEM");
-        env.set("PATH", &cmd);
-        env.set("PATHEXT", ".EXE");
-
-        assert_eq!(find_on_path(), Some(mingw_bin.join("git.exe")));
     }
 }

@@ -8,7 +8,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::{
     HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole, TransportError,
 };
@@ -19,24 +18,18 @@ use pqvcs_hosted_service::{
 };
 use pqvcs_hosted_store::transaction::{FencedTransactionStore, TransactionCoverage};
 use pqvcs_hosted_store::{HostedAuditReplay, PgHostedStore, StoreConfig};
-use pqvcs_server_core::hosted_enrollment::HostedScope as CoreScope;
-use pqvcs_server_core::hosted_exit::TrustedServiceTime;
-use pqvcs_server_core::hosted_scope::{HostOutcome, HostedCaller, HostedRequestId};
-use pqvcs_server_core::time::TimeIntervalMs;
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let d = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(d.as_ref());
-    out
-}
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_exit::TrustedServiceTime;
+use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller, HostedRequestId};
+use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 
 fn principal_id(identity: &str) -> [u8; 16] {
     let mut preimage = b"pqvcs/hosted-principal/v1\0".to_vec();
     preimage.extend_from_slice(identity.as_bytes());
-    let d = digest(&SHA384, &preimage);
+    let d = sha384(&preimage);
     let mut out = [0u8; 16];
-    out.copy_from_slice(&d.as_ref()[..16]);
+    out.copy_from_slice(&d[..16]);
     out
 }
 
@@ -144,7 +137,7 @@ impl LifecycleExitHandler {
     /// audit chains keyed by scope digest.
     pub fn audit_chains(
         &self,
-    ) -> Result<BTreeMap<[u8; 48], pqvcs_server_core::hosted_operations::AuditChain>, TransportError>
+    ) -> Result<BTreeMap<[u8; 48], pqvcs_server_ops::hosted_operations::AuditChain>, TransportError>
     {
         let worker = self
             .worker

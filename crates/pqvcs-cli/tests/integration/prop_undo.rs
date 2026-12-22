@@ -14,7 +14,7 @@ use std::process::Output;
 
 use pqvcs_cli::keys::{device_signer, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -24,9 +24,11 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
-use crate::common::{self, inspect_read_only, join, Rng, Sor};
+use crate::common::fixture::{disk_files as read_disk_files, DiskSkip};
+use crate::common::{
+    self, inspect_read_only, join, key_store, with_write_repo, write_work, OrdHarness, Rng,
+};
 use crate::reference::undo_model::{FileState, OpKind, UndoModel};
 
 const PATHS: &[&str] = &[
@@ -44,10 +46,10 @@ struct InitFixture {
     view: ObjectId,
 }
 
-fn init_repo(sor: &Sor) -> InitFixture {
-    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+fn init_repo(ord: &OrdHarness) -> InitFixture {
+    let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = key_store(sor);
+    let key_store = key_store(ord);
     let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
 
     let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
@@ -79,24 +81,6 @@ fn init_repo(sor: &Sor) -> InitFixture {
         op: init_op,
         view: init_view,
     }
-}
-
-fn key_store(sor: &Sor) -> KeyStore {
-    let dir = sor.key_dir();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    KeyStore::file(dir)
-}
-
-fn with_write_repo<T>(sor: &Sor, f: impl FnOnce(&Repo, &mut OpIndex, &Signer) -> T) -> T {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = key_store(sor);
-    let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
-    f(&repo, &mut idx, &signer)
 }
 
 fn load_view(repo: &Repo, id: &ObjectId) -> View {
@@ -140,8 +124,8 @@ fn agent_for(repo: &Repo, device: &Signer, run: [u8; 16]) -> Signer {
 /// Adds rescue and run closed Operations that do not change the View. The
 /// reference model has the same three records, so a later plain undo must skip
 /// all of them when it chooses a target.
-fn inject_rescue_and_run_closed(sor: &Sor) {
-    with_write_repo(sor, |repo, idx, signer| {
+fn inject_rescue_and_run_closed(ord: &OrdHarness) {
+    with_write_repo(ord, |repo, idx, signer| {
         let view_id = idx.current_view().cloned().unwrap();
         let view = load_view(repo, &view_id);
         let current = load_change(repo, &view.working_copy);
@@ -195,40 +179,12 @@ fn path_bytes(path: &str) -> Vec<u8> {
     path.as_bytes().to_vec()
 }
 
-fn write_work(sor: &Sor, path: &str, bytes: &[u8]) {
-    let path = sor.work().join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
-}
-
-fn remove_work(sor: &Sor, path: &str) {
-    fs::remove_file(sor.work().join(path)).unwrap();
+fn remove_work(ord: &OrdHarness, path: &str) {
+    fs::remove_file(ord.work().join(path)).unwrap();
 }
 
 fn disk_files(root: &Path) -> FileState {
-    let mut out = FileState::new();
-    collect_disk(root, b"", &mut out);
-    out
-}
-
-fn collect_disk(dir: &Path, prefix: &[u8], out: &mut FileState) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        let os_name = entry.file_name();
-        let name = os_name.to_str().unwrap().as_bytes().to_vec();
-        if name == b".sor" || name == b".git" {
-            continue;
-        }
-        let path = join(prefix, &name);
-        let file_type = entry.file_type().unwrap();
-        if file_type.is_dir() {
-            collect_disk(&entry.path(), &path, out);
-        } else if file_type.is_file() {
-            out.insert(path, fs::read(entry.path()).unwrap());
-        } else {
-            panic!("unexpected non-file entry in the generated working copy: {entry:?}");
-        }
-    }
+    read_disk_files(root, DiskSkip::AnySorAndGit)
 }
 
 fn files_in_view(repo: &Repo, view_id: &ObjectId) -> FileState {
@@ -279,8 +235,8 @@ fn collect_objects(dir: &Path, root: &Path, out: &mut BTreeMap<String, u64>) {
     }
 }
 
-fn assert_objects_preserved(before: &BTreeMap<String, u64>, sor: &Sor, context: &str) {
-    let after = object_inventory(&sor.work());
+fn assert_objects_preserved(before: &BTreeMap<String, u64>, ord: &OrdHarness, context: &str) {
+    let after = object_inventory(&ord.work());
     for (path, len) in before {
         assert_eq!(
             after.get(path),
@@ -294,14 +250,14 @@ fn assert_objects_preserved(before: &BTreeMap<String, u64>, sor: &Sor, context: 
 /// newly appended Operations and Views, and compares both the disk and the
 /// current View's Tree with the model file state.
 fn sync_model(
-    sor: &Sor,
+    ord: &OrdHarness,
     model: &UndoModel,
     op_ids: &mut Vec<ObjectId>,
     view_ids: &mut Vec<ObjectId>,
     new_positions: &[usize],
     context: &str,
 ) {
-    inspect_read_only(sor, |repo, idx| {
+    inspect_read_only(ord, |repo, idx| {
         assert_eq!(
             idx.ops().len(),
             model.ops().len(),
@@ -385,7 +341,7 @@ fn sync_model(
         );
         let want_disk = model.disk().clone();
         assert_eq!(
-            disk_files(&sor.work()),
+            disk_files(&ord.work()),
             want_disk,
             "working copy mismatch in {context}"
         );
@@ -402,23 +358,23 @@ fn generated_bytes(rng: &mut Rng) -> Vec<u8> {
     (0..len).map(|_| rng.below(256) as u8).collect()
 }
 
-fn do_edit(sor: &Sor, model: &mut UndoModel, rng: &mut Rng) {
+fn do_edit(ord: &OrdHarness, model: &mut UndoModel, rng: &mut Rng) {
     for _ in 0..rng.range(1, 3) {
         let path = *rng.pick(PATHS);
         let bytes_path = path_bytes(path);
         if model.disk().contains_key(&bytes_path) && rng.chance(1, 4) {
-            remove_work(sor, path);
+            remove_work(ord, path);
             model.remove(&bytes_path);
         } else {
             let bytes = generated_bytes(rng);
-            write_work(sor, path, &bytes);
+            write_work(ord, path, &bytes);
             model.write(&bytes_path, &bytes);
         }
     }
 }
 
 fn do_save(
-    sor: &Sor,
+    ord: &OrdHarness,
     model: &mut UndoModel,
     op_ids: &mut Vec<ObjectId>,
     view_ids: &mut Vec<ObjectId>,
@@ -429,13 +385,13 @@ fn do_save(
     let expected = model.save();
     let message = format!("case {case} step {step}");
     run_ok(
-        sor.run(["save", "--allow-empty", "-m", message.as_str()]),
+        ord.run(["save", "--allow-empty", "-m", message.as_str()]),
         "ord save",
     );
     let context = format!("save at case {case} step {step}");
-    sync_model(sor, model, op_ids, view_ids, &expected.positions, &context);
+    sync_model(ord, model, op_ids, view_ids, &expected.positions, &context);
     assert_eq!(save_revisions.len(), expected.save_point);
-    let revision = inspect_read_only(sor, |_, idx| {
+    let revision = inspect_read_only(ord, |_, idx| {
         hex::encode(idx.ops()[expected.op_position].created[0].digest())
     });
     save_revisions.push(revision);
@@ -465,7 +421,7 @@ fn choose_restore_paths(rng: &mut Rng, current: &FileState, source: &FileState) 
 }
 
 fn do_restore(
-    sor: &Sor,
+    ord: &OrdHarness,
     model: &mut UndoModel,
     op_ids: &mut Vec<ObjectId>,
     view_ids: &mut Vec<ObjectId>,
@@ -483,29 +439,29 @@ fn do_restore(
         args.push(String::from_utf8(path.clone()).unwrap());
     }
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_ok(sor.run(arg_refs), "ord restore");
-    sync_model(sor, model, op_ids, view_ids, &expected, context);
+    run_ok(ord.run(arg_refs), "ord restore");
+    sync_model(ord, model, op_ids, view_ids, &expected, context);
 }
 
 fn do_plain_undo(
-    sor: &Sor,
+    ord: &OrdHarness,
     model: &mut UndoModel,
     op_ids: &mut Vec<ObjectId>,
     view_ids: &mut Vec<ObjectId>,
     case: u64,
     step: usize,
 ) {
-    let before = object_inventory(&sor.work());
+    let before = object_inventory(&ord.work());
     let positions = model.undo_plain();
     assert_eq!(
         model.ops()[*positions.last().unwrap()].kind,
         OpKind::Undo,
         "the model produced no undo Operation"
     );
-    run_ok(sor.run(["undo"]), "ord undo");
+    run_ok(ord.run(["undo"]), "ord undo");
     let context = format!("plain undo at case {case} step {step}");
-    sync_model(sor, model, op_ids, view_ids, &positions, &context);
-    assert_objects_preserved(&before, sor, &context);
+    sync_model(ord, model, op_ids, view_ids, &positions, &context);
+    assert_objects_preserved(&before, ord, &context);
 }
 
 fn choose_op_target(model: &UndoModel, rng: &mut Rng) -> Option<usize> {
@@ -531,7 +487,7 @@ fn choose_op_target(model: &UndoModel, rng: &mut Rng) -> Option<usize> {
 }
 
 fn do_op_undo(
-    sor: &Sor,
+    ord: &OrdHarness,
     model: &mut UndoModel,
     op_ids: &mut Vec<ObjectId>,
     view_ids: &mut Vec<ObjectId>,
@@ -543,21 +499,21 @@ fn do_op_undo(
         return false;
     };
     let is_redo = model.ops()[target].kind == OpKind::Undo;
-    let target_hex = inspect_read_only(sor, |_, idx| hex::encode(idx.ops()[target].op_id.digest()));
-    let before = object_inventory(&sor.work());
+    let target_hex = inspect_read_only(ord, |_, idx| hex::encode(idx.ops()[target].op_id.digest()));
+    let before = object_inventory(&ord.work());
     let positions = model.undo_op(target);
     run_ok(
-        sor.run(["undo", "--op", target_hex.as_str()]),
+        ord.run(["undo", "--op", target_hex.as_str()]),
         "ord undo --op",
     );
     let context = format!("undo --op at case {case} step {step}, target {target}");
-    sync_model(sor, model, op_ids, view_ids, &positions, &context);
-    assert_objects_preserved(&before, sor, &context);
+    sync_model(ord, model, op_ids, view_ids, &positions, &context);
+    assert_objects_preserved(&before, ord, &context);
     is_redo
 }
 
 fn do_inject(
-    sor: &Sor,
+    ord: &OrdHarness,
     model: &mut UndoModel,
     op_ids: &mut Vec<ObjectId>,
     view_ids: &mut Vec<ObjectId>,
@@ -565,9 +521,9 @@ fn do_inject(
     step: usize,
 ) {
     let positions = model.inject_rescue_and_run_closed();
-    inject_rescue_and_run_closed(sor);
+    inject_rescue_and_run_closed(ord);
     let context = format!("rescue/run closed injection at case {case} step {step}");
-    sync_model(sor, model, op_ids, view_ids, &positions, &context);
+    sync_model(ord, model, op_ids, view_ids, &positions, &context);
 }
 
 /// Edit is weight 4, save 2, restore 2, plain undo 3, undo --op 2, and the
@@ -601,8 +557,8 @@ fn choose_action(
 fn run_case(case: u64) -> bool {
     let mut rng = Rng::new(case);
     let name = format!("prop-undo-{case}");
-    let sor = Sor::new(&name);
-    let fixture = init_repo(&sor);
+    let ord = OrdHarness::new(&name);
+    let fixture = init_repo(&ord);
     let mut model = UndoModel::new();
     let mut op_ids = vec![fixture.op];
     let mut view_ids = vec![fixture.view];
@@ -610,7 +566,7 @@ fn run_case(case: u64) -> bool {
     let mut injected = false;
     let mut redo_seen = false;
     sync_model(
-        &sor,
+        &ord,
         &model,
         &mut op_ids,
         &mut view_ids,
@@ -628,9 +584,9 @@ fn run_case(case: u64) -> bool {
             !injected,
         );
         match action {
-            0 => do_edit(&sor, &mut model, &mut rng),
+            0 => do_edit(&ord, &mut model, &mut rng),
             1 => do_save(
-                &sor,
+                &ord,
                 &mut model,
                 &mut op_ids,
                 &mut view_ids,
@@ -641,7 +597,7 @@ fn run_case(case: u64) -> bool {
             2 => {
                 let context = format!("restore at case {case} step {step}");
                 do_restore(
-                    &sor,
+                    &ord,
                     &mut model,
                     &mut op_ids,
                     &mut view_ids,
@@ -650,10 +606,10 @@ fn run_case(case: u64) -> bool {
                     &context,
                 );
             }
-            3 => do_plain_undo(&sor, &mut model, &mut op_ids, &mut view_ids, case, step),
+            3 => do_plain_undo(&ord, &mut model, &mut op_ids, &mut view_ids, case, step),
             4 => {
                 redo_seen |= do_op_undo(
-                    &sor,
+                    &ord,
                     &mut model,
                     &mut op_ids,
                     &mut view_ids,
@@ -663,7 +619,7 @@ fn run_case(case: u64) -> bool {
                 );
             }
             5 => {
-                do_inject(&sor, &mut model, &mut op_ids, &mut view_ids, case, step);
+                do_inject(&ord, &mut model, &mut op_ids, &mut view_ids, case, step);
                 injected = true;
             }
             other => unreachable!("unknown undo property action {other}"),
@@ -672,9 +628,11 @@ fn run_case(case: u64) -> bool {
     redo_seen
 }
 
+const UNDO_SHARD_OFFSET: usize = 0;
+
 fn undo_restores_the_state_before_the_undone_operation_shard(shard: usize) {
     let total = common::cases(100);
-    let cases = common::shard_indices(total, shard, 8);
+    let cases = common::shard_indices_with_offset(total, shard, 8, UNDO_SHARD_OFFSET);
     let cases_with_redo = std::sync::atomic::AtomicUsize::new(0);
     common::run_parallel(
         &cases,

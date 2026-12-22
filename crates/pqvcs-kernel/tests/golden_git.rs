@@ -18,12 +18,15 @@
 //! checks. These files are part of the open format spec: if a test fails, the
 //! format changed.
 
+#[path = "support/golden.rs"]
+mod golden;
 #[path = "reference/mod.rs"]
 mod reference;
 #[path = "integration/vector_file.rs"]
 mod vector_file;
 
-use pqvcs_kernel::crypto::{KeyId, Profile, SigAlgorithm, Signature};
+use golden::{check_reference, header, ids, one_spec_id, spec_header, spec_ids, Out};
+use pqvcs_kernel::crypto::{KeyId, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType, GitSyncRecord, HeadState,
@@ -32,12 +35,10 @@ use pqvcs_kernel::git::{
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::object::ObjectKind;
-use pqvcs_kernel::record::{
-    op_id, op_type, LocalOperationRecord, Payload, SignedHeader, SignedRecord,
-};
+use pqvcs_kernel::record::{op_id, op_type, LocalOperationRecord, Payload, SignedRecord};
 use reference::encoding::{object_id, Field};
 use reference::git as spec;
-use reference::hash::{digest_by_name, lower_hex};
+use reference::hash::digest_by_name;
 use reference::history as spec_history;
 use vector_file::{parse, Case};
 
@@ -50,10 +51,6 @@ const OBJECT_IDS: &str = include_str!("../vectors/git/object-ids.txt");
 
 // ---- Reading cases ------------------------------------------------------------
 
-fn ascii(b: &[u8]) -> &str {
-    std::str::from_utf8(b).unwrap()
-}
-
 fn spec_format(code: u64) -> spec::ObjectFormat {
     spec::ObjectFormat::from_code(code).unwrap()
 }
@@ -62,42 +59,12 @@ fn production_format(code: u64) -> ObjectFormat {
     ObjectFormat::from_code(code).unwrap()
 }
 
-/// The Object_IDs listed under `<prefix>_alg` and `<prefix>_digest`; an empty
-/// algorithm stands for an absent Object_ID.
-fn ids(case: &Case, prefix: &str) -> Vec<Option<ObjectId>> {
-    let algs = case.all(&format!("{prefix}_alg"));
-    let digests = case.all(&format!("{prefix}_digest"));
-    assert_eq!(algs.len(), digests.len(), "{}: {prefix}", case.id);
-    algs.iter()
-        .zip(&digests)
-        .map(|(a, d)| {
-            (!a.is_empty())
-                .then(|| ObjectId::from_digest(HashAlgorithm::from_name(a).unwrap(), d).unwrap())
-        })
-        .collect()
-}
-
 fn present_ids(case: &Case, prefix: &str) -> Vec<ObjectId> {
     ids(case, prefix).into_iter().map(Option::unwrap).collect()
 }
 
 fn one_id(case: &Case, prefix: &str) -> ObjectId {
     let mut all = present_ids(case, prefix);
-    assert_eq!(all.len(), 1, "{}: {prefix}", case.id);
-    all.remove(0)
-}
-
-/// The same Object_IDs in the reference encoder's vocabulary.
-fn spec_ids(case: &Case, prefix: &str) -> Vec<Vec<Field>> {
-    case.all(&format!("{prefix}_alg"))
-        .into_iter()
-        .zip(case.all(&format!("{prefix}_digest")))
-        .map(|(a, d)| object_id(ascii(a), d))
-        .collect()
-}
-
-fn one_spec_id(case: &Case, prefix: &str) -> Vec<Field> {
-    let mut all = spec_ids(case, prefix);
     assert_eq!(all.len(), 1, "{}: {prefix}", case.id);
     all.remove(0)
 }
@@ -122,21 +89,6 @@ fn check_encoding<T: Canonical + PartialEq + std::fmt::Debug>(case: &Case, value
             "{}: {key}",
             case.id
         );
-    }
-}
-
-/// Checks the reference encoding and the reference IDs against the case.
-fn check_reference(case: &Case, reference: &[u8]) {
-    assert_eq!(
-        lower_hex(reference),
-        lower_hex(case.one("encoding")),
-        "{}: reference encoding",
-        case.id
-    );
-    for key in ["sha384", "sha512"] {
-        if case.all(key).len() == 1 {
-            assert_eq!(digest_by_name(key, reference), case.one(key), "{}", case.id);
-        }
     }
 }
 
@@ -220,6 +172,11 @@ fn git_commit_vectors() {
     for case in &cases {
         let format = spec_format(case.u64("format"));
         let foreign = spec_foreign(case);
+        let boundary_parents: Vec<Vec<u8>> = case
+            .all("boundary_parent")
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
         let reference = spec::git_commit(
             format,
             case.one("git_id"),
@@ -227,16 +184,22 @@ fn git_commit_vectors() {
             &one_spec_id(case, "revision"),
             case.u64("origin"),
             &foreign,
+            &boundary_parents,
         );
         check_reference(case, &reference);
 
         let format = production_format(case.u64("format"));
-        let record = GitCommitRecord::new(
+        let prod_boundary_parents = boundary_parents
+            .iter()
+            .map(|id| GitId::new(format, id).unwrap())
+            .collect();
+        let record = GitCommitRecord::with_boundary_parents(
             GitId::new(format, case.one("git_id")).unwrap(),
             case.one("body").to_vec(),
             one_id(case, "revision"),
             Origin::from_code(case.u64("origin")).unwrap(),
             production_foreign(format, case),
+            prod_boundary_parents,
         )
         .unwrap();
         check_encoding(case, &record);
@@ -366,31 +329,6 @@ fn submodule_tree_vector() {
 
 // ---- Operation vectors ----------------------------------------------------------
 
-fn header(case: &Case) -> SignedHeader {
-    SignedHeader {
-        profile: Profile::from_id(case.one("profile_id")).unwrap(),
-        alg: SigAlgorithm::from_id(case.one("alg_id")).unwrap(),
-        component_key_ids: case
-            .all("header_key_id")
-            .into_iter()
-            .map(|id| KeyId::from_slice(id).unwrap())
-            .collect(),
-    }
-}
-
-fn spec_header(case: &Case) -> Vec<Field> {
-    vec![
-        Field::Bytes(case.one("profile_id").to_vec()),
-        Field::Bytes(case.one("alg_id").to_vec()),
-        Field::List(
-            case.all("header_key_id")
-                .into_iter()
-                .map(|id| vec![Field::Bytes(id.to_vec())])
-                .collect(),
-        ),
-    ]
-}
-
 fn opt(b: &[u8]) -> Option<Vec<u8>> {
     (!b.is_empty()).then(|| b.to_vec())
 }
@@ -517,62 +455,6 @@ fn git_object_id_vectors() {
 // Only the reference encoder, the reference hashes and the fixed Git known
 // answers are used below.
 
-/// Builds one vector file.
-struct Out(String);
-
-impl Out {
-    fn new(header: &str) -> Self {
-        let mut s = String::new();
-        for line in header.lines() {
-            s.push_str(&format!("# {line}\n").replace("# \n", "#\n"));
-        }
-        Self(s)
-    }
-
-    fn case(&mut self, id: &str, comment: &str) {
-        self.0.push_str(&format!("\ntcId = {id}\n"));
-        for line in comment.lines() {
-            self.0.push_str(&format!("# {line}\n"));
-        }
-    }
-
-    fn kv(&mut self, key: &str, value: &[u8]) {
-        let hex = lower_hex(value);
-        if hex.is_empty() {
-            self.0.push_str(&format!("{key} =\n"));
-        } else {
-            self.0.push_str(&format!("{key} = {hex}\n"));
-        }
-    }
-
-    fn id(&mut self, prefix: &str, id: &Option<(&str, Vec<u8>)>) {
-        match id {
-            Some((alg, digest)) => {
-                self.kv(&format!("{prefix}_alg"), alg.as_bytes());
-                self.kv(&format!("{prefix}_digest"), digest);
-            }
-            None => {
-                self.kv(&format!("{prefix}_alg"), b"");
-                self.kv(&format!("{prefix}_digest"), b"");
-            }
-        }
-    }
-
-    fn ids_of(&mut self, encoding: &[u8]) {
-        self.kv("encoding", encoding);
-        self.kv("sha384", &digest_by_name("sha384", encoding));
-        self.kv("sha512", &digest_by_name("sha512", encoding));
-    }
-
-    fn write(self, name: &str) {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("vectors/git")
-            .join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, self.0).unwrap();
-    }
-}
-
 type RefId = (&'static str, Vec<u8>);
 
 fn fields(id: &RefId) -> Vec<Field> {
@@ -682,6 +564,7 @@ fn commit_record_reference(format: spec::ObjectFormat, origin: u64, with_foreign
         &revision_fields(0x41),
         origin,
         &foreign_entries(format, with_foreign),
+        &[],
     )
 }
 
@@ -690,8 +573,9 @@ fn write_commit_records() {
         "Golden vectors for Git_Commit_Record objects (pqvcs/gitcommit/v1). Part of the open file-format spec.
 Fields after the domain tag: object format (u64), Git_ID (bytes), commit body (bytes), revision
 Object_ID, origin (u64: 1 exported, 2 observed), foreign entries (list of path bytes, mode u64,
-Git_ID bytes), strictly ascending by path. The body is object-ids.txt's fixed commit for the same
-format, so git_id is that commit's Git object ID. Foreign IDs are illustrative Git object IDs.
+Git_ID bytes), strictly ascending by path, and boundary parents (list of Git_ID bytes), strictly
+ascending by Git_ID bytes. The body is object-ids.txt's fixed commit for the same format, so
+git_id is that commit's Git object ID. Foreign IDs are illustrative Git object IDs.
 {FORMAT_NOTE}"
     ));
     for format in [spec::ObjectFormat::Sha1, spec::ObjectFormat::Sha256] {
@@ -715,6 +599,7 @@ format, so git_id is that commit's Git object ID. Foreign IDs are illustrative G
                     &object_id("sha384", &revision_digest),
                     origin,
                     &foreign,
+                    &[],
                 );
                 out.case(
                     &id,
@@ -739,7 +624,7 @@ format, so git_id is that commit's Git object ID. Foreign IDs are illustrative G
             }
         }
     }
-    out.write("commit-records.txt");
+    out.write("vectors/git", "commit-records.txt");
 }
 
 type SyncFixtureParts = (
@@ -837,7 +722,7 @@ The unborn cases have empty refs, commits and revisions, as an unborn branch has
             out.ids_of(&encoding);
         }
     }
-    out.write("sync-records.txt");
+    out.write("vectors/git", "sync-records.txt");
 }
 
 fn write_links() {
@@ -858,7 +743,7 @@ commits of the same object format.
         out.kv("git_id", &id);
         out.ids_of(&encoding);
     }
-    out.write("links.txt");
+    out.write("vectors/git", "links.txt");
 }
 
 fn write_submodule_tree() {
@@ -890,7 +775,7 @@ ascending by name.
         out.id("entry", &Some(link_id.clone()));
     }
     out.ids_of(&encoding);
-    out.write("tree-submodule.txt");
+    out.write("vectors/git", "tree-submodule.txt");
 }
 
 fn strict_key_id() -> Vec<u8> {
@@ -984,7 +869,7 @@ is the import's Op_ID; the import's is the zero hash as a fixed example.
             import_op_id = Some(spec_history::op_id("sha384", &encoding));
         }
     }
-    out.write("operations.txt");
+    out.write("vectors/git", "operations.txt");
 }
 
 fn write_object_ids() {
@@ -1076,7 +961,7 @@ Format: `key = lowercasehex`; each case starts with tcId. Integers are 8-byte bi
         out.kv("body", body);
         out.kv("id", &hex_bytes(expected));
     }
-    out.write("object-ids.txt");
+    out.write("vectors/git", "object-ids.txt");
 }
 
 #[test]

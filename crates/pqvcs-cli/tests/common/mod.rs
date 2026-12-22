@@ -3,13 +3,15 @@
 //!
 //! - [`TestDir`]: a temporary directory made by hand, as in
 //!   `crates/pqvcs-kernel/tests/test_dir.rs` (no `tempfile` crate is pinned).
-//! - [`Sor`]: runs the `ord` binary with an isolated environment, so no test
+//! - [`OrdHarness`]: runs the `ord` binary with an isolated environment, so no test
 //!   reads or writes the real user's keys (design.md, "Testing Strategy").
 
 pub mod fixture;
 pub mod git;
+pub mod lib_fixture;
 pub mod rng;
 
+#[allow(unused_imports)]
 pub use rng::Rng;
 
 use std::ffi::OsStr;
@@ -17,8 +19,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pqvcs_cli::ops::OpIndex;
+use pqvcs_cli::keys::{device_signer, Signer};
+use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::wc::scan::snapshot_with;
+use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::crypto::Profile;
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::HashAlgorithm;
+use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_keystore::KeyStore;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -108,14 +120,14 @@ pub fn binary() -> PathBuf {
 ///   agent by accident (for example when the tests themselves run under
 ///   `ord agent`);
 /// - the working directory set to `<dir>/work`, an empty directory.
-pub struct Sor {
+pub struct OrdHarness {
     dir: TestDir,
     /// Another environment whose device and signing key directories this one
-    /// uses instead of its own ([`Sor::sharing_keys`]).
+    /// uses instead of its own ([`OrdHarness::sharing_keys`]).
     keys: Option<(PathBuf, PathBuf)>,
 }
 
-impl Sor {
+impl OrdHarness {
     /// A fresh isolated environment.
     pub fn new(name: &str) -> Self {
         Self::with_dir(TestDir::new(name))
@@ -141,7 +153,7 @@ impl Sor {
     }
 
     /// A fresh environment with a Device_Key already created in it, for
-    /// property tests to share through [`Sor::sharing_keys`]. Creating the key
+    /// property tests to share through [`OrdHarness::sharing_keys`]. Creating the key
     /// once, before any case runs, means parallel cases never race to create
     /// it and no case pays for a key of its own.
     pub fn key_holder(name: &str) -> Self {
@@ -157,10 +169,10 @@ impl Sor {
 
     /// A fresh environment that uses `holder`'s key directories. Everything
     /// else (the working directory, the Repository) is its own.
-    pub fn sharing_keys(name: &str, holder: &Sor) -> Self {
-        let mut sor = Self::new(name);
-        sor.keys = Some((holder.key_dir(), holder.sign_key_dir()));
-        sor
+    pub fn sharing_keys(name: &str, holder: &OrdHarness) -> Self {
+        let mut ord = Self::new(name);
+        ord.keys = Some((holder.key_dir(), holder.sign_key_dir()));
+        ord
     }
 
     /// The directory everything happens in.
@@ -201,6 +213,7 @@ impl Sor {
             .current_dir(cwd)
             .env("PQVCS_KEY_DIR", self.key_dir())
             .env("PQVCS_SIGN_KEY_DIR", self.sign_key_dir())
+            .env("ORD_CONFIG_HOME", self.dir().join("config-home"))
             .env_remove("ORD_AGENT_RUN")
             .env_remove("ORD_AGENT_KEY");
         cmd
@@ -273,6 +286,117 @@ pub fn assert_checked_action(output: &Output, action: &str) {
     );
 }
 
+/// Asserts that `out` exited with code 0 and returns `out`.
+pub fn ok_output(out: Output) -> Output {
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+/// Asserts that `out` exited with code 0 for `command`, reporting stdout and stderr on failure.
+pub fn run_ok(out: Output, command: &str) {
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{command} failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Opens the isolated file [`KeyStore`] for `ord`, ensuring Unix `0o700` permissions.
+pub fn key_store(ord: &OrdHarness) -> KeyStore {
+    let dir = ord.key_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    KeyStore::file(dir)
+}
+
+fn init_repo_inner(ord: &OrdHarness, take_snapshot: bool) {
+    let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let keys = key_store(ord);
+    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+    let tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
+    let change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: Vec::new(),
+        predecessors: Vec::new(),
+        tree,
+        description: Vec::new(),
+        time: SystemClock.now(),
+    };
+    let revision = repo.store().put(&change.encode().unwrap()).unwrap();
+    let view = View::new(revision.clone(), Vec::new()).unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::INIT,
+        &view,
+        std::slice::from_ref(&revision),
+        None,
+    )
+    .unwrap();
+    if take_snapshot {
+        snapshot_with(&repo, &mut idx, &signer, &[]).unwrap();
+    }
+    drop(idx);
+    drop(repo);
+}
+
+/// Initializes a repository in `ord.work()` and records its `INIT` Operation.
+pub fn init_repo(ord: &OrdHarness) {
+    init_repo_inner(ord, false);
+}
+
+/// Initializes a repository in `ord.work()`, records its `INIT` Operation, and
+/// takes an initial snapshot.
+pub fn init_repo_with_snapshot(ord: &OrdHarness) {
+    init_repo_inner(ord, true);
+}
+
+/// Opens the repository under a write lock with its [`OpIndex`] and device
+/// [`Signer`], passing all three to `f`.
+pub fn with_write_repo<T>(
+    ord: &OrdHarness,
+    f: impl FnOnce(&Repo, &mut OpIndex, &Signer) -> T,
+) -> T {
+    let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let keys = key_store(ord);
+    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+    f(&repo, &mut idx, &signer)
+}
+
+/// Writes `bytes` to `ord.work().join(name)`, creating any missing parent directories.
+pub fn write_work(ord: &OrdHarness, name: &str, bytes: &[u8]) {
+    let path = ord.work().join(name);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// Toggles `case_insensitive` in `ord.work()/.sor/config`.
+pub fn set_case_insensitive(ord: &OrdHarness, ci: bool) {
+    let path = ord.work().join(".sor/config");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let updated = if ci {
+        text.replace("case_insensitive = false", "case_insensitive = true")
+    } else {
+        text.replace("case_insensitive = true", "case_insensitive = false")
+    };
+    std::fs::write(path, updated).unwrap();
+}
+
 /// Joins a byte-slice directory `prefix` and entry `name` with `/`.
 pub fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -286,24 +410,24 @@ pub fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
 
 /// Opens the repository and its [`OpIndex`] (with normal recovery) under a read
 /// lock and passes both to `f`.
-pub fn inspect<T>(sor: &Sor, f: impl FnOnce(&Repo, &OpIndex) -> T) -> T {
-    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+pub fn inspect<T>(ord: &OrdHarness, f: impl FnOnce(&Repo, &OpIndex) -> T) -> T {
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
     f(&repo, &idx)
 }
 
 /// Opens the repository and its [`OpIndex`] in read-only mode under a read lock
 /// and passes both to `f`.
-pub fn inspect_read_only<T>(sor: &Sor, f: impl FnOnce(&Repo, &OpIndex) -> T) -> T {
-    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+pub fn inspect_read_only<T>(ord: &OrdHarness, f: impl FnOnce(&Repo, &OpIndex) -> T) -> T {
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     f(&repo, &idx)
 }
 
 /// Opens the repository and its [`OpIndex`] in read-only mode under a read
 /// lock, asserting there are no unrecovered tail bytes, and passes both to `f`.
-pub fn inspect_read_only_clean<T>(sor: &Sor, f: impl FnOnce(&Repo, &OpIndex) -> T) -> T {
-    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+pub fn inspect_read_only_clean<T>(ord: &OrdHarness, f: impl FnOnce(&Repo, &OpIndex) -> T) -> T {
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, report) = OpIndex::open_read_only(&repo).unwrap();
     assert_eq!(report.unrecovered_tail_bytes, 0);
     f(&repo, &idx)
@@ -352,37 +476,64 @@ pub fn shard_indices_with_offset(
 /// seed residues (`seed % 8`, `seed % 2`, etc.) within every shard so each
 /// shard exercises every mutation mode.
 pub fn shard_range(total: u32, shard: usize, shards: usize) -> std::ops::Range<u64> {
+    shard_range_with_offset(total, shard, shards, 0)
+}
+
+/// Like [`shard_range`], but rotates the remainder start shard by `offset`
+/// (modulo `shards`) so contiguous-range modules with `total % shards != 0`
+/// can stagger which shards receive the extra case while keeping contiguous
+/// seed residues (`seed % 8`, `seed % 2`, etc.) inside every shard.
+pub fn shard_range_with_offset(
+    total: u32,
+    shard: usize,
+    shards: usize,
+    offset: usize,
+) -> std::ops::Range<u64> {
     assert!(shards > 0, "shard count must be positive");
     assert!(
         shard < shards,
         "shard index {shard} out of range for {shards} shards"
     );
+    let rotated = (shard + shards - (offset % shards)) % shards;
     let total = u64::from(total);
     let shards = u64::try_from(shards).expect("shard count fits in u64");
-    let shard = u64::try_from(shard).expect("shard index fits in u64");
+    let rotated = u64::try_from(rotated).expect("shard index fits in u64");
     let base = total / shards;
     let remainder = total % shards;
-    let start = shard * base + shard.min(remainder);
-    let len = base + u64::from(shard < remainder);
+    let start = rotated * base + rotated.min(remainder);
+    let len = base + u64::from(rotated < remainder);
     start..(start + len)
 }
 
-/// Threads [`run_parallel`] and property test worker pools use:
-/// `ORD_TEST_WORKERS` when set, else at most 2 under `cargo-nextest` (matching
-/// `threads-required = 2` in `.config/nextest.toml` so sharded tests do not
-/// oversubscribe host cores), else the machine's parallelism capped at 8.
-pub fn workers() -> usize {
-    if let Some(override_count) = std::env::var("ORD_TEST_WORKERS")
-        .ok()
+pub fn workers_from(
+    override_var: Option<&OsStr>,
+    nextest_var: Option<&OsStr>,
+    available_parallelism: Option<std::num::NonZeroUsize>,
+) -> usize {
+    if let Some(override_count) = override_var
+        .and_then(|raw| raw.to_str())
         .and_then(|text| text.trim().parse::<usize>().ok())
         .filter(|&count| count > 0)
     {
         return override_count;
     }
-    if std::env::var_os("NEXTEST").is_some_and(|value| !value.is_empty()) {
-        return std::thread::available_parallelism().map_or(2, |n| n.get().min(2));
+    if nextest_var.is_some_and(|value| !value.is_empty()) {
+        return 1;
     }
-    std::thread::available_parallelism().map_or(4, |n| n.get().min(8))
+    available_parallelism.map_or(4, |n| n.get().min(8))
+}
+
+/// Threads [`run_parallel`] and property test worker pools use:
+/// `ORD_TEST_WORKERS` when set, else 1 under `cargo-nextest` (matching
+/// `threads-required = 1` in `.config/nextest.toml` so nextest schedules one
+/// shard per CPU slot without internal thread oversubscription), else the
+/// machine's parallelism capped at 8.
+pub fn workers() -> usize {
+    workers_from(
+        std::env::var_os("ORD_TEST_WORKERS").as_deref(),
+        std::env::var_os("NEXTEST").as_deref(),
+        std::thread::available_parallelism().ok(),
+    )
 }
 
 /// The text of a caught panic.

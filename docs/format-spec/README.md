@@ -1,4 +1,4 @@
-# Successor Ordinal open file-format specification (DRAFT)
+# Ordinality open file-format specification (DRAFT)
 
 > **Status: DRAFT, first draft (Dec 6, 2026).** This describes the formats the
 > M1 trust kernel (`pqvcs-kernel`) writes and checks. The format is **not
@@ -17,11 +17,9 @@ When these disagree, the higher source wins and the format spec follows it:
 1. The kernel code, `crates/pqvcs-kernel/src/` (the behavior described here).
 2. The golden vectors, `crates/pqvcs-kernel/vectors/` (byte-exact examples;
    the kernel's tests fail if any byte changes).
-3. The M1 spec, `.kiro/specs/m1-trust-kernel/` (requirements and design).
-4. The engineering design, `successor-ordinal-engineering-design.md` (v0.6).
 
-Requirement numbers such as "Req. 8.3" refer to
-`.kiro/specs/m1-trust-kernel/requirements.md`.
+Historical requirement numbers such as "Req. 8.3" are internal milestone
+labels not shipped in this repository.
 
 ## Contents
 
@@ -67,10 +65,12 @@ MUST reject in the same cases, but MAY name its errors differently.
 
 These are named so a reader knows they are missing, not omitted by accident.
 
-- **Coming formats.** Trees and changes (M2), the M2 local daily-driver
-  formats, and the free signing on-ramp formats are specified separately when
-  they are built. The envelope's merge record is reserved and always absent in
-  M1; M4 defines it.
+- **Companion format specs.** Trees, changes, and the M2 local daily-driver
+  formats are specified in [docs/m2/format.md](../m2/format.md), the M3
+  colocated Git bridge formats in [docs/m3/format.md](../m3/format.md), and the
+  signing on-ramp formats in [docs/onramp/format.md](../onramp/format.md) (all
+  draft specifications). The envelope's merge record is reserved and always
+  absent in M1; M4 defines it.
 - **No container format yet** for a signed record outside a log (for example a
   local operation and its signature in transit), for a signed log-key
   certificate (certificate bytes plus root signature), for inclusion and

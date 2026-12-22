@@ -8,7 +8,7 @@
 //! offline verification.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -16,7 +16,6 @@ use clap::{Args, Subcommand};
 
 use pqvcs_kernel::crypto::keys::{KeyId, Profile};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, StoredRecord};
 use pqvcs_kernel::regular_file;
 use pqvcs_wire::hosted_enrollment::{
@@ -33,6 +32,7 @@ use super::RunContext;
 use crate::error::CliError;
 use crate::json::{self, Json};
 use crate::repo::{flush_dir, LockMode, Repo};
+use crate::temp_name;
 
 const PIN_FILE: &str = "hosted-enrollment";
 const POLICY_DIR: &str = "hosted-policy";
@@ -73,7 +73,9 @@ const ALL_EVIDENCE: &[EvidenceClass] = &[
     EvidenceClass::ServiceAuditMetadata,
 ];
 
-/// `ord hosted` subcommands.
+/// Local-only enrollment pin, signed policy, and sync-gate management.
+///
+/// These subcommands manage local pins and policy state and never contact a remote host.
 #[derive(Debug, Subcommand)]
 pub enum HostedCommand {
     /// Preview the exact enrollment scope and pin digest without writing anything.
@@ -853,26 +855,24 @@ fn read_pin(repo: &Repo) -> Result<LocalEnrollmentPin, CliError> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    let random = hex::encode(ChangeId::random()?.0);
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(PIN_FILE);
-    let temp = path.with_file_name(format!("{file_name}.tmp-{}-{random}", std::process::id()));
-    let written = File::create_new(&temp)
-        .and_then(|mut file| {
-            file.write_all(bytes)?;
-            file.sync_all()
-        })
-        .and_then(|()| fs::rename(&temp, path));
-    if let Err(source) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(io_error(path, source));
-    }
     let parent = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
     };
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(PIN_FILE);
+    let (temp, mut file) =
+        temp_name::create_temp_file(parent, |suffix| format!("{file_name}.tmp-{suffix}"))
+            .map_err(|(err_path, source)| io_error(&err_path, source))?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let renamed = written.and_then(|()| fs::rename(&temp, path));
+    if let Err(source) = renamed {
+        let _ = fs::remove_file(&temp);
+        return Err(io_error(path, source));
+    }
     flush_dir(parent)
 }
 
@@ -1152,6 +1152,7 @@ mod tests {
     use super::*;
     use pqvcs_kernel::crypto::keys::KeyPair;
     use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::history::ChangeId;
     use pqvcs_kernel::record::SignedRecord;
     use pqvcs_wire::change_proof::canonical_policy_digest;
 

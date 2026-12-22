@@ -1075,20 +1075,12 @@ fn validate_license_alignment(
     })
 }
 
-/// Qualifies a locked dependency candidate without performing any effect.
-///
-/// Parameters are the exact text of `Cargo.lock`, the JSON produced by
-/// `cargo metadata --format-version 1 --locked` (conservatively also
-/// `--all-features` in the workspace checker), the checked-in approved graph
-/// policy, and `deny.toml`. Success is proof only of the locked supply-chain
-/// candidate. It is **not** a build-reproducibility claim; that ruling remains
-/// deferred to Tasks 1.68-1.69 and is recorded as such in the report.
-pub fn qualify_locked_graph(
+pub(crate) fn qualify_locked_graph_with_metadata(
     cargo_lock_toml: &str,
     cargo_metadata_json: &str,
     approved_policy_toml: &str,
     cargo_deny_toml: &str,
-) -> Result<QualificationReport, QualificationRefusal> {
+) -> Result<(QualificationReport, Metadata), QualificationRefusal> {
     let policy = parse_approved_policy(approved_policy_toml)?;
     validate_license_alignment(&policy, cargo_deny_toml)?;
     validate_advisory_denial(cargo_deny_toml)?;
@@ -1132,11 +1124,37 @@ pub fn qualify_locked_graph(
         }
     }
 
-    Ok(QualificationReport::new(
-        lock.packages.len(),
-        candidates.len(),
-        registry_packages,
-        workspace_packages,
-        qualified_feature_activations,
+    Ok((
+        QualificationReport::new(
+            lock.packages.len(),
+            candidates.len(),
+            registry_packages,
+            workspace_packages,
+            qualified_feature_activations,
+        ),
+        metadata,
     ))
+}
+
+/// Qualifies a locked dependency candidate without performing any effect.
+///
+/// Parameters are the exact text of `Cargo.lock`, the JSON produced by
+/// `cargo metadata --format-version 1 --locked` (conservatively also
+/// `--all-features` in the workspace checker), the checked-in approved graph
+/// policy, and `deny.toml`. Success is proof only of the locked supply-chain
+/// candidate. It is **not** a build-reproducibility claim; that ruling remains
+/// deferred to Tasks 1.68-1.69 and is recorded as such in the report.
+pub fn qualify_locked_graph(
+    cargo_lock_toml: &str,
+    cargo_metadata_json: &str,
+    approved_policy_toml: &str,
+    cargo_deny_toml: &str,
+) -> Result<QualificationReport, QualificationRefusal> {
+    qualify_locked_graph_with_metadata(
+        cargo_lock_toml,
+        cargo_metadata_json,
+        approved_policy_toml,
+        cargo_deny_toml,
+    )
+    .map(|(report, _)| report)
 }

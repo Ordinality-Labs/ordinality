@@ -1,7 +1,7 @@
 //! `ord proof protect`: compose an offline protected v2 proof.
 
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,6 +9,7 @@ use clap::Args;
 use pqvcs_kernel::crypto::{verify_signature, PublicKey, SigAlgorithm, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
+use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire::change_proof::{
     ProofSignatureVerifier, ProofTrustAnchors, SignatureVerificationRefusal, TrustedProofKey,
     PCC_V2_MAX_BYTES,
@@ -75,43 +76,43 @@ impl ProofSignatureVerifier for KernelProofSignatureVerifier {
 }
 
 fn read_bounded_limit(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>, CliError> {
-    let file = File::open(path).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    if u64::try_from(bytes.len()).map_or(true, |len| len > limit) {
-        return Err(CliError::Proof(format!(
-            "{what} exceeds the input byte limit"
-        )));
-    }
-    Ok(bytes)
+    read_bounded_with_limit_message(path, limit, what, "exceeds the input byte limit")
 }
 
 fn read_bounded(path: &Path, what: &str) -> Result<Vec<u8>, CliError> {
-    let file = File::open(path).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let mut bytes = Vec::new();
-    file.take((PCC_V2_MAX_BYTES as u64).saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|source| CliError::Io {
+    read_bounded_with_limit_message(
+        path,
+        PCC_V2_MAX_BYTES as u64,
+        what,
+        "exceeds the protected proof input byte limit",
+    )
+}
+
+fn read_bounded_with_limit_message(
+    path: &Path,
+    limit: u64,
+    what: &str,
+    too_large_detail: &str,
+) -> Result<Vec<u8>, CliError> {
+    match regular_file::read_bounded(path, limit) {
+        Ok(BoundedFile::Bytes(bytes)) => Ok(bytes),
+        Ok(BoundedFile::NotFound) => Err(CliError::Io {
+            path: path.to_path_buf(),
+            source: io::Error::from(io::ErrorKind::NotFound),
+        }),
+        Ok(BoundedFile::NotRegular) => Err(CliError::Io {
+            path: path.to_path_buf(),
+            source: io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{what} is not a regular file"),
+            ),
+        }),
+        Ok(BoundedFile::TooLarge) => Err(CliError::Proof(format!("{what} {too_large_detail}"))),
+        Err(source) => Err(CliError::Io {
             path: path.to_path_buf(),
             source,
-        })?;
-    if bytes.len() > PCC_V2_MAX_BYTES {
-        return Err(CliError::Proof(format!(
-            "{what} exceeds the protected proof input byte limit"
-        )));
+        }),
     }
-    Ok(bytes)
 }
 
 fn load_trust_anchor_file(path: &Path) -> Result<TrustedProofKey, CliError> {
@@ -135,10 +136,16 @@ fn load_trust_anchor_file(path: &Path) -> Result<TrustedProofKey, CliError> {
 }
 
 fn load_trust_anchor_path(path: &Path, keys: &mut Vec<TrustedProofKey>) -> Result<(), CliError> {
-    let metadata = fs::metadata(path).map_err(|source| CliError::Io {
+    let metadata = fs::symlink_metadata(path).map_err(|source| CliError::Io {
         path: path.to_path_buf(),
         source,
     })?;
+    if metadata.file_type().is_symlink() {
+        return Err(CliError::Proof(format!(
+            "trust anchor path {} must not be a symlink",
+            path.display()
+        )));
+    }
     if metadata.is_file() {
         keys.push(load_trust_anchor_file(path)?);
         return Ok(());
@@ -158,18 +165,28 @@ fn load_trust_anchor_path(path: &Path, keys: &mut Vec<TrustedProofKey>) -> Resul
             .collect::<Result<_, _>>()?;
         entries.sort();
         for entry in entries {
-            let entry_meta = fs::metadata(&entry).map_err(|source| CliError::Io {
+            let entry_meta = fs::symlink_metadata(&entry).map_err(|source| CliError::Io {
                 path: entry.clone(),
                 source,
             })?;
-            if entry_meta.is_file() {
-                keys.push(load_trust_anchor_file(&entry)?);
+            if entry_meta.file_type().is_symlink() {
+                return Err(CliError::Proof(format!(
+                    "trust anchor entry {} must not be a symlink",
+                    entry.display()
+                )));
             }
+            if !entry_meta.is_file() {
+                return Err(CliError::Proof(format!(
+                    "trust anchor entry {} is not a regular file",
+                    entry.display()
+                )));
+            }
+            keys.push(load_trust_anchor_file(&entry)?);
         }
         return Ok(());
     }
     Err(CliError::Proof(format!(
-        "trust anchor path {} is neither a file nor a directory",
+        "trust anchor path {} is neither a regular file nor a directory",
         path.display()
     )))
 }
@@ -189,11 +206,34 @@ fn load_trust_anchors(
         load_trust_anchor_path(&resolved, &mut keys)?;
     }
     if let Some(repo) = &args.repo {
-        let signers_dir = ctx.resolve_external(repo).join(".sor").join("signers");
-        let meta = fs::metadata(&signers_dir).map_err(|source| CliError::Io {
+        let sor_dir = ctx.resolve_external(repo).join(".sor");
+        let sor_meta = fs::symlink_metadata(&sor_dir).map_err(|source| CliError::Io {
+            path: sor_dir.clone(),
+            source,
+        })?;
+        if sor_meta.file_type().is_symlink() {
+            return Err(CliError::Proof(format!(
+                "repository metadata directory {} must not be a symlink",
+                sor_dir.display()
+            )));
+        }
+        if !sor_meta.is_dir() {
+            return Err(CliError::Proof(format!(
+                "repository metadata directory {} is not a directory",
+                sor_dir.display()
+            )));
+        }
+        let signers_dir = sor_dir.join("signers");
+        let meta = fs::symlink_metadata(&signers_dir).map_err(|source| CliError::Io {
             path: signers_dir.clone(),
             source,
         })?;
+        if meta.file_type().is_symlink() {
+            return Err(CliError::Proof(format!(
+                "repository trust store {} must not be a symlink",
+                signers_dir.display()
+            )));
+        }
         if !meta.is_dir() {
             return Err(CliError::Proof(format!(
                 "repository trust store {} is not a directory",
@@ -275,4 +315,133 @@ pub fn protect(args: &ProofProtectArgs, ctx: &RunContext) -> Result<(), CliError
     })?;
     println!("protected proof written");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "pqvcs-proof-protect-{}-{label}-{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn read_bounded_rejects_oversized_and_missing_files() {
+        let dir = TempDir::new("bounded");
+        let missing = dir.0.join("missing");
+        assert!(matches!(
+            read_bounded_limit(&missing, 16, "test file"),
+            Err(CliError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound
+        ));
+
+        let oversized = dir.0.join("oversized");
+        fs::write(&oversized, vec![b'a'; 17]).unwrap();
+        let err = read_bounded_limit(&oversized, 16, "trust anchor file").unwrap_err();
+        assert!(
+            matches!(err, CliError::Proof(ref msg) if msg == "trust anchor file exceeds the input byte limit"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_bounded_and_trust_anchors_reject_fifos_and_symlinks_without_blocking() {
+        use rustix::fs::{mkfifoat, Mode, CWD};
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("unix-nonregular");
+        let regular = dir.0.join("regular.bin");
+        fs::write(&regular, b"regular").unwrap();
+
+        let fifo = dir.0.join("input.fifo");
+        mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+
+        assert!(matches!(
+            read_bounded(&fifo, "source proof"),
+            Err(CliError::Io { source, .. }) if source.kind() == io::ErrorKind::InvalidData
+        ));
+        assert!(matches!(
+            read_bounded_limit(&fifo, 64, "trust anchor file"),
+            Err(CliError::Io { source, .. }) if source.kind() == io::ErrorKind::InvalidData
+        ));
+
+        let link = dir.0.join("regular.link");
+        symlink(&regular, &link).unwrap();
+        assert!(matches!(
+            read_bounded(&link, "source proof"),
+            Err(CliError::Io { source, .. }) if source.kind() == io::ErrorKind::InvalidData
+        ));
+
+        // Direct symlink trust-anchor path is rejected.
+        let mut keys = Vec::new();
+        let err = load_trust_anchor_path(&link, &mut keys).unwrap_err();
+        assert!(
+            matches!(err, CliError::Proof(ref msg) if msg.contains("must not be a symlink")),
+            "unexpected error: {err}"
+        );
+
+        // Symlinked entry inside a trust-anchor directory is rejected.
+        let anchor_dir = dir.0.join("anchors");
+        fs::create_dir(&anchor_dir).unwrap();
+        symlink(&regular, anchor_dir.join("linked.pub")).unwrap();
+        let err = load_trust_anchor_path(&anchor_dir, &mut keys).unwrap_err();
+        assert!(
+            matches!(err, CliError::Proof(ref msg) if msg.contains("must not be a symlink")),
+            "unexpected error: {err}"
+        );
+        fs::remove_file(anchor_dir.join("linked.pub")).unwrap();
+
+        // FIFO entry inside a trust-anchor directory is rejected without blocking.
+        mkfifoat(CWD, anchor_dir.join("entry.fifo"), Mode::RUSR | Mode::WUSR).unwrap();
+        let err = load_trust_anchor_path(&anchor_dir, &mut keys).unwrap_err();
+        assert!(
+            matches!(err, CliError::Proof(ref msg) if msg.contains("not a regular file")),
+            "unexpected error: {err}"
+        );
+
+        // Symlinked `.sor/signers` in `--repo` is rejected.
+        let repo_dir = dir.0.join("repo");
+        fs::create_dir_all(repo_dir.join(".sor")).unwrap();
+        let external_dir = dir.0.join("external-signers");
+        fs::create_dir(&external_dir).unwrap();
+        symlink(&external_dir, repo_dir.join(".sor").join("signers")).unwrap();
+        let args = ProofProtectArgs {
+            proof: regular.clone(),
+            descriptor: regular.clone(),
+            reconciliation: regular,
+            evaluation_time: 1,
+            object_roots: Vec::new(),
+            trust_anchors: Vec::new(),
+            repo: Some(repo_dir),
+            output: dir.0.join("out.ocp"),
+            witness_trust_anchors: None,
+            non_strict_witness: false,
+        };
+        let ctx = RunContext::resolve_from(&dir.0, &[], None).unwrap();
+        let err = load_trust_anchors(&args, &ctx).unwrap_err();
+        assert!(
+            matches!(err, CliError::Proof(ref msg) if msg.contains("must not be a symlink")),
+            "unexpected error: {err}"
+        );
+    }
 }
