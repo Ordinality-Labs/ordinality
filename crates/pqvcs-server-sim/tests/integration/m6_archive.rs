@@ -79,22 +79,12 @@ fn proof_scope(team_id: [u8; 16]) -> HostedScope {
     .expect("hosted scope")
 }
 
-fn flip_id(mut id: [u8; 16]) -> [u8; 16] {
-    id[0] ^= 0x80;
-    id
-}
-
 fn alpha_scope() -> HostedScope {
     proof_scope([1; 16])
 }
 
 fn beta_scope() -> HostedScope {
-    let mut scope = proof_scope([3; 16]);
-    scope.repository.repository_id = flip_id(scope.repository.repository_id);
-    scope.authority_journal_id = flip_id(scope.authority_journal_id);
-    scope.target_log_id = flip_id(scope.target_log_id);
-    scope.target = b"refs/heads/beta".to_vec();
-    scope
+    crate::common::hosted::beta_scope(POSITIVE_PROOF)
 }
 
 fn preview(scope: &HostedScope) -> EnrollmentPreview {
@@ -150,13 +140,7 @@ fn client_grants() -> BTreeSet<HostedGrant> {
     ])
 }
 
-fn admin_grants() -> BTreeSet<HostedGrant> {
-    BTreeSet::from([
-        HostedGrant::EnrolledReader,
-        HostedGrant::RetentionAdministrator,
-        HostedGrant::AuditReader,
-    ])
-}
+use crate::common::hosted::admin_grants;
 
 struct Fixture {
     scopes: HostedScopeService,

@@ -2,29 +2,36 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use pqvcs_hosted_service::{ExpectedArchiveInventory, LifecycleWorker};
+use pqvcs_hosted_store::transaction::ImmutableWriteReceipt;
 use pqvcs_hosted_store::{
     HostedStateStore, JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
 };
-use pqvcs_server_core::change_proof::{decode, RecordKind};
+use pqvcs_server_core::change_proof::{decode, sha384, RecordKind};
 use pqvcs_server_core::error::StorageFailure;
 use pqvcs_server_core::hosted_archive::{preview_proof_set, HostedArchiveStore, ProofSetInput};
 use pqvcs_server_core::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 use pqvcs_server_core::hosted_scope::{HostedCaller, HostedRequestId, HostedScopeService};
-use pqvcs_server_core::storage::FenceToken;
+use pqvcs_server_core::storage::{FenceToken, StoragePath};
 use pqvcs_server_sim::SimArchiveStore;
 
+#[allow(dead_code)]
 pub(crate) fn produced() -> &'static crate::real_proof::ProducedProof {
     static PROOF: LazyLock<crate::real_proof::ProducedProof> =
         LazyLock::new(crate::real_proof::produce_real_proof);
     &PROOF
 }
 
+#[allow(dead_code)]
 pub(crate) const ADMIN: [u8; 16] = [10; 16];
+#[allow(dead_code)]
 pub(crate) const CLIENT: [u8; 16] = [11; 16];
 
+#[allow(dead_code)]
 pub(crate) type PendingKey = (Vec<u8>, Vec<u8>);
+#[allow(dead_code)]
 pub(crate) type PendingValue = (Vec<u8>, [u8; 48], Option<Vec<u8>>);
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TestStore {
     pub(crate) archive: SimArchiveStore,
@@ -304,6 +311,29 @@ impl HostedStateStore for TestStore {
     }
 }
 
+#[allow(dead_code)]
+pub(crate) fn stub_write_no_replace(
+    _path: &StoragePath,
+    bytes: &[u8],
+) -> Result<ImmutableWriteReceipt, StorageFailure> {
+    Ok(ImmutableWriteReceipt {
+        digest: sha384(bytes),
+        generation: 1,
+        fence: FenceToken::new(1),
+        existed: false,
+    })
+}
+
+#[allow(dead_code)]
+pub(crate) fn stub_delete_no_replace(
+    _path: &StoragePath,
+    _generation: u64,
+    _fence: FenceToken,
+) -> Result<(), StorageFailure> {
+    Ok(())
+}
+
+#[allow(dead_code)]
 pub(crate) fn proof_scope(team: [u8; 16]) -> HostedScope {
     let envelope = decode(&produced().proof_bytes).unwrap();
     let header = envelope.record(RecordKind::Header).unwrap();
@@ -325,10 +355,12 @@ pub(crate) fn proof_scope(team: [u8; 16]) -> HostedScope {
     .unwrap()
 }
 
+#[allow(dead_code)]
 pub(crate) fn request(text: &str) -> HostedRequestId {
     HostedRequestId::new(text.as_bytes().to_vec()).unwrap()
 }
 
+#[allow(dead_code)]
 pub(crate) struct Fixture {
     pub(crate) scopes: HostedScopeService,
     pub(crate) scope: HostedScope,
@@ -336,6 +368,7 @@ pub(crate) struct Fixture {
     pub(crate) client: HostedCaller,
 }
 
+#[allow(dead_code)]
 pub(crate) fn input(scope: &HostedScope) -> ProofSetInput {
     ProofSetInput {
         scope: scope.clone(),
@@ -348,6 +381,7 @@ pub(crate) fn input(scope: &HostedScope) -> ProofSetInput {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn expected(input: &ProofSetInput) -> ExpectedArchiveInventory {
     let preview = preview_proof_set(input).unwrap();
     ExpectedArchiveInventory {
@@ -356,6 +390,7 @@ pub(crate) fn expected(input: &ProofSetInput) -> ExpectedArchiveInventory {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn worker() -> LifecycleWorker<TestStore> {
     LifecycleWorker::new(TestStore::default())
 }

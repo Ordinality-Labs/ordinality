@@ -123,28 +123,11 @@ if __name__ == "__main__":
     raise SystemExit(main())
 "#;
 
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(DIGITS[usize::from(byte >> 4)] as char);
-        out.push(DIGITS[usize::from(byte & 0x0f)] as char);
-    }
-    out
-}
+use crate::common::encoding::hex;
+use crate::common::hosted::{python_executable, run_git};
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn python_executable() -> String {
-    std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".to_owned()
-        } else {
-            "python3".to_owned()
-        }
-    })
 }
 
 fn workspace_root() -> PathBuf {
@@ -156,31 +139,7 @@ fn workspace_root() -> PathBuf {
 }
 
 fn ord_in(work: &Path, keys: &Path, sign_keys: &Path, args: &[&str]) -> Output {
-    Command::new(ord_binary())
-        .args(args)
-        .current_dir(work)
-        .env("PQVCS_KEY_DIR", keys)
-        .env("PQVCS_SIGN_KEY_DIR", sign_keys)
-        .env_remove("ORD_AGENT_RUN")
-        .env_remove("ORD_AGENT_KEY")
-        .output()
-        .unwrap()
-}
-
-fn run_git(work: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(work)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .expect("run git");
-    assert!(
-        output.status.success(),
-        "git {:?} failed: {}{}",
-        args,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::common::hosted::ord_in(&ord_binary(), work, keys, sign_keys, args)
 }
 
 fn json_field<'a>(value: &'a Value, field: &str) -> &'a Value {

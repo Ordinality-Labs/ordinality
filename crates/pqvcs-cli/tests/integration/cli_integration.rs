@@ -17,6 +17,7 @@ mod cli_resolve;
 mod cli_restore;
 mod cli_save;
 mod cli_status;
+mod cli_tag;
 mod cli_undo;
 mod cli_usage;
 mod cli_verify;
