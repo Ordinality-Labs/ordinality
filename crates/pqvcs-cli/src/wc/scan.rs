@@ -500,7 +500,8 @@ fn scan_revision_with_store_and_preserved(
             time: change_time.unwrap_or_else(|| SystemClock.now()),
         };
         let rev = scan_store.put(&change.encode()?)?;
-        let new_view = View::new(rev.clone(), view.branches().to_vec())?;
+        let new_view =
+            View::new_with_tags(rev.clone(), view.branches().to_vec(), view.tags().to_vec())?;
         scan_store.put(&new_view.encode()?)?;
         Some((new_view, rev))
     } else {

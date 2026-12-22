@@ -25,6 +25,7 @@ pub mod resolve;
 pub mod restore;
 pub mod save;
 pub mod status;
+pub mod tag;
 pub(crate) mod tree_path;
 pub mod undo;
 pub mod undo_run;
@@ -421,6 +422,7 @@ fn mapping_lacks_exportable_revision(
     let working: Change = load_object(repo, &view.working_copy)?;
     let mut work: Vec<ObjectId> = working.parents.clone();
     work.extend(view.branches().iter().map(|(_, revision)| revision.clone()));
+    work.extend(view.tags().iter().map(|(_, revision)| revision.clone()));
     let mut seen = HashSet::new();
     while let Some(revision) = work.pop() {
         if !seen.insert(revision.clone()) {
@@ -641,6 +643,7 @@ mod tests {
         ctx.set_git_state(GitState {
             head: HeadState::Unborn(b"refs/heads/main".to_vec()),
             refs: std::collections::BTreeMap::new(),
+            raw_tag_oids: std::collections::BTreeMap::new(),
         });
         ctx.set_bridge_marked(BTreeSet::from([b"a.txt".to_vec()]));
         ctx.invalidate_after_export();

@@ -19,9 +19,11 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::integrate::load_change;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::helpers::load_view;
 use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
 use crate::proof::{self, AuthorityScope, CaptureInput};
@@ -89,7 +91,7 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
         .ok_or(KernelError::InvalidParams(
             "save needs the init operation first",
         ))?;
-    let view = load_view(&repo, &view_id)?;
+    let view = load_view(repo.store(), &view_id)?;
     let current = load_change(&repo, &view.working_copy)?;
     let parent_tree = match current.parents.first() {
         Some(parent) => Some(load_change(&repo, parent)?.tree),
@@ -327,7 +329,7 @@ pub(super) fn record_saved_revision(
         branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
         branches.push((branch, saved_revision.clone()));
     }
-    let next_view = View::new(next.clone(), branches)?;
+    let next_view = View::new_with_tags(next.clone(), branches, view.tags().to_vec())?;
     batch.put(&next_view.encode()?)?;
     batch.finish()?;
     let op = record(
@@ -385,14 +387,6 @@ pub(crate) fn branch_to_move(
     } else {
         None
     }
-}
-
-fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
-    Ok(View::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    Ok(Change::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
 fn empty_tree_id(repo: &Repo) -> Result<ObjectId, CliError> {
