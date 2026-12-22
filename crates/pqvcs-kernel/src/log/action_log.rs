@@ -59,22 +59,23 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io;
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::authorize::{
-    authorize_repo_entry, check_profile, record_type, IdentityChangeToApply, IdentityState,
-    RecordType,
+    authorize_decoded_delegation, authorize_decoded_direct_action, check_profile,
+    decode_repo_entry, preverify_cached_delegated_action, record_type, verify_stored_delegation,
+    DecodedRepoEntry, DelegationCache, IdentityChangeToApply, IdentityState, VerifiedDelegation,
 };
 use super::checkpoint::Checkpoint;
 use super::{LogStorage, ServerEnvelope, StoredEntry};
 use crate::clock::Clock;
 use crate::crypto::{KeyId, KeyPair, Profile, PublicKey, Signature};
 use crate::encoding::Canonical;
-use crate::error::KernelError;
+use crate::error::{DelegationError, KernelError};
 use crate::hash::HashAlgorithm;
-use crate::identity::{KeyState, KeyStateModel, RecoveryPolicy};
+use crate::identity::{delegation_covers, KeyState, KeyStateModel, RecoveryPolicy};
 use crate::merkle::MerkleTree;
-use crate::record::{ActionRecord, Payload, SignedRecord};
+use crate::record::{ActionRecord, SignedRecord};
 
 /// Where an action log finds signing keys and their state.
 pub trait KeyResolver {
@@ -120,6 +121,10 @@ pub struct LogConfig {
     pub alg: HashAlgorithm,
 }
 
+/// A newly verified delegation `(entry_id, Arc<VerifiedDelegation>)` ready to
+/// sync into [`ConcurrentActionLog`]'s read-mostly cache mirror.
+type CachedDelegation = (Vec<u8>, Arc<VerifiedDelegation>);
+
 /// An append-only, hash-linked log of signed entries (Requirement 9).
 pub struct ActionLog<S: LogStorage> {
     log_id: Vec<u8>,
@@ -139,6 +144,8 @@ struct LogState {
     prev_entry_hash: Vec<u8>,
     /// Present exactly for identity logs.
     identity: Option<IdentityState>,
+    /// Bounded cache of verified delegations keyed by Entry_ID (repo logs).
+    delegations: DelegationCache,
 }
 
 impl LogState {
@@ -232,6 +239,7 @@ impl<S: LogStorage> ActionLog<S> {
             merkle: MerkleTree::new(config.alg),
             prev_entry_hash: config.alg.zero(),
             identity,
+            delegations: DelegationCache::new(),
         };
         let mut index = 0u64;
         for stored in storage.iter() {
@@ -265,48 +273,135 @@ impl<S: LogStorage> ActionLog<S> {
         keys: &dyn KeyResolver,
         identity_position: u64,
     ) -> Result<ServerEnvelope, KernelError> {
+        self.append_inner(payload, sig, keys, identity_position).0
+    }
+
+    /// Core append implementation that also returns any newly verified
+    /// delegation entry `(entry_id, Arc<VerifiedDelegation>)` cached during
+    /// this call (either from a newly persisted delegation or lazy verification
+    /// of a replayed delegation), so [`ConcurrentActionLog`] can sync its
+    /// read-mostly mirror.
+    fn append_inner(
+        &mut self,
+        payload: &[u8],
+        sig: &Signature,
+        keys: &dyn KeyResolver,
+        identity_position: u64,
+    ) -> (
+        Result<ServerEnvelope, KernelError>,
+        Option<CachedDelegation>,
+    ) {
         // 1. Record type and profile.
-        let (kind, tag) = record_type(self.state.identity.is_some(), payload)?;
-        check_profile(payload, tag, self.state.profile)?;
+        let (kind, tag) = match record_type(self.state.identity.is_some(), payload) {
+            Ok(v) => v,
+            Err(e) => return (Err(e.into()), None),
+        };
+        if let Err(e) = check_profile(payload, tag, self.state.profile) {
+            return (Err(e), None);
+        }
         // 2. Duplicates.
         let entry_id = self.state.alg.digest(payload);
         if let Some(&existing) = self.state.entry_ids.get(&entry_id) {
-            return Err(KernelError::DuplicateEntry {
-                entry_id: hex::encode(&entry_id),
-                existing: Box::new(self.envelope(existing)?),
-            });
+            let err = match self.envelope(existing) {
+                Ok(env) => KernelError::DuplicateEntry {
+                    entry_id: hex::encode(&entry_id),
+                    existing: Box::new(env),
+                },
+                Err(e) => e,
+            };
+            return (Err(err), None);
         }
         // 3. One server time for the checks and the envelope.
         let server_time = self.clock.now();
         let index = self.storage.len();
         // 4. Signer and authorization.
         let profile = self.state.profile;
+        let mut replayed_cached: Option<CachedDelegation> = None;
+        let mut pending_delegation: Option<Arc<VerifiedDelegation>> = None;
         let (identity_position, change) = match &self.state.identity {
-            Some(state) => (
-                index,
-                Some(state.check(kind, index, &entry_id, profile, payload, sig, true)?),
-            ),
+            Some(state) => match state.check(kind, index, &entry_id, profile, payload, sig, true) {
+                Ok(c) => (index, Some(c)),
+                Err(e) => return (Err(e), None),
+            },
             None => {
-                let delegation = |id: &[u8]| match self.state.entry_ids.get(id) {
-                    Some(&i) => {
-                        let stored = self.storage.get(i)?;
-                        Ok(Some(SignedRecord::from_parts(
-                            stored.payload,
-                            stored.signature,
-                        )))
-                    }
-                    None => Ok(None),
+                let decoded = match decode_repo_entry(profile, payload) {
+                    Ok(d) => d,
+                    Err(e) => return (Err(e), None),
                 };
-                authorize_repo_entry(
-                    kind,
-                    profile,
-                    payload,
-                    sig,
-                    keys,
-                    identity_position,
-                    server_time,
-                    &delegation,
-                )?;
+                match decoded {
+                    DecodedRepoEntry::Action { header, record } => match &record.delegation {
+                        None => {
+                            if let Err(e) = authorize_decoded_direct_action(
+                                &record,
+                                profile,
+                                payload,
+                                sig,
+                                keys,
+                                identity_position,
+                            ) {
+                                return (Err(e), None);
+                            }
+                        }
+                        Some(delegation_id) => {
+                            let del = match self.state.delegations.get(delegation_id) {
+                                Some(cached) => cached,
+                                None => {
+                                    let Some(&i) = self.state.entry_ids.get(delegation_id) else {
+                                        return (Err(DelegationError::Missing.into()), None);
+                                    };
+                                    let stored = match self.storage.get(i) {
+                                        Ok(s) => s,
+                                        Err(e) => return (Err(e), None),
+                                    };
+                                    let signed =
+                                        SignedRecord::from_parts(stored.payload, stored.signature);
+                                    let verified = match verify_stored_delegation(
+                                        &signed,
+                                        profile,
+                                        keys,
+                                        identity_position,
+                                    ) {
+                                        Ok(v) => v,
+                                        Err(e) => return (Err(e), None),
+                                    };
+                                    self.state
+                                        .delegations
+                                        .insert(delegation_id.clone(), Arc::clone(&verified));
+                                    replayed_cached =
+                                        Some((delegation_id.clone(), Arc::clone(&verified)));
+                                    verified
+                                }
+                            };
+                            if let Err(e) = preverify_cached_delegated_action(
+                                &header,
+                                &record,
+                                &del,
+                                payload,
+                                sig,
+                                keys,
+                                identity_position,
+                            ) {
+                                return (Err(e), replayed_cached);
+                            }
+                            if let Err(e) = delegation_covers(&del.record, &record, server_time) {
+                                return (Err(e.into()), replayed_cached);
+                            }
+                        }
+                    },
+                    DecodedRepoEntry::Delegation { record, .. } => {
+                        match authorize_decoded_delegation(
+                            record,
+                            profile,
+                            payload,
+                            sig,
+                            keys,
+                            identity_position,
+                        ) {
+                            Ok(verified) => pending_delegation = Some(Arc::new(verified)),
+                            Err(e) => return (Err(e), None),
+                        }
+                    }
+                }
                 (identity_position, None)
             }
         };
@@ -320,15 +415,28 @@ impl<S: LogStorage> ActionLog<S> {
             identity_position,
             merge_record: None,
         };
-        let envelope_bytes = envelope.encode()?;
-        self.storage.append(&StoredEntry {
+        let envelope_bytes = match envelope.encode() {
+            Ok(b) => b,
+            Err(e) => return (Err(e), replayed_cached),
+        };
+        if let Err(e) = self.storage.append(&StoredEntry {
             envelope: envelope_bytes.clone(),
             payload: payload.to_vec(),
             signature: sig.clone(),
-        })?;
+        }) {
+            return (Err(e), replayed_cached);
+        }
         self.state
-            .record_accepted(index, entry_id, &envelope_bytes, change);
-        Ok(envelope)
+            .record_accepted(index, entry_id.clone(), &envelope_bytes, change);
+        let newly_cached = if let Some(del) = pending_delegation {
+            self.state
+                .delegations
+                .insert(entry_id.clone(), Arc::clone(&del));
+            Some((entry_id, del))
+        } else {
+            replayed_cached
+        };
+        (Ok(envelope), newly_cached)
     }
 
     /// The number of entries.
@@ -465,6 +573,8 @@ struct VerifiedAppend {
     entry_id: Vec<u8>,
     sig_hash: Vec<u8>,
     identity_position: u64,
+    delegated_action: Option<(ActionRecord, Arc<VerifiedDelegation>)>,
+    verified_delegation: Option<Arc<VerifiedDelegation>>,
 }
 
 type CompletedAppend = (Option<u64>, Result<ServerEnvelope, KernelError>);
@@ -522,21 +632,23 @@ enum BatchItemOutcome {
         envelope: ServerEnvelope,
         envelope_bytes: Vec<u8>,
         entry_id: Vec<u8>,
+        verified_delegation: Option<Arc<VerifiedDelegation>>,
     },
 }
 
 /// Thread-safe leader-follower group-commit wrapper around [`ActionLog`].
 ///
-/// For [`LogKind::Repo`] entries without a delegation reference (direct
-/// actions and delegation records), record-type checking, profile checking,
-/// `entry_id` hashing, and signature verification run outside the commit lock
-/// so multiple threads verify in parallel across CPU cores. Waiting writers
-/// coalesce into one [`LogStorage::append_batch`] flush led by one caller
-/// thread, with no background OS threads.
+/// For [`LogKind::Repo`] entries (direct actions, delegation records, and
+/// delegated actions whose delegation is present in the verified cache),
+/// record decoding, profile checking, `entry_id` hashing, and signature
+/// verification run outside the commit lock so multiple threads verify in
+/// parallel across CPU cores. Waiting writers coalesce into one
+/// [`LogStorage::append_batch`] flush led by one caller thread, with no
+/// background OS threads.
 ///
-/// Delegation-referencing actions, [`LogKind::Identity`] entries, and
-/// [`close_batch`](Self::close_batch) serialize cleanly with committed batches
-/// so they always observe an exact durable prefix.
+/// Delegated actions on a delegation cache miss, [`LogKind::Identity`] entries,
+/// and [`close_batch`](Self::close_batch) serialize cleanly with committed
+/// batches so they always observe an exact durable prefix.
 pub struct ConcurrentActionLog<S: LogStorage> {
     log_id: Vec<u8>,
     is_identity: bool,
@@ -544,6 +656,7 @@ pub struct ConcurrentActionLog<S: LogStorage> {
     alg: HashAlgorithm,
     max_batch_size: usize,
     log: Mutex<ActionLog<S>>,
+    delegation_cache: RwLock<DelegationCache>,
     queue: Mutex<QueueState>,
     queue_cv: Condvar,
 }
@@ -563,6 +676,7 @@ impl<S: LogStorage> fmt::Debug for ConcurrentActionLog<S> {
 impl<S: LogStorage> ConcurrentActionLog<S> {
     /// Wraps `log` with the default group-commit batch limit.
     pub fn new(log: ActionLog<S>) -> Self {
+        let delegation_cache = RwLock::new(log.state.delegations.clone());
         Self {
             log_id: log.log_id.clone(),
             is_identity: log.state.identity.is_some(),
@@ -570,6 +684,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             alg: log.state.alg,
             max_batch_size: DEFAULT_MAX_BATCH_SIZE,
             log: Mutex::new(log),
+            delegation_cache,
             queue: Mutex::new(QueueState::default()),
             queue_cv: Condvar::new(),
         }
@@ -592,34 +707,62 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                 .with_exclusive_log(|log| log.append(payload, sig, keys, identity_position));
         }
 
-        // 1. Record type and profile outside the commit lock.
-        let (kind, tag) = record_type(false, payload)?;
-        check_profile(payload, tag, self.profile)?;
+        // 1. Single-pass tag, profile, header, and record decode outside the commit lock.
+        let decoded = decode_repo_entry(self.profile, payload)?;
 
-        // 2. Delegation-referencing actions must observe exact prior log state
-        //    and server time, so they run in the sequential commit phase.
-        if kind == RecordType::Action {
-            let action = Payload::<ActionRecord>::decode(payload)?.record;
-            if action.delegation.is_some() {
-                return self
-                    .with_exclusive_log(|log| log.append(payload, sig, keys, identity_position));
+        // 2. Signature verification and authorization outside the commit lock.
+        let (delegated_action, verified_delegation) = match decoded {
+            DecodedRepoEntry::Action { header, record } => match &record.delegation {
+                None => {
+                    authorize_decoded_direct_action(
+                        &record,
+                        self.profile,
+                        payload,
+                        sig,
+                        keys,
+                        identity_position,
+                    )?;
+                    (None, None)
+                }
+                Some(delegation_id) => {
+                    let cached = self.read_delegation_cache()?.get(delegation_id);
+                    let Some(del) = cached else {
+                        return self.with_exclusive_log(|log| {
+                            let (res, newly_cached) =
+                                log.append_inner(payload, sig, keys, identity_position);
+                            if let Some((id, verified)) = newly_cached {
+                                self.write_delegation_cache()?.insert(id, verified);
+                            }
+                            res
+                        });
+                    };
+                    preverify_cached_delegated_action(
+                        &header,
+                        &record,
+                        &del,
+                        payload,
+                        sig,
+                        keys,
+                        identity_position,
+                    )?;
+                    (Some((record, del)), None)
+                }
+            },
+            DecodedRepoEntry::Delegation { record, .. } => {
+                let verified = Arc::new(authorize_decoded_delegation(
+                    record,
+                    self.profile,
+                    payload,
+                    sig,
+                    keys,
+                    identity_position,
+                )?);
+                (None, Some(verified))
             }
-        }
+        };
 
-        // 3. Entry_ID hashing, signature hashing, and repo authorization outside
-        //    the commit lock.
+        // 3. Entry_ID hashing and signature hashing outside the commit lock.
         let entry_id = self.alg.digest(payload);
-        let no_delegation = |_: &[u8]| Ok(None);
-        authorize_repo_entry(
-            kind,
-            self.profile,
-            payload,
-            sig,
-            keys,
-            identity_position,
-            0,
-            &no_delegation,
-        )?;
         let sig_hash = self.alg.digest(sig.bytes());
 
         self.submit_verified(VerifiedAppend {
@@ -628,6 +771,8 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             entry_id,
             sig_hash,
             identity_position,
+            delegated_action,
+            verified_delegation,
         })
     }
 
@@ -698,6 +843,14 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
 
     fn lock_log(&self) -> Result<MutexGuard<'_, ActionLog<S>>, KernelError> {
         self.log.lock().map_err(|_| lock_poisoned())
+    }
+
+    fn read_delegation_cache(&self) -> Result<RwLockReadGuard<'_, DelegationCache>, KernelError> {
+        self.delegation_cache.read().map_err(|_| lock_poisoned())
+    }
+
+    fn write_delegation_cache(&self) -> Result<RwLockWriteGuard<'_, DelegationCache>, KernelError> {
+        self.delegation_cache.write().map_err(|_| lock_poisoned())
     }
 
     fn with_exclusive_log<R>(
@@ -851,6 +1004,12 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             };
 
             let server_time = log.clock.now();
+            if let Some((ref action, ref del)) = item.delegated_action {
+                if let Err(err) = delegation_covers(&del.record, action, server_time) {
+                    outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(err.into())));
+                    continue;
+                }
+            }
             let envelope = ServerEnvelope {
                 index: next_index,
                 prev_entry_hash: prev_entry_hash.clone(),
@@ -882,6 +1041,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                     envelope,
                     envelope_bytes,
                     entry_id: item.entry_id,
+                    verified_delegation: item.verified_delegation,
                 },
             ));
         }
@@ -895,13 +1055,21 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         let mut completed = Vec::with_capacity(outcomes.len());
         match persist_result {
             Ok(()) => {
+                let mut newly_cached: Vec<CachedDelegation> = Vec::new();
                 for (id, outcome) in outcomes {
                     let res = match outcome {
                         BatchItemOutcome::Accepted {
                             envelope,
                             envelope_bytes,
                             entry_id,
+                            verified_delegation,
                         } => {
+                            if let Some(del) = verified_delegation {
+                                log.state
+                                    .delegations
+                                    .insert(entry_id.clone(), Arc::clone(&del));
+                                newly_cached.push((entry_id.clone(), del));
+                            }
                             log.state.record_accepted(
                                 envelope.index,
                                 entry_id,
@@ -916,6 +1084,12 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                         BatchItemOutcome::AlreadyCommittedError(err) => Err(err),
                     };
                     completed.push((id, res));
+                }
+                if !newly_cached.is_empty() {
+                    let mut cache = self.write_delegation_cache()?;
+                    for (entry_id, del) in newly_cached {
+                        cache.insert(entry_id, del);
+                    }
                 }
             }
             Err(storage_err) => {
@@ -947,8 +1121,8 @@ mod backend_tests {
     use crate::identity::MAX_DELEGATION_MS;
     use crate::log::{FileLogStorage, MemoryLogStorage};
     use crate::record::{
-        ActionRecord, ActionScope, ActionType, ApprovalRecord, ApproverRole, DelegationRecord,
-        DelegationScope, IdentityChange, IdentityRecord, Signable,
+        ActionRecord, ActionScope, ActionType, ApproverRole, DelegationRecord, DelegationScope,
+        IdentityChange, IdentityRecord, Signable,
     };
     use crate::store::test_dir::TestDir;
 
@@ -974,17 +1148,10 @@ mod backend_tests {
         KeyPair::generate(P).unwrap()
     }
 
+    use crate::test_helpers::{approval, identity_rec};
+
     fn signed<T: Signable>(rec: &T, k: &KeyPair) -> SignedRecord<T> {
         SignedRecord::sign(rec, k, P).unwrap()
-    }
-
-    fn identity_rec(account: &[u8], subject: &KeyPair, change: IdentityChange) -> IdentityRecord {
-        IdentityRecord {
-            account: account.to_vec(),
-            subject: subject.key_id(),
-            change,
-            client_time: 0,
-        }
     }
 
     fn enrollment(k: &KeyPair) -> IdentityRecord {
@@ -1005,14 +1172,6 @@ mod backend_tests {
                 public_key: k.public().clone(),
             },
         )
-    }
-
-    fn approval(entry_id: &[u8], role: ApproverRole) -> ApprovalRecord {
-        ApprovalRecord {
-            approved: entry_id.to_vec(),
-            role,
-            client_time: 0,
-        }
     }
 
     /// An identity log with two admins (threshold 2) and alice enrolled at
@@ -1699,13 +1858,15 @@ mod backend_tests {
     }
 
     /// A counting storage spy that slows `append_batch` briefly so concurrent
-    /// writers coalesce into shared batches, and counts batch/single calls.
+    /// writers coalesce into shared batches, and counts batch/single/get calls.
     struct CountingStorage {
         inner: MemoryLogStorage,
         append_calls: Arc<std::sync::atomic::AtomicUsize>,
         batch_calls: Arc<std::sync::atomic::AtomicUsize>,
+        get_calls: Arc<std::sync::atomic::AtomicUsize>,
         max_batch_seen: Arc<std::sync::atomic::AtomicUsize>,
         delay: std::time::Duration,
+        fail_on_append: Option<usize>,
         fail_on_batch: Option<usize>,
         block_batch: Option<BatchBlock>,
     }
@@ -1716,8 +1877,10 @@ mod backend_tests {
                 inner: MemoryLogStorage::new(),
                 append_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 batch_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                get_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 max_batch_seen: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 delay,
+                fail_on_append: None,
                 fail_on_batch: None,
                 block_batch: None,
             }
@@ -1726,8 +1889,13 @@ mod backend_tests {
 
     impl LogStorage for CountingStorage {
         fn append(&mut self, stored: &StoredEntry) -> Result<(), KernelError> {
-            self.append_calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let call_num = self
+                .append_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            if self.fail_on_append == Some(call_num) {
+                return Err(KernelError::Io(io::Error::other("single append failed")));
+            }
             self.inner.append(stored)
         }
 
@@ -1761,6 +1929,8 @@ mod backend_tests {
         }
 
         fn get(&self, index: u64) -> Result<StoredEntry, KernelError> {
+            self.get_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.inner.get(index)
         }
 
@@ -2066,5 +2236,558 @@ mod backend_tests {
             .unwrap();
         assert_eq!(env.index, 1);
         assert_eq!(id_concurrent.len().unwrap(), 2);
+    }
+
+    #[test]
+    fn delegation_cache_populated_on_commit_and_not_on_failed_persist() {
+        let w = world();
+        let mut spy = CountingStorage::new(std::time::Duration::ZERO);
+        spy.fail_on_append = Some(2);
+        let get_calls = spy.get_calls.clone();
+        let mut log = ActionLog::open(spy, config(LogKind::Repo), clock().1).unwrap();
+
+        let agent = key();
+        let d1 = signed(&delegation(&w.alice, &agent, 1_000), &w.alice);
+        let d1_env = append(&mut log, &d1, &w).unwrap();
+        assert!(log.state.delegations.contains_key(&d1_env.entry_id));
+
+        // Second append fails at storage; delegation must NOT enter cache.
+        let agent2 = key();
+        let d2 = signed(&delegation(&w.alice, &agent2, 1_000), &w.alice);
+        let d2_id = ALG.digest(&d2.payload);
+        assert!(matches!(append(&mut log, &d2, &w), Err(KernelError::Io(_))));
+        assert!(!log.state.delegations.contains_key(&d2_id));
+
+        // Delegated actions against d1 hit cache without reading storage.
+        for i in 0..2u64 {
+            let mut rec = action(agent.key_id(), Some(d1_env.entry_id.clone()), &[b"src/a"]);
+            rec.client_time = i + 1;
+            append(&mut log, &signed(&rec, &agent), &w).unwrap();
+        }
+        assert_eq!(
+            get_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "cached delegation lookup must not read storage"
+        );
+
+        // Failed batch commit on ConcurrentActionLog must also not cache delegation.
+        let mut spy2 = CountingStorage::new(std::time::Duration::ZERO);
+        spy2.fail_on_batch = Some(1);
+        let inner = ActionLog::open(spy2, config(LogKind::Repo), clock().1).unwrap();
+        let concurrent = ConcurrentActionLog::new(inner);
+        let d3 = signed(&delegation(&w.alice, &agent, 1_000), &w.alice);
+        let d3_id = ALG.digest(&d3.payload);
+        assert!(matches!(
+            concurrent.append(&d3.payload, &d3.signature, w.keys(), w.position()),
+            Err(KernelError::AppendRollbackUncertain { .. })
+        ));
+        assert!(!concurrent
+            .read_delegation_cache()
+            .unwrap()
+            .contains_key(&d3_id));
+        assert!(!concurrent
+            .lock_log()
+            .unwrap()
+            .state
+            .delegations
+            .contains_key(&d3_id));
+    }
+
+    #[test]
+    fn reopened_log_lazily_verifies_delegation_once_and_caches() {
+        let w = world();
+        let agent = key();
+        let (mut log, _) = repo();
+        let d = signed(&delegation(&w.alice, &agent, 1_000), &w.alice);
+        let d_env = append(&mut log, &d, &w).unwrap();
+        let stored_del = log.get(0).unwrap();
+
+        let mut spy = CountingStorage::new(std::time::Duration::ZERO);
+        spy.inner.append(&stored_del).unwrap();
+        let get_calls = spy.get_calls.clone();
+        let mut reopened = ActionLog::open(spy, config(LogKind::Repo), clock().1).unwrap();
+
+        // ActionLog::open replays without verifying or caching delegations.
+        assert_eq!(reopened.state.delegations.len(), 0);
+        assert_eq!(get_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // First delegated action lazily reads and verifies the delegation once.
+        let mut a1 = action(agent.key_id(), Some(d_env.entry_id.clone()), &[b"src/1"]);
+        a1.client_time = 1;
+        append(&mut reopened, &signed(&a1, &agent), &w).unwrap();
+        assert_eq!(get_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(reopened.state.delegations.contains_key(&d_env.entry_id));
+
+        // Second delegated action hits the cache with zero additional storage reads.
+        let mut a2 = action(agent.key_id(), Some(d_env.entry_id.clone()), &[b"src/2"]);
+        a2.client_time = 2;
+        append(&mut reopened, &signed(&a2, &agent), &w).unwrap();
+        assert_eq!(get_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn concurrent_delegated_appends_coalesce_into_append_batch() {
+        let w = world();
+        let spy = CountingStorage::new(std::time::Duration::from_millis(5));
+        let append_calls = spy.append_calls.clone();
+        let batch_calls = spy.batch_calls.clone();
+        let get_calls = spy.get_calls.clone();
+        let max_batch_seen = spy.max_batch_seen.clone();
+        let inner = ActionLog::open(spy, config(LogKind::Repo), clock().1).unwrap();
+        let log = ConcurrentActionLog::new(inner);
+
+        let agent = key();
+        let del = signed(&delegation(&w.alice, &agent, MAX_DELEGATION_MS), &w.alice);
+        let del_env = log
+            .append(&del.payload, &del.signature, w.keys(), w.position())
+            .unwrap();
+        let did = del_env.entry_id;
+
+        let threads = 12usize;
+        let per_thread = 3usize;
+        let total = threads * per_thread;
+        let barrier = std::sync::Barrier::new(threads);
+
+        std::thread::scope(|scope| {
+            for t in 0..threads {
+                let b = &barrier;
+                let log = &log;
+                let w = &w;
+                let agent = &agent;
+                let did = &did;
+                scope.spawn(move || {
+                    let records: Vec<_> = (0..per_thread)
+                        .map(|i| {
+                            let mut rec =
+                                action(agent.key_id(), Some(did.clone()), &[b"src/delegated"]);
+                            rec.client_time = (t * 100 + i) as u64;
+                            signed(&rec, agent)
+                        })
+                        .collect();
+                    b.wait();
+                    for s in &records {
+                        log.append(&s.payload, &s.signature, w.keys(), w.position())
+                            .unwrap();
+                    }
+                });
+            }
+        });
+
+        assert_eq!(log.len().unwrap(), (total + 1) as u64);
+        assert_eq!(
+            append_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "cached delegated appends must use append_batch, not single append"
+        );
+        assert_eq!(
+            get_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "cached delegated appends must not read storage"
+        );
+        let batches = batch_calls.load(std::sync::atomic::Ordering::SeqCst);
+        let max_batch = max_batch_seen.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            batches < total / 2,
+            "expected delegated group commit coalescing, got {batches} batches for {total} entries"
+        );
+        assert!(
+            max_batch >= 2,
+            "expected multi-entry delegated batch, max seen was {max_batch}"
+        );
+    }
+
+    #[test]
+    fn concurrent_cache_miss_fallback_for_replayed_and_in_flight_delegation() {
+        let w = world();
+        let agent = key();
+
+        // Part A: Replayed log wrapped in ConcurrentActionLog has a cold cache.
+        let (mut seed_log, _) = repo();
+        let d = signed(&delegation(&w.alice, &agent, 1_000), &w.alice);
+        let d_env = append(&mut seed_log, &d, &w).unwrap();
+        let stored_del = seed_log.get(0).unwrap();
+
+        let mut spy = CountingStorage::new(std::time::Duration::ZERO);
+        spy.inner.append(&stored_del).unwrap();
+        let append_calls = spy.append_calls.clone();
+        let batch_calls = spy.batch_calls.clone();
+        let get_calls = spy.get_calls.clone();
+        let inner = ActionLog::open(spy, config(LogKind::Repo), clock().1).unwrap();
+        let concurrent = ConcurrentActionLog::new(inner);
+        assert_eq!(concurrent.read_delegation_cache().unwrap().len(), 0);
+
+        // First delegated action misses cache, runs sequentially, and syncs mirror.
+        let mut a1 = action(agent.key_id(), Some(d_env.entry_id.clone()), &[b"src/1"]);
+        a1.client_time = 1;
+        let s1 = signed(&a1, &agent);
+        concurrent
+            .append(&s1.payload, &s1.signature, w.keys(), w.position())
+            .unwrap();
+        assert_eq!(append_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(get_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(concurrent
+            .read_delegation_cache()
+            .unwrap()
+            .contains_key(&d_env.entry_id));
+
+        // Second delegated action hits the mirror cache and goes through append_batch.
+        let mut a2 = action(agent.key_id(), Some(d_env.entry_id.clone()), &[b"src/2"]);
+        a2.client_time = 2;
+        let s2 = signed(&a2, &agent);
+        concurrent
+            .append(&s2.payload, &s2.signature, w.keys(), w.position())
+            .unwrap();
+        assert_eq!(append_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(batch_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(get_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Missing delegation returns DelegationError::Missing.
+        let missing = signed(
+            &action(agent.key_id(), Some(vec![9; 48]), &[b"src/missing"]),
+            &agent,
+        );
+        assert!(matches!(
+            concurrent.append(&missing.payload, &missing.signature, w.keys(), w.position()),
+            Err(KernelError::Delegation(DelegationError::Missing))
+        ));
+
+        // Part B: Delegated action arriving while delegation commit is in-flight.
+        let mut spy2 = CountingStorage::new(std::time::Duration::ZERO);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        spy2.block_batch = Some(BatchBlock {
+            batch: 1,
+            started: started_tx,
+            release: release_rx,
+        });
+        let inner2 = ActionLog::open(spy2, config(LogKind::Repo), clock().1).unwrap();
+        let concurrent2 = ConcurrentActionLog::new(inner2);
+        let del2 = signed(&delegation(&w.alice, &agent, 1_000), &w.alice);
+        let del2_id = ALG.digest(&del2.payload);
+        let act2 = signed(
+            &action(agent.key_id(), Some(del2_id.clone()), &[b"src/race"]),
+            &agent,
+        );
+
+        std::thread::scope(|scope| {
+            let log = &concurrent2;
+            let w = &w;
+            let del2 = &del2;
+            let act2 = &act2;
+            let release_guard = ReleaseOnDrop(release_tx.clone());
+            let del_handle = scope
+                .spawn(move || log.append(&del2.payload, &del2.signature, w.keys(), w.position()));
+            started_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("delegation batch did not reach storage");
+            let act_handle = scope
+                .spawn(move || log.append(&act2.payload, &act2.signature, w.keys(), w.position()));
+            // Give the delegated action thread time to hit cache miss and wait on exclusive log.
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            drop(release_guard);
+            let del_env = del_handle.join().unwrap().unwrap();
+            let act_env = act_handle.join().unwrap().unwrap();
+            assert_eq!(del_env.index, 0);
+            assert_eq!(act_env.index, 1);
+        });
+    }
+
+    #[test]
+    fn cached_delegation_enforces_revocation_at_newer_identity_position() {
+        let mut w = world();
+        let (repo_log, _) = repo();
+        let concurrent = ConcurrentActionLog::new(repo_log);
+        let agent = key();
+        let pos_before = w.position();
+
+        let del = signed(&delegation(&w.alice, &agent, 1_000), &w.alice);
+        let del_env = concurrent
+            .append(&del.payload, &del.signature, w.keys(), pos_before)
+            .unwrap();
+        assert!(concurrent
+            .read_delegation_cache()
+            .unwrap()
+            .contains_key(&del_env.entry_id));
+
+        // Valid before revocation.
+        let mut a1 = action(agent.key_id(), Some(del_env.entry_id.clone()), &[b"src/1"]);
+        a1.client_time = 1;
+        let s1 = signed(&a1, &agent);
+        concurrent
+            .append(&s1.payload, &s1.signature, w.keys(), pos_before)
+            .unwrap();
+
+        // Revoke alice in the identity log.
+        let revoke = identity_rec(
+            b"alice",
+            &w.alice,
+            IdentityChange::Revocation {
+                suspected_compromise: None,
+            },
+        );
+        let rev_signed = signed(&revoke, &w.alice);
+        w.identity
+            .append(
+                &rev_signed.payload,
+                &rev_signed.signature,
+                &KeyStateModel::new(),
+                0,
+            )
+            .unwrap();
+        let pos_after = w.position();
+
+        // At the newer identity_position, cached delegation must still reject with Revoked.
+        let mut a2 = action(agent.key_id(), Some(del_env.entry_id.clone()), &[b"src/2"]);
+        a2.client_time = 2;
+        let s2 = signed(&a2, &agent);
+        assert!(matches!(
+            concurrent.append(&s2.payload, &s2.signature, w.keys(), pos_after),
+            Err(KernelError::KeyState {
+                state: KeyState::Revoked,
+                ..
+            })
+        ));
+
+        // At the earlier identity_position, it is still accepted.
+        concurrent
+            .append(&s2.payload, &s2.signature, w.keys(), pos_before)
+            .unwrap();
+    }
+
+    #[test]
+    fn mixed_group_commit_batch_rejects_outside_window_and_preserves_duplicate_precedence() {
+        let w = world();
+        let (c, boxed_clock) = clock();
+        let mut spy = CountingStorage::new(std::time::Duration::ZERO);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        // Batch 1 = delegation, Batch 2 = initial delegated action, Batch 3 = lead blocker.
+        spy.block_batch = Some(BatchBlock {
+            batch: 3,
+            started: started_tx,
+            release: release_rx,
+        });
+        let inner = ActionLog::open(spy, config(LogKind::Repo), boxed_clock).unwrap();
+        let log = ConcurrentActionLog::new(inner);
+
+        let agent = key();
+        let del = signed(&delegation(&w.alice, &agent, 1_000), &w.alice);
+        let del_env = log
+            .append(&del.payload, &del.signature, w.keys(), w.position())
+            .unwrap();
+        let did = del_env.entry_id;
+
+        // Commit one initial delegated action while inside the window.
+        let mut dup_rec = action(agent.key_id(), Some(did.clone()), &[b"src/dup"]);
+        dup_rec.client_time = 10;
+        let dup_signed = signed(&dup_rec, &agent);
+        let dup_env = log
+            .append(
+                &dup_signed.payload,
+                &dup_signed.signature,
+                w.keys(),
+                w.position(),
+            )
+            .unwrap();
+
+        let mut lead_rec = action(w.alice.key_id(), None, &[b"src/lead"]);
+        lead_rec.client_time = 11;
+        let lead_signed = signed(&lead_rec, &w.alice);
+
+        // Coalesced batch items: one valid direct action, one delegated action that
+        // will be OutsideWindow when committed, one out-of-scope delegated action
+        // (also OutsideWindow -> OutsideWindow takes precedence over NotCovered),
+        // and one duplicate of dup_signed (DuplicateEntry takes precedence over OutsideWindow).
+        let mut direct_rec = action(w.alice.key_id(), None, &[b"src/direct"]);
+        direct_rec.client_time = 20;
+        let direct_signed = signed(&direct_rec, &w.alice);
+
+        let mut expired_rec = action(agent.key_id(), Some(did.clone()), &[b"src/expired"]);
+        expired_rec.client_time = 21;
+        let expired_signed = signed(&expired_rec, &agent);
+
+        let mut expired_oob_rec = action(agent.key_id(), Some(did.clone()), &[b"docs/oob"]);
+        expired_oob_rec.client_time = 22;
+        let expired_oob_signed = signed(&expired_oob_rec, &agent);
+
+        let (direct_res, expired_res, expired_oob_res, dup_res) = std::thread::scope(|scope| {
+            let log = &log;
+            let w = &w;
+            let lead = &lead_signed;
+            let direct = &direct_signed;
+            let expired = &expired_signed;
+            let expired_oob = &expired_oob_signed;
+            let dup = &dup_signed;
+            let release_guard = ReleaseOnDrop(release_tx.clone());
+
+            let lead_h = scope
+                .spawn(move || log.append(&lead.payload, &lead.signature, w.keys(), w.position()));
+            started_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("lead batch did not reach storage");
+
+            let direct_h = scope.spawn(move || {
+                log.append(&direct.payload, &direct.signature, w.keys(), w.position())
+            });
+            let expired_h = scope.spawn(move || {
+                log.append(&expired.payload, &expired.signature, w.keys(), w.position())
+            });
+            let expired_oob_h = scope.spawn(move || {
+                log.append(
+                    &expired_oob.payload,
+                    &expired_oob.signature,
+                    w.keys(),
+                    w.position(),
+                )
+            });
+            let dup_h = scope
+                .spawn(move || log.append(&dup.payload, &dup.signature, w.keys(), w.position()));
+
+            let start = std::time::Instant::now();
+            loop {
+                let pending = log.queue.lock().unwrap().pending.len();
+                if pending == 4 {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(5),
+                    "timed out waiting for coalesced batch items: pending={pending}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+
+            // Expire the delegation BEFORE releasing batch 3 so batch 4 observes T0 + 2000.
+            c.set(T0 + 2_000);
+            drop(release_guard);
+
+            lead_h.join().unwrap().unwrap();
+            (
+                direct_h.join().unwrap(),
+                expired_h.join().unwrap(),
+                expired_oob_h.join().unwrap(),
+                dup_h.join().unwrap(),
+            )
+        });
+
+        let direct_env = direct_res.expect("valid direct action in mixed batch must commit");
+        assert_eq!(direct_env.index, 3);
+        assert!(matches!(
+            expired_res,
+            Err(KernelError::Delegation(DelegationError::OutsideWindow))
+        ));
+        assert!(matches!(
+            expired_oob_res,
+            Err(KernelError::Delegation(DelegationError::OutsideWindow))
+        ));
+        assert!(matches!(
+            dup_res,
+            Err(KernelError::DuplicateEntry { existing, .. }) if *existing == dup_env
+        ));
+        assert_eq!(log.len().unwrap(), 4);
+    }
+
+    #[test]
+    fn delegation_cache_eviction_is_deterministic_and_falls_back_to_storage() {
+        let w = world();
+        let spy = CountingStorage::new(std::time::Duration::ZERO);
+        let get_calls = spy.get_calls.clone();
+        let mut log = ActionLog::open(spy, config(LogKind::Repo), clock().1).unwrap();
+        log.state.delegations = DelegationCache::with_capacity(2);
+
+        let agent = key();
+        let mut ids = Vec::new();
+        for i in 0..3u64 {
+            let mut rec = delegation(&w.alice, &agent, 1_000 + i);
+            rec.agent_run = format!("run-{i}").into_bytes();
+            let env = append(&mut log, &signed(&rec, &w.alice), &w).unwrap();
+            ids.push(env.entry_id);
+        }
+
+        // Capacity is 2: oldest (ids[0]) evicted, ids[1] and ids[2] retained.
+        assert_eq!(log.state.delegations.len(), 2);
+        assert!(!log.state.delegations.contains_key(&ids[0]));
+        assert!(log.state.delegations.contains_key(&ids[1]));
+        assert!(log.state.delegations.contains_key(&ids[2]));
+        assert_eq!(get_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Action referencing evicted ids[0] falls back to storage, re-verifies, and re-caches.
+        let mut a0 = action(agent.key_id(), Some(ids[0].clone()), &[b"src/0"]);
+        a0.agent_run = Some(b"run-0".to_vec());
+        a0.client_time = 1;
+        append(&mut log, &signed(&a0, &agent), &w).unwrap();
+        assert_eq!(get_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(log.state.delegations.contains_key(&ids[0]));
+        assert!(!log.state.delegations.contains_key(&ids[1]));
+
+        // Subsequent action referencing ids[0] hits cache again.
+        let mut a0_second = action(agent.key_id(), Some(ids[0].clone()), &[b"src/0b"]);
+        a0_second.agent_run = Some(b"run-0".to_vec());
+        a0_second.client_time = 2;
+        append(&mut log, &signed(&a0_second, &agent), &w).unwrap();
+        assert_eq!(get_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn verifier_full_log_parity_for_concurrent_delegated_log() {
+        let w = world();
+        let (repo_log, _) = repo();
+        let log = ConcurrentActionLog::new(repo_log);
+        let agent = key();
+
+        let del = signed(&delegation(&w.alice, &agent, MAX_DELEGATION_MS), &w.alice);
+        let del_env = log
+            .append(&del.payload, &del.signature, w.keys(), w.position())
+            .unwrap();
+        let did = del_env.entry_id;
+
+        let threads = 6usize;
+        let per_thread = 4usize;
+        let barrier = std::sync::Barrier::new(threads);
+
+        std::thread::scope(|scope| {
+            for t in 0..threads {
+                let b = &barrier;
+                let log = &log;
+                let w = &w;
+                let agent = &agent;
+                let did = &did;
+                scope.spawn(move || {
+                    let records: Vec<_> = (0..per_thread)
+                        .map(|i| {
+                            if i % 2 == 0 {
+                                let mut rec =
+                                    action(agent.key_id(), Some(did.clone()), &[b"src/agent"]);
+                                rec.client_time = (t * 100 + i) as u64;
+                                signed(&rec, agent)
+                            } else {
+                                let mut rec = action(w.alice.key_id(), None, &[b"src/direct"]);
+                                rec.client_time = (t * 100 + i) as u64;
+                                signed(&rec, &w.alice)
+                            }
+                        })
+                        .collect();
+                    b.wait();
+                    for s in &records {
+                        log.append(&s.payload, &s.signature, w.keys(), w.position())
+                            .unwrap();
+                    }
+                });
+            }
+        });
+
+        let inner = log.into_inner().unwrap();
+        let root = inner.root().unwrap();
+        let entries: Vec<StoredEntry> = (0..inner.len()).map(|i| inner.get(i).unwrap()).collect();
+
+        let verifier = crate::verify::Verifier::new(P, ALG);
+        let report = verifier.verify_full_log(entries, w.keys(), w.keys(), Some(&root));
+        assert!(
+            report.first_failure.is_none(),
+            "unexpected failure: {:?}",
+            report.first_failure
+        );
+        assert_eq!(report.entries_checked, inner.len());
+        assert!(report.passed());
+        assert!(report.flagged.is_empty());
     }
 }

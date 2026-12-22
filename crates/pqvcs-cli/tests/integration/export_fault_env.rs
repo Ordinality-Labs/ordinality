@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use pqvcs_cli::git::sync::fault::process::{parse, Action};
 use pqvcs_cli::git::sync::fault::Point;
 
-use crate::common::git::{git, git_ok, init_git, ok, sor_command};
+use crate::common::git::{git, git_ok, git_text, init_git, ok, sor_command};
 use crate::common::Sor;
 
 const FAULT_EXIT: i32 = 86;
@@ -31,13 +31,6 @@ fn faulted(sor: &Sor, spec: &str, args: &[&str]) -> Command {
         .env("ORD_TEST_FAULT", spec)
         .env("ORD_TEST_FAULT_DIR", sor.dir());
     command
-}
-
-fn git_text(sor: &Sor, args: &[&str]) -> String {
-    String::from_utf8(git_ok(sor, args))
-        .unwrap()
-        .trim()
-        .to_owned()
 }
 
 fn recover(sor: &Sor) {
@@ -114,18 +107,41 @@ fn head_written_exits_after_undoing_a_git_head_move_with_autocrlf() {
     recover(&sor);
 }
 
-fn sor_index_temps(sor: &Sor) -> Vec<String> {
+fn is_pid_seq_tmp(rest: &str) -> bool {
+    let Some(core) = rest.strip_suffix(".tmp") else {
+        return false;
+    };
+    let is_decimal = |part: Option<&str>| {
+        part.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mut parts = core.split('.');
+    is_decimal(parts.next()) && is_decimal(parts.next()) && parts.next().is_none()
+}
+
+fn matching_index_temps(sor: &Sor, index_prefix: &str, lock_prefix: &str) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(sor.work().join(".git"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| {
-            (name.starts_with("sor-index.")
-                && (name.ends_with(".tmp") || name.ends_with(".tmp.lock")))
-                || (name.starts_with("sor-index-lock.") && name.ends_with(".tmp"))
+            if let Some(rest) = name.strip_prefix(index_prefix) {
+                return is_pid_seq_tmp(rest.strip_suffix(".lock").unwrap_or(rest));
+            }
+            if let Some(rest) = name.strip_prefix(lock_prefix) {
+                return is_pid_seq_tmp(rest);
+            }
+            false
         })
         .collect();
     names.sort();
     names
+}
+
+fn ord_index_temps(sor: &Sor) -> Vec<String> {
+    matching_index_temps(sor, "ord-index.", "ord-index-lock.")
+}
+
+fn legacy_sor_index_temps(sor: &Sor) -> Vec<String> {
+    matching_index_temps(sor, "sor-index.", "sor-index-lock.")
 }
 
 fn assert_interrupted_index_recovery(sor: &Sor, point: &str, expect_temps: bool) {
@@ -146,12 +162,39 @@ fn assert_interrupted_index_recovery(sor: &Sor, point: &str, expect_temps: bool)
             "the interrupted index lock is not bridge-owned"
         );
     }
-    let temps = sor_index_temps(sor);
+    let temps = ord_index_temps(sor);
     assert_eq!(
         !temps.is_empty(),
         expect_temps,
-        "temporary index files after {point}: {temps:?}"
+        "temporary ord-index files after {point}: {temps:?}"
     );
+    assert_eq!(
+        legacy_sor_index_temps(sor),
+        Vec::<String>::new(),
+        "new binary must not create legacy sor-index temporary files after {point}"
+    );
+
+    // Seed leftover legacy sor-index* files and user decoys to verify that
+    // recovery removes both current ord-index* and orphaned sor-index* files
+    // without touching user-owned decoys.
+    let git_dir = sor.work().join(".git");
+    let legacy = [
+        "sor-index.999999.0.tmp",
+        "sor-index.999999.0.tmp.lock",
+        "sor-index-lock.999999.0.tmp",
+    ];
+    for name in legacy {
+        fs::write(git_dir.join(name), b"legacy interrupted").unwrap();
+    }
+    let decoys = [
+        "ord-index-notes",
+        "sor-index-notes",
+        "ord-index.backup.tmp",
+        "sor-index.backup.tmp",
+    ];
+    for name in decoys {
+        fs::write(git_dir.join(name), b"user decoy").unwrap();
+    }
 
     recover(sor);
     assert!(
@@ -159,10 +202,22 @@ fn assert_interrupted_index_recovery(sor: &Sor, point: &str, expect_temps: bool)
         "bridge-owned index.lock survived recovery at {point}"
     );
     assert_eq!(
-        sor_index_temps(sor),
+        ord_index_temps(sor),
         Vec::<String>::new(),
-        "temporary index files survived recovery at {point}"
+        "temporary ord-index files survived recovery at {point}"
     );
+    assert_eq!(
+        legacy_sor_index_temps(sor),
+        Vec::<String>::new(),
+        "legacy sor-index files survived recovery at {point}"
+    );
+    for name in decoys {
+        assert_eq!(
+            fs::read(git_dir.join(name)).unwrap(),
+            b"user decoy",
+            "user decoy {name} was modified or removed during recovery at {point}"
+        );
+    }
 }
 
 #[test]

@@ -62,6 +62,21 @@ pub enum CliError {
     /// `ord save` found no change against the parent Revision.
     #[error("nothing to save")]
     NothingToSave,
+    /// `--no-verify` was passed during an `ord agent` session.
+    #[error("refusing --no-verify during an agent run: pre-save hooks are mandatory for agents")]
+    AgentNoVerify,
+    /// A pre-save hook could not be validated, started, or exited non-zero.
+    #[error(
+        "pre-save hook '{}' failed: {}",
+        crate::display::escape(.hook.as_bytes()),
+        crate::display::escape(.reason.as_bytes())
+    )]
+    HookFailed {
+        /// The hook identifier or path, before display escaping.
+        hook: String,
+        /// Why the hook failed, before display escaping.
+        reason: String,
+    },
     /// A local proof artifact could not be constructed.
     #[error("proof creation failed: {0}")]
     Proof(String),
@@ -112,6 +127,9 @@ pub enum CliError {
     /// `ord rebase`, `ord merge`, or `ord duplicate` failed.
     #[error("{0}")]
     Integrate(String),
+    /// `ord tag` failed.
+    #[error("{0}")]
+    Tag(String),
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
@@ -231,6 +249,8 @@ impl CliError {
             Self::KeyStore(_) => "key_store_error",
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
             Self::NothingToSave => "nothing_to_save",
+            Self::AgentNoVerify => "agent_no_verify",
+            Self::HookFailed { .. } => "hook_failed",
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
             Self::PathNotFound(_) => "path_not_found",
@@ -243,6 +263,7 @@ impl CliError {
             Self::NotConflicted { .. } => "not_conflicted",
             Self::Resolve(_) => "resolve_error",
             Self::Integrate(_) => "integration_error",
+            Self::Tag(_) => "tag_error",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
