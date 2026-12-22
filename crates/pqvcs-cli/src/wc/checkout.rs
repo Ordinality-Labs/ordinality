@@ -33,7 +33,7 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
 use std::ops::Bound::{Excluded, Included};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 #[cfg(any(test, not(feature = "fault-injection")))]
 use std::time::Duration;
 
@@ -89,12 +89,19 @@ pub mod reason {
 const REPOSITORY_ALIAS: &[u8] = b"repository directory alias";
 
 /// Maximum number of same-depth write entries staged before running parallel
-/// `File::sync_all()` calls, capping open file descriptors and temporary files.
+/// `File::sync_all()` calls on the fallback / non-Linux path, capping open file
+/// descriptors and temporary files.
 const WRITE_BATCH_SIZE: usize = 64;
 
-/// Maximum number of scoped worker threads used to overlap `sync_all()` calls
-/// for staged files and dirty directories.
+/// Maximum number of reusable worker threads used to overlap `sync_all()` and
+/// `flush_dir_raw()` calls on non-Linux platforms and the Linux fallback path.
 const SYNC_WORKERS: usize = 16;
+
+/// Maximum total staged bytes per Linux `syncfs` wave before issuing pre-rename
+/// `syncfs` barriers and committing renames, keeping temporary disk usage
+/// bounded during large checkouts.
+#[cfg(target_os = "linux")]
+const SYNCFS_WAVE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// One rescue Operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1329,6 +1336,14 @@ struct Ctx<'a> {
     /// Active `.sor/checkout-pending` marker while Step 4 runs, so a directory
     /// recreated after planning persists its parent before `create_dir`.
     marker: Option<Marker>,
+    /// Reusable bounded worker pool for fallback/non-Linux file and directory
+    /// syncs, lazily initialized only when needed and joined on drop.
+    sync_pool: SyncPool,
+    /// On Linux, whether `syncfs(2)` batch barriers are still enabled for this
+    /// checkout. Flipped to `false` if the kernel/sandbox returns `ENOSYS` or
+    /// `EPERM`.
+    #[cfg(target_os = "linux")]
+    syncfs_enabled: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -1378,6 +1393,9 @@ impl<'a> Ctx<'a> {
             temp_seq: 0,
             dirty_dirs: BTreeSet::new(),
             marker: None,
+            sync_pool: SyncPool::new(),
+            #[cfg(target_os = "linux")]
+            syncfs_enabled: true,
         })
     }
 
@@ -1481,11 +1499,25 @@ impl<'a> Ctx<'a> {
     /// Flushes every working-copy directory whose entries changed. Until this
     /// barrier and the WC_State write both succeed, the checkout marker stays
     /// in place and recovery remains responsible for the materialization.
-    fn flush_dirty_dirs(&self) -> Result<(), CliError> {
-        let mut surviving: Vec<&PathBuf> = Vec::with_capacity(self.dirty_dirs.len());
+    fn flush_dirty_dirs(&mut self) -> Result<(), CliError> {
+        #[cfg(target_os = "linux")]
+        use std::os::unix::fs::MetadataExt;
+
+        let mut surviving: Vec<PathBuf> = Vec::with_capacity(self.dirty_dirs.len());
+        #[cfg(target_os = "linux")]
+        let mut unique_devs: HashSet<u64> = HashSet::new();
+        #[cfg(target_os = "linux")]
+        let mut syncfs_dirs: Vec<PathBuf> = Vec::new();
+
         for dir in &self.dirty_dirs {
             match fs::symlink_metadata(dir) {
-                Ok(metadata) if is_real_dir(&metadata) => surviving.push(dir),
+                Ok(metadata) if is_real_dir(&metadata) => {
+                    #[cfg(target_os = "linux")]
+                    if unique_devs.insert(metadata.dev()) {
+                        syncfs_dirs.push(dir.clone());
+                    }
+                    surviving.push(dir.clone());
+                }
                 // A later checkout step can replace or remove a directory
                 // whose entries changed earlier. Its own parent is recorded
                 // for that later mutation, so only still-existing directories
@@ -1502,50 +1534,40 @@ impl<'a> Ctx<'a> {
         if surviving.is_empty() {
             return Ok(());
         }
-        if let [only] = surviving.as_slice() {
-            return flush_dir(only);
-        }
         #[cfg(test)]
         for dir in &surviving {
             crate::repo::dir_flush_log::record(dir);
         }
-        let mut queue_items: Vec<(usize, &Path)> = surviving
-            .iter()
-            .enumerate()
-            .map(|(idx, dir)| (idx, dir.as_path()))
-            .collect();
-        queue_items.reverse();
-        let workers = queue_items.len().min(SYNC_WORKERS);
-        let queue = Mutex::new(queue_items);
-        let first_err: Mutex<Option<(usize, CliError)>> = Mutex::new(None);
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                scope.spawn(|| loop {
-                    if first_err
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .is_some()
-                    {
-                        break;
-                    }
-                    let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop();
-                    let Some((idx, dir)) = item else {
-                        break;
-                    };
-                    if let Err(err) = crate::repo::flush_dir_raw(dir) {
-                        let mut guard = first_err.lock().unwrap_or_else(|e| e.into_inner());
-                        if guard.as_ref().is_none_or(|(prev, _)| idx < *prev) {
-                            *guard = Some((idx, err));
-                        }
-                        break;
-                    }
-                });
+        #[cfg(target_os = "linux")]
+        if self.syncfs_enabled {
+            match self.syncfs_barrier(&syncfs_dirs)? {
+                SyncFsOutcome::Synced => return Ok(()),
+                SyncFsOutcome::Unsupported => {}
             }
-        });
-        if let Some((_, err)) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
-            return Err(err);
         }
-        Ok(())
+        if let [only] = surviving.as_slice() {
+            return crate::repo::flush_dir_raw(only);
+        }
+        self.sync_pool.flush_dirs(surviving)
+    }
+
+    /// Runs one `syncfs(2)` barrier per unique target filesystem directory on
+    /// Linux. If `syncfs` returns `ENOSYS` or `EPERM`, disables `syncfs` for
+    /// the remainder of this checkout and returns [`SyncFsOutcome::Unsupported`]
+    /// so the caller can fall back cleanly to `sync_all()` / `flush_dir_raw()`.
+    #[cfg(target_os = "linux")]
+    fn syncfs_barrier(&mut self, dirs: &[PathBuf]) -> Result<SyncFsOutcome, CliError> {
+        for dir in dirs {
+            let handle = File::open(dir).map_err(|e| io_err(dir, e))?;
+            if let Err(err) = crate::repo::syncfs_dir(&handle) {
+                if is_syncfs_unsupported(&err) {
+                    self.syncfs_enabled = false;
+                    return Ok(SyncFsOutcome::Unsupported);
+                }
+                return Err(io_err(dir, err));
+            }
+        }
+        Ok(SyncFsOutcome::Synced)
     }
 
     /// The name the disk lists for `path` on a disk that folds names, when it
@@ -2293,6 +2315,35 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Linux `syncfs` staging helper: writes `bytes`, applies the executable
+    /// bit, captures `st_dev` for filesystem-barrier deduplication, and closes
+    /// the `File` handle immediately so large waves hold zero open file
+    /// descriptors. Removes the temporary file if staging fails.
+    #[cfg(target_os = "linux")]
+    fn stage_file_for_syncfs(
+        &mut self,
+        abs: &Path,
+        bytes: &[u8],
+        exec: bool,
+    ) -> io::Result<(PathBuf, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let temp = self.temp_path(abs);
+        let result = File::create_new(&temp).and_then(|mut f| {
+            f.write_all(bytes)?;
+            set_exec(&f, exec)?;
+            let dev = f.metadata()?.dev();
+            drop(f);
+            Ok(dev)
+        });
+        match result {
+            Ok(dev) => Ok((temp, dev)),
+            Err(e) => {
+                let _ = fs::remove_file(&temp);
+                Err(e)
+            }
+        }
+    }
+
     #[cfg(not(unix))]
     fn stage_file_synced(&mut self, abs: &Path, bytes: &[u8], exec: bool) -> io::Result<PathBuf> {
         let (temp, file) = self.stage_file(abs, bytes, exec)?;
@@ -2484,8 +2535,20 @@ impl<'a> Ctx<'a> {
     }
 
     /// Prepares (stages) the target entry `e` at `path` on the main thread
-    /// without calling `File::sync_all()` yet.
+    /// without calling `File::sync_all()` yet, keeping the staged `File`
+    /// handle open for `write()` or the fallback sync pool.
     fn stage_write(&mut self, path: &[u8], e: &Entry) -> Result<PreparedWrite, CliError> {
+        self.stage_write_with_mode(path, e, false)
+    }
+
+    fn stage_write_with_mode(
+        &mut self,
+        path: &[u8],
+        e: &Entry,
+        use_syncfs: bool,
+    ) -> Result<PreparedWrite, CliError> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = use_syncfs;
         if path.split(|&b| b == b'/').any(is_hfs_repository_alias) {
             return Ok(PreparedWrite::Unmat(REPOSITORY_ALIAS.to_vec()));
         }
@@ -2499,8 +2562,9 @@ impl<'a> Ctx<'a> {
         match e.kind {
             EntryKind::File | EntryKind::Executable => {
                 let bytes = read_file(self.store(), &e.target)?;
-                let (temp, file) =
-                    match self.stage_file(&abs, &bytes, e.kind == EntryKind::Executable) {
+                let exec = e.kind == EntryKind::Executable;
+                let (temp, pending_sync) =
+                    match self.stage_regular_file(&abs, &bytes, exec, use_syncfs) {
                         Ok(staged) => staged,
                         Err(err) if is_busy(&err) => {
                             return Ok(PreparedWrite::Pending(state::reason::IN_USE));
@@ -2514,7 +2578,7 @@ impl<'a> Ctx<'a> {
                         dir_link: false,
                         state: PathState::Normal(e.clone()),
                     },
-                    pending_sync: Some(file),
+                    pending_sync,
                 })
             }
             EntryKind::Symlink => {
@@ -2543,18 +2607,19 @@ impl<'a> Ctx<'a> {
                         dir_link,
                         state,
                     },
-                    pending_sync: None,
+                    pending_sync: PendingSync::None,
                 })
             }
             EntryKind::Conflict => match self.conflict_content(&e.target)? {
                 Some((id, bytes)) => {
-                    let (temp, file) = match self.stage_file(&abs, &bytes, false) {
-                        Ok(staged) => staged,
-                        Err(err) if is_busy(&err) => {
-                            return Ok(PreparedWrite::Pending(state::reason::IN_USE));
-                        }
-                        Err(err) => return Err(io_err(&abs, err)),
-                    };
+                    let (temp, pending_sync) =
+                        match self.stage_regular_file(&abs, &bytes, false, use_syncfs) {
+                            Ok(staged) => staged,
+                            Err(err) if is_busy(&err) => {
+                                return Ok(PreparedWrite::Pending(state::reason::IN_USE));
+                            }
+                            Err(err) => return Err(io_err(&abs, err)),
+                        };
                     Ok(PreparedWrite::Staged {
                         abs,
                         staged: Staged::Temp {
@@ -2565,7 +2630,7 @@ impl<'a> Ctx<'a> {
                                 written: Some(id),
                             },
                         },
-                        pending_sync: Some(file),
+                        pending_sync,
                     })
                 }
                 None => Ok(PreparedWrite::Staged {
@@ -2576,7 +2641,7 @@ impl<'a> Ctx<'a> {
                             written: None,
                         },
                     },
-                    pending_sync: None,
+                    pending_sync: PendingSync::None,
                 }),
             },
             EntryKind::Submodule => Ok(PreparedWrite::Unmat(
@@ -2584,6 +2649,30 @@ impl<'a> Ctx<'a> {
             )),
             EntryKind::Directory => Ok(PreparedWrite::Unmat(state::reason::KIND_MISMATCH.to_vec())),
         }
+    }
+
+    fn stage_regular_file(
+        &mut self,
+        abs: &Path,
+        bytes: &[u8],
+        exec: bool,
+        use_syncfs: bool,
+    ) -> io::Result<(PathBuf, PendingSync)> {
+        #[cfg(target_os = "linux")]
+        if use_syncfs {
+            let (temp, dev) = self.stage_file_for_syncfs(abs, bytes, exec)?;
+            return Ok((
+                temp,
+                PendingSync::SyncFs {
+                    dev,
+                    bytes: bytes.len(),
+                },
+            ));
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = use_syncfs;
+        let (temp, file) = self.stage_file(abs, bytes, exec)?;
+        Ok((temp, PendingSync::File(file)))
     }
 
     /// Commits a previously staged (and already synced) write on the main thread
@@ -2613,7 +2702,10 @@ impl<'a> Ctx<'a> {
                 staged,
                 pending_sync,
             } => {
-                debug_assert!(pending_sync.is_none(), "staged file must be synced first");
+                debug_assert!(
+                    matches!(pending_sync, PendingSync::None),
+                    "staged file must be synced first"
+                );
                 (abs, staged)
             }
         };
@@ -2746,7 +2838,7 @@ impl<'a> Ctx<'a> {
             pending_sync,
         } = &mut prepared
         {
-            if let Some(file) = pending_sync.take() {
+            if let PendingSync::File(file) = std::mem::take(pending_sync) {
                 let res = file.sync_all();
                 drop(file);
                 if let Err(err) = res {
@@ -2758,11 +2850,115 @@ impl<'a> Ctx<'a> {
         self.commit_prepared_write(path, e, prepared)
     }
 
+    /// Writes a slice of same-depth entries.
+    ///
+    /// On Linux (while `syncfs` is enabled), stages entries in byte-bounded
+    /// waves up to [`SYNCFS_WAVE_MAX_BYTES`], issues one pre-rename `syncfs`
+    /// barrier per unique filesystem `st_dev`, and commits renames in
+    /// deterministic order. On `ENOSYS` or `EPERM`, falls back cleanly to the
+    /// reusable sync pool for the current wave and all remaining waves.
+    ///
+    /// On non-Linux platforms (and the Linux fallback path), chunks entries by
+    /// [`WRITE_BATCH_SIZE`] and flushes staged `File` handles concurrently via
+    /// the reusable [`SyncPool`].
+    fn write_same_depth(
+        &mut self,
+        same_depth: &[(Vec<u8>, Entry)],
+        actions: &HashMap<Vec<u8>, Action>,
+    ) -> Result<(), CliError> {
+        #[cfg(target_os = "linux")]
+        if self.syncfs_enabled {
+            return self.write_same_depth_syncfs(same_depth, actions);
+        }
+        for batch in same_depth.chunks(WRITE_BATCH_SIZE) {
+            self.write_batch_fallback(batch, actions)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn write_same_depth_syncfs(
+        &mut self,
+        same_depth: &[(Vec<u8>, Entry)],
+        actions: &HashMap<Vec<u8>, Action>,
+    ) -> Result<(), CliError> {
+        let mut remaining = same_depth;
+        while !remaining.is_empty() {
+            if !self.syncfs_enabled {
+                for batch in remaining.chunks(WRITE_BATCH_SIZE) {
+                    self.write_batch_fallback(batch, actions)?;
+                }
+                return Ok(());
+            }
+
+            let mut guard = BatchGuard(VecDeque::new());
+            let mut wave_items: Vec<&(Vec<u8>, Entry)> = Vec::new();
+            let mut wave_bytes: usize = 0;
+            let mut syncfs_devs: HashSet<u64> = HashSet::new();
+            let mut syncfs_dirs: Vec<PathBuf> = Vec::new();
+            let mut fallback_temps: Vec<(usize, PathBuf, PathBuf)> = Vec::new();
+
+            while let Some((item, rest)) = remaining.split_first() {
+                remaining = rest;
+                let (path, e) = item;
+                let wave_idx = wave_items.len();
+                let mut prepared = match actions.get(path) {
+                    Some(Action::Proceed) => self.stage_write_with_mode(path, e, true)?,
+                    Some(Action::Left) => PreparedWrite::Leave,
+                    _ => PreparedWrite::Skip,
+                };
+                if let PreparedWrite::Staged {
+                    abs,
+                    staged,
+                    pending_sync,
+                } = &mut prepared
+                {
+                    if let PendingSync::SyncFs { dev, bytes } = std::mem::take(pending_sync) {
+                        wave_bytes = wave_bytes.saturating_add(bytes);
+                        if syncfs_devs.insert(dev) {
+                            let dir = abs
+                                .parent()
+                                .map(Path::to_path_buf)
+                                .unwrap_or_else(|| self.root().to_path_buf());
+                            syncfs_dirs.push(dir);
+                        }
+                        if let Staged::Temp { temp, .. } = staged {
+                            fallback_temps.push((wave_idx, abs.clone(), temp.clone()));
+                        }
+                    }
+                }
+                guard.0.push_back(prepared);
+                wave_items.push(item);
+                if wave_bytes >= SYNCFS_WAVE_MAX_BYTES {
+                    break;
+                }
+            }
+
+            if !syncfs_dirs.is_empty() {
+                match self.syncfs_barrier(&syncfs_dirs)? {
+                    SyncFsOutcome::Synced => {}
+                    SyncFsOutcome::Unsupported => {
+                        self.sync_pool.sync_temp_paths(fallback_temps)?;
+                    }
+                }
+            }
+
+            for (path, e) in wave_items {
+                if let Some(prepared) = guard.0.pop_front() {
+                    self.commit_prepared_write(path, e, prepared)?;
+                }
+                self.path_done()?;
+            }
+        }
+        Ok(())
+    }
+
     /// Stages a bounded batch of same-depth writes on the main thread, runs
-    /// `File::sync_all()` concurrently across the batch, and commits each item
-    /// in deterministic order on the main thread. Any early error cleans up all
-    /// remaining staged temporary files in the batch.
-    fn write_batch(
+    /// `File::sync_all()` concurrently across the batch via the reusable
+    /// [`SyncPool`], and commits each item in deterministic order on the main
+    /// thread. Any early error cleans up all remaining staged temporary files
+    /// in the batch.
+    fn write_batch_fallback(
         &mut self,
         batch: &[(Vec<u8>, Entry)],
         actions: &HashMap<Vec<u8>, Action>,
@@ -2780,14 +2976,14 @@ impl<'a> Ctx<'a> {
                 abs, pending_sync, ..
             } = &mut prepared
             {
-                if let Some(file) = pending_sync.take() {
+                if let PendingSync::File(file) = std::mem::take(pending_sync) {
                     pending_syncs.push((idx, abs.clone(), file));
                 }
             }
             guard.0.push_back(prepared);
         }
 
-        sync_staged_files(pending_syncs)?;
+        self.sync_pool.sync_files(pending_syncs)?;
 
         for (path, e) in batch {
             if let Some(prepared) = guard.0.pop_front() {
@@ -2797,6 +2993,34 @@ impl<'a> Ctx<'a> {
         }
         Ok(())
     }
+}
+
+#[cfg(target_os = "linux")]
+enum SyncFsOutcome {
+    Synced,
+    Unsupported,
+}
+
+#[cfg(target_os = "linux")]
+fn is_syncfs_unsupported(err: &io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(code)
+            if code == rustix::io::Errno::NOSYS.raw_os_error()
+                || code == rustix::io::Errno::PERM.raw_os_error()
+    )
+}
+
+#[derive(Default)]
+enum PendingSync {
+    #[default]
+    None,
+    File(File),
+    #[cfg(target_os = "linux")]
+    SyncFs {
+        dev: u64,
+        bytes: usize,
+    },
 }
 
 enum Staged {
@@ -2842,7 +3066,7 @@ enum PreparedWrite {
     Staged {
         abs: PathBuf,
         staged: Staged,
-        pending_sync: Option<File>,
+        pending_sync: PendingSync,
     },
 }
 
@@ -2854,7 +3078,7 @@ impl PreparedWrite {
             ..
         } = self
         {
-            drop(pending_sync.take());
+            drop(std::mem::take(pending_sync));
             staged.cleanup();
         }
     }
@@ -2870,55 +3094,197 @@ impl Drop for BatchGuard {
     }
 }
 
-/// Flushes a batch of staged temporary files concurrently using a bounded
-/// `std::thread::scope` worker pool, closing each handle as its sync completes.
-fn sync_staged_files(mut pending: Vec<(usize, PathBuf, File)>) -> Result<(), CliError> {
-    if pending.is_empty() {
-        return Ok(());
-    }
-    if pending.len() == 1 {
-        if let Some((_, abs, file)) = pending.pop() {
+enum SyncTask {
+    File {
+        idx: usize,
+        abs: PathBuf,
+        file: File,
+    },
+    #[cfg(target_os = "linux")]
+    TempPath {
+        idx: usize,
+        abs: PathBuf,
+        temp: PathBuf,
+    },
+    Dir {
+        idx: usize,
+        dir: PathBuf,
+    },
+}
+
+fn run_sync_task(task: SyncTask) -> Result<(), (usize, CliError)> {
+    match task {
+        SyncTask::File { idx, abs, file } => {
             let res = file.sync_all();
             drop(file);
-            return res.map_err(|err| io_err(&abs, err));
+            res.map_err(|err| (idx, io_err(&abs, err)))
         }
-        return Ok(());
-    }
-    pending.reverse();
-    let workers = pending.len().min(SYNC_WORKERS);
-    let queue = Mutex::new(pending);
-    let first_err: Mutex<Option<(usize, PathBuf, io::Error)>> = Mutex::new(None);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                if first_err
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .is_some()
-                {
-                    break;
-                }
-                let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop();
-                let Some((idx, abs, file)) = item else {
-                    break;
-                };
+        #[cfg(target_os = "linux")]
+        SyncTask::TempPath { idx, abs, temp } => File::open(&temp)
+            .and_then(|file| {
                 let res = file.sync_all();
                 drop(file);
-                if let Err(err) = res {
-                    let mut guard = first_err.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.as_ref().is_none_or(|(prev, _, _)| idx < *prev) {
-                        *guard = Some((idx, abs, err));
+                res
+            })
+            .map_err(|err| (idx, io_err(&abs, err))),
+        SyncTask::Dir { idx, dir } => crate::repo::flush_dir_raw(&dir).map_err(|err| (idx, err)),
+    }
+}
+
+struct SyncPoolState {
+    queue: Vec<SyncTask>,
+    in_flight: usize,
+    first_err: Option<(usize, CliError)>,
+    shutdown: bool,
+}
+
+/// Reusable bounded worker pool (up to [`SYNC_WORKERS`] threads) scoped to a
+/// single [`run`] invocation. Workers are spawned lazily only when a fallback
+/// batch has more than one item, and joined cleanly on [`Drop`].
+struct SyncPool {
+    shared: Arc<(Mutex<SyncPoolState>, Condvar, Condvar)>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl SyncPool {
+    fn new() -> Self {
+        Self {
+            shared: Arc::new((
+                Mutex::new(SyncPoolState {
+                    queue: Vec::new(),
+                    in_flight: 0,
+                    first_err: None,
+                    shutdown: false,
+                }),
+                Condvar::new(),
+                Condvar::new(),
+            )),
+            workers: Vec::new(),
+        }
+    }
+
+    fn ensure_workers(&mut self, needed: usize) {
+        let target = needed.min(SYNC_WORKERS);
+        while self.workers.len() < target {
+            let shared = Arc::clone(&self.shared);
+            let handle = std::thread::spawn(move || {
+                let (lock, work_cv, done_cv) = &*shared;
+                loop {
+                    let task = {
+                        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if state.shutdown {
+                                return;
+                            }
+                            if state.first_err.is_some() {
+                                state.queue.clear();
+                                if state.in_flight == 0 {
+                                    done_cv.notify_one();
+                                }
+                                state = work_cv.wait(state).unwrap_or_else(|e| e.into_inner());
+                                continue;
+                            }
+                            if let Some(task) = state.queue.pop() {
+                                state.in_flight = state.in_flight.saturating_add(1);
+                                break task;
+                            }
+                            state = work_cv.wait(state).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+
+                    let res = run_sync_task(task);
+
+                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Err((idx, err)) = res {
+                        if state.first_err.as_ref().is_none_or(|(prev, _)| idx < *prev) {
+                            state.first_err = Some((idx, err));
+                        }
+                        state.queue.clear();
                     }
-                    break;
+                    state.in_flight = state.in_flight.saturating_sub(1);
+                    if state.in_flight == 0 && (state.queue.is_empty() || state.first_err.is_some())
+                    {
+                        done_cv.notify_one();
+                    }
                 }
             });
+            self.workers.push(handle);
         }
-    });
-    drop(queue);
-    if let Some((_, abs, err)) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
-        return Err(io_err(&abs, err));
     }
-    Ok(())
+
+    fn run_tasks(&mut self, mut tasks: Vec<SyncTask>) -> Result<(), CliError> {
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        if tasks.len() == 1 {
+            if let Some(task) = tasks.pop() {
+                return run_sync_task(task).map_err(|(_, err)| err);
+            }
+            return Ok(());
+        }
+        tasks.reverse();
+        self.ensure_workers(tasks.len());
+
+        let (lock, work_cv, done_cv) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.first_err = None;
+        state.queue = tasks;
+        work_cv.notify_all();
+        while state.in_flight > 0 || (!state.queue.is_empty() && state.first_err.is_none()) {
+            state = done_cv.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        state.queue.clear();
+        let err = state.first_err.take();
+        drop(state);
+        if let Some((_, err)) = err {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn sync_files(&mut self, pending: Vec<(usize, PathBuf, File)>) -> Result<(), CliError> {
+        let tasks = pending
+            .into_iter()
+            .map(|(idx, abs, file)| SyncTask::File { idx, abs, file })
+            .collect();
+        self.run_tasks(tasks)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sync_temp_paths(&mut self, pending: Vec<(usize, PathBuf, PathBuf)>) -> Result<(), CliError> {
+        let tasks = pending
+            .into_iter()
+            .map(|(idx, abs, temp)| SyncTask::TempPath { idx, abs, temp })
+            .collect();
+        self.run_tasks(tasks)
+    }
+
+    fn flush_dirs(&mut self, dirs: Vec<PathBuf>) -> Result<(), CliError> {
+        let tasks = dirs
+            .into_iter()
+            .enumerate()
+            .map(|(idx, dir)| SyncTask::Dir { idx, dir })
+            .collect();
+        self.run_tasks(tasks)
+    }
+}
+
+impl Drop for SyncPool {
+    fn drop(&mut self) {
+        if self.workers.is_empty() {
+            return;
+        }
+        let (lock, work_cv, _) = &*self.shared;
+        {
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            state.shutdown = true;
+            state.queue.clear();
+        }
+        work_cv.notify_all();
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+    }
 }
 
 /// The Rescue_Revisions' parent: the Working_Copy_Change's Revision before
@@ -3276,9 +3642,7 @@ fn run(
         }
     }
     for same_depth in writes.chunk_by(|a, b| depth(&a.0) == depth(&b.0)) {
-        for batch in same_depth.chunks(WRITE_BATCH_SIZE) {
-            ctx.write_batch(batch, &actions)?;
-        }
+        ctx.write_same_depth(same_depth, &actions)?;
     }
 
     // Step 5: WC_State and the marker.
@@ -6119,6 +6483,185 @@ mod tests {
         }
         assert!(!snap(&mut f));
         assert_eq!(current_tree(&f), to_v3);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_syncfs_batches_writes_and_dirty_dirs_into_two_barriers() {
+        let mut f = setup();
+        let mut map = current_flat(&f);
+        // 80 same-depth files across 4 subdirectories (> WRITE_BATCH_SIZE = 64)
+        // should stage in a single byte-bounded wave and require only 2 syncfs
+        // calls: one pre-rename barrier and one dirty-directory barrier.
+        let mut paths = Vec::new();
+        for d in 0..4 {
+            for i in 0..20 {
+                let p = format!("d{d}/file{i:02}.txt");
+                map = with(map, &p, Some(file(&f, format!("payload-{p}").as_bytes())));
+                paths.push(p);
+            }
+        }
+        let to = tree_of(&f, &map);
+        let from = record_restore(&mut f, &to);
+
+        crate::repo::syncfs_hook::reset();
+        checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
+        let calls = crate::repo::syncfs_hook::take_count();
+        assert_eq!(
+            calls, 2,
+            "expected exactly 2 syncfs barriers (pre-rename + dirty dirs), got {calls}"
+        );
+        assert_no_temp_files(&root(&f));
+        for p in &paths {
+            assert_eq!(read(&f, p).unwrap(), format!("payload-{p}").as_bytes());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_syncfs_error_cleans_up_uncommitted_temp_files() {
+        let mut f = setup();
+        let paths = ["d1/a.txt", "d1/b.txt", "d2/c.txt", "d2/d.txt"];
+        for p in paths {
+            write(&f, p, b"v1");
+        }
+        assert!(snap(&mut f));
+
+        let mut map = current_flat(&f);
+        for p in paths {
+            map = with(map, p, Some(file(&f, format!("v2-{p}").as_bytes())));
+        }
+        let to = tree_of(&f, &map);
+        let from = record_restore(&mut f, &to);
+
+        crate::repo::syncfs_hook::fail_on_call(0);
+        let err = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap_err();
+        assert_eq!(crate::repo::syncfs_hook::take_count(), 1);
+        assert!(
+            matches!(err, CliError::Io { .. }),
+            "unexpected error: {err:?}"
+        );
+        assert_no_temp_files(&root(&f));
+        for p in paths {
+            assert_eq!(read(&f, p).unwrap(), b"v1");
+        }
+
+        // Resuming after the transient syncfs error completes the checkout.
+        let report = resume_report(&f.repo, &mut f.idx, &f.device)
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.written.len(), paths.len());
+        assert_no_temp_files(&root(&f));
+        for p in paths {
+            assert_eq!(read(&f, p).unwrap(), format!("v2-{p}").as_bytes());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_syncfs_enosys_and_eperm_fall_back_to_sync_all() {
+        for errno in [
+            rustix::io::Errno::NOSYS.raw_os_error(),
+            rustix::io::Errno::PERM.raw_os_error(),
+        ] {
+            let mut f = setup();
+            let mut map = current_flat(&f);
+            let mut paths = Vec::new();
+            // Include depth-1 files (> WRITE_BATCH_SIZE) and depth-2 files so
+            // fallback covers the in-progress wave, subsequent depth batches,
+            // and flush_dirty_dirs() without re-invoking syncfs.
+            for i in 0..70 {
+                let p = format!("top{i:02}.txt");
+                map = with(map, &p, Some(file(&f, format!("v1-{p}").as_bytes())));
+                paths.push(p);
+            }
+            for d in 0..3 {
+                let p = format!("sub{d}/nested.txt");
+                map = with(map, &p, Some(file(&f, format!("v1-{p}").as_bytes())));
+                paths.push(p);
+            }
+            let to = tree_of(&f, &map);
+            let from = record_restore(&mut f, &to);
+
+            crate::repo::syncfs_hook::fail_on_call_errno(0, errno);
+            checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
+            assert_eq!(
+                crate::repo::syncfs_hook::take_count(),
+                1,
+                "syncfs should be disabled for the rest of the checkout after errno {errno}"
+            );
+            assert_no_temp_files(&root(&f));
+            for p in &paths {
+                assert_eq!(read(&f, p).unwrap(), format!("v1-{p}").as_bytes());
+            }
+
+            // Also test fallback when the first syncfs call happens in flush_dirty_dirs()
+            // during a removals-only checkout.
+            let empty_to = tree_of(&f, &BTreeMap::new());
+            let from_rm = record_restore(&mut f, &empty_to);
+            crate::repo::syncfs_hook::fail_on_call_errno(0, errno);
+            checkout(&f.repo, &mut f.idx, &f.device, &from_rm, &empty_to).unwrap();
+            assert_eq!(crate::repo::syncfs_hook::take_count(), 1);
+            assert_no_temp_files(&root(&f));
+            for p in &paths {
+                assert!(!root(&f).join(p).exists(), "{p} should have been removed");
+            }
+        }
+    }
+
+    #[test]
+    fn sync_pool_reuses_workers_and_reports_first_error() {
+        let f = setup();
+        let r = root(&f);
+        let mut pool = SyncPool::new();
+        assert_eq!(pool.workers.len(), 0);
+
+        // Single-item batch runs inline without spawning workers.
+        let p0 = r.join("single.txt");
+        let f0 = File::create_new(&p0).unwrap();
+        pool.sync_files(vec![(0, p0.clone(), f0)]).unwrap();
+        assert_eq!(pool.workers.len(), 0);
+
+        // Small multi-item batch spawns only as many workers as needed.
+        let mut small = Vec::new();
+        for i in 0..4 {
+            let p = r.join(format!("small-{i}.txt"));
+            small.push((i, p.clone(), File::create_new(&p).unwrap()));
+        }
+        pool.sync_files(small).unwrap();
+        assert_eq!(pool.workers.len(), 4);
+
+        // Larger batch grows up to SYNC_WORKERS and subsequent batches reuse them.
+        let mut large1 = Vec::new();
+        for i in 0..(SYNC_WORKERS + 8) {
+            let p = r.join(format!("large1-{i}.txt"));
+            large1.push((i, p.clone(), File::create_new(&p).unwrap()));
+        }
+        pool.sync_files(large1).unwrap();
+        assert_eq!(pool.workers.len(), SYNC_WORKERS);
+
+        let mut large2 = Vec::new();
+        for i in 0..(SYNC_WORKERS + 8) {
+            let p = r.join(format!("large2-{i}.txt"));
+            large2.push((i, p.clone(), File::create_new(&p).unwrap()));
+        }
+        pool.sync_files(large2).unwrap();
+        assert_eq!(pool.workers.len(), SYNC_WORKERS);
+
+        // On Unix, flushing multiple nonexistent directories fails deterministically
+        // with the lowest-index failing path.
+        #[cfg(unix)]
+        {
+            let first_bad = r.join("missing-dir-1");
+            let second_bad = r.join("missing-dir-2");
+            let err = pool
+                .flush_dirs(vec![r.clone(), first_bad.clone(), second_bad])
+                .unwrap_err();
+            assert!(
+                matches!(err, CliError::Io { ref path, .. } if path == &first_bad),
+                "expected deterministic error on {first_bad:?}, got {err:?}"
+            );
+        }
     }
 
     /// Signature-dependent tests for the M3 submodule checkout rules: they

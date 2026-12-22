@@ -603,6 +603,81 @@ pub(crate) fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Flushes the filesystem containing an already-open directory handle via
+/// `syncfs(2)` on Linux.
+#[cfg(target_os = "linux")]
+pub(crate) fn syncfs_dir(dir: &File) -> io::Result<()> {
+    #[cfg(test)]
+    syncfs_hook::before_call()?;
+    rustix::fs::syncfs(dir).map_err(io::Error::from)
+}
+
+/// Test-only hook for counting and injecting failures into [`syncfs_dir`],
+/// thread-local so unit tests can run in parallel.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod syncfs_hook {
+    use std::cell::RefCell;
+    use std::io;
+
+    #[derive(Default)]
+    struct State {
+        calls: usize,
+        fail_on_call: Option<(usize, Option<i32>)>,
+    }
+
+    thread_local! {
+        static STATE: RefCell<State> = RefCell::new(State::default());
+    }
+
+    pub(crate) fn reset() {
+        STATE.with(|s| *s.borrow_mut() = State::default());
+    }
+
+    pub(crate) fn fail_on_call(call_index: usize) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = 0;
+            state.fail_on_call = Some((call_index, None));
+        });
+    }
+
+    pub(crate) fn fail_on_call_errno(call_index: usize, errno: i32) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = 0;
+            state.fail_on_call = Some((call_index, Some(errno)));
+        });
+    }
+
+    pub(crate) fn take_count() -> usize {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            let calls = state.calls;
+            state.calls = 0;
+            state.fail_on_call = None;
+            calls
+        })
+    }
+
+    pub(super) fn before_call() -> io::Result<()> {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            let current = state.calls;
+            state.calls = state.calls.saturating_add(1);
+            if let Some((target, errno)) = state.fail_on_call {
+                if target == current {
+                    state.fail_on_call = None;
+                    return match errno {
+                        Some(code) => Err(io::Error::from_raw_os_error(code)),
+                        None => Err(io::Error::other("injected syncfs failure")),
+                    };
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
 /// Makes a new file or directory entry in `dir` durable (Requirement 5.9).
 ///
 /// Call it after creating `config`, `oplog`, a file in `signers/` or `runs/`,
