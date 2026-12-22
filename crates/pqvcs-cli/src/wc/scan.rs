@@ -252,7 +252,7 @@ pub struct RevisionScan {
     pub report: SnapshotReport,
 }
 
-#[cfg(any(test, feature = "test-utils"))]
+#[cfg(any(test, debug_assertions))]
 impl RevisionScan {
     /// Constructs a synthetic [`RevisionScan`] for tests without widening
     /// `save_state` visibility in production builds.
