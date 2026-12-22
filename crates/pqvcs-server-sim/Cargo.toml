@@ -25,7 +25,7 @@ pqvcs-server-core.workspace = true
 
 [dev-dependencies]
 pqvcs-evidence-gate-adapter = { path = "../pqvcs-evidence-gate-adapter" }
-pqvcs-wire-test-utils = { path = "../pqvcs-wire-test-utils" }
+pqvcs-wire-test-support.workspace = true
 serde_json.workspace = true
 pqvcs-kernel.workspace = true
 aws-lc-rs.workspace = true

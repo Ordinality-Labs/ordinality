@@ -14,5 +14,5 @@ pqvcs-wire.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-pqvcs-wire-test-utils = { path = "../pqvcs-wire-test-utils" }
+pqvcs-wire-test-support.workspace = true
 serde_json.workspace = true

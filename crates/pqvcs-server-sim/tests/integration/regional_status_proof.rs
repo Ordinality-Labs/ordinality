@@ -14,7 +14,7 @@ use pqvcs_server_core::rec_codec::{put_b, put_id, put_u64, Ctx, HashAlg, SignedH
 use pqvcs_server_core::redacted::{CapsuleItem, CapsuleVariant, Redacted};
 use pqvcs_server_core::redaction::{CopyRow, Redaction};
 use pqvcs_server_core::regional_status_proof::*;
-use pqvcs_wire_test_utils::rec_codec as e;
+use pqvcs_wire_test_support::rec_codec as e;
 
 const DOMAIN: [u8; 16] = [0x11; 16];
 const JOURNAL_LOG: [u8; 16] = [0x22; 16];
