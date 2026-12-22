@@ -986,6 +986,113 @@ class PruneTargetCacheTest(unittest.TestCase):
         self.assertNotIn("Checking sample_bs", warm_after.stderr)
         self.assertNotIn("Compiling sample_bs", warm_after.stderr)
 
+    def test_prunes_stale_and_retains_active_rcgu_dwo_in_modern_and_classic_layouts(self) -> None:
+        now = time.time()
+        old = now - 3600.0
+        build_start = now - 60.0
+        recent = now - 10.0
+
+        for mode in ("atime", "cargo-units"):
+            with self.subTest(mode=mode):
+                target = self.tmp_root / f"target-dwo-{mode}"
+                marker = self.tmp_root / f"marker-dwo-{mode}.json"
+
+                # Modern Cargo 1.100+ layout: <profile>/build/<pkg>/<16hex>/out/*.rcgu.dwo
+                modern_active = target / "debug" / "build" / "pqvcs_cli" / "0123456789abcdef"
+                modern_stale = target / "debug" / "build" / "pqvcs_cli" / "fedcba9876543210"
+                for unit in (modern_active, modern_stale):
+                    (unit / "fingerprint").mkdir(parents=True)
+                    (unit / "out").mkdir(parents=True)
+
+                m_fp_active = modern_active / "fingerprint" / "bin-ord"
+                m_dwo_active = (
+                    modern_active
+                    / "out"
+                    / "pqvcs_cli-0123456789abcdef.3a1b2c3d4e5f6a7b.rcgu.dwo"
+                )
+                m_fp_stale = modern_stale / "fingerprint" / "bin-ord"
+                m_dwo_stale = (
+                    modern_stale
+                    / "out"
+                    / "pqvcs_cli-fedcba9876543210.7f6e5d4c3b2a1908.rcgu.dwo"
+                )
+                for f in (m_fp_active, m_dwo_active, m_fp_stale, m_dwo_stale):
+                    f.write_bytes(b"dwo-modern")
+                    os.utime(f, (old, old))
+
+                # Classic layout: <profile>/.fingerprint/<pkg>-<16hex>/ + <profile>/deps/*.rcgu.dwo
+                classic_fp_active = target / "debug" / ".fingerprint" / "pqvcs_cli-1111222233334444"
+                classic_fp_stale = target / "debug" / ".fingerprint" / "pqvcs_cli-5555666677778888"
+                classic_deps = target / "debug" / "deps"
+                for d in (classic_fp_active, classic_fp_stale, classic_deps):
+                    d.mkdir(parents=True)
+
+                c_fp_active = classic_fp_active / "bin-ord"
+                c_fp_stale = classic_fp_stale / "bin-ord"
+                c_dwo_active = (
+                    classic_deps / "pqvcs_cli-1111222233334444.a1b2c3d4e5f60718.rcgu.dwo"
+                )
+                c_dwo_stale = (
+                    classic_deps / "pqvcs_cli-5555666677778888.81706f5e4d3c2b1a.rcgu.dwo"
+                )
+                for f in (c_fp_active, c_fp_stale, c_dwo_active, c_dwo_stale):
+                    f.write_bytes(b"dwo-classic")
+                    os.utime(f, (old, old))
+
+                args = ["--target", str(target), "--marker", str(marker)]
+                if mode == "atime":
+                    os.utime(m_fp_active, (recent, old))
+                    os.utime(c_fp_active, (recent, old))
+                    marker.write_text(
+                        json.dumps({"build_start": build_start, "atime_supported": True}),
+                        encoding="utf-8",
+                    )
+                else:
+                    marker.write_text(
+                        json.dumps({"build_start": build_start, "atime_supported": False}),
+                        encoding="utf-8",
+                    )
+                    active_units = self.tmp_root / f"active-units-dwo-{mode}.jsonl"
+                    active_units.write_text(
+                        "\n".join(
+                            [
+                                json.dumps(
+                                    {
+                                        "reason": "compiler-artifact",
+                                        "fresh": True,
+                                        "filenames": [
+                                            "target/debug/build/pqvcs_cli/0123456789abcdef/out/ord"
+                                        ],
+                                    }
+                                ),
+                                json.dumps(
+                                    {
+                                        "reason": "compiler-artifact",
+                                        "fresh": True,
+                                        "filenames": [
+                                            "target/debug/deps/pqvcs_cli-1111222233334444"
+                                        ],
+                                    }
+                                ),
+                            ]
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    args.extend(["--active-units", str(active_units)])
+
+                proc = self.run_script(*args)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+                # Active .rcgu.dwo files must be retained in both layouts.
+                self.assertTrue(m_dwo_active.exists())
+                self.assertTrue(c_dwo_active.exists())
+                # Stale .rcgu.dwo files must be removed in both layouts.
+                self.assertFalse(m_dwo_stale.exists())
+                self.assertFalse(modern_stale.exists())
+                self.assertFalse(c_dwo_stale.exists())
+                self.assertFalse(classic_fp_stale.exists())
+
     @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
     def test_cargo_pathspecs_skip_non_cargo_files_and_keep_include_str_inputs(self) -> None:
         mod = _load_prune_module()

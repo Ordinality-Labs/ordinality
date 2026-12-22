@@ -15,7 +15,7 @@ use pqvcs_server_core::delegation_v2::{
     SignedHeader as DelegationHeader,
 };
 use pqvcs_server_core::envelope_v2::{EnvelopeV2, NativeHash};
-use pqvcs_server_core::group_boundary::{crc32c, Descriptor, StorageRole, Tuple};
+use pqvcs_server_core::group_boundary::{Descriptor, StorageRole, Tuple};
 use pqvcs_server_core::group_install::{
     GroupInstallError, GroupInstallInput, GroupInstallOutcome, GroupInstallReport,
 };
@@ -346,20 +346,9 @@ impl UsageCommitLane for FakeUsage {
     }
 }
 
-pub(crate) fn tuple(count: u64, end: u64, fill: u8) -> Tuple {
-    Tuple {
-        count,
-        end,
-        root: vec![fill; 48],
-    }
-}
+pub(crate) use crate::common::prepare::tuple;
 
-fn frame(payload: &[u8]) -> Vec<u8> {
-    let mut out = (payload.len() as u32).to_be_bytes().to_vec();
-    out.extend_from_slice(payload);
-    out.extend_from_slice(&crc32c(payload).to_be_bytes());
-    out
-}
+use crate::common::delivery::frame;
 
 fn push_b(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
@@ -666,13 +655,7 @@ impl RuntimeKeySigner {
 }
 
 impl PresealSigner for RuntimeKeySigner {
-    fn recover_preseal(
-        &mut self,
-        request_id: SignRequestId,
-        payload: &PresealPayload,
-    ) -> Result<Option<VerifiedPackage>, SignFailure> {
-        Ok(self.packages.get(&(request_id, payload.digest())).cloned())
-    }
+    crate::common::delivery::delegate_recover_preseal!(self.packages);
 
     fn sign_preseal(
         &mut self,
