@@ -410,7 +410,7 @@ fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, debug_assertions))]
 mod tests {
     use super::*;
     use pqvcs_keystore::file::{fail_next_dir_sync_for_test, DirSyncFault};

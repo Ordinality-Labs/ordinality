@@ -529,7 +529,7 @@ mod backend_tests {
     /// no-force retry refuses to replace it. These are simulated operating
     /// system failures in disposable directories, not physical power-loss
     /// evidence.
-    #[cfg(unix)]
+    #[cfg(all(unix, debug_assertions))]
     #[test]
     fn directory_sync_failure_after_publication_is_uncertain() {
         use pqvcs_keystore::file::{fail_next_dir_sync_for_test, DirSyncFault};

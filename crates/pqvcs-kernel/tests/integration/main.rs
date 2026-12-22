@@ -1,5 +1,7 @@
 //! Consolidated integration tests for `pqvcs-kernel`.
 
+#[path = "../common/mod.rs"]
+mod common;
 #[path = "../support/der.rs"]
 mod der;
 #[path = "../reference/mod.rs"]

@@ -907,7 +907,6 @@ dependencies = [
  "clap",
  "fs-mac-unicode",
  "hex",
- "pqvcs-cli",
  "pqvcs-hosted-net",
  "pqvcs-kernel",
  "pqvcs-keystore",
@@ -995,7 +994,6 @@ dependencies = [
  "crc32c",
  "fastcdc",
  "hex",
- "pqvcs-kernel",
  "proptest",
  "rustix",
  "thiserror",
@@ -1007,7 +1005,6 @@ name = "pqvcs-keystore"
 version = "0.1.0"
 dependencies = [
  "pqvcs-kernel",
- "pqvcs-keystore",
  "proptest",
  "rustix",
  "thiserror",
@@ -1069,6 +1066,10 @@ dependencies = [
  "thiserror",
  "zeroize",
 ]
+
+[[package]]
+name = "pqvcs-test-git-shim"
+version = "0.1.0"
 
 [[package]]
 name = "pqvcs-wire"

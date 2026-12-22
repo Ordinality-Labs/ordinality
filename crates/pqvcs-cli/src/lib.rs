@@ -33,7 +33,7 @@ pub mod proof;
 pub mod protected_compose;
 pub mod repo;
 pub mod revset;
-#[cfg(any(test, feature = "test-utils"))]
+#[cfg(any(test, debug_assertions))]
 pub mod test_env {
     //! Thread-local environment overrides for isolated tests.
 

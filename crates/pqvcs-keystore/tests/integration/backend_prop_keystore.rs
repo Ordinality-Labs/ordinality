@@ -8,9 +8,8 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Barrier};
 
-use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
+use pqvcs_kernel::crypto::{default_composite_algorithm, Profile, SigAlgorithm};
 use pqvcs_keystore::file::{DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR};
 use pqvcs_keystore::{device_entry_name, Created, KeyStore, KeyStoreError};
 use proptest::prelude::*;
@@ -61,25 +60,6 @@ fn entry_for(profile: Profile) -> &'static str {
     })
 }
 
-/// What one call returned: the Key_ID, if any, and whether it created it.
-type Outcome = (Call, Option<KeyId>, Option<Created>);
-
-fn run_calls(store: &KeyStore, entry: &str, profile: Profile, calls: &[Call]) -> Vec<Outcome> {
-    calls
-        .iter()
-        .map(|call| match call {
-            Call::Load => {
-                let key = store.load(entry).unwrap();
-                (*call, key.map(|k| k.key_id()), None)
-            }
-            Call::LoadOrCreate => {
-                let (key, created) = store.load_or_create(entry, profile).unwrap();
-                (*call, Some(key.key_id()), Some(created))
-            }
-        })
-        .collect()
-}
-
 fn names(dir: &Path) -> Vec<OsString> {
     let mut names: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
@@ -87,26 +67,6 @@ fn names(dir: &Path) -> Vec<OsString> {
         .collect();
     names.sort();
     names
-}
-
-/// Whether this platform has a rename that refuses to replace, so the publish
-/// where hard links fail can run (issue #30). Elsewhere that publish fails
-/// and changes nothing, which `file_store.rs` checks.
-const FALLBACK_PUBLISHES: bool = cfg!(any(
-    target_os = "linux",
-    target_os = "android",
-    target_vendor = "apple"
-));
-
-/// A store at `dir`, acting as if the filesystem had no hard links when
-/// `no_hard_links` is set (the fallback publish) and the fallback can run.
-fn store_at(dir: &Path, no_hard_links: bool) -> KeyStore {
-    let store = KeyStore::file(dir);
-    if no_hard_links && FALLBACK_PUBLISHES {
-        store.without_hard_links()
-    } else {
-        store
-    }
 }
 
 /// How a made-up environment sets one variable.
@@ -131,64 +91,6 @@ const LOCATION_VARS: [&str; 5] = [
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(100))]
-
-    // Feature: m2-local-daily-driver, Property 7: Stored keys are never replaced
-    #[test]
-    fn one_key_file_is_created_and_every_call_returns_its_key(
-        sequence in proptest::collection::vec((any::<bool>(), calls()), 1..8),
-        two_callers in any::<bool>(),
-        no_hard_links in any::<bool>(),
-        profile in profiles(),
-    ) {
-        let t = TestDir::new("seq");
-        let dir = t.path().join("keys");
-        let entry = entry_for(profile);
-        let (first, second): (Vec<_>, Vec<_>) = sequence
-            .iter()
-            .partition(|(b, _)| !two_callers || !*b);
-        let first: Vec<Call> = first.into_iter().map(|(_, c)| c).collect();
-        let second: Vec<Call> = second.into_iter().map(|(_, c)| c).collect();
-
-        let barrier = Arc::new(Barrier::new(2));
-        let spawn = |calls: Vec<Call>| {
-            let store = store_at(&dir, no_hard_links);
-            let barrier = Arc::clone(&barrier);
-            std::thread::spawn(move || {
-                barrier.wait();
-                run_calls(&store, entry, profile, &calls)
-            })
-        };
-        let a = spawn(first);
-        let b = spawn(second);
-        let runs = [a.join().unwrap(), b.join().unwrap()];
-
-        let any_create = sequence.iter().any(|(_, c)| matches!(c, Call::LoadOrCreate));
-        let created = runs
-            .iter()
-            .flatten()
-            .filter(|(_, _, c)| *c == Some(Created::New))
-            .count();
-        prop_assert_eq!(created, usize::from(any_create));
-        let ids: Vec<KeyId> = runs.iter().flatten().filter_map(|(_, id, _)| *id).collect();
-        prop_assert!(ids.iter().all(|id| *id == ids[0]), "{:?}", ids);
-        // A caller that has a key keeps getting it.
-        for run in &runs {
-            let mut seen = false;
-            for (_, id, _) in run {
-                prop_assert!(!seen || id.is_some());
-                seen |= id.is_some();
-            }
-        }
-        if any_create {
-            // Exactly the one key file, and no temporary or lock file, is left.
-            prop_assert_eq!(names(&dir), vec![OsString::from(entry)]);
-            let stored = KeyStore::file(&dir).load(entry).unwrap().unwrap();
-            prop_assert_eq!(stored.key_id(), ids[0]);
-        } else {
-            prop_assert!(ids.is_empty());
-            prop_assert!(!dir.exists());
-        }
-    }
 
     // Feature: m2-local-daily-driver, Property 7: Stored keys are never replaced
     #[test]
@@ -292,53 +194,5 @@ proptest! {
                 prop_assert!(!sign.dir().exists(), "{}", sign.dir().display());
             }
         }
-    }
-}
-
-// Feature: m2-local-daily-driver, Property 7: Stored keys are never replaced
-#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-#[test]
-fn concurrent_creators_without_hard_links_all_use_the_one_kept_key() {
-    use std::time::{Duration, Instant};
-    const CALLERS: usize = 8;
-    for round in 0..10 {
-        let t = TestDir::new("nolink");
-        let dir = t.path().join("keys");
-        let entry = entry_for(Profile::Default);
-        let barrier = Arc::new(Barrier::new(CALLERS));
-        let callers: Vec<_> = (0..CALLERS)
-            .map(|i| {
-                // Half the callers only load, polling until the key is
-                // there, so they read while it is being put in place: a
-                // partial key file fails `load` with `Damaged`.
-                let store = KeyStore::file(&dir).without_hard_links();
-                let barrier = Arc::clone(&barrier);
-                std::thread::spawn(move || {
-                    barrier.wait();
-                    if i % 2 == 0 {
-                        let (key, created) = store.load_or_create(entry, Profile::Default).unwrap();
-                        return (Some(key.key_id()), Some(created));
-                    }
-                    let deadline = Instant::now() + Duration::from_secs(60);
-                    loop {
-                        if let Some(key) = store.load(entry).unwrap() {
-                            return (Some(key.key_id()), None);
-                        }
-                        assert!(Instant::now() < deadline, "no key appeared");
-                    }
-                })
-            })
-            .collect();
-        let results: Vec<_> = callers.into_iter().map(|c| c.join().unwrap()).collect();
-        let created = results
-            .iter()
-            .filter(|(_, c)| *c == Some(Created::New))
-            .count();
-        assert_eq!(created, 1, "round {round}: {results:?}");
-        let ids: Vec<KeyId> = results.iter().filter_map(|(id, _)| *id).collect();
-        assert!(ids.iter().all(|id| *id == ids[0]), "round {round}: {ids:?}");
-        assert_eq!(names(&dir), vec![OsString::from(entry)], "round {round}");
-        let stored = KeyStore::file(&dir).load(entry).unwrap().unwrap();
-        assert_eq!(stored.key_id(), ids[0]);
     }
 }

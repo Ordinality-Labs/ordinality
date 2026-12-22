@@ -13,6 +13,5 @@ pub(crate) mod tree;
 pub mod tree_merge;
 
 /// Builds a hierarchical [`Tree`](pqvcs_kernel::history::Tree) from a flat
-/// path map for integration tests.
-#[cfg(feature = "test-utils")]
+/// path map.
 pub use tree::build_tree;
