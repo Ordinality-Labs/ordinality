@@ -79,10 +79,7 @@ fn spec_encoding(r: &HistoryRecord) -> Vec<u8> {
             c.time,
         ),
         HistoryRecord::View(v) => spec::view(
-            &v.workspaces()
-                .iter()
-                .map(|(n, r)| (n.clone(), id(r)))
-                .collect::<Vec<_>>(),
+            &id(v.default_working_copy().expect("default workspace")),
             &v.branches()
                 .iter()
                 .map(|(n, r)| (n.clone(), id(r)))

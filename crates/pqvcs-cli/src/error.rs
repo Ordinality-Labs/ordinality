@@ -112,6 +112,9 @@ pub enum CliError {
     /// `ord rebase`, `ord merge`, or `ord duplicate` failed.
     #[error("{0}")]
     Integrate(String),
+    /// `ord tag` failed.
+    #[error("{0}")]
+    Tag(String),
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
@@ -254,6 +257,7 @@ impl CliError {
             Self::NotConflicted { .. } => "not_conflicted",
             Self::Resolve(_) => "resolve_error",
             Self::Integrate(_) => "integration_error",
+            Self::Tag(_) => "tag_error",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",

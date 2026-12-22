@@ -10,8 +10,8 @@ use pqvcs_server_core::export_parity::{
 };
 use pqvcs_server_core::http_export::{
     stream_http_export, HttpExportAuthorizationInput, HttpExportEntitlement, HttpExportError,
-    HttpExportEvidence, HttpExportPermit, HttpExportReceipt, HttpExportScope, HttpExportSelector,
-    HttpExportSource, HTTP_EXPORT_ROUTE,
+    HttpExportEvidence, HttpExportPermit, HttpExportReceipt, HttpExportSelector, HttpExportSource,
+    HTTP_EXPORT_ROUTE,
 };
 use pqvcs_server_core::http_request::{
     BodyId, Ctx, HashAlgorithm, HttpRequest, Method, SignatureAlgorithm, SignedHeader,
@@ -23,7 +23,7 @@ use pqvcs_server_core::offline_bundle::{
 use pqvcs_server_core::proof_composition::ProofCompletion;
 use pqvcs_server_core::proof_preimage::{ClosurePayload, PreimageForm, PreimageItem};
 use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::storage::{FenceToken, PublishReceipt};
+use pqvcs_server_core::storage::PublishReceipt;
 
 fn u64be(value: u64) -> Vec<u8> {
     value.to_be_bytes().to_vec()
@@ -96,25 +96,7 @@ fn request_for(body: &[u8], ctx: Ctx) -> HttpRequest {
     }
 }
 
-fn ctx() -> Ctx {
-    Ctx {
-        domain: [0xd0; 16],
-        journal: [0xd1; 16],
-        repo: Some([0xa0; 16]),
-        target_log: [0xd2; 16],
-        policy_epoch: 7,
-    }
-}
-
-fn scope() -> HttpExportScope {
-    HttpExportScope {
-        domain: [0xd0; 16],
-        journal: [0xd1; 16],
-        repo: [0xa0; 16],
-        target_log: [0xd2; 16],
-        policy_epoch: 7,
-    }
-}
+use crate::common::operations::{http_export_ctx as ctx, http_export_scope as scope};
 
 #[derive(Clone, Debug)]
 struct ExportFixture {
@@ -298,14 +280,7 @@ impl OfflineBundleExportSpool for MemorySpool {
     }
 
     fn publish_no_replace(&mut self) -> Result<PublishReceipt, StorageFailure> {
-        if self.published.is_some() {
-            return Err(StorageFailure::AlreadyExists);
-        }
-        self.published = Some(self.staged.clone());
-        Ok(PublishReceipt {
-            generation: 1,
-            fence: FenceToken::new(1),
-        })
+        crate::common::storage::publish_no_replace_mem(&self.staged, &mut self.published)
     }
 
     fn sync_parent(&mut self) -> Result<(), StorageFailure> {

@@ -36,6 +36,7 @@ use pqvcs_cli::commands::resolve::{self, ResolveArgs};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
 use pqvcs_cli::commands::status::{self, StatusArgs};
+use pqvcs_cli::commands::tag::{self, TagCommand};
 use pqvcs_cli::commands::undo::{self, UndoArgs};
 use pqvcs_cli::commands::verify::VerifyArgs;
 use pqvcs_cli::commands::version::{self, VersionArgs};
@@ -122,6 +123,9 @@ enum Command {
     /// Manage linked workspaces sharing this repository.
     #[command(subcommand)]
     Workspace(WorkspaceCommand),
+    /// Create, list, or delete lightweight tags.
+    #[command(subcommand)]
+    Tag(TagCommand),
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
@@ -149,6 +153,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
         Command::Workspace(command) => workspace::workspace(command, &ctx),
+        Command::Tag(command) => tag::tag(command, &ctx),
     }
 }
 
@@ -182,6 +187,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
             _ => None,
         },
         Command::Blame(args) if args.json => Some("file annotate"),
+        Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),

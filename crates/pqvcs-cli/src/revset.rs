@@ -26,10 +26,11 @@ use std::collections::HashSet;
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, View};
+use pqvcs_kernel::history::{ChangeId, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use crate::commands::integrate::load_change;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::ops::OpIndex;
@@ -76,7 +77,9 @@ pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliEr
     }
 }
 
-/// Resolves `@`, `<workspace>@`, or an exact branch name in `view`.
+/// Resolves `@`, `<workspace>@`, `tag:<name>`, or an exact branch/tag name in `view`.
+/// When a branch and a tag share the same name, the branch takes precedence;
+/// `tag:<name>` always resolves from `view.tags()`.
 fn resolve_exact_base(repo: &Repo, view: Option<&View>, name: &str) -> Option<ObjectId> {
     let view = view?;
     if name == "@" {
@@ -89,7 +92,12 @@ fn resolve_exact_base(repo: &Repo, view: Option<&View>, name: &str) -> Option<Ob
             }
         }
     }
-    view.branch(name.as_bytes()).cloned()
+    if let Some(tag_name) = name.strip_prefix("tag:") {
+        return view.tag(tag_name.as_bytes()).cloned();
+    }
+    view.branch(name.as_bytes())
+        .or_else(|| view.tag(name.as_bytes()))
+        .cloned()
 }
 
 /// Strips a trailing `~N` offset with `N >= 1` (ASCII digits only).
@@ -218,11 +226,6 @@ fn current_view(repo: &Repo, idx: &OpIndex) -> Result<Option<View>, CliError> {
     Ok(Some(View::decode(&bytes).map_err(KernelError::from)?))
 }
 
-fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    let bytes = repo.store().get(id)?;
-    Ok(Change::decode(&bytes).map_err(KernelError::from)?)
-}
-
 /// Metadata lookup used by revset predicates such as `author(...)`.
 pub trait RevsetContext {
     /// Text fields searched by `author(text)` for `id` (such as the verified
@@ -241,8 +244,9 @@ impl RevsetContext for NoAuthorContext {
     }
 }
 
-/// All Revisions reachable from every workspace in `View::workspaces` and every
-/// branch in `View::branches`, following every parent in `Change.parents`.
+/// All Revisions reachable from every workspace in `View::workspaces`, every
+/// branch in `View::branches`, and every tag in `View::tags`, following every
+/// parent in `Change.parents`.
 pub fn all_reachable(repo: &Repo, idx: &OpIndex) -> Result<HashSet<ObjectId>, CliError> {
     let Some(view) = current_view(repo, idx)? else {
         return Ok(HashSet::new());
@@ -250,12 +254,16 @@ pub fn all_reachable(repo: &Repo, idx: &OpIndex) -> Result<HashSet<ObjectId>, Cl
     let mut roots = Vec::with_capacity(
         view.workspaces()
             .len()
-            .saturating_add(view.branches().len()),
+            .saturating_add(view.branches().len())
+            .saturating_add(view.tags().len()),
     );
     for (_, rev) in view.workspaces() {
         roots.push(rev.clone());
     }
     for (_, rev) in view.branches() {
+        roots.push(rev.clone());
+    }
+    for (_, rev) in view.tags() {
         roots.push(rev.clone());
     }
     ancestors_of(repo, roots)
@@ -861,6 +869,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
 /// both builds (the `backend_tests` marker of issue #20).
 #[cfg(test)]
 mod backend_tests {
+    use pqvcs_kernel::history::Change;
     use pqvcs_kernel::record::op_type;
 
     use super::*;

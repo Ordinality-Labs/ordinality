@@ -51,7 +51,7 @@ enum MergeOutcomePlan {
     Apply {
         old_wc_tree: ObjectId,
         new_wc_tree: ObjectId,
-        next_view: View,
+        next_view: Box<View>,
         created: Vec<ObjectId>,
         summary: String,
         conflicted_paths: Vec<Vec<u8>>,
@@ -216,7 +216,7 @@ fn compute_merge(
                     return Ok(MergeOutcomePlan::Apply {
                         old_wc_tree: wc_change.tree,
                         new_wc_tree: theirs_change.tree,
-                        next_view,
+                        next_view: Box::new(next_view),
                         created: vec![next_wc_id],
                         summary: format!("fast-forwarded to {}\n", rev_prefix(theirs)),
                         conflicted_paths: Vec::new(),
@@ -310,7 +310,7 @@ fn compute_merge(
     Ok(MergeOutcomePlan::Apply {
         old_wc_tree: wc_change.tree,
         new_wc_tree: acc_tree,
-        next_view,
+        next_view: Box::new(next_view),
         created: vec![merge_id, next_wc_id],
         summary,
         conflicted_paths,

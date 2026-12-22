@@ -25,6 +25,7 @@ pub mod resolve;
 pub mod restore;
 pub mod save;
 pub mod status;
+pub mod tag;
 pub(crate) mod tree_path;
 pub mod undo;
 pub mod undo_run;
@@ -289,6 +290,7 @@ fn mapping_lacks_exportable_revision(
     let working: Change = load_object(repo, view.working_copy(repo.workspace())?)?;
     let mut work: Vec<ObjectId> = working.parents.clone();
     work.extend(view.branches().iter().map(|(_, revision)| revision.clone()));
+    work.extend(view.tags().iter().map(|(_, revision)| revision.clone()));
     let mut seen = HashSet::new();
     while let Some(revision) = work.pop() {
         if !seen.insert(revision.clone()) {

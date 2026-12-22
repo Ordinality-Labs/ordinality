@@ -6,66 +6,26 @@
 
 use std::fs::{self, File};
 
-use pqvcs_cli::keys::{device_signer, publish_delegation, Signer};
+use pqvcs_cli::keys::{publish_delegation, Signer};
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
-use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, Conflict, ConflictOrigin, EntryKind, Tree, View};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, Conflict, ConflictOrigin, EntryKind, Tree, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
-use crate::common::{inspect, Sor};
+use crate::common::fixture::sor_store_snapshot;
+use crate::common::{init_repo, inspect, with_write_repo, write_work, Sor};
 
 struct RunInfo {
     run: [u8; 16],
     hex: String,
     start: ObjectId,
-}
-
-fn key_store(sor: &Sor) -> KeyStore {
-    KeyStore::file(sor.key_dir())
-}
-
-fn init_repo(sor: &Sor) {
-    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let keys = key_store(sor);
-    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
-    let tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors: vec![],
-        tree,
-        description: vec![],
-        time: SystemClock.now(),
-    };
-    let revision = repo.store().put(&change.encode().unwrap()).unwrap();
-    let view = View::new(revision.clone(), vec![]).unwrap();
-    record(
-        &repo,
-        &mut idx,
-        &signer,
-        op_type::INIT,
-        &view,
-        &[revision],
-        None,
-    )
-    .unwrap();
-}
-
-fn with_write_repo<T>(sor: &Sor, f: impl FnOnce(&Repo, &mut OpIndex, &Signer) -> T) -> T {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let keys = key_store(sor);
-    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
-    f(&repo, &mut idx, &signer)
 }
 
 fn load_view(repo: &Repo, id: &ObjectId) -> View {
@@ -78,14 +38,6 @@ fn load_change(repo: &Repo, id: &ObjectId) -> Change {
 
 fn current_view(repo: &Repo, idx: &OpIndex) -> View {
     load_view(repo, idx.current_view().unwrap())
-}
-
-fn write_work(sor: &Sor, name: &str, bytes: &[u8]) {
-    let path = sor.work().join(name);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, bytes).unwrap();
 }
 
 fn read_work(sor: &Sor, name: &str) -> Vec<u8> {
@@ -1286,47 +1238,6 @@ fn binary_non_overlapping_bytes_stay_conflict() {
     let (kind, _) = root_entry(&sor, b"data.bin").unwrap();
     assert_eq!(kind, EntryKind::Conflict);
     assert_eq!(read_work(&sor, "data.bin"), b"user 1\n\x00\nagent 3\n");
-}
-
-fn collect_dir_bytes(
-    root: &std::path::Path,
-    dir: &std::path::Path,
-    out: &mut std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
-) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries {
-        let entry = entry.unwrap();
-        let path = entry.path();
-        if path.is_dir() {
-            collect_dir_bytes(root, &path, out);
-        } else {
-            let rel = path.strip_prefix(root).unwrap().to_path_buf();
-            out.insert(rel, fs::read(&path).unwrap());
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct SorStoreSnapshot {
-    oplog: Vec<u8>,
-    wc_state: Option<Vec<u8>>,
-    objects: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
-}
-
-fn sor_store_snapshot(sor: &Sor) -> SorStoreSnapshot {
-    let sor_dir = sor.work().join(".sor");
-    let oplog = fs::read(sor_dir.join("oplog")).unwrap();
-    let wc_state = fs::read(sor_dir.join("wc-state")).ok();
-    let mut objects = std::collections::BTreeMap::new();
-    let objects_dir = sor_dir.join("objects");
-    collect_dir_bytes(&objects_dir, &objects_dir, &mut objects);
-    SorStoreSnapshot {
-        oplog,
-        wc_state,
-        objects,
-    }
 }
 
 #[test]

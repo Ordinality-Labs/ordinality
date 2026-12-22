@@ -103,15 +103,12 @@ fn build(b: &Breakage, names: &(Vec<u8>, Vec<u8>), ids: &[ObjectId; 3]) -> (Vec<
         Breakage::TreeBadName(name) => (spec::tree(&[entry(&lo, 1), entry(name, 1)]), tree),
         Breakage::TreeBadKind(k) => (spec::tree(&[entry(&lo, *k)]), tree),
         Breakage::ViewUnsorted => (
-            spec::view_in_order(
-                &[(b"default".to_vec(), id(&ids[0]))],
-                &[(hi, id(&ids[1])), (lo, id(&ids[2]))],
-            ),
+            spec::view_in_order(&id(&ids[0]), &[(hi, id(&ids[1])), (lo, id(&ids[2]))]),
             view,
         ),
         Breakage::ViewRepeated => (
             spec::view_in_order(
-                &[(b"default".to_vec(), id(&ids[0]))],
+                &id(&ids[0]),
                 &[(lo.clone(), id(&ids[1])), (lo, id(&ids[2]))],
             ),
             view,

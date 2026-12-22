@@ -342,18 +342,16 @@ impl Canonical for Change {
     }
 }
 
-/// The Repository's state after an Operation (`pqvcs/view/v2`, draft): a
-/// non-empty list of named workspaces to their Working_Copy_Change Revisions
-/// (with `"default"` as the primary workspace), sorted strictly ascending by
-/// workspace name bytes with no empty or repeated names, followed by the named
-/// branches, sorted strictly ascending by name bytes with no repeats.
-///
-/// Unknown View tags (including legacy `pqvcs/view/v1`) fail closed with
-/// [`DecodeError::UnknownRecord`].
+/// The Repository's state after an Operation (`pqvcs/view/v1`,
+/// `pqvcs/view/v2`, or `pqvcs/view/v3`): a non-empty list of named workspaces
+/// to their Working_Copy_Change Revisions (with `"default"` as the primary
+/// workspace), named branches, and optional lightweight tags, each sorted
+/// strictly ascending by name bytes with no repeats.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct View {
     workspaces: Vec<(Vec<u8>, ObjectId)>,
     branches: Vec<(Vec<u8>, ObjectId)>,
+    tags: Vec<(Vec<u8>, ObjectId)>,
 }
 
 fn check_workspaces(workspaces: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
@@ -383,37 +381,69 @@ fn check_branches(branches: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
     }
 }
 
+fn check_tags(tags: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
+    if tags.iter().zip(tags.iter().skip(1)).all(|(a, b)| a.0 < b.0) {
+        Ok(())
+    } else {
+        Err(invalid("view tag order"))
+    }
+}
+
 impl View {
     /// The primary workspace's name.
     pub const DEFAULT_WORKSPACE: &'static str = "default";
 
     /// A single-workspace View for the `"default"` workspace, with `branches`
-    /// in any order. Branches are sorted by name bytes; a repeated name is
-    /// [`DecodeError::InvalidValue`].
+    /// in any order and no tags. Branches are sorted by name bytes; a repeated
+    /// name is [`DecodeError::InvalidValue`].
     pub fn new(
         working_copy: ObjectId,
         branches: Vec<(Vec<u8>, ObjectId)>,
     ) -> Result<Self, KernelError> {
-        Self::with_workspaces(
+        Self::new_with_tags(working_copy, branches, Vec::new())
+    }
+
+    /// A single-workspace View for the `"default"` workspace with `branches`
+    /// and `tags` in any order. Both lists are sorted by name bytes; a
+    /// repeated name in either list is [`DecodeError::InvalidValue`].
+    pub fn new_with_tags(
+        working_copy: ObjectId,
+        branches: Vec<(Vec<u8>, ObjectId)>,
+        tags: Vec<(Vec<u8>, ObjectId)>,
+    ) -> Result<Self, KernelError> {
+        Self::with_workspaces_and_tags(
             vec![(Self::DEFAULT_WORKSPACE.as_bytes().to_vec(), working_copy)],
             branches,
+            tags,
         )
     }
 
-    /// A View with `workspaces` and `branches` in any order. Both are sorted by
-    /// name bytes; an empty workspace list, an empty workspace name, or a
-    /// repeated workspace or branch name is [`DecodeError::InvalidValue`].
+    /// A View with `workspaces` and `branches` in any order and no tags.
     pub fn with_workspaces(
+        workspaces: Vec<(Vec<u8>, ObjectId)>,
+        branches: Vec<(Vec<u8>, ObjectId)>,
+    ) -> Result<Self, KernelError> {
+        Self::with_workspaces_and_tags(workspaces, branches, Vec::new())
+    }
+
+    /// A View with `workspaces`, `branches`, and `tags` in any order. All lists
+    /// are sorted by name bytes; an empty workspace list, an empty workspace
+    /// name, or a repeated name in any list is [`DecodeError::InvalidValue`].
+    pub fn with_workspaces_and_tags(
         mut workspaces: Vec<(Vec<u8>, ObjectId)>,
         mut branches: Vec<(Vec<u8>, ObjectId)>,
+        mut tags: Vec<(Vec<u8>, ObjectId)>,
     ) -> Result<Self, KernelError> {
         workspaces.sort_by(|a, b| a.0.cmp(&b.0));
         check_workspaces(&workspaces)?;
         branches.sort_by(|a, b| a.0.cmp(&b.0));
         check_branches(&branches)?;
+        tags.sort_by(|a, b| a.0.cmp(&b.0));
+        check_tags(&tags)?;
         Ok(Self {
             workspaces,
             branches,
+            tags,
         })
     }
 
@@ -444,7 +474,7 @@ impl View {
     }
 
     /// Returns a new View with `workspace` set (inserted or updated) to
-    /// `revision`, preserving all other workspaces and branches.
+    /// `revision`, preserving all other workspaces, branches, and tags.
     pub fn with_workspace(
         &self,
         workspace: Vec<u8>,
@@ -463,11 +493,12 @@ impl View {
         Ok(Self {
             workspaces,
             branches: self.branches.clone(),
+            tags: self.tags.clone(),
         })
     }
 
-    /// Returns a new View with `workspace` removed. Refuses removing the last
-    /// remaining workspace.
+    /// Returns a new View with `workspace` removed, preserving branches and tags.
+    /// Refuses removing the last remaining workspace.
     pub fn without_workspace(&self, workspace: &[u8]) -> Result<Self, KernelError> {
         let mut workspaces = self.workspaces.clone();
         let Ok(i) = workspaces.binary_search_by(|(n, _)| n.as_slice().cmp(workspace)) else {
@@ -478,10 +509,11 @@ impl View {
         Ok(Self {
             workspaces,
             branches: self.branches.clone(),
+            tags: self.tags.clone(),
         })
     }
 
-    /// Returns a new View with `branches` replaced, preserving all workspaces.
+    /// Returns a new View with `branches` replaced, preserving all workspaces and tags.
     pub fn with_branches(
         &self,
         mut branches: Vec<(Vec<u8>, ObjectId)>,
@@ -491,6 +523,35 @@ impl View {
         Ok(Self {
             workspaces: self.workspaces.clone(),
             branches,
+            tags: self.tags.clone(),
+        })
+    }
+
+    /// Returns a new View with `tags` replaced, preserving all workspaces and branches.
+    pub fn with_tags(&self, mut tags: Vec<(Vec<u8>, ObjectId)>) -> Result<Self, KernelError> {
+        tags.sort_by(|a, b| a.0.cmp(&b.0));
+        check_tags(&tags)?;
+        Ok(Self {
+            workspaces: self.workspaces.clone(),
+            branches: self.branches.clone(),
+            tags,
+        })
+    }
+
+    /// Returns a new View with `branches` and `tags` replaced, preserving all workspaces.
+    pub fn with_branches_and_tags(
+        &self,
+        mut branches: Vec<(Vec<u8>, ObjectId)>,
+        mut tags: Vec<(Vec<u8>, ObjectId)>,
+    ) -> Result<Self, KernelError> {
+        branches.sort_by(|a, b| a.0.cmp(&b.0));
+        check_branches(&branches)?;
+        tags.sort_by(|a, b| a.0.cmp(&b.0));
+        check_tags(&tags)?;
+        Ok(Self {
+            workspaces: self.workspaces.clone(),
+            branches,
+            tags,
         })
     }
 
@@ -507,13 +568,49 @@ impl View {
             .and_then(|i| self.branches.get(i))
             .map(|(_, id)| id)
     }
+
+    /// The lightweight tags, sorted by name bytes.
+    pub fn tags(&self) -> &[(Vec<u8>, ObjectId)] {
+        &self.tags
+    }
+
+    /// The Revision the tag `name` points at, if it is set.
+    pub fn tag(&self, name: &[u8]) -> Option<&ObjectId> {
+        self.tags
+            .binary_search_by(|(n, _)| n.as_slice().cmp(name))
+            .ok()
+            .and_then(|i| self.tags.get(i))
+            .map(|(_, id)| id)
+    }
 }
 
 impl Canonical for View {
     const TAG: DomainTag = DomainTag::VIEW;
 
     fn encode(&self) -> Result<Vec<u8>, KernelError> {
-        let mut e = Encoder::new(Self::TAG);
+        if let [(name, wc)] = self.workspaces.as_slice() {
+            if name.as_slice() == Self::DEFAULT_WORKSPACE.as_bytes() {
+                let tag = if self.tags.is_empty() {
+                    DomainTag::VIEW
+                } else {
+                    DomainTag::VIEW_V2
+                };
+                let mut e = Encoder::new(tag);
+                wc.encode_into(&mut e);
+                e.list(&self.branches, |e, (name, id)| {
+                    e.bytes(name);
+                    id.encode_into(e);
+                });
+                if !self.tags.is_empty() {
+                    e.list(&self.tags, |e, (name, id)| {
+                        e.bytes(name);
+                        id.encode_into(e);
+                    });
+                }
+                return e.finish();
+            }
+        }
+        let mut e = Encoder::new(DomainTag::VIEW_V3);
         e.list(&self.workspaces, |e, (name, id)| {
             e.bytes(name);
             id.encode_into(e);
@@ -522,26 +619,59 @@ impl Canonical for View {
             e.bytes(name);
             id.encode_into(e);
         });
+        e.list(&self.tags, |e, (name, id)| {
+            e.bytes(name);
+            id.encode_into(e);
+        });
         e.finish()
     }
 
+    /// Decodes `pqvcs/view/v1`, `pqvcs/view/v2`, and `pqvcs/view/v3`.
     /// [`DecodeError::InvalidValue`] if workspaces are empty, contain an empty
-    /// name, or workspace/branch names aren't strictly ascending.
+    /// name, or workspace/branch/tag names aren't strictly ascending.
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut d = Decoder::new(bytes, Self::TAG)?;
+        let has_tag = |tag: DomainTag| {
+            bytes
+                .strip_prefix(tag.name().as_bytes())
+                .is_some_and(|rest| rest.first() == Some(&0))
+        };
+        let is_v3 = has_tag(DomainTag::VIEW_V3);
+        let is_v2 = !is_v3 && has_tag(DomainTag::VIEW_V2);
+        let tag = if is_v3 {
+            DomainTag::VIEW_V3
+        } else if is_v2 {
+            DomainTag::VIEW_V2
+        } else {
+            DomainTag::VIEW
+        };
+        let mut d = Decoder::new(bytes, tag)?;
         let item_len = Decoder::MIN_BYTES_LEN.saturating_add(ObjectId::MIN_ENCODED_LEN);
-        let workspaces = d.list(item_len, |d| {
-            Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
-        })?;
+        let workspaces = if is_v3 {
+            d.list(item_len, |d| {
+                Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
+            })?
+        } else {
+            let working_copy = ObjectId::decode_from(&mut d)?;
+            vec![(Self::DEFAULT_WORKSPACE.as_bytes().to_vec(), working_copy)]
+        };
         let branches = d.list(item_len, |d| {
             Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
         })?;
+        let tags = if is_v2 || is_v3 {
+            d.list(item_len, |d| {
+                Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
+            })?
+        } else {
+            Vec::new()
+        };
         d.finish()?;
         check_workspaces(&workspaces)?;
         check_branches(&branches)?;
+        check_tags(&tags)?;
         Ok(Self {
             workspaces,
             branches,
+            tags,
         })
     }
 }
@@ -907,16 +1037,41 @@ mod tests {
         assert_eq!(v.branches()[0].0, b"a");
         assert_eq!(v.branch(b"main"), Some(&id(2)));
         assert_eq!(v.branch(b"x"), None);
-        assert_eq!(View::decode(&v.encode().unwrap()).unwrap(), v);
+        assert!(v.tags().is_empty());
+        let encoded_v1 = v.encode().unwrap();
+        assert!(encoded_v1.starts_with(b"pqvcs/view/v1\0"));
+        assert_eq!(View::decode(&encoded_v1).unwrap(), v);
         assert!(View::new(id(1), vec![(b"m".to_vec(), id(2)), (b"m".to_vec(), id(2))]).is_err());
 
-        let multi = v.with_workspace(b"agent-a".to_vec(), id(4)).unwrap();
+        let v2 = View::new_with_tags(
+            id(1),
+            vec![(b"main".to_vec(), id(2))],
+            vec![(b"v2.0".to_vec(), id(4)), (b"v1.0".to_vec(), id(3))],
+        )
+        .unwrap();
+        assert_eq!(v2.tags()[0].0, b"v1.0");
+        assert_eq!(v2.tag(b"v2.0"), Some(&id(4)));
+        assert_eq!(v2.tag(b"missing"), None);
+        let encoded_v2 = v2.encode().unwrap();
+        assert!(encoded_v2.starts_with(b"pqvcs/view/v2\0"));
+        assert_eq!(View::decode(&encoded_v2).unwrap(), v2);
+        assert!(View::new_with_tags(
+            id(1),
+            vec![],
+            vec![(b"v1".to_vec(), id(2)), (b"v1".to_vec(), id(3))]
+        )
+        .is_err());
+
+        let multi = v2.with_workspace(b"agent-a".to_vec(), id(5)).unwrap();
         assert_eq!(multi.workspaces().len(), 2);
         assert_eq!(multi.workspaces()[0].0, b"agent-a");
         assert_eq!(multi.workspaces()[1].0, b"default");
-        assert_eq!(View::decode(&multi.encode().unwrap()).unwrap(), multi);
+        assert_eq!(multi.tags().len(), 2);
+        let encoded_v3 = multi.encode().unwrap();
+        assert!(encoded_v3.starts_with(b"pqvcs/view/v3\0"));
+        assert_eq!(View::decode(&encoded_v3).unwrap(), multi);
         let removed = multi.without_workspace(b"agent-a").unwrap();
-        assert_eq!(removed, v);
+        assert_eq!(removed, v2);
         assert!(v.without_workspace(b"default").is_err());
         assert!(View::with_workspaces(vec![], vec![]).is_err());
         assert!(View::with_workspaces(vec![(vec![], id(1))], vec![]).is_err());
@@ -925,9 +1080,9 @@ mod tests {
             vec![]
         )
         .is_err());
-        // Legacy v1 tag fails closed.
+        // Unknown view tag fails closed.
         assert!(matches!(
-            View::decode(b"pqvcs/view/v1\0"),
+            View::decode(b"pqvcs/view/v4\0"),
             Err(DecodeError::UnknownRecord { .. })
         ));
     }

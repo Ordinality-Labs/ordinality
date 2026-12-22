@@ -1,8 +1,7 @@
-# Golden vectors for View objects (pqvcs/view/v2). Part of the open file-format spec.
-# Fields after the domain tag: workspaces (non-empty list of name bytes and Revision Object_ID,
-# strictly ascending by name), branches (list of name bytes and Revision Object_ID, strictly
-# ascending by name). Each branch is three keys: branch_name, branch_alg and branch_digest. The
-# Revisions are change.txt's cases.
+# Golden vectors for View objects (pqvcs/view/v1). Part of the open file-format spec.
+# Fields after the domain tag: working-copy Revision (Object_ID), branches (list of name bytes and
+# Revision Object_ID, strictly ascending by name). Each branch is three keys: branch_name,
+# branch_alg and branch_digest. The Revisions are change.txt's cases.
 # Format: `key = lowercasehex`; each case starts with tcId. Text fields are their ASCII bytes.
 # Integers are 8-byte big-endian. Repeated keys are list items in order. An Object_ID is two keys,
 # <name>_alg (the algorithm name) and <name>_digest (the raw digest); both are empty when it is absent.
@@ -13,9 +12,9 @@ tcId = without-main
 # Right after init: the working copy is root and main is unset.
 working_copy_alg = 736861333834
 working_copy_digest = 8330620bf1e6421898173f8fd8b3c097756655e81de8c8b42157f0e817216687773f6721a63804915f7213f8961f74da
-encoding = 70717663732f766965772f763200000000010000000764656661756c7400000006736861333834000000308330620bf1e6421898173f8fd8b3c097756655e81de8c8b42157f0e817216687773f6721a63804915f7213f8961f74da00000000
-sha384 = 8a40a6b6f83f305a7a4771082eb3fc0f654ef3d9b04bc964f1ddda2a6154fa89611a8816e1f886e6a8456f7e50faaa2b
-sha512 = b7cc4e5cc288c69c539db06df2c05199a243fe1025a0519ec9b3de05c33e32144dfd08a6dc27b1f9282b0e8908ee36ca0c58ca75ed5f7513597f53143ae78dc0
+encoding = 70717663732f766965772f76310000000006736861333834000000308330620bf1e6421898173f8fd8b3c097756655e81de8c8b42157f0e817216687773f6721a63804915f7213f8961f74da00000000
+sha384 = 5252d5bfa8503b99c3e1ca71155056668f6f43e6218f1019416d8fe8ead0f0b363377a64c328b975f89e2d4f7e1c1a92
+sha512 = f27d5687f3edf504f4f6fa130f2350b98a1fd77571ca2a924d226a0c508b7a7573293691484f5f8c12165efb8630218834604a6a2b4dfb89c876c4e418a86471
 
 tcId = with-main
 # After a save: the working copy is with-parent and main points at root.
@@ -24,6 +23,6 @@ working_copy_digest = 3e9ac162ab2e7214fd34647f0e6455a1e3d31babc24950a64714ab4839
 branch_name = 6d61696e
 branch_alg = 736861333834
 branch_digest = 8330620bf1e6421898173f8fd8b3c097756655e81de8c8b42157f0e817216687773f6721a63804915f7213f8961f74da
-encoding = 70717663732f766965772f763200000000010000000764656661756c7400000006736861333834000000303e9ac162ab2e7214fd34647f0e6455a1e3d31babc24950a64714ab4839c731d0f6a2b58c6efc1947b6f8006ab3e7409c00000001000000046d61696e00000006736861333834000000308330620bf1e6421898173f8fd8b3c097756655e81de8c8b42157f0e817216687773f6721a63804915f7213f8961f74da
-sha384 = fbb3c90a68e50a8f4c1c23b85caf9741f88d7166f2f7e1112449a4ad9acfa6b9497bea6f35504ef3b1fa4da0cfff8eb0
-sha512 = 0db7504dd86154a17fddb22129164e71f9ee580ecc763d0b7c87c69b7dda95329662de8bf946cda13762bf4393a15f6f62a6f51adab0aabf9c4c8f9795cf7331
+encoding = 70717663732f766965772f76310000000006736861333834000000303e9ac162ab2e7214fd34647f0e6455a1e3d31babc24950a64714ab4839c731d0f6a2b58c6efc1947b6f8006ab3e7409c00000001000000046d61696e00000006736861333834000000308330620bf1e6421898173f8fd8b3c097756655e81de8c8b42157f0e817216687773f6721a63804915f7213f8961f74da
+sha384 = e12b550bd8a9d997f5556e0c4570d71b370e9be072e507d4b962fb41730c3ee598968a92d69454cb00a5cadd2ed9c62f
+sha512 = 01780f51103434311c2991ef8267ef52d5d5562122094cb49bbccf3d6c9831568098520a192ab5d72c74339022e1b6578b2955cdcebe53bbddf655c8fc2d495d

@@ -137,24 +137,27 @@ The proposed signable record is `pqvcs/agent-change-warrant/v1`, encoded with
 the same `Signable`/`SignedRecord` framing and profile rules used by
 `DelegationRecord` and `ActionRecord`. Its canonical body fields are:
 
-```text
-warrantId        bytes, non-empty, content-addressed object ID
-nonce            bytes, 16..64 bytes, unique within the repository
-repository      bytes, exact Repository_ID
-branchOrTarget  bytes, canonical target name
-run              bytes, exact agent run ID
-delegation       bytes, exact Delegation entry ID
-agentKey         bytes, exact agent Key_ID
-delegatorKey     bytes, exact device Key_ID
-action           U, M5 initially accepts only Land (1)
-paths            list<bytes>, sorted unique repository-relative paths
-previous        ID, exact previous authoritative revision/tree binding
-proposal        ID, exact proposed result/change digest
-policy          ID, exact policy digest plus epoch
-notBefore       U, inclusive
-expiry          U, inclusive and bounded by the delegation window
-useKey          ID, hash(repository || warrantId || proposal)
-```
+| # | Field | Type | Bounds & semantics |
+| --- | --- | --- | --- |
+| 1 | `warrant_id` | `bytes` | raw SHA-384 (48 bytes) or SHA-512 (64 bytes) digest |
+| 2 | `nonce` | `bytes` | 16..64 bytes, unique within the repository |
+| 3 | `repository` | `bytes` | exact 16-byte `Repository_ID` |
+| 4 | `branch_or_target` | `bytes` | non-empty, at most 4,096 bytes, canonical target name |
+| 5 | `run` | `bytes` | non-empty, at most 64 bytes, exact agent run ID |
+| 6 | `delegation` | `bytes` | raw SHA-384 (48 bytes) or SHA-512 (64 bytes) `Delegation` entry ID digest |
+| 7 | `agent_key` | `bytes` | 48 bytes, exact agent `Key_ID` |
+| 8 | `delegator_key` | `bytes` | 48 bytes, exact delegator device `Key_ID` |
+| 9 | `action` | `U` (`u64`) | action code; every known action decodes, M5 enforcement requires `Land` (`1`) |
+| 10 | `paths` | `list<bytes>` | at most 65,536 entries; strictly ascending byte-wise unique W3 repository-relative paths (each 1..4,096 bytes, segments 1..255 bytes) |
+| 11 | `previous_revision` | `ID` (`Object_ID`) | exact previous authoritative revision binding |
+| 12 | `previous_tree` | `ID` (`Object_ID`) | exact previous authoritative tree binding |
+| 13 | `proposal` | `ID` (`Object_ID`) | exact proposed result/change digest |
+| 14 | `policy_digest` | `ID` (`Object_ID`) | exact canonical policy digest |
+| 15 | `policy_epoch` | `U` (`u64`) | policy epoch |
+| 16 | `not_before` | `U` (`u64`) | inclusive start of validity window (ms since Unix epoch) |
+| 17 | `expiry` | `U` (`u64`) | inclusive end of validity window (ms since Unix epoch), bounded by the delegation window |
+| 18 | `maximum_one_use_window` | `U` (`u64`) | maximum permitted one-use window (ms) |
+| 19 | `use_key` | `ID` (`Object_ID`) | `alg(repository \|\| warrant_id \|\| proposal.digest())` |
 
 The device signs the body. The agent does not mint or broaden a warrant. The
 agent's signed `ActionRecord` carries the warrant object ID in its existing

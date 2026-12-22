@@ -326,7 +326,8 @@ fn compute_rebase(
             (name.clone(), updated)
         })
         .collect();
-    let next_view = View::with_workspaces(next_workspaces, next_branches)?;
+    let next_view =
+        View::with_workspaces_and_tags(next_workspaces, next_branches, view.tags().to_vec())?;
     let new_wc_change = load_change(repo, &next_wc)?;
 
     conflicted_paths.sort();

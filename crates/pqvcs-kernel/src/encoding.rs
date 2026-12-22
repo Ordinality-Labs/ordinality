@@ -65,8 +65,12 @@ impl DomainTag {
     pub const TREE: Self = Self("pqvcs/tree/v1");
     /// `pqvcs/change/v1`: an M2 Change object (one Revision).
     pub const CHANGE: Self = Self("pqvcs/change/v1");
-    /// `pqvcs/view/v2`: a draft multi-workspace View object.
-    pub const VIEW: Self = Self("pqvcs/view/v2");
+    /// `pqvcs/view/v1`: an M2 View object.
+    pub const VIEW: Self = Self("pqvcs/view/v1");
+    /// `pqvcs/view/v2`: a View object with lightweight tags.
+    pub const VIEW_V2: Self = Self("pqvcs/view/v2");
+    /// `pqvcs/view/v3`: a multi-workspace View object with lightweight tags.
+    pub const VIEW_V3: Self = Self("pqvcs/view/v3");
     /// `pqvcs/conflict/v1`: an M2 Conflict object.
     pub const CONFLICT: Self = Self("pqvcs/conflict/v1");
     /// `pqvcs/storedrecord/v1`: a signed record as stored in M2's
@@ -90,7 +94,7 @@ impl DomainTag {
     pub const HOSTED_POLICY_DECISION: Self = Self("pqvcs/hosted-policy-decision/v1");
 
     /// Every tag the kernel defines.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 31] = [
         Self::BLOB,
         Self::CHUNK,
         Self::FILE_MANIFEST,
@@ -110,6 +114,8 @@ impl DomainTag {
         Self::TREE,
         Self::CHANGE,
         Self::VIEW,
+        Self::VIEW_V2,
+        Self::VIEW_V3,
         Self::CONFLICT,
         Self::STORED_RECORD,
         Self::PUBLIC_KEY,
@@ -442,7 +448,9 @@ mod tests {
             (DomainTag::SECRET_KEY, "pqvcs/secretkey/v1"),
             (DomainTag::TREE, "pqvcs/tree/v1"),
             (DomainTag::CHANGE, "pqvcs/change/v1"),
-            (DomainTag::VIEW, "pqvcs/view/v2"),
+            (DomainTag::VIEW, "pqvcs/view/v1"),
+            (DomainTag::VIEW_V2, "pqvcs/view/v2"),
+            (DomainTag::VIEW_V3, "pqvcs/view/v3"),
             (DomainTag::CONFLICT, "pqvcs/conflict/v1"),
             (DomainTag::STORED_RECORD, "pqvcs/storedrecord/v1"),
             (DomainTag::PUBLIC_KEY, "pqvcs/publickey/v1"),

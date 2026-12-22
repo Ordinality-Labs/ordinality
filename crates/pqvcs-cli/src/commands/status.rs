@@ -10,13 +10,14 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Conflict, EntryKind, Tree, View};
+use pqvcs_kernel::history::{Conflict, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::integrate::load_change;
 use super::RunContext;
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
@@ -26,6 +27,7 @@ use crate::git::config::{self, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
 use crate::git::{colocate, index, MAX_EXPORT_MARKER_BYTES};
+use crate::helpers::{load_view, write_warning};
 use crate::keys::{current_signer, ensure_key_store_outside_repo};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
@@ -144,7 +146,7 @@ fn render_status(
     let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "status needs the init operation first",
     ))?;
-    let view = load_view(repo, view_id)?;
+    let view = load_view(repo.store(), view_id)?;
     let change = load_change(repo, view.working_copy(repo.workspace())?)?;
     let current_tree = load_tree(repo, &change.tree)?;
     let (parent_revision, parent_tree) = match change.parents.first() {
@@ -319,14 +321,6 @@ fn status_attributes(
         Err(CliError::Io { .. }) => Ok(None),
         Err(other) => Err(other),
     }
-}
-
-fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
-    Ok(View::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    Ok(Change::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
 fn load_tree(repo: &Repo, id: &ObjectId) -> Result<Tree, CliError> {
@@ -687,7 +681,7 @@ fn rescue_lines(repo: &Repo, idx: &OpIndex) -> Result<Vec<String>, CliError> {
             let change = load_change(repo, revision)?;
             let count = match &op.input_view {
                 Some(input_view) => {
-                    let before_view = load_view(repo, input_view)?;
+                    let before_view = load_view(repo.store(), input_view)?;
                     let before_rev = before_view
                         .working_copy(repo.workspace())
                         .or_else(|e| before_view.default_working_copy().ok_or(e))?;
@@ -758,11 +752,6 @@ fn write_stdout(text: &str) -> Result<(), CliError> {
             path: PathBuf::from("<standard output>"),
             source,
         })
-}
-
-fn write_warning(text: &str) {
-    let mut err = io::stderr().lock();
-    let _ = writeln!(err, "ord: warning: {text}");
 }
 
 #[cfg(test)]
@@ -879,6 +868,7 @@ mod tests {
             state: GitState {
                 head: HeadState::Attached(branch),
                 refs,
+                raw_tag_oids: BTreeMap::new(),
             },
             operation: Some("rebase"),
             sparse: vec![b"sparse\x1bpath".to_vec()],
