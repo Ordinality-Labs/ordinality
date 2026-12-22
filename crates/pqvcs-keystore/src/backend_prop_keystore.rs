@@ -11,9 +11,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
-use pqvcs_keystore::file::{DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR};
-use pqvcs_keystore::{device_entry_name, durability_marker_name, Created, KeyStore, KeyStoreError};
 use proptest::prelude::*;
+
+use crate::file::{DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR};
+use crate::{device_entry_name, durability_marker_name, Created, KeyStore, KeyStoreError};
 
 /// A directory under the system temp dir, removed on drop (no `tempfile`
 /// crate is pinned; as in `crates/pqvcs-kernel/tests/test_dir.rs`).

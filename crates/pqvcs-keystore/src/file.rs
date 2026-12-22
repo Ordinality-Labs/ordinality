@@ -58,16 +58,16 @@ use zeroize::Zeroizing;
 use crate::error::KeyStoreError;
 
 /// Which half of a directory synchronization fails in a test.
-#[cfg(feature = "test-hooks")]
+#[cfg(all(test, unix))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DirSyncFault {
+pub(crate) enum DirSyncFault {
     /// Opening the directory fails.
     Open,
     /// Flushing an opened directory fails.
     Flush,
 }
 
-#[cfg(feature = "test-hooks")]
+#[cfg(all(test, unix))]
 mod dir_sync_faults {
     use super::DirSyncFault;
     use std::cell::RefCell;
@@ -83,7 +83,6 @@ mod dir_sync_faults {
         FAULTS.with(|faults| faults.borrow_mut().push_back((dir, fault)));
     }
 
-    #[cfg(unix)]
     pub(super) fn take(dir: &std::path::Path) -> Option<DirSyncFault> {
         FAULTS.with(|faults| {
             let mut faults = faults.borrow_mut();
@@ -93,12 +92,12 @@ mod dir_sync_faults {
     }
 }
 
-/// Test hook (feature `test-hooks`, never in a normal build): the next
+/// Test hook (unit tests only, never in a production build): the next
 /// synchronization of exactly `dir` on this thread fails at the selected
 /// point. These are simulated operating-system failures in disposable
 /// fixtures, not physical power-loss evidence.
-#[cfg(feature = "test-hooks")]
-pub fn fail_next_dir_sync_for_test(dir: impl Into<PathBuf>, fault: DirSyncFault) {
+#[cfg(all(test, unix))]
+pub(crate) fn fail_next_dir_sync_for_test(dir: impl Into<PathBuf>, fault: DirSyncFault) {
     dir_sync_faults::push(dir.into(), fault);
 }
 
@@ -137,11 +136,11 @@ pub enum Created {
 pub struct KeyStore {
     dir: PathBuf,
     /// Test hook: every hard link fails, so the fallback runs.
-    #[cfg(feature = "test-hooks")]
+    #[cfg(test)]
     no_hard_links: bool,
     /// Test hook: these bytes are written to the entry, as another tool
     /// would, just before the fallback publish.
-    #[cfg(feature = "test-hooks")]
+    #[cfg(test)]
     rival: Option<std::sync::Arc<[u8]>>,
 }
 
@@ -158,26 +157,26 @@ impl KeyStore {
     pub fn file(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
-            #[cfg(feature = "test-hooks")]
+            #[cfg(test)]
             no_hard_links: false,
-            #[cfg(feature = "test-hooks")]
+            #[cfg(test)]
             rival: None,
         }
     }
 
-    /// Test hook (feature `test-hooks`, never in a normal build): this store
+    /// Test hook (unit tests only, never in a production build): this store
     /// acts as if the filesystem had no hard links.
-    #[cfg(feature = "test-hooks")]
-    pub fn without_hard_links(mut self) -> Self {
+    #[cfg(test)]
+    pub(crate) fn without_hard_links(mut self) -> Self {
         self.no_hard_links = true;
         self
     }
 
-    /// Test hook (feature `test-hooks`, never in a normal build): just before
+    /// Test hook (unit tests only, never in a production build): just before
     /// the fallback publish, another tool creates the entry holding `bytes`,
     /// as `pqvcs-sign keygen --out <entry>` would.
-    #[cfg(feature = "test-hooks")]
-    pub fn with_rival_before_publish(mut self, bytes: &[u8]) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_rival_before_publish(mut self, bytes: &[u8]) -> Self {
         self.rival = Some(bytes.into());
         self
     }
@@ -385,7 +384,7 @@ impl KeyStore {
     }
 
     fn hard_link(&self, tmp: &Path, path: &Path) -> io::Result<()> {
-        #[cfg(feature = "test-hooks")]
+        #[cfg(test)]
         if self.no_hard_links {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -406,7 +405,7 @@ impl KeyStore {
         tmp: &Path,
         path: &Path,
     ) -> Result<Written, KeyStoreError> {
-        #[cfg(feature = "test-hooks")]
+        #[cfg(test)]
         if let Some(bytes) = &self.rival {
             let mut file = create_private(path).map_err(|source| io_error(path, source))?;
             file.write_all(bytes)
@@ -427,12 +426,15 @@ impl KeyStore {
         }
     }
 
-    /// Test hook (feature `test-hooks`, never in a normal build): runs the
+    /// Test hook (unit tests only, never in a production build): runs the
     /// no-replace publish path on caller-supplied paths. `Ok(())` discards
     /// whether the entry was created or already existed; tests use it for
     /// failure mapping.
-    #[cfg(feature = "test-hooks")]
-    pub fn publish_no_replace_error_for_test(
+    #[cfg(all(
+        test,
+        any(target_os = "linux", target_os = "android", target_vendor = "apple")
+    ))]
+    pub(crate) fn publish_no_replace_error_for_test(
         &self,
         entry: &str,
         tmp: &Path,
@@ -459,10 +461,10 @@ fn unsupported_rename_error(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Unsupported
 }
 
-/// Test hook (feature `test-hooks`, never in a normal build): exposes the
-/// unsupported-rename classifier so integration tests can pin the mapping.
-#[cfg(feature = "test-hooks")]
-pub fn unsupported_rename_error_for_test(error: &io::Error) -> bool {
+/// Test hook (unit tests only, never in a production build): exposes the
+/// unsupported-rename classifier so tests can pin the mapping.
+#[cfg(test)]
+pub(crate) fn unsupported_rename_error_for_test(error: &io::Error) -> bool {
     unsupported_rename_error(error)
 }
 
@@ -807,9 +809,9 @@ pub fn nonce() -> u128 {
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        #[cfg(feature = "test-hooks")]
+        #[cfg(test)]
         let fault = dir_sync_faults::take(dir);
-        #[cfg(feature = "test-hooks")]
+        #[cfg(test)]
         if fault == Some(DirSyncFault::Open) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -817,7 +819,7 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
             ));
         }
         let dir_file = File::open(dir)?;
-        #[cfg(feature = "test-hooks")]
+        #[cfg(test)]
         if fault == Some(DirSyncFault::Flush) {
             return Err(io::Error::other("injected directory flush failure"));
         }

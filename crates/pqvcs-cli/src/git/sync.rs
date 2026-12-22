@@ -61,10 +61,12 @@ use retry::{index_retry_delay_ms, INDEX_RETRY_WAIT_HOOK};
 /// Built only for unit tests and with the `fault-injection` feature, which is
 /// off by default.
 #[cfg(any(test, feature = "fault-injection"))]
+#[path = "sync_fault.rs"]
 pub mod fault;
 
 /// Normal builds: the points exist and do nothing.
 #[cfg(not(any(test, feature = "fault-injection")))]
+#[path = "sync_fault.rs"]
 pub(crate) mod fault;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -27,3 +27,8 @@ pub mod file;
 
 pub use error::KeyStoreError;
 pub use file::{device_entry_name, durability_marker_name, Created, KeyStore};
+
+#[cfg(test)]
+mod backend_file_store_hooks;
+#[cfg(test)]
+mod backend_prop_keystore;
