@@ -42,7 +42,7 @@ use crate::storage::{PublishMode, PublishReceipt, StorageFs, StorageObjectMetada
 /// Exact local record tag, including its terminal NUL.
 pub const TAG: &[u8] = b"pqvcs/enrollment-pins/v1\0";
 /// Domain-separated first-enrollment PoP context.
-pub const POP_CONTEXT: &[u8] = b"sor/enroll-pop/1\0";
+pub const POP_CONTEXT: &[u8] = b"ord/enroll-pop/1\0";
 /// Smallest canonical verified-head item (`D||U||ID(sha384)`).
 const MIN_HEAD_BYTES: usize = 90;
 
