@@ -361,6 +361,7 @@ fi
 
 if [[ -n "$ci_static" ]]; then
     step "cargo fmt --check" "$python" scripts/check_fmt.py
+    step "file-size ratchet" "$python" scripts/check-file-size-ratchet.py
     step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
     step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
     # The default pass above already lints every workspace target. Secondary
@@ -505,6 +506,7 @@ fi
 
 if [[ -z "$compile_only" ]]; then
     step "cargo fmt --check" "$python" scripts/check_fmt.py
+    step "file-size ratchet" "$python" scripts/check-file-size-ratchet.py
 fi
 step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
 step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
