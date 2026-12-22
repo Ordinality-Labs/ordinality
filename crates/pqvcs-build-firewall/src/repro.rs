@@ -225,6 +225,24 @@ pub struct ReproducibleRelease {
     pub artifacts: Vec<(String, String)>,
 }
 
+impl ReproducibleRelease {
+    /// Formats verified artifact digests as canonical `<sha256>  <name>\n` lines
+    /// sorted by artifact name.
+    #[must_use]
+    pub fn to_sha256sums(&self) -> String {
+        let mut sorted = self.artifacts.clone();
+        sorted.sort_by(|left, right| left.0.cmp(&right.0));
+        let mut out = String::new();
+        for (name, digest) in sorted {
+            out.push_str(&digest);
+            out.push_str("  ");
+            out.push_str(&name);
+            out.push('\n');
+        }
+        out
+    }
+}
+
 /// Compares two environments' records. Succeeds only if the release is
 /// reproducible; the first failing check is returned.
 pub fn compare_builds(
@@ -446,6 +464,26 @@ mod tests {
                 left: String::new(),
                 right: cflags_b.to_owned(),
             }
+        );
+    }
+
+    #[test]
+    fn to_sha256sums_formats_canonical_sorted_lines() {
+        let make = |env: &str| {
+            format!(
+                "env_id={env}\nsource_sha256={DIGEST}\ncargo_lock_sha256={DIGEST}\n\
+                 rustc_version=rustc 1.100.1\ncargo_version=cargo 1.100.1\n\
+                 target=x86_64-pc-windows-msvc\nlinker_version=14.44\nsdk_version=10.0.26100.0\n\
+                 source_date_epoch=1700000000\n\
+                 rustflags=-C link-arg=/Brepro --remap-path-prefix=<work>=/src\n\
+                 artifact.pqvcs-sign.exe={OTHER}\n\
+                 artifact.ord.exe={DIGEST}\n"
+            )
+        };
+        let release = compare_builds(&parse(&make("a")), &parse(&make("b"))).unwrap();
+        assert_eq!(
+            release.to_sha256sums(),
+            format!("{DIGEST}  ord.exe\n{OTHER}  pqvcs-sign.exe\n")
         );
     }
 }
