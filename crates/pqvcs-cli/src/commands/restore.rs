@@ -15,6 +15,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::display::escape;
 use crate::error::CliError;
+use crate::helpers::load_view;
 use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -24,7 +25,8 @@ use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
 use crate::wc::tree::{build_tree, flatten, EmptyDirs};
 
-use super::save::{paths_for_repo, print_snapshot_warnings, write_stdout};
+use super::integrate::load_change;
+use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
 use super::RunContext;
 
 /// Arguments of `ord restore`.
@@ -60,7 +62,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         .ok_or(KernelError::InvalidParams(
             "restore needs the init operation first",
         ))?;
-    let view = load_view(&repo, &view_id)?;
+    let view = load_view(repo.store(), &view_id)?;
     let current = load_change(&repo, &view.working_copy)?;
     let current_flat = load_flat(&repo, &current.tree)?;
 
@@ -87,7 +89,11 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         time: SystemClock.now(),
     };
     let restored = repo.store().put(&restored_change.encode()?)?;
-    let next_view = View::new(restored.clone(), view.branches().to_vec())?;
+    let next_view = View::new_with_tags(
+        restored.clone(),
+        view.branches().to_vec(),
+        view.tags().to_vec(),
+    )?;
 
     checkout::begin(&repo, &current.tree, &target_tree)?;
     let op = record(
@@ -115,14 +121,6 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
             op: id_prefix(&op),
             source: Box::new(source),
         })
-}
-
-fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
-    Ok(View::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    Ok(Change::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
 fn load_flat(repo: &Repo, tree: &ObjectId) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
@@ -435,12 +433,6 @@ fn render_restore(paths: &[Vec<u8>], report: &CheckoutReport) -> String {
         out.push('\n');
     }
     out
-}
-
-fn id_prefix(id: &ObjectId) -> String {
-    let hex = hex::encode(id.digest());
-    let prefix: String = hex.chars().take(12).collect();
-    format!("{}:{prefix}", id.alg().name())
 }
 
 #[cfg(test)]
