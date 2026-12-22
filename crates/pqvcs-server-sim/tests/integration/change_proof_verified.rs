@@ -1,9 +1,9 @@
-//! Relocated `pqvcs-kernel`-dependent tests from `pqvcs-server-core`:
-//! - `change_proof::tests::evaluate_verified_accepts_valid_signed_agent_proof_and_rejects_mutants`
-//! - `hosted_review::tests::hosted_review_proof_dedup_exact_bytes_and_transport_digest`
-//! - `hosted_review::tests::hosted_review_lane_superseding_include_superseded_and_pruning`
-//! - `hosted_review::tests::hosted_review_event_capacity_failure_rolls_back_all_indexes`
-//! - `hosted_archive::tests::positive_proof_with_empty_object_roots_is_refused_at_intake`
+//! Relocated `pqvcs-kernel`-dependent tests from `pqvcs-server-proofs` and `pqvcs-server-hosted`:
+//! - `pqvcs_server_proofs::change_proof::tests::evaluate_verified_accepts_valid_signed_agent_proof_and_rejects_mutants`
+//! - `pqvcs_server_hosted::hosted_review::tests::hosted_review_proof_dedup_exact_bytes_and_transport_digest`
+//! - `pqvcs_server_hosted::hosted_review::tests::hosted_review_lane_superseding_include_superseded_and_pruning`
+//! - `pqvcs_server_hosted::hosted_review::tests::hosted_review_event_capacity_failure_rolls_back_all_indexes`
+//! - `pqvcs_server_hosted::hosted_archive::tests::positive_proof_with_empty_object_roots_is_refused_at_intake`
 
 use std::collections::BTreeSet;
 
