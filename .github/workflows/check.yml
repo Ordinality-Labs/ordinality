@@ -30,6 +30,8 @@ jobs:
     outputs:
       skip: ${{ steps.gate.outputs.skip }}
       rust: ${{ steps.scope.outputs.rust }}
+      actions: ${{ steps.scope.outputs.actions }}
+      sign_action: ${{ steps.scope.outputs.sign_action }}
       tier: ${{ steps.scope.outputs.tier }}
       fault: ${{ steps.scope.outputs.fault }}
       no_default: ${{ steps.scope.outputs.no_default }}
@@ -516,9 +518,116 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  linux_sign_action:
+    name: check (linux sign action)
+    needs: [linux_scope]
+    if: needs.linux_scope.outputs.skip != 'true' && (needs.linux_scope.outputs.actions == 'true' || needs.linux_scope.outputs.sign_action == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Prepare throwaway signing key and sample fixtures
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          key_file="$RUNNER_TEMP/smoke-key"
+          rm -f "$key_file"
+          keygen_out="$(cargo run --locked -q -p pqvcs-sign -- keygen --profile default --out "$key_file")"
+          key="$(cat "$key_file")"
+          echo "::add-mask::$key"
+          rm -f "$key_file"
+          key_id="$(printf '%s\n' "$keygen_out" | awk '/^Created CI signing key / { print $5 }')"
+          if [[ -z "$key" || -z "$key_id" ]]; then
+            echo "Failed to generate throwaway signing key or parse Key_ID." >&2
+            exit 1
+          fi
+
+          smoke_dir="$(mktemp -d "${GITHUB_WORKSPACE}/sign-action-smoke.XXXXXX")"
+          mkdir -p "$smoke_dir/nested"
+          printf 'ordinality smoke binary payload\n' > "$smoke_dir/sample.bin"
+          printf 'ordinality smoke nested fixture\n' > "$smoke_dir/nested/note.txt"
+          fixture_dir="$(basename "$smoke_dir")"
+
+          {
+            echo "key=$key"
+            echo "key-id=$key_id"
+            echo "fixture-dir=$fixture_dir"
+          } >> "$GITHUB_OUTPUT"
+      - name: Run actions/sign
+        id: sign
+        uses: ./actions/sign
+        with:
+          files: |
+            ${{ steps.prepare.outputs.fixture-dir }}/*.bin
+            ${{ steps.prepare.outputs.fixture-dir }}/**/*.txt
+          key: ${{ steps.prepare.outputs.key }}
+          upload: none
+      - name: Verify action outputs and signatures
+        shell: bash
+        env:
+          EXPECTED_KEY_ID: ${{ steps.prepare.outputs.key-id }}
+          ACTUAL_KEY_ID: ${{ steps.sign.outputs.key-id }}
+          SIGNATURES: ${{ steps.sign.outputs.signatures }}
+          DIGESTS: ${{ steps.sign.outputs.digests }}
+          FIXTURE_DIR: ${{ steps.prepare.outputs.fixture-dir }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$EXPECTED_KEY_ID" || "$ACTUAL_KEY_ID" != "$EXPECTED_KEY_ID" ]]; then
+            echo "key-id output mismatch: expected '$EXPECTED_KEY_ID', got '$ACTUAL_KEY_ID'" >&2
+            exit 1
+          fi
+
+          expected_files=(
+            "$FIXTURE_DIR/sample.bin"
+            "$FIXTURE_DIR/nested/note.txt"
+          )
+
+          mapfile -t sig_lines < <(printf '%s\n' "$SIGNATURES" | sed '/^$/d')
+          if [[ "${#sig_lines[@]}" -ne "${#expected_files[@]}" ]]; then
+            echo "Expected ${#expected_files[@]} signature outputs, got ${#sig_lines[@]}" >&2
+            printf '%s\n' "$SIGNATURES" >&2
+            exit 1
+          fi
+
+          mapfile -t digest_lines < <(printf '%s\n' "$DIGESTS" | sed '/^$/d')
+          if [[ "${#digest_lines[@]}" -ne "${#expected_files[@]}" ]]; then
+            echo "Expected ${#expected_files[@]} digest outputs, got ${#digest_lines[@]}" >&2
+            printf '%s\n' "$DIGESTS" >&2
+            exit 1
+          fi
+
+          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign"
+          if [[ ! -x "$pqvcs_sign_bin" ]]; then
+            echo "Expected release pqvcs-sign binary at $pqvcs_sign_bin" >&2
+            exit 1
+          fi
+
+          for file in "${expected_files[@]}"; do
+            sig="${file}.pqsig"
+            if [[ ! -f "$sig" ]]; then
+              echo "Missing signature file on disk: $sig" >&2
+              exit 1
+            fi
+            if ! printf '%s\n' "${sig_lines[@]}" | grep -Fxq -- "$sig"; then
+              echo "signatures output missing expected entry: $sig" >&2
+              exit 1
+            fi
+            if ! printf '%s\n' "${digest_lines[@]}" | grep -Eq "^sha384:[0-9a-f]{96}  ${file}$"; then
+              echo "digests output missing sha384 entry for: $file" >&2
+              printf '%s\n' "$DIGESTS" >&2
+              exit 1
+            fi
+            "$pqvcs_sign_bin" verify --key "$EXPECTED_KEY_ID" -- "$file"
+          done
+
   linux:
     name: check (linux)
-    needs: [linux_scope, linux_automation, linux_build, linux_static, linux_secondary, linux_shard]
+    needs: [linux_scope, linux_automation, linux_build, linux_static, linux_secondary, linux_shard, linux_sign_action]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -530,6 +639,8 @@ jobs:
           LINUX_SCOPE_RESULT: ${{ needs.linux_scope.result }}
           LINUX_SCOPE_SKIP: ${{ needs.linux_scope.outputs.skip }}
           LINUX_SCOPE_RUST: ${{ needs.linux_scope.outputs.rust }}
+          LINUX_SCOPE_ACTIONS: ${{ needs.linux_scope.outputs.actions }}
+          LINUX_SCOPE_SIGN_ACTION: ${{ needs.linux_scope.outputs.sign_action }}
           LINUX_SCOPE_FAULT: ${{ needs.linux_scope.outputs.fault }}
           LINUX_SCOPE_NO_DEFAULT: ${{ needs.linux_scope.outputs.no_default }}
           LINUX_SCOPE_E5: ${{ needs.linux_scope.outputs.e5 }}
@@ -539,37 +650,64 @@ jobs:
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
           LINUX_SHARD_RESULT: ${{ needs.linux_shard.result }}
+          LINUX_SIGN_ACTION_RESULT: ${{ needs.linux_sign_action.result }}
         run: |
-          echo "linux_scope result: $LINUX_SCOPE_RESULT (skip=$LINUX_SCOPE_SKIP, rust=$LINUX_SCOPE_RUST, fault=$LINUX_SCOPE_FAULT, no_default=$LINUX_SCOPE_NO_DEFAULT, e5=$LINUX_SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          echo "linux_scope result: $LINUX_SCOPE_RESULT (skip=$LINUX_SCOPE_SKIP, rust=$LINUX_SCOPE_RUST, actions=$LINUX_SCOPE_ACTIONS, sign_action=$LINUX_SCOPE_SIGN_ACTION, fault=$LINUX_SCOPE_FAULT, no_default=$LINUX_SCOPE_NO_DEFAULT, e5=$LINUX_SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
           echo "linux_shard result: $LINUX_SHARD_RESULT"
+          echo "linux_sign_action result: $LINUX_SIGN_ACTION_RESULT"
           if [[ "$LINUX_SCOPE_RESULT" != "success" ]]; then
             echo "Linux scope classification failed, was cancelled, or did not complete."
             exit 1
+          fi
+          need_sign_action=false
+          if [[ "$LINUX_SCOPE_ACTIONS" == "true" || "$LINUX_SCOPE_SIGN_ACTION" == "true" ]]; then
+            need_sign_action=true
+          fi
+          sign_action_ok=false
+          if [[ "$need_sign_action" == "true" ]]; then
+            if [[ "$LINUX_SIGN_ACTION_RESULT" == "success" ]]; then
+              sign_action_ok=true
+            fi
+          else
+            if [[ "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ]]; then
+              sign_action_ok=true
+            fi
           fi
           if [[ "$LINUX_SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$LINUX_AUTOMATION_RESULT" == "skipped" || "$LINUX_AUTOMATION_RESULT" == "success" ) &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
-                  ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) ]]; then
+                  ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
+                  ( "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ) ]]; then
               echo "Linux checks were skipped for draft pull request."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            echo "Draft pull request had unexpected Linux job result."
+            exit 1
           elif [[ "$LINUX_SCOPE_RUST" != "true" ]]; then
             if [[ "$LINUX_AUTOMATION_RESULT" == "success" &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
-                  ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) ]]; then
+                  ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
+                  "$sign_action_ok" == "true" ]]; then
               echo "Linux Rust checks were skipped because this run did not require Rust checks."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            if [[ "$LINUX_AUTOMATION_RESULT" != "success" ]]; then
+              echo "linux_automation failed, was cancelled, or did not complete (result=$LINUX_AUTOMATION_RESULT)."
+            fi
+            if [[ "$sign_action_ok" != "true" ]]; then
+              echo "linux_sign_action failed, was cancelled, or did not complete (result=$LINUX_SIGN_ACTION_RESULT, required=$need_sign_action)."
+            fi
+            exit 1
           fi
           for flag_pair in \
             "fault:$LINUX_SCOPE_FAULT" \
@@ -595,6 +733,10 @@ jobs:
               failed=1
             fi
           done
+          if [[ "$sign_action_ok" != "true" ]]; then
+            echo "linux_sign_action failed, was cancelled, or did not complete (result=$LINUX_SIGN_ACTION_RESULT, required=$need_sign_action)."
+            failed=1
+          fi
           if [[ "$LINUX_SCOPE_FAULT" == "true" || "$LINUX_SCOPE_NO_DEFAULT" == "true" || "$LINUX_SCOPE_E5" == "true" ]]; then
             if [[ "$LINUX_SECONDARY_RESULT" != "success" ]]; then
               echo "linux_secondary failed, was cancelled, or was unexpectedly skipped (result=$LINUX_SECONDARY_RESULT)."

@@ -2,15 +2,16 @@
 # Path-scoping classifier shared by GitHub Actions and local Git hooks.
 # Decides whether changed files can affect Rust checks (rust), dependency /
 # build-firewall / policy checks (deps), GitHub Actions workflows/actions
-# (actions), action SHA pin validation (action_pins), or automation / hook
-# scripts (automation). Fails open when the diff cannot be read or classified
-# so a checkout or history problem never becomes a silent skipped check.
+# (actions), action SHA pin validation (action_pins), automation / hook
+# scripts (automation), or the actions/sign composite smoke test (sign_action).
+# Fails open when the diff cannot be read or classified so a checkout or
+# history problem never becomes a silent skipped check.
 #
 # Modes:
 #   scripts/ci-scope.sh [--mode check|codeql]
 #                                       GitHub Actions mode (writes rust=<bool>,
-#                                       actions=<bool>, tier=<tier>, and
-#                                       affected_crates=<csv> to GITHUB_OUTPUT;
+#                                       actions=<bool>, sign_action=<bool>, tier=<tier>,
+#                                       and affected_crates=<csv> to GITHUB_OUTPUT;
 #                                       in check mode, deps=true promotes rust=true
 #                                       so policy checks run, and fault, no_default,
 #                                       e5, linux_secondary_lanes, and
@@ -18,7 +19,8 @@
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
 #                                       Reads newline-delimited paths from stdin and prints
 #                                       rust=<bool>, deps=<bool>, actions=<bool>,
-#                                       action_pins=<bool>, automation=<bool>, tier=<tier>,
+#                                       action_pins=<bool>, automation=<bool>,
+#                                       sign_action=<bool>, tier=<tier>,
 #                                       and affected_crates=<csv> to stdout.
 set -euo pipefail
 
@@ -95,6 +97,7 @@ classify_paths() {
     actions=true
     action_pins=true
     automation=true
+    sign_action=true
     tier=high-risk-core
     affected_crates=""
 
@@ -109,6 +112,7 @@ classify_paths() {
     actions=false
     action_pins=false
     automation=false
+    sign_action=false
     tier=docs
     while IFS= read -r path; do
         path="${path%$'\r'}"
@@ -181,6 +185,11 @@ classify_paths() {
                 path_deps=true
                 ;;
         esac
+        case "$path" in
+            actions/sign/*|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml)
+                sign_action=true
+                ;;
+        esac
 
         if [[ "$path" =~ ^crates/([^/]+)/ ]]; then
             local crate_name="${BASH_REMATCH[1]}"
@@ -216,6 +225,7 @@ classify_paths() {
         actions=true
         action_pins=true
         automation=true
+        sign_action=true
         tier=high-risk-core
         affected_crates=""
     fi
@@ -230,11 +240,12 @@ if [[ "$classify_stdin" == true ]]; then
         actions=true
         action_pins=true
         automation=true
+        sign_action=true
         tier=high-risk-core
         affected_crates=""
     fi
-    printf 'rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\ntier=%s\naffected_crates=%s\n' \
-        "$rust" "$deps" "$actions" "$action_pins" "$automation" "$tier" "$affected_crates"
+    printf 'rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nsign_action=%s\ntier=%s\naffected_crates=%s\n' \
+        "$rust" "$deps" "$actions" "$action_pins" "$automation" "$sign_action" "$tier" "$affected_crates"
     exit 0
 fi
 
@@ -296,6 +307,7 @@ build_json_array() {
 rust=true
 deps=true
 actions=true
+sign_action=true
 tier=high-risk-core
 affected_crates=""
 changed=""
@@ -362,6 +374,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         rust=true
         deps=true
         actions=true
+        sign_action=true
         tier=high-risk-core
         affected_crates=""
     else
@@ -431,9 +444,10 @@ if [[ "$mode" == "check" ]]; then
     [[ "$e5" == "true" ]] && windows_lanes+=("E5")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 
-    echo "Changed scope (mode=$mode): rust=$gha_rust actions=$actions tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust actions=$actions sign_action=$sign_action tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
     echo "actions=$actions" >> "$GITHUB_OUTPUT"
+    echo "sign_action=$sign_action" >> "$GITHUB_OUTPUT"
     echo "tier=$tier" >> "$GITHUB_OUTPUT"
     echo "affected_crates=$affected_crates" >> "$GITHUB_OUTPUT"
     echo "fault=$fault" >> "$GITHUB_OUTPUT"
@@ -442,9 +456,10 @@ if [[ "$mode" == "check" ]]; then
     echo "linux_secondary_lanes=$linux_secondary_lanes" >> "$GITHUB_OUTPUT"
     echo "windows_secondary_lanes=$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
 else
-    echo "Changed scope (mode=$mode): rust=$gha_rust actions=$actions tier=$tier affected_crates=$affected_crates"
+    echo "Changed scope (mode=$mode): rust=$gha_rust actions=$actions sign_action=$sign_action tier=$tier affected_crates=$affected_crates"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
     echo "actions=$actions" >> "$GITHUB_OUTPUT"
+    echo "sign_action=$sign_action" >> "$GITHUB_OUTPUT"
     echo "tier=$tier" >> "$GITHUB_OUTPUT"
     echo "affected_crates=$affected_crates" >> "$GITHUB_OUTPUT"
 fi
