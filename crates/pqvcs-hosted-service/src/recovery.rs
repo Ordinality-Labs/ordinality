@@ -19,7 +19,7 @@ use pqvcs_hosted_store::recovery::{
     QuarantineRestoreReceipt, RecoveryError, RecoveryKeyCustody, RecoveryManifestAuthenticator,
     RecoveryStore, RestoreAccessControl, SafetyFloorAuthenticator,
 };
-use pqvcs_server_core::hosted_incident::{
+use pqvcs_server_ops::hosted_incident::{
     evaluate_promotion_control, evaluate_recovery_checklist, select_recovery_strategy,
     DeploymentCutoverState, ForwardRecoveryFacts, HostedIncidentError, PromotionControlDecision,
     PromotionDecision, PromotionStage, RecoveryApproval, RecoveryChecklistInput,
