@@ -14,8 +14,6 @@ use pqvcs_server_core::publication_roles::{
 use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_core::signer_roster::{Operator, Roster};
 use pqvcs_server_core::storage::StorageFs;
-use pqvcs_server_core::strict_heads::StrictWitnessSignatureVerifier;
-use pqvcs_server_core::strict_witness::{self, StrictWitnessV1};
 use pqvcs_server_core::witness_quorum::{WitnessQuorumPaths, WitnessQuorumPins};
 use pqvcs_server_core::{
     CheckpointSignature, CheckpointSignatureSource, ObservedNoteComparison,
@@ -25,7 +23,28 @@ use pqvcs_server_core::{
 use pqvcs_server_sim::SimFs;
 use std::collections::BTreeSet;
 
+use crate::common::encoding::{base64_encode, sha384_array};
+use crate::common::publication::{operator_key, quorum_paths, witness_payload_with_key};
 use crate::common::{b, RingNativeHasher as Hasher};
+
+fn witness_payload(
+    checkpoint: &pqvcs_server_core::checkpoint_v2::CheckpointV2,
+    payload_id: &[u8],
+    operator: u8,
+    note_digest: &[u8],
+) -> Vec<u8> {
+    witness_payload_with_key(
+        checkpoint,
+        payload_id,
+        operator,
+        operator_key(operator.saturating_add(20)),
+        note_digest,
+    )
+}
+
+fn quorum_pins() -> WitnessQuorumPins {
+    crate::common::publication::quorum_pins(publication_pins(), roster(), PUBLISHER)
+}
 const DOMAIN: [u8; 16] = [0xd0; 16];
 const IDENTITY_LOG: [u8; 16] = [0x11; 16];
 const JOURNAL_LOG: [u8; 16] = [0x33; 16];
@@ -59,12 +78,6 @@ fn sha256(bytes: &[u8]) -> Vec<u8> {
 fn sha384(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
 }
-fn sha384_array(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 fn leaf_hash(payload: &[u8]) -> Vec<u8> {
     sha256(&[[0u8].as_slice(), payload].concat())
 }
@@ -87,29 +100,6 @@ fn mth(leaves: &[Vec<u8>]) -> Vec<u8> {
             node_hash(&mth(&leaves[..k]), &mth(&leaves[k..]))
         }
     }
-}
-fn base64_encode(bytes: &[u8]) -> Vec<u8> {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = Vec::new();
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
-        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
-        let value = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[(value >> 18) as usize & 63]);
-        out.push(ALPHABET[(value >> 12) as usize & 63]);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(value >> 6) as usize & 63]
-        } else {
-            b'='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[value as usize & 63]
-        } else {
-            b'='
-        });
-    }
-    out
 }
 fn sh() -> Vec<u8> {
     [
@@ -156,19 +146,7 @@ impl KeyIdDerivation for StrictKeys {
     }
 }
 
-#[derive(Debug)]
-struct StrictSignatures;
-impl StrictWitnessSignatureVerifier for StrictSignatures {
-    fn verify_strict_witness_signature(
-        &self,
-        _statement: &StrictWitnessV1,
-        _payload: &[u8],
-        algorithm: &[u8],
-        signature: &[u8],
-    ) -> Option<bool> {
-        (algorithm == ALG_STRICT).then(|| signature.starts_with(b"ok"))
-    }
-}
+use crate::common::publication::StrictSignatures;
 
 #[derive(Debug)]
 struct SignatureVerifier;
@@ -226,13 +204,6 @@ fn publication_pins() -> PublicationPins {
         profiles: ProfileSet::singleton(Profile::Default),
     }
 }
-fn quorum_pins() -> WitnessQuorumPins {
-    WitnessQuorumPins {
-        publication: publication_pins(),
-        roster: roster(),
-        publisher_note_key: PUBLISHER.to_vec(),
-    }
-}
 fn publication_paths() -> PublicationPaths {
     PublicationPaths::new(
         path("pub/pair-state.bin"),
@@ -240,14 +211,6 @@ fn publication_paths() -> PublicationPaths {
         path("pub/leaves"),
     )
     .expect("distinct publication paths")
-}
-fn quorum_paths() -> WitnessQuorumPaths {
-    WitnessQuorumPaths::new(
-        path("pub/quorum-state.bin"),
-        path("pub/notes"),
-        path("pub/strict"),
-    )
-    .expect("distinct quorum paths")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -536,15 +499,6 @@ fn strict_public(fill: u8) -> Vec<u8> {
 fn strict_pk(fill: u8) -> Vec<u8> {
     [b(ALG_STRICT), b(&strict_public(fill))].concat()
 }
-fn operator_key(operator: u8) -> [u8; 48] {
-    sha384_array(
-        &[
-            b(ALG_STRICT),
-            b(&strict_public(operator.saturating_add(20))),
-        ]
-        .concat(),
-    )
-}
 fn strict_pins() -> WitnessQuorumPins {
     let mut pins = quorum_pins();
     pins.publication.profiles = ProfileSet::all();
@@ -552,46 +506,6 @@ fn strict_pins() -> WitnessQuorumPins {
         operator.strict_pk = Some(strict_pk(operator.id[0].saturating_add(20)));
     }
     pins
-}
-fn sh_strict_key(key: [u8; 48]) -> Vec<u8> {
-    [
-        b(b"pqvcs-profile-strict-v1"),
-        b(ALG_STRICT),
-        (1u32).to_be_bytes().to_vec(),
-        b(&key),
-    ]
-    .concat()
-}
-fn typed_id_parts(id: &(Vec<u8>, Vec<u8>)) -> Vec<u8> {
-    [b(&id.0), b(&id.1)].concat()
-}
-fn witness_payload(
-    checkpoint: &pqvcs_server_core::checkpoint_v2::CheckpointV2,
-    payload_id: &[u8],
-    operator: u8,
-    note_digest: &[u8],
-) -> Vec<u8> {
-    let mut out = strict_witness::TAG.to_vec();
-    out.extend(sh_strict_key(operator_key(operator)));
-    out.extend(b(&[operator; 16]));
-    out.extend(u64be(0));
-    out.extend(b(&checkpoint.domain));
-    out.extend(b(&checkpoint.log));
-    out.extend(u64be(match checkpoint.kind {
-        CheckpointKind::Repo => 1,
-        CheckpointKind::Identity => 2,
-        CheckpointKind::AuthorityJournal => 3,
-        CheckpointKind::Artifact => 4,
-    }));
-    out.extend(u64be(checkpoint.size));
-    out.extend(typed_id_parts(&checkpoint.native_root));
-    out.extend(u64be(checkpoint.cut_size));
-    out.extend(typed_id_parts(&checkpoint.cut_root));
-    out.extend([b(b"sha384"), b(payload_id)].concat());
-    out.extend(b(&checkpoint.origin));
-    out.extend(u64be(checkpoint.publication_position));
-    out.extend(b(note_digest));
-    out
 }
 fn strict_items_for_note(payloads: &[Vec<u8>], note: &[u8]) -> Vec<Vec<u8>> {
     let parsed = parse_publication_note(note, 0).expect("note parses");
