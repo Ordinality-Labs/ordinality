@@ -26,6 +26,15 @@ def _normalize_rustfmt_verbose_path(raw_path: str, workspace_root: Path) -> str:
     return Path(cleaned).resolve().relative_to(workspace_root.resolve()).as_posix()
 
 
+# Standalone `.rs` test shims compiled on demand via `include_str!` + `rustc`
+# rather than declared as Cargo `[[bin]]` targets. `check_fmt.py` still checks
+# their formatting, while `cargo fmt --all` only visits Cargo targets.
+STANDALONE_SHIM_SOURCES = {
+    "crates/pqvcs-cli/tests/bin/fake_git.rs",
+    "crates/pqvcs-cli/tests/bin/race_git.rs",
+}
+
+
 class CheckFmtUnitTests(unittest.TestCase):
     def test_workspace_discovery_matches_cargo_fmt_verbose_1_to_1(self) -> None:
         workspace_root, files_by_edition = check_fmt.discover_workspace_rust_files(
@@ -59,14 +68,15 @@ class CheckFmtUnitTests(unittest.TestCase):
             for line in proc.stdout.splitlines()
             if line.startswith("Formatting ")
         }
+        expected = cargo_fmt_files | STANDALONE_SHIM_SOURCES
 
         self.assertGreater(len(discovered), 0)
         self.assertEqual(
             discovered,
-            cargo_fmt_files,
+            expected,
             msg=(
-                f"extra in check_fmt: {sorted(discovered - cargo_fmt_files)}; "
-                f"missing from check_fmt: {sorted(cargo_fmt_files - discovered)}"
+                f"extra in check_fmt: {sorted(discovered - expected)}; "
+                f"missing from check_fmt: {sorted(expected - discovered)}"
             ),
         )
 
