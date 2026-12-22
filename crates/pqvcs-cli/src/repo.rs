@@ -298,6 +298,44 @@ impl Repo {
         Self::open_dir(root, &target, LockMode::Write, lock_wait(None))
     }
 
+    /// Discovers the nearest `.sor` repository directory above `cwd` without
+    /// opening `.sor/config` or acquiring a lock. Returns `Ok(None)` when not
+    /// inside a repository.
+    pub fn discover_dir(cwd: &Path) -> Result<Option<PathBuf>, CliError> {
+        #[cfg(unix)]
+        let check_owner = |path: &Path, metadata: &fs::Metadata| {
+            require_owner(path, metadata, rustix::process::geteuid().as_raw())
+        };
+        #[cfg(windows)]
+        let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(cwd, e))?;
+        #[cfg(windows)]
+        let check_owner = |path: &Path, _: &fs::Metadata| require_owner(path, &user);
+        #[cfg(not(any(unix, windows)))]
+        let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
+        Self::discover_dir_checked(cwd, check_owner)
+    }
+
+    fn discover_dir_checked(
+        cwd: &Path,
+        check_owner: impl Fn(&Path, &fs::Metadata) -> Result<(), CliError>,
+    ) -> Result<Option<PathBuf>, CliError> {
+        let cwd = std::path::absolute(cwd).map_err(|e| io_err(cwd, e))?;
+        for root in cwd.ancestors() {
+            let dir = root.join(REPO_DIR);
+            let Ok(metadata) = fs::symlink_metadata(&dir) else {
+                continue;
+            };
+            if !metadata.is_dir()
+                || fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none())
+            {
+                continue;
+            }
+            check_layout_owner(&dir, &metadata, check_owner)?;
+            return Ok(Some(dir));
+        }
+        Ok(None)
+    }
+
     /// Opens the repository nearest to `cwd`, walking up through its parents,
     /// and takes the lock (Requirements 6.6 to 6.8). [`CliError::NoRepository`]
     /// if there is none; [`CliError::Locked`] after the lock wait, 30 seconds
