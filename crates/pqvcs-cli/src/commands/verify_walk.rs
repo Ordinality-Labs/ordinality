@@ -402,6 +402,21 @@ fn extract_inspected(inspected: InspectedObject) -> InspectedEntry {
                 retained: None,
             }
         }
+        InspectedObject::MultiConflict(c) => {
+            let children = c
+                .bases
+                .into_iter()
+                .chain(c.adds)
+                .filter_map(|side| side.target)
+                .map(|id| (id, Expect::Any))
+                .collect();
+            InspectedEntry {
+                kind,
+                chunk_len: None,
+                children: Ok(children),
+                retained: None,
+            }
+        }
         InspectedObject::FileManifest(manifest) => {
             let total = manifest
                 .chunks
