@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use clap::{ArgAction, Args};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
@@ -78,7 +78,7 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
 
     let plan = (|| -> Result<DuplicatePlan, CliError> {
         let view = load_current_view(repo.store(), &idx)?;
-        compute_duplicate(repo.store(), repo.config().hash, &idx, &view, args, false)
+        compute_duplicate(&repo, repo.store(), &idx, &view, args, false)
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
@@ -142,14 +142,7 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
 fn duplicate_dry_run(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord duplicate", |state| {
         let view = state.effective_view()?;
-        let plan = compute_duplicate(
-            state.overlay,
-            state.repo.config().hash,
-            state.idx,
-            &view,
-            args,
-            true,
-        )?;
+        let plan = compute_duplicate(state.repo, state.overlay, state.idx, &view, args, true)?;
 
         let mut out = String::new();
         for line in &plan.summary_lines {
@@ -172,16 +165,17 @@ fn duplicate_dry_run(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliEr
 }
 
 fn compute_duplicate(
+    repo: &Repo,
     store: &dyn ObjectStore,
-    hash: HashAlgorithm,
     idx: &OpIndex,
     view: &View,
     args: &DuplicateArgs,
     dry_run: bool,
 ) -> Result<DuplicatePlan, CliError> {
+    let hash = repo.config().hash;
     let old_wc_change = load_change(store, &view.working_copy)?;
     let targets =
-        dedup_preserving_order(resolve_revisions(store, hash, idx, view, &args.revisions)?);
+        dedup_preserving_order(resolve_revisions(repo, store, idx, view, &args.revisions)?);
     if targets.is_empty() {
         return Err(CliError::Integrate(
             "duplicate requires at least one revision".to_owned(),
@@ -192,8 +186,8 @@ fn compute_duplicate(
         None
     } else {
         let dests = dedup_preserving_order(resolve_revisions(
+            repo,
             store,
-            hash,
             idx,
             view,
             &args.destination,

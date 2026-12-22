@@ -91,7 +91,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let Some(plan) = (|| -> Result<Option<RebasePlan>, CliError> {
         let view = load_current_view(repo.store(), &idx)?;
-        compute_rebase(repo.store(), repo.config().hash, &idx, &view, args)
+        compute_rebase(&repo, repo.store(), &idx, &view, args)
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
     else {
@@ -163,14 +163,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord rebase", |state| {
         let view = state.effective_view()?;
-        let Some(plan) = compute_rebase(
-            state.overlay,
-            state.repo.config().hash,
-            state.idx,
-            &view,
-            args,
-        )?
-        else {
+        let Some(plan) = compute_rebase(state.repo, state.overlay, state.idx, &view, args)? else {
             return write_stdout("nothing to rebase\n");
         };
 
@@ -199,16 +192,17 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn compute_rebase(
+    repo: &Repo,
     store: &dyn ObjectStore,
-    hash: HashAlgorithm,
     idx: &OpIndex,
     view: &View,
     args: &RebaseArgs,
 ) -> Result<Option<RebasePlan>, CliError> {
+    let hash = repo.config().hash;
     let old_wc_change = load_change(store, &view.working_copy)?;
     let destinations = dedup_preserving_order(resolve_revisions(
+        repo,
         store,
-        hash,
         idx,
         view,
         &args.destination,
@@ -230,7 +224,7 @@ fn compute_rebase(
     let mut conflicted_paths: Vec<Vec<u8>> = Vec::new();
 
     if let Some(rev_expr) = args.revision.as_deref() {
-        let target = resolve_single(store, hash, idx, view, rev_expr)?;
+        let target = resolve_single(repo, store, idx, view, rev_expr)?;
         if destinations.contains(&target) {
             return Err(CliError::Integrate(format!(
                 "cannot rebase revision {} onto itself",
@@ -279,7 +273,7 @@ fn compute_rebase(
         created.push(new_target_id);
         conflicted_paths.extend(conflicts);
     } else if let Some(src_expr) = args.source.as_deref() {
-        let source = resolve_single(store, hash, idx, view, src_expr)?;
+        let source = resolve_single(repo, store, idx, view, src_expr)?;
         let mut to_rebase = descendants_of([source.clone()], &children);
         to_rebase.insert(source.clone());
 
@@ -314,7 +308,7 @@ fn compute_rebase(
         )?;
     } else {
         let branch_expr = args.branch.as_deref().unwrap_or("@");
-        let branch_rev = resolve_single(store, hash, idx, view, branch_expr)?;
+        let branch_rev = resolve_single(repo, store, idx, view, branch_expr)?;
         let dest_ancestors = revset::ancestors_of_with(store, destinations.clone())?;
         let branch_ancestors = revset::ancestors_of_with(store, [branch_rev.clone()])?;
         let branch_only: HashSet<ObjectId> = branch_ancestors

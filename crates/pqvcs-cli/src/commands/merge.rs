@@ -183,7 +183,7 @@ fn compute_merge(
     let hash = repo.config().hash;
     let wc_change = load_change(store, &view.working_copy)?;
     let resolved =
-        dedup_preserving_order(resolve_revisions(store, hash, idx, view, &args.revisions)?);
+        dedup_preserving_order(resolve_revisions(repo, store, idx, view, &args.revisions)?);
     if resolved.is_empty() {
         return Err(CliError::Integrate(
             "merge requires at least one revision".to_owned(),
