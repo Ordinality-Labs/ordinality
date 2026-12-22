@@ -21,9 +21,14 @@ pub fn os_args(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
 }
 
-/// Spawn `cargo` with piped stdout, inherited stderr, and optional
-/// `NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1`.
-pub fn run_cargo(args: Vec<OsString>, libtest_json: bool) -> io::Result<Output> {
+/// Spawn `cargo` with piped stdout, inherited stderr, optional
+/// `NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1`, and extra child environment
+/// variables.
+pub fn run_cargo_with_env(
+    args: Vec<OsString>,
+    libtest_json: bool,
+    extra_env: &[(&str, &str)],
+) -> io::Result<Output> {
     let mut command = Command::new("cargo");
     command
         .args(args)
@@ -32,7 +37,16 @@ pub fn run_cargo(args: Vec<OsString>, libtest_json: bool) -> io::Result<Output> 
     if libtest_json {
         command.env(LIBTEST_JSON_ENV, "1");
     }
+    for &(key, value) in extra_env {
+        command.env(key, value);
+    }
     command.output()
+}
+
+/// Spawn `cargo` with piped stdout, inherited stderr, and optional
+/// `NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1`.
+pub fn run_cargo(args: Vec<OsString>, libtest_json: bool) -> io::Result<Output> {
+    run_cargo_with_env(args, libtest_json, &[])
 }
 
 /// Decode subprocess output bytes as UTF-8, formatting invalid UTF-8 errors

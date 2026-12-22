@@ -516,9 +516,7 @@ else
     printf '\033[33m==> cargo-nextest not found; falling back to cargo test\033[0m\n'
     step_tests "cargo test" cargo test --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
     step_tests "cargo test (no default features, backend_ tests)" cargo test --locked "${interim[@]}" --lib --test integration --test backend_integration backend_
-    step_tests "cargo test (checkout crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration prop_checkout_safety
-    step_tests "cargo test (bridge crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration backend_prop_git_crash
-    step_tests "cargo test (export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration export_fault_env
+    step_tests "cargo test (checkout, bridge and export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env
     step_tests "cargo test (hosted-client)" cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
 fi
 if [[ -n "$compile_only" ]]; then
