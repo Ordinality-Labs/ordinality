@@ -100,7 +100,7 @@ pqvcs-sign verify app-1.0.tar.gz --key <Key_ID>
 
 Use the Key_ID the project publishes, never one you read from a `.pqsig` file. `pqvcs-sign inspect app-1.0.tar.gz.pqsig` shows what a signature file says, including the Key_ID it claims, without checking anything.
 
-`verify` succeeds only if the file's bytes are exactly the signed ones, the signature is valid, and it was made by a key you pinned. On a single-file verification failure it prints `NOT VERIFIED:` and the reason on standard error; on a batch verification failure it prints `NOT VERIFIED <file>:` for each failed file followed by a summary line; on a setup error (such as an invalid `--key-file` or a missing or non-directory `--sig-dir`) it fails fast with `pqvcs-sign:` and the reason. All failures exit with status 1.
+`verify` succeeds only if the file's bytes are exactly the signed ones, the signature is valid, and it was made by a key you pinned. On a single-file verification failure it prints `NOT VERIFIED:` and the reason on standard error; on a batch verification failure it prints `NOT VERIFIED <file>:` for each failed file followed by a summary line; on a setup error (such as an invalid `--key-file` or a missing or non-directory `--sig-dir`) it fails fast with `pqvcs-sign:` and the reason. `pqvcs-sign` exits with status `0` on success, `1` on runtime, setup, or verification failures, and `2` on CLI argument, flag-conflict, or usage errors.
 
 - **Pin the digest and the Key_ID, not the `.pqsig` file.** Anyone can make a different valid `.pqsig` for the same signed statement, so the bytes of a signature file, or their hash, identify nothing. To lock a dependency to exact bytes, also pass the file's digest, as `sha384sum` prints it: `--digest sha384:<hex>`. A SHA-384 pin works even for a file signed with `--hash sha512`.
 - **The file name is checked.** The signed name must equal the file's name. A genuine signature for `app-1.0.zip` therefore doesn't vouch for a file renamed to `app-2.0.zip`. If you renamed a file yourself, pass the signed name with `--name`.
@@ -112,6 +112,103 @@ Use the Key_ID the project publishes, never one you read from a `.pqsig` file. `
 A project changes its key by publishing a second Key_ID next to the first, signing new releases with the new key, and later removing the old Key_ID from its README.
 
 For a CI key, `pqvcs-sign setup-ci --repo owner/name --replace` creates a new key and replaces the secret. Replacing the secret destroys the old key for good, and everyone who pinned the old Key_ID rejects new releases until they pin the new one. Without `--replace`, `setup-ci` refuses to touch an existing secret.
+
+## CLI reference
+
+### Exit codes
+
+- `0`: success (including a clean exit if standard output is closed early, such as when piped to `head`).
+- `1`: runtime, setup, or verification failure.
+- `2`: CLI argument, flag-conflict, or usage error (reported by `clap` on standard error).
+
+### Global flags and output modes
+
+| Flag | Effect |
+| --- | --- |
+| `--json` | Global. Write one minified JSON envelope (`ordinality.sign.v1`) to standard output on success, or to standard error on runtime failures (exit `1`). Conflicts with `-q`/`--quiet` and `setup-ci --print-secret`. |
+| `-q`, `--quiet` | Global. Suppress standard output on success. Conflicts with `--json` and `setup-ci --print-secret`. |
+| `-V`, `--version` | Top-level only. Print the version, the build kind, and the composite algorithm ID. Cannot be combined with a subcommand. |
+| `-h`, `--help` | Print help (`-h` for a summary, `--help` for full descriptions). |
+
+### Subcommands and flags
+
+All subcommands accept the global `--json` and `-q`/`--quiet` flags (except `setup-ci --print-secret`).
+
+#### `pqvcs-sign sign [OPTIONS] <FILES>...`
+
+Signs one or more regular files and writes `<file>.pqsig` for each.
+
+- `--out-dir <D>`: Write `.pqsig` files into `<D>` instead of next to each input file.
+- `--hash <ALG>`: Artifact digest algorithm: `sha384` (default) or `sha512`.
+- `--name <N>`: Artifact name to sign instead of the file's basename (one input file only).
+- `--repo <R>`: Source repository claim.
+- `--revision <V>`: Source revision claim.
+- `--tag <T>`: Release tag claim (also prints the `gh release upload` command in human output).
+- `--run <U>`: CI run claim.
+- `--force`: Replace existing `.pqsig` files.
+- `--key-file <F>`: Load a **private signing key file** instead of `PQVCS_SIGNING_KEY` or the laptop key.
+- `--profile <P>`: Require the selected signing key to have profile `default` or `strict` (or create a new laptop key with that profile if none exists).
+
+#### `pqvcs-sign verify [OPTIONS] <FILES>...`
+
+Verifies one or more files against pinned public Key_IDs. At least one `--key` or `--key-file` is required.
+
+- `--key <KEY_ID>`: Pin a 96-character hex Key_ID published by the project. Repeatable.
+- `--key-file <PATH>`: Load **pinned public Key_IDs** from a UTF-8 file (one 96-character hex Key_ID per line; blank lines and `#` comments ignored; at least one Key_ID required; up to 64 KiB per file). Repeatable.
+- `--sig <S>`: Path to the signature file (default: `<FILE>.pqsig`; one input file only; conflicts with `--sig-dir`).
+- `--sig-dir <D>`: Look for `<file>.pqsig` files in directory `<D>` instead of next to each input file (conflicts with `--sig`).
+- `--digest <D>`: Also require an exact file digest as `sha384:<hex>` or `sha512:<hex>` (one input file only).
+- `--profile <P>`: Require the signature to use profile `default` or `strict`.
+- `--name <N>`: Signed artifact name to expect instead of the input's basename (one input file only).
+- `--repo <R>`: Signed source repository claim to expect.
+- `--revision <V>`: Signed source revision claim to expect.
+- `--tag <T>`: Signed release tag claim to expect.
+- `--run <U>`: Signed CI run claim to expect.
+
+#### `pqvcs-sign inspect [OPTIONS] <FILE.pqsig>`
+
+Shows what a `.pqsig` file contains without verifying its signature or trusting its claims. Accepts no subcommand-specific flags.
+
+#### `pqvcs-sign key [OPTIONS]`
+
+Shows the Key_ID, profile, and source that `pqvcs-sign` would sign with (creating a laptop key if none exists and `CI` is unset).
+
+- `--key-file <F>`: Inspect a **private signing key file** instead of `PQVCS_SIGNING_KEY` or the laptop key.
+- `--profile <P>`: Require the selected key to have profile `default` or `strict`.
+
+#### `pqvcs-sign setup-ci [OPTIONS] --repo <OWNER/NAME>`
+
+Creates a CI signing key and stores it as a GitHub Actions secret via `gh`.
+
+- `--repo <OWNER/NAME>`: Target GitHub repository (required).
+- `--secret-name <N>`: Actions secret name (default: `PQVCS_SIGNING_KEY`).
+- `--profile <P>`: New key's profile: `default` (default) or `strict`.
+- `--replace`: Replace an existing secret of the same name (destroys the old key for good).
+- `--print-secret`: Print the private key to standard output instead of invoking `gh` (conflicts with `--json` and `-q`/`--quiet`).
+
+#### `pqvcs-sign keygen [OPTIONS] --out <PATH>`
+
+Writes a new CI signing key to a new file (mode `0600` on Unix; never replaces an existing file).
+
+- `--out <PATH>`: Destination file path (required; must not already exist).
+- `--profile <P>`: New key's profile: `default` (default) or `strict`.
+
+### `--key-file` meanings
+
+`--key-file` has two different meanings depending on the subcommand:
+
+- **`sign --key-file <F>` and `key --key-file <F>`** load a **private signing key file** (taking precedence over `PQVCS_SIGNING_KEY` and the laptop key).
+- **`verify --key-file <PATH>`** loads a **pinned public Key_ID list** (one 96-character hex Key_ID per line, ignoring blank lines and `#` comments, repeatable, up to 64 KiB per file).
+
+### Flag-conflict and single-input rules
+
+Violating any of these rules exits with status `2`:
+
+- `--json` cannot be combined with `-q`/`--quiet`.
+- `setup-ci --print-secret` cannot be combined with `--json` or `-q`/`--quiet`.
+- `-V`/`--version` cannot be combined with a subcommand.
+- `verify --sig` cannot be combined with `--sig-dir`.
+- `sign --name`, `verify --name`, `verify --sig`, and `verify --digest` accept only a single input file.
 
 ## Default builds and interim builds
 
