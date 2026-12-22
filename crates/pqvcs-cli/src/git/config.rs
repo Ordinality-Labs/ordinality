@@ -1,5 +1,6 @@
 //! Git settings used by the bridge.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -75,6 +76,9 @@ pub struct GitConfig {
     pub worktree: Option<Vec<u8>>,
     /// Whether Git considers the repository bare.
     pub bare: bool,
+    /// Configured `filter.<name>.clean`, `filter.<name>.smudge`, and
+    /// `filter.<name>.process` commands, keyed by the exact config key.
+    pub filters: BTreeMap<Vec<u8>, Vec<u8>>,
 }
 
 /// Reads the effective Git configuration for the repository.
@@ -322,8 +326,20 @@ fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
         sparse_checkout: false,
         worktree: None,
         bare: false,
+        filters: BTreeMap::new(),
     };
     for entry in entries {
+        if is_filter_command_key(&entry.key) {
+            // The last value wins, and an empty one disables the filter.
+            if entry.has_value && !entry.value.is_empty() {
+                config
+                    .filters
+                    .insert(entry.key.clone(), entry.value.clone());
+            } else {
+                config.filters.remove(&entry.key);
+            }
+            continue;
+        }
         let key = ascii_lower(&entry.key);
         if key == b"core.autocrlf" {
             config.autocrlf = parse_entry_autocrlf(entry)?;
@@ -534,6 +550,22 @@ fn ascii_lower(bytes: &[u8]) -> Vec<u8> {
     bytes.iter().map(|b| b.to_ascii_lowercase()).collect()
 }
 
+/// Whether `key` names a `filter.<name>.clean`, `.smudge`, or `.process`
+/// command, preserving the case-sensitive `<name>` subsection.
+fn is_filter_command_key(key: &[u8]) -> bool {
+    if key.contains(&b'=') {
+        return false;
+    }
+    let Some(rest) = key.strip_prefix(b"filter.") else {
+        return false;
+    };
+    let name = rest
+        .strip_suffix(b".clean")
+        .or_else(|| rest.strip_suffix(b".smudge"))
+        .or_else(|| rest.strip_suffix(b".process"));
+    name.is_some_and(|name| !name.is_empty())
+}
+
 /// The default global config-data file named by git-config(1).
 fn default_config_file(name: &str) -> Option<PathBuf> {
     if let Some(xdg) = crate::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
@@ -628,7 +660,7 @@ fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 /// printable ASCII even when a path or identity is not.
 fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "1");
+    line(&mut out, "format", "2");
     line(
         &mut out,
         "version",
@@ -697,6 +729,13 @@ fn render_cache(cache: &Cache) -> String {
         &render_option_bytes(&cache.config.worktree),
     );
     line(&mut out, "bare", bool_text(cache.config.bare));
+    for (key, command) in &cache.config.filters {
+        line(
+            &mut out,
+            "filter",
+            &format!("{}={}", escape(key), escape(command)),
+        );
+    }
     line(&mut out, "home", &render_option_bytes(&cache.home));
     line(
         &mut out,
@@ -803,11 +842,12 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut userprofile = None;
     let mut files = Vec::new();
     let mut candidates = Vec::new();
+    let mut filters = BTreeMap::new();
 
     for text_line in body.split('\n') {
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "1")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "2")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "autocrlf" => set_once(&mut autocrlf, parse_cache_autocrlf(value)?)?,
@@ -831,6 +871,10 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             "userprofile" => set_once(&mut userprofile, parse_option_bytes(value)?)?,
             "file" => files.push(parse_file_key(value)?),
             "candidate" => candidates.push(parse_candidate(value)?),
+            "filter" => {
+                let (filter_key, filter_cmd) = parse_filter_entry(value)?;
+                filters.insert(filter_key, filter_cmd);
+            }
             _ => return None,
         }
     }
@@ -860,6 +904,7 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             sparse_checkout: sparse_checkout?,
             worktree: worktree?,
             bare: bare?,
+            filters,
         },
     })
 }
@@ -991,6 +1036,17 @@ fn parse_candidate(value: &str) -> Option<CandidateFile> {
         path: path_from_bytes(&bytes).ok()?,
         key: None,
     })
+}
+
+/// Parses `<escaped filter key>=<escaped filter command>`.
+fn parse_filter_entry(value: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (raw_key, raw_cmd) = value.split_once('=')?;
+    let key = unescape(raw_key.as_bytes())?;
+    let cmd = unescape(raw_cmd.as_bytes())?;
+    if !is_filter_command_key(&key) || cmd.is_empty() {
+        return None;
+    }
+    Some((key, cmd))
 }
 
 /// Decodes the exact escaping produced by `display::escape`.
