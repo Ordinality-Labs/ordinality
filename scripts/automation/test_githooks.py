@@ -19,6 +19,21 @@ def write_executable(path, content):
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(content)
     path.chmod(0o755)
+    if os.name == "nt" and content.startswith("#!") and path.suffix == "":
+        sh_exe = shutil.which("sh")
+        if sh_exe:
+            cmd_path = path.with_suffix(".cmd")
+            with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as handle:
+                handle.write(f'@echo off\n"{sh_exe}" "%~dp0{path.name}" %*\n')
+
+
+def link_tool(found, target):
+    if target.exists():
+        return
+    if os.name == "nt":
+        write_executable(target, f'#!/bin/sh\nexec "{shell_path(found)}" "$@"\n')
+    else:
+        os.symlink(found, target)
 
 
 def write_text(path, content):
@@ -281,13 +296,11 @@ class GitHooksTest(unittest.TestCase):
         for tool in ("git", "bash", "sh", "tr", "cat", "uname"):
             found = shutil.which(tool)
             self.assertIsNotNone(found, f"missing required tool {tool}")
-            link = bin_dir / tool
-            if not link.exists():
-                os.symlink(found, link)
+            link_tool(found, bin_dir / tool)
         if include_python:
             write_executable(
                 bin_dir / "python",
-                f"#!/bin/sh\nexec \"{sys.executable}\" \"$@\"\n",
+                f'#!/bin/sh\nexec "{shell_path(sys.executable)}" "$@"\n',
             )
         return bin_dir
 
@@ -535,6 +548,8 @@ class GitHooksTest(unittest.TestCase):
         py_bin = self.make_minimal_path_without_python3(include_python=True)
         env_py = os.environ.copy()
         env_py["PATH"] = str(py_bin)
+        if os.name == "nt":
+            env_py["PATH"] += os.pathsep + str(Path(shutil.which("git")).parent)
         fallback = self.run_hook(".githooks/pre-commit", env_py)
         self.assertEqual(fallback.returncode, 0, fallback.stdout + fallback.stderr)
         self.assertIn("GitHub Actions SHA pinning", fallback.stdout)
@@ -1029,14 +1044,16 @@ class GitHooksTest(unittest.TestCase):
         for tool in ("git", "bash", "sh", "tr", "cat", "uname"):
             found = shutil.which(tool)
             self.assertIsNotNone(found)
-            os.symlink(found, no_deny_bin / tool)
+            link_tool(found, no_deny_bin / tool)
         write_executable(
             no_deny_bin / "python3",
-            f"#!/bin/sh\nexec \"{sys.executable}\" \"$@\"\n",
+            f'#!/bin/sh\nexec "{shell_path(sys.executable)}" "$@"\n',
         )
         write_executable(no_deny_bin / "cargo", "#!/bin/sh\nexit 0\n")
         missing_env = os.environ.copy()
         missing_env["PATH"] = str(no_deny_bin)
+        if os.name == "nt":
+            missing_env["PATH"] += os.pathsep + str(Path(shutil.which("git")).parent)
         missing_res = self.run_hook(
             ".githooks/pre-push",
             missing_env,
