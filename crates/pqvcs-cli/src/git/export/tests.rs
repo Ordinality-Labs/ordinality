@@ -1255,6 +1255,82 @@ mod export {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn rehydrate_commits_reuses_batch_sessions_across_chain() {
+        let mut scratch = Scratch::new();
+        let repo = &scratch.fixture.repo;
+        let tree1 = tree(
+            repo,
+            vec![entry(b"a.txt", EntryKind::File, blob(repo, b"one\n"))],
+        );
+        let rev1 = scratch.revision(1, &tree1, &[]);
+        let tree2 = tree(
+            repo,
+            vec![entry(b"a.txt", EntryKind::File, blob(repo, b"two\n"))],
+        );
+        let rev2 = scratch.revision(2, &tree2, std::slice::from_ref(&rev1));
+        let tree3 = tree(
+            repo,
+            vec![entry(b"a.txt", EntryKind::File, blob(repo, b"three\n"))],
+        );
+        let rev3 = scratch.revision(3, &tree3, std::slice::from_ref(&rev2));
+        scratch.save(&rev3, &[(b"main", &rev3)]);
+
+        let report = scratch.plan();
+        assert!(report.warnings.is_empty());
+        assert_eq!(report.commits.len(), 3);
+        let record_ids: Vec<ObjectId> = report.commits.iter().map(|c| c.record.clone()).collect();
+        for commit in &report.commits {
+            scratch.remove_object(&commit.git);
+        }
+
+        let log_path = scratch.fixture.repo.dir().join("rehydrate-spawns.log");
+        let real_git_path = crate::git::binary::find_on_path().unwrap();
+        let wrapper = crate::git::binary::test_support::fake_git(
+            scratch.fixture.repo.dir(),
+            "git-rehydrate-log",
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+                crate::git::binary::test_support::shell_quote(&log_path),
+                crate::git::binary::test_support::shell_quote(&real_git_path),
+            ),
+            "",
+        );
+        let mut env = EnvGuard::new();
+        env.set("ORD_GIT", &wrapper);
+        let git = Git::find(scratch.fixture.repo.root()).unwrap();
+        let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
+        fs::write(&log_path, b"").unwrap();
+
+        let warnings = rehydrate_commits(&scratch.fixture.repo, &git, &cfg, &record_ids).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let spawns: Vec<String> = fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .map(ToOwned::to_owned)
+            .collect();
+        let batch_check_spawns = spawns
+            .iter()
+            .filter(|line| line.contains("cat-file --batch-check"))
+            .count();
+        let full_batch_spawns = spawns
+            .iter()
+            .filter(|line| line.contains("cat-file --batch") && !line.contains("--batch-check"))
+            .count();
+        assert!(
+            batch_check_spawns <= 1,
+            "expected at most 1 cat-file --batch-check spawn across 3-commit chain, got {batch_check_spawns}: {spawns:?}"
+        );
+        assert!(
+            full_batch_spawns <= 1,
+            "expected at most 1 cat-file --batch spawn across 3-commit chain, got {full_batch_spawns}: {spawns:?}"
+        );
+        for commit in &report.commits {
+            assert!(loose_object_exists(&git, &commit.git));
+        }
+    }
     #[test]
     fn root_gitattributes_change_reexports_nested_subdirectories_and_preserves_overrides() {
         let mut scratch = Scratch::new();
