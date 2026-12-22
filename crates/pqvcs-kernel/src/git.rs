@@ -197,7 +197,7 @@ impl Origin {
     }
 }
 
-/// A Git tree entry a `ord` Tree cannot hold.
+/// A Git tree entry an `ord` Tree cannot hold.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ForeignEntry {
     /// The full `/`-separated path as bytes.

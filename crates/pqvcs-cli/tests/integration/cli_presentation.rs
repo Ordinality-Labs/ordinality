@@ -4,7 +4,7 @@
 use std::fs;
 use std::process::Stdio;
 
-use crate::common::Sor;
+use crate::common::OrdHarness;
 
 fn stdout(out: &std::process::Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
@@ -34,43 +34,43 @@ fn strip_ansi(s: &str) -> String {
     out
 }
 
-fn setup_repo(name: &str) -> Sor {
-    let sor = Sor::new(name);
-    let init = sor.run(["init", "--no-git"]);
+fn setup_repo(name: &str) -> OrdHarness {
+    let ord = OrdHarness::new(name);
+    let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    fs::write(sor.work().join("hello.txt"), b"alpha\nbeta\ngamma\n").unwrap();
-    let save1 = sor.run(["save", "-m", "first change"]);
+    fs::write(ord.work().join("hello.txt"), b"alpha\nbeta\ngamma\n").unwrap();
+    let save1 = ord.run(["save", "-m", "first change"]);
     assert_eq!(save1.status.code(), Some(0), "{}", stderr(&save1));
 
     fs::write(
-        sor.work().join("hello.txt"),
+        ord.work().join("hello.txt"),
         b"alpha\nbeta updated\ngamma\n",
     )
     .unwrap();
-    let save2 = sor.run(["save", "-m", "second change"]);
+    let save2 = ord.run(["save", "-m", "second change"]);
     assert_eq!(save2.status.code(), Some(0), "{}", stderr(&save2));
 
     // Leave a working-copy modification for `ord status`.
     fs::write(
-        sor.work().join("hello.txt"),
+        ord.work().join("hello.txt"),
         b"alpha\nbeta updated\ngamma\ndelta\n",
     )
     .unwrap();
-    sor
+    ord
 }
 
 #[test]
 fn color_always_emits_ansi_and_never_or_no_color_emits_zero_escapes() {
-    let sor = setup_repo("presentation-color");
+    let ord = setup_repo("presentation-color");
 
     // Record an agent run so `agent list` and `agent show` have output (cross-platform).
     let bin = crate::common::binary();
     let bin_str = bin.to_str().unwrap();
-    let agent = sor.run(["agent", "--", bin_str, "version"]);
+    let agent = ord.run(["agent", "--", bin_str, "version"]);
     assert_eq!(agent.status.code(), Some(0), "{}", stderr(&agent));
 
-    let list_plain = sor.run(["--color=never", "agent", "list"]);
+    let list_plain = ord.run(["--color=never", "agent", "list"]);
     assert_eq!(list_plain.status.code(), Some(0), "{}", stderr(&list_plain));
     let run_prefix = stdout(&list_plain)
         .split_whitespace()
@@ -95,7 +95,7 @@ fn color_always_emits_ansi_and_never_or_no_color_emits_zero_escapes() {
     for cmd_args in commands {
         let mut always_args = vec!["--color=always", "--time=utc"];
         always_args.extend(&cmd_args);
-        let colored = sor.run(&always_args);
+        let colored = ord.run(&always_args);
         assert_eq!(
             colored.status.code(),
             Some(0),
@@ -112,7 +112,7 @@ fn color_always_emits_ansi_and_never_or_no_color_emits_zero_escapes() {
 
         let mut never_args = vec!["--color=never", "--time=utc"];
         never_args.extend(&cmd_args);
-        let plain = sor.run(&never_args);
+        let plain = ord.run(&never_args);
         assert_eq!(
             plain.status.code(),
             Some(0),
@@ -135,7 +135,7 @@ fn color_always_emits_ansi_and_never_or_no_color_emits_zero_escapes() {
         );
 
         // NO_COLOR=1 with auto color must emit zero 0x1b bytes even with CLICOLOR_FORCE=1.
-        let mut no_color_cmd = sor.command(&cmd_args);
+        let mut no_color_cmd = ord.command(&cmd_args);
         no_color_cmd
             .env("NO_COLOR", "1")
             .env("CLICOLOR_FORCE", "1")
@@ -152,9 +152,9 @@ fn color_always_emits_ansi_and_never_or_no_color_emits_zero_escapes() {
 
 #[test]
 fn unique_prefix_highlighting_splits_change_and_revision_ids() {
-    let sor = setup_repo("presentation-prefixes");
+    let ord = setup_repo("presentation-prefixes");
 
-    let log_out = sor.run(["--color=always", "--time=utc", "log"]);
+    let log_out = ord.run(["--color=always", "--time=utc", "log"]);
     assert_eq!(log_out.status.code(), Some(0), "{}", stderr(&log_out));
     let log_text = stdout(&log_out);
     // Bold magenta unique prefix followed by dim suffix for Change_IDs.
@@ -163,7 +163,7 @@ fn unique_prefix_highlighting_splits_change_and_revision_ids() {
     // Bold blue unique prefix for Revisions.
     assert!(log_text.contains("\x1b[1;34m"), "{log_text:?}");
 
-    let status_out = sor.run(["--color=always", "status"]);
+    let status_out = ord.run(["--color=always", "status"]);
     assert_eq!(status_out.status.code(), Some(0), "{}", stderr(&status_out));
     let status_text = stdout(&status_out);
     assert!(status_text.contains("\x1b[1;35m"), "{status_text:?}");
@@ -173,9 +173,9 @@ fn unique_prefix_highlighting_splits_change_and_revision_ids() {
 
 #[test]
 fn relative_and_utc_time_flags_format_timestamps_appropriately() {
-    let sor = setup_repo("presentation-time");
+    let ord = setup_repo("presentation-time");
 
-    let rel = sor.run(["--color=never", "--time=relative", "log"]);
+    let rel = ord.run(["--color=never", "--time=relative", "log"]);
     assert_eq!(rel.status.code(), Some(0), "{}", stderr(&rel));
     let rel_text = stdout(&rel);
     assert!(
@@ -187,7 +187,7 @@ fn relative_and_utc_time_flags_format_timestamps_appropriately() {
         "unexpected UTC timestamp in relative log: {rel_text}"
     );
 
-    let utc = sor.run(["--color=never", "--time=utc", "log"]);
+    let utc = ord.run(["--color=never", "--time=utc", "log"]);
     assert_eq!(utc.status.code(), Some(0), "{}", stderr(&utc));
     let utc_text = stdout(&utc);
     assert!(
@@ -198,7 +198,7 @@ fn relative_and_utc_time_flags_format_timestamps_appropriately() {
 
 #[test]
 fn json_output_is_byte_identical_under_color_always_clicolor_force_and_pager() {
-    let sor = setup_repo("presentation-json");
+    let ord = setup_repo("presentation-json");
 
     let json_commands: Vec<Vec<&str>> = vec![
         vec!["version", "--json"],
@@ -209,7 +209,7 @@ fn json_output_is_byte_identical_under_color_always_clicolor_force_and_pager() {
     ];
 
     for cmd_args in json_commands {
-        let plain = sor.run(&cmd_args);
+        let plain = ord.run(&cmd_args);
         assert_eq!(
             plain.status.code(),
             Some(0),
@@ -220,7 +220,7 @@ fn json_output_is_byte_identical_under_color_always_clicolor_force_and_pager() {
 
         let mut forced_args = vec!["--color=always", "--time=relative"];
         forced_args.extend(&cmd_args);
-        let mut forced_cmd = sor.command(&forced_args);
+        let mut forced_cmd = ord.command(&forced_args);
         forced_cmd
             .env("CLICOLOR_FORCE", "1")
             .env("TERM", "xterm-256color")
@@ -246,13 +246,13 @@ fn json_output_is_byte_identical_under_color_always_clicolor_force_and_pager() {
 
 #[test]
 fn untrusted_escape_bytes_are_escaped_before_ansi_wrapping() {
-    let sor = setup_repo("presentation-escape");
+    let ord = setup_repo("presentation-escape");
 
     // Save a change with raw ESC control bytes in its description.
-    let save = sor.run(["save", "-m", "bad\x1b[31mred"]);
+    let save = ord.run(["save", "-m", "bad\x1b[31mred"]);
     assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
 
-    let log_out = sor.run(["--color=always", "log"]);
+    let log_out = ord.run(["--color=always", "log"]);
     assert_eq!(log_out.status.code(), Some(0), "{}", stderr(&log_out));
     let text = stdout(&log_out);
     assert!(
@@ -267,10 +267,10 @@ fn untrusted_escape_bytes_are_escaped_before_ansi_wrapping() {
 
 #[test]
 fn broken_pipe_and_unavailable_pager_exit_cleanly() {
-    let sor = setup_repo("presentation-pipe");
+    let ord = setup_repo("presentation-pipe");
 
     // Unavailable PAGER with --no-pager or piped stdout still succeeds cleanly.
-    let mut unavailable_pager = sor.command(["log"]);
+    let mut unavailable_pager = ord.command(["log"]);
     unavailable_pager
         .env("ORD_PAGER", "/nonexistent-ord-pager")
         .env("PAGER", "/nonexistent-pager");
@@ -279,7 +279,7 @@ fn broken_pipe_and_unavailable_pager_exit_cleanly() {
     assert!(!out.stdout.is_empty());
 
     // Closing the read end of stdout before the child finishes must exit cleanly (no BrokenPipe panic).
-    let mut child = sor
+    let mut child = ord
         .command(["log", "--color=never"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
