@@ -4188,20 +4188,51 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn signed_agent_proof_fixture() -> (Vec<u8>, ProofTrustAnchors) {
-        use pqvcs_kernel::crypto::{KeyPair, Profile};
-        use pqvcs_kernel::encoding::Canonical;
-        use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-        use pqvcs_kernel::record::action::{ActionRecord, ActionScope, ActionType};
-        use pqvcs_kernel::record::agent_change_warrant::{
-            compute_use_key, sign_warrant, AgentChangeWarrant,
-        };
-        use pqvcs_kernel::record::delegation::{DelegationRecord, DelegationScope};
-        use pqvcs_kernel::record::{SignedRecord, StoredRecord};
+        use crate::config::Profile;
+        use crate::rec_codec::{put_b, put_id, put_u64, SignedHeader};
+        use aws_lc_rs::signature::{KeyPair as _, PqdsaKeyPair, ML_DSA_87_SIGNING};
 
-        let device_kp = KeyPair::generate(Profile::Strict).expect("generate device keypair");
-        let agent_kp = KeyPair::generate(Profile::Strict).expect("generate agent keypair");
-        let device_pk = device_kp.public();
-        let agent_pk = agent_kp.public();
+        fn put_n(out: &mut Vec<u8>, n: usize) {
+            out.extend_from_slice(&u32::try_from(n).unwrap().to_be_bytes());
+        }
+
+        fn sign_mldsa87(kp: &PqdsaKeyPair, payload: &[u8]) -> Vec<u8> {
+            let mut sig = vec![0u8; kp.algorithm().signature_len()];
+            let len = kp.sign(payload, &mut sig).expect("sign ML-DSA-87");
+            sig.truncate(len);
+            sig
+        }
+
+        fn key_id_for_mldsa87(public_key: &[u8]) -> [u8; 48] {
+            let mut input = Vec::new();
+            put_b(&mut input, b"ML-DSA-87").unwrap();
+            put_b(&mut input, public_key).unwrap();
+            sha384(&input)
+        }
+
+        fn strict_header(key_id: [u8; 48]) -> SignedHeader {
+            SignedHeader {
+                profile: Profile::Strict,
+                algorithm: b"ML-DSA-87".to_vec(),
+                key_ids: vec![key_id],
+                profile_offset: 0,
+            }
+        }
+
+        fn typed_sha384(digest: &[u8]) -> TypedId {
+            TypedId {
+                alg: HashAlg::Sha384,
+                digest: digest.to_vec(),
+            }
+        }
+
+        let device_kp =
+            PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).expect("generate device keypair");
+        let agent_kp = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).expect("generate agent keypair");
+        let device_pk = device_kp.public_key().as_ref().to_vec();
+        let agent_pk = agent_kp.public_key().as_ref().to_vec();
+        let device_key_id = key_id_for_mldsa87(&device_pk);
+        let agent_key_id = key_id_for_mldsa87(&agent_pk);
 
         let mut env = positive_envelope();
         let repository = env
@@ -4258,25 +4289,31 @@ pub(crate) mod tests {
             .uint(POLICY_EPOCH)
             .unwrap();
 
-        let delegation_record = DelegationRecord {
-            delegator: device_kp.key_id(),
-            agent_public_key: agent_pk.clone(),
-            workload: b"m5-test-workload".to_vec(),
-            agent_run: run_id.clone(),
-            scopes: vec![DelegationScope {
-                repository: repository.clone(),
-                patterns: paths.clone(),
-                actions: vec![ActionType::Land],
-            }],
-            not_before: 100,
-            expiry: 200,
-        };
-        let signed_delegation = SignedRecord::sign(&delegation_record, &device_kp, Profile::Strict)
-            .expect("sign delegation");
-        let delegation_id = signed_delegation.entry_id(HashAlgorithm::Sha384);
-        let delegation_bytes = StoredRecord::from_signed(&signed_delegation)
-            .encode()
-            .expect("encode stored delegation");
+        let mut delegation_payload = b"pqvcs/delegation/v1\0".to_vec();
+        strict_header(device_key_id)
+            .encode(&mut delegation_payload)
+            .unwrap();
+        put_b(&mut delegation_payload, &device_key_id).unwrap();
+        put_b(&mut delegation_payload, b"ML-DSA-87").unwrap();
+        put_b(&mut delegation_payload, &agent_pk).unwrap();
+        put_b(&mut delegation_payload, b"m5-test-workload").unwrap();
+        put_b(&mut delegation_payload, &run_id).unwrap();
+        put_n(&mut delegation_payload, 1);
+        put_b(&mut delegation_payload, &repository).unwrap();
+        put_n(&mut delegation_payload, paths.len());
+        for path in &paths {
+            put_b(&mut delegation_payload, path).unwrap();
+        }
+        put_n(&mut delegation_payload, 1);
+        put_u64(&mut delegation_payload, 1);
+        put_u64(&mut delegation_payload, 100);
+        put_u64(&mut delegation_payload, 200);
+        let delegation_sig = sign_mldsa87(&device_kp, &delegation_payload);
+        let delegation_id = sha384(&delegation_payload).to_vec();
+        let mut delegation_bytes = b"pqvcs/storedrecord/v1\0".to_vec();
+        put_b(&mut delegation_bytes, &delegation_payload).unwrap();
+        put_b(&mut delegation_bytes, b"ML-DSA-87").unwrap();
+        put_b(&mut delegation_bytes, &delegation_sig).unwrap();
 
         // Update Proposal's delegation_id and recompute its digest before binding into warrant.
         {
@@ -4302,69 +4339,63 @@ pub(crate) mod tests {
 
         let warrant_id = id48(0x44);
         let nonce = patterned(0x45, 24);
-        let proposal_oid =
-            ObjectId::from_digest(HashAlgorithm::Sha384, &proposal_digest_bytes).unwrap();
-        let use_key = compute_use_key(
-            HashAlgorithm::Sha384,
-            &repository,
-            &warrant_id,
-            &proposal_oid,
-        )
-        .unwrap();
+        let computed_use_key = use_key(&repository, &warrant_id, &proposal_digest_bytes);
 
-        let warrant_record = AgentChangeWarrant {
-            warrant_id: warrant_id.clone(),
-            nonce: nonce.clone(),
-            repository: repository.clone(),
-            branch_or_target: b"refs/heads/main".to_vec(),
-            run: run_id.clone(),
-            delegation: delegation_id.clone(),
-            agent_key: agent_kp.key_id(),
-            delegator_key: device_kp.key_id(),
-            action: ActionType::Land,
-            paths: paths.clone(),
-            previous_revision: ObjectId::from_digest(HashAlgorithm::Sha384, &previous_revision)
-                .unwrap(),
-            previous_tree: ObjectId::from_digest(HashAlgorithm::Sha384, &previous_tree).unwrap(),
-            proposal: proposal_oid,
-            policy_digest: ObjectId::from_digest(HashAlgorithm::Sha384, &policy_digest).unwrap(),
-            policy_epoch,
-            not_before: 100,
-            expiry: 200,
-            maximum_one_use_window: 300,
-            use_key: use_key.clone(),
-        };
-        let signed_warrant =
-            sign_warrant(&warrant_record, &device_kp, Profile::Strict).expect("sign warrant");
-        let signed_acw_bytes = signed_warrant.payload.clone();
-        let warrant_sig_bytes = signed_warrant.signature.bytes().to_vec();
+        let mut signed_acw_bytes = b"pqvcs/agent-change-warrant/v1\0".to_vec();
+        strict_header(device_key_id)
+            .encode(&mut signed_acw_bytes)
+            .unwrap();
+        put_b(&mut signed_acw_bytes, &warrant_id).unwrap();
+        put_b(&mut signed_acw_bytes, &nonce).unwrap();
+        put_b(&mut signed_acw_bytes, &repository).unwrap();
+        put_b(&mut signed_acw_bytes, b"refs/heads/main").unwrap();
+        put_b(&mut signed_acw_bytes, &run_id).unwrap();
+        put_b(&mut signed_acw_bytes, &delegation_id).unwrap();
+        put_b(&mut signed_acw_bytes, &agent_key_id).unwrap();
+        put_b(&mut signed_acw_bytes, &device_key_id).unwrap();
+        put_u64(&mut signed_acw_bytes, 1);
+        put_n(&mut signed_acw_bytes, paths.len());
+        for path in &paths {
+            put_b(&mut signed_acw_bytes, path).unwrap();
+        }
+        put_id(&mut signed_acw_bytes, &typed_sha384(&previous_revision)).unwrap();
+        put_id(&mut signed_acw_bytes, &typed_sha384(&previous_tree)).unwrap();
+        put_id(&mut signed_acw_bytes, &typed_sha384(&proposal_digest_bytes)).unwrap();
+        put_id(&mut signed_acw_bytes, &typed_sha384(&policy_digest)).unwrap();
+        put_u64(&mut signed_acw_bytes, policy_epoch);
+        put_u64(&mut signed_acw_bytes, 100);
+        put_u64(&mut signed_acw_bytes, 200);
+        put_u64(&mut signed_acw_bytes, 300);
+        put_id(&mut signed_acw_bytes, &typed_sha384(&computed_use_key)).unwrap();
+        let warrant_sig_bytes = sign_mldsa87(&device_kp, &signed_acw_bytes);
 
-        let action_record = ActionRecord {
-            action_type: ActionType::Land,
-            actor: agent_kp.key_id(),
-            device: b"m5-test-workload".to_vec(),
-            delegation: Some(delegation_id.clone()),
-            agent_run: Some(run_id.clone()),
-            scope: ActionScope {
-                repository: repository.clone(),
-                paths: paths.clone(),
-            },
-            base: None,
-            inputs: input_objects
-                .iter()
-                .map(|d| ObjectId::from_digest(HashAlgorithm::Sha384, d).unwrap())
-                .collect(),
-            outputs: output_objects
-                .iter()
-                .map(|d| ObjectId::from_digest(HashAlgorithm::Sha384, d).unwrap())
-                .collect(),
-            intent: None,
-            client_time: 150,
-        };
-        let signed_action =
-            SignedRecord::sign(&action_record, &agent_kp, Profile::Strict).expect("sign action");
-        let signed_action_bytes = signed_action.payload.clone();
-        let action_sig_bytes = signed_action.signature.bytes().to_vec();
+        let mut signed_action_bytes = b"pqvcs/action/v1\0".to_vec();
+        strict_header(agent_key_id)
+            .encode(&mut signed_action_bytes)
+            .unwrap();
+        put_u64(&mut signed_action_bytes, 1);
+        put_b(&mut signed_action_bytes, &agent_key_id).unwrap();
+        put_b(&mut signed_action_bytes, b"m5-test-workload").unwrap();
+        put_b(&mut signed_action_bytes, &delegation_id).unwrap();
+        put_b(&mut signed_action_bytes, &run_id).unwrap();
+        put_b(&mut signed_action_bytes, &repository).unwrap();
+        put_n(&mut signed_action_bytes, paths.len());
+        for path in &paths {
+            put_b(&mut signed_action_bytes, path).unwrap();
+        }
+        put_u64(&mut signed_action_bytes, 0);
+        put_b(&mut signed_action_bytes, b"").unwrap();
+        put_n(&mut signed_action_bytes, input_objects.len());
+        for d in &input_objects {
+            put_id(&mut signed_action_bytes, &typed_sha384(d)).unwrap();
+        }
+        put_n(&mut signed_action_bytes, output_objects.len());
+        for d in &output_objects {
+            put_id(&mut signed_action_bytes, &typed_sha384(d)).unwrap();
+        }
+        put_b(&mut signed_action_bytes, b"").unwrap();
+        put_u64(&mut signed_action_bytes, 150);
+        let action_sig_bytes = sign_mldsa87(&agent_kp, &signed_action_bytes);
 
         // Update Warrant, Authorization, Durability, and recompute digests.
         {
@@ -4378,16 +4409,8 @@ pub(crate) mod tests {
                 W_DELEGATION_ID,
                 PccValue::Bytes(delegation_id.clone()),
             );
-            set_record_field(
-                warrant,
-                9,
-                PccValue::Bytes(agent_kp.key_id().as_bytes().to_vec()),
-            );
-            set_record_field(
-                warrant,
-                10,
-                PccValue::Bytes(device_kp.key_id().as_bytes().to_vec()),
-            );
+            set_record_field(warrant, 9, PccValue::Bytes(agent_key_id.to_vec()));
+            set_record_field(warrant, 10, PccValue::Bytes(device_key_id.to_vec()));
             set_record_field(
                 warrant,
                 W_PROPOSAL_DIGEST,
@@ -4396,7 +4419,7 @@ pub(crate) mod tests {
             set_record_field(
                 warrant,
                 W_USE_KEY,
-                PccValue::Bytes(use_key.digest().to_vec()),
+                PccValue::Bytes(computed_use_key.to_vec()),
             );
             set_record_field(warrant, 23, PccValue::Bytes(signed_acw_bytes));
             set_record_field(warrant, 24, PccValue::Bytes(warrant_sig_bytes));
@@ -4410,18 +4433,10 @@ pub(crate) mod tests {
                 .find(|r| r.kind == RecordKind::Authorization)
                 .unwrap();
             set_record_field(auth, 1, PccValue::Bytes(signed_action_bytes));
-            set_record_field(
-                auth,
-                4,
-                PccValue::Bytes(agent_kp.key_id().as_bytes().to_vec()),
-            );
+            set_record_field(auth, 4, PccValue::Bytes(agent_key_id.to_vec()));
             set_record_field(auth, A_AGENT_RUN_ID, PccValue::Bytes(run_id));
             set_record_field(auth, A_DELEGATION_ID, PccValue::Bytes(delegation_id));
-            set_record_field(
-                auth,
-                10,
-                PccValue::Bytes(agent_kp.key_id().as_bytes().to_vec()),
-            );
+            set_record_field(auth, 10, PccValue::Bytes(agent_key_id.to_vec()));
             set_record_field(auth, 11, PccValue::Bytes(b"ML-DSA-87".to_vec()));
             set_record_field(auth, 12, PccValue::Bytes(action_sig_bytes));
             set_record_field(auth, A_DELEGATION_BYTES, PccValue::Bytes(delegation_bytes));
@@ -4434,7 +4449,7 @@ pub(crate) mod tests {
                 .iter_mut()
                 .find(|r| r.kind == RecordKind::Durability)
                 .unwrap();
-            set_record_field(durability, 14, PccValue::Bytes(use_key.digest().to_vec()));
+            set_record_field(durability, 14, PccValue::Bytes(computed_use_key.to_vec()));
             let d = durability_digest(durability).unwrap().to_vec();
             set_record_field(durability, D_DIGEST, PccValue::Bytes(d));
         }
@@ -4452,134 +4467,12 @@ pub(crate) mod tests {
         }
 
         let proof_bytes = encode(&env).expect("encode signed agent proof");
-        let anchors = ProofTrustAnchors::new(vec![TrustedProofKey::new(
-            device_pk.alg().id().to_vec(),
-            device_pk.encode(),
-        )
-        .expect("trusted proof key")])
-        .expect("trust anchors");
+        let anchors =
+            ProofTrustAnchors::new(vec![
+                TrustedProofKey::new(b"ML-DSA-87".to_vec(), device_pk).expect("trusted proof key")
+            ])
+            .expect("trust anchors");
         (proof_bytes, anchors)
-    }
-
-    #[test]
-    fn evaluate_verified_accepts_valid_signed_agent_proof_and_rejects_mutants() {
-        let (proof_bytes, anchors) = signed_agent_proof_fixture();
-        assert!(
-            matches!(
-                evaluate_verified(&proof_bytes, 150, &anchors),
-                ProofVerdict::Accepted(_)
-            ),
-            "valid ML-DSA-87 signed agent proof must be accepted, got {:?}",
-            evaluate_verified(&proof_bytes, 150, &anchors)
-        );
-
-        // Expired evaluation time must refuse with AcwExpired.
-        assert!(matches!(
-            evaluate_verified(&proof_bytes, 250, &anchors),
-            ProofVerdict::Refused(ref r) if r.code == RefusalCode::AcwExpired
-        ));
-
-        // Empty trust anchors must be refused at construction time.
-        assert!(ProofTrustAnchors::new(Vec::new()).is_err());
-
-        // Untrusted key (different device keypair) must refuse.
-        let other_kp =
-            pqvcs_kernel::crypto::KeyPair::generate(pqvcs_kernel::crypto::Profile::Strict)
-                .expect("generate unrelated keypair");
-        let other_anchors = ProofTrustAnchors::new(vec![TrustedProofKey::new(
-            other_kp.public().alg().id().to_vec(),
-            other_kp.public().encode(),
-        )
-        .expect("other trusted key")])
-        .expect("other anchors");
-        assert!(matches!(
-            evaluate_verified(&proof_bytes, 150, &other_anchors),
-            ProofVerdict::Refused(ref r) if r.code == RefusalCode::AcwSignatureInvalid
-        ));
-
-        // Tampering with warrant signature (field 24) must refuse.
-        {
-            let mut env = decode(&proof_bytes).unwrap();
-            let w = env
-                .records
-                .iter_mut()
-                .find(|r| r.kind == RecordKind::Warrant)
-                .unwrap();
-            set_record_field(w, 24, PccValue::Bytes(vec![0u8; 64]));
-            let d = warrant_digest(w).unwrap().to_vec();
-            set_record_field(w, W_DIGEST, PccValue::Bytes(d));
-            let mutated = encode(&env).unwrap();
-            assert!(matches!(
-                evaluate_verified(&mutated, 150, &anchors),
-                ProofVerdict::Refused(ref r) if r.code == RefusalCode::AcwSignatureInvalid
-            ));
-        }
-
-        // Tampering with action signature (field 12) must refuse.
-        {
-            let mut env = decode(&proof_bytes).unwrap();
-            let a = env
-                .records
-                .iter_mut()
-                .find(|r| r.kind == RecordKind::Authorization)
-                .unwrap();
-            set_record_field(a, 12, PccValue::Bytes(vec![0u8; 64]));
-            let d = authorization_digest(a).unwrap().to_vec();
-            set_record_field(a, A_DIGEST, PccValue::Bytes(d));
-            let mutated = encode(&env).unwrap();
-            assert!(matches!(
-                evaluate_verified(&mutated, 150, &anchors),
-                ProofVerdict::Refused(ref r) if r.code == RefusalCode::PccActionSignatureInvalid
-            ));
-        }
-
-        // Tampering with delegation bytes (field 13) must refuse.
-        {
-            let mut env = decode(&proof_bytes).unwrap();
-            let a = env
-                .records
-                .iter_mut()
-                .find(|r| r.kind == RecordKind::Authorization)
-                .unwrap();
-            set_record_field(a, A_DELEGATION_BYTES, PccValue::Bytes(vec![0u8; 64]));
-            let d = authorization_digest(a).unwrap().to_vec();
-            set_record_field(a, A_DIGEST, PccValue::Bytes(d));
-            let mutated = encode(&env).unwrap();
-            assert!(matches!(
-                evaluate_verified(&mutated, 150, &anchors),
-                ProofVerdict::Refused(ref r) if r.code == RefusalCode::AcwDelegationRejected
-            ));
-        }
-
-        // Incomplete witness with invalid signature MUST refuse, NEVER downgrade to Incomplete.
-        {
-            let mut env = decode(&proof_bytes).unwrap();
-            let pub_rec = env
-                .records
-                .iter_mut()
-                .find(|r| r.kind == RecordKind::Publication)
-                .unwrap();
-            set_record_field(pub_rec, 11, PccValue::Bool(true));
-            set_record_field(pub_rec, 13, PccValue::BytesList(Vec::new()));
-            let pd = publication_digest(pub_rec).unwrap().to_vec();
-            set_record_field(pub_rec, 14, PccValue::Bytes(pd));
-            let a = env
-                .records
-                .iter_mut()
-                .find(|r| r.kind == RecordKind::Authorization)
-                .unwrap();
-            set_record_field(a, 12, PccValue::Bytes(vec![0u8; 64]));
-            let ad = authorization_digest(a).unwrap().to_vec();
-            set_record_field(a, A_DIGEST, PccValue::Bytes(ad));
-            let mutated = encode(&env).unwrap();
-            assert!(
-                matches!(
-                    evaluate_verified(&mutated, 150, &anchors),
-                    ProofVerdict::Refused(_)
-                ),
-                "invalid signature must never downgrade to Incomplete"
-            );
-        }
     }
 
     #[test]

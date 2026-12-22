@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
 
 use pqvcs_server_core::{
     AuthorityDomainId, AuthorityEra, CheckpointStatement, CompositeRootSecret, Digest48,
@@ -85,7 +85,6 @@ pub mod client_freshness;
 pub mod closure_backup;
 pub mod git_closure_privacy;
 pub mod helpers;
-pub mod m6_signed_proof;
 pub mod monitor_f3;
 
 pub mod prepare;

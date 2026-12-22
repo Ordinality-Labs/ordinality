@@ -1,10 +1,40 @@
-use super::*;
-use crate::action_v2::ActionV2;
-use crate::authority_event;
-use crate::config::Profile;
-use crate::rec_codec::{put_b, put_id, put_u64, testenc as e, Ctx, SignedHeader};
-use crate::redaction::CopyRow;
+//! Moved from `pqvcs-server-core/src/regional_status_proof/tests.rs` to
+//! decouple `pqvcs-server-core` from `pqvcs-kernel`.
+
 use pqvcs_kernel::crypto::{KeyPair, Profile as KernelProfile};
+use pqvcs_server_core::action_v2::{ActionV2, Scope};
+use pqvcs_server_core::authority_event::{self, EventType};
+use pqvcs_server_core::config::{Profile, ProfileSet};
+use pqvcs_server_core::legal_hold;
+use pqvcs_server_core::legal_hold_order::{
+    EventPrestate, HumanAuthorizationFacts, LegalHoldOrderError, PurgeStatusFacts,
+};
+use pqvcs_server_core::marker_verifier::{
+    MarkerVerifierPins, OriginalCommitmentEvidence, WitnessedPayload,
+};
+use pqvcs_server_core::object_role_closure::MarkerSignatureVerifier;
+use pqvcs_server_core::proof_preimage::NativeHasher;
+use pqvcs_server_core::rec_codec::{put_b, put_id, put_u64, Ctx, HashAlg, SignedHeader, TypedId};
+use pqvcs_server_core::redacted::{CapsuleItem, CapsuleVariant, Redacted};
+use pqvcs_server_core::redaction::{CopyRow, Redaction};
+use pqvcs_server_core::regional_status_proof::{
+    verify_regional_status_proof, RegionalProofExternalFacts, RegionalStatusAtCut,
+    RegionalStatusEvent, RegionalStatusProofError, RegionalStatusProofInput,
+    VerifiedRegionalStatusProof,
+};
+
+mod e {
+    pub fn u(v: u64) -> Vec<u8> {
+        v.to_be_bytes().to_vec()
+    }
+
+    pub fn b(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + bytes.len());
+        out.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(bytes);
+        out
+    }
+}
 
 const DOMAIN: [u8; 16] = [0x11; 16];
 const JOURNAL_LOG: [u8; 16] = [0x22; 16];
@@ -222,7 +252,7 @@ fn action_payload(header: &SignedHeader, original: &TypedId) -> Vec<u8> {
         device_or_workload: b"device".to_vec(),
         delegation: Vec::new(),
         run: Vec::new(),
-        scope: crate::action_v2::Scope {
+        scope: Scope {
             repo_id: REPO,
             paths: Vec::new(),
         },
@@ -409,7 +439,7 @@ fn legal_hold_payload(
     hold_id: [u8; 16],
     target_cut: u64,
 ) -> Vec<u8> {
-    let mut out = crate::legal_hold::TAG.to_vec();
+    let mut out = legal_hold::TAG.to_vec();
     header.encode(&mut out).unwrap();
     ctx().encode(&mut out).unwrap();
     put_u64(&mut out, 1);
