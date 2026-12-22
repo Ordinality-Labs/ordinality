@@ -690,7 +690,7 @@ name = "pqvcs-cli"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "fault-injection", "hosted-client", "mldsa-context", "test-utils"]
+features = ["default", "fault-injection", "hosted-client", "mldsa-context"]
 
 [[package]]
 name = "pqvcs-dev-feature-unify"
@@ -746,7 +746,7 @@ name = "pqvcs-kernel"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "mldsa-context", "test-utils"]
+features = ["default", "mldsa-context"]
 
 [[package]]
 name = "pqvcs-keystore"
