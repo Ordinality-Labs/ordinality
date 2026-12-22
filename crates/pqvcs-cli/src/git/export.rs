@@ -311,11 +311,10 @@ impl Exporter<'_> {
         let (body, boundary_parents) = if let Some(old) = old {
             self.rebuild_body(old, &tree, &change.parents, &parents)?
         } else {
-            let key = self
-                .idx
-                .creator(revision)
-                .map_or_else(|| self.signer.key().key_id(), |op| op.signer);
+            let creator = self.idx.creator(revision);
+            let key = creator.map_or_else(|| self.signer.key().key_id(), |op| op.signer);
             let (name, email) = identity(self.objects.cfg, key);
+            let emit = self.objects.repo.config().git_provenance_trailers;
             let body = commit_body(&NewCommit {
                 tree,
                 parents,
@@ -324,6 +323,8 @@ impl Exporter<'_> {
                 time_ms: change.time,
                 change_id: change.id,
                 message: change.description,
+                ord_signer: emit.then_some(key),
+                ord_agent_run: creator.filter(|_| emit).and_then(|op| op.run.clone()),
             })?;
             (body, Vec::new())
         };

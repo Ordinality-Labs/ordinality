@@ -33,6 +33,7 @@ use pqvcs_cli::commands::init::{self, InitArgs};
 use pqvcs_cli::commands::log::{self, LogArgs};
 use pqvcs_cli::commands::merge::{self, MergeArgs};
 use pqvcs_cli::commands::proof_show::{self, ProofCommand};
+use pqvcs_cli::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
 use pqvcs_cli::commands::rebase::{self, RebaseArgs};
 use pqvcs_cli::commands::rehearse::{self, RehearseCommand};
 use pqvcs_cli::commands::resolve::{self, ResolveArgs};
@@ -122,6 +123,8 @@ enum Command {
     Who(WhoArgs),
     /// Check the whole repository offline.
     Verify(VerifyArgs),
+    /// Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline).
+    Provenance(ProvenanceArgs),
     /// Pack loose objects into compressed packfiles and clean up stale files.
     Gc(GcArgs),
     /// Inspect or update repository configuration in `.sor/config`.
@@ -266,6 +269,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Log(a) => log::log(a, &ctx),
         Command::Who(a) => who::who(a, &ctx),
         Command::Verify(a) => verify::verify(a, &ctx),
+        Command::Provenance(a) => provenance::provenance(a, &ctx),
         Command::Gc(a) => gc::gc(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
@@ -284,6 +288,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
+        Command::Provenance(args) if args.format == ProvenanceFormat::Json => Some("provenance"),
         Command::Gc(args) if args.json => Some("gc"),
         Command::Config(command) => match command {
             ConfigCommand::List(args) if args.json => Some("config list"),
