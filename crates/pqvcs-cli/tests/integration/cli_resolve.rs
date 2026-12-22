@@ -1921,10 +1921,11 @@ fn mark_resolved_non_unix_preserves_executable_and_symlink_and_refuses_mixed() {
         .unwrap();
         let tree_id = store.put(&tree.encode().unwrap()).unwrap();
         let view = View::decode(&store.get(idx.current_view().unwrap()).unwrap()).unwrap();
+        let wc = view.default_working_copy().unwrap().clone();
         let change = Change {
             id: ChangeId::random().unwrap(),
-            parents: vec![view.working_copy.clone()],
-            predecessors: vec![view.working_copy.clone()],
+            parents: vec![wc.clone()],
+            predecessors: vec![wc],
             tree: tree_id,
             description: vec![],
             time: SystemClock.now(),
@@ -2002,10 +2003,11 @@ fn mark_resolved_non_unix_preserves_executable_and_symlink_and_refuses_mixed() {
         .unwrap();
         let tree_id = store.put(&tree.encode().unwrap()).unwrap();
         let view = View::decode(&store.get(idx.current_view().unwrap()).unwrap()).unwrap();
+        let wc = view.default_working_copy().unwrap().clone();
         let change = Change {
             id: ChangeId::random().unwrap(),
-            parents: vec![view.working_copy.clone()],
-            predecessors: vec![view.working_copy.clone()],
+            parents: vec![wc.clone()],
+            predecessors: vec![wc],
             tree: tree_id,
             description: vec![],
             time: SystemClock.now(),
