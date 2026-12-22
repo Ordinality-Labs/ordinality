@@ -5,7 +5,7 @@
 use std::fs;
 use std::process::Output;
 
-use crate::cli_git_colocate::{git_ok, ok, ord_command};
+use crate::common::git::{git_ok, ok, ord_command};
 use crate::common::OrdHarness;
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
