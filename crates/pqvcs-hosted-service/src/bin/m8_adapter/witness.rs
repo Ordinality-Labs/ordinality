@@ -17,28 +17,30 @@ use pqvcs_hosted_service::operators::{
 use pqvcs_kernel::crypto::{
     verify_signature, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
 };
-use pqvcs_server_core::checkpoint_v2::{CheckpointKind, CheckpointPin};
-use pqvcs_server_core::config::ProfileSet;
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::identity_replay::KeyIdDerivation;
-use pqvcs_server_core::note_time::NoteSignatureVerifier;
-use pqvcs_server_core::proof_preimage::NativeHasher;
-use pqvcs_server_core::publication_pair::PublicationPins;
-use pqvcs_server_core::rec_codec::{put_b, put_u64, Ctx, HashAlg, Reader, SignedHeader, TypedId};
-use pqvcs_server_core::roster_transition::{
+use pqvcs_server_foundation::config::ProfileSet;
+use pqvcs_server_foundation::rec_codec::{
+    put_b, put_u64, Ctx, HashAlg, Reader, SignedHeader, TypedId,
+};
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_identity::checkpoint_v2::{CheckpointKind, CheckpointPin};
+use pqvcs_server_identity::identity_replay::KeyIdDerivation;
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_ops::strict_witness::StrictWitnessV1;
+use pqvcs_server_proofs::note_time::NoteSignatureVerifier;
+use pqvcs_server_proofs::proof_preimage::NativeHasher;
+use pqvcs_server_proofs::publication_pair::PublicationHead;
+use pqvcs_server_proofs::publication_pair::PublicationPins;
+use pqvcs_server_proofs::strict_heads::StrictWitnessSignatureVerifier;
+use pqvcs_server_proofs::witness_quorum::WitnessQuorumVerifiers;
+use pqvcs_server_proofs::witness_quorum_v2::{
+    WitnessQuorumV2Outcome, WitnessQuorumV2Paths, WitnessQuorumV2Pins,
+};
+use pqvcs_wire::roster_transition::{
     PolicyCommitFacts, PriorAuthorityFacts, RosterEpochScope, RosterPolicyPin, RosterScopePins,
     RosterTransition, RosterTransitionCut, RosterTransitionVerifier, VerifiedRosterEpoch,
 };
-use pqvcs_server_core::signer_roster::{Operator, Roster};
-use pqvcs_server_core::storage::StoragePath;
-use pqvcs_server_core::strict_heads::StrictWitnessSignatureVerifier;
-use pqvcs_server_core::strict_witness::StrictWitnessV1;
-use pqvcs_server_core::time::TimeIntervalMs;
-use pqvcs_server_core::witness_quorum::WitnessQuorumVerifiers;
-use pqvcs_server_core::witness_quorum_v2::{
-    WitnessQuorumV2Outcome, WitnessQuorumV2Paths, WitnessQuorumV2Pins,
-};
-use pqvcs_server_core::PublicationHead;
+use pqvcs_wire::signer_roster::{Operator, Roster};
 use serde_json::{json, Value};
 
 use super::common::{
@@ -659,7 +661,7 @@ impl QuorumFixture {
         let mut out = Vec::from(b"pqvcs/checkpoint/v2\0".as_slice());
         let _ = put_b(&mut out, b"pqvcs-profile-strict-v1");
         let _ = put_b(&mut out, b"ML-DSA-87");
-        let _ = pqvcs_server_core::rec_codec::put_n(&mut out, 1);
+        let _ = pqvcs_server_foundation::rec_codec::put_n(&mut out, 1);
         let _ = put_b(&mut out, &[7; 48]);
         let _ = put_b(&mut out, &WIT_DOMAIN);
         let _ = put_b(&mut out, &log);
@@ -808,23 +810,23 @@ impl QuorumFixture {
                     let mut stmt = Vec::from(b"pqvcs/strict-witness/v1\0".as_slice());
                     let _ = put_b(&mut stmt, b"pqvcs-profile-strict-v1");
                     let _ = put_b(&mut stmt, b"ML-DSA-87");
-                    let _ = pqvcs_server_core::rec_codec::put_n(&mut stmt, 1);
+                    let _ = pqvcs_server_foundation::rec_codec::put_n(&mut stmt, 1);
                     let _ = put_b(&mut stmt, s_key.key_id().as_bytes());
                     let _ = put_b(&mut stmt, &self.op_ids[idx]);
-                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, roster_epoch);
+                    pqvcs_server_foundation::rec_codec::put_u64(&mut stmt, roster_epoch);
                     let _ = put_b(&mut stmt, &WIT_DOMAIN);
                     let _ = put_b(&mut stmt, &log_id);
-                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, kind);
-                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, cp_size);
+                    pqvcs_server_foundation::rec_codec::put_u64(&mut stmt, kind);
+                    pqvcs_server_foundation::rec_codec::put_u64(&mut stmt, cp_size);
                     let _ = put_b(&mut stmt, b"sha384");
                     let _ = put_b(&mut stmt, &cp_root);
-                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, eff_cut_size);
+                    pqvcs_server_foundation::rec_codec::put_u64(&mut stmt, eff_cut_size);
                     let _ = put_b(&mut stmt, b"sha384");
                     let _ = put_b(&mut stmt, &[cut_fill; 48]);
                     let _ = put_b(&mut stmt, b"sha384");
                     let _ = put_b(&mut stmt, &payload_id.digest);
                     let _ = put_b(&mut stmt, WIT_ORIGIN);
-                    pqvcs_server_core::rec_codec::put_u64(&mut stmt, pub_pos);
+                    pqvcs_server_foundation::rec_codec::put_u64(&mut stmt, pub_pos);
                     let _ = put_b(&mut stmt, &sha384(&note_text));
 
                     let s_sig = s_key
@@ -881,7 +883,7 @@ impl QuorumFixture {
             .map_err(|_| "ERR_M8_ADAPTER_CASE: next roster encode failed".to_owned())?;
         let transition = RosterTransition {
             header: SignedHeader {
-                profile: pqvcs_server_core::Profile::Strict,
+                profile: pqvcs_server_foundation::config::Profile::Strict,
                 algorithm: b"ML-DSA-87".to_vec(),
                 key_ids: vec![self.policy_signer_id],
                 profile_offset: 0,
@@ -2046,7 +2048,7 @@ mod tests {
     fn witness_status_decode_validates_tag_and_fields() {
         let mut payload = Vec::from(WITNESS_STATUS_TAG);
         let _ = put_b(&mut payload, &[0x11; 16]);
-        pqvcs_server_core::rec_codec::put_u64(&mut payload, 1);
+        pqvcs_server_foundation::rec_codec::put_u64(&mut payload, 1);
         let _ = put_b(&mut payload, b"WITNESS-OP-01");
         let _ = put_b(&mut payload, b"custody-01");
         let _ = put_b(&mut payload, b"fd-01");
