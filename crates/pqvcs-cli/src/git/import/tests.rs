@@ -1047,3 +1047,10 @@ fn fallback_on_loose_annotated_tag_scans_loose_refs_only_once() {
         "synced has_pending_import must not scan loose refs twice on fallback"
     );
 }
+
+fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
+    match fast_files_state_with_mapping(repo, format, None) {
+        FastFilesRead::State(state) => Some(state),
+        FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
+    }
+}
