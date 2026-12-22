@@ -46,7 +46,7 @@ pub const MARKER: &str = "export-pending";
 #[path = "sync_retry.rs"]
 mod retry;
 use retry::wait_for_index_retry;
-#[cfg(any(debug_assertions, feature = "test-utils"))]
+#[cfg(debug_assertions)]
 pub use retry::INDEX_RETRY_DELAY_ENV;
 #[cfg(test)]
 use retry::{index_retry_delay_ms, INDEX_RETRY_WAIT_HOOK};
@@ -561,6 +561,15 @@ fn apply_refs_and_head(
     head: Option<HeadUpdate>,
 ) -> Result<(), ApplyRefsError> {
     fault::hit(fault::Point::BeforeRefsTransaction).map_err(ApplyRefsError::Cli)?;
+    if !fault::split_refs_and_head()
+        && !updates.is_empty()
+        && head.is_some()
+        && refs::can_unify_transaction(git, updates, head.as_ref())
+    {
+        refs::transaction(cfg, git, updates, head.as_ref(), "export")
+            .map_err(ApplyRefsError::Refs)?;
+        return Ok(());
+    }
     refs::transaction(cfg, git, updates, None, "export").map_err(ApplyRefsError::Refs)?;
     fault::hit(fault::Point::RefsWritten).map_err(ApplyRefsError::Cli)?;
     if let Some(head) = head {
@@ -784,9 +793,15 @@ fn note_index_pending(
     Ok(())
 }
 
-struct IndexUpdateOutcome {
-    pending: bool,
-    verified_state: Option<GitState>,
+fn head_matches_plan(
+    git: &Git,
+    cfg: &GitConfig,
+    planned_head: &HeadState,
+    new_commit: Option<&GitId>,
+) -> Result<bool, CliError> {
+    let (current_head, current_commit) = refs::read_head_and_commit(git.git_dir(), cfg, git)?;
+    Ok(current_commit.as_ref() == new_commit
+        && (new_commit.is_some() || current_head == *planned_head))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -800,7 +815,7 @@ fn perform_index_update(
     mapping: &Mapping,
     planned: &GitSyncRecord,
     marker: &mut Marker,
-) -> Result<IndexUpdateOutcome, CliError> {
+) -> Result<bool, CliError> {
     const MAX_CHANGED_RETRIES: usize = 5;
 
     let planned_refs = sync_ref_map(planned);
@@ -809,23 +824,20 @@ fn perform_index_update(
     let reset_was_pending = matches!(stage, Some(PendingStage::Capture | PendingStage::Reset));
     let head_changed = old_commit != new_commit.as_ref();
 
-    let state_matches_head = |state: &GitState| -> bool {
-        let current_commit = head_commit(&state.head, &state.refs);
-        current_commit == new_commit && (new_commit.is_some() || state.head == planned.head)
+    let head_still_matches = || -> Result<bool, CliError> {
+        head_matches_plan(git, cfg, &planned.head, new_commit.as_ref())
     };
-    // An empty reset applies only to the unborn branch the plan targets.
-    let mut last_state = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
-    let can_reset = state_matches_head(&last_state);
-    let mut concurrent_change = !can_reset;
     let target = new_commit
         .clone()
         .map_or(ResetTarget::Empty, ResetTarget::Commit);
     let mut session = index::IndexSession::new();
 
-    if (head_changed || reset_was_pending) && can_reset {
+    if (head_changed || reset_was_pending)
+        && stage != Some(PendingStage::Mark)
+        && head_still_matches()?
+    {
         let allow_recorded = !index::replacement_refs_may_apply(git, cfg);
         let mut cat_file: Option<CatFile> = None;
-
         if stage == Some(PendingStage::Reset) {
             let pending = marker
                 .index
@@ -857,18 +869,13 @@ fn perform_index_update(
             drop(cat_file);
             let mut waits = index::INDEX_LOCK_BACKOFF_MS.iter();
             let mut changed_retries = 0usize;
-            let mut first_iteration = true;
+            let mut first_attempt = true;
             loop {
-                if !first_iteration {
-                    last_state =
-                        refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
-                    if !state_matches_head(&last_state) {
-                        concurrent_change = true;
-                        marker.index = None;
-                        break;
-                    }
+                if !first_attempt && !head_still_matches()? {
+                    marker.index = None;
+                    break;
                 }
-                first_iteration = false;
+                first_attempt = false;
                 let captured = match index::capture_staged_once_in_session(
                     &mut session,
                     git,
@@ -888,7 +895,6 @@ fn perform_index_update(
                     }
                     CaptureOutcome::Pending => match waits.next() {
                         Some(&ms) => {
-                            concurrent_change = true;
                             session.invalidate_in_progress();
                             wait_for_index_retry(ms);
                             continue;
@@ -902,26 +908,18 @@ fn perform_index_update(
                                 reset.sparse,
                                 checked,
                             )?;
-                            return Ok(IndexUpdateOutcome {
-                                pending: true,
-                                verified_state: None,
-                            });
+                            return Ok(true);
                         }
                     },
                     CaptureOutcome::InProgress(operation) => {
                         print_warning(&format!(
                             "left the Git index unchanged while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
                         ));
-                        return Ok(IndexUpdateOutcome {
-                            pending: true,
-                            verified_state: None,
-                        });
+                        return Ok(true);
                     }
                 };
                 fault::hit(fault::Point::IndexCaptured)?;
-                last_state = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
-                if !state_matches_head(&last_state) {
-                    concurrent_change = true;
+                if !head_still_matches()? {
                     marker.index = None;
                     break;
                 }
@@ -939,7 +937,6 @@ fn perform_index_update(
                         break;
                     }
                     ResetOutcome::Changed(next_pending) => {
-                        concurrent_change = true;
                         reset = next_pending;
                         if changed_retries < MAX_CHANGED_RETRIES {
                             changed_retries = changed_retries.saturating_add(1);
@@ -960,15 +957,11 @@ fn perform_index_update(
                                     reset.sparse,
                                     Some(captured.staged),
                                 )?;
-                                return Ok(IndexUpdateOutcome {
-                                    pending: true,
-                                    verified_state: None,
-                                });
+                                return Ok(true);
                             }
                         }
                     }
                     ResetOutcome::Pending(next_pending) => {
-                        concurrent_change = true;
                         reset = next_pending;
                         match waits.next() {
                             Some(&ms) => {
@@ -985,10 +978,7 @@ fn perform_index_update(
                                     reset.sparse,
                                     Some(captured.staged),
                                 )?;
-                                return Ok(IndexUpdateOutcome {
-                                    pending: true,
-                                    verified_state: None,
-                                });
+                                return Ok(true);
                             }
                         }
                     }
@@ -996,14 +986,11 @@ fn perform_index_update(
                         print_warning(&format!(
                             "left the Git index unchanged while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
                         ));
-                        return Ok(IndexUpdateOutcome {
-                            pending: true,
-                            verified_state: None,
-                        });
+                        return Ok(true);
                     }
                 }
             }
-        } else if stage != Some(PendingStage::Mark) {
+        } else {
             let mut checked_tree = match old_commit {
                 Some(commit) => resolve_commit_tree(
                     repo,
@@ -1036,18 +1023,13 @@ fn perform_index_update(
             let mut last_staged: Option<GitId> = None;
             let mut waits = index::INDEX_LOCK_BACKOFF_MS.iter();
             let mut changed_retries = 0usize;
-            let mut first_iteration = true;
+            let mut first_attempt = true;
             loop {
-                if !first_iteration {
-                    last_state =
-                        refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
-                    if !state_matches_head(&last_state) {
-                        concurrent_change = true;
-                        marker.index = None;
-                        break;
-                    }
+                if !first_attempt && !head_still_matches()? {
+                    marker.index = None;
+                    break;
                 }
-                first_iteration = false;
+                first_attempt = false;
                 let captured = match index::capture_staged_once_in_session(
                     &mut session,
                     git,
@@ -1062,7 +1044,6 @@ fn perform_index_update(
                     }
                     CaptureOutcome::Pending => match waits.next() {
                         Some(&ms) => {
-                            concurrent_change = true;
                             session.invalidate_in_progress();
                             wait_for_index_retry(ms);
                             continue;
@@ -1087,10 +1068,7 @@ fn perform_index_update(
                                     None,
                                 )?;
                             }
-                            return Ok(IndexUpdateOutcome {
-                                pending: true,
-                                verified_state: None,
-                            });
+                            return Ok(true);
                         }
                     },
                     CaptureOutcome::InProgress(operation) => {
@@ -1103,16 +1081,11 @@ fn perform_index_update(
                             sparse: Vec::new(),
                             staged: marker.index.take().and_then(|pending| pending.staged),
                         });
-                        return Ok(IndexUpdateOutcome {
-                            pending: true,
-                            verified_state: None,
-                        });
+                        return Ok(true);
                     }
                 };
                 fault::hit(fault::Point::IndexCaptured)?;
-                last_state = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
-                if !state_matches_head(&last_state) {
-                    concurrent_change = true;
+                if !head_still_matches()? {
                     marker.index = None;
                     break;
                 }
@@ -1144,7 +1117,6 @@ fn perform_index_update(
                         break;
                     }
                     ResetOutcome::Changed(pending) => {
-                        concurrent_change = true;
                         last_staged = Some(captured.staged);
                         if changed_retries < MAX_CHANGED_RETRIES {
                             changed_retries = changed_retries.saturating_add(1);
@@ -1167,15 +1139,11 @@ fn perform_index_update(
                                     pending.sparse,
                                     last_staged,
                                 )?;
-                                return Ok(IndexUpdateOutcome {
-                                    pending: true,
-                                    verified_state: None,
-                                });
+                                return Ok(true);
                             }
                         }
                     }
                     ResetOutcome::Pending(pending) => {
-                        concurrent_change = true;
                         last_staged = Some(captured.staged);
                         match waits.next() {
                             Some(&ms) => {
@@ -1193,10 +1161,7 @@ fn perform_index_update(
                                     pending.sparse,
                                     last_staged,
                                 )?;
-                                return Ok(IndexUpdateOutcome {
-                                    pending: true,
-                                    verified_state: None,
-                                });
+                                return Ok(true);
                             }
                         }
                     }
@@ -1210,10 +1175,7 @@ fn perform_index_update(
                             sparse: Vec::new(),
                             staged: Some(captured.staged),
                         });
-                        return Ok(IndexUpdateOutcome {
-                            pending: true,
-                            verified_state: None,
-                        });
+                        return Ok(true);
                     }
                 }
             }
@@ -1232,28 +1194,18 @@ fn perform_index_update(
             MarkOutcome::Applied => {}
             MarkOutcome::Pending => {
                 note_index_pending(repo, marker, PendingStage::Mark, None, Vec::new(), None)?;
-                return Ok(IndexUpdateOutcome {
-                    pending: true,
-                    verified_state: None,
-                });
+                return Ok(true);
             }
             MarkOutcome::InProgress(operation) => {
                 print_warning(&format!(
                     "left Git skip-worktree marks unchanged while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
                 ));
-                return Ok(IndexUpdateOutcome {
-                    pending: false,
-                    verified_state: None,
-                });
+                return Ok(false);
             }
         }
     }
     fault::hit(fault::Point::IndexDone)?;
-    Ok(IndexUpdateOutcome {
-        pending: false,
-        verified_state: (!concurrent_change && state_matches_head(&last_state))
-            .then_some(last_state),
-    })
+    Ok(false)
 }
 
 #[derive(Debug, Default)]
@@ -1628,6 +1580,7 @@ fn export_once(
     signer: &Signer,
     mapping: &Mapping,
     expected: Option<&GitState>,
+    observed: Option<GitState>,
     carried_deletions: &BTreeSet<Vec<u8>>,
 ) -> Result<AttemptOutcome, AttemptError> {
     super::colocate::validate_dot_git(repo.root())?;
@@ -1643,7 +1596,10 @@ fn export_once(
         }
         Err(error) => return Err(error.into()),
     };
-    let report = super::export::export_with_config(repo, idx, signer, mapping, &git, &cfg)?;
+    let interrupted_export = marker_exists(repo);
+    let initial_state = if interrupted_export { None } else { observed };
+    let report =
+        super::export::export_with_config(repo, idx, signer, mapping, &git, &cfg, initial_state)?;
     for warning in &report.warnings {
         print_warning(warning);
     }
@@ -1656,7 +1612,6 @@ fn export_once(
     let mut updates = copy_updates(&report.updates);
     apply_carried_deletions(repo, idx, &report, &mut updates, carried_deletions)?;
     let (updates, mut deferred_for_operation) = filter_updates(updates, operation, attached);
-    let interrupted_export = marker_exists(repo);
     let stale_observation = !interrupted_export
         && match expected {
             Some(expected) => !same_git_state(&report.observed, expected),
@@ -1791,7 +1746,7 @@ fn export_once(
         return Err(AttemptError::Cli(error.into_cli()));
     }
 
-    let index_outcome = perform_index_update(
+    let pending = perform_index_update(
         repo,
         idx,
         signer,
@@ -1802,11 +1757,7 @@ fn export_once(
         &planned,
         &mut marker,
     )?;
-    let pending = index_outcome.pending;
-    let actual_state = match index_outcome.verified_state {
-        Some(state) => state,
-        None => refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?,
-    };
+    let actual_state = refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?;
     let interference = planned_interference(&planned, &actual_state);
     let exported = record_export_operation(
         repo,
@@ -1845,6 +1796,16 @@ pub fn export(
     signer: &Signer,
     mapping: &Mapping,
 ) -> Result<ExportSummary, CliError> {
+    export_with_observed(repo, idx, signer, mapping, None)
+}
+
+pub(crate) fn export_with_observed(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    mapping: &Mapping,
+    observed: Option<GitState>,
+) -> Result<ExportSummary, CliError> {
     if idx.take_git_recovery_interference() {
         return Ok(ExportSummary::default());
     }
@@ -1855,6 +1816,7 @@ pub fn export(
         signer,
         mapping,
         expected.as_ref(),
+        observed,
         &BTreeSet::new(),
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
@@ -1921,9 +1883,11 @@ fn reimport_and_export(
         .as_ref()
         .map(|state| sync_for_state(format, state))
         .transpose()?;
+    let mut observed_for_retry = None;
     if let Some((observed, import_summary)) =
         super::import::import_transient(repo, idx, signer, baseline.as_ref(), publish.as_ref())?
     {
+        observed_for_retry = Some(copy_state(&observed));
         expected = Some(observed);
         reimported.extend(import_summary);
     }
@@ -1934,6 +1898,7 @@ fn reimport_and_export(
         signer,
         &mapping,
         expected.as_ref(),
+        observed_for_retry,
         &carried_deletions,
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
@@ -2304,7 +2269,7 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
             .as_ref()
             .and_then(|sync| head_commit(&sync.head, &sync_ref_map(sync)))
     };
-    let index_outcome = perform_index_update(
+    let pending = perform_index_update(
         repo,
         idx,
         signer,
@@ -2315,13 +2280,9 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
         &planned,
         &mut marker,
     )?;
-    let pending = index_outcome.pending;
 
     if !recorded {
-        let actual_state = match index_outcome.verified_state {
-            Some(state) => state,
-            None => refs::read_state(git.git_dir(), &cfg, &git)?,
-        };
+        let actual_state = refs::read_state(git.git_dir(), &cfg, &git)?;
         marker.exported = Some(record_export_operation(
             repo,
             idx,

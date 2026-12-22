@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
-use pqvcs_kernel::history::{ConflictOrigin, ConflictSide};
+use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide};
 
 use crate::wc::state::WcRecord;
 
@@ -52,10 +52,12 @@ fn apply_disk_state_non_unix_preserves_executable_for_file_conflict() {
     let (dir, repo) = temp_repo("file-exec");
     let id_a = store_bytes(&repo, b"#!/bin/sh\necho a\n");
     let id_b = store_bytes(&repo, b"#!/bin/sh\necho b\n");
-    let conflict = Conflict {
-        base: side(EntryKind::Executable, id_a.clone()),
-        current: side(EntryKind::Executable, id_a),
-        other: side(EntryKind::File, id_b),
+    let conflict = MultiConflict {
+        bases: vec![side(EntryKind::Executable, id_a.clone())],
+        adds: vec![
+            side(EntryKind::Executable, id_a),
+            side(EntryKind::File, id_b),
+        ],
         origin: ConflictOrigin::Merge,
     };
 
@@ -112,10 +114,12 @@ fn apply_disk_state_non_unix_preserves_executable_in_dir_conflict() {
     );
     let other_tree = build_tree(repo.store(), &other_entries).unwrap();
 
-    let conflict = Conflict {
-        base: empty_side(),
-        current: side(EntryKind::Directory, cur_tree),
-        other: side(EntryKind::Directory, other_tree),
+    let conflict = MultiConflict {
+        bases: vec![empty_side()],
+        adds: vec![
+            side(EntryKind::Directory, cur_tree),
+            side(EntryKind::Directory, other_tree),
+        ],
         origin: ConflictOrigin::Merge,
     };
 
@@ -166,10 +170,12 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
     let target_b = store_bytes(&repo, b"target-b");
 
     // 1. Symlink-only conflict resolves plain file as EntryKind::Symlink.
-    let symlink_conflict = Conflict {
-        base: empty_side(),
-        current: side(EntryKind::Symlink, target_a.clone()),
-        other: side(EntryKind::Symlink, target_b.clone()),
+    let symlink_conflict = MultiConflict {
+        bases: vec![empty_side()],
+        adds: vec![
+            side(EntryKind::Symlink, target_a.clone()),
+            side(EntryKind::Symlink, target_b.clone()),
+        ],
         origin: ConflictOrigin::Merge,
     };
     fs::write(repo.root().join("link"), b"target-merged").unwrap();
@@ -201,10 +207,9 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
             mtime_ns: 0,
         },
     );
-    let empty_conflict = Conflict {
-        base: empty_side(),
-        current: empty_side(),
-        other: empty_side(),
+    let empty_conflict = MultiConflict {
+        bases: vec![empty_side()],
+        adds: vec![empty_side(), empty_side()],
         origin: ConflictOrigin::Merge,
     };
     fs::write(repo.root().join("link-from-state"), b"target-a").unwrap();
@@ -224,10 +229,12 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
     );
 
     // 3. Mixed symlink-vs-file conflict returns an actionable error.
-    let mixed_conflict = Conflict {
-        base: empty_side(),
-        current: side(EntryKind::Symlink, target_a),
-        other: side(EntryKind::File, target_b),
+    let mixed_conflict = MultiConflict {
+        bases: vec![empty_side()],
+        adds: vec![
+            side(EntryKind::Symlink, target_a),
+            side(EntryKind::File, target_b),
+        ],
         origin: ConflictOrigin::Merge,
     };
     fs::write(repo.root().join("mixed"), b"plain contents").unwrap();

@@ -10,7 +10,7 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Conflict, EntryKind, Tree, View};
+use pqvcs_kernel::history::{EntryKind, MultiConflict, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
@@ -179,24 +179,36 @@ fn render_status(
     if !conflicts.is_empty() {
         line(&mut out, "conflicts:");
         for (path, entry) in conflicts {
-            let conflict =
-                Conflict::decode(&repo.store().get(&entry.target)?).map_err(KernelError::from)?;
-            let summary = conflict::summarize(repo.store(), &conflict)?;
-            let (cur_label, base_label, oth_label) = conflict::side_labels(summary.origin);
+            let conflict = MultiConflict::decode_any(&repo.store().get(&entry.target)?)
+                .map_err(KernelError::from)?;
+            let summary = conflict::summarize_multi(repo.store(), &conflict)?;
             let kind_desc = match conflict::origin_label(summary.origin) {
                 Some(origin) => format!("{}, {origin}", summary.kind.as_str()),
                 None => summary.kind.as_str().to_owned(),
             };
-            line(
-                &mut out,
-                &format!(
-                    "  {} ({kind_desc}; {cur_label}: {}, {base_label}: {}, {oth_label}: {})",
-                    escape(path),
-                    summary.current.kind_name,
-                    summary.after.kind_name,
-                    summary.before.kind_name,
-                ),
-            );
+            if summary.is_multi_sided() {
+                line(
+                    &mut out,
+                    &format!(
+                        "  {} ({kind_desc}; {} sides, {} bases)",
+                        escape(path),
+                        summary.adds.len(),
+                        summary.bases.len(),
+                    ),
+                );
+            } else {
+                let (cur_label, base_label, oth_label) = conflict::side_labels(summary.origin);
+                line(
+                    &mut out,
+                    &format!(
+                        "  {} ({kind_desc}; {cur_label}: {}, {base_label}: {}, {oth_label}: {})",
+                        escape(path),
+                        summary.current.kind_name,
+                        summary.after.kind_name,
+                        summary.before.kind_name,
+                    ),
+                );
+            }
         }
         line(
             &mut out,
