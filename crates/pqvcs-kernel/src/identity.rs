@@ -289,11 +289,46 @@ impl KeyStateModel {
 
         Ok(())
     }
+}
 
+/// O(1) rollback record for a single [`KeyStateModel::commit_with_undo`] call.
+#[derive(Debug)]
+pub(crate) struct KeyStateUndo {
+    prev_last_index: Option<u64>,
+    kind: KeyStateUndoKind,
+}
+
+#[derive(Debug)]
+enum KeyStateUndoKind {
+    AddedKey {
+        subject: KeyId,
+        added_account: Option<Vec<u8>>,
+        added_components: [Option<KeyId>; 2],
+        retired: Option<(KeyId, Option<u64>)>,
+    },
+    Expiry {
+        subject: KeyId,
+        prev_expired: Option<u64>,
+    },
+    Revocation {
+        subject: KeyId,
+        prev_revoked: Option<u64>,
+        prev_compromise: Option<u64>,
+    },
+}
+
+impl KeyStateModel {
     /// Applies a record that [`authorize`](Self::authorize) accepted with the
     /// same `index` and `rec`, against the model as it is now. The action log
     /// uses this to change the model only after the entry is persisted.
     pub(crate) fn commit(&mut self, index: u64, rec: &IdentityRecord) {
+        let _ = self.commit_with_undo(index, rec);
+    }
+
+    /// Applies `rec` at `index` and returns an O(1) [`KeyStateUndo`] record
+    /// that restores the exact prior state if passed to [`rollback`](Self::rollback).
+    pub(crate) fn commit_with_undo(&mut self, index: u64, rec: &IdentityRecord) -> KeyStateUndo {
+        let prev_last_index = self.last_index;
         let add = |keys: &mut BTreeMap<KeyId, KeyEntry>, public_key: &PublicKey| {
             keys.insert(
                 rec.subject,
@@ -307,42 +342,131 @@ impl KeyStateModel {
                 },
             );
         };
-        match &rec.change {
+        let mut added_components = [None; 2];
+        if let Some(pk) = rec.change.public_key() {
+            for (slot, (_, id)) in added_components.iter_mut().zip(pk.component_key_ids()) {
+                if self.components.insert(id) {
+                    *slot = Some(id);
+                }
+            }
+        }
+        let kind = match &rec.change {
             IdentityChange::FirstDeviceEnrollment { public_key }
             | IdentityChange::DeviceAddition { public_key } => {
                 add(&mut self.keys, public_key);
-                self.accounts.insert(rec.account.clone());
+                let added_account = if self.accounts.insert(rec.account.clone()) {
+                    Some(rec.account.clone())
+                } else {
+                    None
+                };
+                KeyStateUndoKind::AddedKey {
+                    subject: rec.subject,
+                    added_account,
+                    added_components,
+                    retired: None,
+                }
             }
             IdentityChange::Rotation {
                 public_key,
                 retired,
             } => {
                 add(&mut self.keys, public_key);
-                if let Some(old) = self.keys.get_mut(retired) {
+                let retired_undo = self.keys.get_mut(retired).map(|old| {
+                    let prev = old.expired;
                     old.expired = Some(index);
+                    (*retired, prev)
+                });
+                KeyStateUndoKind::AddedKey {
+                    subject: rec.subject,
+                    added_account: None,
+                    added_components,
+                    retired: retired_undo,
                 }
             }
             IdentityChange::Expiry => {
-                if let Some(k) = self.keys.get_mut(&rec.subject) {
+                let prev_expired = self.keys.get_mut(&rec.subject).and_then(|k| {
+                    let prev = k.expired;
                     k.expired = Some(index);
+                    prev
+                });
+                KeyStateUndoKind::Expiry {
+                    subject: rec.subject,
+                    prev_expired,
                 }
             }
             IdentityChange::Revocation {
                 suspected_compromise,
             } => {
-                if let Some(k) = self.keys.get_mut(&rec.subject) {
-                    k.revoked = Some(index);
-                    k.compromise = *suspected_compromise;
+                let (prev_revoked, prev_compromise) = self
+                    .keys
+                    .get_mut(&rec.subject)
+                    .map(|k| {
+                        let prev = (k.revoked, k.compromise);
+                        k.revoked = Some(index);
+                        k.compromise = *suspected_compromise;
+                        prev
+                    })
+                    .unwrap_or((None, None));
+                KeyStateUndoKind::Revocation {
+                    subject: rec.subject,
+                    prev_revoked,
+                    prev_compromise,
+                }
+            }
+        };
+        self.last_index = Some(index);
+        KeyStateUndo {
+            prev_last_index,
+            kind,
+        }
+    }
+
+    /// Reverts a tentative [`commit_with_undo`](Self::commit_with_undo) in O(1).
+    pub(crate) fn rollback(&mut self, undo: KeyStateUndo) {
+        match undo.kind {
+            KeyStateUndoKind::AddedKey {
+                subject,
+                added_account,
+                added_components,
+                retired,
+            } => {
+                self.keys.remove(&subject);
+                if let Some(account) = added_account {
+                    self.accounts.remove(&account);
+                }
+                for id in added_components.into_iter().flatten() {
+                    self.components.remove(&id);
+                }
+                if let Some((retired_id, prev_expired)) = retired {
+                    if let Some(old) = self.keys.get_mut(&retired_id) {
+                        old.expired = prev_expired;
+                    }
+                }
+            }
+            KeyStateUndoKind::Expiry {
+                subject,
+                prev_expired,
+            } => {
+                if let Some(k) = self.keys.get_mut(&subject) {
+                    k.expired = prev_expired;
+                }
+            }
+            KeyStateUndoKind::Revocation {
+                subject,
+                prev_revoked,
+                prev_compromise,
+            } => {
+                if let Some(k) = self.keys.get_mut(&subject) {
+                    k.revoked = prev_revoked;
+                    k.compromise = prev_compromise;
                 }
             }
         }
-        if let Some(pk) = rec.change.public_key() {
-            self.components
-                .extend(pk.component_key_ids().into_iter().map(|(_, id)| id));
-        }
-        self.last_index = Some(index);
+        self.last_index = undo.prev_last_index;
     }
+}
 
+impl KeyStateModel {
     /// The key's state at Identity_Position `position` (Requirement 11.9).
     /// A key both expired and revoked before `position` reports `Revoked`.
     pub fn state(&self, key: &KeyId, position: u64) -> KeyState {

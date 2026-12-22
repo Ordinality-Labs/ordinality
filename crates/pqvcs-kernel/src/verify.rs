@@ -57,16 +57,16 @@ use crate::encoding::Canonical;
 use crate::error::{DecodeError, DelegationError, KernelError, SigError};
 use crate::hash::HashAlgorithm;
 use crate::identity::{
-    delegation_covers, KeyState, KeyStateModel, RecoveryPolicy, MAX_DELEGATION_MS,
+    delegation_covers, Approval, KeyState, KeyStateModel, RecoveryPolicy, MAX_DELEGATION_MS,
 };
 use crate::log::authorize::{
-    check_header_binding, check_profile, decode_repo_entry, record_type, DecodedRepoEntry,
-    IdentityState,
+    check_header_binding, decode_identity_entry, decode_repo_entry, DecodedIdentityEntry,
+    DecodedRepoEntry, IdentityChangeToApply, IdentityState, IdentityUndo,
 };
 use crate::log::{KeyResolver, ServerEnvelope, StoredEntry};
 use crate::merkle::MerkleTree;
 use crate::record::{
-    previous_operation_hash, DelegationRecord, LocalOperationRecord, SignedRecord,
+    previous_operation_hash, DelegationRecord, LocalOperationRecord, SignedHeader, SignedRecord,
 };
 
 /// Maximum number of entries queued per parallel signature verification batch,
@@ -190,21 +190,6 @@ impl Chain {
             entry_ids: HashMap::new(),
             merkle: MerkleTree::new(alg),
         }
-    }
-
-    /// Checks 1 to 7 for the next entry; returns its envelope and Entry_ID.
-    fn check(
-        &self,
-        stored: &StoredEntry,
-        identity_log: bool,
-    ) -> Result<(ServerEnvelope, Vec<u8>), VerifyFailure> {
-        self.check_at(
-            stored,
-            identity_log,
-            self.passed,
-            &self.prev_entry_hash,
-            None,
-        )
     }
 
     /// Checks 1 to 7 for an entry at tentative position `index` with
@@ -357,6 +342,67 @@ struct PendingRepoEntry {
     own_flag: Option<FlagReason>,
     under_flagged_delegation: Option<u64>,
     verified_delegation: Option<VerifiedDelegation>,
+}
+
+/// Verification-scoped cache of parsed identity-log signing keys, keyed by
+/// `SignedHeader`. Seeded from `RecoveryPolicy::admin_keys` and populated on
+/// first use of newly enrolled, added, or rotated keys.
+struct ParsedIdentityKeyCache {
+    keys: HashMap<SignedHeader, Arc<ParsedVerifyKey>>,
+}
+
+impl ParsedIdentityKeyCache {
+    fn new(policy: &RecoveryPolicy) -> Self {
+        let keys = policy
+            .admin_keys()
+            .map(|pk| {
+                (
+                    SignedHeader::for_key(pk),
+                    Arc::new(ParsedVerifyKey::from_public_key(pk)),
+                )
+            })
+            .collect();
+        Self { keys }
+    }
+
+    fn resolve(
+        &mut self,
+        state: &IdentityState,
+        header: &SignedHeader,
+        carried: Option<&PublicKey>,
+    ) -> Result<Arc<ParsedVerifyKey>, KernelError> {
+        if let Some(pk) = carried.filter(|pk| SignedHeader::for_key(pk) == *header) {
+            if let Some(cached) = self.keys.get(header) {
+                return Ok(Arc::clone(cached));
+            }
+            let parsed = Arc::new(ParsedVerifyKey::from_public_key(pk));
+            self.keys.insert(header.clone(), Arc::clone(&parsed));
+            return Ok(parsed);
+        }
+        let pk = state
+            .key_by_header(header)
+            .ok_or(KernelError::from(SigError::KeyIdMismatch))?;
+        if let Some(cached) = self.keys.get(header) {
+            return Ok(Arc::clone(cached));
+        }
+        let parsed = Arc::new(ParsedVerifyKey::from_public_key(pk));
+        self.keys.insert(header.clone(), Arc::clone(&parsed));
+        Ok(parsed)
+    }
+}
+
+/// An identity-log entry prepared in Phase 1 and awaiting Phase 2 signature
+/// verification and Phase 3 ordered commitment.
+struct PendingIdentityEntry {
+    index: u64,
+    stored: StoredEntry,
+    entry_id: Vec<u8>,
+    verify_key: Arc<ParsedVerifyKey>,
+    signer: KeyId,
+    server_time: u64,
+    identity_position: u64,
+    post_sig_error: Option<KernelError>,
+    undo: Option<IdentityUndo>,
 }
 
 /// The flag for an entry signed by `key` with this envelope, if any.
@@ -697,43 +743,167 @@ impl Verifier {
         expected_root: Option<&[u8]>,
     ) -> (LogVerificationReport, KeyStateModel) {
         let mut state = IdentityState::new(policy.clone());
+        let mut key_cache = ParsedIdentityKeyCache::new(policy);
         let mut chain = Chain::new(self.alg);
         // (index, signer, server time, Identity_Position) of each passing entry.
         let mut signed = Vec::new();
         let mut failure = None;
-        for stored in entries {
-            let index = chain.passed;
-            let checked = chain.check(&stored, true).and_then(|(env, entry_id)| {
-                let (kind, tag) = record_type(true, &stored.payload).map_err(KernelError::from)?;
-                check_profile(&stored.payload, tag, self.profile)?;
-                let change = state.check(
-                    kind,
-                    index,
-                    &entry_id,
-                    self.profile,
-                    &stored.payload,
-                    &stored.signature,
-                    true,
-                )?;
-                Ok((env, entry_id, change))
-            });
-            match checked {
-                Ok((env, entry_id, change)) => {
-                    signed.push((
-                        index,
-                        *change.signer(),
-                        env.server_time,
-                        env.identity_position,
-                    ));
-                    state.apply(index, change);
-                    chain.accept(entry_id, &stored.envelope);
-                }
-                Err(f) => {
-                    failure = Some((index, f));
+        let mut iter = entries.into_iter();
+        let mut batch: Vec<PendingIdentityEntry> = Vec::with_capacity(VERIFY_BATCH_SIZE);
+        let mut batch_entry_ids: HashMap<Vec<u8>, u64> = HashMap::new();
+
+        loop {
+            batch.clear();
+            batch_entry_ids.clear();
+
+            let mut next_index = chain.passed;
+            let mut prev_entry_hash = chain.prev_entry_hash.clone();
+            let mut phase1_failure: Option<(u64, VerifyFailure)> = None;
+            let mut exhausted = false;
+
+            // Phase 1 (caller thread, sequential): chain checks, single-pass
+            // decode, cached key resolution, header binding, post-signature
+            // authorization, and tentative state update with O(1) undo.
+            while batch.len() < VERIFY_BATCH_SIZE {
+                let Some(stored) = iter.next() else {
+                    exhausted = true;
                     break;
+                };
+                let index = next_index;
+                let prepared = chain
+                    .check_at(
+                        &stored,
+                        true,
+                        index,
+                        &prev_entry_hash,
+                        Some(&batch_entry_ids),
+                    )
+                    .and_then(|(env, entry_id)| {
+                        let decoded = decode_identity_entry(self.profile, &stored.payload)?;
+                        match decoded {
+                            DecodedIdentityEntry::Identity { header, record } => {
+                                let verify_key = key_cache.resolve(
+                                    &state,
+                                    &header,
+                                    record.change.public_key(),
+                                )?;
+                                check_header_binding(&header, &verify_key, &stored.signature)?;
+                                let signer = verify_key.key_id();
+                                let post_sig_error = state
+                                    .authorize_identity(index, &entry_id, &record, &signer)
+                                    .err();
+                                let change = if post_sig_error.is_none() {
+                                    Some(IdentityChangeToApply::Record(record))
+                                } else {
+                                    None
+                                };
+                                Ok((env, entry_id, verify_key, signer, post_sig_error, change))
+                            }
+                            DecodedIdentityEntry::Approval { header, record } => {
+                                let verify_key = key_cache.resolve(&state, &header, None)?;
+                                check_header_binding(&header, &verify_key, &stored.signature)?;
+                                let approver = verify_key.key_id();
+                                let post_sig_error =
+                                    state.authorize_approval(index, &record, &approver).err();
+                                let change = if post_sig_error.is_none() {
+                                    Some(IdentityChangeToApply::Approval(
+                                        record.approved.clone(),
+                                        Approval { approver, record },
+                                    ))
+                                } else {
+                                    None
+                                };
+                                Ok((env, entry_id, verify_key, approver, post_sig_error, change))
+                            }
+                        }
+                    });
+
+                match prepared {
+                    Ok((env, entry_id, verify_key, signer, post_sig_error, change)) => {
+                        let stop_batch = post_sig_error.is_some();
+                        let undo = change.map(|c| state.apply_tentative(index, c));
+                        prev_entry_hash = self.alg.digest(&stored.envelope);
+                        batch_entry_ids.insert(entry_id.clone(), index);
+                        next_index = next_index.saturating_add(1);
+                        batch.push(PendingIdentityEntry {
+                            index,
+                            stored,
+                            entry_id,
+                            verify_key,
+                            signer,
+                            server_time: env.server_time,
+                            identity_position: env.identity_position,
+                            post_sig_error,
+                            undo,
+                        });
+                        if stop_batch {
+                            break;
+                        }
+                    }
+                    Err(f) => {
+                        phase1_failure = Some((index, f));
+                        break;
+                    }
                 }
             }
+
+            // Phase 2 (parallel): verify all queued signatures across available cores.
+            let sig_tasks: Vec<SigTask<'_>> = batch
+                .iter()
+                .map(|item| SigTask {
+                    key: &item.verify_key,
+                    payload: &item.stored.payload,
+                    signature: &item.stored.signature,
+                })
+                .collect();
+            let sig_results = verify_signatures_parallel(&sig_tasks);
+
+            // Phase 3 (caller thread, exact index order): roll back speculative
+            // state on signature failure, report signature errors before
+            // post-signature authorization errors, commit passing entries.
+            let mut pending = batch.drain(..);
+            for sig_res in sig_results {
+                let Some(item) = pending.next() else {
+                    break;
+                };
+                if let Err(sig_err) = sig_res {
+                    while let Some(later) = pending.next_back() {
+                        if let Some(undo) = later.undo {
+                            state.rollback(undo);
+                        }
+                    }
+                    if let Some(undo) = item.undo {
+                        state.rollback(undo);
+                    }
+                    failure = Some((item.index, VerifyFailure::Rejected(sig_err.into())));
+                    break;
+                }
+                if let Some(post_err) = item.post_sig_error {
+                    failure = Some((item.index, VerifyFailure::Rejected(post_err)));
+                    break;
+                }
+                signed.push((
+                    item.index,
+                    item.signer,
+                    item.server_time,
+                    item.identity_position,
+                ));
+                chain.accept(item.entry_id, &item.stored.envelope);
+            }
+            drop(pending);
+
+            if failure.is_some() {
+                break;
+            }
+            if let Some(f) = phase1_failure {
+                failure = Some(f);
+                break;
+            }
+            if exhausted {
+                break;
+            }
         }
+
         let flagged = signed
             .into_iter()
             .filter_map(|(index, key, time, position)| {
@@ -1887,5 +2057,470 @@ mod backend_tests {
             v.verify_local_ops(&bad_ops, device.public()),
             Err(KernelError::Signature(_))
         ));
+    }
+
+    #[test]
+    fn identity_log_error_precedence_signature_before_policy_keystate_and_later_errors() {
+        let w = world();
+        let v = verifier();
+        let enroll = items(&entries(&w.identity)).remove(0);
+
+        // Case 1: Entry 1 is an unauthorized DeviceAddition with a corrupted signature.
+        // Signature error must precede Policy error, and model must equal 0..1.
+        let laptop = key();
+        let add = signed(
+            &identity_rec(
+                b"alice",
+                &laptop,
+                IdentityChange::DeviceAddition {
+                    public_key: laptop.public().clone(),
+                },
+            ),
+            &laptop,
+        );
+        let (expected_rep, expected_model) =
+            v.verify_identity_log(chained(std::slice::from_ref(&enroll)), &w.policy, None);
+        assert!(expected_rep.passed());
+
+        let (report, model) = v.verify_identity_log(
+            chained(&[
+                enroll.clone(),
+                (add.payload.clone(), corrupt_sig(&add.signature), T0 + 1, 1),
+            ]),
+            &w.policy,
+            None,
+        );
+        assert!(matches!(
+            failure(&report),
+            (1, VerifyFailure::Rejected(KernelError::Signature(_)))
+        ));
+        assert_eq!(report.entries_checked, 1);
+        assert_eq!(model, expected_model);
+
+        // Case 2: Entry 1 is an OrgAdmin approval signed by alice (Policy error)
+        // with a corrupted signature. Signature error must precede Policy error.
+        let bad_admin_appr = signed(&approval(&[0x11; 48], ApproverRole::OrgAdmin), &w.alice);
+        let (report, model) = v.verify_identity_log(
+            chained(&[
+                enroll.clone(),
+                (
+                    bad_admin_appr.payload.clone(),
+                    corrupt_sig(&bad_admin_appr.signature),
+                    T0 + 2,
+                    1,
+                ),
+            ]),
+            &w.policy,
+            None,
+        );
+        assert!(matches!(
+            failure(&report),
+            (1, VerifyFailure::Rejected(KernelError::Signature(_)))
+        ));
+        assert_eq!(report.entries_checked, 1);
+        assert_eq!(model, expected_model);
+
+        // Case 3: Entry 1 is an AccountDevice approval signed by an admin key
+        // (KeyState::NotYetAdded error) with a corrupted signature.
+        // Signature error must precede KeyState error.
+        let bad_dev_appr = signed(
+            &approval(&[0x22; 48], ApproverRole::AccountDevice),
+            &w.admins[0],
+        );
+        let (report, model) = v.verify_identity_log(
+            chained(&[
+                enroll.clone(),
+                (
+                    bad_dev_appr.payload.clone(),
+                    corrupt_sig(&bad_dev_appr.signature),
+                    T0 + 3,
+                    1,
+                ),
+            ]),
+            &w.policy,
+            None,
+        );
+        assert!(matches!(
+            failure(&report),
+            (1, VerifyFailure::Rejected(KernelError::Signature(_)))
+        ));
+        assert_eq!(report.entries_checked, 1);
+        assert_eq!(model, expected_model);
+
+        // Case 4: Entry 1 has a bad signature AND entry 2 in the same batch has a
+        // broken PrevEntryHash. Must report Signature error at index 1.
+        let valid_add = signed(
+            &identity_rec(
+                b"alice",
+                &laptop,
+                IdentityChange::DeviceAddition {
+                    public_key: laptop.public().clone(),
+                },
+            ),
+            &w.alice,
+        );
+        let bob = key();
+        let bob_enroll = signed(
+            &identity_rec(
+                b"bob",
+                &bob,
+                IdentityChange::FirstDeviceEnrollment {
+                    public_key: bob.public().clone(),
+                },
+            ),
+            &bob,
+        );
+        let mut log_entries = chained(&[
+            enroll.clone(),
+            (
+                valid_add.payload.clone(),
+                corrupt_sig(&valid_add.signature),
+                T0 + 10,
+                1,
+            ),
+            item(&bob_enroll, T0 + 20, 2),
+        ]);
+        let mut env2 = ServerEnvelope::decode(&log_entries[2].envelope).unwrap();
+        env2.prev_entry_hash = vec![0xCC; 48];
+        log_entries[2].envelope = env2.encode().unwrap();
+        let (report, model) = v.verify_identity_log(log_entries, &w.policy, None);
+        assert!(matches!(
+            failure(&report),
+            (1, VerifyFailure::Rejected(KernelError::Signature(_)))
+        ));
+        assert_eq!(report.entries_checked, 1);
+        assert_eq!(model, expected_model);
+
+        // Case 5: Entry 1 has a bad signature AND entry 2 in the same batch has a
+        // malformed payload (DecodeError). Must report Signature error at index 1.
+        let bad_payload = (
+            b"not-a-valid-tag".to_vec(),
+            valid_add.signature.clone(),
+            T0 + 30,
+            2,
+        );
+        let (report, model) = v.verify_identity_log(
+            chained(&[
+                enroll,
+                (
+                    valid_add.payload.clone(),
+                    corrupt_sig(&valid_add.signature),
+                    T0 + 10,
+                    1,
+                ),
+                bad_payload,
+            ]),
+            &w.policy,
+            None,
+        );
+        assert!(matches!(
+            failure(&report),
+            (1, VerifyFailure::Rejected(KernelError::Signature(_)))
+        ));
+        assert_eq!(report.entries_checked, 1);
+        assert_eq!(model, expected_model);
+    }
+
+    #[test]
+    fn identity_log_mid_batch_signature_failure_rolls_back_all_mutation_kinds() {
+        let v = verifier();
+        let admins: Vec<KeyPair> = (0..2).map(|_| key()).collect();
+        let admin_pks: Vec<PublicKey> = admins.iter().map(|k| k.public().clone()).collect();
+        let policy = RecoveryPolicy::new(&admin_pks, 1, false).unwrap();
+
+        let alice1 = key();
+        let alice2 = key();
+        let alice3 = key();
+        let bob1 = key();
+        let carol1 = key();
+
+        // Build a single-batch identity log exercising every mutation kind:
+        // 0: FirstDeviceEnrollment (alice1)
+        // 1: DeviceAddition (alice2, signed by alice1)
+        // 2: Rotation (alice3 retiring alice2, signed by alice1)
+        // 3: Expiry (alice3, signed by alice1)
+        // 4: Revocation (alice1 with suspected_compromise, signed by alice1)
+        // 5: FirstDeviceEnrollment (bob1)
+        // 6: Approval (OrgAdmin approving entry 7, signed by admins[0])
+        // 7: DeviceAddition (carol1 for account carol, authorized by approval 6, signed by carol1)
+        let e0 = signed(
+            &identity_rec(
+                b"alice",
+                &alice1,
+                IdentityChange::FirstDeviceEnrollment {
+                    public_key: alice1.public().clone(),
+                },
+            ),
+            &alice1,
+        );
+        let e1 = signed(
+            &identity_rec(
+                b"alice",
+                &alice2,
+                IdentityChange::DeviceAddition {
+                    public_key: alice2.public().clone(),
+                },
+            ),
+            &alice1,
+        );
+        let e2 = signed(
+            &identity_rec(
+                b"alice",
+                &alice3,
+                IdentityChange::Rotation {
+                    public_key: alice3.public().clone(),
+                    retired: alice2.key_id(),
+                },
+            ),
+            &alice1,
+        );
+        let e3 = signed(
+            &identity_rec(b"alice", &alice3, IdentityChange::Expiry),
+            &alice1,
+        );
+        let e4 = signed(
+            &identity_rec(
+                b"alice",
+                &alice1,
+                IdentityChange::Revocation {
+                    suspected_compromise: Some(T0 + 1),
+                },
+            ),
+            &alice1,
+        );
+        let e5 = signed(
+            &identity_rec(
+                b"bob",
+                &bob1,
+                IdentityChange::FirstDeviceEnrollment {
+                    public_key: bob1.public().clone(),
+                },
+            ),
+            &bob1,
+        );
+        let e7 = signed(
+            &identity_rec(
+                b"carol",
+                &carol1,
+                IdentityChange::DeviceAddition {
+                    public_key: carol1.public().clone(),
+                },
+            ),
+            &carol1,
+        );
+        let e7_id = ALG.digest(&e7.payload);
+        let e6 = signed(&approval(&e7_id, ApproverRole::OrgAdmin), &admins[0]);
+
+        let raw = vec![
+            item(&e0, T0, 0),
+            item(&e1, T0 + 10, 1),
+            item(&e2, T0 + 20, 2),
+            item(&e3, T0 + 30, 3),
+            item(&e4, T0 + 40, 4),
+            item(&e5, T0 + 50, 5),
+            item(&e6, T0 + 60, 6),
+            item(&e7, T0 + 70, 7),
+        ];
+
+        // Sanity check: the honest log passes with its Merkle root.
+        let honest = chained(&raw);
+        let mut tree = MerkleTree::new(ALG);
+        for e in &honest {
+            tree.push(&e.envelope);
+        }
+        let root = tree.root(tree.len()).unwrap();
+        let (rep, full_model) = v.verify_identity_log(honest, &policy, Some(&root));
+        assert!(rep.passed(), "{rep:?}");
+        assert_eq!(rep.entries_checked, 8);
+        assert_eq!(full_model.state(&alice1.key_id(), 8), KeyState::Revoked);
+        assert_eq!(full_model.state(&alice2.key_id(), 8), KeyState::Expired);
+        assert_eq!(full_model.state(&alice3.key_id(), 8), KeyState::Expired);
+        assert_eq!(full_model.state(&bob1.key_id(), 8), KeyState::Valid);
+        assert_eq!(full_model.state(&carol1.key_id(), 8), KeyState::Valid);
+
+        // Corrupt the signature at every index k in 0..8 and verify exact rollback
+        // of entries k..8: returned KeyStateModel must equal the model from 0..k,
+        // entries_checked == k, and flagged entries must match the 0..k prefix.
+        for k in 0..raw.len() {
+            let (prefix_rep, prefix_model) =
+                v.verify_identity_log(chained(&raw[..k]), &policy, None);
+            assert!(prefix_rep.passed(), "prefix {k} failed: {prefix_rep:?}");
+
+            let mut corrupted = raw.clone();
+            corrupted[k].1 = corrupt_sig(&corrupted[k].1);
+            let (fail_rep, fail_model) =
+                v.verify_identity_log(chained(&corrupted), &policy, Some(&root));
+            assert!(
+                matches!(
+                    failure(&fail_rep),
+                    (idx, VerifyFailure::Rejected(KernelError::Signature(_))) if idx == k as u64
+                ),
+                "expected signature failure at {k}, got {:?}",
+                fail_rep.first_failure
+            );
+            assert_eq!(fail_rep.entries_checked, k as u64);
+            assert_eq!(
+                fail_model, prefix_model,
+                "rollback mismatch when failing at index {k}"
+            );
+            assert_eq!(
+                fail_rep.flagged, prefix_rep.flagged,
+                "compromise flags mismatch when failing at index {k}"
+            );
+        }
+    }
+
+    #[test]
+    fn identity_log_intra_batch_and_cross_batch_dependencies_with_merkle_root() {
+        let v = verifier();
+        let admins: Vec<KeyPair> = (0..2).map(|_| key()).collect();
+        let admin_pks: Vec<PublicKey> = admins.iter().map(|k| k.public().clone()).collect();
+        let policy = RecoveryPolicy::new(&admin_pks, 1, false).unwrap();
+
+        // Build > VERIFY_BATCH_SIZE (128) entries:
+        // - Entries 0..126: 126 account enrollments (plus intra-batch device addition at 1).
+        // - Entry 126: enrolls boundary_key1.
+        // - Entry 127 (last entry of batch 1): OrgAdmin approval for entry 128.
+        // - Entry 128 (first entry of batch 2): DeviceAddition for cross_batch_key
+        //   authorized by the approval at 127.
+        // - Entry 129: DeviceAddition for boundary_key2 signed by boundary_key1
+        //   (enrolled in batch 1, used in batch 2).
+        // - Entries 130..145: more enrollments in batch 2.
+        let mut raw = Vec::with_capacity(146);
+
+        let first_key = key();
+        let e0 = signed(
+            &identity_rec(
+                b"acct-0",
+                &first_key,
+                IdentityChange::FirstDeviceEnrollment {
+                    public_key: first_key.public().clone(),
+                },
+            ),
+            &first_key,
+        );
+        raw.push(item(&e0, T0, 0));
+
+        // Intra-batch dependency: entry 1 uses key enrolled at entry 0.
+        let second_device = key();
+        let e1 = signed(
+            &identity_rec(
+                b"acct-0",
+                &second_device,
+                IdentityChange::DeviceAddition {
+                    public_key: second_device.public().clone(),
+                },
+            ),
+            &first_key,
+        );
+        raw.push(item(&e1, T0 + 1, 1));
+
+        for idx in 2..126u64 {
+            let k = key();
+            let acct = format!("acct-{idx}");
+            let rec = signed(
+                &identity_rec(
+                    acct.as_bytes(),
+                    &k,
+                    IdentityChange::FirstDeviceEnrollment {
+                        public_key: k.public().clone(),
+                    },
+                ),
+                &k,
+            );
+            raw.push(item(&rec, T0 + idx, idx));
+        }
+
+        // Index 126: enroll boundary_key1.
+        let boundary_key1 = key();
+        let e126 = signed(
+            &identity_rec(
+                b"boundary",
+                &boundary_key1,
+                IdentityChange::FirstDeviceEnrollment {
+                    public_key: boundary_key1.public().clone(),
+                },
+            ),
+            &boundary_key1,
+        );
+        raw.push(item(&e126, T0 + 126, 126));
+
+        // Index 128 (prepared first so index 127 can approve its Entry_ID).
+        let cross_batch_key = key();
+        let e128 = signed(
+            &identity_rec(
+                b"cross-batch",
+                &cross_batch_key,
+                IdentityChange::DeviceAddition {
+                    public_key: cross_batch_key.public().clone(),
+                },
+            ),
+            &cross_batch_key,
+        );
+        let e128_id = ALG.digest(&e128.payload);
+
+        // Index 127 (last slot in batch 1): OrgAdmin approval for index 128.
+        let e127 = signed(&approval(&e128_id, ApproverRole::OrgAdmin), &admins[0]);
+        raw.push(item(&e127, T0 + 127, 127));
+        raw.push(item(&e128, T0 + 128, 128));
+
+        // Index 129: uses boundary_key1 from batch 1 to add boundary_key2 in batch 2.
+        let boundary_key2 = key();
+        let e129 = signed(
+            &identity_rec(
+                b"boundary",
+                &boundary_key2,
+                IdentityChange::DeviceAddition {
+                    public_key: boundary_key2.public().clone(),
+                },
+            ),
+            &boundary_key1,
+        );
+        raw.push(item(&e129, T0 + 129, 129));
+
+        for idx in 130..145u64 {
+            let k = key();
+            let acct = format!("acct-{idx}");
+            let rec = signed(
+                &identity_rec(
+                    acct.as_bytes(),
+                    &k,
+                    IdentityChange::FirstDeviceEnrollment {
+                        public_key: k.public().clone(),
+                    },
+                ),
+                &k,
+            );
+            raw.push(item(&rec, T0 + idx, idx));
+        }
+
+        let log_entries = chained(&raw);
+        let mut tree = MerkleTree::new(ALG);
+        for e in &log_entries {
+            tree.push(&e.envelope);
+        }
+        let expected_root = tree.root(tree.len()).unwrap();
+
+        let (report, model) = v.verify_identity_log(log_entries, &policy, Some(&expected_root));
+        assert!(report.passed(), "{report:?}");
+        assert_eq!(report.entries_checked, 145);
+        assert_eq!(model.state(&second_device.key_id(), 145), KeyState::Valid);
+        assert_eq!(model.state(&cross_batch_key.key_id(), 145), KeyState::Valid);
+        assert_eq!(model.state(&boundary_key2.key_id(), 145), KeyState::Valid);
+
+        // Corrupt an entry in batch 2 (index 135) and confirm exact rollback to 0..135.
+        let (prefix_rep, prefix_model) = v.verify_identity_log(chained(&raw[..135]), &policy, None);
+        assert!(prefix_rep.passed());
+
+        let mut bad_raw = raw;
+        bad_raw[135].1 = corrupt_sig(&bad_raw[135].1);
+        let (fail_rep, fail_model) =
+            v.verify_identity_log(chained(&bad_raw), &policy, Some(&expected_root));
+        assert!(matches!(
+            failure(&fail_rep),
+            (135, VerifyFailure::Rejected(KernelError::Signature(_)))
+        ));
+        assert_eq!(fail_rep.entries_checked, 135);
+        assert_eq!(fail_model, prefix_model);
     }
 }
