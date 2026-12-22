@@ -321,6 +321,7 @@ class CiScopeTest(unittest.TestCase):
     def test_classify_stdin_action_pins_and_automation_paths(self) -> None:
         for path, expected_automation in (
             (".github/workflows/privacy-guard.yml", "true"),
+            (".github/actions/demo/action.yml", "false"),
             ("actions/sign/action.yml", "false"),
             ("actions/custom/action.yaml", "false"),
             ("scripts/check-action-pins.py", "true"),
