@@ -27,7 +27,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -46,6 +46,7 @@ use pqvcs_kernel::verify::Verifier;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+pub use super::verify_output::{render, summary_json, tail_warning, ObjectKindCounts};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -53,7 +54,7 @@ use crate::git::colocate;
 use crate::git::mapping::Mapping;
 use crate::git::validate;
 use crate::helpers::read_bounded;
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::trust::TrustStore;
 
@@ -81,7 +82,7 @@ pub struct VerifiedSigner {
     pub key_id: KeyId,
     /// Device or agent run.
     pub kind: SignerKind,
-    /// For agent signers, the delegating device key's Key_ID.
+    /// The authorizing device Key_ID for an agent run, or `None` for a device signer.
     pub delegator: Option<KeyId>,
     /// Local human-readable label, if assigned.
     pub label: Option<String>,
@@ -98,6 +99,8 @@ pub struct Summary {
     pub signers: Vec<VerifiedSigner>,
     /// Distinct objects checked.
     pub objects: u64,
+    /// Per-kind counts for decoded objects.
+    pub object_counts: ObjectKindCounts,
     /// Of those, objects of a kind this build can't read, checked for their
     /// hash only (E11).
     pub not_decoded: u64,
@@ -120,7 +123,12 @@ pub struct VerifyArgs {
 /// lock, without a Snapshot, and prints the summary (Requirement 16).
 pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let summary = verify_repo(&repo)?;
+    let show_progress = !args.json && io::stderr().is_terminal();
+    let summary = verify_repo_with_progress(&repo, &mut |step| {
+        if show_progress {
+            eprintln!("ord: {step}");
+        }
+    })?;
     if let Some(warning) = tail_warning(&summary.report) {
         eprintln!("ord: warning: {warning}");
     }
@@ -155,120 +163,35 @@ fn enforce_trusted_only(summary: &Summary) -> Result<(), CliError> {
     }
     Ok(())
 }
-
-/// The stable JSON representation of a successful verification.
-pub fn summary_json(summary: &Summary) -> Json {
-    let signers = summary
-        .signers
-        .iter()
-        .map(|signer| {
-            let key_id = hex::encode(signer.key_id.as_bytes());
-            match &signer.kind {
-                SignerKind::Device => Json::Object(vec![
-                    ("key_id", Json::text(key_id)),
-                    ("kind", Json::text("device")),
-                    ("label", Json::opt_text(signer.label.as_deref())),
-                    ("trusted", Json::Bool(signer.trusted)),
-                ]),
-                SignerKind::Agent { run } => {
-                    let mut fields = vec![
-                        ("key_id", Json::text(key_id)),
-                        ("kind", Json::text("agent")),
-                        ("run", Json::text(hex::encode(run))),
-                    ];
-                    if let Some(delegator) = &signer.delegator {
-                        fields.push(("delegator", Json::text(hex::encode(delegator.as_bytes()))));
-                    }
-                    fields.push(("label", Json::opt_text(signer.label.as_deref())));
-                    fields.push(("trusted", Json::Bool(signer.trusted)));
-                    Json::Object(fields)
-                }
-            }
-        })
-        .collect();
-    Json::Object(vec![
-        ("operations", Json::Number(summary.operations)),
-        ("signers", Json::Array(signers)),
-        ("objects", Json::Number(summary.objects)),
-        ("unknown_kind_objects", Json::Number(summary.not_decoded)),
-        (
-            "operation_log",
-            Json::Object(vec![
-                (
-                    "unrecovered_tail_bytes",
-                    Json::Number(summary.report.unrecovered_tail_bytes),
-                ),
-                (
-                    "unrecovered_tail_offset",
-                    Json::Number(summary.report.unrecovered_tail_offset),
-                ),
-            ]),
-        ),
-    ])
-}
-
-/// The warning for an unrecovered Operation_Log tail, if there was one.
-pub fn tail_warning(report: &ReadReport) -> Option<String> {
-    (report.unrecovered_tail_bytes > 0).then(|| {
-        format!(
-            "the operation log ends in an unfinished operation of {} bytes at offset {}; it was not verified and is left for the next writing command to recover",
-            report.unrecovered_tail_bytes, report.unrecovered_tail_offset
-        )
-    })
-}
-
-/// The success output: the counts line, then one line per signer.
-pub fn render(summary: &Summary) -> String {
-    let mut out = format!(
-        "verified {} operations by {} signers; {} objects\n",
-        summary.operations,
-        summary.signers.len(),
-        summary.objects
-    );
-    if summary.not_decoded > 0 {
-        out.push_str(&format!(
-            "{} objects of unknown kinds checked for their hash only\n",
-            summary.not_decoded
-        ));
-    }
-    for s in &summary.signers {
-        let id = hex::encode(s.key_id.as_bytes());
-        let suffix = format_signer_trust_suffix(s);
-        match &s.kind {
-            SignerKind::Device => out.push_str(&format!("  {id} device{suffix}\n")),
-            SignerKind::Agent { run } => {
-                out.push_str(&format!("  {id} agent run {}{suffix}\n", hex::encode(run)));
-            }
-        }
-    }
-    out
-}
-
-fn format_signer_trust_suffix(signer: &VerifiedSigner) -> String {
-    match (&signer.label, signer.trusted) {
-        (None, false) => String::new(),
-        (None, true) => " (trusted)".to_owned(),
-        (Some(label), true) => format!(" ({}, trusted)", escape(label.as_bytes())),
-        (Some(label), false) => format!(" ({}, untrusted)", escape(label.as_bytes())),
-    }
-}
-
 /// Runs the seven checks on `repo`. [`CliError::Verify`] names the first
 /// failing Operation and the reason; other errors are I/O failures that
 /// stopped the check.
 pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
+    verify_repo_with_progress(repo, &mut |_| {})
+}
+
+fn verify_repo_with_progress(
+    repo: &Repo,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Summary, CliError> {
     let mut v = Verify::new(repo);
     // Step 1.
+    progress("verifying operation log...");
     let (ops, report, corrupted) = v.open_log()?;
     // Step 2.
+    progress("loading signers...");
     let keys = v.load_signers(&ops, corrupted)?;
     // Steps 3 and 4.
+    progress("verifying signatures...");
     let mut signers = v.check_signatures(&ops, &keys)?;
     // Step 5.
+    progress("verifying view chain...");
     v.check_chain(&ops);
     // Step 6.
+    progress("verifying objects...");
     let walk = v.check_objects(&ops)?;
     // The M3 bridge checks, after M2's object checks.
+    progress("verifying git bridge...");
     v.check_bridge(&ops, &walk)?;
     // Step 7.
     if let Some((position, reason)) = v.first {
@@ -290,10 +213,12 @@ pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
             .or_else(|| signer.delegator.and_then(|d| trust.label(&d)))
             .map(str::to_owned);
     }
+    let object_counts = ObjectKindCounts::from_kinds(walk.seen.values().map(|obj| obj.kind));
     Ok(Summary {
         operations: to_u64(ops.len()),
         signers,
         objects: to_u64(walk.seen.len()),
+        object_counts,
         not_decoded: walk.not_decoded,
         report,
     })
@@ -606,9 +531,8 @@ impl<'a> Verify<'a> {
     }
 
     /// Step 4 for one agent signer: its Delegation, checked, and the checks
-    /// of each Operation against it. Returns the agent key, the Run_ID, and
-    /// the delegating device key's Key_ID, or `None` when the signer already
-    /// failed.
+    /// of each Operation against it. Returns the agent key, the Run_ID, and the
+    /// delegator's device Key_ID, or `None` when the signer already failed.
     fn agent_key(
         &mut self,
         ops: &[Op],
