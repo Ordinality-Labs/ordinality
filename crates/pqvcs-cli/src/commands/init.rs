@@ -1,5 +1,6 @@
 //! `ord init [--git | --no-git] [--strict] [--sha512] [<directory>]` (Requirement 6).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -16,11 +17,15 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use super::RunContext;
+use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
 use crate::wc::scan;
+use crate::wc::tree::{flatten, EmptyDirs};
+
+const KEY_PREFIX_CHARS: usize = 12;
 
 /// Arguments of `ord init`.
 #[derive(Debug, Args)]
@@ -178,8 +183,41 @@ fn finish_snapshot(cwd: &Path, key_store: &KeyStore, colocate: bool) -> Result<(
     for warning in &report.warnings {
         write_warning(&warning.to_string());
     }
-    write_stdout("initialized ord repository\n")?;
+    let colocated = crate::git::colocate::is_colocated(&repo);
+    let profile = match repo.config().profile {
+        Profile::Default => "default",
+        Profile::Strict => "strict",
+    };
+    let key_prefix: String = hex::encode(signer.key().key_id().as_bytes())
+        .chars()
+        .take(KEY_PREFIX_CHARS)
+        .collect();
+    let tracked_files = count_tracked_files(&repo, &idx)?;
+    let root_shown = escape(repo.root().as_os_str().as_encoded_bytes());
+    let git_status = if colocated { "enabled" } else { "disabled" };
+    let text = format!(
+        "initialized ord repository at {root_shown}\n\
+         \x20 git colocation: {git_status}\n\
+         \x20 signing profile: {profile}\n\
+         \x20 device key: {key_prefix}\n\
+         \x20 tracked files: {tracked_files}\n\
+         next: run 'ord status' to inspect or 'ord save -m \"...\"' to record changes\n"
+    );
+    write_stdout(&text)?;
     super::finish(&repo, &mut idx, &signer)
+}
+
+fn count_tracked_files(repo: &Repo, idx: &OpIndex) -> Result<usize, CliError> {
+    let Some(view_id) = idx.current_view() else {
+        return Ok(0);
+    };
+    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
+    let change =
+        Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
+    let tree = Tree::decode(&repo.store().get(&change.tree)?).map_err(KernelError::from)?;
+    let mut entries = BTreeMap::new();
+    flatten(repo.store(), &tree, &mut entries, None, EmptyDirs::Omit)?;
+    Ok(entries.len())
 }
 
 /// Preflights Git discovery for `ord init` so an unusable Git binary leaves

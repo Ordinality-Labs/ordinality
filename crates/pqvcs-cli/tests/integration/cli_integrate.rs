@@ -2,9 +2,12 @@
 
 use std::fs;
 
+use pqvcs_cli::commands::merge::{merge_with_terminal_for_test, MergeArgs};
+use pqvcs_cli::commands::RunContext;
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -775,5 +778,140 @@ fn colocated_git_exports_merge_commit_and_rebased_commits() {
         side_parents.contains(&main_git),
         "expected rebased Git branch 'side' parent to be main ({main_git}), got: {side_parents}"
     );
+    verify_ok(&sor);
+}
+
+#[test]
+fn merge_non_tty_without_message_records_empty_description_without_editor() {
+    let sor = Sor::new("merge-non-tty-empty");
+    assert!(sor.run(["init", "--no-git"]).status.success());
+
+    write_work(&sor, "base.txt", b"base\n");
+    assert!(sor.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+
+    write_work(&sor, "ours.txt", b"ours\n");
+    assert!(sor.run(["save", "-m", "ours"]).status.success());
+
+    let theirs_id = create_commit(
+        &sor,
+        vec![base_id],
+        &[
+            (b"base.txt", EntryKind::File, b"base\n"),
+            (b"theirs.txt", EntryKind::File, b"theirs\n"),
+        ],
+        "theirs",
+    );
+    set_branch_and_wc(&sor, b"theirs", theirs_id, None);
+
+    let out = sor
+        .command(["merge", "theirs"])
+        .env("VISUAL", "nonexistent-editor-binary")
+        .env("EDITOR", "nonexistent-editor-binary")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let view = load_view(&sor);
+    let merge_id = view.branch(b"main").unwrap();
+    let merge_change = load_change(&sor, merge_id);
+    assert_eq!(merge_change.parents.len(), 2);
+    assert!(merge_change.description.is_empty());
+    verify_ok(&sor);
+}
+
+#[cfg(unix)]
+#[test]
+fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sor = Sor::new("merge-tty-editor");
+    assert!(sor.run(["init", "--no-git"]).status.success());
+
+    write_work(&sor, "shared.txt", b"a\nbase\nc\n");
+    assert!(sor.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&sor).branch(b"main").unwrap().clone();
+
+    let ff_id = create_commit(
+        &sor,
+        vec![base_id.clone()],
+        &[(b"shared.txt", EntryKind::File, b"a\nff\nc\n")],
+        "ff",
+    );
+    set_branch_and_wc(&sor, b"ff", ff_id.clone(), None);
+
+    let ctx = RunContext::resolve_from(&sor.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(sor.key_dir());
+    let mut env = EnvGuard::new();
+    env.remove("VISUAL");
+    env.set("EDITOR", "nonexistent-editor-binary");
+
+    // 1. UpToDate must not launch the editor.
+    let up_to_date_args = MergeArgs {
+        revisions: vec!["main".to_owned()],
+        message: None,
+        no_ff: false,
+        force: false,
+    };
+    merge_with_terminal_for_test(&up_to_date_args, &ctx, &key_store, true).unwrap();
+
+    // 2. Fast-forward must not launch the editor.
+    let ff_args = MergeArgs {
+        revisions: vec!["ff".to_owned()],
+        message: None,
+        no_ff: false,
+        force: false,
+    };
+    merge_with_terminal_for_test(&ff_args, &ctx, &key_store, true).unwrap();
+    assert_eq!(load_view(&sor).branch(b"main"), Some(&ff_id));
+
+    // 3. Real conflicting merge launches $EDITOR outside LockMode::Write with
+    //    parent and conflict comments.
+    let side_id = create_commit(
+        &sor,
+        vec![base_id],
+        &[(b"shared.txt", EntryKind::File, b"a\nside\nc\n")],
+        "side",
+    );
+    set_branch_and_wc(&sor, b"side", side_id, None);
+
+    let helper_dir = crate::common::TestDir::new("merge-editor-script");
+    let template_dump = helper_dir.path().join("template.txt");
+    let script = helper_dir.path().join("fake-merge-editor.sh");
+    let ord_bin = env!("CARGO_BIN_EXE_ord");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nset -e\n\
+             cp \"$1\" '{}'\n\
+             PQVCS_KEY_DIR='{}' '{}' -C '{}' status >/dev/null\n\
+             printf 'Interactive merge message\\n# ignored comment\\n' > \"$1\"\n",
+            template_dump.display(),
+            sor.key_dir().display(),
+            ord_bin,
+            sor.work().display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    env.set("EDITOR", script.as_os_str());
+
+    let real_merge_args = MergeArgs {
+        revisions: vec!["side".to_owned()],
+        message: None,
+        no_ff: false,
+        force: false,
+    };
+    merge_with_terminal_for_test(&real_merge_args, &ctx, &key_store, true).unwrap();
+
+    let template = fs::read_to_string(&template_dump).unwrap();
+    assert!(template.contains("# Merging parents:\n"), "{template}");
+    assert!(template.contains("# Conflicts:\n"), "{template}");
+    assert!(template.contains("#   shared.txt\n"), "{template}");
+
+    let view = load_view(&sor);
+    let merge_id = view.branch(b"main").unwrap();
+    let merge_change = load_change(&sor, merge_id);
+    assert_eq!(merge_change.parents.len(), 2);
+    assert_eq!(merge_change.description, b"Interactive merge message");
     verify_ok(&sor);
 }

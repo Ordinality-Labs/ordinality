@@ -27,7 +27,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -81,6 +81,90 @@ pub struct VerifiedSigner {
     pub key_id: KeyId,
     /// Device or agent run.
     pub kind: SignerKind,
+    /// The authorizing device Key_ID for an agent run, or `None` for a device signer.
+    pub delegator: Option<KeyId>,
+}
+
+/// Distinct verified objects grouped by decoded [`ObjectKind`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ObjectKindCounts {
+    /// Decoded `View` objects.
+    pub views: u64,
+    /// Decoded `Change` objects.
+    pub changes: u64,
+    /// Decoded `Tree` objects.
+    pub trees: u64,
+    /// Decoded `Blob` objects.
+    pub blobs: u64,
+    /// Decoded `Chunk` objects.
+    pub chunks: u64,
+    /// Decoded `FileManifest` objects.
+    pub file_manifests: u64,
+    /// Decoded `Conflict` objects.
+    pub conflicts: u64,
+    /// Decoded `GitCommit` objects.
+    pub git_commits: u64,
+    /// Decoded `GitSync` objects.
+    pub git_syncs: u64,
+    /// Decoded `GitLink` objects.
+    pub git_links: u64,
+    /// Decoded `AgentChangeWarrant` objects.
+    pub agent_change_warrants: u64,
+}
+
+impl ObjectKindCounts {
+    fn from_seen(seen: &HashMap<ObjectId, SeenObject>) -> Self {
+        let mut counts = Self::default();
+        for obj in seen.values() {
+            match obj.kind {
+                Some(ObjectKind::View) => counts.views = counts.views.saturating_add(1),
+                Some(ObjectKind::Change) => counts.changes = counts.changes.saturating_add(1),
+                Some(ObjectKind::Tree) => counts.trees = counts.trees.saturating_add(1),
+                Some(ObjectKind::Blob) => counts.blobs = counts.blobs.saturating_add(1),
+                Some(ObjectKind::Chunk) => counts.chunks = counts.chunks.saturating_add(1),
+                Some(ObjectKind::FileManifest) => {
+                    counts.file_manifests = counts.file_manifests.saturating_add(1);
+                }
+                Some(ObjectKind::Conflict) => {
+                    counts.conflicts = counts.conflicts.saturating_add(1);
+                }
+                Some(ObjectKind::GitCommit) => {
+                    counts.git_commits = counts.git_commits.saturating_add(1);
+                }
+                Some(ObjectKind::GitSync) => counts.git_syncs = counts.git_syncs.saturating_add(1),
+                Some(ObjectKind::GitLink) => counts.git_links = counts.git_links.saturating_add(1),
+                Some(ObjectKind::AgentChangeWarrant) => {
+                    counts.agent_change_warrants = counts.agent_change_warrants.saturating_add(1);
+                }
+                None => {}
+            }
+        }
+        counts
+    }
+
+    fn format_parts(&self) -> Vec<String> {
+        let entries = [
+            (self.views, "view", "views"),
+            (self.changes, "change", "changes"),
+            (self.trees, "tree", "trees"),
+            (self.blobs, "blob", "blobs"),
+            (self.chunks, "chunk", "chunks"),
+            (self.file_manifests, "manifest", "manifests"),
+            (self.conflicts, "conflict", "conflicts"),
+            (self.git_commits, "git commit", "git commits"),
+            (self.git_syncs, "git sync", "git syncs"),
+            (self.git_links, "git link", "git links"),
+            (self.agent_change_warrants, "warrant", "warrants"),
+        ];
+        entries
+            .into_iter()
+            .filter(|(count, _, _)| *count > 0)
+            .map(|(count, singular, plural)| {
+                let label = if count == 1 { singular } else { plural };
+                format!("{count} {label}")
+            })
+            .collect()
+    }
 }
 
 /// What a passing `ord verify` checked (Requirement 16.7).
@@ -92,6 +176,8 @@ pub struct Summary {
     pub signers: Vec<VerifiedSigner>,
     /// Distinct objects checked.
     pub objects: u64,
+    /// Per-kind counts for decoded objects.
+    pub object_counts: ObjectKindCounts,
     /// Of those, objects of a kind this build can't read, checked for their
     /// hash only (E11).
     pub not_decoded: u64,
@@ -111,7 +197,12 @@ pub struct VerifyArgs {
 /// lock, without a Snapshot, and prints the summary (Requirement 16).
 pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let summary = verify_repo(&repo)?;
+    let show_progress = !args.json && io::stderr().is_terminal();
+    let summary = verify_repo_with_progress(&repo, &mut |step| {
+        if show_progress {
+            eprintln!("ord: {step}");
+        }
+    })?;
     if let Some(warning) = tail_warning(&summary.report) {
         eprintln!("ord: warning: {warning}");
     }
@@ -174,7 +265,8 @@ pub fn tail_warning(report: &ReadReport) -> Option<String> {
     })
 }
 
-/// The success output: the counts line, then one line per signer.
+/// The success output: counts, object-kind breakdown, and signers grouped by
+/// authorizing device key.
 pub fn render(summary: &Summary) -> String {
     let mut out = format!(
         "verified {} operations by {} signers; {} objects\n",
@@ -182,19 +274,54 @@ pub fn render(summary: &Summary) -> String {
         summary.signers.len(),
         summary.objects
     );
+    let kind_parts = summary.object_counts.format_parts();
+    if !kind_parts.is_empty() {
+        out.push_str(&format!("  objects: {}\n", kind_parts.join(", ")));
+    }
     if summary.not_decoded > 0 {
         out.push_str(&format!(
             "{} objects of unknown kinds checked for their hash only\n",
             summary.not_decoded
         ));
     }
+    let device_ids: HashSet<KeyId> = summary
+        .signers
+        .iter()
+        .filter(|s| matches!(s.kind, SignerKind::Device))
+        .map(|s| s.key_id)
+        .collect();
     for s in &summary.signers {
+        if !matches!(s.kind, SignerKind::Device) {
+            continue;
+        }
         let id = hex::encode(s.key_id.as_bytes());
-        match &s.kind {
-            SignerKind::Device => out.push_str(&format!("  {id} device\n")),
-            SignerKind::Agent { run } => {
-                out.push_str(&format!("  {id} agent run {}\n", hex::encode(run)));
+        out.push_str(&format!("  {id} device\n"));
+        for agent in &summary.signers {
+            if let SignerKind::Agent { run } = &agent.kind {
+                if agent.delegator == Some(s.key_id) {
+                    let agent_id = hex::encode(agent.key_id.as_bytes());
+                    out.push_str(&format!("    {agent_id} agent run {}\n", hex::encode(run)));
+                }
             }
+        }
+    }
+    for agent in &summary.signers {
+        if let SignerKind::Agent { run } = &agent.kind {
+            if agent.delegator.is_some_and(|d| device_ids.contains(&d)) {
+                continue;
+            }
+            let agent_id = hex::encode(agent.key_id.as_bytes());
+            let delegator_prefix = match agent.delegator {
+                Some(delegator) => hex::encode(delegator.as_bytes())
+                    .chars()
+                    .take(12)
+                    .collect::<String>(),
+                None => "unknown".to_owned(),
+            };
+            out.push_str(&format!(
+                "  {agent_id} agent run {} (delegated by {delegator_prefix})\n",
+                hex::encode(run)
+            ));
         }
     }
     out
@@ -204,18 +331,31 @@ pub fn render(summary: &Summary) -> String {
 /// failing Operation and the reason; other errors are I/O failures that
 /// stopped the check.
 pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
+    verify_repo_with_progress(repo, &mut |_| {})
+}
+
+fn verify_repo_with_progress(
+    repo: &Repo,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Summary, CliError> {
     let mut v = Verify::new(repo);
     // Step 1.
+    progress("verifying operation log...");
     let (ops, report, corrupted) = v.open_log()?;
     // Step 2.
+    progress("loading signers...");
     let keys = v.load_signers(&ops, corrupted)?;
     // Steps 3 and 4.
+    progress("verifying signatures...");
     let signers = v.check_signatures(&ops, &keys)?;
     // Step 5.
+    progress("verifying view chain...");
     v.check_chain(&ops);
     // Step 6.
+    progress("verifying objects...");
     let walk = v.check_objects(&ops)?;
     // The M3 bridge checks, after M2's object checks.
+    progress("verifying git bridge...");
     v.check_bridge(&ops, &walk)?;
     // Step 7.
     if let Some((position, reason)) = v.first {
@@ -224,10 +364,12 @@ pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
             reason,
         });
     }
+    let object_counts = ObjectKindCounts::from_seen(&walk.seen);
     Ok(Summary {
         operations: to_u64(ops.len()),
         signers,
         objects: to_u64(walk.seen.len()),
+        object_counts,
         not_decoded: walk.not_decoded,
         report,
     })
@@ -457,9 +599,11 @@ impl<'a> Verify<'a> {
                 continue;
             };
             let shown = hex::encode(signer.as_bytes());
-            let (key, kind) = if first_op.is_agent() {
+            let (key, kind, delegator) = if first_op.is_agent() {
                 match self.agent_key(ops, group, keys, &agent_signers)? {
-                    Some((key, run)) => (key, SignerKind::Agent { run }),
+                    Some((key, run, delegator)) => {
+                        (key, SignerKind::Agent { run }, Some(delegator))
+                    }
                     None => continue,
                 }
             } else {
@@ -474,7 +618,7 @@ impl<'a> Verify<'a> {
                     }
                 }
                 match keys.keys.get(&signer) {
-                    Some(key) => (key.clone(), SignerKind::Device),
+                    Some(key) => (key.clone(), SignerKind::Device, None),
                     None => {
                         self.fail(first, format!("no signer file for key {shown}"));
                         continue;
@@ -485,6 +629,7 @@ impl<'a> Verify<'a> {
             signers.push(VerifiedSigner {
                 key_id: signer,
                 kind,
+                delegator,
             });
         }
         Ok(signers)
@@ -535,15 +680,15 @@ impl<'a> Verify<'a> {
     }
 
     /// Step 4 for one agent signer: its Delegation, checked, and the checks
-    /// of each Operation against it. Returns the agent key and the Run_ID,
-    /// or `None` when the signer already failed.
+    /// of each Operation against it. Returns the agent key, the Run_ID, and the
+    /// delegator's device Key_ID, or `None` when the signer already failed.
     fn agent_key(
         &mut self,
         ops: &[Op],
         group: &[usize],
         keys: &SignerKeys,
         agent_signers: &HashSet<KeyId>,
-    ) -> Result<Option<(PublicKey, Vec<u8>)>, CliError> {
+    ) -> Result<Option<(PublicKey, Vec<u8>, KeyId)>, CliError> {
         let Some((first, first_op)) = group.first().and_then(|&p| ops.get(p).map(|op| (p, op)))
         else {
             return Ok(None);
@@ -661,7 +806,7 @@ impl<'a> Verify<'a> {
                 break;
             }
         }
-        Ok(Some((key, run)))
+        Ok(Some((key, run, record.delegator)))
     }
 
     /// Step 5: the View chain, second inputs and agent runs (Requirement

@@ -1,8 +1,9 @@
 //! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to
 //! 11.3).
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Component, Path, PathBuf};
 
 use clap::Args;
@@ -19,6 +20,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::editor;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -28,6 +30,9 @@ use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::portable::{fold_key, is_hfs_repository_alias};
 use crate::wc::scan::SnapshotReport;
+use crate::wc::tree::{flatten, EmptyDirs};
+
+const CHANGE_PREFIX_CHARS: usize = 8;
 
 /// Arguments of `ord save`.
 #[derive(Debug, Args)]
@@ -45,15 +50,73 @@ pub struct SaveArgs {
 
 /// Describes the working-copy change and starts a new one.
 pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let key_store = KeyStore::device_default()?;
+    save_with_terminal(args, ctx, &key_store, io::stdin().is_terminal())
+}
+
+/// Test-only entrypoint allowing integration tests to exercise interactive TTY
+/// prompting deterministically without allocating a platform PTY.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn save_with_terminal_for_test(
+    args: &SaveArgs,
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    is_terminal: bool,
+) -> Result<(), CliError> {
+    save_with_terminal(args, ctx, key_store, is_terminal)
+}
+
+fn save_with_terminal(
+    args: &SaveArgs,
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    is_terminal: bool,
+) -> Result<(), CliError> {
+    let message = if args.message.is_none() && is_terminal {
+        let template = {
+            let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            let (mut idx, _) = OpIndex::open(&repo)?;
+            let signer = current_signer(&repo, key_store, SystemClock.now())?;
+            let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
+            let report = super::prepare(&repo, &mut idx, &signer, key_store, &include)?;
+            print_snapshot_warnings(&report);
+
+            let view_id = idx
+                .current_view()
+                .cloned()
+                .ok_or(KernelError::InvalidParams(
+                    "save needs the init operation first",
+                ))?;
+            let view = load_view(&repo, &view_id)?;
+            let current = load_change(&repo, &view.working_copy)?;
+            let parent_tree = match current.parents.first() {
+                Some(parent) => Some(load_change(&repo, parent)?.tree),
+                None => None,
+            };
+            let unchanged = match &parent_tree {
+                Some(tree) => current.tree == *tree,
+                None => current.tree == empty_tree_id(&repo)?,
+            };
+            if unchanged && !args.allow_empty {
+                return Err(CliError::NothingToSave);
+            }
+            let diff = diff_trees(&repo, parent_tree.as_ref(), &current.tree)?;
+            save_editor_template(&diff)
+        };
+        // `repo` and its write lock are dropped before spawning the editor.
+        Some(editor::prompt_message(&template)?)
+    } else {
+        args.message.clone()
+    };
+
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = current_signer(&repo, key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
     let (proof_path, report) = match &signer {
         crate::keys::Signer::Agent { .. } => {
-            super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
-            let intent = args.message.as_deref().unwrap_or("").as_bytes();
+            super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
+            let intent = message.as_deref().unwrap_or("").as_bytes();
             let captured = proof::capture_working_copy(
                 &repo,
                 &idx,
@@ -72,12 +135,12 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
                 proof::ProofSnapshotError::Cli(error) => error,
                 error => CliError::Proof(error.to_string()),
             })?;
-            let proof_path = create_agent_proof(&repo, &signer, &key_store, &captured.snapshot)?;
+            let proof_path = create_agent_proof(&repo, &signer, key_store, &captured.snapshot)?;
             let report = crate::wc::scan::record_scan(&repo, &mut idx, &signer, captured.scan)?;
             (Some(proof_path), report)
         }
         crate::keys::Signer::Device(_) => {
-            let report = super::prepare(&repo, &mut idx, &signer, &key_store, &include)?;
+            let report = super::prepare(&repo, &mut idx, &signer, key_store, &include)?;
             (None, report)
         }
     };
@@ -95,15 +158,16 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
         Some(parent) => Some(load_change(&repo, parent)?.tree),
         None => None,
     };
-    let unchanged = match parent_tree {
-        Some(tree) => current.tree == tree,
+    let unchanged = match &parent_tree {
+        Some(tree) => current.tree == *tree,
         None => current.tree == empty_tree_id(&repo)?,
     };
     if unchanged && !args.allow_empty {
         return Err(CliError::NothingToSave);
     }
 
-    let description = args.message.as_deref().unwrap_or("").as_bytes().to_vec();
+    let diff = diff_trees(&repo, parent_tree.as_ref(), &current.tree)?;
+    let description = message.as_deref().unwrap_or("").as_bytes().to_vec();
     let recorded = record_save_commit(
         &repo,
         &mut idx,
@@ -115,7 +179,18 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
     let op = recorded.op;
 
-    let mut text = format!("saved {}", current.id.render());
+    let short_id: String = current
+        .id
+        .render()
+        .chars()
+        .take(CHANGE_PREFIX_CHARS)
+        .collect();
+    let mut text = format!(
+        "saved {short_id} ({} added, {} modified, {} deleted)",
+        diff.added.len(),
+        diff.modified.len(),
+        diff.deleted.len(),
+    );
     if !description.is_empty() {
         text.push_str(": ");
         text.push_str(&escape(&description));
@@ -131,6 +206,83 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
             op: id_prefix(&op),
             source: Box::new(source),
         })
+}
+
+struct TreeDiffSummary {
+    added: Vec<Vec<u8>>,
+    modified: Vec<Vec<u8>>,
+    deleted: Vec<Vec<u8>>,
+}
+
+fn diff_trees(
+    repo: &Repo,
+    parent_tree_id: Option<&ObjectId>,
+    current_tree_id: &ObjectId,
+) -> Result<TreeDiffSummary, CliError> {
+    let parent_tree = match parent_tree_id {
+        Some(id) => load_tree(repo, id)?,
+        None => Tree::empty(),
+    };
+    let current_tree = load_tree(repo, current_tree_id)?;
+    let mut parent_entries = BTreeMap::new();
+    flatten(
+        repo.store(),
+        &parent_tree,
+        &mut parent_entries,
+        None,
+        EmptyDirs::Omit,
+    )?;
+    let mut current_entries = BTreeMap::new();
+    flatten(
+        repo.store(),
+        &current_tree,
+        &mut current_entries,
+        None,
+        EmptyDirs::Omit,
+    )?;
+
+    let mut added = Vec::new();
+    let mut modified = Vec::new();
+    let mut deleted = Vec::new();
+    for (path, cur_entry) in &current_entries {
+        match parent_entries.get(path) {
+            None => added.push(path.clone()),
+            Some(prev_entry) if prev_entry != cur_entry => modified.push(path.clone()),
+            Some(_) => {}
+        }
+    }
+    for path in parent_entries.keys() {
+        if !current_entries.contains_key(path) {
+            deleted.push(path.clone());
+        }
+    }
+    Ok(TreeDiffSummary {
+        added,
+        modified,
+        deleted,
+    })
+}
+
+fn save_editor_template(diff: &TreeDiffSummary) -> String {
+    let mut out = String::from(
+        "\n# Please enter the description for your change. Lines starting\n\
+         # with '#' will be ignored, and an empty message aborts the save.\n#\n\
+         # Changes to be saved:\n",
+    );
+    if diff.added.is_empty() && diff.modified.is_empty() && diff.deleted.is_empty() {
+        out.push_str("#   (no file changes)\n");
+    } else {
+        for path in &diff.added {
+            out.push_str(&format!("#   A {}\n", escape(path)));
+        }
+        for path in &diff.modified {
+            out.push_str(&format!("#   M {}\n", escape(path)));
+        }
+        for path in &diff.deleted {
+            out.push_str(&format!("#   D {}\n", escape(path)));
+        }
+    }
+    out
 }
 
 /// Creates the exact device warrant and delegated action attachment for one
@@ -393,6 +545,10 @@ fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
 
 fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
     Ok(Change::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+}
+
+fn load_tree(repo: &Repo, id: &ObjectId) -> Result<Tree, CliError> {
+    Ok(Tree::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
 fn empty_tree_id(repo: &Repo) -> Result<ObjectId, CliError> {

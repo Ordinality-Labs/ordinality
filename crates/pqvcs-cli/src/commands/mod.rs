@@ -4,6 +4,7 @@
 pub mod agent;
 pub mod config;
 pub mod duplicate;
+pub(crate) mod editor;
 pub mod file;
 pub(crate) mod file_diff;
 pub(crate) mod file_search;

@@ -87,7 +87,12 @@ fn init_with_directory_creates_parents_and_rejects_non_directory() {
 
     let out = sor.run(["init", "--no-git", "nested/new-repo"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(stdout(&out), "initialized ord repository\n");
+    let init_out = stdout(&out);
+    assert!(
+        init_out.starts_with("initialized ord repository at "),
+        "{init_out}"
+    );
+    assert!(init_out.contains("tracked files: 0\n"), "{init_out}");
     assert!(nested.join(".sor").is_dir());
     assert!(nested.join(".sor/config").is_file());
     assert!(

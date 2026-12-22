@@ -3,9 +3,12 @@
 use std::fs;
 use std::process::Output;
 
+use pqvcs_cli::commands::save::{save_with_terminal_for_test, SaveArgs};
+use pqvcs_cli::commands::RunContext;
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_cli::wc::scan::snapshot_with;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::Profile;
@@ -209,14 +212,17 @@ fn save_records_two_revisions_description_main_and_escaped_output() {
     let out = ok(sor.run(["save", "-m", "first\nmessage"]));
     let text = stdout(&out);
     assert!(text.starts_with("saved "), "{text}");
-    assert!(text.ends_with(": first\\x0amessage\n"), "{text}");
+    assert!(
+        text.contains(" (1 added, 0 modified, 0 deleted): first\\x0amessage\n"),
+        "{text}"
+    );
     let id = text
         .strip_prefix("saved ")
         .unwrap()
-        .split(':')
+        .split_whitespace()
         .next()
         .unwrap();
-    assert_eq!(id.len(), 32);
+    assert_eq!(id.len(), 8);
     assert!(id.bytes().all(|b| (b'k'..=b'z').contains(&b)));
 
     let types = op_types(&sor);
@@ -398,4 +404,149 @@ fn include_case_alias_works_on_ntfs_by_default() {
         .to_lowercase();
     ok(sor.run(["save", "--include", &abs_other, "-m", "abs-big"]));
     assert!(config_path_exists(&sor, "Sub/Other.bin"));
+}
+
+#[test]
+fn save_prints_added_modified_and_deleted_counts() {
+    let sor = Sor::new("save-counts");
+    init_repo(&sor);
+    write(&sor, "keep.txt", b"v1");
+    write(&sor, "remove.txt", b"gone");
+    let first = stdout(&ok(sor.run(["save", "-m", "initial"])));
+    assert!(
+        first.contains("(2 added, 0 modified, 0 deleted): initial\n"),
+        "{first}"
+    );
+
+    write(&sor, "keep.txt", b"v2");
+    write(&sor, "new.txt", b"added");
+    fs::remove_file(sor.work().join("remove.txt")).unwrap();
+    let second = stdout(&ok(sor.run(["save", "-m", "mixed"])));
+    assert!(
+        second.contains("(1 added, 1 modified, 1 deleted): mixed\n"),
+        "{second}"
+    );
+}
+
+#[test]
+fn save_non_tty_without_message_records_empty_description_without_editor() {
+    let sor = Sor::new("save-non-tty-empty");
+    init_repo(&sor);
+    write(&sor, "a.txt", b"hello");
+
+    let out = sor
+        .command(["save"])
+        .env("VISUAL", "nonexistent-editor-binary")
+        .env("EDITOR", "nonexistent-editor-binary")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out_text = stdout(&out);
+    assert!(
+        out_text.contains("(1 added, 0 modified, 0 deleted)\n"),
+        "{out_text}"
+    );
+    let (described, _, _) = saved_description_and_child(&sor);
+    assert!(described.description.is_empty());
+}
+
+#[test]
+fn save_tty_checks_nothing_to_save_and_errors_when_no_editor_configured() {
+    let sor = Sor::new("save-tty-no-editor");
+    init_repo(&sor);
+    let ctx = RunContext::resolve_from(&sor.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(sor.key_dir());
+    let args = SaveArgs {
+        message: None,
+        include: Vec::new(),
+        allow_empty: false,
+    };
+
+    let mut env = EnvGuard::new();
+    env.remove("VISUAL");
+    env.remove("EDITOR");
+
+    // NothingToSave must trigger before checking for an editor.
+    let err = save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap_err();
+    assert!(
+        matches!(err, pqvcs_cli::CliError::NothingToSave),
+        "expected NothingToSave, got {err:?}"
+    );
+
+    // With a change present and no $VISUAL/$EDITOR, return an actionable error.
+    write(&sor, "a.txt", b"hello");
+    let err = save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("$EDITOR"), "{msg}");
+    assert!(msg.contains("-m"), "{msg}");
+}
+
+#[cfg(unix)]
+#[test]
+fn save_tty_launches_editor_releases_lock_and_picks_up_concurrent_edits() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sor = Sor::new("save-tty-editor");
+    init_repo(&sor);
+    write(&sor, "a.txt", b"first");
+
+    let helper_dir = crate::common::TestDir::new("save-editor-script");
+    let template_dump = helper_dir.path().join("template.txt");
+    let tmp_dir_record = helper_dir.path().join("tmpdir.txt");
+    let script = helper_dir.path().join("fake-editor.sh");
+    let ord_bin = env!("CARGO_BIN_EXE_ord");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nset -e\n\
+             cp \"$1\" '{}'\n\
+             dirname \"$1\" > '{}'\n\
+             PQVCS_KEY_DIR='{}' '{}' -C '{}' status >/dev/null\n\
+             printf 'second' > '{}'\n\
+             printf 'Edited via VISUAL\\n\\n# stripped comment\\n' > \"$1\"\n",
+            template_dump.display(),
+            tmp_dir_record.display(),
+            sor.key_dir().display(),
+            ord_bin,
+            sor.work().display(),
+            sor.work().join("b.txt").display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut env = EnvGuard::new();
+    env.set("VISUAL", script.as_os_str());
+    env.set("EDITOR", "nonexistent-editor-binary");
+
+    let ctx = RunContext::resolve_from(&sor.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(sor.key_dir());
+    let args = SaveArgs {
+        message: None,
+        include: Vec::new(),
+        allow_empty: false,
+    };
+    save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
+
+    // Template pre-filled changed paths as '#' comments.
+    let template = fs::read_to_string(&template_dump).unwrap();
+    assert!(template.contains("#   A a.txt\n"), "{template}");
+
+    // Temporary editor directory was cleaned up on drop.
+    let recorded_dir = fs::read_to_string(&tmp_dir_record).unwrap();
+    assert!(
+        !std::path::Path::new(recorded_dir.trim()).exists(),
+        "editor temp dir still exists: {recorded_dir}"
+    );
+
+    // Description was stripped of '#' lines and concurrent edit b.txt was saved.
+    let (described, _, _) = saved_description_and_child(&sor);
+    assert_eq!(described.description, b"Edited via VISUAL");
+    assert!(config_path_exists(&sor, "a.txt"));
+    assert!(config_path_exists(&sor, "b.txt"));
 }

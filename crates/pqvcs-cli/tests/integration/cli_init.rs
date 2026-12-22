@@ -33,7 +33,23 @@ fn init_builds_the_layout_init_operation_and_first_snapshot() {
 
     let out = sor.run(["init", "--no-git"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "initialized ord repository\n");
+    let out_text = text(&out.stdout);
+    assert!(
+        out_text.starts_with("initialized ord repository at "),
+        "{out_text}"
+    );
+    assert!(
+        out_text.contains("git colocation: disabled\n"),
+        "{out_text}"
+    );
+    assert!(
+        out_text.contains("signing profile: default\n"),
+        "{out_text}"
+    );
+    assert!(out_text.contains("device key: "), "{out_text}");
+    assert!(out_text.contains("tracked files: 1\n"), "{out_text}");
+    assert!(out_text.contains("ord status"), "{out_text}");
+    assert!(out_text.contains("ord save"), "{out_text}");
     assert!(
         text(&out.stderr).contains("Created device key "),
         "{}",
@@ -102,6 +118,9 @@ fn init_strict_sha512_writes_those_config_values() {
     let sor = Sor::new("init-strict-sha512");
     let out = sor.run(["init", "--no-git", "--strict", "--sha512"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let out_text = text(&out.stdout);
+    assert!(out_text.contains("signing profile: strict\n"), "{out_text}");
+    assert!(out_text.contains("tracked files: 0\n"), "{out_text}");
     let config = fs::read_to_string(sor.work().join(".sor/config")).unwrap();
     assert!(config.contains("hash = sha512"), "{config}");
     assert!(config.contains("profile = strict"), "{config}");
@@ -223,6 +242,9 @@ fn init_imports_existing_git_history_before_the_first_snapshot() {
     isolate_git(&mut command, &sor);
     let out = command.output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let out_text = text(&out.stdout);
+    assert!(out_text.contains("git colocation: enabled\n"), "{out_text}");
+    assert!(out_text.contains("tracked files: 1\n"), "{out_text}");
     assert!(sor.work().join(".sor").is_dir());
     assert!(sor.work().join(".sor/git/config").is_file());
     assert_no_init_leftovers(&sor);
