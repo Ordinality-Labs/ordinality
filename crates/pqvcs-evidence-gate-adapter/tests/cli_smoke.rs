@@ -72,8 +72,8 @@ fn write_packet(name: &str, packet: &Value) -> PathBuf {
 }
 
 fn public_release_closed_packet() -> Value {
-    let key_a = "abcdef0123456789".repeat(4);
-    let key_b = "fedcba9876543210".repeat(4);
+    let key_a = "abcd".repeat(16);
+    let key_b = "fedc".repeat(16);
     let decision_a = "0123".repeat(16);
     let decision_b = "4567".repeat(16);
     let decision_c = "789a".repeat(16);

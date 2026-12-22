@@ -10,3 +10,10 @@ condition = "AND"
 commits = ["78722bb0348794bec062ef55e02685144e2b1f81"]
 paths = ['''^docs/m7/test_m7_operations_contract\.py$''']
 regexes = ['''abcdef0123456789''']
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic test key literals in commit bc8839e"
+condition = "AND"
+commits = ["bc8839ef569ec13b4f801c886cca3a0821876943"]
+paths = ['''^crates/pqvcs-evidence-gate-adapter/tests/cli_smoke\.rs$''']
+regexes = ['''abcdef0123456789''', '''fedcba9876543210''']
