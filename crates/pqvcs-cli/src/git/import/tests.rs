@@ -1882,3 +1882,10 @@ fn flatten_tree_cached_reads_each_unique_tree_once() {
         "each unique Tree must be read from the object store at most once"
     );
 }
+
+fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
+    match fast_files_state_with_mapping(repo, format, None) {
+        FastFilesRead::State(state) => Some(state),
+        FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
+    }
+}
