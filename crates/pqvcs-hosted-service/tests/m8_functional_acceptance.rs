@@ -25,16 +25,16 @@ use pqvcs_hosted_service::{encode_archive_payload, payload, ExpectedArchiveInven
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
-use pqvcs_server_core::change_proof::{canonical_policy_digest, sha384};
-use pqvcs_server_core::hosted_archive::ProofSetInput;
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    RetentionTerms, TransferChoices, TransferKind,
-};
-use pqvcs_server_core::hosted_operations::{AuditAction, AuditEvent, AuditOutcome};
-use pqvcs_server_core::hosted_terms::{
+use pqvcs_server_hosted::hosted_archive::ProofSetInput;
+use pqvcs_server_ops::hosted_operations::{AuditAction, AuditEvent, AuditOutcome};
+use pqvcs_server_ops::hosted_terms::{
     ExternalApprovalV1, ExternalTermsV1, G1Signature, G2Disposition, RolloutAuthority,
     TenantConsent,
+};
+use pqvcs_server_proofs::change_proof::{canonical_policy_digest, sha384};
+use pqvcs_wire::hosted_enrollment::{
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
+    RetentionTerms, TransferChoices, TransferKind,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
