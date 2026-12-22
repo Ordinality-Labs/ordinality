@@ -11,7 +11,7 @@ use super::RunContext;
 use crate::json::{self, Json};
 use crate::CliError;
 
-/// Commands for inspecting a proof bundle.
+/// Create, warrant, verify, protect, or show proof bundles.
 #[derive(Debug, Subcommand)]
 pub enum ProofCommand {
     /// Create a proof-carrying change from the working copy.
@@ -36,11 +36,11 @@ pub struct ShowArgs {
     pub json: bool,
 }
 
-/// Runs a proof inspection command.
+/// Runs a proof command.
 pub fn proof(command: &ProofCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         ProofCommand::Create(args) => super::proof_create::create(args, ctx),
-        ProofCommand::Warrant(args) => super::proof_create::warrant(args),
+        ProofCommand::Warrant(args) => super::proof_create::warrant(args, ctx),
         ProofCommand::Verify(args) => super::proof_verify::verify(args, ctx),
         ProofCommand::Protect(args) => super::proof_protect::protect(args, ctx),
         ProofCommand::Show(args) => show(args, ctx),

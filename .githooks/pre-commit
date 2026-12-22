@@ -1,11 +1,11 @@
 #!/usr/bin/env sh
 # Pre-commit hook (T0): runs privacy and hygiene checks on all staged paths,
 # classifies staged paths with scripts/ci-scope.sh, runs workflow action-pin
-# checks when action_pins=true, touched Python test_*.py files only,
-# rustfmt --check on staged .rs files, cargo clippy on changed crates only,
-# and build-firewall + cargo-deny only when deps=true. Fails open on any
-# classification error, initial commit, or detached HEAD. Exits non-zero on
-# the first failure.
+# checks when action_pins=true, path-targeted automation unit tests when
+# automation=true, M8 lab unit tests when m8_lab=true, rustfmt --check on
+# staged .rs files, cargo clippy on changed crates only, and build-firewall +
+# cargo-deny only when deps=true. Fails open on any classification error,
+# initial commit, or detached HEAD. Exits non-zero on the first failure.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -35,12 +35,17 @@ without_hook_git_environment() {
     "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
 }
 
+run_automation_tests_for_staged_paths() {
+    printf '%s\n' "$staged_files" | without_hook_git_environment "$python_bin" scripts/automation/run_tests.py --paths-stdin
+}
+
 # Fail open by default so initial commits, detached HEAD, or classification
 # errors never silently skip a required guardrail.
 rust=true
 deps=true
 action_pins=true
 automation=true
+m8_lab=true
 staged_files=""
 fail_open=true
 
@@ -53,19 +58,22 @@ if git rev-parse --verify HEAD >/dev/null 2>&1 \
             parsed_deps=""
             parsed_action_pins=""
             parsed_automation=""
+            parsed_m8_lab=""
             for line in $scope_out; do
                 case "$line" in
                     rust=true|rust=false) parsed_rust="${line#rust=}" ;;
                     deps=true|deps=false) parsed_deps="${line#deps=}" ;;
                     action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
                     automation=true|automation=false) parsed_automation="${line#automation=}" ;;
+                    m8_lab=true|m8_lab=false) parsed_m8_lab="${line#m8_lab=}" ;;
                 esac
             done
-            if [ -n "$parsed_rust" ] && [ -n "$parsed_deps" ] && [ -n "$parsed_action_pins" ] && [ -n "$parsed_automation" ]; then
+            if [ -n "$parsed_rust" ] && [ -n "$parsed_deps" ] && [ -n "$parsed_action_pins" ] && [ -n "$parsed_automation" ] && [ -n "$parsed_m8_lab" ]; then
                 rust="$parsed_rust"
                 deps="$parsed_deps"
                 action_pins="$parsed_action_pins"
                 automation="$parsed_automation"
+                m8_lab="$parsed_m8_lab"
                 fail_open=false
             fi
         fi
@@ -81,28 +89,24 @@ fi
 # (`git commit <path>`, `git add -p`) scan the exact staged index.
 step "privacy and hygiene guard" "$python_bin" scripts/privacy-guard.py --staged
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ]; then
-    printf '==> [pre-commit] no Rust, dependency, workflow, or automation files changed; skipping remaining checks\n'
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ]; then
+    printf '==> [pre-commit] no Rust, dependency, workflow, automation, or M8 lab files changed; skipping remaining checks\n'
     exit 0
 fi
 
-if [ "$action_pins" = "true" ]; then
-    step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
-fi
-
-if [ "$automation" = "true" ]; then
-    touched_py_tests="$(printf '%s\n' "$staged_files" | while IFS= read -r path; do
-        case "$path" in
-            test_*.py|*/test_*.py)
-                if [ -f "$path" ]; then
-                    printf '%s\n' "$path"
-                fi
-                ;;
-        esac
-    done)"
-    if [ -n "$touched_py_tests" ]; then
-        # shellcheck disable=SC2086
-        step "touched Python unit tests" without_hook_git_environment "$python_bin" -m unittest $touched_py_tests
+if [ "$action_pins" = "true" ] || [ "$automation" = "true" ] || [ "$m8_lab" = "true" ]; then
+    if [ "$action_pins" = "true" ]; then
+        step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
+    fi
+    if [ "$automation" = "true" ]; then
+        if [ "$fail_open" = "false" ]; then
+            step "automation unit tests" run_automation_tests_for_staged_paths
+        else
+            step "automation unit tests" without_hook_git_environment "$python_bin" scripts/automation/run_tests.py
+        fi
+    fi
+    if [ "$m8_lab" = "true" ]; then
+        step "M8 lab unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
     fi
 fi
 
@@ -113,21 +117,230 @@ fi
 # shellcheck source=scripts/cargo-env.sh
 . "$repo_root/scripts/cargo-env.sh"
 
+run_staged_rustfmt() {
+    "$1" - <<'PY'
+import os
+import re
+import subprocess
+import sys
+
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+
+RUSTFMT_CONFIGS = {"rustfmt.toml", ".rustfmt.toml"}
+
+
+def check_manifest_bytes(raw, is_root, root_ws_edition_2021):
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(raw.decode("utf-8"))
+        except Exception:
+            return False, False, root_ws_edition_2021
+        ws_pkg = data.get("workspace", {}).get("package", {})
+        if isinstance(ws_pkg, dict) and "edition" in ws_pkg:
+            if ws_pkg["edition"] != "2021":
+                return False, False, root_ws_edition_2021
+            if is_root:
+                root_ws_edition_2021 = True
+        pkg = data.get("package")
+        if isinstance(pkg, dict):
+            if "edition" not in pkg:
+                return False, False, root_ws_edition_2021
+            ed = pkg["edition"]
+            if isinstance(ed, str):
+                if ed != "2021":
+                    return False, False, root_ws_edition_2021
+            elif isinstance(ed, dict) and ed == {"workspace": True}:
+                return True, True, root_ws_edition_2021
+            else:
+                return False, False, root_ws_edition_2021
+        return True, False, root_ws_edition_2021
+
+    try:
+        text = raw.decode("utf-8")
+    except Exception:
+        return False, False, root_ws_edition_2021
+    section = ""
+    has_package = False
+    pkg_edition_seen = False
+    inherits_ws = False
+    for raw_line in text.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line.strip("[]").strip()
+            if section == "package":
+                has_package = True
+            continue
+        if section == "workspace.package" and re.match(r"^edition\s*=", line):
+            if not re.match(r'^edition\s*=\s*["\']2021["\']$', line):
+                return False, False, root_ws_edition_2021
+            if is_root:
+                root_ws_edition_2021 = True
+        elif section == "package" and re.match(r"^edition(\.workspace)?\s*=", line):
+            pkg_edition_seen = True
+            if re.match(r'^edition\s*=\s*["\']2021["\']$', line):
+                pass
+            elif re.match(r"^edition\.workspace\s*=\s*true$", line) or re.match(
+                r"^edition\s*=\s*\{\s*workspace\s*=\s*true\s*\}$", line
+            ):
+                inherits_ws = True
+            else:
+                return False, False, root_ws_edition_2021
+    if has_package and not pkg_edition_seen:
+        return False, False, root_ws_edition_2021
+    return True, inherits_ws, root_ws_edition_2021
+
+
+def main():
+    diff_res = subprocess.run(
+        [
+            "git",
+            "diff",
+            "--cached",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--diff-filter=ACMR",
+        ],
+        capture_output=True,
+    )
+    if diff_res.returncode != 0:
+        return 2
+
+    parts = diff_res.stdout.split(b"\0")
+    if parts and parts[-1] == b"":
+        parts.pop()
+    if len(parts) % 2 != 0:
+        return 2
+
+    staged_rs = []
+    staged_manifests = set()
+    for idx in range(0, len(parts), 2):
+        meta = parts[idx].decode("utf-8", errors="replace")
+        try:
+            rel_path = parts[idx + 1].decode("utf-8")
+        except UnicodeDecodeError:
+            return 2
+        base = os.path.basename(rel_path)
+        if base in RUSTFMT_CONFIGS:
+            return 2
+        if base == "Cargo.toml":
+            staged_manifests.add(rel_path)
+        if rel_path.endswith(".rs"):
+            fields = meta.lstrip(":").split()
+            if len(fields) < 2 or fields[1] not in ("100644", "100755"):
+                return 2
+            staged_rs.append(rel_path)
+
+    worktree_manifests = []
+    for root, dirs, files in os.walk("."):
+        dirs[:] = [d for d in dirs if d not in (".git", "target")]
+        for name in files:
+            if name in RUSTFMT_CONFIGS:
+                return 2
+            if name == "Cargo.toml":
+                rel = os.path.normpath(os.path.join(root, name)).replace("\\", "/")
+                if rel.startswith("./"):
+                    rel = rel[2:]
+                worktree_manifests.append(rel)
+
+    root_ws_edition_2021 = False
+    any_inherits_ws = False
+
+    def inspect_manifest(rel_path, raw):
+        nonlocal root_ws_edition_2021, any_inherits_ws
+        ok, inherits_ws, root_ws_edition_2021 = check_manifest_bytes(
+            raw, rel_path == "Cargo.toml", root_ws_edition_2021
+        )
+        if not ok:
+            return False
+        if inherits_ws:
+            any_inherits_ws = True
+        return True
+
+    # Check root Cargo.toml first (worktree and staged) so workspace edition is known.
+    if "Cargo.toml" in worktree_manifests:
+        try:
+            with open("Cargo.toml", "rb") as handle:
+                if not inspect_manifest("Cargo.toml", handle.read()):
+                    return 2
+        except OSError:
+            return 2
+    if "Cargo.toml" in staged_manifests:
+        show_res = subprocess.run(["git", "show", ":Cargo.toml"], capture_output=True)
+        if show_res.returncode != 0 or not inspect_manifest("Cargo.toml", show_res.stdout):
+            return 2
+
+    for rel_path in sorted(worktree_manifests):
+        if rel_path == "Cargo.toml":
+            continue
+        try:
+            with open(rel_path, "rb") as handle:
+                if not inspect_manifest(rel_path, handle.read()):
+                    return 2
+        except OSError:
+            return 2
+
+    for rel_path in sorted(staged_manifests):
+        if rel_path == "Cargo.toml":
+            continue
+        show_res = subprocess.run(["git", "show", f":{rel_path}"], capture_output=True)
+        if show_res.returncode != 0 or not inspect_manifest(rel_path, show_res.stdout):
+            return 2
+
+    if any_inherits_ws and not root_ws_edition_2021:
+        return 2
+
+    if not staged_rs:
+        print("==> [pre-commit] no staged .rs files; skipping rustfmt", flush=True)
+        return 0
+
+    print("==> [pre-commit] rustfmt --check (staged .rs)", flush=True)
+    failed = False
+    for rel_path in staged_rs:
+        blob_res = subprocess.run(["git", "show", f":{rel_path}"], capture_output=True)
+        if blob_res.returncode != 0:
+            return 2
+        fmt_res = subprocess.run(
+            ["rustfmt", "--edition", "2021", "--check"],
+            input=blob_res.stdout,
+            capture_output=True,
+        )
+        if fmt_res.returncode != 0 or fmt_res.stdout:
+            failed = True
+            if fmt_res.stdout:
+                sys.stdout.write(
+                    fmt_res.stdout.decode("utf-8", errors="replace").replace("<stdin>", rel_path)
+                )
+            if fmt_res.stderr:
+                sys.stderr.write(
+                    fmt_res.stderr.decode("utf-8", errors="replace").replace("<stdin>", rel_path)
+                )
+
+    if failed:
+        print("FAILED [pre-commit]: rustfmt --check (staged .rs)", file=sys.stderr)
+        return 1
+    return 0
+
+
+sys.exit(main())
+PY
+}
+
 if [ "$rust" = "true" ]; then
-    staged_rs="$(printf '%s\n' "$staged_files" | while IFS= read -r path; do
-        case "$path" in
-            *.rs)
-                if [ -f "$path" ]; then
-                    printf '%s\n' "$path"
-                fi
-                ;;
-        esac
-    done)"
-    if [ -n "$staged_rs" ]; then
-        # Pass the workspace edition like cargo fmt does; bare rustfmt defaults to 2015.
-        rustfmt_edition="$(sed -n 's/^edition *= *"\([0-9]*\)".*/\1/p' Cargo.toml | head -n 1)"
-        # shellcheck disable=SC2086
-        step "rustfmt --check (staged .rs files)" rustfmt --edition "${rustfmt_edition:-2021}" --check $staged_rs
+    fmt_rc=2
+    if [ "$fail_open" = "false" ] && command -v rustfmt >/dev/null 2>&1; then
+        fmt_rc=0
+        run_staged_rustfmt "$python_bin" || fmt_rc=$?
+    fi
+    if [ "$fmt_rc" -eq 2 ]; then
+        step "cargo fmt --check" cargo fmt --all -- --check
+    elif [ "$fmt_rc" -ne 0 ]; then
+        exit "$fmt_rc"
     fi
 fi
 

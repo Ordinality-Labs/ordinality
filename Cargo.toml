@@ -23,7 +23,7 @@ rand = "=0.10.4"
 rand_chacha = "=0.10.0"
 syn = { version = "=3.0.10", features = ["visit-mut"] }
 getrandom = "=0.4.3"
-clap = { version = "=4.6.10", features = ["derive"] }
+clap = { version = "=4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 # Already in Cargo.lock through aws-lc-rs; pinned to that version (on-ramp Requirement 1.2).
 zeroize = "=1.9.2"
 # Already in Cargo.lock through tempfile; pinned to that version. Its safe
@@ -56,7 +56,7 @@ pqvcs-server-proofs = { path = "crates/pqvcs-server-proofs" }
 pqvcs-server-core = { path = "crates/pqvcs-server-core" }
 pqvcs-server-error = { path = "crates/pqvcs-server-error" }
 pqvcs-server-qualification = { path = "crates/pqvcs-server-qualification" }
-pqvcs-hosted-net = { path = "crates/pqvcs-hosted-net", default-features = false }
+pqvcs-hosted-net = { path = "crates/pqvcs-hosted-net" }
 pqvcs-hosted-store = { path = "crates/pqvcs-hosted-store", default-features = false }
 
 # Release builds use thin LTO, a single codegen unit, and symbol stripping to

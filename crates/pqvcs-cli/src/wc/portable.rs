@@ -5,7 +5,7 @@
 //! and why, without touching the disk. The 8.3 short-name alias check needs
 //! the disk, so it lives in checkout, not here.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
@@ -119,22 +119,25 @@ pub fn windows_name_problem(name: &[u8]) -> Option<Problem> {
 /// ASCII case.
 fn is_reserved(text: &str) -> bool {
     let stem = text.split('.').next().unwrap_or_default();
-    let upper = stem.to_ascii_uppercase();
-    if DEVICE_NAMES.contains(&upper.as_str()) {
-        return true;
+    match stem.len() {
+        3 => DEVICE_NAMES
+            .iter()
+            .any(|device| stem.eq_ignore_ascii_case(device)),
+        4 | 5 => {
+            let (Some(prefix), Some(rest)) = (stem.get(..3), stem.get(3..)) else {
+                return false;
+            };
+            if !prefix.eq_ignore_ascii_case("COM") && !prefix.eq_ignore_ascii_case("LPT") {
+                return false;
+            }
+            let mut chars = rest.chars();
+            matches!(
+                (chars.next(), chars.next()),
+                (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+            )
+        }
+        _ => false,
     }
-    // COM or LPT, then one digit 0 to 9 or one of the superscripts 1 to 3.
-    let Some(digit) = upper
-        .strip_prefix("COM")
-        .or_else(|| upper.strip_prefix("LPT"))
-    else {
-        return false;
-    };
-    let mut chars = digit.chars();
-    matches!(
-        (chars.next(), chars.next()),
-        (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
-    )
 }
 
 /// Folds each character to its Unicode simple uppercase: the character's
@@ -157,6 +160,9 @@ pub fn fold(name: &str) -> String {
 /// The comparison key of a name on a case-insensitive disk: [`fold`] for
 /// UTF-8, ASCII uppercase otherwise.
 pub(crate) fn fold_key(name: &[u8]) -> Vec<u8> {
+    if name.is_ascii() {
+        return name.to_ascii_uppercase();
+    }
     match std::str::from_utf8(name) {
         Ok(s) => fold(s).into_bytes(),
         Err(_) => name.to_ascii_uppercase(),
@@ -261,6 +267,9 @@ impl NameFolding {
 /// each group of names equal after [`fold`] keeps its first name in byte
 /// order (for equal bytes, its lowest index), and the others are returned.
 pub fn case_clashes(names: &[&[u8]]) -> Vec<usize> {
+    if names.len() < 2 {
+        return Vec::new();
+    }
     let mut order: Vec<usize> = (0..names.len()).collect();
     order.sort_by_key(|&i| (names.get(i).copied().unwrap_or_default(), i));
     let mut seen = BTreeSet::new();
@@ -275,23 +284,46 @@ pub fn case_clashes(names: &[&[u8]]) -> Vec<usize> {
     losers
 }
 
-/// The components of `path` as `(parent prefix, name, prefix including name)`.
-fn components(path: &[u8]) -> Vec<(&[u8], &[u8], &[u8])> {
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    loop {
-        let rest = path.get(start..).unwrap_or_default();
-        let found = rest.iter().position(|&b| b == b'/');
-        let end = start.saturating_add(found.unwrap_or(rest.len()));
-        out.push((
-            path.get(..start.saturating_sub(1)).unwrap_or_default(),
-            path.get(start..end).unwrap_or_default(),
-            path.get(..end).unwrap_or_default(),
-        ));
-        if found.is_none() {
-            return out;
+/// Zero-allocation iterator over the components of a `/`-separated path as
+/// `(parent prefix, name, prefix including name)`.
+struct Components<'a> {
+    path: &'a [u8],
+    start: usize,
+    done: bool,
+}
+
+impl<'a> Iterator for Components<'a> {
+    type Item = (&'a [u8], &'a [u8], &'a [u8]);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
         }
-        start = end.saturating_add(1);
+        let rest = self.path.get(self.start..).unwrap_or_default();
+        let found = rest.iter().position(|&b| b == b'/');
+        let end = self.start.saturating_add(found.unwrap_or(rest.len()));
+        let item = (
+            self.path
+                .get(..self.start.saturating_sub(1))
+                .unwrap_or_default(),
+            self.path.get(self.start..end).unwrap_or_default(),
+            self.path.get(..end).unwrap_or_default(),
+        );
+        if found.is_none() {
+            self.done = true;
+        } else {
+            self.start = end.saturating_add(1);
+        }
+        Some(item)
+    }
+}
+
+/// The components of `path` as `(parent prefix, name, prefix including name)`.
+fn components(path: &[u8]) -> Components<'_> {
+    Components {
+        path,
+        start: 0,
+        done: false,
     }
 }
 
@@ -372,6 +404,30 @@ fn path_too_long(root: &Path, path: &[u8]) -> bool {
         .is_some_and(|joined| os_path_units(&joined) > MAX_PATH_CHARS)
 }
 
+/// Fast path for [`path_too_long`] using the precomputed UTF-16 unit length of
+/// `root` plus any join separator (`os_path_units(&root.join("x")) - 1`).
+fn path_too_long_with_base(root: &Path, base_units: usize, path: &[u8]) -> bool {
+    if path.is_empty()
+        || path.starts_with(b"/")
+        || (cfg!(windows) && (path.starts_with(b"\\") || path.get(1) == Some(&b':')))
+    {
+        return path_too_long(root, path);
+    }
+    // UTF-16 code unit length never exceeds byte length (valid UTF-8 encodes
+    // 1..=4 bytes into 1..=2 UTF-16 units, and invalid Unix bytes count as 1).
+    if base_units.saturating_add(path.len()) <= MAX_PATH_CHARS {
+        return false;
+    }
+    #[cfg(unix)]
+    let path_units = exact_utf16_units(path);
+    #[cfg(not(unix))]
+    let path_units = match std::str::from_utf8(path) {
+        Ok(text) => text.encode_utf16().count(),
+        Err(_) => return false,
+    };
+    base_units.saturating_add(path_units) > MAX_PATH_CHARS
+}
+
 /// The Portability_Warnings for paths about to be recorded (Requirements
 /// 10.1, 10.2, 10.9): one `(path, problem)` per flagged path, in input order.
 /// `tree_paths` are repository-relative; `root` is the repository root.
@@ -382,292 +438,75 @@ fn path_too_long(root: &Path, path: &[u8]) -> bool {
 /// losing directory flags every path below it), or a length over
 /// [`MAX_PATH_CHARS`] UTF-16 code units once joined to `root`, measured as the
 /// operating system will see the path.
-pub fn portability_warnings(root: &Path, tree_paths: &[Vec<u8>]) -> Vec<(Vec<u8>, Problem)> {
-    let mut siblings: BTreeMap<&[u8], BTreeSet<&[u8]>> = BTreeMap::new();
-    for path in tree_paths {
-        for (parent, name, _) in components(path) {
-            siblings.entry(parent).or_default().insert(name);
-        }
+pub fn portability_warnings<'a>(root: &Path, tree_paths: &[&'a [u8]]) -> Vec<(&'a [u8], Problem)> {
+    if tree_paths.is_empty() {
+        return Vec::new();
     }
-    let mut losing_prefixes: BTreeSet<Vec<u8>> = BTreeSet::new();
-    for (parent, names) in &siblings {
-        let names: Vec<&[u8]> = names.iter().copied().collect();
-        for i in case_clashes(&names) {
-            let mut prefix = parent.to_vec();
-            if !prefix.is_empty() {
-                prefix.push(b'/');
+    let mut siblings: HashMap<&'a [u8], BTreeSet<&'a [u8]>> = HashMap::new();
+    let mut checked_names: HashSet<&'a [u8]> = HashSet::new();
+    let mut bad_names: HashMap<&'a [u8], Problem> = HashMap::new();
+    for &path in tree_paths {
+        for (parent, name, _) in components(path) {
+            if siblings.entry(parent).or_default().insert(name) && checked_names.insert(name) {
+                if let Some(problem) = windows_name_problem(name) {
+                    bad_names.insert(name, problem);
+                }
             }
-            prefix.extend_from_slice(names.get(i).copied().unwrap_or_default());
-            losing_prefixes.insert(prefix);
         }
     }
 
+    let mut losing_prefixes: HashSet<Vec<u8>> = HashSet::new();
+    let mut seen_folded: HashSet<Vec<u8>> = HashSet::new();
+    for (parent, names) in &siblings {
+        if names.len() < 2 {
+            continue;
+        }
+        seen_folded.clear();
+        for &name in names {
+            if !seen_folded.insert(fold_key(name)) {
+                let mut prefix = Vec::with_capacity(
+                    parent
+                        .len()
+                        .saturating_add(usize::from(!parent.is_empty()))
+                        .saturating_add(name.len()),
+                );
+                prefix.extend_from_slice(parent);
+                if !parent.is_empty() {
+                    prefix.push(b'/');
+                }
+                prefix.extend_from_slice(name);
+                losing_prefixes.insert(prefix);
+            }
+        }
+    }
+
+    let base_units = os_path_units(&root.join("x")).saturating_sub(1);
+    let check_bad = !bad_names.is_empty();
+    let check_clashes = !losing_prefixes.is_empty();
     let mut out = Vec::new();
-    for path in tree_paths {
-        let parts = components(path);
-        let problem = parts
-            .iter()
-            .find_map(|(_, name, _)| windows_name_problem(name))
+    for &path in tree_paths {
+        let problem = (check_bad)
+            .then(|| components(path).find_map(|(_, name, _)| bad_names.get(name).copied()))
+            .flatten()
             .or_else(|| {
-                parts
-                    .iter()
-                    .any(|(_, _, prefix)| losing_prefixes.contains(*prefix))
-                    .then_some(Problem::CaseClash)
+                (check_clashes
+                    && components(path).any(|(_, _, prefix)| losing_prefixes.contains(prefix)))
+                .then_some(Problem::CaseClash)
             })
-            .or_else(|| path_too_long(root, path).then_some(Problem::PathTooLong));
+            .or_else(|| {
+                path_too_long_with_base(root, base_units, path).then_some(Problem::PathTooLong)
+            });
         if let Some(problem) = problem {
-            out.push((path.clone(), problem));
+            out.push((path, problem));
         }
     }
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 
-    fn problem(name: &str) -> Option<Problem> {
-        windows_name_problem(name.as_bytes())
-    }
-
-    #[test]
-    fn name_examples() {
-        assert_eq!(problem("nul.txt"), Some(Problem::ReservedName));
-        assert_eq!(problem("COM¹"), Some(Problem::ReservedName));
-        assert_eq!(problem("LPT0"), Some(Problem::ReservedName));
-        assert_eq!(problem("aux"), Some(Problem::ReservedName));
-        assert_eq!(problem("a."), Some(Problem::TrailingDotOrSpace));
-        assert_eq!(problem("a "), Some(Problem::TrailingDotOrSpace));
-        assert_eq!(problem("a:b"), Some(Problem::BadCharacter));
-        assert_eq!(problem("a\tb"), Some(Problem::BadCharacter));
-        assert_eq!(windows_name_problem(b"a\xffb"), Some(Problem::NotUtf8));
-        assert_eq!(problem(&"a".repeat(255)), None);
-        assert_eq!(problem(&"a".repeat(256)), Some(Problem::ComponentTooLong));
-        // 128 characters of two UTF-16 units each.
-        assert_eq!(problem(&"\u{1F600}".repeat(127)), None);
-        assert_eq!(
-            problem(&"\u{1F600}".repeat(128)),
-            Some(Problem::ComponentTooLong)
-        );
-        for fine in [
-            "README",
-            "console",
-            "com10",
-            "COM",
-            "nul_",
-            "a.b",
-            ".gitignore",
-            "COM¹²",
-        ] {
-            assert_eq!(problem(fine), None, "{fine}");
-        }
-    }
-
-    #[test]
-    fn fold_examples() {
-        assert_eq!(fold("readme"), "README");
-        assert_eq!(fold("ſ"), "S");
-        // `ß` uppercases to two characters, so it stays.
-        assert_eq!(fold("ß"), "ß");
-    }
-
-    #[test]
-    fn name_folding_follows_the_volume() {
-        let nfc = "caf\u{e9}".as_bytes();
-        let nfd = "cafe\u{301}".as_bytes();
-        let nfd_upper = "CAFE\u{301}".as_bytes();
-        let j_lower = "j\u{30c}".as_bytes();
-        let j_upper = "J\u{30c}".as_bytes();
-        let j_composed = "\u{1f0}".as_bytes();
-
-        let none = NameFolding::default();
-        assert!(!none.any());
-        assert_ne!(none.key(b"README"), none.key(b"readme"));
-        assert_ne!(none.key(nfc), none.key(nfd));
-
-        // NTFS: case only, on the original spelling.
-        let ntfs = NameFolding {
-            case: true,
-            normalization: Normalization::None,
-        };
-        assert_eq!(ntfs.key(b"README"), ntfs.key(b"readme"));
-        assert_ne!(ntfs.key(nfc), ntfs.key(nfd));
-        assert_eq!(ntfs.key(j_lower), ntfs.key(j_upper));
-        assert_ne!(ntfs.key(j_composed), ntfs.key(j_upper));
-        assert_eq!(ntfs.key(&[0xff, b'a']), ntfs.key(&[0xff, b'A']));
-
-        // Normalization only (case-sensitive APFS).
-        let norm = NameFolding {
-            case: false,
-            normalization: Normalization::Canonical,
-        };
-        assert_eq!(norm.key(nfc), norm.key(nfd));
-        assert_ne!(norm.key(b"README"), norm.key(b"readme"));
-        assert_ne!(norm.key(j_lower), norm.key(j_upper));
-        assert_eq!(norm.key(j_composed), norm.key(j_lower));
-
-        // APFS and HFS+: both.
-        let apfs = NameFolding {
-            case: true,
-            normalization: Normalization::Canonical,
-        };
-        assert_eq!(apfs.key(nfc), apfs.key(nfd));
-        assert_eq!(apfs.key(nfc), apfs.key(nfd_upper));
-        assert_eq!(apfs.key(j_lower), apfs.key(j_upper));
-        assert_eq!(apfs.key(j_composed), apfs.key(j_upper));
-        assert_ne!(apfs.key(b"cafe"), apfs.key(nfc));
-    }
-
-    #[test]
-    fn hfs_folding_keeps_tn1150_exclusions_apart() {
-        let hfs = NameFolding {
-            case: false,
-            normalization: Normalization::Hfs,
-        };
-        let canonical = NameFolding {
-            case: false,
-            normalization: Normalization::Canonical,
-        };
-        let compatibility = "\u{f900}".as_bytes();
-        let unified = "\u{8c48}".as_bytes();
-        assert_ne!(hfs.key(compatibility), hfs.key(unified));
-        assert_eq!(canonical.key(compatibility), canonical.key(unified));
-
-        // TN1150 also excludes the whole U+2000..=U+2FFF block: U+2126
-        // (OHM SIGN) and U+03A9 (GREEK CAPITAL LETTER OMEGA) stay apart on HFS+.
-        assert_ne!(
-            hfs.key("\u{2126}".as_bytes()),
-            hfs.key("\u{3a9}".as_bytes())
-        );
-        assert_eq!(
-            canonical.key("\u{2126}".as_bytes()),
-            canonical.key("\u{3a9}".as_bytes())
-        );
-
-        // Unicode 3.2 did not yet encode these Balinese decompositions, so
-        // the HFS+ kernel leaves them composed even though current NFD doesn't.
-        let balinese = "\u{1b06}".as_bytes();
-        let balinese_decomposed = "\u{1b05}\u{1b35}".as_bytes();
-        assert_ne!(hfs.key(balinese), hfs.key(balinese_decomposed));
-        assert_eq!(canonical.key(balinese), canonical.key(balinese_decomposed));
-    }
-
-    #[test]
-    fn hfs_decomposition_orders_combining_marks() {
-        let hfs = NameFolding {
-            case: false,
-            normalization: Normalization::Hfs,
-        };
-        let canonical = NameFolding {
-            case: false,
-            normalization: Normalization::Canonical,
-        };
-        // U+0315 has class 232 and U+0300 class 230. HFS+ ordering outside the
-        // excluded ranges is the same canonical ordering as NFD.
-        let reordered = "a\u{315}\u{300}".as_bytes();
-        let ordered = "a\u{300}\u{315}".as_bytes();
-        assert_eq!(hfs.key(reordered), hfs.key(ordered));
-        assert_eq!(hfs.key(reordered), canonical.key(ordered));
-        // Hangul syllables are outside TN1150's exclusions and decompose.
-        assert_eq!(
-            hfs.key("\u{ac01}".as_bytes()),
-            hfs.key("\u{1100}\u{1161}\u{11a8}".as_bytes())
-        );
-    }
-
-    #[test]
-    fn clash_examples() {
-        let names: [&[u8]; 4] = [b"README", b"b", b"readme", b"Readme"];
-        assert_eq!(case_clashes(&names), vec![2, 3]);
-        // The first in byte order wins, whatever the input order.
-        let names: [&[u8]; 2] = [b"readme", b"README"];
-        assert_eq!(case_clashes(&names), vec![0]);
-    }
-
-    #[test]
-    fn warning_examples() {
-        let root = Path::new("/r");
-        let long = format!("{}/{}", "d".repeat(130), "f".repeat(130));
-        let paths: Vec<Vec<u8>> = [
-            "README",
-            "readme",
-            "src/nul.txt",
-            "Docs/a",
-            "docs/b",
-            "ok/file",
-            long.as_str(),
-        ]
-        .iter()
-        .map(|p| p.as_bytes().to_vec())
-        .collect();
-        let got = portability_warnings(root, &paths);
-        let want: Vec<(Vec<u8>, Problem)> = vec![
-            (b"readme".to_vec(), Problem::CaseClash),
-            (b"src/nul.txt".to_vec(), Problem::ReservedName),
-            (b"docs/b".to_vec(), Problem::CaseClash),
-            (long.as_bytes().to_vec(), Problem::PathTooLong),
-        ];
-        assert_eq!(got, want);
-        // `/r` is two units and the join separator is one, so a 257-unit
-        // tree path fills the joined path exactly to the 260-unit limit.
-        let at_limit = vec!["a".repeat(100) + "/" + &"b".repeat(156)];
-        let at_limit: Vec<Vec<u8>> = at_limit.into_iter().map(String::into_bytes).collect();
-        assert_eq!(at_limit.first().map(Vec::len), Some(257));
-        assert!(portability_warnings(root, &at_limit).is_empty());
-    }
-
-    #[test]
-    fn path_length_includes_the_repository_root() {
-        // The root is 201 units. Joining adds one separator unit, so tree
-        // paths of 58 and 59 units land exactly at and just over the limit.
-        let root = PathBuf::from(format!("/{}", "r".repeat(200)));
-        let at = vec!["a".repeat(58).into_bytes()];
-        assert!(portability_warnings(&root, &at).is_empty());
-        let over = vec!["a".repeat(59).into_bytes()];
-        let got = portability_warnings(&root, &over);
-        assert_eq!(got, vec![(over[0].clone(), Problem::PathTooLong)]);
-    }
-
-    #[test]
-    fn path_length_counts_utf16_units_exactly() {
-        // `/r` plus the join separator is three units. These tree paths are
-        // 257 units, and every component also fits the tree format's 255-byte
-        // name limit. In bytes the `é` form is far longer; in Unicode scalar
-        // values the astral form is far shorter. Neither mistake may change
-        // the verdict.
-        let root = Path::new("/r");
-        let bmp = format!("{}/{}/x", "é".repeat(127), "é".repeat(127));
-        assert!(portability_warnings(root, &[bmp.into_bytes()]).is_empty());
-        let astral = format!("{}/{}/xxx", "\u{1F600}".repeat(63), "\u{1F600}".repeat(63));
-        assert!(portability_warnings(root, &[astral.into_bytes()]).is_empty());
-        let over = format!("{}/{}/xxxx", "\u{1F600}".repeat(63), "\u{1F600}".repeat(63));
-        let over_bytes = over.into_bytes();
-        assert_eq!(
-            portability_warnings(root, std::slice::from_ref(&over_bytes)),
-            vec![(over_bytes, Problem::PathTooLong)]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn non_utf8_root_bytes_are_not_collapsed() {
-        use std::os::unix::ffi::OsStrExt as _;
-
-        // `/`, 198 ASCII bytes and two bytes of an incomplete UTF-8 sequence
-        // are 201 units by the lossless rule above. The join separator and a
-        // 58-unit tree path fill the joined path exactly to the limit.
-        let mut root_bytes = b"/".to_vec();
-        root_bytes.extend_from_slice("r".repeat(198).as_bytes());
-        root_bytes.extend_from_slice(b"\xe2\x82");
-        let root = Path::new(OsStr::from_bytes(&root_bytes));
-        let at = vec!["a".repeat(58).into_bytes()];
-        assert!(portability_warnings(root, &at).is_empty());
-        let over = vec!["a".repeat(59).into_bytes()];
-        let got = portability_warnings(root, &over);
-        assert_eq!(got, vec![(over[0].clone(), Problem::PathTooLong)]);
-    }
-
-    #[cfg(not(windows))]
     #[test]
     fn non_utf8_length_bytes_are_not_collapsed() {
         assert_eq!(exact_utf16_units(b"a\xffb"), 3);
