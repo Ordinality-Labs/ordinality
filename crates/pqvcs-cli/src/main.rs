@@ -26,6 +26,7 @@ use pqvcs_cli::commands::agent::{self, AgentArgs, AgentCommand};
 use pqvcs_cli::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use pqvcs_cli::commands::duplicate::{self, DuplicateArgs};
 use pqvcs_cli::commands::file::{self, FileAnnotateArgs, FileCommand};
+use pqvcs_cli::commands::gc::{self, GcArgs};
 use pqvcs_cli::commands::git::{self, GitCommand};
 use pqvcs_cli::commands::hosted::{self, HostedCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
@@ -106,6 +107,8 @@ enum Command {
     Who(WhoArgs),
     /// Check the whole repository offline.
     Verify(VerifyArgs),
+    /// Pack loose objects into compressed packfiles and clean up stale files.
+    Gc(GcArgs),
     /// Inspect or update repository configuration in `.sor/config`.
     #[command(subcommand)]
     Config(ConfigCommand),
@@ -241,6 +244,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Log(a) => log::log(a, &ctx),
         Command::Who(a) => who::who(a, &ctx),
         Command::Verify(a) => verify::verify(a, &ctx),
+        Command::Gc(a) => gc::gc(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
         Command::Version(a) => version::version(a),
@@ -259,6 +263,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
+        Command::Gc(args) if args.json => Some("gc"),
         Command::Config(command) => match command {
             ConfigCommand::List(args) if args.json => Some("config list"),
             ConfigCommand::Get(args) if args.json => Some("config get"),

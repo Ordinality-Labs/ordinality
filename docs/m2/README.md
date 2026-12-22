@@ -73,7 +73,7 @@ Writing commands open the repository with an exclusive write lock (`LockMode::Wr
 3. closes any dead agent run;
 4. snapshots the working copy.
 
-Note that `ord config set`/`unset` and mutating `ord hosted` subcommands (`enroll`, `unenroll`, `trust-publisher`, `policy-import` without `--dry-run`, `disable-sync`, `enable-sync`) also take an exclusive write lock, but update only `.sor/config` or local hosted pin/policy state without snapshotting the working copy.
+Note that `ord config set`/`unset`, `ord gc` (without `--dry-run`), and mutating `ord hosted` subcommands (`enroll`, `unenroll`, `trust-publisher`, `policy-import` without `--dry-run`, `disable-sync`, `enable-sync`) also take an exclusive write lock, but update only `.sor/config`, `.sor/objects/`, or local hosted pin/policy state without snapshotting the working copy.
 
 A snapshot records changed files as a new revision of the working-copy change. If nothing changed, it records nothing. This is why an edit is not lost just because you did not save it.
 
@@ -104,7 +104,7 @@ Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot t
 - `ord key list` and `ord key export`;
 - `ord git mapping`;
 - `ord resolve --list` and `ord resolve --extract`;
-- `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`);
+- `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`) and `ord gc --dry-run`;
 - `ord proof warrant`, `ord hosted preview`, `ord hosted status`, and `ord hosted policy-import --dry-run`.
 
 `ord version`, `ord proof show`, `ord proof verify`, and `ord proof protect` do not require a repository write lock (the latter two can read an explicit `--repo` or `--object-root` read-only without modifying repository state).
@@ -169,6 +169,7 @@ The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 
 - `ord version --json`: positive product and binary identification;
 - `ord verify --json`: verification counts, signer kinds and operation-log tail state;
+- `ord gc --json`: packfile compaction and stale-artifact cleanup counts (or planned counts under `--dry-run`);
 - `ord config <list|get|set|unset|path> --json`: repository configuration values and updates;
 - `ord tag list --json`: lightweight tags in the current view (`name`, `revision`, and `change_id` under `data.tags`);
 - `ord key list --json`: active device key, repository signers, and local label/trust store entries (`data.keys`);
@@ -614,6 +615,18 @@ ord: verification failed at operation <position>: <reason>
 ```
 
 See [What `verify` proves](#what-verify-proves).
+
+### `ord gc [--dry-run] [--keep-discarded-days <days>] [--json]`
+
+Compacts reachable loose objects into compressed draft packfiles under `.sor/objects/packs/` and removes unreachable loose objects and stale crash artifacts.
+
+Without `--dry-run`, `ord gc` opens the repository with an exclusive write lock (`LockMode::Write`), does not snapshot the working copy, and records no operations. It walks the full operation-log reachability graph (plus `.sor/wc-state` references), atomically publishes a compressed `.pack` and sorted `.idx` file pair before unlinking superseded loose copies, and cleans up unreachable loose objects, orphaned `.tmp-*` staging files, unpublished `.pack` files, and aged `.discarded-<unix-ms>-<offset>` recovery sidecars.
+
+Flags:
+
+- `--dry-run`: opens the repository with a shared read lock (`LockMode::Read`), reports what would be packed and reclaimed, and modifies no files.
+- `--keep-discarded-days <days>`: retains `.discarded-<unix-ms>-<offset>` log recovery sidecars newer than `<days>` days (default `7`; pass `0` to remove all discarded sidecars).
+- `--json`: emits the `ordinality.cli.v1` JSON envelope (`"command":"gc"`) with compaction and cleanup counts.
 
 ### `ord version [--json]`
 
