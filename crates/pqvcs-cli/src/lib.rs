@@ -38,7 +38,7 @@ pub(crate) mod rehearse;
 pub mod repo;
 pub mod revset;
 pub(crate) mod temp_name;
-#[cfg(any(test, feature = "test-utils"))]
+#[cfg(any(test, debug_assertions))]
 pub mod test_env {
     //! Thread-local environment overrides for isolated tests.
 
