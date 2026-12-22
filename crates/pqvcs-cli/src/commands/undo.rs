@@ -39,7 +39,7 @@ pub struct UndoArgs {
     /// Apply an undo by agent run without asking.
     #[arg(long, requires = "run")]
     pub yes: bool,
-    /// Allow undo during a Git operation (reserved for the Git bridge).
+    /// Allow undo during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
     /// Show what undo would change without modifying the repository or working copy.
@@ -51,7 +51,8 @@ pub(crate) fn refuse_git_in_progress(repo: &Repo, force: bool) -> Result<(), Cli
     if force || !crate::git::colocate::is_colocated(repo) {
         return Ok(());
     }
-    if let Some(operation) = crate::git::index::in_progress(&repo.root().join(".git"))? {
+    let dot_git = crate::git::colocate::validate_dot_git(repo.root())?;
+    if let Some(operation) = crate::git::index::in_progress(&dot_git)? {
         return Err(CliError::GitInProgress(operation));
     }
     Ok(())

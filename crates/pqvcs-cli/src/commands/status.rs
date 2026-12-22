@@ -149,7 +149,7 @@ fn render_status(
         .iter()
         .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
         .collect();
-    let tree_paths: Vec<Vec<u8>> = current_entries.keys().cloned().collect();
+    let tree_paths: Vec<&[u8]> = current_entries.keys().map(Vec::as_slice).collect();
     let portable = portability_warnings(repo.root(), &tree_paths);
     let rescues = rescue_lines(repo, idx)?;
 
@@ -256,7 +256,7 @@ fn render_status(
         for (path, problem) in portable {
             line(
                 &mut out,
-                &format!("  {}: {}", escape(&path), problem.reason()),
+                &format!("  {}: {}", escape(path), problem.reason()),
             );
         }
     }
@@ -358,6 +358,7 @@ fn observe_git(
     if !colocate::is_colocated(repo) {
         return Ok(None);
     }
+    colocate::validate_dot_git(repo.root())?;
     let git = match bridge.take_git() {
         Some(git) => git,
         None => match Git::find(repo.root()) {
