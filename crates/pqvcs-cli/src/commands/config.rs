@@ -1,16 +1,24 @@
-//! `ord config`: inspect and safely update `.sor/config`.
+//! `ord config`: inspect and safely update `.sor/config` and layered user /
+//! repository preferences.
 //!
-//! `list`, `get`, and `path` run under `LockMode::Read`. `set` and `unset`
-//! validate keys and values before acquiring `LockMode::Write`, reject writes
-//! to keys fixed at repository initialization, and write `.sor/config`
-//! atomically via [`Repo::write_config`].
+//! Repository storage configuration in `.sor/config` remains strict: only the
+//! initialization and hook keys are accepted and only `max_new_file_size`,
+//! `pre_save_hook`, and `git_pre_commit_hook` are mutable. User preferences
+//! (`merge.tool`, `merge.tool_cmd`, `log.default_revset`, `log.template`,
+//! `alias.<name>`, `revset-alias.<name>`) live in separate user-global and
+//! repository-local preference files written atomically.
 
 use clap::{Args, Subcommand};
 use pqvcs_kernel::crypto::keys::Profile;
 
-use crate::commands::RunContext;
+use crate::commands::{mergetool, RunContext};
 use crate::error::CliError;
 use crate::json::{self, Json};
+use crate::prefs::{
+    global_preferences_path, local_preferences_path, read_preferences_if_exists,
+    tokenize_alias_value, write_preferences, LayeredPreferences, LogTemplate, PrefKey, PrefScope,
+    Preferences,
+};
 use crate::repo::{
     bad, parse_bool_setting, parse_hook_command, parse_size, Config, LockMode, Repo,
     DEFAULT_MAX_NEW_FILE_SIZE,
@@ -31,21 +39,47 @@ pub struct ConfigArgs {
 /// Subcommands of `ord config`.
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
-    /// List all repository configuration keys and values.
+    /// List configuration keys and values.
     List(ConfigListArgs),
-    /// Read one configuration key from `.sor/config`.
+    /// Read one configuration or preference key.
     Get(ConfigGetArgs),
-    /// Update a mutable configuration key in `.sor/config`.
+    /// Update a mutable configuration or preference key.
     Set(ConfigSetArgs),
-    /// Reset a mutable configuration key in `.sor/config` to its default value.
+    /// Reset a mutable configuration key or remove a preference key.
     Unset(ConfigUnsetArgs),
-    /// Print the path to the repository's `.sor/config` file.
+    /// Print the path to the configuration or preferences file.
     Path(ConfigPathArgs),
+}
+
+/// Scope selection shared across `ord config` subcommands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfigScope {
+    Auto,
+    Global,
+    Local,
+}
+
+impl ConfigScope {
+    fn from_flags(global: bool, local: bool) -> Self {
+        if global {
+            Self::Global
+        } else if local {
+            Self::Local
+        } else {
+            Self::Auto
+        }
+    }
 }
 
 /// Arguments of `ord config list`.
 #[derive(Debug, Args)]
 pub struct ConfigListArgs {
+    /// Operate on user-global preferences (works outside a repository).
+    #[arg(long, conflicts_with = "local")]
+    pub global: bool,
+    /// Operate on repository-local configuration and preferences.
+    #[arg(long, conflicts_with = "global")]
+    pub local: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
@@ -54,8 +88,14 @@ pub struct ConfigListArgs {
 /// Arguments of `ord config get`.
 #[derive(Debug, Args)]
 pub struct ConfigGetArgs {
-    /// Configuration key to read.
+    /// Configuration or preference key to read.
     pub key: String,
+    /// Operate on user-global preferences (works outside a repository).
+    #[arg(long, conflicts_with = "local")]
+    pub global: bool,
+    /// Operate on repository-local configuration and preferences.
+    #[arg(long, conflicts_with = "global")]
+    pub local: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
@@ -64,11 +104,17 @@ pub struct ConfigGetArgs {
 /// Arguments of `ord config set`.
 #[derive(Debug, Args)]
 pub struct ConfigSetArgs {
-    /// Configuration key to update.
+    /// Configuration or preference key to update.
     pub key: String,
-    /// New value for the configuration key.
+    /// New value for the key.
     #[arg(allow_hyphen_values = true)]
     pub value: String,
+    /// Write to user-global preferences (works outside a repository).
+    #[arg(long, conflicts_with = "local")]
+    pub global: bool,
+    /// Write to repository-local configuration or preferences.
+    #[arg(long, conflicts_with = "global")]
+    pub local: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
@@ -77,8 +123,14 @@ pub struct ConfigSetArgs {
 /// Arguments of `ord config unset`.
 #[derive(Debug, Args)]
 pub struct ConfigUnsetArgs {
-    /// Configuration key to reset to its default value.
+    /// Configuration key to reset or preference key to remove.
     pub key: String,
+    /// Remove from user-global preferences (works outside a repository).
+    #[arg(long, conflicts_with = "local")]
+    pub global: bool,
+    /// Remove from repository-local configuration or preferences.
+    #[arg(long, conflicts_with = "global")]
+    pub local: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
@@ -87,6 +139,12 @@ pub struct ConfigUnsetArgs {
 /// Arguments of `ord config path`.
 #[derive(Debug, Args)]
 pub struct ConfigPathArgs {
+    /// Print the user-global preferences file path (works outside a repository).
+    #[arg(long, conflicts_with = "local")]
+    pub global: bool,
+    /// Print the repository-local preferences file path.
+    #[arg(long, conflicts_with = "global")]
+    pub local: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
@@ -105,19 +163,31 @@ enum ConfigKey {
     GitPreCommitHook,
 }
 
+const ALL_STORAGE_KEYS: [ConfigKey; 9] = [
+    ConfigKey::Format,
+    ConfigKey::Repository,
+    ConfigKey::Hash,
+    ConfigKey::Profile,
+    ConfigKey::CaseInsensitive,
+    ConfigKey::Normalization,
+    ConfigKey::MaxNewFileSize,
+    ConfigKey::PreSaveHook,
+    ConfigKey::GitPreCommitHook,
+];
+
 impl ConfigKey {
-    fn parse(key: &str) -> Result<Self, CliError> {
+    fn parse(key: &str) -> Option<Self> {
         match key {
-            "format" => Ok(Self::Format),
-            "repository" => Ok(Self::Repository),
-            "hash" => Ok(Self::Hash),
-            "profile" => Ok(Self::Profile),
-            "case_insensitive" => Ok(Self::CaseInsensitive),
-            "normalization" => Ok(Self::Normalization),
-            "max_new_file_size" => Ok(Self::MaxNewFileSize),
-            "pre_save_hook" => Ok(Self::PreSaveHook),
-            "git_pre_commit_hook" => Ok(Self::GitPreCommitHook),
-            _ => Err(CliError::ConfigUnknownKey(key.to_owned())),
+            "format" => Some(Self::Format),
+            "repository" => Some(Self::Repository),
+            "hash" => Some(Self::Hash),
+            "profile" => Some(Self::Profile),
+            "case_insensitive" => Some(Self::CaseInsensitive),
+            "normalization" => Some(Self::Normalization),
+            "max_new_file_size" => Some(Self::MaxNewFileSize),
+            "pre_save_hook" => Some(Self::PreSaveHook),
+            "git_pre_commit_hook" => Some(Self::GitPreCommitHook),
+            _ => None,
         }
     }
 
@@ -327,49 +397,219 @@ fn user_path(args: &ConfigPathArgs) -> Result<(), CliError> {
     }
 }
 
+fn entry_json(key: String, value: Json, mutable: bool, scope: PrefScope) -> Json {
+    Json::Object(vec![
+        ("key", Json::text(key)),
+        ("value", value),
+        ("mutable", Json::Bool(mutable)),
+        ("scope", Json::text(scope.as_str())),
+    ])
+}
+
 fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let cfg = repo.config();
-    if args.json {
-        let data = Json::Object(vec![
-            ("format", ConfigKey::Format.json_value(cfg)),
-            ("repository", ConfigKey::Repository.json_value(cfg)),
-            ("hash", ConfigKey::Hash.json_value(cfg)),
-            ("profile", ConfigKey::Profile.json_value(cfg)),
-            (
-                "case_insensitive",
-                ConfigKey::CaseInsensitive.json_value(cfg),
-            ),
-            ("normalization", ConfigKey::Normalization.json_value(cfg)),
-            (
-                "max_new_file_size",
-                ConfigKey::MaxNewFileSize.json_value(cfg),
-            ),
-            ("pre_save_hook", ConfigKey::PreSaveHook.json_value(cfg)),
-            (
-                "git_pre_commit_hook",
-                ConfigKey::GitPreCommitHook.json_value(cfg),
-            ),
-        ]);
-        super::log::print(&json::success("config list", data))
-    } else {
-        super::log::print(&cfg.render())
+    let scope = ConfigScope::from_flags(args.global, args.local);
+    match scope {
+        ConfigScope::Global => {
+            let global_path = global_preferences_path()?;
+            let prefs = read_preferences_if_exists(&global_path)?;
+            if args.json {
+                let entries: Vec<Json> = prefs
+                    .iter()
+                    .map(|(k, v)| {
+                        entry_json(k.as_key_string(), Json::text(v), true, PrefScope::Global)
+                    })
+                    .collect();
+                let data = Json::Object(vec![
+                    ("entries", Json::Array(entries)),
+                    ("scope", Json::text(PrefScope::Global.as_str())),
+                ]);
+                super::log::print(&json::success("config list", data))
+            } else {
+                super::log::print(&prefs.render())
+            }
+        }
+        ConfigScope::Local => {
+            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let cfg = repo.config();
+            let local_prefs = read_preferences_if_exists(&local_preferences_path(repo.dir()))?;
+            if args.json {
+                let mut entries = Vec::new();
+                for key in ALL_STORAGE_KEYS {
+                    entries.push(entry_json(
+                        key.as_str().to_owned(),
+                        key.json_value(cfg),
+                        key.is_mutable(),
+                        PrefScope::Repo,
+                    ));
+                }
+                for (key, value) in local_prefs.iter() {
+                    entries.push(entry_json(
+                        key.as_key_string(),
+                        Json::text(value),
+                        true,
+                        PrefScope::Local,
+                    ));
+                }
+                let data = Json::Object(vec![
+                    ("format", ConfigKey::Format.json_value(cfg)),
+                    ("repository", ConfigKey::Repository.json_value(cfg)),
+                    ("hash", ConfigKey::Hash.json_value(cfg)),
+                    ("profile", ConfigKey::Profile.json_value(cfg)),
+                    (
+                        "case_insensitive",
+                        ConfigKey::CaseInsensitive.json_value(cfg),
+                    ),
+                    ("normalization", ConfigKey::Normalization.json_value(cfg)),
+                    (
+                        "max_new_file_size",
+                        ConfigKey::MaxNewFileSize.json_value(cfg),
+                    ),
+                    ("pre_save_hook", ConfigKey::PreSaveHook.json_value(cfg)),
+                    (
+                        "git_pre_commit_hook",
+                        ConfigKey::GitPreCommitHook.json_value(cfg),
+                    ),
+                    ("entries", Json::Array(entries)),
+                    ("scope", Json::text(PrefScope::Local.as_str())),
+                ]);
+                super::log::print(&json::success("config list", data))
+            } else {
+                let mut out = cfg.render();
+                out.push_str(&local_prefs.render());
+                super::log::print(&out)
+            }
+        }
+        ConfigScope::Auto => {
+            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let cfg = repo.config();
+            let layered = LayeredPreferences::load(Some(repo.dir()))?;
+            let pref_entries = layered.effective_entries();
+            if args.json {
+                let mut entries = Vec::new();
+                for key in ALL_STORAGE_KEYS {
+                    entries.push(entry_json(
+                        key.as_str().to_owned(),
+                        key.json_value(cfg),
+                        key.is_mutable(),
+                        PrefScope::Repo,
+                    ));
+                }
+                for (key, value, src_scope) in &pref_entries {
+                    entries.push(entry_json(
+                        key.clone(),
+                        Json::text(value.clone()),
+                        true,
+                        *src_scope,
+                    ));
+                }
+                let data = Json::Object(vec![
+                    ("format", ConfigKey::Format.json_value(cfg)),
+                    ("repository", ConfigKey::Repository.json_value(cfg)),
+                    ("hash", ConfigKey::Hash.json_value(cfg)),
+                    ("profile", ConfigKey::Profile.json_value(cfg)),
+                    (
+                        "case_insensitive",
+                        ConfigKey::CaseInsensitive.json_value(cfg),
+                    ),
+                    ("normalization", ConfigKey::Normalization.json_value(cfg)),
+                    (
+                        "max_new_file_size",
+                        ConfigKey::MaxNewFileSize.json_value(cfg),
+                    ),
+                    ("pre_save_hook", ConfigKey::PreSaveHook.json_value(cfg)),
+                    (
+                        "git_pre_commit_hook",
+                        ConfigKey::GitPreCommitHook.json_value(cfg),
+                    ),
+                    ("entries", Json::Array(entries)),
+                    ("scope", Json::text("merged")),
+                ]);
+                super::log::print(&json::success("config list", data))
+            } else {
+                let mut out = cfg.render();
+                for (key, value, _) in pref_entries {
+                    out.push_str(&key);
+                    out.push_str(" = ");
+                    out.push_str(&value);
+                    out.push('\n');
+                }
+                super::log::print(&out)
+            }
+        }
     }
 }
 
 fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let key = ConfigKey::parse(&args.key)?;
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let cfg = repo.config();
+    let scope = ConfigScope::from_flags(args.global, args.local);
+    if let Some(key) = ConfigKey::parse(&args.key) {
+        if scope == ConfigScope::Global {
+            return Err(bad(
+                key.as_str(),
+                "repository storage config keys are not available in --global scope",
+            ));
+        }
+        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let cfg = repo.config();
+        if args.json {
+            let data = if scope == ConfigScope::Local {
+                Json::Object(vec![
+                    ("key", Json::text(key.as_str())),
+                    ("value", key.json_value(cfg)),
+                    ("mutable", Json::Bool(key.is_mutable())),
+                    ("scope", Json::text(PrefScope::Repo.as_str())),
+                ])
+            } else {
+                Json::Object(vec![
+                    ("key", Json::text(key.as_str())),
+                    ("value", key.json_value(cfg)),
+                    ("mutable", Json::Bool(key.is_mutable())),
+                ])
+            };
+            return super::log::print(&json::success("config get", data));
+        }
+        let line = format!("{}\n", key.format_value(cfg));
+        return super::log::print(&line);
+    }
+
+    let pref_key = PrefKey::parse(&args.key)?;
+    let (value, active_scope) = match scope {
+        ConfigScope::Global => {
+            let global_path = global_preferences_path()?;
+            let prefs = read_preferences_if_exists(&global_path)?;
+            let value = prefs
+                .get(&pref_key)
+                .ok_or_else(|| bad(&args.key, "not set"))?
+                .to_owned();
+            (value, PrefScope::Global)
+        }
+        ConfigScope::Local => {
+            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let prefs = read_preferences_if_exists(&local_preferences_path(repo.dir()))?;
+            let value = prefs
+                .get(&pref_key)
+                .ok_or_else(|| bad(&args.key, "not set"))?
+                .to_owned();
+            (value, PrefScope::Local)
+        }
+        ConfigScope::Auto => {
+            let repo_dir = Repo::discover_dir(ctx.repo_dir())?;
+            let layered = LayeredPreferences::load(repo_dir.as_deref())?;
+            layered
+                .effective_get(&pref_key)
+                .ok_or_else(|| bad(&args.key, "not set"))?
+        }
+    };
+
     if args.json {
         let data = Json::Object(vec![
-            ("key", Json::text(key.as_str())),
-            ("value", key.json_value(cfg)),
-            ("mutable", Json::Bool(key.is_mutable())),
+            ("key", Json::text(pref_key.as_key_string())),
+            ("value", Json::text(value)),
+            ("mutable", Json::Bool(true)),
+            ("scope", Json::text(active_scope.as_str())),
         ]);
         super::log::print(&json::success("config get", data))
     } else {
-        let line = format!("{}\n", key.format_value(cfg));
+        let line = format!("{value}\n");
         super::log::print(&line)
     }
 }
@@ -380,90 +620,227 @@ enum ParsedUpdate {
     GitPreCommitHook(bool),
 }
 
-fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let key = ConfigKey::parse(&args.key)?;
-    if let Some(reason) = key.immutability_reason() {
-        return Err(CliError::ConfigImmutable {
-            key: key.as_str(),
-            reason,
-        });
+fn validate_pref_value(
+    key: &PrefKey,
+    value: &str,
+    existing_tool_cmd: Option<&str>,
+) -> Result<(), CliError> {
+    let key_str = key.as_key_string();
+    crate::prefs::validate_raw_value(&key_str, value)?;
+    match key {
+        PrefKey::MergeTool => mergetool::validate_tool(value, existing_tool_cmd),
+        PrefKey::MergeToolCmd => mergetool::validate_tool_cmd(value),
+        PrefKey::LogDefaultRevset => {
+            if value.trim().is_empty() {
+                return Err(bad("log.default_revset", "revset cannot be empty"));
+            }
+            Ok(())
+        }
+        PrefKey::LogTemplate => {
+            let _ = LogTemplate::parse(value)?;
+            Ok(())
+        }
+        PrefKey::Alias(_) => {
+            let _ = tokenize_alias_value(value)?;
+            Ok(())
+        }
+        PrefKey::RevsetAlias(_) => {
+            if value.trim().is_empty() {
+                return Err(bad(&key_str, "revset alias target cannot be empty"));
+            }
+            Ok(())
+        }
     }
-    let update = match key {
-        ConfigKey::MaxNewFileSize => ParsedUpdate::MaxNewFileSize(
-            parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
-        ),
-        ConfigKey::PreSaveHook => ParsedUpdate::PreSaveHook(
-            parse_hook_command(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
-        ),
-        ConfigKey::GitPreCommitHook => ParsedUpdate::GitPreCommitHook(
-            parse_bool_setting(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
-        ),
-        _ => {
+}
+
+fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let scope = ConfigScope::from_flags(args.global, args.local);
+    if let Some(key) = ConfigKey::parse(&args.key) {
+        if scope == ConfigScope::Global {
+            return Err(bad(
+                key.as_str(),
+                "repository storage config keys cannot be set in --global scope",
+            ));
+        }
+        if let Some(reason) = key.immutability_reason() {
             return Err(CliError::ConfigImmutable {
                 key: key.as_str(),
-                reason: "this key cannot be changed after repository initialization",
+                reason,
             });
+        }
+        let update = match key {
+            ConfigKey::MaxNewFileSize => ParsedUpdate::MaxNewFileSize(
+                parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
+            ConfigKey::PreSaveHook => ParsedUpdate::PreSaveHook(
+                parse_hook_command(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
+            ConfigKey::GitPreCommitHook => ParsedUpdate::GitPreCommitHook(
+                parse_bool_setting(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
+            _ => {
+                return Err(CliError::ConfigImmutable {
+                    key: key.as_str(),
+                    reason: "this key cannot be changed after repository initialization",
+                });
+            }
+        };
+
+        let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let mut updated = repo.config().clone();
+        match update {
+            ParsedUpdate::MaxNewFileSize(size) => updated.max_new_file_size = size,
+            ParsedUpdate::PreSaveHook(command) => updated.pre_save_hook = Some(command),
+            ParsedUpdate::GitPreCommitHook(enabled) => updated.git_pre_commit_hook = enabled,
+        }
+        repo.write_config(updated)?;
+
+        if args.json {
+            let data = Json::Object(vec![
+                ("key", Json::text(key.as_str())),
+                ("value", key.json_value(repo.config())),
+                ("mutable", Json::Bool(true)),
+                ("scope", Json::text(PrefScope::Repo.as_str())),
+            ]);
+            return super::log::print(&json::success("config set", data));
+        }
+        let line = format!("{} = {}\n", key.as_str(), key.format_value(repo.config()));
+        return super::log::print(&line);
+    }
+
+    let pref_key = PrefKey::parse(&args.key)?;
+    let (target_scope, saved_value) = match scope {
+        ConfigScope::Global => {
+            let path = global_preferences_path()?;
+            let mut prefs = read_preferences_if_exists(&path)?;
+            let existing_cmd = prefs.get(&PrefKey::MergeToolCmd).map(str::to_owned);
+            validate_pref_value(&pref_key, &args.value, existing_cmd.as_deref())?;
+            prefs.set(pref_key.clone(), args.value.clone())?;
+            write_preferences(&path, &prefs)?;
+            (PrefScope::Global, args.value.clone())
+        }
+        ConfigScope::Local | ConfigScope::Auto => {
+            let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            let path = local_preferences_path(repo.dir());
+            let mut prefs = read_preferences_if_exists(&path)?;
+            let layered = LayeredPreferences::load(Some(repo.dir()))?;
+            let existing_cmd = layered
+                .configured_get(&PrefKey::MergeToolCmd)
+                .map(|(v, _)| v.to_owned());
+            validate_pref_value(&pref_key, &args.value, existing_cmd.as_deref())?;
+            prefs.set(pref_key.clone(), args.value.clone())?;
+            write_preferences(&path, &prefs)?;
+            (PrefScope::Local, args.value.clone())
         }
     };
 
-    let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let mut updated = repo.config().clone();
-    match update {
-        ParsedUpdate::MaxNewFileSize(size) => updated.max_new_file_size = size,
-        ParsedUpdate::PreSaveHook(command) => updated.pre_save_hook = Some(command),
-        ParsedUpdate::GitPreCommitHook(enabled) => updated.git_pre_commit_hook = enabled,
-    }
-    repo.write_config(updated)?;
-
     if args.json {
         let data = Json::Object(vec![
-            ("key", Json::text(key.as_str())),
-            ("value", key.json_value(repo.config())),
+            ("key", Json::text(pref_key.as_key_string())),
+            ("value", Json::text(saved_value)),
+            ("mutable", Json::Bool(true)),
+            ("scope", Json::text(target_scope.as_str())),
         ]);
         super::log::print(&json::success("config set", data))
     } else {
-        let line = format!("{} = {}\n", key.as_str(), key.format_value(repo.config()));
+        let line = format!("{} = {}\n", pref_key.as_key_string(), saved_value);
         super::log::print(&line)
     }
 }
 
 fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let key = ConfigKey::parse(&args.key)?;
-    if let Some(reason) = key.immutability_reason() {
-        return Err(CliError::ConfigImmutable {
-            key: key.as_str(),
-            reason,
-        });
+    let scope = ConfigScope::from_flags(args.global, args.local);
+    if let Some(key) = ConfigKey::parse(&args.key) {
+        if scope == ConfigScope::Global {
+            return Err(bad(
+                key.as_str(),
+                "repository storage config keys cannot be unset in --global scope",
+            ));
+        }
+        if let Some(reason) = key.immutability_reason() {
+            return Err(CliError::ConfigImmutable {
+                key: key.as_str(),
+                reason,
+            });
+        }
+
+        let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let mut updated = repo.config().clone();
+        match key {
+            ConfigKey::MaxNewFileSize => updated.max_new_file_size = DEFAULT_MAX_NEW_FILE_SIZE,
+            ConfigKey::PreSaveHook => updated.pre_save_hook = None,
+            ConfigKey::GitPreCommitHook => updated.git_pre_commit_hook = false,
+            _ => {}
+        }
+        repo.write_config(updated)?;
+
+        if args.json {
+            let data = Json::Object(vec![
+                ("key", Json::text(key.as_str())),
+                ("value", key.json_value(repo.config())),
+                ("mutable", Json::Bool(true)),
+                ("scope", Json::text(PrefScope::Repo.as_str())),
+            ]);
+            return super::log::print(&json::success("config unset", data));
+        }
+        let line = format!("{} = {}\n", key.as_str(), key.format_value(repo.config()));
+        return super::log::print(&line);
     }
 
-    let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let mut updated = repo.config().clone();
-    match key {
-        ConfigKey::MaxNewFileSize => updated.max_new_file_size = DEFAULT_MAX_NEW_FILE_SIZE,
-        ConfigKey::PreSaveHook => updated.pre_save_hook = None,
-        ConfigKey::GitPreCommitHook => updated.git_pre_commit_hook = false,
-        _ => {}
-    }
-    repo.write_config(updated)?;
+    let pref_key = PrefKey::parse(&args.key)?;
+    let target_scope = match scope {
+        ConfigScope::Global => {
+            let path = global_preferences_path()?;
+            let mut prefs: Preferences = read_preferences_if_exists(&path)?;
+            if prefs.unset(&pref_key).is_some() {
+                write_preferences(&path, &prefs)?;
+            }
+            PrefScope::Global
+        }
+        ConfigScope::Local | ConfigScope::Auto => {
+            let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            let path = local_preferences_path(repo.dir());
+            let mut prefs = read_preferences_if_exists(&path)?;
+            if prefs.unset(&pref_key).is_some() {
+                write_preferences(&path, &prefs)?;
+            }
+            PrefScope::Local
+        }
+    };
 
     if args.json {
         let data = Json::Object(vec![
-            ("key", Json::text(key.as_str())),
-            ("value", key.json_value(repo.config())),
+            ("key", Json::text(pref_key.as_key_string())),
+            ("value", Json::Null),
+            ("mutable", Json::Bool(true)),
+            ("scope", Json::text(target_scope.as_str())),
         ]);
         super::log::print(&json::success("config unset", data))
     } else {
-        let line = format!("{} = {}\n", key.as_str(), key.format_value(repo.config()));
+        let line = format!("unset {}\n", pref_key.as_key_string());
         super::log::print(&line)
     }
 }
 
 fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let config_path = repo.dir().join("config");
-    let display = config_path.display().to_string();
+    let scope = ConfigScope::from_flags(args.global, args.local);
+    let (target_path, active_scope) = match scope {
+        ConfigScope::Global => (global_preferences_path()?, PrefScope::Global),
+        ConfigScope::Local => {
+            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            (local_preferences_path(repo.dir()), PrefScope::Local)
+        }
+        ConfigScope::Auto => {
+            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            (repo.dir().join("config"), PrefScope::Repo)
+        }
+    };
+    let display = target_path.display().to_string();
     if args.json {
-        let data = Json::Object(vec![("path", Json::text(display))]);
+        let data = Json::Object(vec![
+            ("path", Json::text(display)),
+            ("scope", Json::text(active_scope.as_str())),
+        ]);
         super::log::print(&json::success("config path", data))
     } else {
         let line = format!("{display}\n");

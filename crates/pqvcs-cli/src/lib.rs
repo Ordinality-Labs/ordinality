@@ -31,10 +31,12 @@ pub mod hooks;
 pub mod json;
 pub mod keys;
 pub mod ops;
+pub mod prefs;
 pub mod proof;
 pub mod protected_compose;
 pub mod repo;
 pub mod revset;
+pub(crate) mod temp_name;
 pub mod user_config;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_env {

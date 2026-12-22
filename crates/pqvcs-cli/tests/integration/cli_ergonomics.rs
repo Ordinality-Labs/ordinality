@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::common::{Sor, TestDir};
+use crate::common::{OrdHarness, TestDir};
 
 fn stdout(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
@@ -32,7 +32,7 @@ fn assert_no_user_config_temps(config_path: &Path) {
 
 #[test]
 fn completions_generates_non_empty_scripts_for_all_supported_shells_outside_repo() {
-    let sor = Sor::new("completions-shells");
+    let sor = OrdHarness::new("completions-shells");
     for shell in ["bash", "zsh", "fish", "powershell"] {
         let out = sor.run(["completions", shell]);
         assert_eq!(
@@ -65,7 +65,7 @@ fn completions_generates_non_empty_scripts_for_all_supported_shells_outside_repo
 
 #[test]
 fn builtin_short_aliases_work_and_appear_in_help() {
-    let sor = Sor::new("builtin-aliases");
+    let sor = OrdHarness::new("builtin-aliases");
 
     // Verify `ord --help` displays visible aliases.
     let help = sor.run(["--help"]);
@@ -123,7 +123,7 @@ fn builtin_short_aliases_work_and_appear_in_help() {
 
 #[test]
 fn user_config_crud_works_outside_and_inside_repo_with_json_and_creates_parents() {
-    let sor = Sor::new("user-config-crud");
+    let sor = OrdHarness::new("user-config-crud");
     let nested_cfg = sor.dir().join("nested").join("deep").join("ord-config");
     assert!(!nested_cfg.exists());
 
@@ -228,8 +228,9 @@ fn user_config_crud_works_outside_and_inside_repo_with_json_and_creates_parents(
     let repo_cfg_after = fs::read(sor.work().join(".sor/config")).unwrap();
     assert_eq!(repo_cfg_before, repo_cfg_after);
 
-    // Repo-scoped `ord config set` without `--user` still rejects every user key.
-    for key in ["color", "pager", "editor", "mergetool", "alias.co"] {
+    // Repo-scoped `ord config set` without `--user` still rejects user-only keys
+    // (`alias.*` is handled by layered preferences in `.sor/preferences`, never `.sor/config`).
+    for key in ["color", "pager", "editor", "mergetool"] {
         let out = sor.run(["config", "set", key, "auto", "--json"]);
         assert_eq!(out.status.code(), Some(1), "repo set {key} should fail");
         assert!(
@@ -246,7 +247,7 @@ fn user_config_crud_works_outside_and_inside_repo_with_json_and_creates_parents(
 
 #[test]
 fn custom_user_aliases_expand_reject_builtin_shadowing_and_stop_cycles() {
-    let sor = Sor::new("user-aliases");
+    let sor = OrdHarness::new("user-aliases");
     let init = sor.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -325,7 +326,7 @@ fn custom_user_aliases_expand_reject_builtin_shadowing_and_stop_cycles() {
 
 #[test]
 fn color_preference_applies_across_repos_and_respects_no_color_and_json() {
-    let sor = Sor::new("color-pref");
+    let sor = OrdHarness::new("color-pref");
     let init = sor.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
     fs::write(sor.work().join("a.txt"), b"hello\n").unwrap();
@@ -358,7 +359,7 @@ fn color_preference_applies_across_repos_and_respects_no_color_and_json() {
 
 #[test]
 fn mergetool_user_config_is_fallback_when_ord_mergetool_is_unset() {
-    let sor = Sor::new("mergetool-fallback");
+    let sor = OrdHarness::new("mergetool-fallback");
     let init = sor.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 

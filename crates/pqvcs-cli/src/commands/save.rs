@@ -77,9 +77,9 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
-    let (proof_path, report) = match &signer {
+    let (proof_path, report, mut bridge) = match &signer {
         crate::keys::Signer::Agent { .. } => {
-            super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+            let bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
             let intent = args.message.as_deref().unwrap_or("").as_bytes();
             let captured = proof::capture_working_copy(
                 &repo,
@@ -101,11 +101,11 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
             })?;
             let proof_path = create_agent_proof(&repo, &signer, &key_store, &captured.snapshot)?;
             let report = crate::wc::scan::record_scan(&repo, &mut idx, &signer, captured.scan)?;
-            (Some(proof_path), report)
+            (Some(proof_path), report, bridge)
         }
         crate::keys::Signer::Device(_) => {
-            let report = super::prepare(&repo, &mut idx, &signer, &key_store, &include)?;
-            (None, report)
+            let (report, bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &include)?;
+            (None, report, bridge)
         }
     };
     print_snapshot_warnings(&report);
@@ -160,7 +160,7 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     text.push('\n');
     write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
