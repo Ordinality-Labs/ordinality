@@ -8,16 +8,19 @@ use std::rc::Rc;
 
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::{GitId, GitObjectType};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{EntryKind, Tree};
+use pqvcs_kernel::history::{check_entry_name, EntryKind, Tree};
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::config::{Eol, GitConfig};
+use super::objects::{parse_tree, CatFile};
 use super::MAX_ATTRIBUTES_FILE_BYTES;
 use crate::repo::Repo;
 use crate::wc::ignore::IgnoreRules;
+use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::tree::{join, TreeBudget, TreeStats};
 use crate::CliError;
 
@@ -349,6 +352,70 @@ impl Attributes {
     /// Loads rules from the tree and Git's attribute files.
     pub fn from_tree(repo: &Repo, tree: &ObjectId, cfg: &GitConfig) -> Result<Self, CliError> {
         AttributesLoader::new(repo, cfg).build_for_tree(repo, tree)
+    }
+
+    /// Loads rules from a raw Git tree (such as a staged index tree) and Git's
+    /// attribute files, skipping entries that `ord` cannot represent.
+    pub(crate) fn from_git_tree(
+        repo: &Repo,
+        reader: &mut CatFile,
+        tree: &GitId,
+        cfg: &GitConfig,
+    ) -> Result<Self, CliError> {
+        let mut attrs = Self::new(cfg.ignorecase);
+        if let Some(file) = &cfg.attributes_file {
+            attrs.add_file(b"", &read_optional(&repo.root().join(file), true)?);
+        }
+        let mut pending = vec![(Vec::new(), tree.clone(), 0usize)];
+        let mut budget = TreeBudget::default();
+        while let Some((dir, id, depth)) = pending.pop() {
+            let body = match reader.read(&id)? {
+                Some((GitObjectType::Tree, body)) => body,
+                Some(_) => {
+                    return Err(CliError::GitData(
+                        "unexpected object type in staged Git tree",
+                    ))
+                }
+                None => return Err(CliError::GitData("staged Git tree object is missing")),
+            };
+            let entries = parse_tree(cfg.object_format, &body)?;
+            budget.enter_raw(
+                depth,
+                dir.len(),
+                entries.iter().map(|entry| entry.name.len()),
+            )?;
+            for entry in entries {
+                if check_entry_name(&entry.name).is_err() || is_hfs_repository_alias(&entry.name) {
+                    continue;
+                }
+                match entry.mode {
+                    0o040000 => {
+                        pending.push((join(&dir, &entry.name), entry.id, depth.saturating_add(1)));
+                    }
+                    0o100644 | 0o100664 | 0o100755 if entry.name == b".gitattributes" => {
+                        let contents = match reader.read(&entry.id)? {
+                            Some((GitObjectType::Blob, body)) => body,
+                            Some(_) => {
+                                return Err(CliError::GitData(
+                                    "unexpected object type in staged Git tree",
+                                ))
+                            }
+                            None => {
+                                return Err(CliError::GitData("staged Git tree object is missing"))
+                            }
+                        };
+                        attrs.add_file(&dir, &contents);
+                        attrs.tree_files.push((dir.clone(), contents));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        attrs.info = attrs.parse(
+            &read_optional(&repo.root().join(".git/info/attributes"), false)?,
+            true,
+        );
+        Ok(attrs)
     }
 
     /// The raw `.gitattributes` files of the tree, keyed by their directory

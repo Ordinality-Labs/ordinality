@@ -14,17 +14,7 @@ use pqvcs_server_core::{
 };
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
-#[derive(Debug, Clone, Copy)]
-struct Sha384;
-
-impl ObjectHasher for Sha384 {
-    fn digest(&self, bytes: &[u8]) -> Digest48 {
-        let hashed = digest::digest(&digest::SHA384, bytes);
-        let mut out = [0u8; 48];
-        out.copy_from_slice(hashed.as_ref());
-        Digest48::from_array(out)
-    }
-}
+use crate::common::prepare::Sha384;
 
 fn sha384(bytes: &[u8]) -> Digest48 {
     Sha384.digest(bytes)
@@ -123,13 +113,7 @@ impl RuntimeKeySigner {
 }
 
 impl PresealSigner for RuntimeKeySigner {
-    fn recover_preseal(
-        &mut self,
-        request_id: SignRequestId,
-        payload: &PresealPayload,
-    ) -> Result<Option<VerifiedPackage>, SignFailure> {
-        Ok(self.packages.get(&(request_id, payload.digest())).cloned())
-    }
+    crate::common::delivery::delegate_recover_preseal!(self.packages);
 
     fn sign_preseal(
         &mut self,
@@ -394,13 +378,7 @@ struct UnknownOutcomeSigner {
 }
 
 impl PresealSigner for UnknownOutcomeSigner {
-    fn recover_preseal(
-        &mut self,
-        _request_id: SignRequestId,
-        _payload: &PresealPayload,
-    ) -> Result<Option<VerifiedPackage>, SignFailure> {
-        Ok(None)
-    }
+    crate::common::delivery::delegate_recover_preseal!(none);
 
     fn sign_preseal(
         &mut self,
@@ -474,13 +452,7 @@ fn a_new_fence_can_issue_the_same_sequence_after_takeover() {
 struct WrongKeySigner;
 
 impl PresealSigner for WrongKeySigner {
-    fn recover_preseal(
-        &mut self,
-        _request_id: SignRequestId,
-        _payload: &PresealPayload,
-    ) -> Result<Option<VerifiedPackage>, SignFailure> {
-        Ok(None)
-    }
+    crate::common::delivery::delegate_recover_preseal!(none);
 
     fn sign_preseal(
         &mut self,
