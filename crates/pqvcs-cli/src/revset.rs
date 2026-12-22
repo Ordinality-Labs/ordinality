@@ -26,10 +26,11 @@ use std::collections::HashSet;
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, View};
+use pqvcs_kernel::history::{ChangeId, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use crate::commands::integrate::load_change;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::ops::OpIndex;
@@ -209,11 +210,6 @@ fn current_view(repo: &Repo, idx: &OpIndex) -> Result<Option<View>, CliError> {
     };
     let bytes = repo.store().get(id)?;
     Ok(Some(View::decode(&bytes).map_err(KernelError::from)?))
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    let bytes = repo.store().get(id)?;
-    Ok(Change::decode(&bytes).map_err(KernelError::from)?)
 }
 
 /// Metadata lookup used by revset predicates such as `author(...)`.
@@ -848,6 +844,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
 /// both builds (the `backend_tests` marker of issue #20).
 #[cfg(test)]
 mod backend_tests {
+    use pqvcs_kernel::history::Change;
     use pqvcs_kernel::record::op_type;
 
     use super::*;
