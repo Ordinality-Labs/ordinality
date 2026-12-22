@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 
-use pqvcs_server_core::error::StorageFailure;
+use pqvcs_server_error::StorageFailure;
 
 use crate::recovery::{
     compare_safety_floors, AuthenticatedSafetyFloors, CustodyReceipt, IndependentRecoveryCustodian,

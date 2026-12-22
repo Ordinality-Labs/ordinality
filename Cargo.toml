@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-server-core", "crates/pqvcs-server-sim", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service"]
+members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-proofs", "crates/pqvcs-server-core", "crates/pqvcs-server-sim", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service"]
 
 [workspace.package]
 version = "0.1.0"
@@ -41,6 +41,14 @@ rcgen = { version = "=0.14.12", default-features = false }
 pqvcs-kernel = { path = "crates/pqvcs-kernel" }
 pqvcs-wire = { path = "crates/pqvcs-wire" }
 pqvcs-nextest-adapter-common = { path = "crates/pqvcs-nextest-adapter-common" }
+pqvcs-server-admission = { path = "crates/pqvcs-server-admission" }
+pqvcs-server-concealment = { path = "crates/pqvcs-server-concealment" }
+pqvcs-server-foundation = { path = "crates/pqvcs-server-foundation" }
+pqvcs-server-governance = { path = "crates/pqvcs-server-governance" }
+pqvcs-server-hosted = { path = "crates/pqvcs-server-hosted" }
+pqvcs-server-identity = { path = "crates/pqvcs-server-identity" }
+pqvcs-server-ops = { path = "crates/pqvcs-server-ops" }
+pqvcs-server-proofs = { path = "crates/pqvcs-server-proofs" }
 pqvcs-server-core = { path = "crates/pqvcs-server-core" }
 pqvcs-server-error = { path = "crates/pqvcs-server-error" }
 pqvcs-server-qualification = { path = "crates/pqvcs-server-qualification" }

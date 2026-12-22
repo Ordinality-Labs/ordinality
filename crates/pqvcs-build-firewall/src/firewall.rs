@@ -1113,8 +1113,16 @@ fn is_production_scan_target(name: &str) -> bool {
             | "pqvcs-keystore"
             | "pqvcs-sign"
             | "pqvcs-cli"
+            | "pqvcs-server-admission"
+            | "pqvcs-server-concealment"
             | "pqvcs-server-core"
             | "pqvcs-server-error"
+            | "pqvcs-server-foundation"
+            | "pqvcs-server-governance"
+            | "pqvcs-server-hosted"
+            | "pqvcs-server-identity"
+            | "pqvcs-server-ops"
+            | "pqvcs-server-proofs"
             | "pqvcs-server-qualification"
             | "pqvcs-server"
             | "pqvcs-client"
@@ -1237,8 +1245,16 @@ fn check_server_sim(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violatio
 fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
     let mut out = Vec::new();
     for crate_name in [
+        "pqvcs-server-admission",
+        "pqvcs-server-concealment",
         "pqvcs-server-core",
         "pqvcs-server-error",
+        "pqvcs-server-foundation",
+        "pqvcs-server-governance",
+        "pqvcs-server-hosted",
+        "pqvcs-server-identity",
+        "pqvcs-server-ops",
+        "pqvcs-server-proofs",
         "pqvcs-server-qualification",
         "pqvcs-wire",
     ] {

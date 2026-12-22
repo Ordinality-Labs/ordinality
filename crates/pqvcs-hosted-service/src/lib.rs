@@ -58,34 +58,34 @@ use pqvcs_kernel::crypto::keys::{Profile, PublicKey, SigAlgorithm};
 use pqvcs_kernel::crypto::{verify_signature, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, StoredRecord};
-use pqvcs_server_core::change_proof::{
-    self, sha384, ProofRecord, ProofSignatureVerifier, ProofTrustAnchors, RecordKind,
-    SignatureVerificationRefusal, TrustedProofKey,
-};
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_archive::{
+use pqvcs_server_error::StorageFailure;
+use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
+use pqvcs_server_foundation::storage::FenceToken;
+use pqvcs_server_hosted::hosted_archive::{
     preview_proof_set, ArchivePreviewItem, ArchiveReceipt, CancellationReceipt, DeletionReport,
     ExportArtifact, HostedArchiveService, ProofSetInput,
 };
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, HostedGrant, HostedScope, HostedScope as CoreScope,
-};
-use pqvcs_server_core::hosted_exit::TrustedServiceTime;
-use pqvcs_server_core::hosted_operations::{
-    commit_scoped_mutation, verify_audit_checkpoint, AuditAction, AuditAtomicCommitter, AuditChain,
-    AuditCheckpoint, AuditEvent, AuditEventFact, AuditOutcome, HostedOperationsError,
-    ScopedMutationFact,
-};
-use pqvcs_server_core::hosted_review::{
+use pqvcs_server_hosted::hosted_exit::TrustedServiceTime;
+use pqvcs_server_hosted::hosted_review::{
     FailureProjection, IngestOutcome, ProofIngest, QueueFilter, QueueItem, QueueItemKind,
     QueueOutcome, RefusalReportSubmission, ReviewPolicyPin, ServiceProjection,
     SharedExceptionQueue,
 };
-use pqvcs_server_core::hosted_scope::{
+use pqvcs_server_hosted::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService, ScopedPolicyRelease,
 };
-use pqvcs_server_core::rec_codec::{put_b, put_n, put_u64, Reader};
-use pqvcs_server_core::storage::FenceToken;
+use pqvcs_server_ops::hosted_operations::{
+    commit_scoped_mutation, verify_audit_checkpoint, AuditAction, AuditAtomicCommitter, AuditChain,
+    AuditCheckpoint, AuditEvent, AuditEventFact, AuditOutcome, HostedOperationsError,
+    ScopedMutationFact,
+};
+use pqvcs_server_proofs::change_proof::{
+    self, sha384, ProofRecord, ProofSignatureVerifier, ProofTrustAnchors, RecordKind,
+    SignatureVerificationRefusal, TrustedProofKey,
+};
+use pqvcs_wire::hosted_enrollment::{
+    EnrollmentPreview, HostedGrant, HostedScope, HostedScope as CoreScope,
+};
 
 const SUBJECT: &[u8] = b"hosted-control-plane";
 const TAG: &[u8] = b"pqvcs/hosted-control-plane/v1\0";
@@ -411,7 +411,7 @@ impl AuditAtomicCommitter for ControlPlaneAtomicCommitter<'_> {
         &mut self,
         mutation: &ScopedMutationFact,
         audit_event: &AuditEvent,
-    ) -> Result<pqvcs_server_core::hosted_operations::AuditCommitReceipt, HostedOperationsError>
+    ) -> Result<pqvcs_server_ops::hosted_operations::AuditCommitReceipt, HostedOperationsError>
     {
         if self.success.is_some() || self.inert_retry_success.is_some() {
             return Err(HostedOperationsError::InvalidInput(
@@ -460,7 +460,7 @@ impl AuditAtomicCommitter for ControlPlaneAtomicCommitter<'_> {
         {
             return Err(HostedOperationsError::AuditChainMismatchAfterCommit);
         }
-        let receipt = pqvcs_server_core::hosted_operations::AuditCommitReceipt {
+        let receipt = pqvcs_server_ops::hosted_operations::AuditCommitReceipt {
             commit_sequence: success.receipt.revision,
         };
         self.success = Some(success);
@@ -933,7 +933,7 @@ impl<S: HostedStateStore> Plane<S> {
                 }
                 let ingested = match self.queue.ingest_proof(&scope, &input) {
                     Ok(x) => x,
-                    Err(pqvcs_server_core::hosted_review::HostedReviewError::ProofRefused(_)) => {
+                    Err(pqvcs_server_hosted::hosted_review::HostedReviewError::ProofRefused(_)) => {
                         return Ok(Applied::new("host-conflict", Vec::new(), false));
                     }
                     Err(e) => return Err(rej(e.to_string())),
@@ -1003,7 +1003,7 @@ impl<S: HostedStateStore> Plane<S> {
                         Ok(Applied::new("host-accepted", out, true))
                     }
                     Err(
-                        pqvcs_server_core::hosted_review::HostedReviewError::RevisionConflict {
+                        pqvcs_server_hosted::hosted_review::HostedReviewError::RevisionConflict {
                             ..
                         },
                     ) => Ok(Applied::new("host-conflict", Vec::new(), true)),
@@ -2566,7 +2566,7 @@ pub enum LifecycleError {
     /// Canonical input, state or result bytes were malformed.
     MalformedInput(&'static str),
     /// Reducer input or persisted state was malformed.
-    Archive(pqvcs_server_core::hosted_archive::HostedArchiveError),
+    Archive(pqvcs_server_hosted::hosted_archive::HostedArchiveError),
     /// The adapter could not supply a finite trusted service-time interval.
     TimeUnavailable,
     /// The supplied trusted interval ends before a previously observed interval.
@@ -2593,8 +2593,8 @@ impl From<StorageFailure> for LifecycleError {
     }
 }
 
-impl From<pqvcs_server_core::hosted_archive::HostedArchiveError> for LifecycleError {
-    fn from(error: pqvcs_server_core::hosted_archive::HostedArchiveError) -> Self {
+impl From<pqvcs_server_hosted::hosted_archive::HostedArchiveError> for LifecycleError {
+    fn from(error: pqvcs_server_hosted::hosted_archive::HostedArchiveError) -> Self {
         Self::Archive(error)
     }
 }
@@ -2605,7 +2605,7 @@ fn malformed(what: &'static str) -> LifecycleError {
 
 fn trusted_interval(
     time: TrustedServiceTime,
-) -> Result<pqvcs_server_core::time::TimeIntervalMs, LifecycleError> {
+) -> Result<pqvcs_server_foundation::time::TimeIntervalMs, LifecycleError> {
     match time {
         TrustedServiceTime::Known(interval) => Ok(interval),
         TrustedServiceTime::Unknown => Err(LifecycleError::TimeUnavailable),
@@ -2703,7 +2703,7 @@ fn decode_export_artifact(bytes: &[u8]) -> Result<ExportArtifact, LifecycleError
         .finish()
         .map_err(|_| malformed("export trailing bytes"))?;
     Ok(ExportArtifact {
-        receipt: pqvcs_server_core::hosted_archive::ExportReceipt {
+        receipt: pqvcs_server_hosted::hosted_archive::ExportReceipt {
             export_revision,
             proof_ids,
             aggregate_bytes,
@@ -2999,7 +2999,7 @@ impl AuditAtomicCommitter for LifecycleAtomicCommitter<'_> {
         &mut self,
         mutation: &ScopedMutationFact,
         audit_event: &AuditEvent,
-    ) -> Result<pqvcs_server_core::hosted_operations::AuditCommitReceipt, HostedOperationsError>
+    ) -> Result<pqvcs_server_ops::hosted_operations::AuditCommitReceipt, HostedOperationsError>
     {
         if self.success.is_some() || self.inert_retry_success.is_some() {
             return Err(HostedOperationsError::InvalidInput(
@@ -3043,7 +3043,7 @@ impl AuditAtomicCommitter for LifecycleAtomicCommitter<'_> {
         {
             return Err(HostedOperationsError::AuditChainMismatchAfterCommit);
         }
-        let receipt = pqvcs_server_core::hosted_operations::AuditCommitReceipt {
+        let receipt = pqvcs_server_ops::hosted_operations::AuditCommitReceipt {
             commit_sequence: success.receipt.revision,
         };
         self.success = Some(success);
@@ -3062,7 +3062,7 @@ pub struct LifecycleWorker<S> {
 
 impl<S> LifecycleWorker<S>
 where
-    S: HostedStateStore + pqvcs_server_core::hosted_archive::HostedArchiveStore + Send + 'static,
+    S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore + Send + 'static,
 {
     /// Creates a worker using the scoped archive reducer state subject.
     pub fn new(store: S) -> Self {
@@ -3176,7 +3176,7 @@ where
     /// only their maximum end advances the mark.
     fn advance_trusted_time(
         &mut self,
-        interval: pqvcs_server_core::time::TimeIntervalMs,
+        interval: pqvcs_server_foundation::time::TimeIntervalMs,
     ) -> Result<(), LifecycleError> {
         for _ in 0..MAX_COMMIT_ROUNDS {
             let (high_water, snapshot) = self.load_time_high_water()?;
@@ -3581,7 +3581,7 @@ where
         if !scope_service.authorized(
             caller,
             &input.scope,
-            pqvcs_server_core::hosted_scope::HostedOperation::WriteEvidence,
+            pqvcs_server_hosted::hosted_scope::HostedOperation::WriteEvidence,
         ) {
             return Ok(HostOutcome::DenyScope);
         }
@@ -3589,10 +3589,10 @@ where
             return Err(malformed("archive inventory mismatch"));
         }
         let mut source =
-            pqvcs_server_core::offline_bundle::SliceBundleBytes::new(&input.proof_bytes);
-        let bundle = pqvcs_server_core::offline_bundle::read_change_proof_bundle(
+            pqvcs_server_proofs::offline_bundle::SliceBundleBytes::new(&input.proof_bytes);
+        let bundle = pqvcs_server_proofs::offline_bundle::read_change_proof_bundle(
             &mut source,
-            &pqvcs_server_core::offline_bundle::OfflineBundleBudget::default(),
+            &pqvcs_server_proofs::offline_bundle::OfflineBundleBudget::default(),
         )
         .map_err(|_| malformed("canonical change proof"))?;
         if !proof_matches_scope(&bundle.envelope, &input.scope)? {
@@ -3697,7 +3697,7 @@ where
         if !scope_service.authorized(
             caller,
             scope,
-            pqvcs_server_core::hosted_scope::HostedOperation::ExportEvidence,
+            pqvcs_server_hosted::hosted_scope::HostedOperation::ExportEvidence,
         ) {
             return Ok(HostOutcome::DenyScope);
         }
@@ -3792,7 +3792,7 @@ where
         if !scope_service.authorized(
             caller,
             scope,
-            pqvcs_server_core::hosted_scope::HostedOperation::ChangeRetention,
+            pqvcs_server_hosted::hosted_scope::HostedOperation::ChangeRetention,
         ) {
             return Ok(HostOutcome::DenyScope);
         }
@@ -3996,10 +3996,10 @@ pub fn decode_archive_payload(
             "object name",
         )?;
         let kind_code = reader_u64(&mut reader, "object kind")?;
-        let kind = pqvcs_server_core::hosted_archive::ArchiveObjectKind::from_code(kind_code)
+        let kind = pqvcs_server_hosted::hosted_archive::ArchiveObjectKind::from_code(kind_code)
             .ok_or(malformed("object kind"))?;
         let class_at = reader.pos();
-        let class = pqvcs_server_core::hosted_enrollment::EvidenceClass::from_code(
+        let class = pqvcs_wire::hosted_enrollment::EvidenceClass::from_code(
             reader_u64(&mut reader, "object class")?,
             class_at,
         )
@@ -4013,7 +4013,7 @@ pub fn decode_archive_payload(
             1 => true,
             _ => return Err(malformed("object closure flag")),
         };
-        objects.push(pqvcs_server_core::hosted_archive::ArchiveObjectInput {
+        objects.push(pqvcs_server_hosted::hosted_archive::ArchiveObjectInput {
             name,
             kind,
             class,
@@ -4048,13 +4048,13 @@ pub fn decode_archive_payload(
             reader_bytes(&mut reader, 1024, "inventory name")?,
             "inventory name",
         )?;
-        let kind = pqvcs_server_core::hosted_archive::ArchiveObjectKind::from_code(reader_u64(
+        let kind = pqvcs_server_hosted::hosted_archive::ArchiveObjectKind::from_code(reader_u64(
             &mut reader,
             "inventory kind",
         )?)
         .ok_or(malformed("inventory kind"))?;
         let class_at = reader.pos();
-        let class = pqvcs_server_core::hosted_enrollment::EvidenceClass::from_code(
+        let class = pqvcs_wire::hosted_enrollment::EvidenceClass::from_code(
             reader_u64(&mut reader, "inventory class")?,
             class_at,
         )
@@ -4178,7 +4178,7 @@ impl<S> LifecycleTransportHandler<S> {
 
 impl<S> pqvcs_hosted_net::ServiceHandler for LifecycleTransportHandler<S>
 where
-    S: HostedStateStore + pqvcs_server_core::hosted_archive::HostedArchiveStore + Send + 'static,
+    S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore + Send + 'static,
 {
     fn handle(
         &self,
@@ -4289,7 +4289,7 @@ mod journal_regression_tests {
         JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
         MAX_RECORD_BYTES,
     };
-    use pqvcs_server_core::hosted_enrollment::{
+    use pqvcs_wire::hosted_enrollment::{
         EvidenceClass, HostedRepositoryIdentity, RetentionTerms, TransferChoices, TransferKind,
     };
 

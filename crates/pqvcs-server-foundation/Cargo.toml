@@ -1,0 +1,17 @@
+[package]
+name = "pqvcs-server-foundation"
+description = "Sans-I/O server foundation types: identities, time, record codec, wire constants, config, seams and storage"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+pqvcs-server-error.workspace = true
+pqvcs-wire.workspace = true
+
+[dev-dependencies]
+pqvcs-wire = { path = "../pqvcs-wire", features = ["test-utils"] }

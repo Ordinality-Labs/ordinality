@@ -934,8 +934,9 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "pqvcs-kernel",
- "pqvcs-server-core",
+ "pqvcs-server-proofs",
  "pqvcs-server-qualification",
+ "pqvcs-wire",
  "serde_json",
 ]
 
@@ -967,8 +968,14 @@ dependencies = [
  "pqvcs-hosted-net",
  "pqvcs-hosted-store",
  "pqvcs-kernel",
- "pqvcs-server-core",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-hosted",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops",
+ "pqvcs-server-proofs",
  "pqvcs-server-sim",
+ "pqvcs-wire",
  "rcgen",
  "rustix",
  "serde_json",
@@ -983,7 +990,9 @@ dependencies = [
  "native-tls",
  "postgres",
  "postgres-native-tls",
- "pqvcs-server-core",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-wire",
  "serde_json",
 ]
 
@@ -1023,12 +1032,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "pqvcs-server-admission"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-server-concealment",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-governance",
+ "pqvcs-server-hosted",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops",
+ "pqvcs-server-proofs",
+ "pqvcs-server-qualification",
+ "pqvcs-wire",
+ "serde_json",
+]
+
+[[package]]
+name = "pqvcs-server-concealment"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-identity",
+ "pqvcs-wire",
+]
+
+[[package]]
 name = "pqvcs-server-core"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "pqvcs-kernel",
+ "pqvcs-server-admission",
+ "pqvcs-server-concealment",
  "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-governance",
+ "pqvcs-server-hosted",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops",
+ "pqvcs-server-proofs",
  "pqvcs-server-qualification",
  "pqvcs-wire",
  "serde_json",
@@ -1038,6 +1083,83 @@ dependencies = [
 [[package]]
 name = "pqvcs-server-error"
 version = "0.1.0"
+
+[[package]]
+name = "pqvcs-server-foundation"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-error",
+ "pqvcs-wire",
+]
+
+[[package]]
+name = "pqvcs-server-governance"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-kernel",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops",
+ "pqvcs-server-qualification",
+ "pqvcs-wire",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "pqvcs-server-hosted"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-kernel",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops",
+ "pqvcs-server-proofs",
+ "pqvcs-wire",
+ "serde_json",
+]
+
+[[package]]
+name = "pqvcs-server-identity"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-wire",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "pqvcs-server-ops"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-wire",
+ "serde_json",
+]
+
+[[package]]
+name = "pqvcs-server-proofs"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-kernel",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops",
+ "pqvcs-server-qualification",
+ "pqvcs-wire",
+ "serde_json",
+]
 
 [[package]]
 name = "pqvcs-server-qualification"

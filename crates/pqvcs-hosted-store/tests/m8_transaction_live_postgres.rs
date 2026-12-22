@@ -21,9 +21,9 @@ use pqvcs_hosted_store::transaction::{
     TransactionFailure,
 };
 use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
-use pqvcs_server_core::storage::FenceToken;
+use pqvcs_server_error::StorageFailure;
+use pqvcs_server_foundation::storage::FenceToken;
+use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 use serde_json::{json, Value};
 
 const CONNECTION_ENV: &str = "PQVCS_M8_LIVE_PG_CONNECTION";

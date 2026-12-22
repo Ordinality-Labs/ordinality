@@ -27,8 +27,8 @@ use pqvcs_hosted_store::transaction::{
     FencedCommitReceipt, FencedTransactionStore, TransactionCoverage,
 };
 use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_enrollment::HostedScope as CoreScope;
+use pqvcs_server_error::StorageFailure;
+use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 use serde_json::{json, Map, Value};
 
 use super::unsupported;

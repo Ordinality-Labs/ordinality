@@ -2,11 +2,11 @@
 //! All timestamps are logical fixture time; no test sleeps or reads a wall clock.
 
 use pqvcs_hosted_service::LifecycleWorker;
-use pqvcs_server_core::hosted_archive::ExportArtifact;
-use pqvcs_server_core::hosted_enrollment::HostedGrant;
-use pqvcs_server_core::hosted_exit::{verify_export_portable, TrustedServiceTime};
-use pqvcs_server_core::hosted_scope::{HostOutcome, HostedCaller};
-use pqvcs_server_core::time::TimeIntervalMs;
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_archive::ExportArtifact;
+use pqvcs_server_hosted::hosted_exit::{verify_export_portable, TrustedServiceTime};
+use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller};
+use pqvcs_wire::hosted_enrollment::HostedGrant;
 
 #[path = "support/exit_harness.rs"]
 mod exit_harness;
@@ -46,7 +46,7 @@ fn m8_lifecycle_checked_intervals_gate_freeze_release_expiry_and_purge() {
             )
             .unwrap(),
     );
-    let decoded = pqvcs_server_core::hosted_archive::verify_export_inventory(&export).unwrap();
+    let decoded = pqvcs_server_hosted::hosted_archive::verify_export_inventory(&export).unwrap();
     assert_eq!(decoded.proof_ids, vec![receipt.proof_id]);
     assert_eq!(decoded.proof_sets.len(), 1);
     assert_eq!(decoded.proof_sets[0].objects.len(), input.objects.len() + 1);
@@ -321,7 +321,7 @@ fn m8_lifecycle_interrupted_purge_resumes_without_duplication_or_resurrection() 
         .bytes
         .clone();
     let service =
-        pqvcs_server_core::hosted_archive::HostedArchiveService::decode_state_snapshot(&snapshot)
+        pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(&snapshot)
             .unwrap();
     assert!(matches!(
         service.read_proof_set(
@@ -429,23 +429,23 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
             .unwrap(),
     );
 
-    let decoded = pqvcs_server_core::hosted_archive::verify_export_inventory(&artifact).unwrap();
+    let decoded = pqvcs_server_hosted::hosted_archive::verify_export_inventory(&artifact).unwrap();
     assert_eq!(decoded.proof_ids, vec![receipt.proof_id]);
     let replay = verify_export_portable(&artifact.bytes, &produced().trust_anchors).unwrap();
     assert_eq!(replay.proof_ids, vec![receipt.proof_id]);
     assert!(matches!(
         verify_export_portable(
             &artifact.bytes,
-            &pqvcs_server_core::change_proof::ProofTrustAnchors::empty(),
+            &pqvcs_server_proofs::change_proof::ProofTrustAnchors::empty(),
         ),
-        Err(pqvcs_server_core::hosted_exit::HostedExitError::PortableReplayRefused(_))
+        Err(pqvcs_server_hosted::hosted_exit::HostedExitError::PortableReplayRefused(_))
     ));
 
     let mut altered_package = artifact.bytes.clone();
     let last = altered_package.len() - 1;
     altered_package[last] ^= 1;
     assert!(
-        pqvcs_server_core::hosted_archive::verify_export_inventory(&ExportArtifact {
+        pqvcs_server_hosted::hosted_archive::verify_export_inventory(&ExportArtifact {
             receipt: artifact.receipt.clone(),
             bytes: altered_package,
         })
@@ -453,7 +453,7 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
     );
     let mut false_receipt = artifact.clone();
     false_receipt.receipt.object_count += 1;
-    assert!(pqvcs_server_core::hosted_archive::verify_export_inventory(&false_receipt).is_err());
+    assert!(pqvcs_server_hosted::hosted_archive::verify_export_inventory(&false_receipt).is_err());
 
     let snapshot = worker
         .store_mut()
@@ -463,7 +463,7 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
         .bytes
         .clone();
     assert!(
-        pqvcs_server_core::hosted_archive::HostedArchiveService::decode_state_snapshot(&snapshot)
+        pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(&snapshot)
             .is_ok()
     );
     let proof_bytes = produced().proof_bytes.as_slice();
@@ -474,7 +474,7 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
     let mut rebuilt = snapshot;
     rebuilt[proof_offset] ^= 1;
     assert!(
-        pqvcs_server_core::hosted_archive::HostedArchiveService::decode_state_snapshot(&rebuilt)
+        pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(&rebuilt)
             .is_err()
     );
 }
@@ -556,13 +556,13 @@ mod f2_transactional_lifecycle {
         HostedAuditReplay, HostedStateStore, JournalSnapshot, PendingResolution, StateCommit,
         StateSnapshot,
     };
-    use pqvcs_server_core::change_proof::sha384;
-    use pqvcs_server_core::error::StorageFailure;
-    use pqvcs_server_core::hosted_archive::HostedArchiveStore;
-    use pqvcs_server_core::hosted_enrollment::HostedScope;
-    use pqvcs_server_core::hosted_operations::{AuditAction, AuditChain, AuditEvent};
-    use pqvcs_server_core::storage::{FenceToken, StoragePath};
+    use pqvcs_server_error::StorageFailure;
+    use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
+    use pqvcs_server_hosted::hosted_archive::HostedArchiveStore;
+    use pqvcs_server_ops::hosted_operations::{AuditAction, AuditChain, AuditEvent};
+    use pqvcs_server_proofs::change_proof::sha384;
     use pqvcs_server_sim::SimArchiveStore;
+    use pqvcs_wire::hosted_enrollment::HostedScope;
 
     #[derive(Debug, Default)]
     struct SharedTxLifecycleState {
