@@ -1,0 +1,54 @@
+name: nightly
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tier4_rust:
+    name: nightly (tier 4 rust & proptest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: 0
+      PROPTEST_CASES: 256
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          save-if: false
+      - name: Run full proptest & matrix suites (atc12_at09_*_matrix, df02_storage_performance)
+        run: |
+          cargo test --workspace --locked -- atc12_at09_
+          cargo test --workspace --locked -- df02_storage_performance
+
+  tier4_milestone_python:
+    name: nightly (docs/m4..m8 python suites)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Run full docs/m4..m8 Python unittest suites
+        run: |
+          for dir in docs/m4 docs/m5 docs/m6 docs/m7 docs/m8; do
+            if [[ -d "$dir" ]]; then
+              echo "=== Running Python tests in $dir ==="
+              python3 -m unittest discover -s "$dir" -p 'test_*.py'
+            fi
+          done
