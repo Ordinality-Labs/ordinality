@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
+import io
 import json
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -269,6 +272,32 @@ class IndependentReaderPositiveTests(unittest.TestCase):
         self.assertEqual("pqvcs/m8-matrix-error/v1", error["schema"])
         self.assertEqual("ERR_M8_MATRIX_BINARY_PIN", error["code"], completed.stderr.decode("utf-8"))
         self.assertIn("explicit SHA-384 pin", error["message"])
+
+    def test_matrix_runner_emits_structured_json_for_manifest_error(self) -> None:
+        scripts_dir = str(REPO / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import m8_matrix
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(
+                m8_matrix.compatibility,
+                "validate_manifest",
+                side_effect=m8_matrix.compatibility.ManifestError("synthetic manifest mismatch"),
+            ),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            rc = m8_matrix.main([])
+        self.assertEqual("", stdout.getvalue())
+        self.assertEqual(1, rc)
+        error = json.loads(stderr.getvalue())
+        self.assertEqual("pqvcs/m8-matrix-error/v1", error["schema"])
+        self.assertEqual("ERR_M8_MATRIX_MANIFEST", error["code"])
+        self.assertEqual("$.manifest", error["path"])
+        self.assertIn("synthetic manifest mismatch", error["message"])
 
     def test_witness_objects_and_rosters_roundtrip_and_bind_digests(self) -> None:
         seen = set()

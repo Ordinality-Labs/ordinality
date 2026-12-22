@@ -62,17 +62,23 @@ Example: SHA-384 Object_ID with digest `07 × 48` encodes as
 
 ## 2.3 Object kinds
 
-M1 stores three kinds of object (Req. 4.4). A file is either one Blob or one
-File_Manifest plus its Chunks. Its file ID is the Object_ID of the Blob or of
-the File_Manifest (Req. 4.5).
+The kernel's object store accepts 11 `ObjectKind` values (`crates/pqvcs-kernel/src/object.rs`). A file is stored as either one `Blob` or one `File_Manifest` plus its `Chunk`s (Req. 4.4); its file ID is the Object_ID of the `Blob` or of the `File_Manifest` (Req. 4.5).
 
-| Kind | Tag | When |
+| Kind | Tag(s) | Milestone / purpose |
 | --- | --- | --- |
-| Blob | `pqvcs/blob/v1` | a file shorter than 1 MiB (1,048,576 bytes) |
-| Chunk | `pqvcs/chunk/v1` | one content-defined piece of a file of 1 MiB or more |
-| File_Manifest | `pqvcs/manifest/v1` | the ordered list of a large file's chunks |
+| `Blob` | `pqvcs/blob/v1` | M1: a file shorter than 1 MiB (1,048,576 bytes) |
+| `Chunk` | `pqvcs/chunk/v1` | M1: one content-defined piece of a file of 1 MiB or more |
+| `File_Manifest` (`FileManifest`) | `pqvcs/manifest/v1` | M1: the ordered list of a large file's chunks |
+| `Tree` | `pqvcs/tree/v1` | M2: directory tree object (defined in `docs/m2/format.md`) |
+| `Change` | `pqvcs/change/v1` | M2: revision/change object (defined in `docs/m2/format.md`) |
+| `View` | `pqvcs/view/v1`, `pqvcs/view/v2` | M2: repository view object (defined in `docs/m2/format.md`) |
+| `Conflict` | `pqvcs/conflict/v1` | M2: conflict object (defined in `docs/m2/format.md`) |
+| `GitCommit` | `pqvcs/gitcommit/v1` | M3: Git commit bridge record (defined in `docs/m3/format.md`) |
+| `GitSync` | `pqvcs/gitsync/v1` | M3: Git sync bridge record (defined in `docs/m3/format.md`) |
+| `GitLink` | `pqvcs/gitlink/v1` | M3: Git link bridge object (defined in `docs/m3/format.md`) |
+| `AgentChangeWarrant` | `pqvcs/agent-change-warrant/v1` | M5: device-signed agent change warrant payload |
 
-Trees and changes are M2 objects and are not defined here.
+Only the three M1 file object kinds (`Blob`, `Chunk`, and `File_Manifest`) are defined in detail below; the remaining eight kinds are validated by `check_object` when stored or dispatched.
 
 ## 2.4 Blob and Chunk
 
@@ -181,43 +187,72 @@ reference, so that the format does not depend on one crate version.
 
 ## 2.7 Reading a file
 
-To read file ID `id` from a store:
+To read file ID `id` from a store (`read_file`):
 
 1. Fetch the bytes for `id` and check that `H(bytes) = id` with `id`'s own
    algorithm. A mismatch is `Integrity`; a missing object is `NotFound`.
-2. Dispatch on the tag: `pqvcs/chunk/v1` is a Chunk, `pqvcs/manifest/v1` is a
-   File_Manifest, anything else is decoded as a Blob (so an unknown tag fails
-   as `UnknownRecord`).
-3. A Blob: the file is its content.
-4. A Chunk: not a file. Reject.
-5. A File_Manifest: first, before fetching any chunk, check the manifest
-   (below); a failure is `InvalidParams`. Then for each entry in order, fetch
-   and check the chunk as in step 1, decode it as a Chunk, and require its
-   content length to equal the entry's length. Concatenate the contents. The
-   sum of the lengths MUST equal the total length. Any mismatch is
-   `Integrity` for the manifest.
+2. Dispatch on the domain tag using `check_object` across the 11 accepted
+   `ObjectKind` values in section 2.3. Bytes that do not start with one of
+   those known object tags fail as `UnknownRecord` (or `Truncated` if they are
+   a cut-off `pqvcs/blob/v1` tag).
+3. A `Blob`: the file is its content.
+4. Any other known non-file kind (`Chunk`, `Tree`, `Change`, `View`,
+   `Conflict`, `GitCommit`, `GitSync`, `GitLink`, or `AgentChangeWarrant`):
+   not a file. Reject with `InvalidParams`.
+5. A `File_Manifest`: first, before fetching any chunk, run all pre-fetch
+   manifest checks (below) and the host-memory guard (`total_length <=
+   isize::MAX`, failing with `InvalidParams` if exceeded). Then for each entry
+   in order, fetch and check the chunk as in step 1, decode it as a `Chunk`,
+   and require its content length to equal the entry's declared length.
+   Concatenate the contents, checking that the running sum does not overflow
+   `u64` or exceed `total_length`, and that the final sum equals
+   `total_length`. Any chunk-length or total-length mismatch is `Integrity`
+   for the manifest's Object_ID.
 
-**Checking a manifest** (Req. 4.9; added after M1, Dec 6, 2026). A reader
-MUST refuse a manifest unless:
+**Checking a manifest** (Req. 4.9; added after M1, Dec 6, 2026). Before
+fetching or verifying any chunk, both `read_file` and `verify_chunk` MUST
+refuse a manifest unless all of the following hold:
 
-- its chunker ID is `fastcdc-2020`;
-- its parameters are ones the kernel accepts (the ranges in 2.6);
-- its total length is at least 1,048,576 bytes (a smaller file is a Blob);
-- every chunk length is greater than zero.
+- **Manifest structure and parameter checks (`check_manifest`; failure is
+  `InvalidParams` in both `read_file` and `verify_chunk`):**
+  - its chunker ID is `fastcdc-2020`;
+  - its parameters are ones the kernel accepts (the ranges, evenness,
+    `min <= avg <= max`, and normalization level 0–3 in 2.6);
+  - its `total_length` is at least 1,048,576 bytes (a smaller file is a `Blob`);
+  - every declared chunk length is greater than zero;
+  - the chunk count `chunks.len()` is at most
+    `floor(total_length / params.min) + 1` (the `+ 1` allows one final FastCDC
+    chunk shorter than `params.min`).
+- **Host-memory guard (`read_file` only; failure is `InvalidParams`):**
+  - `total_length <= isize::MAX` (enforced only when assembling the full file
+    in memory; `verify_chunk` does not allocate the full file).
+- **Pre-fetch chunk-length consistency (`Integrity` for the manifest's
+  Object_ID in `read_file`; `InvalidParams` in `verify_chunk` so manifest
+  errors are not misattributed to a chunk Object_ID):**
+  - every declared chunk length is at most `params.max`;
+  - summing the declared chunk lengths does not overflow `u64` and equals
+    `total_length`.
 
 These rules give one file one readable manifest form for its parameters and
-stop a manifest of empty chunks. They do not fix the boundaries: re-chunking
-on every read would cost a full pass, and every chunk is hash-checked anyway
-(decision of Dec 6, 2026).
+stop manifests with empty chunks, excess chunk counts, oversized chunks, or
+inconsistent declared lengths before any chunk is fetched. They do not fix the
+boundaries: re-chunking on every read would cost a full pass, and every chunk
+is hash-checked anyway (decision of Dec 6, 2026).
 
 A reader SHOULD NOT allocate the manifest's total length up front: the total
 is not trusted until every chunk has been checked.
 
-**Checking one chunk without the others** (Req. 4.7): given a decoded
-manifest, an index and the chunk's encoded bytes, the chunk is valid if the
-manifest passes the manifest check above (`InvalidParams`), `H(bytes)` equals
-the entry's Object_ID (with the entry's algorithm), the bytes decode as a
-Chunk, and the content length equals the entry's length.
+**Checking one chunk without the others** (`verify_chunk`, Req. 4.7): given a
+decoded manifest, an `index` and the chunk's encoded bytes, the chunk is valid
+if:
+
+1. the manifest passes `check_manifest` and the pre-fetch chunk-length
+   consistency checks above (`InvalidParams` on failure);
+2. `index` is within `manifest.chunks` (`InvalidParams` if out of range);
+3. `H(bytes)` equals the entry's Object_ID with the entry's algorithm
+   (`Integrity` for that chunk's Object_ID on mismatch);
+4. the bytes decode as a `Chunk` and `chunk.content.len()` equals the entry's
+   declared length (`Integrity` for that chunk's Object_ID on mismatch).
 
 ## 2.8 Object store layout (informative)
 
@@ -228,10 +263,14 @@ The filesystem store keeps one file per object:
 ```
 
 The file holds the object's canonical encoding exactly. A store accepts an
-object only if it decodes as a Blob, Chunk or File_Manifest. A write goes to a
-temporary file in the same directory (named `.tmp-<pid>-<n>`, never valid
-hex), is flushed to disk, then renamed into place; an existing object is never
-rewritten. There is no delete or overwrite. Every read re-hashes the bytes.
+object only if `check_object` decodes it as one of the 11 accepted `ObjectKind`
+values listed in section 2.3 (`Blob`, `Chunk`, `File_Manifest`, `Tree`,
+`Change`, `View`, `Conflict`, `GitCommit`, `GitSync`, `GitLink`, or
+`AgentChangeWarrant`); bytes with any other tag fail as `UnknownRecord`. A
+write goes to a temporary file in the same directory (named `.tmp-<pid>-<n>`,
+never valid hex), is flushed to disk, then renamed into place; an existing
+object is never rewritten. There is no delete or overwrite. Every read
+re-hashes the bytes.
 
 This layout is how M1 stores objects. It is not a transfer format, and later
 milestones may add packed or remote stores.

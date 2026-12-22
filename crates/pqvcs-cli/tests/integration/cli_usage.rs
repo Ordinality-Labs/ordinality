@@ -158,3 +158,41 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
         );
     }
 }
+
+#[test]
+fn top_level_and_hosted_help_describe_local_first_preview() {
+    let sor = Sor::new("help-copy");
+
+    let top = sor.run(["--help"]);
+    assert_eq!(top.status.code(), Some(0));
+    let top_stdout = String::from_utf8_lossy(&top.stdout);
+    for needle in [
+        "Local-first",
+        "Git colocation",
+        "coding-agent attribution",
+        "offline proof verification",
+        "no remote server",
+        "daemon",
+        "local-only",
+    ] {
+        assert!(
+            top_stdout.contains(needle),
+            "expected {needle:?} in `ord --help`:\n{top_stdout}"
+        );
+    }
+
+    let hosted = sor.run(["hosted", "--help"]);
+    assert_eq!(hosted.status.code(), Some(0));
+    let hosted_stdout = String::from_utf8_lossy(&hosted.stdout);
+    for needle in [
+        "local-only",
+        "local pins",
+        "never contact a remote host",
+        "no remote server",
+    ] {
+        assert!(
+            hosted_stdout.contains(needle),
+            "expected {needle:?} in `ord hosted --help`:\n{hosted_stdout}"
+        );
+    }
+}

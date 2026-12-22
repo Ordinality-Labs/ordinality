@@ -844,16 +844,25 @@ dependencies = [
  "fs-mac-unicode",
  "hex",
  "pqvcs-cli",
+ "pqvcs-dev-feature-unify",
  "pqvcs-hosted-net",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-wire",
  "proptest",
+ "rand",
  "rustix",
  "thiserror",
  "unicode-normalization",
  "windows-sys 0.101.0",
  "zeroize",
+]
+
+[[package]]
+name = "pqvcs-dev-feature-unify"
+version = "0.1.0"
+dependencies = [
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -932,8 +941,10 @@ dependencies = [
  "crc32c",
  "fastcdc",
  "hex",
+ "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "proptest",
+ "rand",
  "rustix",
  "thiserror",
  "zeroize",
@@ -943,9 +954,11 @@ dependencies = [
 name = "pqvcs-keystore"
 version = "0.1.0"
 dependencies = [
+ "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "proptest",
+ "rand",
  "rustix",
  "thiserror",
  "zeroize",
@@ -967,6 +980,7 @@ dependencies = [
  "pqvcs-server-error",
  "pqvcs-server-qualification",
  "pqvcs-wire",
+ "pqvcs-wire-test-support",
  "serde_json",
  "zeroize",
 ]
@@ -1000,9 +1014,11 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "hex",
+ "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "proptest",
+ "rand",
  "thiserror",
  "zeroize",
 ]
@@ -1013,8 +1029,13 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "pqvcs-server-error",
+ "pqvcs-wire-test-support",
  "serde_json",
 ]
+
+[[package]]
+name = "pqvcs-wire-test-support"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro-crate"
