@@ -292,3 +292,56 @@ fn unwrap_cmd_trampoline_respects_msystem_and_sh_on_path() {
         fallback_git
     );
 }
+
+#[test]
+fn check_discovery_rejects_mismatched_git_dir() {
+    let dir = TestDir::new("discovery-mismatch");
+    let root = dir.path().join("repo");
+    let foreign = dir.path().join("foreign");
+    init_git(&root);
+    init_git(&foreign);
+    let foreign_git = foreign.join(".git");
+
+    #[cfg(not(windows))]
+    let unix = format!(
+        "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = version ]; then echo 'git version 2.40.0'; exit 0; fi\n  if [ \"$arg\" = rev-parse ]; then printf '%s\\n' {}; exit 0; fi\ndone\nexit 0\n",
+        super::test_support::shell_quote(&foreign_git)
+    );
+    #[cfg(not(windows))]
+    let windows = String::new();
+    #[cfg(windows)]
+    let unix = String::new();
+    #[cfg(windows)]
+    let windows = format!(
+        "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"rev-parse\" (\r\n  echo {}\r\n  exit /b 0\r\n)\r\nshift\r\ngoto scan\r\n",
+        foreign_git.to_string_lossy()
+    );
+    let fake = fake_git(dir.path(), "git-mismatch", &unix, &windows);
+    let mut env = EnvGuard::new();
+    env.set("ORD_GIT", &fake);
+    let git = Git::find(&root).unwrap();
+
+    let err = git.check_discovery().unwrap_err();
+    assert!(matches!(err, CliError::NotColocatable(_)), "{err}");
+    assert_eq!(err.stable_kind(), "not_colocatable");
+}
+
+#[cfg(unix)]
+#[test]
+fn check_discovery_succeeds_under_symlinked_parent_directory() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TestDir::new("discovery-symlink-parent");
+    let real_parent = dir.path().join("real-parent");
+    let link_parent = dir.path().join("link-parent");
+    let root = real_parent.join("repo");
+    init_git(&root);
+    symlink(&real_parent, &link_parent).unwrap();
+
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("ORD_GIT");
+
+    let git = Git::find(&link_parent.join("repo")).unwrap();
+    git.check_discovery().unwrap();
+}

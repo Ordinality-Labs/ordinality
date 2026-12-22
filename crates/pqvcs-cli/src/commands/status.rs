@@ -358,6 +358,7 @@ fn observe_git(
     if !colocate::is_colocated(repo) {
         return Ok(None);
     }
+    colocate::validate_dot_git(repo.root())?;
     let (git, config) = match (bridge.take_git(), bridge.take_config()) {
         (Some(git), Some(config)) => (git, config),
         (Some(git), None) => match config::read(&git, repo) {
