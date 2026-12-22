@@ -1,10 +1,6 @@
 use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::group_boundary::{crc32c, Descriptor, Hwm, StorageRole, Tuple};
-use pqvcs_server_core::group_install::{
-    GroupInstallInput, GroupInstaller, GroupPaths, JournalRootVerifier, MerkleFrontier,
-    Rfc9162FrontierVerifier,
-};
-use pqvcs_server_core::log_bootstrap::{LogBootstrap, LogBootstrapPaths};
+use pqvcs_server_core::group_boundary::{Descriptor, Hwm, StorageRole, Tuple};
+use pqvcs_server_core::group_install::{GroupInstallInput, GroupInstaller};
 use pqvcs_server_core::sealed_recovery::{
     DenyRecoveryFacts, KnownReceiptFloor, SealedGroupRecovery, SealedRecoveryError,
     SealedRecoveryInput, SealedRecoveryOutcome,
@@ -12,75 +8,17 @@ use pqvcs_server_core::sealed_recovery::{
 use pqvcs_server_core::{PublishMode, StorageFs, StoragePath};
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
+pub(crate) use crate::common::delivery::paths;
+pub(crate) use crate::common::delivery::Rfc9162Roots;
+use crate::common::delivery::{frame, make_installer};
 use crate::common::root_of;
-fn path(text: &str) -> StoragePath {
-    StoragePath::parse(text.as_bytes()).expect("valid test path")
-}
-
-pub(crate) fn paths() -> GroupPaths {
-    GroupPaths::new(
-        path("authority/test/journal.log"),
-        path("authority/test/hwm.bin"),
-        path("authority/test/descriptors"),
-        path("authority/test/quarantine"),
-    )
-    .expect("valid group paths")
-}
 
 pub(crate) fn bootstrap_fs() -> SimFs {
-    let boot_paths =
-        LogBootstrapPaths::new(&path("authority/test"), &path("staging/test-bootstrap"))
-            .expect("bootstrap paths");
-    let mut boot = LogBootstrap::new(SimFs::new(), boot_paths, StorageRole::A, NativeHash::Sha384);
-    boot.install_empty().expect("install empty log");
-    boot.into_storage()
-}
-
-pub(crate) struct Rfc9162Roots(Rfc9162FrontierVerifier);
-
-impl Default for Rfc9162Roots {
-    fn default() -> Self {
-        Self(Rfc9162FrontierVerifier::new(NativeHash::Sha384))
-    }
-}
-
-impl JournalRootVerifier for Rfc9162Roots {
-    fn reset(&mut self) {
-        self.0.reset();
-    }
-
-    fn restore_frontier(&mut self, frontier: &MerkleFrontier) -> bool {
-        self.0.restore_frontier(frontier)
-    }
-
-    fn snapshot_frontier(&self) -> Option<MerkleFrontier> {
-        self.0.snapshot_frontier()
-    }
-
-    fn add_frame(&mut self, position: u64, payload: &[u8]) {
-        self.0.add_frame(position, payload);
-    }
-
-    fn root(&self) -> Option<Vec<u8>> {
-        self.0.root()
-    }
-}
-
-fn frame(payload: &[u8]) -> Vec<u8> {
-    let mut out = (payload.len() as u32).to_be_bytes().to_vec();
-    out.extend_from_slice(payload);
-    out.extend_from_slice(&crc32c(payload).to_be_bytes());
-    out
+    crate::common::delivery::bootstrap_fs(StorageRole::A)
 }
 
 pub(crate) fn installer(fs: SimFs) -> GroupInstaller<SimFs, Rfc9162Roots> {
-    GroupInstaller::new(
-        fs,
-        paths(),
-        StorageRole::A,
-        NativeHash::Sha384,
-        Rfc9162Roots::default(),
-    )
+    make_installer(fs, StorageRole::A)
 }
 
 pub(crate) fn recovery(fs: SimFs) -> SealedGroupRecovery<SimFs, Rfc9162Roots> {

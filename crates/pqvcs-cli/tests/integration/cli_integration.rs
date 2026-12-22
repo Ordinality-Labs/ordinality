@@ -18,6 +18,7 @@ mod cli_resolve;
 mod cli_restore;
 mod cli_save;
 mod cli_status;
+mod cli_tag;
 mod cli_undo;
 mod cli_usage;
 mod cli_verify;
@@ -28,6 +29,7 @@ mod git_commands;
 mod git_common;
 #[cfg(windows)]
 mod git_windows;
+mod m8_evidence;
 mod m8_protected;
 mod proof_verify;
 mod prop_display;

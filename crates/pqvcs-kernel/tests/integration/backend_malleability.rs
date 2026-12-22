@@ -11,7 +11,7 @@
 use crate::der;
 
 use der::{der_int, der_sig, ecdsa_half, parse_der, sub, tlv, with_ecdsa, P384_N};
-use pqvcs_kernel::crypto::{verify_signature, KeyPair, Profile, Signature};
+use pqvcs_kernel::crypto::{verify_signature, KeyPair, Profile};
 use pqvcs_kernel::encoding::{Decoder, DomainTag, Encoder};
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::record::{Signable, SignedRecord};
@@ -282,13 +282,6 @@ mod lane_b {
         (key, model, log)
     }
 
-    /// `sig` with its ECDSA half replaced by `(r, n − s)`.
-    fn high_s(sig: &Signature) -> Signature {
-        let (r, s) = parse_der(ecdsa_half(sig));
-        let n = hex::decode(P384_N).unwrap();
-        with_ecdsa(sig, &der_sig(&r, &sub(&n, &s)))
-    }
-
     fn stored(log: &ActionLog<MemoryLogStorage>) -> Vec<StoredEntry> {
         (0..log.len()).map(|i| log.get(i).unwrap()).collect()
     }
@@ -297,7 +290,7 @@ mod lane_b {
     fn appending_the_high_s_variant_is_a_duplicate_of_the_original() {
         let (key, model, mut log) = logged();
         let original = log.get(1).unwrap();
-        let variant = high_s(&original.signature);
+        let variant = der::high_s(&original.signature);
         assert_ne!(variant, original.signature);
         verify_signature(key.public(), &original.payload, &variant)
             .expect("(r, n - s) is a valid signature");
@@ -323,7 +316,7 @@ mod lane_b {
             .passed());
 
         let mut entries = stored(&log);
-        entries[1].signature = high_s(&entries[1].signature);
+        entries[1].signature = der::high_s(&entries[1].signature);
         let report = v.verify_full_log(entries.clone(), &model, &model, Some(&root));
         assert!(
             matches!(report.first_failure, Some((1, VerifyFailure::SigHash))),
