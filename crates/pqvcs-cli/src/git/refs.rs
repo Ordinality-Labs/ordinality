@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use pqvcs_kernel::git::{GitId, HeadState, ObjectFormat};
+use pqvcs_kernel::git::{is_remote_tracking_ref_name, GitId, HeadState, ObjectFormat};
 use pqvcs_kernel::regular_file::{open_read_only, read_bounded, BoundedFile};
 
 use super::binary::Git;
@@ -187,13 +187,17 @@ fn is_parked_ref_name(name: &[u8]) -> bool {
     }
 }
 
-fn is_managed_ref_name(name: &[u8]) -> bool {
+fn is_writable_ref_name(name: &[u8]) -> bool {
     name.strip_prefix(b"refs/heads/")
         .is_some_and(|branch| !branch.is_empty())
         || name
             .strip_prefix(b"refs/tags/")
             .is_some_and(|tag| !tag.is_empty())
         || is_parked_ref_name(name)
+}
+
+fn is_managed_ref_name(name: &[u8]) -> bool {
+    is_writable_ref_name(name) || is_remote_tracking_ref_name(name)
 }
 
 type RefMaps = (BTreeMap<Vec<u8>, GitId>, BTreeMap<Vec<u8>, GitId>);
@@ -862,6 +866,10 @@ fn scan_loose_refs(
     if scan_loose_dir(&parked, b"refs/sor/parked", format, refs, budget)? {
         return Ok(true);
     }
+    let remotes = git_dir.join("refs").join("remotes");
+    if scan_loose_dir(&remotes, b"refs/remotes", format, refs, budget)? {
+        return Ok(true);
+    }
     scan_loose_tags(git_dir, format, refs, raw_tag_oids, mapping, budget)
 }
 
@@ -1322,8 +1330,20 @@ pub(crate) fn read_state_fallback(
     let end_of_options = OsStr::new("--");
     let heads = OsStr::new("refs/heads");
     let parked = OsStr::new("refs/sor/parked");
+    let remotes = OsStr::new("refs/remotes");
     let tags = OsStr::new("refs/tags");
-    let out = git.run(&[command, format, end_of_options, heads, parked, tags], &[])?;
+    let out = git.run(
+        &[
+            command,
+            format,
+            end_of_options,
+            heads,
+            parked,
+            remotes,
+            tags,
+        ],
+        &[],
+    )?;
     let (refs, raw_tag_oids) = parse_for_each_ref(&out, cfg.object_format)?;
     let head = read_head_fallback(git_dir, cfg, git, &refs)?;
     Ok(GitState {
@@ -1373,7 +1393,7 @@ pub(crate) fn read_state_with_mapping(
 }
 
 fn valid_update_name(name: &[u8]) -> bool {
-    is_managed_ref_name(name) && valid_ref_name(name)
+    is_writable_ref_name(name) && valid_ref_name(name)
 }
 
 fn loose_ref_path(git_dir: &Path, name: &[u8]) -> Result<PathBuf, CliError> {

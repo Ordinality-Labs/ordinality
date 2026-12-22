@@ -243,9 +243,10 @@ fn packed_refs_parser_skips_comments_and_peels_tags() {
     let tag_obj = fixed_id(2);
     let commit = fixed_id(3);
     let packed = format!(
-        "# pack-refs with: peeled fully-peeled sorted\n{} refs/heads/topic\n{} refs/tags/tag\n^{}\n{} refs/remotes/origin/main\n",
+        "# pack-refs with: peeled fully-peeled sorted\n{} refs/heads/topic\n{} refs/tags/tag\n^{}\n{} refs/remotes/origin/main\n{} refs/notes/commits\n",
         hex::encode(branch.bytes()),
         hex::encode(tag_obj.bytes()),
+        hex::encode(commit.bytes()),
         hex::encode(commit.bytes()),
         hex::encode(commit.bytes()),
     );
@@ -253,8 +254,9 @@ fn packed_refs_parser_skips_comments_and_peels_tags() {
     assert_eq!(ref_get(&refs, b"refs/heads/topic"), Some(&branch));
     assert_eq!(ref_get(&refs, b"refs/tags/tag"), Some(&commit));
     assert_eq!(ref_get(&raw_tag_oids, b"refs/tags/tag"), Some(&tag_obj));
-    assert_eq!(ref_get(&refs, b"refs/remotes/origin/main"), None);
-    assert_eq!(refs.len(), 2);
+    assert_eq!(ref_get(&refs, b"refs/remotes/origin/main"), Some(&commit));
+    assert_eq!(ref_get(&refs, b"refs/notes/commits"), None);
+    assert_eq!(refs.len(), 3);
 }
 
 #[test]
@@ -1991,7 +1993,7 @@ fn packed_refs_skips_unmanaged_hex_decode_and_falls_back_on_malformed() {
     for i in 0..200 {
         data.push_str(&format!("{valid_oid} refs/notes/n{i}\n"));
         data.push_str(&format!("^{valid_oid}\n"));
-        data.push_str(&format!("{valid_oid} refs/remotes/origin/branch-{i}\n"));
+        data.push_str(&format!("{valid_oid} refs/pull/{i}/head\n"));
     }
     data.push_str(&format!("{valid_oid} refs/heads/main\n"));
     data.push_str(&format!("{parked_oid} refs/sor/parked/main/1\n"));
@@ -2015,7 +2017,7 @@ fn packed_refs_skips_unmanaged_hex_decode_and_falls_back_on_malformed() {
     assert!(packed_refs(bad_hex.as_bytes(), ObjectFormat::Sha1).is_err());
 
     // Wrong OID length on an unmanaged line must still trigger fallback.
-    let short_hex = format!("{valid_oid} refs/heads/main\n01234567 refs/remotes/origin/bad\n");
+    let short_hex = format!("{valid_oid} refs/heads/main\n01234567 refs/pull/bad/head\n");
     assert!(packed_refs(short_hex.as_bytes(), ObjectFormat::Sha1).is_err());
 }
 

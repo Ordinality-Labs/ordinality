@@ -200,6 +200,36 @@ impl Attributes {
         &self.tree_files
     }
 
+    /// Reports whether subtrees exported/imported under `other` can be reused
+    /// unchanged under `self`.
+    pub fn reusable_with(&self, other: &Self) -> bool {
+        other.tree_files() == self.tree_files()
+            && !self.has_delegated_rules()
+            && !other.has_delegated_rules()
+    }
+
+    /// Reports whether any loaded rule or macro can activate a delegated Git
+    /// conversion attribute (`filter`, `ident`, or `working-tree-encoding`).
+    pub fn has_delegated_rules(&self) -> bool {
+        let activates_delegated = |assignment: &Assignment| {
+            matches!(
+                assignment.name.as_slice(),
+                b"filter" | b"ident" | b"working-tree-encoding"
+            ) && matches!(assignment.value, Value::Set | Value::String(_))
+        };
+        self.info
+            .iter()
+            .flat_map(|rule| &rule.assignments)
+            .any(activates_delegated)
+            || self
+                .files
+                .values()
+                .flatten()
+                .flat_map(|rule| &rule.assignments)
+                .any(activates_delegated)
+            || self.macros.values().flatten().any(activates_delegated)
+    }
+
     /// Resolves attributes independently, from highest to lowest precedence.
     pub fn for_path(&self, path: &[u8]) -> Result<PathAttrs, CliError> {
         let normalized = matcher_bytes(path, self.ignore_case);
@@ -713,5 +743,41 @@ pub(super) mod tests {
             ));
             assert_eq!(read_optional(&path, true).unwrap(), b"*.txt text\n");
         }
+    }
+
+    #[test]
+    fn has_delegated_rules_detects_direct_macro_and_info_rules() {
+        let mut plain = Attributes::new(false);
+        plain.add_file(b"", b"*.txt text eol=crlf\n*.bin binary\n");
+        assert!(!plain.has_delegated_rules());
+
+        let mut unset_only = Attributes::new(false);
+        unset_only.add_file(
+            b"",
+            b"*.a -filter !ident -working-tree-encoding\n*.b !filter -ident !working-tree-encoding\n",
+        );
+        assert!(!unset_only.has_delegated_rules());
+
+        for rule in [
+            b"*.f filter=custom\n".as_slice(),
+            b"*.f filter\n".as_slice(),
+            b"*.i ident\n".as_slice(),
+            b"*.e working-tree-encoding=UTF-16LE\n".as_slice(),
+            b"[attr]custom filter=demo\n".as_slice(),
+            b"[attr]with_ident ident\n".as_slice(),
+            b"[attr]with_enc working-tree-encoding=UTF-16LE\n".as_slice(),
+        ] {
+            let mut attrs = Attributes::new(false);
+            attrs.add_file(b"", rule);
+            assert!(
+                attrs.has_delegated_rules(),
+                "expected delegated rules for {:?}",
+                String::from_utf8_lossy(rule)
+            );
+        }
+
+        let mut info_only = Attributes::new(false);
+        info_only.info = info_only.parse(b"*.i ident\n", true);
+        assert!(info_only.has_delegated_rules());
     }
 }

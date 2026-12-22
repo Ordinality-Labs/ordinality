@@ -49,53 +49,24 @@ use crate::CliError;
 /// The marker's file name in `.sor/git` (Requirement 13.2).
 pub const MARKER: &str = "export-pending";
 
-/// Test-only: overrides each index-lock retry sleep in milliseconds in place of
-/// `INDEX_LOCK_BACKOFF_MS` when built with debug assertions or `test-utils`.
+#[path = "sync_retry.rs"]
+mod retry;
+use retry::wait_for_index_retry;
 #[cfg(any(debug_assertions, feature = "test-utils"))]
-pub const INDEX_RETRY_DELAY_ENV: &str = "ORD_TEST_INDEX_RETRY_MS";
-
-#[cfg(any(debug_assertions, feature = "test-utils"))]
-fn index_retry_delay_ms(default_ms: u64, var: Option<&str>) -> u64 {
-    var.and_then(|v| v.parse().ok()).unwrap_or(default_ms)
-}
-
-/// Waits between index-lock retry attempts in production; unit tests invoke
-/// the thread-local hook without sleeping so backoff schedules stay intact.
-#[cfg(not(test))]
-fn wait_for_index_retry(ms: u64) {
-    #[cfg(any(debug_assertions, feature = "test-utils"))]
-    let ms = index_retry_delay_ms(ms, std::env::var(INDEX_RETRY_DELAY_ENV).ok().as_deref());
-    if ms > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
-    }
-}
-
+pub use retry::INDEX_RETRY_DELAY_ENV;
 #[cfg(test)]
-type IndexRetryWaitHook = Box<dyn FnMut(u64)>;
-
-#[cfg(test)]
-thread_local! {
-    static INDEX_RETRY_WAIT_HOOK: std::cell::RefCell<Option<IndexRetryWaitHook>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-fn wait_for_index_retry(ms: u64) {
-    INDEX_RETRY_WAIT_HOOK.with(|hook| {
-        if let Some(callback) = hook.borrow_mut().as_mut() {
-            callback(ms);
-        }
-    });
-}
+use retry::{index_retry_delay_ms, INDEX_RETRY_WAIT_HOOK};
 
 /// The test-only fault-injection hook, in the same style as checkout's.
 /// Built only for unit tests and with the `fault-injection` feature, which is
 /// off by default.
 #[cfg(any(test, feature = "fault-injection"))]
+#[path = "sync_fault.rs"]
 pub mod fault;
 
 /// Normal builds: the points exist and do nothing.
 #[cfg(not(any(test, feature = "fault-injection")))]
+#[path = "sync_fault.rs"]
 pub(crate) mod fault;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
