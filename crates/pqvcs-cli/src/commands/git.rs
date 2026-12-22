@@ -145,9 +145,9 @@ fn colocate(ctx: &RunContext) -> Result<(), CliError> {
         return super::save::write_stdout("already colocated with Git; nothing to do\n");
     }
     crate::git::colocate::colocate(&repo)?;
-    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     super::save::print_snapshot_warnings(&report);
-    super::finish(&repo, &mut idx, &signer)?;
+    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
     super::save::write_stdout(
         "colocated with Git; use Git normally, or run 'ord git sync' for an explicit sync\n",
     )
@@ -158,9 +158,11 @@ fn sync(ctx: &RunContext) -> Result<(), CliError> {
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
-    let (report, import_summary) = super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
+    let (report, import_summary, mut bridge) =
+        super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
     super::save::print_snapshot_warnings(&report);
-    let export_summary = super::finish_sync(&repo, &mut idx, &signer)?;
+    let export_summary =
+        super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
     let output = format_sync_summary(&import_summary, &export_summary);
     super::save::write_stdout(&output)
 }
@@ -214,7 +216,13 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     git.run(&git_args, b"")?;
 
-    let imported = crate::git::sync::import_before_snapshot_with_summary(&repo, &mut idx, &signer)?;
+    let mut post_bridge = super::BridgeContext::default();
+    let imported = crate::git::sync::import_before_snapshot_with_context(
+        &repo,
+        &mut idx,
+        &signer,
+        &mut post_bridge,
+    )?;
     let output = format_fetch_summary(&imported);
     super::save::write_stdout(&output)
 }
@@ -233,9 +241,11 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
-    let (report, _pre_import) = super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
+    let (report, _pre_import, mut bridge) =
+        super::prepare_sync(&repo, &mut idx, &signer, &key_store)?;
     super::save::print_snapshot_warnings(&report);
-    let export_summary = super::finish_sync(&repo, &mut idx, &signer)?;
+    let export_summary =
+        super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
 
     let git = find_checked_git(&repo, "push")?;
     let current_branch = current_attached_branch(&git);
@@ -277,8 +287,13 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     git.run(&git_args, b"")?;
 
-    let _post_import =
-        crate::git::sync::import_before_snapshot_with_summary(&repo, &mut idx, &signer)?;
+    let mut post_bridge = super::BridgeContext::default();
+    let _post_import = crate::git::sync::import_before_snapshot_with_context(
+        &repo,
+        &mut idx,
+        &signer,
+        &mut post_bridge,
+    )?;
     let output = format_push_summary(&remote, &push_specs, use_force_with_lease, &export_summary);
     super::save::write_stdout(&output)
 }
