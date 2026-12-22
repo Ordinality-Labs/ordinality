@@ -184,7 +184,7 @@ run_privacy_guard() {
         step "privacy and hygiene guard" without_hook_git_environment "$python_bin" scripts/privacy-guard.py
         return
     fi
-    set --
+    set -- --diff-only
     for rev_range in $privacy_ranges; do
         set -- "$@" --rev-range "$rev_range"
     done
