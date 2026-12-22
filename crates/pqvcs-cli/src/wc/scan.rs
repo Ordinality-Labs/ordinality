@@ -295,16 +295,23 @@ fn git_wc_rules(
     if !colocate::is_colocated(repo) {
         return Ok(rules);
     }
-    let cached = ctx
+    let dot_git = colocate::validate_dot_git(repo.root())?;
+    let cached = match ctx
         .as_deref()
         .and_then(crate::commands::BridgeContext::config)
         .cloned()
-        .or_else(|| config::read_cache_valid(repo));
+    {
+        Some(cfg) => {
+            colocate::validate_supported_layout(&cfg)?;
+            Some(cfg)
+        }
+        None => config::read_cache_valid(repo)?,
+    };
     let (git, cfg) = if let Some(cfg) = cached {
         rules.symlinks_as_files |= !cfg.symlinks;
-        let sparse_file = repo
-            .root()
-            .join(".git/info/sparse-checkout")
+        let sparse_file = dot_git
+            .join("info")
+            .join("sparse-checkout")
             .try_exists()
             .unwrap_or(false);
         if !cfg.sparse_checkout && !sparse_file {
@@ -434,7 +441,7 @@ fn scan_revision_with_store_and_preserved(
     preserve_conflicts: &[Vec<u8>],
     scan_store: &dyn ObjectStore,
     change_time: Option<u64>,
-    ctx: Option<&mut crate::commands::BridgeContext>,
+    mut ctx: Option<&mut crate::commands::BridgeContext>,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
     let store = repo.store();
@@ -458,7 +465,13 @@ fn scan_revision_with_store_and_preserved(
         Some(&mut opaque),
         EmptyDirs::Keep,
     )?;
-    let old_state_on_disk = WcState::load_optional(repo)?;
+    let old_state_on_disk = match ctx
+        .as_deref_mut()
+        .and_then(crate::commands::BridgeContext::take_wc_state)
+    {
+        Some(state) => Some(state),
+        None => WcState::load_optional(repo)?,
+    };
     let state_existed = old_state_on_disk.is_some();
     let old_state = old_state_on_disk.unwrap_or_default();
 
@@ -540,10 +553,13 @@ fn scan_revision_with_store_and_preserved(
     };
     // Step 6.
     if new.keys().any(|p| !old.contains_key(p)) {
-        let paths: Vec<Vec<u8>> = new.keys().cloned().collect();
+        let paths: Vec<&[u8]> = new.keys().map(Vec::as_slice).collect();
         for (path, problem) in portability_warnings(repo.root(), &paths) {
-            if !old.contains_key(&path) {
-                report.warnings.push(Warning::Portability { path, problem });
+            if !old.contains_key(path) {
+                report.warnings.push(Warning::Portability {
+                    path: path.to_vec(),
+                    problem,
+                });
             }
         }
     }
@@ -554,9 +570,10 @@ fn scan_revision_with_store_and_preserved(
                 && new_state.is_fresh(rec, rec.size, rec.mtime_ns)
         });
     let save_state = changed.is_some() || !state_existed || records_changed || gains_freshness;
+    let state = if save_state { new_state } else { old_state };
     Ok(RevisionScan {
         changed,
-        state: new_state,
+        state,
         save_state,
         report,
     })

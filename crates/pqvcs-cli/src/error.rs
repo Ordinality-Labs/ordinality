@@ -87,6 +87,15 @@ pub enum CliError {
     /// source revision.
     #[error("path not found: {}", crate::display::escape(.0))]
     PathNotFound(Vec<u8>),
+    /// A file inspection command targeted a conflicted path.
+    #[error(
+        "path is conflicted: {}; run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
+        crate::display::escape(.0)
+    )]
+    PathConflicted(Vec<u8>),
+    /// `ord file annotate` / `ord blame` was given a binary file.
+    #[error("cannot annotate binary file: {}", crate::display::escape(.0))]
+    BinaryFile(Vec<u8>),
     /// A revision expression names nothing.
     #[error("unknown revision {0}")]
     UnknownRevision(String),
@@ -135,9 +144,15 @@ pub enum CliError {
     /// `ord rebase`, `ord merge`, or `ord duplicate` failed.
     #[error("{0}")]
     Integrate(String),
+    /// Launching or reading the interactive description editor failed.
+    #[error("{0}")]
+    Editor(String),
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord rehearse` was given an argument it cannot use.
+    #[error("{0}")]
+    Rehearse(String),
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
@@ -262,6 +277,8 @@ impl CliError {
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
             Self::PathNotFound(_) => "path_not_found",
+            Self::PathConflicted(_) => "path_conflicted",
+            Self::BinaryFile(_) => "binary_file",
             Self::UnknownRevision(_) => "unknown_revision",
             Self::InvalidPattern(_) => "invalid_pattern",
             Self::InvalidRevset(_) => "invalid_revset",
@@ -272,7 +289,9 @@ impl CliError {
             Self::NotConflicted { .. } => "not_conflicted",
             Self::Resolve(_) => "resolve_error",
             Self::Integrate(_) => "integration_error",
+            Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
+            Self::Rehearse(_) => "rehearse_error",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
@@ -367,5 +386,25 @@ mod tests {
         let shown = err.to_string();
         assert!(shown.contains("ord git colocate"), "{shown}");
         assert_eq!(err.stable_kind(), "not_colocated");
+    }
+
+    #[test]
+    fn path_conflicted_escapes_control_bytes_and_has_stable_kind() {
+        let err = CliError::PathConflicted(b"src/app\x1b[31m\n.rs".to_vec());
+        let shown = err.to_string();
+        assert!(shown.contains("src/app\\x1b[31m\\x0a.rs"), "{shown}");
+        assert!(shown.contains("ord resolve --list"), "{shown}");
+        assert!(shown.contains("ord resolve --extract"), "{shown}");
+        assert!(!shown.contains(['\n', '\x1b']));
+        assert_eq!(err.stable_kind(), "path_conflicted");
+    }
+
+    #[test]
+    fn binary_file_escapes_control_bytes_and_has_stable_kind() {
+        let err = CliError::BinaryFile(b"assets/logo\x1b[31m\n.png".to_vec());
+        let shown = err.to_string();
+        assert!(shown.contains("assets/logo\\x1b[31m\\x0a.png"), "{shown}");
+        assert!(!shown.contains(['\n', '\x1b']));
+        assert_eq!(err.stable_kind(), "binary_file");
     }
 }
