@@ -16,7 +16,7 @@ use proptest::test_runner::{RngSeed, TestRunner};
 
 use crate::common::git::{git_stdin, AutoCrlfSpec, EolSpec};
 use crate::common::{assert_checked_action, Sor};
-use crate::git_common::{git, init_git};
+use crate::git_common::{append_git_config, git, init_git_on_branch, RepoTemplate};
 
 const CASES: u32 = 100;
 const FILES_PER_CASE: usize = 4;
@@ -479,25 +479,17 @@ fn compare_file(
     Ok(())
 }
 
-fn run_case(case: &CaseInput) -> Result<(), TestCaseError> {
-    let sor = Sor::new("git-clean-prop");
-    init_git(&sor, case.autocrlf.git());
-    for args in [
-        vec!["config", "--local", "core.eol", case.core_eol.git()],
-        vec!["config", "--local", "core.quotepath", "false"],
-    ] {
-        let output = git(&sor, args);
-        assert_checked_action(&output, "set scratch Git config");
-    }
+fn run_case(case: &CaseInput, template: &RepoTemplate) -> Result<(), TestCaseError> {
+    let sor = template.instantiate("git-clean-prop");
+    let mut config = format!(
+        "\n[core]\n\tautocrlf = {}\n\teol = {}\n\tquotepath = false\n",
+        case.autocrlf.git(),
+        case.core_eol.git(),
+    );
     if case.attrs.uses_filter() {
-        for args in [
-            vec!["config", "--local", "filter.proptest.clean", "tr a-z A-Z"],
-            vec!["config", "--local", "filter.proptest.required", "true"],
-        ] {
-            let output = git(&sor, args);
-            assert_checked_action(&output, "configure proptest filter");
-        }
+        config.push_str("\n[filter \"proptest\"]\n\tclean = tr a-z A-Z\n\trequired = true\n");
     }
+    append_git_config(&sor, &config);
 
     fs::write(sor.work().join(".gitattributes"), case.attrs.attributes())
         .expect("write .gitattributes");
@@ -539,13 +531,13 @@ fn clean_config(cases: u32, seed: u64) -> ProptestConfig {
     config
 }
 
-fn run_clean_cases(crlf_parent: bool, cases: u32, seed: u64) {
+fn run_clean_cases(template: &RepoTemplate, crlf_parent: bool, cases: u32, seed: u64) {
     if cases == 0 {
         return;
     }
     let mut runner = TestRunner::new(clean_config(cases, seed));
     runner
-        .run(&case_input(crlf_parent), |case| run_case(&case))
+        .run(&case_input(crlf_parent), |case| run_case(&case, template))
         .unwrap();
 }
 
@@ -565,11 +557,14 @@ fn clean_conversion_matches_git_add_shard(shard: usize) {
     if cases == 0 {
         return;
     }
+    let template = RepoTemplate::new("git-clean-template", |sor| {
+        init_git_on_branch(sor, "main");
+    });
     let parent_cases = cases / 2;
     let plain_cases = cases - parent_cases;
     let seed = CLEAN_SHARD_SEEDS[shard];
-    run_clean_cases(false, plain_cases, seed);
-    run_clean_cases(true, parent_cases, seed ^ CLEAN_PARENT_SEED);
+    run_clean_cases(&template, false, plain_cases, seed);
+    run_clean_cases(&template, true, parent_cases, seed ^ CLEAN_PARENT_SEED);
 }
 
 // Feature: m3-colocated-git, Property 5: Clean_Conversion matches git add
