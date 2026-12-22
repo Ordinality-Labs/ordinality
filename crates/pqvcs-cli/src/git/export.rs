@@ -1,7 +1,6 @@
 //! Planning Git exports and constructing their objects.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
 
 use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
@@ -22,8 +21,8 @@ use super::convert::{self, AttributeScratch, Cleaned};
 use super::drift::branch_for_ref;
 use super::mapping::Mapping;
 use super::objects::{
-    commit_body, parse_tree, read_blob_source, tree_body, CatFile, CatFileCheck, GitTreeEntry,
-    LooseWriter, NewCommit,
+    commit_body, loose_object_exists, parse_tree, read_blob_source, tree_body, CatFile,
+    CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
 };
 use super::refs::{self, GitState, RefUpdate};
 use crate::display::escape;
@@ -208,9 +207,7 @@ impl Exporter<'_> {
                         continue;
                     }
                     if let Some(git) = self.mapping.git_for_revision(&id) {
-                        if loose_object_exists(self.objects.git, git)
-                            || self.objects.read(git, GitObjectType::Commit)?.is_some()
-                        {
+                        if self.objects.exists(git, GitObjectType::Commit)? {
                             self.resolved.insert(id, Ok(git.clone()));
                             continue;
                         }
@@ -386,9 +383,7 @@ impl Exporter<'_> {
                 .mapping
                 .revision_for_git(parent)
                 .is_some_and(|id| revisions.contains(id));
-            if (keep_exact || !mapped)
-                && self.objects.read(parent, GitObjectType::Commit)?.is_none()
-            {
+            if (keep_exact || !mapped) && !self.objects.exists(parent, GitObjectType::Commit)? {
                 if !mapped {
                     return Err(BuildError::Missing(format!(
                         "boundary commit {} is missing from Git",
@@ -419,16 +414,6 @@ fn replace_tree_and_parents(body: &[u8], tree: &GitId, parents: &[GitId]) -> Vec
 
 fn git_hex(id: &GitId) -> String {
     hex::encode(id.bytes())
-}
-
-/// Whether the object is present as a loose object file, without starting
-/// `git cat-file`. Packed objects return false here and are read through Git.
-fn loose_object_exists(git: &Git, id: &GitId) -> bool {
-    let hex = git_hex(id);
-    let Some((shard, name)) = hex.split_at_checked(2) else {
-        return false;
-    };
-    fs::metadata(git.git_dir().join("objects").join(shard).join(name)).is_ok()
 }
 
 fn identity(cfg: &GitConfig, key: KeyId) -> (Vec<u8>, Vec<u8>) {
@@ -521,14 +506,14 @@ impl Objects<'_> {
             if !visited.insert((kind, id.clone())) {
                 continue;
             }
-            let Some(body) = self.read(&id, kind)? else {
-                return Err(BuildError::Missing(format!(
-                    "Git object {} for foreign entry {} is missing",
-                    git_hex(&id),
-                    escape(&entry.path)
-                )));
-            };
             if kind == GitObjectType::Tree {
+                let Some(body) = self.read(&id, GitObjectType::Tree)? else {
+                    return Err(BuildError::Missing(format!(
+                        "Git object {} for foreign entry {} is missing",
+                        git_hex(&id),
+                        escape(&entry.path)
+                    )));
+                };
                 let entries = parse_tree(self.cfg.object_format, &body)?;
                 budget.enter_raw(
                     depth,
@@ -541,6 +526,12 @@ impl Objects<'_> {
                     let child_prefix_len = sep_prefix_len.saturating_add(child.name.len());
                     work.push((child_depth, child_prefix_len, child.mode, child.id));
                 }
+            } else if !self.exists(&id, kind)? {
+                return Err(BuildError::Missing(format!(
+                    "Git object {} for foreign entry {} is missing",
+                    git_hex(&id),
+                    escape(&entry.path)
+                )));
             }
         }
         Ok(())
@@ -1128,9 +1119,12 @@ pub(crate) fn rehydrate_commits(
         reader: None,
         checker: None,
     };
+    let mut written_commits: HashSet<GitId> = HashSet::new();
     for record_id in commit_records {
         let record: GitCommitRecord = load(repo, record_id)?;
-        if objects.read(&record.id, GitObjectType::Commit)?.is_some() {
+        if written_commits.contains(&record.id)
+            || objects.exists(&record.id, GitObjectType::Commit)?
+        {
             continue;
         }
         let parsed =
@@ -1143,7 +1137,9 @@ pub(crate) fn rehydrate_commits(
         }
         let mut missing_parent = None;
         for parent in &parsed.parents {
-            if objects.read(parent, GitObjectType::Commit)?.is_none() {
+            if !written_commits.contains(parent)
+                && !objects.exists(parent, GitObjectType::Commit)?
+            {
                 missing_parent = Some(parent.clone());
                 break;
             }
@@ -1193,10 +1189,7 @@ pub(crate) fn rehydrate_commits(
                     continue;
                 }
                 objects.writer.write(GitObjectType::Commit, &record.body)?;
-                // Reset cat-file so subsequent parent/target checks see the
-                // newly written loose commit immediately.
-                objects.reader = None;
-                objects.checker = None;
+                written_commits.insert(record.id);
             }
             Err(BuildError::Missing(reason)) => {
                 warnings.push(format!(
@@ -2338,6 +2331,85 @@ mod tests {
                 &scratch.git,
                 &get(&entries2, b"d.bin").id
             ));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn rehydrate_commits_reuses_batch_sessions_across_chain() {
+            let mut scratch = Scratch::new();
+            let repo = &scratch.fixture.repo;
+            let tree1 = tree(
+                repo,
+                vec![entry(b"a.txt", EntryKind::File, blob(repo, b"one\n"))],
+            );
+            let rev1 = scratch.revision(1, &tree1, &[]);
+            let tree2 = tree(
+                repo,
+                vec![entry(b"a.txt", EntryKind::File, blob(repo, b"two\n"))],
+            );
+            let rev2 = scratch.revision(2, &tree2, std::slice::from_ref(&rev1));
+            let tree3 = tree(
+                repo,
+                vec![entry(b"a.txt", EntryKind::File, blob(repo, b"three\n"))],
+            );
+            let rev3 = scratch.revision(3, &tree3, std::slice::from_ref(&rev2));
+            scratch.save(&rev3, &[(b"main", &rev3)]);
+
+            let report = scratch.plan();
+            assert!(report.warnings.is_empty());
+            assert_eq!(report.commits.len(), 3);
+            let record_ids: Vec<ObjectId> =
+                report.commits.iter().map(|c| c.record.clone()).collect();
+            for commit in &report.commits {
+                scratch.remove_object(&commit.git);
+            }
+
+            let log_path = scratch.fixture.repo.dir().join("rehydrate-spawns.log");
+            let real_git_path = crate::git::binary::find_on_path().unwrap();
+            let wrapper = crate::git::binary::test_support::fake_git(
+                scratch.fixture.repo.dir(),
+                "git-rehydrate-log",
+                &format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+                    crate::git::binary::test_support::shell_quote(&log_path),
+                    crate::git::binary::test_support::shell_quote(&real_git_path),
+                ),
+                "",
+            );
+            let mut env = EnvGuard::new();
+            env.set("ORD_GIT", &wrapper);
+            let git = Git::find(scratch.fixture.repo.root()).unwrap();
+            let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
+            fs::write(&log_path, b"").unwrap();
+
+            let warnings =
+                rehydrate_commits(&scratch.fixture.repo, &git, &cfg, &record_ids).unwrap();
+            assert!(warnings.is_empty(), "{warnings:?}");
+
+            let spawns: Vec<String> = fs::read_to_string(&log_path)
+                .unwrap()
+                .lines()
+                .map(ToOwned::to_owned)
+                .collect();
+            let batch_check_spawns = spawns
+                .iter()
+                .filter(|line| line.contains("cat-file --batch-check"))
+                .count();
+            let full_batch_spawns = spawns
+                .iter()
+                .filter(|line| line.contains("cat-file --batch") && !line.contains("--batch-check"))
+                .count();
+            assert!(
+                batch_check_spawns <= 1,
+                "expected at most 1 cat-file --batch-check spawn across 3-commit chain, got {batch_check_spawns}: {spawns:?}"
+            );
+            assert_eq!(
+                full_batch_spawns, 0,
+                "rehydrate_commits should use header-only existence checks: {spawns:?}"
+            );
+            for commit in &report.commits {
+                assert!(loose_object_exists(&git, &commit.git));
+            }
         }
     }
 }

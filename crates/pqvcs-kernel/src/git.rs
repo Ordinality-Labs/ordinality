@@ -169,6 +169,17 @@ pub fn git_object_id(format: ObjectFormat, ty: GitObjectType, body: &[u8]) -> Gi
     }
 }
 
+/// Computes the trailing checksum of a Git index file for `format`.
+pub fn git_index_checksum(format: ObjectFormat, body: &[u8]) -> Vec<u8> {
+    // Requirement 1.3: SHA-1 is used only for Git index/object checksums of
+    // the sha1 Object_Format, never for any pqvcs Object_ID, Op_ID or signature.
+    let algorithm = match format {
+        ObjectFormat::Sha1 => &digest::SHA1_FOR_LEGACY_USE_ONLY,
+        ObjectFormat::Sha256 => &digest::SHA256,
+    };
+    digest::digest(algorithm, body).as_ref().to_vec()
+}
+
 /// How the bridge learned of a Git commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Origin {

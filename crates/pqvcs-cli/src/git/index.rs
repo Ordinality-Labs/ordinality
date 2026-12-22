@@ -320,6 +320,39 @@ pub fn in_progress(git_dir: &Path) -> Result<Option<&'static str>, CliError> {
     Ok(None)
 }
 
+/// Tracks per-export index preflight checks so adjacent steps within one
+/// export do not repeat `recover_interrupted_index_update` or unlocked
+/// `in_progress` scans.
+#[derive(Debug, Default)]
+pub(crate) struct IndexSession {
+    recovered: bool,
+    in_progress_checked: bool,
+}
+
+impl IndexSession {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn invalidate_in_progress(&mut self) {
+        self.in_progress_checked = false;
+    }
+
+    fn ensure_ready(&mut self, git_dir: &Path) -> Result<Option<&'static str>, CliError> {
+        if !self.recovered {
+            recover_interrupted_index_update(git_dir)?;
+            self.recovered = true;
+        }
+        if !self.in_progress_checked {
+            if let Some(operation) = in_progress(git_dir)? {
+                return Ok(Some(operation));
+            }
+            self.in_progress_checked = true;
+        }
+        Ok(None)
+    }
+}
+
 /// The outcome of [`capture_staged_once`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptureOutcome {
@@ -367,6 +400,15 @@ pub fn capture_staged_once(
     working_copy_tree: Option<&GitId>,
 ) -> Result<CaptureOutcome, CliError> {
     capture_staged_with(git, old_head_tree, working_copy_tree, &[])
+}
+
+pub(crate) fn capture_staged_once_in_session(
+    session: &mut IndexSession,
+    git: &Git,
+    old_head_tree: Option<&GitId>,
+    working_copy_tree: Option<&GitId>,
+) -> Result<CaptureOutcome, CliError> {
+    capture_staged_with_session(session, git, old_head_tree, working_copy_tree, &[])
 }
 
 /// What an index reset replaces the index with.
@@ -437,6 +479,25 @@ pub fn reset_to_head(
     reset_with(git, cfg, target, expected, ResetPlan::Fresh, target_tree)
 }
 
+pub(crate) fn reset_to_head_in_session(
+    session: &mut IndexSession,
+    git: &Git,
+    cfg: &GitConfig,
+    target: &ResetTarget,
+    expected: &IndexSnapshot,
+    target_tree: Option<&GitId>,
+) -> Result<ResetOutcome, CliError> {
+    reset_with_session(
+        session,
+        git,
+        cfg,
+        target,
+        expected,
+        ResetPlan::Fresh,
+        target_tree,
+    )
+}
+
 /// Retries a pending index reset, preserving the sparse paths captured before
 /// the first attempt, only if `.git/index` still matches `expected` under
 /// `.git/index.lock` (Requirement 8.9).
@@ -448,6 +509,25 @@ pub fn retry_pending_reset(
     target_tree: Option<&GitId>,
 ) -> Result<ResetOutcome, CliError> {
     reset_with(
+        git,
+        cfg,
+        &pending.target,
+        expected,
+        ResetPlan::Resume(&pending.sparse),
+        target_tree,
+    )
+}
+
+pub(crate) fn retry_pending_reset_in_session(
+    session: &mut IndexSession,
+    git: &Git,
+    cfg: &GitConfig,
+    pending: &PendingReset,
+    expected: &IndexSnapshot,
+    target_tree: Option<&GitId>,
+) -> Result<ResetOutcome, CliError> {
+    reset_with_session(
+        session,
         git,
         cfg,
         &pending.target,
@@ -497,6 +577,16 @@ pub fn mark_skip_worktree(
     unmark: &[Vec<u8>],
 ) -> Result<MarkOutcome, CliError> {
     mark_with(git, repo, mark, unmark, &INDEX_LOCK_BACKOFF_MS)
+}
+
+pub(crate) fn mark_skip_worktree_in_session(
+    session: &mut IndexSession,
+    git: &Git,
+    repo: &Repo,
+    mark: &[Vec<u8>],
+    unmark: &[Vec<u8>],
+) -> Result<MarkOutcome, CliError> {
+    mark_with_session(session, git, repo, mark, unmark, &INDEX_LOCK_BACKOFF_MS)
 }
 
 /// The paths the Bridge has marked skip-worktree, remembered in
@@ -571,8 +661,24 @@ fn capture_staged_with(
     working_copy_tree: Option<&GitId>,
     schedule: &[u64],
 ) -> Result<CaptureOutcome, CliError> {
-    recover_interrupted_index_update(git.git_dir())?;
-    if let Some(operation) = in_progress(git.git_dir())? {
+    let mut session = IndexSession::new();
+    capture_staged_with_session(
+        &mut session,
+        git,
+        old_head_tree,
+        working_copy_tree,
+        schedule,
+    )
+}
+
+fn capture_staged_with_session(
+    session: &mut IndexSession,
+    git: &Git,
+    old_head_tree: Option<&GitId>,
+    working_copy_tree: Option<&GitId>,
+    schedule: &[u64],
+) -> Result<CaptureOutcome, CliError> {
+    if let Some(operation) = session.ensure_ready(git.git_dir())? {
         return Ok(CaptureOutcome::InProgress(operation));
     }
     let outcome = retry_loop(git.git_dir(), schedule, || {
@@ -633,8 +739,20 @@ fn reset_with(
     plan: ResetPlan<'_>,
     target_tree: Option<&GitId>,
 ) -> Result<ResetOutcome, CliError> {
-    recover_interrupted_index_update(git.git_dir())?;
-    if let Some(operation) = in_progress(git.git_dir())? {
+    let mut session = IndexSession::new();
+    reset_with_session(&mut session, git, cfg, target, expected, plan, target_tree)
+}
+
+fn reset_with_session(
+    session: &mut IndexSession,
+    git: &Git,
+    cfg: &GitConfig,
+    target: &ResetTarget,
+    expected: &IndexSnapshot,
+    plan: ResetPlan<'_>,
+    target_tree: Option<&GitId>,
+) -> Result<ResetOutcome, CliError> {
+    if let Some(operation) = session.ensure_ready(git.git_dir())? {
         return Ok(ResetOutcome::InProgress(operation));
     }
     let mut sparse = match (plan, target) {
@@ -686,23 +804,44 @@ fn reset_with(
             &input,
         )?;
     }
-    git.run_in(
-        git.work_tree(),
-        &temp.path,
-        &[
-            OsStr::new("update-index"),
-            OsStr::new("-q"),
-            OsStr::new("--refresh"),
-        ],
-        b"",
-    )?;
-    let replacement = fs::read(&temp.path).map_err(|e| io_err(&temp.path, e))?;
-    fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&temp.path)
-        .and_then(|file| file.sync_all())
-        .map_err(|e| io_err(&temp.path, e))?;
+    let mut replacement = fs::read(&temp.path).map_err(|e| io_err(&temp.path, e))?;
+    match refresh::refresh_zeroed_entries(git, cfg, &mut replacement) {
+        refresh::TargetedRefresh::Unchanged => {
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&temp.path)
+                .and_then(|file| file.sync_all())
+                .map_err(|e| io_err(&temp.path, e))?;
+        }
+        refresh::TargetedRefresh::Updated => {
+            fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&temp.path)
+                .and_then(|mut file| file.write_all(&replacement).and_then(|()| file.sync_all()))
+                .map_err(|e| io_err(&temp.path, e))?;
+        }
+        refresh::TargetedRefresh::FallbackToGit => {
+            git.run_in(
+                git.work_tree(),
+                &temp.path,
+                &[
+                    OsStr::new("update-index"),
+                    OsStr::new("-q"),
+                    OsStr::new("--refresh"),
+                ],
+                b"",
+            )?;
+            replacement = fs::read(&temp.path).map_err(|e| io_err(&temp.path, e))?;
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&temp.path)
+                .and_then(|file| file.sync_all())
+                .map_err(|e| io_err(&temp.path, e))?;
+        }
+    }
     fault::hit(fault::Point::IndexReplacementStaged)?;
 
     let Some(lock) = OwnedIndexLock::acquire(git.git_dir())? else {
@@ -746,7 +885,7 @@ fn reset_with(
 
 /// Whether Git replacement refs might affect a replacement-aware command in
 /// this repository. Errs on the side of `true` whenever it cannot tell.
-fn replacement_refs_may_apply(git: &Git, cfg: &GitConfig) -> bool {
+pub(crate) fn replacement_refs_may_apply(git: &Git, cfg: &GitConfig) -> bool {
     if !matches!(cfg.ref_storage, RefStorage::Files) {
         return true;
     }
@@ -788,8 +927,19 @@ fn mark_with(
     unmark: &[Vec<u8>],
     schedule: &[u64],
 ) -> Result<MarkOutcome, CliError> {
-    recover_interrupted_index_update(git.git_dir())?;
-    if let Some(operation) = in_progress(git.git_dir())? {
+    let mut session = IndexSession::new();
+    mark_with_session(&mut session, git, repo, mark, unmark, schedule)
+}
+
+fn mark_with_session(
+    session: &mut IndexSession,
+    git: &Git,
+    repo: &Repo,
+    mark: &[Vec<u8>],
+    unmark: &[Vec<u8>],
+    schedule: &[u64],
+) -> Result<MarkOutcome, CliError> {
+    if let Some(operation) = session.ensure_ready(git.git_dir())? {
         return Ok(MarkOutcome::InProgress(operation));
     }
     // Paths not in the index make `git update-index` fail; drop them first.
@@ -816,12 +966,16 @@ fn mark_with(
         .collect();
 
     let state_file = state_path(repo);
-    let mut remembered = read_marked(&state_file)?;
+    let initial = read_marked(&state_file)?;
+    let mut remembered = initial.clone();
     for path in &unmark {
         remembered.remove(path);
     }
     for path in &mark {
         remembered.insert(path.clone());
+    }
+    if mark.is_empty() && unmark.is_empty() && remembered == initial {
+        return Ok(MarkOutcome::Applied);
     }
 
     let outcome = retry_loop(git.git_dir(), schedule, || {
@@ -1063,6 +1217,8 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
         source,
     }
 }
+
+mod refresh;
 
 #[cfg(test)]
 mod tests;
