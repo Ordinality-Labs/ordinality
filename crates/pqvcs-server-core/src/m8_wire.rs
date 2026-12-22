@@ -306,13 +306,127 @@ fn m8_wire_field15_nonempty_canonical_reconciliation_is_replayed() {
         RefusalCode::PccNoncanonical | RefusalCode::PccWitnessMismatch
     ));
 
-    let state = crate::witness_intake_reconciliation::tests::affirmative_state_bytes();
+    let state = affirmative_state_bytes();
     let now = crate::time::TimeIntervalMs::new(1_010, 1_010).unwrap();
     let replay = crate::witness_intake_reconciliation::evaluate_canonical_state_bytes(
         &state, now, [0x44; 48], 7,
     )
     .unwrap();
     assert!(replay.write_allowed());
+}
+
+fn affirmative_state_bytes() -> Vec<u8> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use crate::rec_codec::{HashAlg, TypedId};
+    use crate::time::TimeIntervalMs;
+    use crate::witness_intake_reconciliation::{
+        CheckClock, DurableState, HeadEvidence, IntakeObligation, MonitorCheckQuorum,
+        ObligationClock, ObligationCoverage, ObligationKey, ObligationRecord, PairClock,
+        WitnessIntakeReconciliationPin, WitnessedPairHead,
+    };
+
+    let id = |fill: u8| TypedId {
+        alg: HashAlg::Sha384,
+        digest: vec![fill; 48],
+    };
+    let pin = WitnessIntakeReconciliationPin {
+        domain: [0xd0; 16],
+        account: [0xa0; 16],
+        origin: b"authority.example/private-c2sp".to_vec(),
+        roster_hash: [0x44; 48],
+        roster_epoch: 7,
+        roster_operators: vec![[1; 16], [2; 16], [3; 16], [4; 16]],
+        quorum_q: 3,
+        fault_f: 1,
+        native_hash: HashAlg::Sha384,
+        pair_max_age_ms: 100,
+        check_max_age_ms: 50,
+    };
+    let head = WitnessedPairHead {
+        head: id(0x31),
+        heartbeat_serial: 1,
+        publication_size: 2,
+        publication_root: [0x31; 32],
+        publication_note_digest32: [0x31u8.wrapping_add(9); 32],
+        native_size: 10,
+        native_root: id(0x32),
+        anchor_position: 0,
+        anchor_payload: id(0x33),
+        dependent_position: 1,
+        dependent_payload: id(0x34),
+        checkpoint_ms: 1_000,
+        covered_through_ms: 990,
+    };
+    let operators: BTreeSet<[u8; 16]> = pin.roster_operators.iter().copied().take(3).collect();
+    let mut evidence_objects = BTreeMap::new();
+    for operator in &operators {
+        evidence_objects.insert(id(operator[0].wrapping_add(0x20)), *operator);
+    }
+    let obligation = IntakeObligation {
+        domain: [0xd0; 16],
+        account: [0xa0; 16],
+        lineage: [0xbb; 16],
+        serial: 3,
+        stop_payload: id(0x51),
+        issue_j_head: id(0x52),
+        policy: id(0x53),
+        first_observation: TimeIntervalMs::new(950, 960).unwrap(),
+        coverage_deadline_ms: 2_000,
+    };
+    let mut obligations = BTreeMap::new();
+    obligations.insert(
+        ObligationKey::of(&obligation),
+        ObligationRecord {
+            obligation,
+            coverage: Some(ObligationCoverage {
+                domain: [0xd0; 16],
+                account: [0xa0; 16],
+                serial: 3,
+                covering_head: head.head.clone(),
+                covered_through_ms: head.covered_through_ms,
+            }),
+        },
+    );
+    let state = DurableState {
+        pin,
+        heads: vec![HeadEvidence {
+            head: head.clone(),
+            operators: operators.clone(),
+            evidence: evidence_objects,
+        }],
+        pair_clock: Some(PairClock {
+            head: head.head.clone(),
+            complete_tree_size: head.publication_size,
+            complete_tree_root: head.publication_root,
+            covered_through_ms: head.covered_through_ms,
+            checkpoint_ms: head.checkpoint_ms,
+            heartbeat_serial: head.heartbeat_serial,
+            next_idle_tick_ms: 60_000,
+        }),
+        obligations,
+        obligation_clock: Some(ObligationClock {
+            covered_through_ms: head.covered_through_ms,
+            covering_head: head.head.clone(),
+        }),
+        check_clock: Some(CheckClock {
+            quorum: MonitorCheckQuorum {
+                domain: [0xd0; 16],
+                account: [0xa0; 16],
+                origin: b"authority.example/private-c2sp".to_vec(),
+                roster_hash: [0x44; 48],
+                roster_epoch: 7,
+                note_digest32: head.publication_note_digest32,
+                j_head: id(0x70),
+                cut_size: head.native_size,
+                cut_root: head.native_root.clone(),
+                policy: id(0x71),
+                interval: TimeIntervalMs::new(980, 990).unwrap(),
+                operators,
+            },
+        }),
+    };
+    state.encode().expect("encode populated")
 }
 
 fn external_descriptor(content: &[u8; 48]) -> Vec<u8> {

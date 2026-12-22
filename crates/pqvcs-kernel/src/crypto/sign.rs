@@ -181,7 +181,7 @@ const PARALLEL_THRESHOLD: usize = 4;
 ///
 /// Under `mldsa-context`, holds one `EVP_MD_CTX` reused across all ML-DSA-87
 /// verifications on a worker thread.
-pub(crate) struct VerifyScratch {
+pub struct VerifyScratch {
     #[cfg(feature = "mldsa-context")]
     mldsa_ctx: MlDsa87VerifyCtx,
 }
@@ -193,7 +193,8 @@ impl fmt::Debug for VerifyScratch {
 }
 
 impl VerifyScratch {
-    pub(crate) fn new() -> Result<Self, SigError> {
+    /// Allocates reusable verification scratch state for one thread.
+    pub fn new() -> Result<Self, SigError> {
         #[cfg(feature = "mldsa-context")]
         {
             Ok(Self {
@@ -218,7 +219,7 @@ enum ParsedMlDsaKey {
 /// A public key with precomputed Key_IDs and parsed cryptographic verification
 /// handles (`Send + Sync`), avoiding per-entry SHA-384 hashing and FFI key
 /// parsing during offline verification.
-pub(crate) struct ParsedVerifyKey {
+pub struct ParsedVerifyKey {
     alg: SigAlgorithm,
     key_id: KeyId,
     mldsa_key_id: KeyId,
@@ -238,7 +239,7 @@ impl fmt::Debug for ParsedVerifyKey {
 
 impl ParsedVerifyKey {
     /// Parses `pk` once into reusable cryptographic verification handles.
-    pub(crate) fn from_public_key(pk: &PublicKey) -> Self {
+    pub fn from_public_key(pk: &PublicKey) -> Self {
         let (mldsa_key_id, ecdsa_key_id) = pk.component_key_id_pair();
         #[cfg(feature = "mldsa-context")]
         let mldsa = ParsedMlDsaKey::Context(MlDsa87PublicKey::from_raw(pk.mldsa()).ok());
@@ -258,7 +259,7 @@ impl ParsedVerifyKey {
     }
 
     /// The precomputed Key_ID of this key.
-    pub(crate) fn key_id(&self) -> KeyId {
+    pub fn key_id(&self) -> KeyId {
         self.key_id
     }
 
@@ -267,6 +268,18 @@ impl ParsedVerifyKey {
         match (declared, self.ecdsa_key_id) {
             ([m, e], Some(ecdsa)) => *m == self.mldsa_key_id && *e == ecdsa,
             ([m], None) => *m == self.mldsa_key_id,
+            _ => false,
+        }
+    }
+
+    /// Whether raw `declared` Key_ID byte slices match this key's component
+    /// Key_IDs in order.
+    pub(crate) fn matches_declared_key_ids(&self, declared: &[&[u8]]) -> bool {
+        match (declared, self.ecdsa_key_id) {
+            ([m, e], Some(ecdsa)) => {
+                *m == self.mldsa_key_id.as_bytes().as_slice() && *e == ecdsa.as_bytes().as_slice()
+            }
+            ([m], None) => *m == self.mldsa_key_id.as_bytes().as_slice(),
             _ => false,
         }
     }

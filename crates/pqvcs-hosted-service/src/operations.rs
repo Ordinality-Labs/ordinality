@@ -13,7 +13,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 
-use pqvcs_server_core::hosted_incident::{
+use pqvcs_server_ops::hosted_incident::{
     authorize_evidence_access, evaluate_acknowledgement, evaluate_scoped_write,
     evaluate_unsafe_read, lift_write_freeze, prepare_notification, route_incident,
     validate_dual_recovery_approvals, AcknowledgementOutcome, DualRecoveryApproval,
@@ -22,7 +22,7 @@ use pqvcs_server_core::hosted_incident::{
     NotificationTemplate, OnCallSchedule, RecoveryApproval, ScopedAccessDecision,
     ScopedWriteFreeze, SimulatedRecipient, WriteFreezeReason,
 };
-use pqvcs_server_core::hosted_operations::{
+use pqvcs_server_ops::hosted_operations::{
     commit_scoped_mutation, emit_operations_observation, evaluate_readiness,
     verify_audit_checkpoint, AlarmDetector, AlarmKind, AlarmTransition, AuditAtomicCommitter,
     AuditChain, AuditCheckpoint, AuditEvent, AuditEventFact, CommittedAuditMutation,
@@ -121,19 +121,19 @@ fn encode_telemetry_observation(
             out.push(metric.deployment as u8);
             out.push(metric.severity as u8);
             match metric.value {
-                pqvcs_server_core::hosted_operations::MetricValue::DurationMs(value) => {
+                pqvcs_server_ops::hosted_operations::MetricValue::DurationMs(value) => {
                     out.push(1);
                     out.extend_from_slice(&value.to_le_bytes());
                 }
-                pqvcs_server_core::hosted_operations::MetricValue::Count(value) => {
+                pqvcs_server_ops::hosted_operations::MetricValue::Count(value) => {
                     out.push(2);
                     out.extend_from_slice(&value.to_le_bytes());
                 }
-                pqvcs_server_core::hosted_operations::MetricValue::RatioMillipercent(value) => {
+                pqvcs_server_ops::hosted_operations::MetricValue::RatioMillipercent(value) => {
                     out.push(3);
                     out.extend_from_slice(&value.to_le_bytes());
                 }
-                pqvcs_server_core::hosted_operations::MetricValue::AgeMs(value) => {
+                pqvcs_server_ops::hosted_operations::MetricValue::AgeMs(value) => {
                     out.push(4);
                     out.extend_from_slice(&value.to_le_bytes());
                 }
@@ -914,7 +914,7 @@ where
     }
 
     /// Active alarms in deterministic kind order.
-    pub fn active_alarms(&self) -> Vec<pqvcs_server_core::hosted_operations::ActiveAlarm> {
+    pub fn active_alarms(&self) -> Vec<pqvcs_server_ops::hosted_operations::ActiveAlarm> {
         self.detector.active_alarms()
     }
 }
