@@ -1,9 +1,13 @@
+use super::rescue::RescueTreeImporter;
 use super::*;
+use crate::git::attributes::Attributes;
 use crate::git::binary::test_support::{fake_git, isolate_git_env, real_git, EnvGuard};
+use crate::git::convert::AttributeScratch;
 use crate::git::mapping;
 use crate::ops::test_support::{fixture, init, undo, view, Fixture};
+use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::git::ObjectFormat;
-use pqvcs_kernel::history::ChangeId;
+use pqvcs_kernel::history::{ChangeId, EntryKind, Tree, TreeEntry};
 use std::fs;
 use std::sync::{Arc, Mutex};
 
@@ -2237,6 +2241,61 @@ fn parse_marker_rejects_oversized_and_non_regular_files() {
         ));
         fs::remove_file(&path).unwrap();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn steady_state_export_skips_index_cat_file_and_update_index_refresh() {
+    let mut scratch = Scratch::new();
+    fs::write(scratch.fixture.repo.root().join("a.txt"), b"one\n").unwrap();
+    scratch.save_file(1, b"a.txt", b"one\n");
+    scratch.export().unwrap();
+
+    let log_path = scratch.fixture.repo.dir().join("steady-spawns.log");
+    let real_git_path = crate::git::binary::find_on_path().unwrap();
+    let wrapper = crate::git::binary::test_support::fake_git(
+        scratch.fixture.repo.dir(),
+        "git-steady-log",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+            crate::git::binary::test_support::shell_quote(&log_path),
+            crate::git::binary::test_support::shell_quote(&real_git_path),
+        ),
+        "",
+    );
+    scratch._env.set("ORD_GIT", &wrapper);
+    // Warm config/version cache for wrapper executable.
+    fs::write(scratch.fixture.repo.root().join("a.txt"), b"two\n").unwrap();
+    scratch.save_file(2, b"a.txt", b"two\n");
+    scratch.export().unwrap();
+    fs::write(&log_path, b"").unwrap();
+
+    // Steady-state export with single-file edit.
+    fs::write(scratch.fixture.repo.root().join("a.txt"), b"three\n").unwrap();
+    scratch.save_file(3, b"a.txt", b"three\n");
+    scratch.export().unwrap();
+
+    let spawns: Vec<String> = fs::read_to_string(&log_path)
+        .unwrap()
+        .lines()
+        .map(ToOwned::to_owned)
+        .collect();
+    let update_index_spawns = spawns.iter().filter(|l| l.contains("update-index")).count();
+    let cat_file_spawns = spawns.iter().filter(|l| l.contains("cat-file")).count();
+    assert_eq!(
+        update_index_spawns, 0,
+        "steady-state DIRC v2/v3 export should skip git update-index: {spawns:?}"
+    );
+    assert!(
+        cat_file_spawns <= 1,
+        "perform_index_update must not spawn cat-file --batch when commits are recorded: {spawns:?}"
+    );
+    let status = scratch.git(&["status", "--porcelain"]);
+    assert!(
+        status.is_empty(),
+        "working tree should be clean after steady-state export, got: {}",
+        String::from_utf8_lossy(&status)
+    );
 }
 
 #[test]
