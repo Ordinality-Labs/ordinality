@@ -419,7 +419,7 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     use pqvcs_cli::display::escape;
     use pqvcs_cli::json::{self, Json};
 
-    let mut b = Built::new("file-json-parity");
+    let mut b = Built::new_default("file-json-parity");
     let you_key = b.you_prefix();
     let signer = format!("you {you_key}");
     let change_id = ChangeId([42; 16]);
@@ -435,8 +435,8 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
         (b"non_utf8.txt", EntryKind::File, &non_utf8_blob),
         (b"utf8.txt", EntryKind::File, &utf8_blob),
     ]);
-    let rev = b.change(change_id, &[], &root, b"parity", ts_ms);
-    b.record(By::You, op_type::INIT, &rev);
+    let rev = b.change_with_parents(change_id, &[], &root, b"parity", ts_ms);
+    b.record_wc(By::You, op_type::INIT, &rev);
     let rev_hex = hex::encode(rev.digest());
 
     let sor = b.finish();
