@@ -81,7 +81,7 @@ jobs:
           # The PR merge result and its first parent are enough for review prompts.
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - name: Test worker helpers
-        run: python3 -m unittest discover -s scripts/automation
+        run: python3 scripts/automation/run_tests.py
       - name: Test M8 lab harness
         run: python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'
       - name: Check M4 review risks
