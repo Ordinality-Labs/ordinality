@@ -195,6 +195,16 @@ impl CatFile {
     }
 }
 
+/// Whether `id` is present as a loose object file, without starting `git cat-file`.
+/// Packed objects return `false` here and are checked through Git.
+pub(crate) fn loose_object_exists(git: &Git, id: &GitId) -> bool {
+    let hex = hex::encode(id.bytes());
+    let Some((shard, name)) = hex.split_at_checked(2) else {
+        return false;
+    };
+    fs::metadata(git.git_dir().join("objects").join(shard).join(name)).is_ok()
+}
+
 /// An object-existence checker backed by a single Git `cat-file --batch-check` process.
 #[derive(Debug)]
 pub struct CatFileCheck {
