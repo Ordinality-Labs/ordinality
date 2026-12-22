@@ -605,3 +605,98 @@ fn read_file_and_verify_chunk_enforce_manifest_bounds() {
         Err(KernelError::InvalidParams(_))
     ));
 }
+
+#[test]
+fn store_and_read_file_work_with_non_sync_store_and_fs_batch() {
+    use std::cell::RefCell;
+
+    struct NonSyncStore {
+        inner: MemoryStore,
+        puts: RefCell<usize>,
+        gets: RefCell<usize>,
+    }
+
+    impl ObjectStore for NonSyncStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            *self.puts.borrow_mut() += 1;
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            *self.gets.borrow_mut() += 1;
+            self.inner.get(id)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let data = filler(3 * MIB);
+    let params = ChunkerParams::default();
+    let non_sync = NonSyncStore {
+        inner: MemoryStore::new(HashAlgorithm::Sha384),
+        puts: RefCell::new(0),
+        gets: RefCell::new(0),
+    };
+    let id = store_file(&non_sync, HashAlgorithm::Sha384, &data, &params).unwrap();
+    assert!(*non_sync.puts.borrow() > 2);
+    assert_eq!(read_file(&non_sync, &id).unwrap(), data);
+    assert!(*non_sync.gets.borrow() > 2);
+
+    // Bit-for-bit identical ObjectId with MemoryStore and FsStoreBatch.
+    let mem = MemoryStore::new(HashAlgorithm::Sha384);
+    assert_eq!(
+        store_file(&mem, HashAlgorithm::Sha384, &data, &params).unwrap(),
+        id
+    );
+    assert_eq!(read_file(&mem, &id).unwrap(), data);
+
+    let dir = crate::store::test_dir::TestDir::new("chunk-fs-batch");
+    let fs_store = crate::store::FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let batch = fs_store.batch();
+    assert_eq!(
+        store_file(&batch, HashAlgorithm::Sha384, &data, &params).unwrap(),
+        id
+    );
+    batch.finish().unwrap();
+    assert_eq!(read_file(&fs_store, &id).unwrap(), data);
+}
+
+#[test]
+fn read_file_reports_deterministic_integrity_and_not_found_in_parallel_batches() {
+    let dir = crate::store::test_dir::TestDir::new("chunk-parallel-errors");
+    let store = crate::store::FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let data = filler(3 * MIB);
+    let params = ChunkerParams::default();
+    let batch = store.batch();
+    let id = store_file(&batch, HashAlgorithm::Sha384, &data, &params).unwrap();
+    batch.finish().unwrap();
+
+    let manifest = FileManifest::decode(&store.get(&id).unwrap()).unwrap();
+    assert!(manifest.chunks.len() >= 4);
+
+    // Corrupt chunk 2 and chunk 3: chunk 2 must be reported deterministically.
+    let c2 = &manifest.chunks[2].0;
+    let c3 = &manifest.chunks[3].0;
+    for cid in [c2, c3] {
+        let path = store.object_path(cid);
+        let mut bytes = std::fs::read(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+    }
+    let err = read_file(&store, &id).unwrap_err();
+    assert!(
+        matches!(err, KernelError::Integrity(ref bad_id) if bad_id == c2),
+        "expected Integrity({c2}), got {err:?}"
+    );
+
+    // Remove chunk 1: chunk 1 NotFound must precede chunk 2 Integrity.
+    let c1 = &manifest.chunks[1].0;
+    std::fs::remove_file(store.object_path(c1)).unwrap();
+    let err = read_file(&store, &id).unwrap_err();
+    assert!(
+        matches!(err, KernelError::NotFound(ref missing_id) if missing_id == c1),
+        "expected NotFound({c1}), got {err:?}"
+    );
+}

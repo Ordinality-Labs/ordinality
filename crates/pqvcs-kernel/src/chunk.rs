@@ -17,7 +17,13 @@ use crate::encoding::{Canonical, DomainTag, Encoder};
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::object::{check_object, decode_content_borrowed, Blob, Chunk, FileManifest, ObjectKind};
-use crate::store::ObjectStore;
+use crate::store::{try_map_parallel, ObjectStore};
+
+/// Maximum number of chunks processed in one parallel batch window.
+const MAX_BATCH_CHUNKS: usize = 64;
+
+/// Soft byte cap per parallel batch window to keep peak memory bounded.
+const MAX_BATCH_BYTES: u64 = 32 << 20;
 
 /// Files of this many bytes or more are chunked (Requirement 4.1, 4.2).
 pub const CHUNK_THRESHOLD: u64 = 1 << 20;
@@ -124,6 +130,42 @@ fn put_with(
     }
 }
 
+/// Stores a batch of encoded objects and checks the store named every object with `alg`.
+fn put_batch_with(
+    store: &dyn ObjectStore,
+    alg: HashAlgorithm,
+    encoded: &[&[u8]],
+) -> Result<Vec<ObjectId>, KernelError> {
+    let ids = store.put_batch(encoded)?;
+    if ids.len() != encoded.len() {
+        return Err(KernelError::InvalidParams(
+            "the store returned a different number of object IDs than requested",
+        ));
+    }
+    if ids.iter().all(|id| id.alg() == alg) {
+        Ok(ids)
+    } else {
+        Err(KernelError::InvalidParams(
+            "the store's hash algorithm differs from the one requested",
+        ))
+    }
+}
+
+/// Returns how many leading items fit in the next bounded batch window (at least 1 when non-empty).
+fn next_window_len<T>(items: &[T], item_len: impl Fn(&T) -> u64) -> usize {
+    let mut count: usize = 0;
+    let mut bytes: u64 = 0;
+    for item in items.iter().take(MAX_BATCH_CHUNKS) {
+        let len = item_len(item);
+        if count > 0 && bytes.saturating_add(len) > MAX_BATCH_BYTES {
+            break;
+        }
+        bytes = bytes.saturating_add(len);
+        count = count.saturating_add(1);
+    }
+    count
+}
+
 /// Stores a file and returns its Object_ID.
 ///
 /// Under [`CHUNK_THRESHOLD`] bytes the file is one [`Blob`] (Requirement 4.2).
@@ -155,7 +197,7 @@ pub fn store_file(
         size(params.max)?,
         level,
     );
-    let mut chunks = Vec::new();
+    let mut slices: Vec<(&[u8], u64)> = Vec::new();
     for c in cdc {
         let end = c
             .offset
@@ -164,10 +206,33 @@ pub fn store_file(
         let content = data
             .get(c.offset..end)
             .ok_or(KernelError::InvalidParams("chunk past end of file"))?;
-        let id = put_with(store, alg, &encode_chunk(content)?)?;
         let len = u64::try_from(c.length)
             .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
-        chunks.push((id, len));
+        slices.push((content, len));
+    }
+
+    let mut chunks = Vec::with_capacity(slices.len());
+    match slices.as_slice() {
+        [] => {}
+        [(content, len)] => {
+            let id = put_with(store, alg, &encode_chunk(content)?)?;
+            chunks.push((id, *len));
+        }
+        mut remaining => {
+            while !remaining.is_empty() {
+                let take = next_window_len(remaining, |(_, len)| *len);
+                let Some((window, rest)) = remaining.split_at_checked(take) else {
+                    break;
+                };
+                remaining = rest;
+                let encoded = try_map_parallel(window, |(content, _)| encode_chunk(content))?;
+                let refs: Vec<&[u8]> = encoded.iter().map(Vec::as_slice).collect();
+                let ids = put_batch_with(store, alg, &refs)?;
+                for (id, (_, len)) in ids.into_iter().zip(window.iter()) {
+                    chunks.push((id, *len));
+                }
+            }
+        }
     }
     let manifest = FileManifest {
         chunker_id: CHUNKER_ID.to_owned(),
@@ -644,18 +709,75 @@ pub fn read_file_prefix(
 /// chunks, or don't add up to its total length, is [`KernelError::Integrity`]
 /// for the manifest.
 pub fn read_file(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-    let mut reader = open_file(store, id)?;
+    let reader = open_file(store, id)?;
     if reader.total_length() > isize::MAX as u64 {
         return Err(KernelError::InvalidParams("file cannot fit in memory"));
     }
-    // Grow as chunks arrive: the manifest's lengths are not trusted for allocation.
-    let mut out = Vec::new();
-    while let Some(chunk) = reader.next_chunk()? {
-        out.try_reserve(chunk.len())
-            .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;
-        out.extend_from_slice(chunk);
+    match reader.state {
+        FileReaderState::Blob { encoded, end, pos } => {
+            Ok(encoded.get(pos..end).unwrap_or_default().to_vec())
+        }
+        FileReaderState::Manifest {
+            manifest_id,
+            manifest,
+            ..
+        } => {
+            let bad = || KernelError::Integrity(manifest_id.clone());
+            // Grow as chunks arrive: the manifest's lengths are not trusted for allocation.
+            let mut out = Vec::new();
+            let mut total: u64 = 0;
+            match manifest.chunks.as_slice() {
+                [] => {}
+                [(chunk_id, len)] => {
+                    let encoded_chunk = store.get(chunk_id)?;
+                    let content = decode_content_borrowed(&encoded_chunk, Chunk::TAG)?;
+                    if u64::try_from(content.len()).ok() != Some(*len) {
+                        return Err(bad());
+                    }
+                    total = total.checked_add(*len).ok_or_else(bad)?;
+                    if total > manifest.total_length {
+                        return Err(bad());
+                    }
+                    out.try_reserve(content.len())
+                        .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;
+                    out.extend_from_slice(content);
+                }
+                mut remaining => {
+                    while !remaining.is_empty() {
+                        let take = next_window_len(remaining, |(_, len)| *len);
+                        let Some((window, rest)) = remaining.split_at_checked(take) else {
+                            break;
+                        };
+                        remaining = rest;
+                        let ids: Vec<&ObjectId> = window.iter().map(|(cid, _)| cid).collect();
+                        let fetched = store.get_batch(&ids)?;
+                        if fetched.len() != window.len() {
+                            return Err(bad());
+                        }
+                        for ((_, len), encoded_chunk) in window.iter().zip(fetched) {
+                            let content = decode_content_borrowed(&encoded_chunk, Chunk::TAG)?;
+                            if u64::try_from(content.len()).ok() != Some(*len) {
+                                return Err(bad());
+                            }
+                            total = total.checked_add(*len).ok_or_else(bad)?;
+                            if total > manifest.total_length {
+                                return Err(bad());
+                            }
+                            out.try_reserve(content.len()).map_err(|_| {
+                                KernelError::InvalidParams("file cannot fit in memory")
+                            })?;
+                            out.extend_from_slice(content);
+                        }
+                    }
+                }
+            }
+            if total == manifest.total_length {
+                Ok(out)
+            } else {
+                Err(bad())
+            }
+        }
     }
-    Ok(out)
 }
 
 /// Checks one fetched chunk against entry `index` of `manifest`, without the
