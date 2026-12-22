@@ -767,7 +767,6 @@ dependencies = [
  "fs-mac-unicode",
  "getrandom 0.4.3",
  "hex",
- "pqvcs-cli",
  "pqvcs-dev-feature-unify",
  "pqvcs-hosted-net",
  "pqvcs-kernel",
