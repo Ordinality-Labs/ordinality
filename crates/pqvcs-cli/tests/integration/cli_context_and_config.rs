@@ -637,12 +637,12 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
 
 #[test]
 fn proof_warrant_honors_c_and_r_from_external_directory() {
-    let sor = Sor::new("ctx-proof-warrant");
+    let ord = OrdHarness::new("ctx-proof-warrant");
     let caller = TestDir::new("ctx-warrant-caller");
-    let repo_dir = sor.work().join("warrant-repo");
+    let repo_dir = ord.work().join("warrant-repo");
     let repo_str = repo_dir.to_str().unwrap();
 
-    let init = run_in(&sor, caller.path(), &["init", "--no-git", repo_str]);
+    let init = run_in(&ord, caller.path(), &["init", "--no-git", repo_str]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     let agent_script = if cfg!(windows) {
@@ -652,7 +652,7 @@ fn proof_warrant_honors_c_and_r_from_external_directory() {
     };
     let mut agent_args = vec!["-R", repo_str, "agent", "--name", "bot", "--"];
     agent_args.extend(agent_script);
-    let agent = run_in(&sor, caller.path(), &agent_args);
+    let agent = run_in(&ord, caller.path(), &agent_args);
     assert_eq!(agent.status.code(), Some(0), "{}", stderr(&agent));
 
     let run_hex = fs::read_dir(repo_dir.join(".sor/runs"))
@@ -666,7 +666,7 @@ fn proof_warrant_honors_c_and_r_from_external_directory() {
     for (flag_name, flag) in [("C", "-C"), ("R", "-R")] {
         let warrant_name = format!("warrant-{flag_name}.acw");
         let out = run_in(
-            &sor,
+            &ord,
             caller.path(),
             &[
                 flag,

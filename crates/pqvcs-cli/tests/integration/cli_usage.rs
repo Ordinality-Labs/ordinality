@@ -91,9 +91,9 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
 
 #[test]
 fn help_copy_matches_preview_scope_and_subcommands() {
-    let sor = Sor::new("help-copy-subcommands");
+    let ord = OrdHarness::new("help-copy-subcommands");
 
-    let top_help = sor.run(["--help"]);
+    let top_help = ord.run(["--help"]);
     assert_eq!(top_help.status.code(), Some(0));
     let top_text = String::from_utf8_lossy(&top_help.stdout);
     assert!(
@@ -105,7 +105,7 @@ fn help_copy_matches_preview_scope_and_subcommands() {
         "ord --help must cover all five proof subcommands:\n{top_text}"
     );
 
-    let hosted_help = sor.run(["hosted", "--help"]);
+    let hosted_help = ord.run(["hosted", "--help"]);
     assert_eq!(hosted_help.status.code(), Some(0));
     let hosted_text = String::from_utf8_lossy(&hosted_help.stdout);
     assert!(
@@ -121,7 +121,7 @@ fn help_copy_matches_preview_scope_and_subcommands() {
         "ord hosted --help must describe enable-sync as offline local gate:\n{hosted_text}"
     );
 
-    let proof_help = sor.run(["proof", "--help"]);
+    let proof_help = ord.run(["proof", "--help"]);
     assert_eq!(proof_help.status.code(), Some(0));
     let proof_text = String::from_utf8_lossy(&proof_help.stdout);
     assert!(
@@ -136,7 +136,7 @@ fn help_copy_matches_preview_scope_and_subcommands() {
     }
 
     for cmd in ["undo", "restore", "rebase", "merge", "duplicate", "resolve"] {
-        let out = sor.run([cmd, "--help"]);
+        let out = ord.run([cmd, "--help"]);
         assert_eq!(out.status.code(), Some(0), "ord {cmd} --help");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(
