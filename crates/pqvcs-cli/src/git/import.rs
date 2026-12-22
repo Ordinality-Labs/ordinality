@@ -21,7 +21,7 @@ use pqvcs_kernel::KernelError;
 
 use super::attributes::Attributes;
 use super::binary::Git;
-use super::config::{self, GitConfig};
+use super::config::{self, GitConfig, RefStorage};
 use super::convert::{self, AttributeScratch, Smudged};
 use super::drift::{
     base_for_parked_branch, base_for_ref, branch_for_ref, parked_message, ref_for_branch,
@@ -46,15 +46,28 @@ fn print_warning(message: &str) {
     eprintln!("ord: warning: {message}");
 }
 
-fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
+enum FastFilesRead {
+    State(GitState),
+    Fallback {
+        git_dir: std::path::PathBuf,
+        format: ObjectFormat,
+    },
+    Skipped,
+}
+
+fn fast_files_state_with_mapping(
+    repo: &Repo,
+    format: pqvcs_kernel::git::ObjectFormat,
+    mapping: Option<&Mapping>,
+) -> FastFilesRead {
     let git_dir = repo.root().join(".git");
     if !git_dir.is_dir() {
-        return None;
+        return FastFilesRead::Skipped;
     }
-    let BoundedFile::Bytes(config) =
-        read_bounded(&git_dir.join("config"), MAX_GIT_CONFIG_BYTES).ok()?
+    let Ok(BoundedFile::Bytes(config)) =
+        read_bounded(&git_dir.join("config"), MAX_GIT_CONFIG_BYTES)
     else {
-        return None;
+        return FastFilesRead::Skipped;
     };
     let lower = config.to_ascii_lowercase();
     if lower
@@ -62,9 +75,29 @@ fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Opt
         .any(|w| w == b"refstorage")
         && lower.windows(b"reftable".len()).any(|w| w == b"reftable")
     {
-        return None;
+        return FastFilesRead::Skipped;
     }
-    refs::read_files_state_fast(&git_dir, format).ok().flatten()
+    match refs::read_files_state_fast(&git_dir, format, mapping) {
+        Ok(Some(state)) => FastFilesRead::State(state),
+        Ok(None) => FastFilesRead::Fallback { git_dir, format },
+        Err(_) => FastFilesRead::Skipped,
+    }
+}
+
+#[cfg(test)]
+fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
+    match fast_files_state_with_mapping(repo, format, None) {
+        FastFilesRead::State(state) => Some(state),
+        FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
+    }
+}
+
+fn same_git_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b
+        || std::fs::canonicalize(a)
+            .ok()
+            .zip(std::fs::canonicalize(b).ok())
+            .is_some_and(|(ca, cb)| ca == cb)
 }
 
 fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
@@ -1729,15 +1762,23 @@ fn prepare_import(
             .ok_or(CliError::GitData("walked commit body missing"))?;
         let parsed = parse_commit_body(git_id.format(), body).map_err(KernelError::from)?;
         let git_parents = effective_parents(git_id, &parsed.parents, &shallow);
+        let is_shallow = shallow.contains(git_id);
         let mut parents = Vec::new();
-        for parent in git_parents {
-            if let Some(revision) = mapping
-                .revision_for_git(parent)
-                .or_else(|| imported.get(parent))
-            {
-                parents.push(revision.clone());
+        let mut boundary_parents = Vec::new();
+        for parent in &parsed.parents {
+            if !is_shallow {
+                if let Some(revision) = mapping
+                    .revision_for_git(parent)
+                    .or_else(|| imported.get(parent))
+                {
+                    parents.push(revision.clone());
+                    continue;
+                }
             }
+            boundary_parents.push(parent.clone());
         }
+        boundary_parents.sort_by(|a, b| a.bytes().cmp(b.bytes()));
+        boundary_parents.dedup();
 
         let first_parent_git = git_parents.first().cloned();
         let first_parent_revision = first_parent_git
@@ -1855,12 +1896,13 @@ fn prepare_import(
             time,
         };
         let revision = store(repo, &change)?;
-        let record = GitCommitRecord::new(
+        let record = GitCommitRecord::with_boundary_parents(
             git_id.clone(),
             body.clone(),
             revision.clone(),
             Origin::Observed,
             conversion.foreign,
+            boundary_parents,
         )?;
         let record_id = store(repo, &record)?;
         imported_foreign.insert(git_id.clone(), record.foreign_entries().to_vec());
@@ -2001,12 +2043,19 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
     }
     let mapping = super::mapping::load(repo, idx)?;
     let effective_sync = mapping.sync_point();
+    let mut fast_fallback = None;
     if let Some(sync) = effective_sync {
         if let Some(bridge) = super::colocate::read_config(repo)? {
-            if let Some(state) = fast_files_state(repo, bridge.object_format) {
-                if same_state(&state, sync) {
-                    return Ok(false);
+            match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
+                FastFilesRead::State(state) => {
+                    if same_state(&state, sync) {
+                        return Ok(false);
+                    }
                 }
+                FastFilesRead::Fallback { git_dir, format } => {
+                    fast_fallback = Some((git_dir, format));
+                }
+                FastFilesRead::Skipped => {}
             }
         }
     }
@@ -2019,7 +2068,14 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
         Err(CliError::GitOwnershipRefused(_)) => return Ok(false),
         Err(error) => return Err(error),
     };
-    let state = refs::read_state(git.git_dir(), &cfg, &git)?;
+    let state = if matches!(cfg.ref_storage, RefStorage::Files)
+        && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
+            cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
+        }) {
+        refs::read_state_fallback(git.git_dir(), &cfg, &git)?
+    } else {
+        refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping))?
+    };
     if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
         return Ok(false);
     }
@@ -2044,13 +2100,20 @@ fn import_impl(
     }
     let mapping = super::mapping::load(repo, idx)?;
     let effective_sync = baseline.or_else(|| mapping.sync_point());
+    let mut fast_fallback = None;
     if baseline.is_none() {
         if let Some(sync) = effective_sync {
             if let Some(bridge) = super::colocate::read_config(repo)? {
-                if let Some(state) = fast_files_state(repo, bridge.object_format) {
-                    if same_state(&state, sync) {
-                        return Ok(Some((state, ImportSummary::default())));
+                match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
+                    FastFilesRead::State(state) => {
+                        if same_state(&state, sync) {
+                            return Ok(Some((state, ImportSummary::default())));
+                        }
                     }
+                    FastFilesRead::Fallback { git_dir, format } => {
+                        fast_fallback = Some((git_dir, format));
+                    }
+                    FastFilesRead::Skipped => {}
                 }
             }
         }
@@ -2076,7 +2139,14 @@ fn import_impl(
         }
         Err(error) => return Err(error),
     };
-    let state = refs::read_state(git.git_dir(), &cfg, &git)?;
+    let state = if matches!(cfg.ref_storage, RefStorage::Files)
+        && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
+            cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
+        }) {
+        refs::read_state_fallback(git.git_dir(), &cfg, &git)?
+    } else {
+        refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping))?
+    };
     if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
         return Ok(Some((state, ImportSummary::default())));
     }
@@ -4019,6 +4089,59 @@ mod tests {
             counting.gets.borrow().as_slice(),
             &[root, shared],
             "each unique Tree must be read from the object store at most once"
+        );
+    }
+
+    #[test]
+    fn fallback_on_loose_annotated_tag_scans_loose_refs_only_once() {
+        let mut f = fixture();
+        let mut env = EnvGuard::new();
+        isolate_git_env(&mut env, &root(&f));
+        init_git(&f);
+        let repo_root = root(&f);
+        fs::write(repo_root.join("hello.txt"), "hello\n").unwrap();
+        git(&repo_root, &["add", "hello.txt"]);
+        git(&repo_root, &["commit", "-qm", "initial"]);
+
+        init(&mut f);
+        super::super::colocate::colocate(&f.repo).unwrap();
+        import(&f.repo, &mut f.idx, &f.device).unwrap();
+
+        // Create a loose annotated tag so the fast ref reader returns FastRead::Fallback.
+        git(
+            &repo_root,
+            &["tag", "-a", "v1.0", "-m", "annotated release"],
+        );
+
+        refs::reset_files_state_scan_count();
+        let pending = has_pending_import(&f.repo, &f.idx).unwrap();
+        assert!(
+            pending,
+            "annotated tag should be detected as pending import"
+        );
+        assert_eq!(
+            refs::files_state_scan_count(),
+            1,
+            "has_pending_import must not scan loose refs twice on fallback"
+        );
+
+        refs::reset_files_state_scan_count();
+        import(&f.repo, &mut f.idx, &f.device).unwrap();
+        assert_eq!(
+            refs::files_state_scan_count(),
+            1,
+            "import_impl must not scan loose refs twice on fallback"
+        );
+
+        // Once synced, has_pending_import still falls back on the loose annotated tag
+        // and must still scan loose refs only once.
+        refs::reset_files_state_scan_count();
+        let pending_after = has_pending_import(&f.repo, &f.idx).unwrap();
+        assert!(!pending_after);
+        assert_eq!(
+            refs::files_state_scan_count(),
+            1,
+            "synced has_pending_import must not scan loose refs twice on fallback"
         );
     }
 }

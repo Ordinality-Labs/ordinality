@@ -33,6 +33,8 @@ zeroize.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+pqvcs-dev-feature-unify.workspace = true
 proptest.workspace = true
+rand.workspace = true
 # Integration tests link this crate again with the test-only root signer visible.
 pqvcs-kernel = { path = ".", default-features = false, features = ["test-utils"] }
