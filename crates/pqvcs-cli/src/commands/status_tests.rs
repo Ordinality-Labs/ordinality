@@ -20,6 +20,7 @@ fn test_config(autocrlf: AutoCrlf) -> GitConfig {
         sparse_checkout: false,
         worktree: None,
         bare: false,
+        filters: std::collections::BTreeMap::new(),
     }
 }
 
