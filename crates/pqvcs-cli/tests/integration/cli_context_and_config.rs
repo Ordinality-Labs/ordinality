@@ -33,7 +33,7 @@ fn assert_no_config_temps(repo_root: &Path) {
 
 #[test]
 fn c_and_r_cannot_be_combined_and_exit_2() {
-    let sor = Sor::new("ctx-conflict");
+    let sor = Sor::shared("ctx-conflict");
     let out = sor.run(["-C", ".", "-R", ".", "status"]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
 
@@ -43,7 +43,7 @@ fn c_and_r_cannot_be_combined_and_exit_2() {
 
 #[test]
 fn chained_c_flags_resolve_relative_to_previous_directory() {
-    let sor = Sor::new("ctx-chain-c");
+    let sor = Sor::shared("ctx-chain-c");
     let target = sor.work().join("a").join("b");
     fs::create_dir_all(&target).unwrap();
 
@@ -57,7 +57,7 @@ fn chained_c_flags_resolve_relative_to_previous_directory() {
 
 #[test]
 fn nonexistent_or_file_c_and_r_do_not_walk_up_to_ancestor_repo() {
-    let sor = Sor::new("ctx-no-walk");
+    let sor = Sor::shared("ctx-no-walk");
     let init = sor.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -82,7 +82,7 @@ fn nonexistent_or_file_c_and_r_do_not_walk_up_to_ancestor_repo() {
 
 #[test]
 fn init_with_directory_creates_parents_and_rejects_non_directory() {
-    let sor = Sor::new("init-path");
+    let sor = Sor::shared("init-path");
     let nested = sor.work().join("nested").join("new-repo");
 
     let out = sor.run(["init", "--no-git", "nested/new-repo"]);
@@ -122,7 +122,7 @@ fn init_with_directory_creates_parents_and_rejects_non_directory() {
 
 #[test]
 fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
-    let sor = Sor::new("ctx-all-cmds");
+    let sor = Sor::shared("ctx-all-cmds");
     let caller = TestDir::new("ctx-caller");
     let repo_dir = sor.work().join("target-repo");
     let sub_dir = repo_dir.join("sub");
@@ -426,7 +426,7 @@ fn relative_pqvcs_key_dir_resolves_against_caller_cwd_under_c_and_r() {
 
 #[test]
 fn config_list_get_set_unset_path_and_json_contract() {
-    let sor = Sor::new("config-crud");
+    let sor = Sor::shared("config-crud");
     let init = sor.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -518,7 +518,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
 
 #[test]
 fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
-    let sor = Sor::new("config-reject");
+    let sor = Sor::shared("config-reject");
     let init = sor.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 

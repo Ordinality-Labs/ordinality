@@ -48,7 +48,7 @@ mod tests {
 
     #[test]
     fn sor_alias_paths_import_as_foreign_entries_with_warnings() {
-        let sor = Sor::new("git-import-sor-aliases");
+        let sor = Sor::shared("git-import-sor-aliases");
         ok(sor_command(&sor, &["init"]));
         fs::write(sor.work().join("payload.tmp"), b"reserved path payload\n").unwrap();
         let blob = git_ok(&sor, &["hash-object", "-w", "payload.tmp"]);
@@ -102,7 +102,7 @@ mod tests {
 
     #[test]
     fn parked_commit_report_names_branch_ref_message_and_both_recovery_commands() {
-        let sor = Sor::new("git-import-parked-report");
+        let sor = Sor::shared("git-import-parked-report");
         let message = "git side \u{1b}[31mfirst\nsecond line";
         let out = make_drift(&sor, message);
         let err = stderr(&out);
@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn save_moves_the_feature_branch_head_is_attached_to() {
-        let sor = Sor::new("git-save-feature-branch");
+        let sor = Sor::shared("git-save-feature-branch");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "base.txt", "base\n", "base");
         let checkout = git(&sor, ["checkout", "-q", "-b", "feature"]);
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn save_with_detached_head_keeps_the_main_branch_rule() {
-        let sor = Sor::new("git-save-detached-head");
+        let sor = Sor::shared("git-save-detached-head");
         ok(sor_command(&sor, &["init"]));
         save(&sor, "base.txt", "base\n", "base");
         let detach = git(&sor, ["checkout", "-q", "--detach", "HEAD"]);
@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn save_during_rebase_leaves_head_and_index_and_undo_refuses_without_force() {
-        let sor = Sor::new("git-rebase-in-progress");
+        let sor = Sor::shared("git-rebase-in-progress");
         start_conflicting_interactive_rebase(&sor);
 
         let head_before = fs::read(sor.work().join(".git/HEAD")).unwrap();

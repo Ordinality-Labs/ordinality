@@ -180,8 +180,15 @@ proptest! {
             }
         }
         if any_create {
-            // Exactly the one key file, and no temporary or lock file, is left.
-            prop_assert_eq!(names(&dir), vec![OsString::from(entry)]);
+            // Exactly the one key file and its durability marker, and no
+            // temporary or lock file, are left.
+            prop_assert_eq!(
+                names(&dir),
+                vec![
+                    OsString::from(pqvcs_keystore::durability_marker_name(entry)),
+                    OsString::from(entry),
+                ]
+            );
             let stored = KeyStore::file(&dir).load(entry).unwrap().unwrap();
             prop_assert_eq!(stored.key_id(), ids[0]);
         } else {
@@ -238,7 +245,13 @@ proptest! {
             );
             prop_assert!(err.to_string().contains(entry), "{}", err);
             prop_assert_eq!(&std::fs::read(&path).unwrap(), &bytes);
-            prop_assert_eq!(names(store.dir()), vec![OsString::from(entry)]);
+            prop_assert_eq!(
+                names(store.dir()),
+                vec![
+                    OsString::from(pqvcs_keystore::durability_marker_name(entry)),
+                    OsString::from(entry),
+                ]
+            );
         }
     }
 
@@ -287,7 +300,13 @@ proptest! {
             let entry = entry_for(profile);
             let (_, created) = device.load_or_create(entry, profile).unwrap();
             prop_assert_eq!(created, Created::New);
-            prop_assert_eq!(names(device.dir()), vec![OsString::from(entry)]);
+            prop_assert_eq!(
+                names(device.dir()),
+                vec![
+                    OsString::from(pqvcs_keystore::durability_marker_name(entry)),
+                    OsString::from(entry),
+                ]
+            );
             if let Some(sign) = &sign {
                 prop_assert!(!sign.dir().exists(), "{}", sign.dir().display());
             }
@@ -337,7 +356,14 @@ fn concurrent_creators_without_hard_links_all_use_the_one_kept_key() {
         assert_eq!(created, 1, "round {round}: {results:?}");
         let ids: Vec<KeyId> = results.iter().filter_map(|(id, _)| *id).collect();
         assert!(ids.iter().all(|id| *id == ids[0]), "round {round}: {ids:?}");
-        assert_eq!(names(&dir), vec![OsString::from(entry)], "round {round}");
+        assert_eq!(
+            names(&dir),
+            vec![
+                OsString::from(pqvcs_keystore::durability_marker_name(entry)),
+                OsString::from(entry),
+            ],
+            "round {round}"
+        );
         let stored = KeyStore::file(&dir).load(entry).unwrap().unwrap();
         assert_eq!(stored.key_id(), ids[0]);
     }
