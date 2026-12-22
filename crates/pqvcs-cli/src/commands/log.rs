@@ -220,13 +220,13 @@ struct RevisionQuery<'a> {
     paths: &'a [Vec<Vec<u8>>],
 }
 
-struct OpsQuery<'a> {
-    limit: usize,
-    op_type: Option<&'a str>,
-    author: Option<&'a str>,
-    since_ms: Option<u64>,
-    until_ms: Option<u64>,
-    reverse: bool,
+pub(super) struct OpsQuery<'a> {
+    pub(super) limit: usize,
+    pub(super) op_type: Option<&'a str>,
+    pub(super) author: Option<&'a str>,
+    pub(super) since_ms: Option<u64>,
+    pub(super) until_ms: Option<u64>,
+    pub(super) reverse: bool,
 }
 
 /// Replays the Operation_Log for a listing without changing it, so it works
@@ -243,15 +243,6 @@ pub(crate) fn open_index(repo: &Repo) -> Result<OpIndex, CliError> {
         );
     }
     Ok(idx)
-}
-
-/// Revision tag for rescue or run-closed Operations.
-pub(crate) fn revision_tag(t: u64) -> &'static str {
-    match t {
-        op_type::RESCUE => " [rescue]",
-        op_type::RUN_CLOSED => " [run closed]",
-        _ => "",
-    }
 }
 
 /// What an Operation type is called in listings.
@@ -349,12 +340,12 @@ struct ObservedIdentity {
     committer: Vec<u8>,
 }
 
-struct GitOperationInfo {
-    commits: usize,
+pub(super) struct GitOperationInfo {
+    pub(super) commits: usize,
     /// Refs that differ from the previous Git_Sync_Record. A record holds
     /// every live ref, so this includes moves made in Git, not only the
     /// ref updates this Operation applied.
-    refs_since_previous_sync: Vec<Vec<u8>>,
+    pub(super) refs_since_previous_sync: Vec<Vec<u8>>,
 }
 
 /// A repository opened for listing: the replayed Operation_Log, plus what
@@ -374,7 +365,7 @@ pub(crate) struct Listing<'a> {
     /// Git author and committer claims for Git_Observed_Revisions.
     observed: HashMap<ObjectId, ObservedIdentity>,
     /// Import/export information by Operation position.
-    git_operations: HashMap<usize, GitOperationInfo>,
+    pub(super) git_operations: HashMap<usize, GitOperationInfo>,
 }
 
 impl<'a> Listing<'a> {
@@ -704,21 +695,9 @@ impl<'a> Listing<'a> {
         Ok(log_graph::render(&nodes))
     }
 
-    /// Every Operation, newest first, at most `limit`.
-    pub(crate) fn operations_recent(&mut self, limit: usize) -> String {
-        self.operations(&OpsQuery {
-            limit,
-            op_type: None,
-            author: None,
-            since_ms: None,
-            until_ms: None,
-            reverse: false,
-        })
-    }
-
     /// Matching Operations, newest first (or oldest first with `--reverse`),
     /// at most `query.limit`.
-    fn operations(&mut self, query: &OpsQuery<'_>) -> String {
+    pub(super) fn operations(&mut self, query: &OpsQuery<'_>) -> String {
         let want_op_type = query.op_type.map(normalize_op_type);
         let author_needle = query.author.map(str::to_lowercase);
         let mut rows: Vec<String> = Vec::new();
@@ -913,30 +892,12 @@ impl<'a> Listing<'a> {
         let Some(op) = self.idx.creator(id) else {
             return (change.time, "unknown signer".to_owned(), "");
         };
-        let tag = revision_tag(op.op_type);
+        let tag = match op.op_type {
+            op_type::RESCUE => " [rescue]",
+            op_type::RUN_CLOSED => " [run closed]",
+            _ => "",
+        };
         (change.time, self.signer(op), tag)
-    }
-
-    /// Human-readable Git sync summary for `op`, if it is a Git import/export.
-    pub(crate) fn git_operation_summary(&self, op: &IndexedOp) -> Option<String> {
-        self.git_operations
-            .get(&op.position)
-            .map(|info| render_git_operation(op.op_type, info))
-    }
-
-    /// Structured Git sync metadata `(commit_count, refs_since_previous_sync)`
-    /// for `op`, if it is a Git import/export.
-    pub(crate) fn git_operation_info(&self, op: &IndexedOp) -> Option<(usize, &[Vec<u8>])> {
-        self.git_operations
-            .get(&op.position)
-            .map(|info| (info.commits, info.refs_since_previous_sync.as_slice()))
-    }
-
-    /// The workload ID for an agent-signed Operation, if its Delegation can
-    /// vouch for one.
-    pub(crate) fn workload_for(&mut self, op: &IndexedOp) -> Option<Vec<u8>> {
-        let run = op.run.as_deref()?;
-        self.workload(op, run)
     }
 
     /// An Operation's signer as listings show it (Requirement 15.2).
@@ -958,7 +919,7 @@ impl<'a> Listing<'a> {
 
     /// The workload ID of the Delegation `op` names, read from the run's
     /// `delegation` file, if that file is the one `op` names.
-    fn workload(&mut self, op: &IndexedOp, run: &[u8]) -> Option<Vec<u8>> {
+    pub(super) fn workload(&mut self, op: &IndexedOp, run: &[u8]) -> Option<Vec<u8>> {
         if let Some(known) = self.workloads.get(run) {
             return known.clone();
         }
@@ -1475,7 +1436,7 @@ fn changed_git_refs(previous: Option<&GitSyncRecord>, current: &GitSyncRecord) -
     }
 }
 
-fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) -> String {
+pub(super) fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) -> String {
     let verb = if op_type_value == op_type::GIT_IMPORT {
         "imported"
     } else {

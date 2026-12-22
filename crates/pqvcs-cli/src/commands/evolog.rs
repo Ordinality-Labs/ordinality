@@ -11,10 +11,11 @@ use std::fmt::Write as _;
 use clap::Args;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Change;
+use pqvcs_kernel::record::op_type;
 
 use super::log::{
-    format_time, hex_prefix, open_index, prefix, print, revision_tag, type_name,
-    warn_unreadable_key, Listing, CHANGE_PREFIX, HEX_PREFIX,
+    format_time, hex_prefix, open_index, prefix, print, type_name, warn_unreadable_key, Listing,
+    CHANGE_PREFIX, HEX_PREFIX,
 };
 use super::log_graph::{self, GraphNode};
 use super::RunContext;
@@ -25,6 +26,15 @@ use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::tree::TreeCache;
+
+/// Revision tag for rescue or run-closed Operations.
+fn revision_tag(t: u64) -> &'static str {
+    match t {
+        op_type::RESCUE => " [rescue]",
+        op_type::RUN_CLOSED => " [run closed]",
+        _ => "",
+    }
+}
 
 /// Arguments of `ord evolog`.
 #[derive(Debug, Args)]

@@ -30,6 +30,7 @@ pub(crate) mod helpers;
 pub mod hooks;
 pub mod json;
 pub mod keys;
+pub(crate) mod op_resolve;
 pub mod ops;
 pub mod prefs;
 pub mod proof;

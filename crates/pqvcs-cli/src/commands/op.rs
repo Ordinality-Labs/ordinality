@@ -16,14 +16,15 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::log::{
-    format_time, hex_prefix, open_index, prefix, print, type_name, warn_unreadable_key, Listing,
-    CHANGE_PREFIX, HEX_PREFIX,
+    format_time, hex_prefix, open_index, prefix, print, render_git_operation, type_name,
+    warn_unreadable_key, Listing, OpsQuery, CHANGE_PREFIX, HEX_PREFIX,
 };
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json::{self, Json};
-use crate::ops::{resolve_op_or_latest, IndexedOp};
+use crate::op_resolve::resolve_op_or_latest;
+use crate::ops::IndexedOp;
 use crate::repo::{LockMode, Repo};
 use crate::wc::tree::TreeCache;
 
@@ -164,7 +165,14 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
         ));
     }
 
-    let text = listing.operations_recent(limit);
+    let text = listing.operations(&OpsQuery {
+        limit,
+        op_type: None,
+        author: None,
+        since_ms: None,
+        until_ms: None,
+        reverse: false,
+    });
     print(&text)
 }
 
@@ -228,7 +236,10 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let time = listing.time(&target);
     let signer = listing.signer(&target);
-    let git_summary = listing.git_operation_summary(&target);
+    let git_summary = listing
+        .git_operations
+        .get(&target.position)
+        .map(|info| render_git_operation(target.op_type, info));
 
     let mut out = String::new();
     let _ = writeln!(out, "op:           {}", target.op_id.render());
@@ -527,18 +538,28 @@ fn op_metadata_json(listing: &mut Listing<'_>, op: &IndexedOp) -> Json {
 fn op_metadata_fields(listing: &mut Listing<'_>, op: &IndexedOp) -> Vec<(&'static str, Json)> {
     let time = listing.time(op);
     let signer = listing.signer(op);
-    let workload = listing.workload_for(op).map(|w| escape(&w));
+    let workload = op
+        .run
+        .as_deref()
+        .and_then(|run| listing.workload(op, run))
+        .map(|w| escape(&w));
     let git_sync = listing
-        .git_operation_info(op)
-        .map(|(commits, refs)| {
+        .git_operations
+        .get(&op.position)
+        .map(|info| {
             Json::Object(vec![
                 (
                     "commits",
-                    Json::Number(u64::try_from(commits).unwrap_or(u64::MAX)),
+                    Json::Number(u64::try_from(info.commits).unwrap_or(u64::MAX)),
                 ),
                 (
                     "refs_since_previous_sync",
-                    Json::Array(refs.iter().map(|r| Json::text(escape(r))).collect()),
+                    Json::Array(
+                        info.refs_since_previous_sync
+                            .iter()
+                            .map(|r| Json::text(escape(r)))
+                            .collect(),
+                    ),
                 ),
             ])
         })

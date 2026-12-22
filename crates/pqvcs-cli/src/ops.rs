@@ -353,58 +353,6 @@ impl OpIndex {
     }
 }
 
-/// The Operation named by an Op_ID digest prefix: lowercase hex, at least six
-/// digits, optionally after the Repository's hash name and a colon.
-pub fn resolve_op(idx: &OpIndex, prefix: &str) -> Result<IndexedOp, CliError> {
-    let unknown = || CliError::Kernel(KernelError::InvalidParams("unknown operation"));
-    let digits = match prefix.split_once(':') {
-        Some((name, digits)) => {
-            let matches = idx
-                .ops()
-                .first()
-                .is_some_and(|op| op.op_id.alg().name() == name);
-            if !matches {
-                return Err(unknown());
-            }
-            digits
-        }
-        None => prefix,
-    };
-    let hex_digits = digits
-        .bytes()
-        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if digits.len() < 6 || !hex_digits {
-        return Err(unknown());
-    }
-    let matches: Vec<&IndexedOp> = idx
-        .ops()
-        .iter()
-        .filter(|op| hex::encode(op.op_id.digest()).starts_with(digits))
-        .collect();
-    match matches.as_slice() {
-        [one] => Ok((*one).clone()),
-        [] => Err(unknown()),
-        _ => Err(CliError::Kernel(KernelError::InvalidParams(
-            "ambiguous operation",
-        ))),
-    }
-}
-
-/// Resolves `@` to the latest Operation in the log, or delegates any other
-/// selector to [`resolve_op`].
-pub fn resolve_op_or_latest(idx: &OpIndex, spec: &str) -> Result<IndexedOp, CliError> {
-    if spec == "@" {
-        return idx
-            .ops()
-            .last()
-            .cloned()
-            .ok_or(CliError::Kernel(KernelError::InvalidParams(
-                "unknown operation",
-            )));
-    }
-    resolve_op(idx, spec)
-}
-
 /// Reads a Git sync output before applying the Operation or appending it.
 fn read_git_sync(
     repo: &Repo,
@@ -836,35 +784,6 @@ mod backend_tests {
         .unwrap();
         let (_, op) = last(&f);
         assert!(op.client_time >= now);
-    }
-
-    #[test]
-    fn resolve_op_and_resolve_op_or_latest_handle_prefixes_at_and_errors() {
-        let mut f = fixture();
-        let _ = init(&mut f);
-        let change = ChangeId::random().unwrap();
-        let (op1, _) = snapshot(&mut f, change, b"one");
-        let (op2, _) = snapshot(&mut f, change, b"two");
-
-        let p1 = hex::encode(op1.digest())[..12].to_owned();
-        let p2 = hex::encode(op2.digest())[..12].to_owned();
-
-        assert_eq!(resolve_op(&f.idx, &p1).unwrap().op_id, op1);
-        assert_eq!(
-            resolve_op(&f.idx, &format!("sha384:{p2}")).unwrap().op_id,
-            op2
-        );
-        assert_eq!(resolve_op_or_latest(&f.idx, "@").unwrap().op_id, op2);
-        assert_eq!(resolve_op_or_latest(&f.idx, &p1).unwrap().op_id, op1);
-
-        // Short, uppercase, wrong algorithm, and `@` for strict `resolve_op` fail as unknown.
-        for bad in [&p1[..5], "ABCDEF01", "sha512:abcdef", "@"] {
-            let err = resolve_op(&f.idx, bad).unwrap_err();
-            assert!(
-                err.to_string().contains("unknown operation"),
-                "expected unknown operation for {bad}, got {err}"
-            );
-        }
     }
 
     /// The last Operation as stored, decoded.
