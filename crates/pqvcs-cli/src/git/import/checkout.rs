@@ -7,8 +7,8 @@ use pqvcs_kernel::KernelError;
 
 use super::{
     attribute_probe_tree, available_commit_tree, checkout_entries, conflicts_with_target,
-    entry_blocks_path, flatten_git_tree, object, print_warning, Conversion, GitTreeShape,
-    ProbeCache, TreeBudgetCache,
+    entry_blocks_path, flatten_git_tree, object, print_warning, AttrReuse, Conversion,
+    GitTreeShape, ProbeCache, TreeBudgetCache,
 };
 use crate::error::CliError;
 use crate::git::attributes::Attributes;
@@ -77,6 +77,7 @@ pub(super) fn checkout_tree_for_move(
         git,
         cfg,
         attrs: &attrs,
+        attr_reuse: AttrReuse::Ignore,
         reader,
         budget_cache,
         inherited: &[],

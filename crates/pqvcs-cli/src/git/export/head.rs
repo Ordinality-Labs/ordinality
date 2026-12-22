@@ -24,7 +24,7 @@ pub(super) fn target_head(
 ) -> HeadState {
     let points_to_head = |name: &[u8]| branches.get(name).and_then(Option::as_ref) == Some(git);
     if let HeadState::Attached(name) = &observed.head {
-        if !refs::is_managed_ref_name(name) {
+        if !refs::is_writable_ref_name(name) {
             return if observed.head_commit() == Some(git) {
                 HeadState::Attached(name.clone())
             } else {

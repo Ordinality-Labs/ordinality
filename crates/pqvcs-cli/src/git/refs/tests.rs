@@ -242,9 +242,10 @@ fn packed_refs_parser_skips_comments_and_peels_tags() {
     let tag_obj = fixed_id(2);
     let commit = fixed_id(3);
     let packed = format!(
-        "# pack-refs with: peeled fully-peeled sorted\n{} refs/heads/topic\n{} refs/tags/tag\n^{}\n{} refs/remotes/origin/main\n",
+        "# pack-refs with: peeled fully-peeled sorted\n{} refs/heads/topic\n{} refs/tags/tag\n^{}\n{} refs/remotes/origin/main\n{} refs/notes/commits\n",
         hex::encode(branch.bytes()),
         hex::encode(tag_obj.bytes()),
+        hex::encode(commit.bytes()),
         hex::encode(commit.bytes()),
         hex::encode(commit.bytes()),
     );
@@ -252,8 +253,9 @@ fn packed_refs_parser_skips_comments_and_peels_tags() {
     assert_eq!(ref_get(&refs, b"refs/heads/topic"), Some(&branch));
     assert_eq!(ref_get(&refs, b"refs/tags/tag"), Some(&commit));
     assert_eq!(ref_get(&raw_tag_oids, b"refs/tags/tag"), Some(&tag_obj));
-    assert_eq!(ref_get(&refs, b"refs/remotes/origin/main"), None);
-    assert_eq!(refs.len(), 2);
+    assert_eq!(ref_get(&refs, b"refs/remotes/origin/main"), Some(&commit));
+    assert_eq!(ref_get(&refs, b"refs/notes/commits"), None);
+    assert_eq!(refs.len(), 3);
 }
 
 #[test]
@@ -1990,7 +1992,7 @@ fn assert_unmanaged_symbolic_head_resolution(name: &str, init_args: &[&str], sto
         &scratch,
         &[
             "update-ref",
-            "refs/remotes/origin/feature",
+            "refs/custom/feature",
             &hex::encode(second.bytes()),
         ],
     );
@@ -1998,10 +2000,7 @@ fn assert_unmanaged_symbolic_head_resolution(name: &str, init_args: &[&str], sto
         &scratch,
         &["update-ref", "refs/heads/main", &hex::encode(first.bytes())],
     );
-    git_ok(
-        &scratch,
-        &["symbolic-ref", "HEAD", "refs/remotes/origin/feature"],
-    );
+    git_ok(&scratch, &["symbolic-ref", "HEAD", "refs/custom/feature"]);
     let Some(git) = find_git(&scratch) else {
         return;
     };
@@ -2009,22 +2008,17 @@ fn assert_unmanaged_symbolic_head_resolution(name: &str, init_args: &[&str], sto
     let state = read_state(&scratch.git_dir(), &cfg, &git).unwrap();
     assert_eq!(
         state.head,
-        HeadState::Attached(b"refs/remotes/origin/feature".to_vec())
+        HeadState::Attached(b"refs/custom/feature".to_vec())
     );
     assert_eq!(state.head_commit(), Some(&second));
-    assert!(!state
-        .refs
-        .contains_key(b"refs/remotes/origin/feature".as_slice()));
+    assert!(!state.refs.contains_key(b"refs/custom/feature".as_slice()));
 
     // Dangling unmanaged symbolic ref must report Unborn, never Attached without a commit.
-    git_ok(
-        &scratch,
-        &["symbolic-ref", "HEAD", "refs/remotes/origin/missing"],
-    );
+    git_ok(&scratch, &["symbolic-ref", "HEAD", "refs/custom/missing"]);
     let dangling = read_state(&scratch.git_dir(), &cfg, &git).unwrap();
     assert_eq!(
         dangling.head,
-        HeadState::Unborn(b"refs/remotes/origin/missing".to_vec())
+        HeadState::Unborn(b"refs/custom/missing".to_vec())
     );
     assert_eq!(dangling.head_commit(), None);
 }
