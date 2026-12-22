@@ -27,7 +27,8 @@ class CliDocsCoverageTests(unittest.TestCase):
     def test_repo_passes_with_full_coverage(self) -> None:
         cli_commands, documented, errors = self.mod.check_coverage()
         self.assertEqual(errors, [], f"unexpected coverage errors: {errors}")
-        self.assertEqual(len(cli_commands), 20)
+        self.assertGreaterEqual(len(cli_commands), 21)
+        self.assertIn("tag", cli_commands)
         for cmd in cli_commands:
             self.assertIn(cmd, documented)
 

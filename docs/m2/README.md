@@ -66,7 +66,7 @@ That is the daily loop: edit, `status`, `save`, and use `undo` or `restore` when
 
 ## What every command does first
 
-Writing commands open the repository with an exclusive write lock (`LockMode::Write`). Before doing their own work in an existing repository, writing commands (`ord status`, `ord save`, `ord rebase`, `ord merge`, `ord duplicate`, `ord restore`, `ord undo`, `ord undo --run`, `ord agent -- <command>...`, `ord git colocate`, `ord git sync`, `ord proof create`, and mutating `ord resolve` modes) do this first:
+Writing commands open the repository with an exclusive write lock (`LockMode::Write`). Before doing their own work in an existing repository, writing commands (`ord status`, `ord save`, `ord rebase`, `ord merge`, `ord duplicate`, `ord restore`, `ord undo`, `ord undo --run`, `ord tag set`, `ord tag delete`, `ord agent -- <command>...`, `ord git colocate`, `ord git sync`, `ord proof create`, and mutating `ord resolve` modes) do this first:
 
 1. retries paths left pending by an earlier checkout;
 2. finishes an interrupted checkout when needed;
@@ -100,6 +100,7 @@ Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot t
 - `ord file` (`annotate`, `show`, `list`, `search`) and `ord blame`;
 - `ord agent list` and `ord agent show`;
 - `ord config list`, `ord config get`, and `ord config path`;
+- `ord tag list`;
 - `ord git mapping`;
 - `ord resolve --list` and `ord resolve --extract`;
 - `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`);
@@ -168,6 +169,7 @@ The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 - `ord version --json`: positive product and binary identification;
 - `ord verify --json`: verification counts, signer kinds and operation-log tail state;
 - `ord config <list|get|set|unset|path> --json`: repository configuration values and updates;
+- `ord tag list --json`: lightweight tags in the current view (`name`, `revision`, and `change_id` under `data.tags`);
 - `ord git mapping --json`: the recorded Git-commit/Revision mapping;
 - `ord file <annotate|list|search> --json` and `ord blame --json` (which emits `"command":"file annotate"`): read-only line attribution, tree listing, and text search results;
 - `ord agent <list|show> --json`: recorded agent runs and per-run metadata/changed files;
@@ -502,8 +504,8 @@ Without `--ops`, `ord log` renders revisions in deterministic topological order 
 Flags (for revision mode; cannot be combined with `--ops`):
 
 - `-n <count>`: limit the number of entries shown.
-- `-r <revset>` / `--revision <revset>`: select revisions using a revision name or revset expression (default `@`). Supported revset operators and functions include union (`a | b`), intersection (`a & b`), difference (`a ~ b`), ranges (`a..b`, `..b`, `a..`), parentheses `(expr)`, `all()`, `heads([expr])`, `ancestors(expr)`, `description(text)`, and `author(text)`.
-- `--all`: show revisions reachable from `@` and all local branches.
+- `-r <revset>` / `--revision <revset>`: select revisions using a revision name (including branch names, tag names, or `tag:<name>`) or revset expression (default `@`). Supported revset operators and functions include union (`a | b`), intersection (`a & b`), difference (`a ~ b`), ranges (`a..b`, `..b`, `a..`), parentheses `(expr)`, `all()`, `heads([expr])`, `ancestors(expr)`, `description(text)`, and `author(text)`.
+- `--all`: show revisions reachable from `@`, all local branches, and all tags.
 - `--no-graph`: print flat revision lines without the ASCII DAG graph.
 - `--grep <text>`: show only revisions whose description contains `<text>`.
 - `--author <text>`: show only revisions whose signer or Git author contains `<text>`.
@@ -531,7 +533,7 @@ With `--ops`, operations are listed newest first:
 <Op_ID prefix>  <time>  <type>  <signer>  (undone)
 ```
 
-`(undone)` appears only when the operation is undone. Operation types include `init`, `snapshot`, `save`, `undo`, `restore`, `run start`, `run end`, `undo run`, `rescue`, `run closed`, `git import`, `git export`, `rebase`, `merge`, and `duplicate`.
+`(undone)` appears only when the operation is undone. Operation types include `init`, `snapshot`, `save`, `undo`, `restore`, `run start`, `run end`, `undo run`, `rescue`, `run closed`, `git import`, `git export`, `rebase`, `merge`, `duplicate`, and `tag`.
 
 `ord log` is a listing, not a proof. A tampered operation log can make a false claim about a signer. Use `ord verify` to check it.
 
@@ -638,6 +640,18 @@ Example:
 ```console
 ord blame -r main -L 1,20 src/lib.rs
 ```
+
+### `ord tag <list | set | delete>`
+
+Creates, lists, or deletes lightweight tags stored in the repository view and synced with colocated Git `refs/tags/*`.
+
+Subcommands:
+
+- `ord tag list [--json]`: opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and lists all lightweight tags in the current view (`<name>  <Change_ID prefix> <Revision prefix>  <description>`). With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"tag list"`) with `data.tags`.
+- `ord tag set <name> [-r <revision> | --revision <revision>] [-f | --force]`: opens with an exclusive write lock (`LockMode::Write`) and creates a lightweight tag pointing to a saved revision (defaults to `@-`; tagging the working-copy change `@` is refused). `<name>` must be a valid Git ref name under `refs/tags/` and cannot begin with `-`. Pass `-f` / `--force` to move an existing tag. Records a signed `tag` operation and syncs with colocated Git `refs/tags/*`.
+- `ord tag delete <name>`: opens with an exclusive write lock (`LockMode::Write`), removes an existing tag from the current view, records a signed `tag` operation, and syncs with colocated Git `refs/tags/*`.
+
+Tags can be referenced in revsets by exact name (when a branch and tag share a name, the branch takes precedence) or unambiguously as `tag:<name>`. `ord log` displays tag badges alongside branch badges.
 
 ## What `verify` proves
 
