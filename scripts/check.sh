@@ -273,8 +273,30 @@ run_onramp_action_tests() {
         step "cargo build (pqvcs-sign)" cargo build --locked -q -p pqvcs-sign
         sign_bin="${target_dir%/}/debug/pqvcs-sign"
     fi
-    step "signing action tests (default profile)" env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh default
-    step "signing action tests (strict profile)" env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh strict
+    local default_log strict_log default_pid strict_pid default_rc=0 strict_rc=0
+    default_log="$(mktemp)" || exit 1
+    strict_log="$(mktemp)" || exit 1
+    env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh default >"$default_log" 2>&1 &
+    default_pid=$!
+    env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh strict >"$strict_log" 2>&1 &
+    strict_pid=$!
+    wait "$default_pid" || default_rc=$?
+    wait "$strict_pid" || strict_rc=$?
+
+    printf '\033[36m==> signing action tests (default profile)\033[0m\n'
+    cat "$default_log"
+    if [[ "$default_rc" -ne 0 ]]; then
+        printf '\033[31mFAILED: signing action tests (default profile)\033[0m\n'
+    fi
+    printf '\033[36m==> signing action tests (strict profile)\033[0m\n'
+    cat "$strict_log"
+    if [[ "$strict_rc" -ne 0 ]]; then
+        printf '\033[31mFAILED: signing action tests (strict profile)\033[0m\n'
+    fi
+    rm -f "$default_log" "$strict_log"
+    if [[ "$default_rc" -ne 0 || "$strict_rc" -ne 0 ]]; then
+        exit 1
+    fi
 }
 
 # Runs a test command while proving at least one test passed. `cargo test`
@@ -338,7 +360,7 @@ if [[ -n "$ci_build" ]]; then
 fi
 
 if [[ -n "$ci_static" ]]; then
-    step "cargo fmt --check" cargo fmt --all -- --check
+    step "cargo fmt --check" "$python" scripts/check_fmt.py
     step "wildcard re-export check" "$python" scripts/check-wildcard-reexports.py
     step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
     step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
@@ -356,6 +378,7 @@ if [[ -n "$ci_static" ]]; then
     step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
     step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
     step "M8 lab harness unit tests" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+    step "parallel rustfmt helper unit tests" "$python" -m unittest scripts/test_check_fmt.py
     step_tests "cargo test (hosted-client)" cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
     step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
     run_onramp_action_tests
@@ -401,6 +424,17 @@ if [[ -n "$ci_shard" ]]; then
         echo "--ci-shard requires --evidence-dir <dir> or PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR." >&2
         exit 2
     fi
+    extract_dir=""
+    archive_extracted=""
+    if [[ -n "$archive_file" ]]; then
+        if [[ ! -f "$archive_file" ]]; then
+            echo "Nextest archive not found: $archive_file" >&2
+            exit 1
+        fi
+        extract_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+        extract_dir="$(mktemp -d "${extract_base%/}/nextest-extract-XXXXXX")"
+        trap 'rm -rf "$extract_dir"' EXIT
+    fi
     # Swatinem/rust-cache removes config.json from sparse registry indices.
     # Restore it before probing offline metadata so warm shard caches skip fetching.
     cargo_home="${CARGO_HOME:-$HOME/.cargo}"
@@ -416,18 +450,41 @@ if [[ -n "$ci_shard" ]]; then
     # Probe offline metadata first so warm shard caches skip fetching.
     if cargo metadata --format-version 1 --locked --all-features --offline >/dev/null 2>&1; then
         printf '\033[36m==> offline cargo metadata cache warm; skipping cargo fetch\033[0m\n'
+    elif [[ -n "$archive_file" && "$ci_shard" != "1" ]]; then
+        if list_json="$(cargo nextest list --archive-file "$archive_file" --extract-to "$extract_dir" --workspace-remap "$PWD" --message-format json --partition "count:${ci_shard}/4")"; then
+            archive_extracted=1
+            if printf '%s' "$list_json" | "$python" -c '
+import json, sys
+data = json.load(sys.stdin)
+for suite_name, suite in (data.get("rust-suites") or {}).items():
+    if suite.get("status") != "listed":
+        continue
+    pkg = suite.get("package-name") or ""
+    binary_id = suite.get("binary-id") or suite_name
+    if pkg != "pqvcs-build-firewall" and binary_id != "pqvcs-build-firewall" and not binary_id.startswith("pqvcs-build-firewall::"):
+        continue
+    for tc in (suite.get("testcases") or {}).values():
+        fm = tc.get("filter-match") or {}
+        if fm.get("status") == "matches":
+            sys.exit(0)
+sys.exit(1)
+'; then
+                step "fetch locked dependencies for offline tests" cargo fetch --locked
+            else
+                printf '\033[36m==> shard %s/4 has no pqvcs-build-firewall tests; skipping cargo fetch\033[0m\n' "$ci_shard"
+            fi
+        else
+            step "fetch locked dependencies for offline tests" cargo fetch --locked
+        fi
     else
         step "fetch locked dependencies for offline tests" cargo fetch --locked
     fi
     if [[ -n "$archive_file" ]]; then
-        if [[ ! -f "$archive_file" ]]; then
-            echo "Nextest archive not found: $archive_file" >&2
-            exit 1
+        if [[ -n "$archive_extracted" ]]; then
+            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --extracted-archive-dir "$extract_dir" --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+        else
+            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         fi
-        extract_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
-        extract_dir="$(mktemp -d "${extract_base%/}/nextest-extract-XXXXXX")"
-        trap 'rm -rf "$extract_dir"' EXIT
-        step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         if [[ "$ci_shard" == "1" ]]; then
             step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals --extracted-archive-dir "$extract_dir" --write-evidence "$target_evidence_dir"
         fi
@@ -445,7 +502,7 @@ if [[ -n "$ci_shard" ]]; then
 fi
 
 if [[ -z "$compile_only" ]]; then
-    step "cargo fmt --check" cargo fmt --all -- --check
+    step "cargo fmt --check" "$python" scripts/check_fmt.py
 fi
 step "wildcard re-export check" "$python" scripts/check-wildcard-reexports.py
 step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
@@ -530,6 +587,7 @@ fi
 step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
 step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
 step "M8 lab harness unit tests" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+step "parallel rustfmt helper unit tests" "$python" -m unittest scripts/test_check_fmt.py
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
 run_onramp_action_tests
 step "cargo deny check" run_cargo_deny
