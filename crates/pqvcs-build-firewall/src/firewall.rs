@@ -17,6 +17,11 @@ use crate::toml_input::{
 use crate::{FirewallError, QualificationReport};
 
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
+const DEV_ONLY_SUPPORT_CRATES: [&str; 3] = [
+    "pqvcs-keystore-test-support",
+    "pqvcs-wire-test-support",
+    "pqvcs-dev-feature-unify",
+];
 const TEST_DOUBLE_FEATURES: [&str; 6] = [
     "test-utils",
     "test-hooks",
@@ -105,11 +110,11 @@ pub enum Violation {
         /// Workspace crate whose graph reaches the simulator.
         dependent: String,
     },
-    /// A dev-only test-support crate is reachable through a production normal/build edge.
+    /// A dev-only support crate is reachable through a production normal/build edge.
     DevOnlyCrateInProduction {
-        /// Workspace crate whose graph reaches the dev-only helper crate.
+        /// Workspace crate whose graph reaches the dev-only crate.
         dependent: String,
-        /// Dev-only helper crate name.
+        /// Dev-only workspace crate reached via normal/build edges.
         dependency: String,
     },
     /// A test-double feature is reachable from a production default/build edge.
@@ -168,8 +173,8 @@ impl Violation {
             | Self::DuplicateCryptoProvider { .. } => "ERR_CRYPTO_PROVIDER",
             Self::SecondaryCrypto { .. } => "ERR_SECONDARY_CRYPTO",
             Self::ServerSimInProduction { .. } => "ERR_SERVER_SIM_IN_PRODUCTION",
-            Self::DevOnlyCrateInProduction { .. }
-            | Self::TestDoubleFeatureInRelease { .. }
+            Self::DevOnlyCrateInProduction { .. } => "ERR_DEV_ONLY_CRATE_IN_PRODUCTION",
+            Self::TestDoubleFeatureInRelease { .. }
             | Self::UngatedTestDouble { .. }
             | Self::MissingReleaseRefusal { .. } => "ERR_TEST_DOUBLE_IN_RELEASE",
             Self::ServerCoreUnsafe { .. } => "ERR_UNSAFE_NOT_FORBIDDEN",
@@ -303,7 +308,7 @@ fn read_string(path: &Path, max_bytes: u64) -> Result<String, FirewallError> {
 }
 
 fn is_source_scan_target(name: &str) -> bool {
-    is_production_scan_target(name) || name == "pqvcs-server-sim" || is_dev_only_helper_crate(name)
+    is_production_scan_target(name) || name == "pqvcs-server-sim" || is_dev_only_support_crate(name)
 }
 
 fn load_sources(metadata: &Metadata) -> Result<Vec<SourceFile>, FirewallError> {
@@ -377,7 +382,7 @@ fn analyze_metadata(
     violations.extend(check_trust_boundaries(metadata));
     violations.extend(check_server_core(metadata, sources));
     violations.extend(check_server_sim(metadata, sources));
-    violations.extend(check_dev_only_crates(metadata, sources));
+    violations.extend(check_dev_only_support_crates(metadata, sources));
     violations.extend(check_test_doubles(metadata, sources));
     AnalysisReport {
         violations,
@@ -1243,39 +1248,39 @@ fn check_server_sim(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violatio
     out
 }
 
-fn is_dev_only_helper_crate(name: &str) -> bool {
-    name == "pqvcs-keystore-test-support" || name.ends_with("-test-support")
+fn is_dev_only_support_crate(name: &str) -> bool {
+    DEV_ONLY_SUPPORT_CRATES.contains(&name) || name.ends_with("-test-support")
 }
 
-fn check_dev_only_crates(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
+fn check_dev_only_support_crates(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
     let mut out = Vec::new();
     let workspace = workspace_packages(metadata);
-    for helper in workspace
+    for dev_crate in workspace
         .iter()
         .copied()
-        .filter(|package| is_dev_only_helper_crate(&package.name))
+        .filter(|package| is_dev_only_support_crate(&package.name))
     {
         for package in &workspace {
-            if package.id == helper.id
+            if package.id == dev_crate.id
                 || package.name == "pqvcs-server-sim"
-                || is_dev_only_helper_crate(&package.name)
+                || is_dev_only_support_crate(&package.name)
             {
                 continue;
             }
-            if reachable_normal_build(metadata, &package.id).contains(&helper.id) {
+            if reachable_normal_build(metadata, &package.id).contains(&dev_crate.id) {
                 out.push(Violation::DevOnlyCrateInProduction {
                     dependent: package.name.clone(),
-                    dependency: helper.name.clone(),
+                    dependency: dev_crate.name.clone(),
                 });
             }
         }
-        let has_release_refusal = crate_source_files(helper, sources).iter().any(|source| {
+        let has_release_refusal = crate_source_files(dev_crate, sources).iter().any(|source| {
             source.text.contains("not(debug_assertions)") && source.text.contains("compile_error!")
         });
         if !has_release_refusal {
             out.push(Violation::MissingReleaseRefusal {
-                package: helper.name.clone(),
-                double: helper.name.clone(),
+                package: dev_crate.name.clone(),
+                double: dev_crate.name.clone(),
             });
         }
     }
@@ -1887,46 +1892,50 @@ mod tests {
     }
 
     #[test]
-    fn at_c20_dev_only_test_support_release_path_is_typed_but_dev_edges_are_allowed() {
-        let refusal_source = SourceFile {
-            path: PathBuf::from("/workspace/crates/pqvcs-keystore-test-support/src/lib.rs"),
-            text: "#[cfg(not(debug_assertions))]\ncompile_error!(\"dev only\");\n".to_owned(),
-        };
-        for (kind, expect_violation) in [(KIND_NORMAL, true), (KIND_BUILD, true), (KIND_DEV, false)]
-        {
-            let mut metadata = fixture();
-            let helper_id = add_workspace(&mut metadata, "pqvcs-keystore-test-support");
-            add_edge(&mut metadata, "pqvcs-sign", &helper_id, kind);
-            let violations = analyze(&metadata, std::slice::from_ref(&refusal_source));
-            assert_eq!(
-                violations
-                    .iter()
-                    .any(|v| matches!(v, Violation::DevOnlyCrateInProduction { .. })),
-                expect_violation
-            );
-            if expect_violation {
+    fn at_c20_dev_only_support_crates_refuse_normal_build_edges_and_allow_dev_edges() {
+        for crate_name in DEV_ONLY_SUPPORT_CRATES {
+            for (kind, expect_violation) in
+                [(KIND_NORMAL, true), (KIND_BUILD, true), (KIND_DEV, false)]
+            {
+                let mut metadata = fixture();
+                let support_id = add_workspace(&mut metadata, crate_name);
+                add_edge(&mut metadata, "pqvcs-sign", &support_id, kind);
+                let guard_source = SourceFile {
+                    path: PathBuf::from(format!("/workspace/crates/{crate_name}/src/lib.rs")),
+                    text: "#[cfg(not(debug_assertions))]\ncompile_error!(\"dev-only\");\n"
+                        .to_owned(),
+                };
+                let violations = analyze(&metadata, std::slice::from_ref(&guard_source));
+                assert_eq!(
+                    violations
+                        .iter()
+                        .any(|v| matches!(v, Violation::DevOnlyCrateInProduction { .. })),
+                    expect_violation
+                );
+                if expect_violation {
+                    assert_has(
+                        &violations,
+                        Violation::DevOnlyCrateInProduction {
+                            dependent: "pqvcs-sign".to_owned(),
+                            dependency: crate_name.to_owned(),
+                        },
+                    );
+                } else {
+                    assert!(
+                        violations.is_empty(),
+                        "unexpected violations for dev edge to {crate_name}: {violations:?}"
+                    );
+                }
+                let missing_guard_violations = analyze(&metadata, &[]);
                 assert_has(
-                    &violations,
-                    Violation::DevOnlyCrateInProduction {
-                        dependent: "pqvcs-sign".to_owned(),
-                        dependency: "pqvcs-keystore-test-support".to_owned(),
+                    &missing_guard_violations,
+                    Violation::MissingReleaseRefusal {
+                        package: crate_name.to_owned(),
+                        double: crate_name.to_owned(),
                     },
                 );
             }
-            assert!(!violations
-                .iter()
-                .any(|v| matches!(v, Violation::MissingReleaseRefusal { .. })));
         }
-
-        let mut metadata = fixture();
-        add_workspace(&mut metadata, "pqvcs-keystore-test-support");
-        assert_has(
-            &analyze(&metadata, &[]),
-            Violation::MissingReleaseRefusal {
-                package: "pqvcs-keystore-test-support".to_owned(),
-                double: "pqvcs-keystore-test-support".to_owned(),
-            },
-        );
     }
 
     #[test]

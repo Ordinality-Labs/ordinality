@@ -1,6 +1,6 @@
 version: 2
 updates:
   - package-ecosystem: "github-actions"
-    directory: "/"
+    directories: ["/", "/actions/setup-rust-toolchain"]
     schedule:
       interval: "weekly"

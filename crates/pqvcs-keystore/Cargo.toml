@@ -29,5 +29,7 @@ zeroize.workspace = true
 rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
+pqvcs-dev-feature-unify.workspace = true
 proptest.workspace = true
+rand.workspace = true
 pqvcs-keystore-test-support = { path = "../pqvcs-keystore-test-support" }

@@ -16,6 +16,16 @@ name = "ord"
 path = "src/main.rs"
 test = false
 
+# Fault-injection binary for Experiment 2 export fault rows. Keeping it as a
+# separate target lets `target/release/ord` and `target/release/ord-fault`
+# coexist without relinking on every Experiment 2 run.
+[[bin]]
+name = "ord-fault"
+path = "tests/bin/ord_fault.rs"
+test = false
+bench = false
+required-features = ["fault-injection"]
+
 [[test]]
 name = "cli_integration"
 path = "tests/integration/cli_integration.rs"
@@ -63,5 +73,7 @@ rustix = { workspace = true, features = ["process"] }
 windows-sys.workspace = true
 
 [dev-dependencies]
+pqvcs-dev-feature-unify.workspace = true
 proptest.workspace = true
+rand.workspace = true
 aws-lc-rs.workspace = true
