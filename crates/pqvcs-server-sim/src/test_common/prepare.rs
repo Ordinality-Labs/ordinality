@@ -2,6 +2,7 @@
 //! public core values; runtime randomness is never needed because no signing
 //! key or secret material participates in this seam.
 
+use crate::SimFs;
 use aws_lc_rs::digest;
 use pqvcs_server_core::cas::ObjectHasher;
 use pqvcs_server_core::envelope_v2::NativeHash;
@@ -13,7 +14,6 @@ use pqvcs_server_core::{
     QuotaGenerations, QuotaLedger, QuotaLimits, QuotaScope, Reservation, ReservationId,
     RetainedBytes, StorageObjectMetadata, StoragePath, WorkCharge, WorkLane, WorkReservation,
 };
-use pqvcs_server_sim::SimFs;
 
 /// TEST-ONLY SHA-384 object hasher. It is cryptographic but the fixture still
 /// carries no key material or production authorization evidence.

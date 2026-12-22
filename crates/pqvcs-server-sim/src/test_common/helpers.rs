@@ -1,5 +1,6 @@
 //! Shared mock and fixture helpers for `pqvcs-server-sim` integration tests.
 
+use crate::{SimFs, SimStorageCounts, SimStorageFs, SimStorageOperation};
 use aws_lc_rs::digest;
 use pqvcs_server_core::envelope_v2::NativeHash;
 use pqvcs_server_core::group_install::{JournalRootVerifier, Rfc9162FrontierVerifier};
@@ -11,7 +12,6 @@ use pqvcs_server_core::{
     Digest48, FenceToken, FloorStorageFs, ObjectHasher, RequestScope, StorageFailure, StorageFs,
     StorageObjectMetadata, StoragePath, WorkCharge,
 };
-use pqvcs_server_sim::{SimFs, SimStorageCounts, SimStorageFs, SimStorageOperation};
 use std::cell::RefCell;
 use std::rc::Rc;
 

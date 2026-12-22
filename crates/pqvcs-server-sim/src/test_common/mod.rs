@@ -1,4 +1,18 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    unused_imports,
+    unused_macros,
+    missing_docs,
+    missing_debug_implementations,
+    clippy::new_without_default,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic,
+    clippy::todo,
+    clippy::unimplemented
+)]
 
 use pqvcs_server_core::{
     AuthorityDomainId, AuthorityEra, CheckpointStatement, CompositeRootSecret, Digest48,
@@ -89,7 +103,6 @@ pub mod encoding;
 pub mod git_closure_privacy;
 pub mod helpers;
 pub mod hosted;
-pub mod m6_signed_proof;
 pub mod monitor_f3;
 pub mod operations;
 pub mod prepare;

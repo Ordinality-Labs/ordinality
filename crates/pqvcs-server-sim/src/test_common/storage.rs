@@ -1,7 +1,7 @@
 //! Shared storage I/O helpers and `StorageFs` delegation utilities for `pqvcs-server-sim` tests.
 
+use crate::{SimFs, SimStorageCounts, SimStorageFs};
 use pqvcs_server_core::{FenceToken, PublishReceipt, StorageFailure, StorageFs, StoragePath};
-use pqvcs_server_sim::{SimFs, SimStorageCounts, SimStorageFs};
 
 pub fn read_all<S: StorageFs + ?Sized>(
     storage: &mut S,
@@ -64,6 +64,8 @@ pub fn publish_no_replace_mem(
     })
 }
 
+#[doc(hidden)]
+#[macro_export]
 macro_rules! delegate_storage_fs {
     (read_at => $self:ident . $($field:tt)+) => {
         fn read_at(
@@ -87,10 +89,12 @@ macro_rules! delegate_storage_fs {
     };
 }
 
+#[doc(hidden)]
+#[macro_export]
 macro_rules! delegate_sync_data {
     () => {
         fn sync_data(&mut self) -> Result<(), pqvcs_server_core::StorageFailure> {
-            crate::common::storage::sync_staged_temp(
+            $crate::test_common::storage::sync_staged_temp(
                 &mut self.fs,
                 &self.temporary,
                 &self.staged,
@@ -100,5 +104,4 @@ macro_rules! delegate_sync_data {
     };
 }
 
-pub(crate) use delegate_storage_fs;
-pub(crate) use delegate_sync_data;
+pub use crate::{delegate_storage_fs, delegate_sync_data};

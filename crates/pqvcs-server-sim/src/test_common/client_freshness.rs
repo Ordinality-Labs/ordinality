@@ -95,17 +95,17 @@ pub fn now(start_ms: u64, width_ms: u64, monotonic_ms: u64, timebase: [u8; 16]) 
 }
 
 pub fn bootstrap<'a>(
-    fs: &'a mut pqvcs_server_sim::SimFs,
+    fs: &'a mut crate::SimFs,
     pin: &ClientFreshnessPin,
     prefix: &str,
-) -> ClientFreshnessClock<&'a mut pqvcs_server_sim::SimFs> {
+) -> ClientFreshnessClock<&'a mut crate::SimFs> {
     ClientFreshnessClock::bootstrap(fs, paths(prefix), pin.clone()).expect("bootstrap freshness")
 }
 
 pub fn open<'a>(
-    fs: &'a mut pqvcs_server_sim::SimFs,
+    fs: &'a mut crate::SimFs,
     pin: &ClientFreshnessPin,
     prefix: &str,
-) -> ClientFreshnessClock<&'a mut pqvcs_server_sim::SimFs> {
+) -> ClientFreshnessClock<&'a mut crate::SimFs> {
     ClientFreshnessClock::open(fs, paths(prefix), pin.clone()).expect("open freshness")
 }

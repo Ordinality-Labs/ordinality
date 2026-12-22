@@ -360,7 +360,7 @@ class GitHooksTest(unittest.TestCase):
             return {
                 key: value
                 for key, value in parsed.items()
-                if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab"}
+                if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab", "sign_action"}
             }
 
         self.assertEqual(
@@ -374,6 +374,7 @@ class GitHooksTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "true",
                 "m8_lab": "false",
+                "sign_action": "false",
             },
         )
         self.assertEqual(
@@ -403,6 +404,7 @@ class GitHooksTest(unittest.TestCase):
                 "action_pins": "false",
                 "automation": "true",
                 "m8_lab": "false",
+                "sign_action": "false",
             },
         )
         for m8_lab_path in (
@@ -420,6 +422,7 @@ class GitHooksTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "false",
                     "m8_lab": "true",
+                    "sign_action": "false",
                 },
             )
         for ci_runner_path in (
@@ -440,6 +443,7 @@ class GitHooksTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "sign_action": "false",
                 },
             )
         self.assertEqual(
@@ -465,6 +469,7 @@ class GitHooksTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "true",
                 "m8_lab": "true",
+                "sign_action": "true",
             },
         )
 

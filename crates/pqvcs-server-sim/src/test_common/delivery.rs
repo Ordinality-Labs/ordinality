@@ -1,5 +1,6 @@
 //! Shared delivery-group, journal frame, and request-intent fixtures for `pqvcs-server-sim` tests.
 
+use crate::SimFs;
 use pqvcs_server_core::delivery_predicate::VerifiedFinalityCursor;
 use pqvcs_server_core::envelope_v2::NativeHash;
 use pqvcs_server_core::group_boundary::{crc32c, Descriptor, StorageRole, Tuple};
@@ -10,7 +11,6 @@ use pqvcs_server_core::group_install::{
 use pqvcs_server_core::log_bootstrap::{LogBootstrap, LogBootstrapPaths};
 use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_core::{RequestIntent, RequestScope, RequestToken, StoragePath};
-use pqvcs_server_sim::SimFs;
 
 use super::helpers::root_of;
 
@@ -148,6 +148,8 @@ pub fn covering_cursor(scope: RequestScope, tuple: &Tuple) -> VerifiedFinalityCu
     }
 }
 
+#[doc(hidden)]
+#[macro_export]
 macro_rules! delegate_recover_preseal {
     (none) => {
         fn recover_preseal(
@@ -169,4 +171,4 @@ macro_rules! delegate_recover_preseal {
     };
 }
 
-pub(crate) use delegate_recover_preseal;
+pub use crate::delegate_recover_preseal;

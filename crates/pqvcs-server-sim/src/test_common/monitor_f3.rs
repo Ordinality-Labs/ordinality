@@ -145,10 +145,10 @@ impl F3Fixture {
 }
 
 pub fn bootstrap<'a>(
-    fs: &'a mut pqvcs_server_sim::SimFs,
+    fs: &'a mut crate::SimFs,
     fixture: &F3Fixture,
     prefix: &str,
-) -> IndependentMonitorF3<&'a mut pqvcs_server_sim::SimFs> {
+) -> IndependentMonitorF3<&'a mut crate::SimFs> {
     IndependentMonitorF3::bootstrap(fs, paths(prefix), fixture.pin.clone(), &fixture.profiles)
         .expect("bootstrap monitor-f3")
 }
