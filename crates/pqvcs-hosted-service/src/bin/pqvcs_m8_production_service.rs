@@ -1278,6 +1278,8 @@ where
                         audit: receipt.audit_digest.to_vec(),
                         outbox: Vec::new(),
                         quota: Vec::new(),
+                        journal_entry: None,
+                        journal_backfill: Vec::new(),
                     },
                 };
                 let transaction = coordinator.execute(retry_request).map_err(map_tx_failure)?;
@@ -1354,6 +1356,8 @@ where
                 audit: committed_audit.audit_event.payload().to_vec(),
                 outbox: Vec::new(),
                 quota: Vec::new(),
+                journal_entry: None,
+                journal_backfill: Vec::new(),
             },
         };
         let transaction = coordinator.execute(tx_request).map_err(map_tx_failure)?;
@@ -3481,6 +3485,7 @@ mod tests {
             #[derive(Default)]
             struct InMemCpState {
                 state: Option<(u64, u64, Vec<u8>)>,
+                journal: BTreeMap<u64, Vec<u8>>,
                 intents: BTreeMap<IntentKey, IntentEntry>,
                 audits: Vec<Vec<u8>>,
                 commits: usize,
@@ -3532,12 +3537,20 @@ mod tests {
                     subject: &[u8],
                 ) -> Result<Option<pqvcs_hosted_store::JournalSnapshot>, StorageFailure>
                 {
+                    let entries = self
+                        .0
+                        .lock()
+                        .unwrap()
+                        .journal
+                        .iter()
+                        .map(|(sequence, payload)| pqvcs_hosted_store::JournalEntry {
+                            sequence: *sequence,
+                            payload: payload.clone(),
+                        })
+                        .collect();
                     Ok(self
                         .load(subject)?
-                        .map(|head| pqvcs_hosted_store::JournalSnapshot {
-                            head,
-                            entries: Vec::new(),
-                        }))
+                        .map(|head| pqvcs_hosted_store::JournalSnapshot { head, entries }))
                 }
                 fn append_journal(
                     &mut self,
@@ -3660,6 +3673,12 @@ mod tests {
                     let revision = commit.expected_revision + 1;
                     let fence = commit.expected_fence.get() + 1;
                     inner.state = Some((revision, fence, commit.state.clone()));
+                    for (idx, legacy_entry) in commit.journal_backfill.iter().enumerate() {
+                        inner.journal.insert((idx as u64) + 1, legacy_entry.clone());
+                    }
+                    if let Some(entry) = &commit.journal_entry {
+                        inner.journal.insert(revision, entry.clone());
+                    }
                     inner.audits.push(commit.audit.clone());
                     inner.commits += 1;
                     let receipt = FencedCommitReceipt {
@@ -4463,6 +4482,7 @@ mod tests {
             #[derive(Default)]
             struct CpState {
                 state: Option<(u64, u64, Vec<u8>)>,
+                journal: BTreeMap<u64, Vec<u8>>,
                 intents: BTreeMap<IntentKey, IntentEntry>,
                 audits: Vec<Vec<u8>>,
             }
@@ -4504,12 +4524,20 @@ mod tests {
                     subject: &[u8],
                 ) -> Result<Option<pqvcs_hosted_store::JournalSnapshot>, StorageFailure>
                 {
+                    let entries = self
+                        .0
+                        .lock()
+                        .unwrap()
+                        .journal
+                        .iter()
+                        .map(|(sequence, payload)| pqvcs_hosted_store::JournalEntry {
+                            sequence: *sequence,
+                            payload: payload.clone(),
+                        })
+                        .collect();
                     Ok(self
                         .load(subject)?
-                        .map(|head| pqvcs_hosted_store::JournalSnapshot {
-                            head,
-                            entries: Vec::new(),
-                        }))
+                        .map(|head| pqvcs_hosted_store::JournalSnapshot { head, entries }))
                 }
                 fn append_journal(
                     &mut self,
@@ -4625,6 +4653,12 @@ mod tests {
                     let revision = commit.expected_revision + 1;
                     let fence = commit.expected_fence.get() + 1;
                     inner.state = Some((revision, fence, commit.state.clone()));
+                    for (idx, legacy_entry) in commit.journal_backfill.iter().enumerate() {
+                        inner.journal.insert((idx as u64) + 1, legacy_entry.clone());
+                    }
+                    if let Some(entry) = &commit.journal_entry {
+                        inner.journal.insert(revision, entry.clone());
+                    }
                     if !commit.audit.is_empty() {
                         inner.audits.push(commit.audit.clone());
                     }
