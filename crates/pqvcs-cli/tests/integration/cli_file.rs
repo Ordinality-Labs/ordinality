@@ -413,3 +413,152 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
     assert_eq!(out_r.status.code(), Some(0), "{}", stderr(&out_r));
     assert_eq!(stdout(&out_r), "src/note.txt:1:alpha target\n");
 }
+
+#[test]
+fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
+    use pqvcs_cli::display::escape;
+    use pqvcs_cli::json::{self, Json};
+
+    let mut b = Built::new_default("file-json-parity");
+    let you_key = b.you_prefix();
+    let signer = format!("you {you_key}");
+    let change_id = ChangeId([42; 16]);
+    let ts_ms = 1_700_000_000_000u64;
+
+    let utf8_bytes = "match \"quoted\" \\path\t\x1b[31m☃日本語\nsecond line\n".as_bytes();
+    let non_utf8_bytes = b"match \xff\xfe invalid\n";
+    let utf8_blob = b.blob(utf8_bytes);
+    let non_utf8_blob = b.blob(non_utf8_bytes);
+
+    let root = b.tree(&[
+        (b"bad-\xff.txt", EntryKind::File, &non_utf8_blob),
+        (b"non_utf8.txt", EntryKind::File, &non_utf8_blob),
+        (b"utf8.txt", EntryKind::File, &utf8_blob),
+    ]);
+    let rev = b.change_with_parents(change_id, &[], &root, b"parity", ts_ms);
+    b.record_wc(By::You, op_type::INIT, &rev);
+    let rev_hex = hex::encode(rev.digest());
+
+    let ord = b.finish();
+
+    // 1. `ord file list --json` matches exact DOM output for UTF-8 and non-UTF-8 paths.
+    let list_out = ord.run(["file", "list", "--json"]);
+    assert_eq!(list_out.status.code(), Some(0), "{}", stderr(&list_out));
+    let expected_list = json::success(
+        "file list",
+        Json::Object(vec![
+            ("revision", Json::text(&rev_hex)),
+            (
+                "files",
+                Json::Array(vec![
+                    Json::text(escape(b"bad-\xff.txt")),
+                    Json::text("non_utf8.txt"),
+                    Json::text("utf8.txt"),
+                ]),
+            ),
+        ]),
+    );
+    assert_eq!(stdout(&list_out), expected_list);
+
+    // 2. `ord file annotate --json` on UTF-8 file with quotes, escapes, control chars, and multi-byte UTF-8.
+    let ann_utf8 = ord.run(["file", "annotate", "--json", "utf8.txt"]);
+    assert_eq!(ann_utf8.status.code(), Some(0), "{}", stderr(&ann_utf8));
+    let expected_ann_utf8 = json::success(
+        "file annotate",
+        Json::Object(vec![
+            ("revision", Json::text(&rev_hex)),
+            ("path", Json::text("utf8.txt")),
+            (
+                "lines",
+                Json::Array(vec![
+                    Json::Object(vec![
+                        ("line_number", Json::Number(1)),
+                        ("change_id", Json::text(change_id.render())),
+                        ("revision", Json::text(&rev_hex)),
+                        ("time", Json::Number(ts_ms)),
+                        ("timestamp", Json::text("2023-11-14T22:13:20Z")),
+                        ("signer", Json::text(&signer)),
+                        (
+                            "content",
+                            Json::text("match \"quoted\" \\path\t\x1b[31m☃日本語"),
+                        ),
+                    ]),
+                    Json::Object(vec![
+                        ("line_number", Json::Number(2)),
+                        ("change_id", Json::text(change_id.render())),
+                        ("revision", Json::text(&rev_hex)),
+                        ("time", Json::Number(ts_ms)),
+                        ("timestamp", Json::text("2023-11-14T22:13:20Z")),
+                        ("signer", Json::text(&signer)),
+                        ("content", Json::text("second line")),
+                    ]),
+                ]),
+            ),
+        ]),
+    );
+    assert_eq!(stdout(&ann_utf8), expected_ann_utf8);
+
+    // 3. `ord file annotate --json` on non-UTF-8 content.
+    let ann_non_utf8 = ord.run(["file", "annotate", "--json", "non_utf8.txt"]);
+    assert_eq!(
+        ann_non_utf8.status.code(),
+        Some(0),
+        "{}",
+        stderr(&ann_non_utf8)
+    );
+    let expected_ann_non_utf8 = json::success(
+        "file annotate",
+        Json::Object(vec![
+            ("revision", Json::text(&rev_hex)),
+            ("path", Json::text("non_utf8.txt")),
+            (
+                "lines",
+                Json::Array(vec![Json::Object(vec![
+                    ("line_number", Json::Number(1)),
+                    ("change_id", Json::text(change_id.render())),
+                    ("revision", Json::text(&rev_hex)),
+                    ("time", Json::Number(ts_ms)),
+                    ("timestamp", Json::text("2023-11-14T22:13:20Z")),
+                    ("signer", Json::text(&signer)),
+                    ("content", Json::text(escape(b"match \xff\xfe invalid"))),
+                ])]),
+            ),
+        ]),
+    );
+    assert_eq!(stdout(&ann_non_utf8), expected_ann_non_utf8);
+
+    // 4. `ord file search --json` on both UTF-8 and non-UTF-8 paths and lines.
+    let search_out = ord.run(["file", "search", "-F", "--json", "match"]);
+    assert_eq!(search_out.status.code(), Some(0), "{}", stderr(&search_out));
+    let expected_search = json::success(
+        "file search",
+        Json::Object(vec![
+            ("revision", Json::text(&rev_hex)),
+            ("pattern", Json::text("match")),
+            (
+                "matches",
+                Json::Array(vec![
+                    Json::Object(vec![
+                        ("path", Json::text(escape(b"bad-\xff.txt"))),
+                        ("line_number", Json::Number(1)),
+                        ("line", Json::text(escape(b"match \xff\xfe invalid"))),
+                    ]),
+                    Json::Object(vec![
+                        ("path", Json::text("non_utf8.txt")),
+                        ("line_number", Json::Number(1)),
+                        ("line", Json::text(escape(b"match \xff\xfe invalid"))),
+                    ]),
+                    Json::Object(vec![
+                        ("path", Json::text("utf8.txt")),
+                        ("line_number", Json::Number(1)),
+                        (
+                            "line",
+                            Json::text("match \"quoted\" \\path\t\x1b[31m☃日本語"),
+                        ),
+                    ]),
+                ]),
+            ),
+        ]),
+    );
+    assert_eq!(stdout(&search_out), expected_search);
+}
