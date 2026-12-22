@@ -14,8 +14,10 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
+use super::save::id_prefix;
 use super::RunContext;
 use crate::error::CliError;
+use crate::helpers::write_warning;
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
@@ -215,12 +217,6 @@ fn io_error(path: &Path, source: io::Error) -> CliError {
     }
 }
 
-fn id_prefix(id: &ObjectId) -> String {
-    let hex = hex::encode(id.digest());
-    let prefix: String = hex.chars().take(12).collect();
-    format!("{}:{prefix}", id.alg().name())
-}
-
 fn write_stdout(text: &str) -> Result<(), CliError> {
     let mut out = io::stdout().lock();
     out.write_all(text.as_bytes())
@@ -229,9 +225,4 @@ fn write_stdout(text: &str) -> Result<(), CliError> {
             path: PathBuf::from("<standard output>"),
             source,
         })
-}
-
-fn write_warning(text: &str) {
-    let mut err = io::stderr().lock();
-    let _ = writeln!(err, "ord: warning: {text}");
 }

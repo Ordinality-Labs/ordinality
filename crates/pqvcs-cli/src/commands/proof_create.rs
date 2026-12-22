@@ -432,8 +432,11 @@ fn capture_working_copy_for_proof<'a>(
                 Change::decode(&overlay.get(&scan_revision)?).map_err(KernelError::from)?;
             change.description = message.as_bytes().to_vec();
             let described_revision = overlay.put(&change.encode()?)?;
-            let described_view =
-                View::new(described_revision.clone(), scan_view.branches().to_vec())?;
+            let described_view = View::new_with_tags(
+                described_revision.clone(),
+                scan_view.branches().to_vec(),
+                scan_view.tags().to_vec(),
+            )?;
             overlay.put(&described_view.encode()?)?;
             scan.changed = Some((described_view, described_revision));
         }

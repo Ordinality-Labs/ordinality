@@ -43,15 +43,7 @@ fn new_queue(scope: &HostedScope) -> SharedExceptionQueue {
     queue
 }
 
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(DIGITS[usize::from(byte >> 4)] as char);
-        out.push(DIGITS[usize::from(byte & 0x0f)] as char);
-    }
-    out
-}
+use crate::common::encoding::hex;
 
 fn arr48(bytes: &[u8]) -> [u8; 48] {
     bytes.try_into().expect("48-byte proof field")

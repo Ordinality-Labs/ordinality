@@ -28,6 +28,15 @@ test = false
 bench = false
 required-features = ["test-utils"]
 
+# Test-only Git shim for the arbitrary-Git-data no-panic property. Built once
+# for test runs via `test-utils` and excluded from normal builds and installs.
+[[bin]]
+name = "fake_git"
+path = "tests/bin/fake_git.rs"
+test = false
+bench = false
+required-features = ["test-utils"]
+
 [[test]]
 name = "cli_integration"
 path = "tests/integration/cli_integration.rs"
