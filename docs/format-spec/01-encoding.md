@@ -82,7 +82,7 @@ Every hashed or signed record starts with a tag of the form
 Tags are ASCII, contain no `0x00` before the terminator, and are permanent:
 a new layout gets a new version number, never a reused tag.
 
-M1 defines 13 tags, all at version 1:
+The kernel defines 30 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encoding.rs`):
 
 | Tag (then `0x00`) | Hex of tag bytes, terminator included | Used for |
 | --- | --- | --- |
@@ -99,14 +99,34 @@ M1 defines 13 tags, all at version 1:
 | `pqvcs/logkeycert/v1` | `70717663732f6c6f676b6579636572742f763100` | [Log_Key_Certificate](05-logs.md#56-log-key-certificate) |
 | `pqvcs/rootdigest/v1` | `70717663732f726f6f746469676573742f763100` | [Root digest](05-logs.md#57-root-digest) |
 | `pqvcs/storedentry/v1` | `70717663732f73746f726564656e7472792f763100` | [Stored entry](05-logs.md#52-stored-entry) |
+| `pqvcs/artifactsig/v1` | `70717663732f61727469666163747369672f763100` | [Artifact_Statement](../onramp/format.md) (on-ramp signed payload) |
+| `pqvcs/artifactsigfile/v1` | `70717663732f617274696661637473696766696c652f763100` | [Signature_File](../onramp/format.md) container |
+| `pqvcs/secretkey/v1` | `70717663732f7365637265746b65792f763100` | [Secret_Key](../onramp/format.md) exported private-key container |
+| `pqvcs/tree/v1` | `70717663732f747265652f763100` | [Tree](../m2/format.md) (M2) |
+| `pqvcs/change/v1` | `70717663732f6368616e67652f763100` | [Change](../m2/format.md) revision object (M2) |
+| `pqvcs/view/v1` | `70717663732f766965772f763100` | [View](../m2/format.md) without lightweight tags (M2) |
+| `pqvcs/view/v2` | `70717663732f766965772f763200` | View with lightweight tags (`crates/pqvcs-kernel/src/history.rs`) |
+| `pqvcs/conflict/v1` | `70717663732f636f6e666c6963742f763100` | [Conflict](../m2/format.md) (M2) |
+| `pqvcs/storedrecord/v1` | `70717663732f73746f7265647265636f72642f763100` | [Stored_Record](../m2/format.md) container (M2) |
+| `pqvcs/publickey/v1` | `70717663732f7075626c69636b65792f763100` | [Public_Key_File](../m2/format.md) signer public key container (M2) |
+| `pqvcs/wcstate/v1` | `70717663732f776373746174652f763100` | [WC_State](../m2/format.md) local working-copy cache (`crates/pqvcs-cli/src/wc/state.rs`) |
+| `pqvcs/gitcommit/v1` | `70717663732f676974636f6d6d69742f763100` | [Git_Commit_Record](../m3/format.md) (M3) |
+| `pqvcs/gitsync/v1` | `70717663732f67697473796e632f763100` | [Git_Sync_Record](../m3/format.md) (M3) |
+| `pqvcs/gitlink/v1` | `70717663732f6769746c696e6b2f763100` | [Git_Link](../m3/format.md) (M3) |
+| `pqvcs/agent-change-warrant/v1` | `70717663732f6167656e742d6368616e67652d77617272616e742f763100` | Agent_Change_Warrant signed payload (`crates/pqvcs-kernel/src/record/agent_change_warrant.rs`) |
+| `pqvcs/hosted-policy-release/v2` | `70717663732f686f737465642d706f6c6963792d72656c656173652f763200` | HostedPolicyRelease signed payload (`crates/pqvcs-kernel/src/record/hosted_policy.rs`) |
+| `pqvcs/hosted-policy-decision/v1` | `70717663732f686f737465642d706f6c6963792d6465636973696f6e2f763100` | HostedPolicyDecision signed payload (`crates/pqvcs-kernel/src/record/hosted_policy.rs`) |
 
 Because every hash input starts with a distinct tag, an encoding of one record
 type can never be read as, or collide by construction with, another record
-type. The signed records (action, approval, delegation, identity, local
-operation, checkpoint) put the [signed header](04-signed-records.md#41-signed-header)
+type. Signed payloads (action, approval, delegation, identity, local operation,
+checkpoint, artifact statement, agent change warrant, hosted policy release,
+and hosted policy decision) put the [signed header](04-signed-records.md#41-signed-header)
 right after the tag.
 
-Trees and changes get their tags in M2. They are not defined here.
+Companion format specifications for on-ramp, M2, and M3 records live in
+[docs/onramp/format.md](../onramp/format.md), [docs/m2/format.md](../m2/format.md),
+and [docs/m3/format.md](../m3/format.md).
 
 ## 1.4 Worked example: a blob
 
@@ -157,10 +177,19 @@ The vector files under `crates/pqvcs-kernel/vectors/` share one text format:
 | `records/delegation.txt` | Delegation record payloads |
 | `records/identity.txt` | Identity record payloads, one per kind |
 | `records/localop.txt` | A two-record local operation chain |
+| `records/agent-change-warrant.txt` | Agent_Change_Warrant payloads (`pqvcs/agent-change-warrant/v1`) |
+| `records/hosted-policy-release.txt` | HostedPolicyRelease payloads (`pqvcs/hosted-policy-release/v2`) |
+| `records/hosted-policy-decision.txt` | HostedPolicyDecision payloads (`pqvcs/hosted-policy-decision/v1`) |
 | `log/envelope.txt` | Server envelopes, entry hashes and Merkle leaf hashes |
 | `log/stored-entry.txt` | Stored entry encodings and log file frames |
 | `log/checkpoint.txt` | Checkpoint payloads, including a two-leaf Merkle root |
 | `root/log-key-cert.txt` | Log_Key_Certificates and the root digest |
+| `onramp/*.txt` | Artifact_Statements, Signature_Files and Secret_Key containers |
+| `history/tree.txt`, `history/change.txt`, `history/conflict.txt` | M2 Tree, Change and Conflict encodings |
+| `history/view.txt`, `history/view-v2.txt` | View v1 and tagged View v2 encodings |
+| `history/stored-record.txt`, `history/public-key.txt`, `history/operations.txt` | M2 Stored_Record, Public_Key_File and local operation chains |
+| `history/wc-state.txt` | WC_State local working-copy cache encodings (`pqvcs/wcstate/v1`) |
+| `git/*.txt` | M3 Git object IDs, commit/sync records, links, submodule trees and operations |
 
 An implementation SHOULD run every vector file as a test: decode `encoding`,
 re-encode it, compare bytes, and compare the hashes.
