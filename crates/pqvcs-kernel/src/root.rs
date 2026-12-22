@@ -4,7 +4,7 @@
 //! the public key, sign a digest, report how many signatures remain, and
 //! attest its state. It has no operation that returns a private key or
 //! private state (Requirement 13.2), so an HSM-backed signer can replace
-//! [`TestRootSigner`] without changing any caller.
+//! `TestRootSigner` without changing any caller.
 //!
 //! A [`LogKeyCertificate`] names a Log_Key's Key_ID, Profile and validity
 //! period. [`issue_log_key_certificate`] has a root sign it:
@@ -28,10 +28,10 @@
 //! The decoder rebuilds the log key with the binding its algorithm ID names,
 //! never another one, and rejects the certificate unless that key has the
 //! stated log Key_ID and belongs to the stated profile (Requirements 5.9, 5.10).
-#[cfg(all(debug_assertions, any(test, feature = "test-utils")))]
+#[cfg(all(debug_assertions, test))]
 use std::fmt;
 
-#[cfg(all(debug_assertions, any(test, feature = "test-utils")))]
+#[cfg(all(debug_assertions, test))]
 use crate::crypto::KeyPair;
 use crate::crypto::{KeyId, Profile, PublicKey, Signature};
 use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};
@@ -84,12 +84,12 @@ pub trait RootSigner {
 
 /// A software root signer for tests only: a Default_Profile composite key held
 /// in memory (Requirements 13.3 to 13.5).
-#[cfg(all(debug_assertions, any(test, feature = "test-utils")))]
-pub struct TestRootSigner {
+#[cfg(all(debug_assertions, test))]
+pub(crate) struct TestRootSigner {
     key: KeyPair,
 }
 
-#[cfg(all(debug_assertions, any(test, feature = "test-utils")))]
+#[cfg(all(debug_assertions, test))]
 impl fmt::Debug for TestRootSigner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // `KeyPair`'s Debug prints its Key_ID only (Requirement 14.3).
@@ -99,13 +99,13 @@ impl fmt::Debug for TestRootSigner {
     }
 }
 
-#[cfg(all(debug_assertions, any(test, feature = "test-utils")))]
+#[cfg(all(debug_assertions, test))]
 impl TestRootSigner {
     /// A signer with a fresh Default_Profile composite key.
     ///
     /// `production` is the caller's production flag. [`KernelError::ProductionProfile`]
     /// if it is set: this signer must never run in production (Requirement 13.5).
-    pub fn new(production: bool) -> Result<Self, KernelError> {
+    pub(crate) fn new(production: bool) -> Result<Self, KernelError> {
         if production {
             return Err(KernelError::ProductionProfile);
         }
@@ -115,7 +115,7 @@ impl TestRootSigner {
     }
 }
 
-#[cfg(all(debug_assertions, any(test, feature = "test-utils")))]
+#[cfg(all(debug_assertions, test))]
 impl RootSigner for TestRootSigner {
     fn public_key(&self) -> &PublicKey {
         self.key.public()
