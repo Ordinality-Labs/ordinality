@@ -34,6 +34,7 @@ pub mod ops;
 pub mod prefs;
 pub mod proof;
 pub mod protected_compose;
+pub(crate) mod rehearse;
 pub mod repo;
 pub mod revset;
 pub(crate) mod temp_name;
