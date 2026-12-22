@@ -216,14 +216,7 @@ impl StorageFs for MutatingOpen<'_> {
         self.inner.create_exclusive(path, bytes)
     }
 
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        self.inner.publish(path, bytes, mode)
-    }
+    crate::common::storage::delegate_storage_fs!(publish => self.inner);
 
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.inner.sync_dir(path)
@@ -253,14 +246,7 @@ impl StorageFs for PositiveShortRead<'_> {
         self.inner.create_exclusive(path, bytes)
     }
 
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        self.inner.publish(path, bytes, mode)
-    }
+    crate::common::storage::delegate_storage_fs!(publish => self.inner);
 
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.inner.sync_dir(path)
@@ -289,14 +275,7 @@ impl StorageFs for ObjectLimit {
         self.max_object_bytes
     }
 
-    fn read_at(
-        &mut self,
-        path: &StoragePath,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        self.inner.read_at(path, offset, buf)
-    }
+    crate::common::storage::delegate_storage_fs!(read_at => self.inner);
 
     fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
         self.inner.stat(path)
