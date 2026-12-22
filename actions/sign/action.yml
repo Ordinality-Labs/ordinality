@@ -7,7 +7,8 @@
 # - every input reaches the scripts through env:, never through an
 #   expression inside run: text (GitHub's guidance against script injection);
 # - the key is in the environment of the validation step and of run.sh only, never
-#   of the build; run.sh hands it only to `pqvcs-sign sign` and `pqvcs-sign key`;
+#   of the build; run.sh passes it only to `pqvcs-sign sign` and unsets it before
+#   reading `key_id` from the JSON output;
 # - every action is pinned to a full commit SHA;
 # - no actions/cache: a poisoned or stale cache entry (Cargo sources are compiled
 #   into the very binary that receives the signing key) is worse than the minutes
