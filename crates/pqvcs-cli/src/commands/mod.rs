@@ -5,6 +5,7 @@ pub mod agent;
 pub mod config;
 pub(crate) mod dry_run;
 pub mod duplicate;
+pub(crate) mod editor;
 pub mod file;
 pub(crate) mod file_diff;
 pub(crate) mod file_search;
@@ -32,6 +33,7 @@ pub(crate) mod tree_path;
 pub mod undo;
 pub mod undo_run;
 pub mod verify;
+pub(crate) mod verify_output;
 pub mod version;
 pub mod who;
 

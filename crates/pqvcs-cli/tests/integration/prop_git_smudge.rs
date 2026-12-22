@@ -21,9 +21,12 @@ use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
+use crate::common::fixture::copy_dir;
 use crate::common::git::{sync_records, AutoCrlfSpec, EolSpec};
 use crate::common::{self, checked_action, join, OrdHarness};
-use crate::git_common::{git_executable, init_git, isolate_git};
+use crate::git_common::{
+    append_git_config, git_executable, init_git, init_git_on_branch, isolate_git, RepoTemplate,
+};
 
 const CASES: u32 = 100;
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
@@ -339,10 +342,9 @@ fn git_ok(ord: &OrdHarness, args: &[&str], action: &str) -> Vec<u8> {
     checked_action(git_work(ord, args), action)
 }
 
-fn ord_ok(ord: &OrdHarness, key_dir: &Path, args: &[&str], action: &str) {
+fn ord_ok(ord: &OrdHarness, args: &[&str], action: &str) {
     let mut command = ord.command(args);
     isolate_git(&mut command, ord);
-    command.env("PQVCS_KEY_DIR", key_dir);
     command.env_remove("ORD_GIT");
     checked_action(command.output().unwrap(), action);
 }
@@ -386,32 +388,17 @@ fn write_tree(ord: &OrdHarness, attrs: AttrKind, case: &Case, child: bool) {
 }
 
 fn configure_repo(ord: &OrdHarness, case: &Case) {
-    init_git(ord, case.autocrlf.git());
-    for (args, action) in [
-        (
-            vec!["symbolic-ref", "HEAD", "refs/heads/main"],
-            "select main branch",
-        ),
-        (
-            vec!["config", "--local", "core.eol", case.core_eol.git()],
-            "set core.eol",
-        ),
-        (
-            vec!["config", "--local", "core.quotepath", "false"],
-            "set core.quotepath",
-        ),
-    ] {
-        git_ok(ord, &args, action);
-    }
+    let mut config = format!(
+        "\n[core]\n\tautocrlf = {}\n\teol = {}\n\tquotepath = false\n",
+        case.autocrlf.git(),
+        case.core_eol.git(),
+    );
     if case.base_attrs.uses_filter() || case.child_attrs.uses_filter() {
-        for args in [
-            vec!["config", "--local", "filter.proptest.clean", "tr a-z A-Z"],
-            vec!["config", "--local", "filter.proptest.smudge", "tr A-Z a-z"],
-            vec!["config", "--local", "filter.proptest.required", "true"],
-        ] {
-            git_ok(ord, &args, "configure proptest filter");
-        }
+        config.push_str(
+            "\n[filter \"proptest\"]\n\tclean = tr a-z A-Z\n\tsmudge = tr A-Z a-z\n\trequired = true\n",
+        );
     }
+    append_git_config(ord, &config);
 }
 
 fn commit_tree(ord: &OrdHarness, message: &str) -> String {
@@ -698,25 +685,9 @@ fn check_child_import(
     Ok(())
 }
 
-fn copy_tree(source: &Path, target: &Path) {
-    fs::create_dir_all(target).unwrap();
-    for entry in fs::read_dir(source).unwrap() {
-        let entry = entry.unwrap();
-        let source_path = entry.path();
-        let target_path = target.join(entry.file_name());
-        let kind = entry.file_type().unwrap();
-        if kind.is_dir() {
-            copy_tree(&source_path, &target_path);
-        } else {
-            assert!(kind.is_file(), "unexpected non-file in {source_path:?}");
-            fs::copy(&source_path, &target_path).unwrap();
-        }
-    }
-}
-
 fn copy_initialized_repo(template: &Path, ord: &OrdHarness) {
     let target = ord.work().join(".sor");
-    copy_tree(template, &target);
+    copy_dir(template, &target);
     fs::remove_file(target.join("git/config-cache")).unwrap();
     let exclude = ord.work().join(".git/info/exclude");
     fs::create_dir_all(exclude.parent().unwrap()).unwrap();
@@ -728,8 +699,12 @@ fn copy_initialized_repo(template: &Path, ord: &OrdHarness) {
     fs::write(exclude, lines).unwrap();
 }
 
-fn run_case(case: &Case, key_dir: &Path, template: &Path) -> Result<(), TestCaseError> {
-    let ord = OrdHarness::new("git-smudge-prop");
+fn run_case(
+    case: &Case,
+    git_template: &RepoTemplate,
+    ord_template: &Path,
+) -> Result<(), TestCaseError> {
+    let ord = git_template.instantiate("git-smudge-prop");
     configure_repo(&ord, case);
 
     write_tree(&ord, case.base_attrs, case, false);
@@ -738,7 +713,7 @@ fn run_case(case: &Case, key_dir: &Path, template: &Path) -> Result<(), TestCase
     let base_oracle_dir = worktree_checkout(&ord, "oracle-base", &base_hex);
     let base_oracle = oracle_files(&base_oracle_dir, &base_entries);
 
-    copy_initialized_repo(template, &ord);
+    copy_initialized_repo(ord_template, &ord);
 
     write_tree(&ord, case.child_attrs, case, true);
     let child_hex = commit_tree(&ord, "child");
@@ -746,12 +721,7 @@ fn run_case(case: &Case, key_dir: &Path, template: &Path) -> Result<(), TestCase
     let child_oracle_dir = worktree_checkout(&ord, "oracle-child", &child_hex);
     let child_oracle = oracle_files(&child_oracle_dir, &child_entries);
 
-    ord_ok(
-        &ord,
-        key_dir,
-        &["status"],
-        "ord status imports child commit",
-    );
+    ord_ok(&ord, &["status"], "ord status imports child commit");
 
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, report) = OpIndex::open_read_only(&repo).unwrap();
@@ -805,19 +775,20 @@ fn import_writes_what_git_checkout_writes_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let key_holder = OrdHarness::new("git-smudge-keys");
-    let key_dir = key_holder.key_dir();
-    let template_repo = OrdHarness::new("git-smudge-template");
-    init_git(&template_repo, "false");
+    let ord_template_repo = OrdHarness::new("git-smudge-template");
+    init_git(&ord_template_repo, "false");
     ord_ok(
-        &template_repo,
-        &key_dir,
+        &ord_template_repo,
         &["init"],
         "initialize template repository",
     );
-    let template = template_repo.work().join(".sor");
+    let ord_template = ord_template_repo.work().join(".sor");
+    let git_template =
+        RepoTemplate::sharing_keys("git-smudge-git-template", &ord_template_repo, |ord| {
+            init_git_on_branch(ord, "main");
+        });
     common::run_property_shard(count, SMUDGE_SHARD_SEEDS[shard], case_input, |case| {
-        run_case(case, &key_dir, &template)
+        run_case(case, &git_template, &ord_template)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }

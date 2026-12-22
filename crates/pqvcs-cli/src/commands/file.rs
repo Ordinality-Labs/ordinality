@@ -140,15 +140,35 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     let idx = open_index(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
-    let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
+    let out = annotate_with_listing(
+        &repo,
+        &idx,
+        &mut listing,
+        &names,
+        args.revision.as_deref(),
+        range,
+        args.json,
+    )?;
+    print(&out)
+}
+
+pub(crate) fn annotate_with_listing<S: ObjectStore>(
+    repo: &Repo,
+    idx: &crate::ops::OpIndex,
+    listing: &mut Listing<'_, S>,
+    names: &[Vec<u8>],
+    revision: Option<&str>,
+    range: Option<(usize, usize)>,
+    as_json: bool,
+) -> Result<String, CliError> {
+    let rev_id = resolve_revision(repo, idx, revision)?;
     let target_change = listing.change(&rev_id)?;
 
-    let Some((kind, target_blob_id)) = tree_path::lookup(&repo, &target_change.tree, &names)?
-    else {
-        return Err(CliError::PathNotFound(join_names(&names)));
+    let Some((kind, target_blob_id)) = tree_path::lookup(repo, &target_change.tree, names)? else {
+        return Err(CliError::PathNotFound(join_names(names)));
     };
     if kind == EntryKind::Conflict {
-        return Err(CliError::PathConflicted(join_names(&names)));
+        return Err(CliError::PathConflicted(join_names(names)));
     }
     if !matches!(kind, EntryKind::File | EntryKind::Executable) {
         return Err(KernelError::InvalidParams("path is not a regular file").into());
@@ -156,7 +176,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
 
     let target_bytes = read_file(repo.store(), &target_blob_id)?;
     if is_binary_content(&target_bytes) {
-        return Err(CliError::BinaryFile(join_names(&names)));
+        return Err(CliError::BinaryFile(join_names(names)));
     }
     let target_lines = split_lines(&target_bytes);
     let total_lines = target_lines.len();
@@ -164,7 +184,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     let attributed = if total_lines == 0 {
         Vec::new()
     } else {
-        blame_dag(&repo, &listing, &rev_id, &names, total_lines)?
+        blame_dag(repo, listing, &rev_id, names, total_lines)?
     };
 
     // Determine inclusive 0-based index slice from optional 1-based `-L START,END`.
@@ -207,8 +227,8 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         rows.push((idx_0.saturating_add(1), origin_id, line_bytes));
     }
 
-    let path_bytes = join_names(&names);
-    if args.json {
+    let path_bytes = join_names(names);
+    if as_json {
         let rev_hex = hex::encode(rev_id.digest());
         let path_str = bytes_to_json_str(&path_bytes);
         let content_bytes: usize = rows
@@ -241,7 +261,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
                 });
             });
         });
-        return print(&out);
+        return Ok(out);
     }
 
     let max_signer_width = rows
@@ -269,7 +289,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
             line_w = line_no_width,
         );
     }
-    print(&out)
+    Ok(out)
 }
 
 /// Prints the verified raw bytes of a file at a revision to stdout.
@@ -477,9 +497,9 @@ struct BlameNode {
 /// Walks the revision DAG in reverse topological order (children before parents)
 /// to attribute every line `0..line_count` of `names` at `target_rev` to the
 /// revision that introduced it.
-fn blame_dag(
+fn blame_dag<S: ObjectStore>(
     repo: &Repo,
-    listing: &Listing<'_>,
+    listing: &Listing<'_, S>,
     target_rev: &ObjectId,
     names: &[Vec<u8>],
     line_count: usize,
@@ -641,9 +661,9 @@ fn blame_dag(
 /// Resolves the nearest ancestor revisions where `names` is a regular or
 /// executable file, bridging transparently through `EntryKind::Conflict`
 /// ancestors while deduplicating parent edges.
-fn resolve_file_parents(
+fn resolve_file_parents<S: ObjectStore>(
     repo: &Repo,
-    listing: &Listing<'_>,
+    listing: &Listing<'_, S>,
     child_rev: &ObjectId,
     direct_parents: &[ObjectId],
     names: &[Vec<u8>],
