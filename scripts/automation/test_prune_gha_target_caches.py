@@ -1,19 +1,45 @@
+import importlib.util
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "prune-gha-target-caches.py"
+_PRUNE_GHA_MODULE = None
+
+
+def _load_prune_gha_module():
+    global _PRUNE_GHA_MODULE
+    if _PRUNE_GHA_MODULE is not None:
+        return _PRUNE_GHA_MODULE
+    spec = importlib.util.spec_from_file_location("prune_gha_target_caches_mod", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    _PRUNE_GHA_MODULE = module
+    return module
 
 
 def write_executable(path: Path, content: str) -> None:
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(content)
     path.chmod(0o755)
+    if os.name == "nt" and content.startswith("#!") and path.suffix == "":
+        sh_exe = shutil.which("sh")
+        if sh_exe:
+            cmd_path = path.with_suffix(".cmd")
+            with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as handle:
+                handle.write(f'@echo off\n"{sh_exe}" "%~dp0{path.name}" %*\n')
 
 
 class PruneGhaTargetCachesTest(unittest.TestCase):
@@ -28,77 +54,138 @@ class PruneGhaTargetCachesTest(unittest.TestCase):
         not_found_ids: set[int] | None = None,
         fail_ids: set[int] | None = None,
         pr_states: dict[int, str] | None = None,
-    ) -> tuple[dict[str, str], Path]:
-        bin_dir = self.tmp_root / "bin"
-        bin_dir.mkdir(exist_ok=True)
-        caches_file = self.tmp_root / "caches.ndjson"
-        pr_states_file = self.tmp_root / "pr_states.json"
+    ) -> tuple[dict[str, object], Path]:
         deleted_log = self.tmp_root / "deleted.log"
         deleted_log.write_text("", encoding="utf-8")
+        stub_cfg: dict[str, object] = {
+            "caches_ndjson": "\n".join(json.dumps(c) for c in caches) + ("\n" if caches else ""),
+            "not_found": {str(i) for i in (not_found_ids or set())},
+            "fail_ids": {str(i) for i in (fail_ids or set())},
+            "pr_states": {str(k): v for k, v in (pr_states or {}).items()},
+            "deleted_log": deleted_log,
+        }
+        return stub_cfg, deleted_log
+
+    def run_script(self, stub_cfg: dict[str, object], *args: str) -> subprocess.CompletedProcess[str]:
+        mod = _load_prune_gha_module()
+        caches_ndjson = str(stub_cfg["caches_ndjson"])
+        not_found: set[str] = stub_cfg["not_found"]  # type: ignore[assignment]
+        fail_ids: set[str] = stub_cfg["fail_ids"]  # type: ignore[assignment]
+        pr_states: dict[str, str] = stub_cfg["pr_states"]  # type: ignore[assignment]
+        deleted_log: Path = stub_cfg["deleted_log"]  # type: ignore[assignment]
+        log_lock = threading.Lock()
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            gh_args = cmd[1:]
+            if "--method" in gh_args and "DELETE" in gh_args:
+                endpoint = gh_args[-1]
+                cache_id = endpoint.rsplit("/", 1)[-1]
+                with log_lock:
+                    with open(deleted_log, "a", encoding="utf-8") as fh:
+                        fh.write(cache_id + "\n")
+                if cache_id in not_found:
+                    return subprocess.CompletedProcess(cmd, 1, "", "gh: Not Found (HTTP 404)\n")
+                if cache_id in fail_ids:
+                    return subprocess.CompletedProcess(cmd, 1, "", "gh: Internal Server Error (HTTP 500)\n")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if any("/pulls/" in a for a in gh_args):
+                endpoint = next(a for a in gh_args if "/pulls/" in a)
+                pr_num = endpoint.rsplit("/", 1)[-1]
+                state = pr_states.get(pr_num, "open")
+                if state == "404":
+                    return subprocess.CompletedProcess(cmd, 1, "", "gh: Not Found (HTTP 404)\n")
+                return subprocess.CompletedProcess(cmd, 0, state + "\n", "")
+            return subprocess.CompletedProcess(cmd, 0, caches_ndjson, "")
+
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        argv = ["--repo", "danielrwhitaker/ordinality", *args]
+        with (
+            mock.patch.object(mod.subprocess, "run", side_effect=fake_run),
+            redirect_stdout(stdout_buf),
+            redirect_stderr(stderr_buf),
+        ):
+            try:
+                rc = int(mod.main(argv))
+            except SystemExit as exc:
+                rc = exc.code if isinstance(exc.code, int) else (1 if exc.code else 0)
+        return subprocess.CompletedProcess(
+            args=[str(SCRIPT), *argv],
+            returncode=rc,
+            stdout=stdout_buf.getvalue(),
+            stderr=stderr_buf.getvalue(),
+        )
+
+    @unittest.skipUnless(shutil.which("sh"), "CLI smoke test requires POSIX sh")
+    def test_cli_subprocess_smoke(self) -> None:
+        bin_dir = self.tmp_root / "smoke_bin"
+        bin_dir.mkdir(exist_ok=True)
+        caches_file = self.tmp_root / "smoke_caches.ndjson"
+        deleted_log = self.tmp_root / "smoke_deleted.log"
+        deleted_log.write_text("", encoding="utf-8")
+        caches = [
+            {
+                "id": 901,
+                "ref": "refs/heads/main",
+                "key": "rust-target-build-Linux-X64-tc1-lock1-old",
+                "created_at": "2026-12-17T01:00:00Z",
+                "last_accessed_at": "2026-12-17T01:00:00Z",
+                "size_in_bytes": 10_000_000,
+            },
+            {
+                "id": 902,
+                "ref": "refs/heads/main",
+                "key": "rust-target-build-Linux-X64-tc1-lock1-new",
+                "created_at": "2026-12-18T01:00:00Z",
+                "last_accessed_at": "2026-12-18T01:00:00Z",
+                "size_in_bytes": 10_000_000,
+            },
+        ]
         caches_file.write_text(
-            "\n".join(json.dumps(c) for c in caches) + ("\n" if caches else ""),
+            "\n".join(json.dumps(c) for c in caches) + "\n",
             encoding="utf-8",
         )
-        pr_states_file.write_text(
-            json.dumps({str(k): v for k, v in (pr_states or {}).items()}),
-            encoding="utf-8",
+        write_executable(
+            bin_dir / "gh",
+            f"""#!/bin/sh
+set -eu
+is_delete=0
+last=""
+for arg in "$@"; do
+    if [ "$arg" = "DELETE" ]; then
+        is_delete=1
+    fi
+    last="$arg"
+done
+if [ "$is_delete" = "1" ]; then
+    printf '%s\\n' "${{last##*/}}" >> "{deleted_log.as_posix()}"
+    exit 0
+fi
+cat "{caches_file.as_posix()}"
+""",
         )
-        not_found_csv = ",".join(str(i) for i in sorted(not_found_ids or set()))
-        fail_csv = ",".join(str(i) for i in sorted(fail_ids or set()))
-
-        stub_code = f"""#!{sys.executable}
-import json, os, sys
-
-args = sys.argv[1:]
-if "--method" in args and "DELETE" in args:
-    endpoint = args[-1]
-    cache_id = endpoint.rsplit("/", 1)[-1]
-    not_found = set(filter(None, "{not_found_csv}".split(",")))
-    fail_ids = set(filter(None, "{fail_csv}".split(",")))
-    with open({deleted_log.as_posix()!r}, "a", encoding="utf-8") as fh:
-        fh.write(cache_id + "\\n")
-    if cache_id in not_found:
-        sys.stderr.write("gh: Not Found (HTTP 404)\\n")
-        sys.exit(1)
-    if cache_id in fail_ids:
-        sys.stderr.write("gh: Internal Server Error (HTTP 500)\\n")
-        sys.exit(1)
-    sys.exit(0)
-elif any("/pulls/" in a for a in args):
-    endpoint = next(a for a in args if "/pulls/" in a)
-    pr_num = endpoint.rsplit("/", 1)[-1]
-    with open({pr_states_file.as_posix()!r}, "r", encoding="utf-8") as fh:
-        states = json.load(fh)
-    state = states.get(pr_num, "open")
-    if state == "404":
-        sys.stderr.write("gh: Not Found (HTTP 404)\\n")
-        sys.exit(1)
-    sys.stdout.write(state + "\\n")
-    sys.exit(0)
-else:
-    with open({caches_file.as_posix()!r}, "r", encoding="utf-8") as fh:
-        sys.stdout.write(fh.read())
-    sys.exit(0)
-"""
-        write_executable(bin_dir / "gh", stub_code)
-        if os.name == "nt":
-            gh_py = bin_dir / "gh.py"
-            gh_py.write_text(stub_code, encoding="utf-8")
-            (bin_dir / "gh.cmd").write_text(
-                f'@echo off\r\n"{sys.executable}" "%~dp0gh.py" %*\r\n',
-                encoding="utf-8",
-            )
         env = os.environ.copy()
         env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
-        return env, deleted_log
-
-    def run_script(self, env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), "--repo", "danielrwhitaker/ordinality", *args],
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--repo",
+                "danielrwhitaker/ordinality",
+                "--ref",
+                "refs/heads/main",
+                "--keep",
+                "1",
+                "--now",
+                "2026-12-18T12:00:00Z",
+            ],
             env=env,
             capture_output=True,
             text=True,
         )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("deleted 1 cache(s).", proc.stdout)
+        self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "901")
 
     def test_prunes_older_entries_per_lane_and_preserves_other_caches(self) -> None:
         caches = [

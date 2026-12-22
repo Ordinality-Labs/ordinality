@@ -1122,7 +1122,8 @@ fn log_and_who_reject_conflicting_or_missing_arguments() {
         &["log", "--ops", "--all"],
         &["log", "--ops", "--no-graph"],
         &["log", "--ops", "--grep", "fix"],
-        &["log", "--ops", "--author", "you"],
+        &["log", "--ops", "--stat"],
+        &["log", "--ops", "--name-status"],
         &["log", "--ops", "a.txt"],
         &["who", "-r", "@"],
         &["who", "-n", "5"],
@@ -1312,4 +1313,249 @@ fn log_dag_graph_all_ranges_filters_and_invalid_revsets() {
 
     // Read-only guarantee: `.sor` is completely untouched.
     assert_eq!(listing(&sor.work().join(".sor")), before);
+}
+
+#[test]
+fn log_stat_name_status_reverse_and_new_revsets_work_in_graph_and_no_graph() {
+    let mut b = Built::new("log-stat-reverse", Profile::Default, true);
+    let run1 = [0x11; 16];
+    let agent1 = b.agent(run1, b"run1");
+
+    let blob_a1 = pqvcs_kernel::chunk::store_file(
+        b.repo.store(),
+        ALG,
+        b"line1\nline2\n",
+        &pqvcs_kernel::chunk::ChunkerParams::default(),
+    )
+    .unwrap();
+    let blob_a2 = pqvcs_kernel::chunk::store_file(
+        b.repo.store(),
+        ALG,
+        b"line1\nline2-edited\nline3\n",
+        &pqvcs_kernel::chunk::ChunkerParams::default(),
+    )
+    .unwrap();
+    let blob_b1 = pqvcs_kernel::chunk::store_file(
+        b.repo.store(),
+        ALG,
+        b"branch-b\n",
+        &pqvcs_kernel::chunk::ChunkerParams::default(),
+    )
+    .unwrap();
+
+    let t_root = b.tree(&[(b"a.txt", EntryKind::File, &blob_a1)]);
+    let t_main = b.tree(&[(b"a.txt", EntryKind::File, &blob_a2)]);
+    let t_feat = b.tree(&[
+        (b"a.txt", EntryKind::File, &blob_a1),
+        (b"b.txt", EntryKind::File, &blob_b1),
+    ]);
+    let t_merge = b.tree(&[
+        (b"a.txt", EntryKind::File, &blob_a2),
+        (b"b.txt", EntryKind::File, &blob_b1),
+    ]);
+    let t_del = b.tree(&[(b"b.txt", EntryKind::File, &blob_b1)]);
+
+    let t0 = 1_796_083_200_000; // 2026-12-01T00:00:00Z
+    let r0 = b.change(ChangeId([1; 16]), None, &t_root, b"root rev", t0);
+    let m1 = b.change(
+        ChangeId([2; 16]),
+        Some(&r0),
+        &t_main,
+        b"main edit",
+        t0 + 10_000,
+    );
+    let f1 = b.change(
+        ChangeId([3; 16]),
+        Some(&r0),
+        &t_feat,
+        b"agent feat",
+        t0 + 20_000,
+    );
+    let merge_rev = b.put(&Change {
+        id: ChangeId([4; 16]),
+        parents: vec![m1.clone(), f1.clone()],
+        predecessors: vec![],
+        tree: t_merge,
+        description: b"merge feat".to_vec(),
+        time: t0 + 30_000,
+    });
+    let del_rev = b.change(
+        ChangeId([5; 16]),
+        Some(&merge_rev),
+        &t_del,
+        b"delete a",
+        t0 + 40_000,
+    );
+
+    b.record(By::You, op_type::INIT, &r0, std::slice::from_ref(&r0), None);
+    b.record(
+        By::You,
+        op_type::SNAPSHOT,
+        &m1,
+        std::slice::from_ref(&m1),
+        None,
+    );
+    b.record(
+        agent1,
+        op_type::SNAPSHOT,
+        &f1,
+        std::slice::from_ref(&f1),
+        None,
+    );
+    b.record(
+        By::You,
+        op_type::MERGE,
+        &merge_rev,
+        std::slice::from_ref(&merge_rev),
+        None,
+    );
+    let final_view = View::new(del_rev.clone(), vec![(b"main".to_vec(), m1.clone())]).unwrap();
+    b.record_view(
+        By::You,
+        op_type::SNAPSHOT,
+        &final_view,
+        std::slice::from_ref(&del_rev),
+        None,
+    );
+
+    let sor = b.finish();
+    let before = listing(&sor.work().join(".sor"));
+
+    // 1. `--name-status` in `--no-graph` mode covers root (A), linear (M, D), and merge (A b.txt).
+    let ns_no_graph = text(&ok(sor.run(["log", "--no-graph", "--name-status"])));
+    assert!(ns_no_graph.contains("  D a.txt\n"), "{ns_no_graph}");
+    assert!(ns_no_graph.contains("  A b.txt\n"), "{ns_no_graph}");
+    assert!(ns_no_graph.contains("  M a.txt\n"), "{ns_no_graph}");
+    assert!(ns_no_graph.contains("  A a.txt\n"), "{ns_no_graph}");
+
+    // 2. `--stat` in graph mode renders file statistics and summary line.
+    let stat_graph = text(&ok(sor.run(["log", "--stat"])));
+    assert!(stat_graph.contains("1 file changed"), "{stat_graph}");
+    assert!(stat_graph.contains("a.txt"), "{stat_graph}");
+    assert!(stat_graph.contains("b.txt"), "{stat_graph}");
+
+    // 3. `--reverse` prints oldest-first in both `--no-graph` and graph modes.
+    let rev_no_graph = lines(&ok(sor.run([
+        "log",
+        "--no-graph",
+        "--reverse",
+        "--name-status",
+    ])));
+    let first_rev_line = &rev_no_graph[0];
+    assert!(
+        first_rev_line.ends_with("  root rev"),
+        "expected root rev first in --reverse, got: {rev_no_graph:?}"
+    );
+    let last_commit_line = rev_no_graph
+        .iter()
+        .rev()
+        .find(|l| l.starts_with("@ "))
+        .unwrap();
+    assert!(
+        last_commit_line.ends_with("  delete a"),
+        "expected @ delete a last in --reverse, got: {rev_no_graph:?}"
+    );
+
+    let rev_graph = text(&ok(sor.run(["log", "--reverse", "--name-status"])));
+    let root_pos = rev_graph.find("root rev").unwrap();
+    let merge_pos = rev_graph.find("merge feat").unwrap();
+    let del_pos = rev_graph.find("delete a").unwrap();
+    assert!(root_pos < merge_pos && merge_pos < del_pos, "{rev_graph}");
+
+    // 4. New revset predicates work in `ord log -r`: `@-^2`, `merges()`, `agent(run1)`, `mine()`.
+    let second_parent = lines(&ok(sor.run(["log", "--no-graph", "-r", "@-^2"])));
+    assert_eq!(second_parent.len(), 2, "{second_parent:?}");
+    assert!(second_parent[0].ends_with("  agent feat"));
+    assert!(second_parent[1].ends_with("  root rev"));
+
+    let merges_only = lines(&ok(sor.run(["log", "--no-graph", "-r", "merges()"])));
+    assert_eq!(merges_only.len(), 1, "{merges_only:?}");
+    assert!(merges_only[0].ends_with("  merge feat"));
+
+    let agent_only = lines(&ok(sor.run(["log", "--no-graph", "-r", "agent(run1)"])));
+    assert_eq!(agent_only.len(), 1, "{agent_only:?}");
+    assert!(agent_only[0].ends_with("  agent feat"));
+
+    let mine_only = lines(&ok(sor.run(["log", "--no-graph", "-r", "mine()"])));
+    assert_eq!(mine_only.len(), 4, "{mine_only:?}");
+    assert!(!mine_only.iter().any(|l| l.contains("agent feat")));
+
+    // Read-only guarantee: `.sor` is completely untouched.
+    assert_eq!(listing(&sor.work().join(".sor")), before);
+}
+
+#[test]
+fn log_ops_filters_by_type_author_time_reverse_and_rejects_revision_only_flags() {
+    let mut b = Built::new("log-ops-filters", Profile::Default, true);
+    let run1 = [0x22; 16];
+    let agent1 = b.agent(run1, b"worker-1");
+    let empty = b.tree(&[]);
+
+    let r0 = b.change(ChangeId([1; 16]), None, &empty, b"init", 100);
+    let r1 = b.change(ChangeId([2; 16]), Some(&r0), &empty, b"save 1", 200);
+    let r2 = b.change(ChangeId([3; 16]), Some(&r1), &empty, b"rebase 1", 300);
+
+    b.record(By::You, op_type::INIT, &r0, std::slice::from_ref(&r0), None);
+    b.record(
+        agent1,
+        op_type::SNAPSHOT,
+        &r1,
+        std::slice::from_ref(&r1),
+        None,
+    );
+    b.record(
+        By::You,
+        op_type::REBASE,
+        &r2,
+        std::slice::from_ref(&r2),
+        None,
+    );
+
+    let sor = b.finish();
+
+    // Filter by `--op-type`.
+    let rebase_ops = lines(&ok(sor.run(["log", "--ops", "--op-type", "rebase"])));
+    assert_eq!(rebase_ops.len(), 1, "{rebase_ops:?}");
+    assert!(rebase_ops[0].contains("rebase"), "{rebase_ops:?}");
+
+    // Filter by `--author`.
+    let agent_ops = lines(&ok(sor.run(["log", "--ops", "--author", "worker-1"])));
+    assert_eq!(agent_ops.len(), 1, "{agent_ops:?}");
+    assert!(
+        agent_ops[0].contains("agent 22222222 worker-1"),
+        "{agent_ops:?}"
+    );
+
+    // `--reverse` reverses operation log order (oldest first).
+    let normal_ops = lines(&ok(sor.run(["log", "--ops"])));
+    let reversed_ops = lines(&ok(sor.run(["log", "--ops", "--reverse"])));
+    assert_eq!(normal_ops.len(), 3, "{normal_ops:?}");
+    assert_eq!(reversed_ops.len(), 3, "{reversed_ops:?}");
+    assert_eq!(normal_ops[0], reversed_ops[2]);
+    assert_eq!(normal_ops[2], reversed_ops[0]);
+
+    // `--since` and `--until` filter by operation client timestamp.
+    let all_since_past = lines(&ok(sor.run(["log", "--ops", "--since", "2000-01-01"])));
+    assert_eq!(all_since_past.len(), 3, "{all_since_past:?}");
+    let none_until_past = lines(&ok(sor.run(["log", "--ops", "--until", "2000-01-01"])));
+    assert!(none_until_past.is_empty(), "{none_until_past:?}");
+    let none_since_future = lines(&ok(sor.run(["log", "--ops", "--since", "2099-01-01"])));
+    assert!(none_since_future.is_empty(), "{none_since_future:?}");
+
+    // Revision-only flags are still rejected when `--ops` is set.
+    for bad_args in [
+        vec!["log", "--ops", "-r", "@"],
+        vec!["log", "--ops", "--all"],
+        vec!["log", "--ops", "--stat"],
+        vec!["log", "--ops", "--name-status"],
+        vec!["log", "--ops", "--no-graph"],
+        vec!["log", "--ops", "--grep", "init"],
+        vec!["log", "--ops", "a.txt"],
+    ] {
+        let out = sor.run(&bad_args);
+        assert!(
+            !out.status.success(),
+            "expected failure for {bad_args:?}, got success"
+        );
+    }
 }
