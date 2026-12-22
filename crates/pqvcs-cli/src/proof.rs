@@ -19,13 +19,13 @@ use std::rc::Rc;
 use pqvcs_kernel::crypto::{KeyId, Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
-    git_object_id, parse_commit_body, GitCommitRecord, GitId, GitObjectType, GitSyncRecord,
-    HeadState, ObjectFormat, Origin,
+    GitCommitRecord, GitId, GitObjectType, GitSyncRecord, HeadState, ObjectFormat, Origin,
 };
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::{
-    verify_warrant_device_signature, ActionRecord, AgentChangeWarrant, SignedRecord, StoredRecord,
+    op_type, verify_warrant_device_signature, ActionRecord, AgentChangeWarrant, SignedRecord,
+    StoredRecord,
 };
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -42,7 +42,11 @@ use pqvcs_wire::change_proof::{
     RefusalCode, RepositoryRecordFields, WarrantRecordFields, PCC_MAX_OBJECTS, PCC_MAX_PATHS,
 };
 
-use crate::git::{binary::Git, colocate, config, mapping, refs};
+use crate::git::{
+    binary::Git,
+    colocate, config, mapping, refs,
+    validate::{self, BridgeViolation},
+};
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
@@ -895,7 +899,14 @@ pub fn capture_git_publication(
         return Err(ProofSnapshotError::InconsistentScan);
     }
     let sync = GitSyncRecord::decode(&sync_bytes).map_err(KernelError::from)?;
-    if sync.format != git_config.object_format {
+    let mut expected_format = Some(git_config.object_format);
+    if validate::check_object_format(
+        &mut expected_format,
+        sync.format,
+        format!("git sync record {}", sync_id.render()),
+    )
+    .is_err()
+    {
         return Err(ProofSnapshotError::GitFormatMismatch);
     }
     let state = refs::read_state(git.git_dir(), &git_config, &git)?;
@@ -921,7 +932,13 @@ pub fn capture_git_publication(
         ));
     }
     if let Some(commit) = &head_commit {
-        if commit.format() != git_config.object_format {
+        if validate::check_object_format(
+            &mut expected_format,
+            commit.format(),
+            "publication head commit",
+        )
+        .is_err()
+        {
             return Err(ProofSnapshotError::GitFormatMismatch);
         }
         after_git_commit = commit.bytes().to_vec();
@@ -933,15 +950,6 @@ pub fn capture_git_publication(
                 "publication.afterGitCommit",
             ));
         };
-        if git_object_id(git_config.object_format, GitObjectType::Commit, &body) != *commit {
-            return Err(publication_refusal(
-                RefusalCode::PccPublicationMismatch,
-                "publication.afterGitCommit",
-            ));
-        }
-        let parsed =
-            parse_commit_body(git_config.object_format, &body).map_err(KernelError::from)?;
-        git_tree = parsed.tree.bytes().to_vec();
         if let HeadState::Attached(name) = &sync.head {
             if sync_refs.get(name) != Some(commit) {
                 return Err(publication_refusal(
@@ -953,42 +961,90 @@ pub fn capture_git_publication(
 
         let ordinal_id = ObjectId::from_digest(HashAlgorithm::Sha384, &input.ordinal_head)?;
         let ordinal_change = decode_change(repo.store(), &ordinal_id)?;
-        if parsed.ord_change != Some(ordinal_change.id) {
-            return Err(publication_refusal(
-                RefusalCode::PccPublicationMismatch,
-                "publication.ordinalHead",
-            ));
-        }
         let before_commit = if input.before.head.is_empty() {
             None
         } else {
             Some(GitId::new(git_config.object_format, &input.before.head)?)
         };
-        if parsed.parents.first() != before_commit.as_ref() {
-            return Err(publication_refusal(
-                RefusalCode::PccPublicationMismatch,
-                "publication.beforeGitHead",
-            ));
-        }
 
-        let mut matching_records = 0usize;
+        let mut decoded_records = Vec::with_capacity(sync.commits.len());
         for record_id in &sync.commits {
             let record_bytes = repo.store().get(record_id)?;
             if ObjectId::of_encoded(repo.config().hash, &record_bytes) != *record_id {
                 return Err(ProofSnapshotError::InconsistentScan);
             }
             let record = GitCommitRecord::decode(&record_bytes).map_err(KernelError::from)?;
+            decoded_records.push(record);
+        }
+        if validate::validate_sync_revisions(op_type::GIT_EXPORT, &sync, &decoded_records).is_err()
+        {
+            return Err(publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.mappingRecord",
+            ));
+        }
+
+        let prior_count = reread_idx.git_sync_entries().len().saturating_sub(1);
+        let prior_mapping = mapping::load_prefix(repo, &reread_idx, prior_count)?;
+        let prior_claims: HashMap<GitId, ObjectId> = prior_mapping
+            .commits()
+            .map(|(git_id, rev_id)| (git_id.clone(), rev_id.clone()))
+            .collect();
+
+        let mut matching_records = 0usize;
+        for (record_id, record) in sync.commits.iter().zip(&decoded_records) {
             if record.id == *commit {
                 matching_records = matching_records.saturating_add(1);
-                if record.body != body
-                    || record.revision != ordinal_id
-                    || record.origin != Origin::Exported
-                {
+                if record.body != body {
                     return Err(publication_refusal(
                         RefusalCode::PccPublicationMismatch,
                         "publication.mappingRecord",
                     ));
                 }
+                let validated = validate::validate_commit_record(
+                    record_id,
+                    record,
+                    &mut expected_format,
+                    Some(Origin::Exported),
+                    &ordinal_change,
+                    &prior_mapping,
+                    &prior_claims,
+                )
+                .map_err(|violation| match violation {
+                    BridgeViolation::FormatMismatch { .. } => ProofSnapshotError::GitFormatMismatch,
+                    BridgeViolation::BodyHashMismatch { .. } => publication_refusal(
+                        RefusalCode::PccPublicationMismatch,
+                        "publication.afterGitCommit",
+                    ),
+                    BridgeViolation::MissingChangeHeader { .. }
+                    | BridgeViolation::ChangeHeaderMismatch { .. } => publication_refusal(
+                        RefusalCode::PccPublicationMismatch,
+                        "publication.ordinalHead",
+                    ),
+                    _ => publication_refusal(
+                        RefusalCode::PccPublicationMismatch,
+                        "publication.mappingRecord",
+                    ),
+                })?;
+                if validated.change_header != Some(ordinal_change.id) {
+                    return Err(publication_refusal(
+                        RefusalCode::PccPublicationMismatch,
+                        "publication.ordinalHead",
+                    ));
+                }
+                if validated.parents.first() != before_commit.as_ref() {
+                    return Err(publication_refusal(
+                        RefusalCode::PccPublicationMismatch,
+                        "publication.beforeGitHead",
+                    ));
+                }
+                if record.revision != ordinal_id {
+                    return Err(publication_refusal(
+                        RefusalCode::PccPublicationMismatch,
+                        "publication.mappingRecord",
+                    ));
+                }
+                git_tree = validated.tree.bytes().to_vec();
             }
         }
         if matching_records != 1 {

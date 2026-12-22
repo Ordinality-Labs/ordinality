@@ -885,10 +885,17 @@ const DRIFT_SHARD_SEEDS: [u64; 8] = [
     0xe730_4a9c_15b2_8d63,
 ];
 
+const DRIFT_SHARD_OFFSET: usize = 2;
+
 fn drift_never_loses_a_commit_shard(shard: usize) {
     let count = u32::try_from(
-        crate::common::shard_indices(crate::common::cases(CASES), shard, DRIFT_SHARD_SEEDS.len())
-            .len(),
+        crate::common::shard_indices_with_offset(
+            crate::common::cases(CASES),
+            shard,
+            DRIFT_SHARD_SEEDS.len(),
+            DRIFT_SHARD_OFFSET,
+        )
+        .len(),
     )
     .expect("shard case count fits in u32");
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
