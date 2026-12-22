@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/docs/m9/schemas/rehearsal-inventory-v1.schema.json",
+  "title": "ord rehearse inventory --json (pqvcs/rehearsal-inventory/v1)",
+  "description": "The ordinality.cli.v1 envelope around the candidate inventory. Output only: never wire input, never stored by ord.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "command", "ok", "data"],
+  "properties": {
+    "schema": {"const": "ordinality.cli.v1"},
+    "command": {"const": "rehearse inventory"},
+    "ok": {"const": true},
+    "data": {"$ref": "#/$defs/inventory"}
+  },
+  "$defs": {
+    "inventory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "limit", "total", "truncated", "omitted", "candidates"],
+      "properties": {
+        "schema": {"const": "pqvcs/rehearsal-inventory/v1"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 1024},
+        "total": {"type": "integer", "minimum": 0},
+        "truncated": {"type": "boolean"},
+        "omitted": {"type": "integer", "minimum": 0},
+        "candidates": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {"$ref": "#/$defs/candidate"}
+        }
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "name", "head", "base", "state", "reason", "next_step"],
+      "properties": {
+        "source": {"enum": ["explicit", "ord-branch", "git-ref", "github-pr"]},
+        "name": {"type": "string", "minLength": 1},
+        "head": {"type": ["string", "null"]},
+        "base": {"type": ["string", "null"]},
+        "state": {
+          "enum": [
+            "available",
+            "missing-objects",
+            "shallow",
+            "format-mismatch",
+            "unsupported",
+            "unreadable",
+            "unknown"
+          ]
+        },
+        "reason": {"type": ["string", "null"]},
+        "next_step": {"type": ["string", "null"]}
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "state": {"const": "available"},
+            "head": {"type": "string"},
+            "reason": {"type": "null"}
+          }
+        },
+        {
+          "properties": {
+            "state": {"not": {"const": "available"}},
+            "reason": {"type": "string"}
+          }
+        }
+      ]
+    }
+  }
+}

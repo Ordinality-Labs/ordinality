@@ -168,7 +168,7 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
         return Err(CliError::PathNotFound(join_names(names)));
     };
     if kind == EntryKind::Conflict {
-        return Err(CliError::PathConflicted(join_names(&names)));
+        return Err(CliError::PathConflicted(join_names(names)));
     }
     if !matches!(kind, EntryKind::File | EntryKind::Executable) {
         return Err(KernelError::InvalidParams("path is not a regular file").into());
@@ -176,7 +176,7 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
 
     let target_bytes = read_file(repo.store(), &target_blob_id)?;
     if is_binary_content(&target_bytes) {
-        return Err(CliError::BinaryFile(join_names(&names)));
+        return Err(CliError::BinaryFile(join_names(names)));
     }
     let target_lines = split_lines(&target_bytes);
     let total_lines = target_lines.len();
@@ -661,9 +661,9 @@ fn blame_dag<S: ObjectStore>(
 /// Resolves the nearest ancestor revisions where `names` is a regular or
 /// executable file, bridging transparently through `EntryKind::Conflict`
 /// ancestors while deduplicating parent edges.
-fn resolve_file_parents(
+fn resolve_file_parents<S: ObjectStore>(
     repo: &Repo,
-    listing: &Listing<'_>,
+    listing: &Listing<'_, S>,
     child_rev: &ObjectId,
     direct_parents: &[ObjectId],
     names: &[Vec<u8>],

@@ -1994,6 +1994,185 @@ fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_
     assert_eq!(current_tree(&f), to_v3);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_syncfs_batches_writes_and_dirty_dirs_into_two_barriers() {
+    let mut f = setup();
+    let mut map = current_flat(&f);
+    // 80 same-depth files across 4 subdirectories (> WRITE_BATCH_SIZE = 64)
+    // should stage in a single byte-bounded wave and require only 2 syncfs
+    // calls: one pre-rename barrier and one dirty-directory barrier.
+    let mut paths = Vec::new();
+    for d in 0..4 {
+        for i in 0..20 {
+            let p = format!("d{d}/file{i:02}.txt");
+            map = with(map, &p, Some(file(&f, format!("payload-{p}").as_bytes())));
+            paths.push(p);
+        }
+    }
+    let to = tree_of(&f, &map);
+    let from = record_restore(&mut f, &to);
+
+    super::sync::syncfs_hook::reset();
+    checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
+    let calls = super::sync::syncfs_hook::take_count();
+    assert_eq!(
+        calls, 2,
+        "expected exactly 2 syncfs barriers (pre-rename + dirty dirs), got {calls}"
+    );
+    assert_no_temp_files(&root(&f));
+    for p in &paths {
+        assert_eq!(read(&f, p).unwrap(), format!("payload-{p}").as_bytes());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_syncfs_error_cleans_up_uncommitted_temp_files() {
+    let mut f = setup();
+    let paths = ["d1/a.txt", "d1/b.txt", "d2/c.txt", "d2/d.txt"];
+    for p in paths {
+        write(&f, p, b"v1");
+    }
+    assert!(snap(&mut f));
+
+    let mut map = current_flat(&f);
+    for p in paths {
+        map = with(map, p, Some(file(&f, format!("v2-{p}").as_bytes())));
+    }
+    let to = tree_of(&f, &map);
+    let from = record_restore(&mut f, &to);
+
+    super::sync::syncfs_hook::fail_on_call(0);
+    let err = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap_err();
+    assert_eq!(super::sync::syncfs_hook::take_count(), 1);
+    assert!(
+        matches!(err, CliError::Io { .. }),
+        "unexpected error: {err:?}"
+    );
+    assert_no_temp_files(&root(&f));
+    for p in paths {
+        assert_eq!(read(&f, p).unwrap(), b"v1");
+    }
+
+    // Resuming after the transient syncfs error completes the checkout.
+    let report = resume_report(&f.repo, &mut f.idx, &f.device)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.written.len(), paths.len());
+    assert_no_temp_files(&root(&f));
+    for p in paths {
+        assert_eq!(read(&f, p).unwrap(), format!("v2-{p}").as_bytes());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_syncfs_enosys_and_eperm_fall_back_to_sync_all() {
+    for errno in [
+        rustix::io::Errno::NOSYS.raw_os_error(),
+        rustix::io::Errno::PERM.raw_os_error(),
+    ] {
+        let mut f = setup();
+        let mut map = current_flat(&f);
+        let mut paths = Vec::new();
+        // Include depth-1 files (> WRITE_BATCH_SIZE) and depth-2 files so
+        // fallback covers the in-progress wave, subsequent depth batches,
+        // and flush_dirty_dirs() without re-invoking syncfs.
+        for i in 0..70 {
+            let p = format!("top{i:02}.txt");
+            map = with(map, &p, Some(file(&f, format!("v1-{p}").as_bytes())));
+            paths.push(p);
+        }
+        for d in 0..3 {
+            let p = format!("sub{d}/nested.txt");
+            map = with(map, &p, Some(file(&f, format!("v1-{p}").as_bytes())));
+            paths.push(p);
+        }
+        let to = tree_of(&f, &map);
+        let from = record_restore(&mut f, &to);
+
+        super::sync::syncfs_hook::fail_on_call_errno(0, errno);
+        checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
+        assert_eq!(
+            super::sync::syncfs_hook::take_count(),
+            1,
+            "syncfs should be disabled for the rest of the checkout after errno {errno}"
+        );
+        assert_no_temp_files(&root(&f));
+        for p in &paths {
+            assert_eq!(read(&f, p).unwrap(), format!("v1-{p}").as_bytes());
+        }
+
+        // Also test fallback when the first syncfs call happens in flush_dirty_dirs()
+        // during a removals-only checkout.
+        let empty_to = tree_of(&f, &BTreeMap::new());
+        let from_rm = record_restore(&mut f, &empty_to);
+        super::sync::syncfs_hook::fail_on_call_errno(0, errno);
+        checkout(&f.repo, &mut f.idx, &f.device, &from_rm, &empty_to).unwrap();
+        assert_eq!(super::sync::syncfs_hook::take_count(), 1);
+        assert_no_temp_files(&root(&f));
+        for p in &paths {
+            assert!(!root(&f).join(p).exists(), "{p} should have been removed");
+        }
+    }
+}
+
+#[test]
+fn sync_pool_reuses_workers_and_reports_first_error() {
+    let f = setup();
+    let r = root(&f);
+    let mut pool = SyncPool::new();
+    assert_eq!(pool.workers.len(), 0);
+
+    // Single-item batch runs inline without spawning workers.
+    let p0 = r.join("single.txt");
+    let f0 = File::create_new(&p0).unwrap();
+    pool.sync_files(vec![(0, p0.clone(), f0)]).unwrap();
+    assert_eq!(pool.workers.len(), 0);
+
+    // Small multi-item batch spawns only as many workers as needed.
+    let mut small = Vec::new();
+    for i in 0..4 {
+        let p = r.join(format!("small-{i}.txt"));
+        small.push((i, p.clone(), File::create_new(&p).unwrap()));
+    }
+    pool.sync_files(small).unwrap();
+    assert_eq!(pool.workers.len(), 4);
+
+    // Larger batch grows up to SYNC_WORKERS and subsequent batches reuse them.
+    let mut large1 = Vec::new();
+    for i in 0..(SYNC_WORKERS + 8) {
+        let p = r.join(format!("large1-{i}.txt"));
+        large1.push((i, p.clone(), File::create_new(&p).unwrap()));
+    }
+    pool.sync_files(large1).unwrap();
+    assert_eq!(pool.workers.len(), SYNC_WORKERS);
+
+    let mut large2 = Vec::new();
+    for i in 0..(SYNC_WORKERS + 8) {
+        let p = r.join(format!("large2-{i}.txt"));
+        large2.push((i, p.clone(), File::create_new(&p).unwrap()));
+    }
+    pool.sync_files(large2).unwrap();
+    assert_eq!(pool.workers.len(), SYNC_WORKERS);
+
+    // On Unix, flushing multiple nonexistent directories fails deterministically
+    // with the lowest-index failing path.
+    #[cfg(unix)]
+    {
+        let first_bad = r.join("missing-dir-1");
+        let second_bad = r.join("missing-dir-2");
+        let err = pool
+            .flush_dirs(vec![r.clone(), first_bad.clone(), second_bad])
+            .unwrap_err();
+        assert!(
+            matches!(err, CliError::Io { ref path, .. } if path == &first_bad),
+            "expected deterministic error on {first_bad:?}, got {err:?}"
+        );
+    }
+}
+
 #[test]
 fn resume_replaces_case_renamed_parent_file_with_directory() {
     // Unchanged blocker: recovery removes `CONFIG` and writes
@@ -2243,7 +2422,7 @@ fn stage_link_fallback_queues_pending_sync_and_commits_in_batch() {
     .unwrap();
     ctx.force_link_fallback = true;
 
-    // `stage_write` returns `pending_sync: Some(file)` instead of syncing
+    // `stage_write` returns `PendingSync::File(_)` instead of syncing
     // synchronously inside `stage_link`.
     let mut prepared = ctx.stage_write(b"link_a", &sym_a).unwrap();
     match &prepared {
@@ -2260,7 +2439,7 @@ fn stage_link_fallback_queues_pending_sync_and_commits_in_batch() {
             assert!(!dir_link);
             assert_eq!(target, &sym_a.target);
             assert!(
-                pending_sync.is_some(),
+                matches!(pending_sync, PendingSync::File(_)),
                 "fallback link should queue its file handle in pending_sync"
             );
         }
@@ -2269,7 +2448,7 @@ fn stage_link_fallback_queues_pending_sync_and_commits_in_batch() {
     prepared.cleanup();
     assert_no_temp_files(&wc_root);
 
-    // `write_batch` syncs and commits fallback links alongside the batch.
+    // `write_same_depth` syncs and commits fallback links alongside the batch.
     let batch = vec![
         (b"link_a".to_vec(), sym_a.clone()),
         (b"link_b".to_vec(), sym_b.clone()),
@@ -2278,7 +2457,7 @@ fn stage_link_fallback_queues_pending_sync_and_commits_in_batch() {
         (b"link_a".to_vec(), Action::Proceed),
         (b"link_b".to_vec(), Action::Proceed),
     ]);
-    ctx.write_batch(&batch, &actions).unwrap();
+    ctx.write_same_depth(&batch, &actions).unwrap();
 
     assert!(matches!(
         ctx.next.records.get(b"link_a".as_slice()).map(|r| &r.state),
