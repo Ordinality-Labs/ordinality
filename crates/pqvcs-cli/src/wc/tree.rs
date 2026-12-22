@@ -616,6 +616,27 @@ impl<'a> TreeCache<'a> {
         self.diff_trees_at(&old, &new, b"", 0, EmptyDirs::Keep, &budget, emit)
     }
 
+    /// Inserts every leaf path present in `root` into `out`.
+    pub(crate) fn collect_paths_into(
+        &mut self,
+        root: &ObjectId,
+        out: &mut BTreeSet<Vec<u8>>,
+    ) -> Result<(), CliError> {
+        let tree = self.load(root)?;
+        let budget = TreeBudget::default();
+        self.collect_tree_leaves(
+            &tree,
+            b"",
+            0,
+            true,
+            EmptyDirs::Keep,
+            &budget,
+            &mut |path, _| {
+                out.insert(path);
+            },
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn collect_tree_leaves<F>(
         &mut self,
