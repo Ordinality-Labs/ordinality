@@ -402,7 +402,6 @@ class CiScopeTest(unittest.TestCase):
         for path, expected_check_rust in (
             ("scripts/prune-gha-target-caches.py", "false"),
             ("scripts/prune-target-cache.py", "true"),
-            ("scripts/restore-git-mtime.py", "false"),
         ):
             with self.subTest(cache_or_mtime_script=path):
                 self.assertEqual(
@@ -434,12 +433,12 @@ class CiScopeTest(unittest.TestCase):
 
         self.assertEqual(
             self.run_classify_stdin(
-                "scripts/restore-git-mtime.py\nREADME.md\n", mode="check"
+                "scripts/prune-target-cache.py\nREADME.md\n", mode="check"
             ),
             {
-                "rust": "false",
-                "linux_rust": "false",
-                "windows_rust": "false",
+                "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
                 "deps": "false",
                 "actions": "false",
                 "action_pins": "false",
@@ -786,7 +785,6 @@ class CiScopeTest(unittest.TestCase):
             ("scripts/install-hooks.sh", "false", "false", "false"),
             ("scripts/privacy-guard.py", "false", "false", "true"),
             ("scripts/prune-gha-target-caches.py", "false", "false", "true"),
-            ("scripts/restore-git-mtime.py", "false", "false", "true"),
             ("scripts/update-third-party-notice.py", "false", "false", "false"),
         )
         for path, expected_deps, expected_pins, expected_automation in excluded_cases:
@@ -1109,7 +1107,7 @@ class CiScopeTest(unittest.TestCase):
             path.stem for path in automation_dir.glob("test_*.py") if path.is_file()
         )
         self.assertEqual(discovered, expected_discovered)
-        self.assertGreaterEqual(len(discovered), 16)
+        self.assertGreaterEqual(len(discovered), 15)
 
         targeted_cases = (
             (
@@ -1137,7 +1135,6 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/privacy-guard.py"], ["test_githooks", "test_privacy_guard"]),
             (["scripts/prune-target-cache.py"], ["test_prune_target_cache"]),
             (["scripts/prune-gha-target-caches.py"], ["test_prune_gha_target_caches"]),
-            (["scripts/restore-git-mtime.py"], ["test_restore_git_mtime"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary"]),
             (["scripts/automation/pr_brief.py"], ["test_preflight"]),
             (["scripts/automation/review_check.py"], ["test_preflight"]),
