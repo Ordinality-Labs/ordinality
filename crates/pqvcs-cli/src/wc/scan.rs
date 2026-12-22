@@ -2,14 +2,16 @@
 //! 10.6, 10.9; design.md, "CLI: snapshot").
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, Metadata};
 use std::io;
+use std::ops::Bound;
 use std::path::Path;
 
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{check_entry_name, Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
@@ -24,15 +26,12 @@ use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
 use crate::wc::file_kind;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
-use crate::wc::portable::{is_hfs_repository_alias, portability_warnings};
+use crate::wc::portable::{fold_key, is_hfs_repository_alias, portability_warnings};
 use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
 use crate::wc::tree::{build_tree, flatten, join, validate, EmptyDirs};
 
 mod helpers;
-use helpers::{
-    ancestors, keys_under, list_dir, nested_repository, os_bytes, resolve_include_path, shown_path,
-    store_blob, under,
-};
+use helpers::{list_dir, nested_repository};
 pub use helpers::{SnapshotReport, Warning};
 
 /// Reads the working copy and records a snapshot Operation if it changed
@@ -459,6 +458,9 @@ fn scan_revision_with_store_and_preserved(
     })
 }
 
+#[path = "scan_paths.rs"]
+mod paths;
+use paths::*;
 /// What reading a file gave.
 enum Read {
     /// Stored, with the number of bytes read.
