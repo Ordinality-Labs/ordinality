@@ -55,6 +55,14 @@ pub(crate) fn ref_for_tag(tag: &[u8]) -> Vec<u8> {
     [b"refs/tags/", tag].concat()
 }
 
+/// The short remote-tracking name `<remote>/<branch>` for a Git remote ref
+/// (`refs/remotes/<remote>/<branch>`), or `None` otherwise.
+pub(crate) fn remote_branch_for_ref(name: &[u8]) -> Option<Vec<u8>> {
+    pqvcs_kernel::git::is_remote_tracking_ref_name(name)
+        .then(|| name.strip_prefix(b"refs/remotes/").map(<[u8]>::to_vec))
+        .flatten()
+}
+
 /// The original branch part of a Managed_Ref: the head branch, or the branch
 /// a parked ref belongs to. `HEAD` is handled by the caller because it is not
 /// a key in the ref map.
