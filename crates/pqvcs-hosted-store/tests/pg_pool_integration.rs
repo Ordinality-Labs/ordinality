@@ -28,9 +28,9 @@ use pqvcs_hosted_store::transaction::{
 use pqvcs_hosted_store::{
     HostedStateStore, PendingResolution, PgHostedStore, StoreConfig, MAX_OUTBOX_ITEMS,
 };
-use pqvcs_server_core::error::{BackendErrorKind, StorageFailure};
-use pqvcs_server_core::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
-use pqvcs_server_core::storage::{FenceToken, StoragePath};
+use pqvcs_server_error::{BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
+use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 
 fn sha384(bytes: &[u8]) -> [u8; 48] {
     let hash = digest::digest(&digest::SHA384, bytes);
