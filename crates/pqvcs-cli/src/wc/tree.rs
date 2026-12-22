@@ -371,7 +371,7 @@ pub(crate) struct TreeDiffEntry {
     pub(crate) new: Option<Entry>,
 }
 
-enum EntryClass {
+pub(crate) enum EntryClass {
     ExpandedDir(Rc<Tree>),
     Leaf,
 }
@@ -411,6 +411,16 @@ impl<'a> TreeCache<'a> {
         }
     }
 
+    /// Returns the underlying object store backing this cache.
+    pub(crate) fn store(&self) -> &'a dyn ObjectStore {
+        self.store
+    }
+
+    /// Caches a newly constructed [`Tree`] object under its [`ObjectId`].
+    pub(crate) fn insert(&mut self, id: ObjectId, tree: Rc<Tree>) {
+        self.trees.insert(id, Some(tree));
+    }
+
     /// Loads and caches a required [`Tree`] object, returning a decode error if
     /// the object is not a valid canonical tree.
     pub(crate) fn load(&mut self, id: &ObjectId) -> Result<Rc<Tree>, CliError> {
@@ -442,7 +452,7 @@ impl<'a> TreeCache<'a> {
         }
     }
 
-    fn classify_entry(&mut self, entry: &TreeEntry) -> Result<EntryClass, CliError> {
+    pub(crate) fn classify_entry(&mut self, entry: &TreeEntry) -> Result<EntryClass, CliError> {
         if entry.kind != EntryKind::Directory {
             return Ok(EntryClass::Leaf);
         }
