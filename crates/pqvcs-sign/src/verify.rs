@@ -11,12 +11,12 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use pqvcs_kernel::artifact::{
-    read_signature_file, verify_artifact, ArtifactDigest, Claims, SignatureFile, VerifiedArtifact,
-    VerifyOptions,
+    read_signature_file, verify_artifact, ArtifactDigest, ArtifactVerifier, ArtifactVerifyScratch,
+    Claims, SignatureFile, VerifiedArtifact, VerifyOptions,
 };
 use pqvcs_kernel::crypto::{KeyId, Profile};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::ArtifactError;
+use pqvcs_kernel::{ArtifactError, SigError};
 
 use crate::display::{escape, utc_time};
 use crate::error::ToolError;
@@ -30,6 +30,8 @@ use crate::sign::{name_bytes, SIGNATURE_SUFFIX};
 const MAX_KEY_FILE_LEN: usize = 64 * 1024;
 /// Read cap for `--key-file`: one byte over [`MAX_KEY_FILE_LEN`].
 const KEY_FILE_READ_CAP: u64 = 65_537;
+/// Minimum number of files in a batch before spawning scoped worker threads.
+const PARALLEL_BATCH_THRESHOLD: usize = 4;
 
 /// Flags for `pqvcs-sign verify`.
 #[derive(Debug, Args)]
@@ -236,12 +238,10 @@ fn resolve_sig_path(input: &Path, args: &VerifyArgs) -> Result<PathBuf, ToolErro
     Ok(PathBuf::from(p))
 }
 
+type FileVerifyOutcome = Result<(PathBuf, VerifiedArtifact), ToolError>;
+
 /// Verifies a single file against `pins` and `args`.
-fn verify_one(
-    input: &Path,
-    pins: &[KeyId],
-    args: &VerifyArgs,
-) -> Result<(PathBuf, VerifiedArtifact), ToolError> {
+fn verify_one(input: &Path, pins: &[KeyId], args: &VerifyArgs) -> FileVerifyOutcome {
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
     let file = open_regular_file(input)?;
@@ -264,6 +264,120 @@ fn verify_one(
         other => other.into(),
     })?;
     Ok((sig_path, v))
+}
+
+/// Verifies a single file using a shared [`ArtifactVerifier`] and per-worker
+/// [`ArtifactVerifyScratch`].
+fn verify_one_with(
+    input: &Path,
+    pins: &[KeyId],
+    args: &VerifyArgs,
+    verifier: &ArtifactVerifier,
+    scratch: &mut ArtifactVerifyScratch,
+) -> FileVerifyOutcome {
+    let sig_path = resolve_sig_path(input, args)?;
+    let sig = read_sig(&sig_path)?;
+    let file = open_regular_file(input)?;
+    let expected_name = match &args.name {
+        Some(n) => n.as_bytes().to_vec(),
+        None => input.file_name().map(name_bytes).unwrap_or_default(),
+    };
+    let opts = VerifyOptions {
+        pins,
+        profile: args.profile.map(Profile::from),
+        digest_pin: args.digest.as_ref(),
+        expected_name: &expected_name,
+        expected_repo: args.repo.as_deref().map(str::as_bytes),
+        expected_revision: args.revision.as_deref().map(str::as_bytes),
+        expected_tag: args.tag.as_deref().map(str::as_bytes),
+        expected_run: args.run.as_deref().map(str::as_bytes),
+    };
+    let v = verifier
+        .verify_with_scratch(scratch, &sig, &mut BufReader::new(file), &opts)
+        .map_err(|e| match e {
+            ArtifactError::Io(source) => io_error(input, source),
+            other => other.into(),
+        })?;
+    Ok((sig_path, v))
+}
+
+/// Selects the worker count for multi-file batch verification, falling back to
+/// inline sequential execution for small batches or single-core hosts.
+fn batch_worker_count(file_count: usize) -> usize {
+    if file_count < PARALLEL_BATCH_THRESHOLD {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(file_count)
+}
+
+fn verify_batch_chunk(
+    verifier: &ArtifactVerifier,
+    files: &[PathBuf],
+    pins: &[KeyId],
+    args: &VerifyArgs,
+    out: &mut [Option<FileVerifyOutcome>],
+) {
+    let mut scratch = match ArtifactVerifyScratch::new() {
+        Ok(s) => s,
+        Err(e) => {
+            for slot in out {
+                *slot = Some(Err(ToolError::Verify(ArtifactError::BadSignature(
+                    e.clone(),
+                ))));
+            }
+            return;
+        }
+    };
+    for (input, slot) in files.iter().zip(out.iter_mut()) {
+        *slot = Some(verify_one_with(input, pins, args, verifier, &mut scratch));
+    }
+}
+
+/// Verifies `files` using `workers` threads (inline when `workers <= 1`),
+/// returning per-file outcomes in exact input argument order without writing
+/// to stdout or stderr from worker threads.
+fn verify_batch_with_workers(
+    files: &[PathBuf],
+    pins: &[KeyId],
+    args: &VerifyArgs,
+    workers: usize,
+) -> Vec<FileVerifyOutcome> {
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let verifier = ArtifactVerifier::new();
+    let mut slots: Vec<Option<FileVerifyOutcome>> =
+        std::iter::repeat_with(|| None).take(files.len()).collect();
+    let workers = workers.max(1).min(files.len());
+    if workers <= 1 {
+        verify_batch_chunk(&verifier, files, pins, args, &mut slots);
+    } else {
+        let chunk_size = files.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            let mut in_chunks = files.chunks(chunk_size);
+            let mut out_chunks = slots.chunks_mut(chunk_size);
+            let last_in = in_chunks.next_back();
+            let last_out = out_chunks.next_back();
+            for (in_chunk, out_chunk) in in_chunks.zip(out_chunks) {
+                let verifier = &verifier;
+                scope.spawn(move || verify_batch_chunk(verifier, in_chunk, pins, args, out_chunk));
+            }
+            if let (Some(in_chunk), Some(out_chunk)) = (last_in, last_out) {
+                verify_batch_chunk(&verifier, in_chunk, pins, args, out_chunk);
+            }
+        });
+    }
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.unwrap_or(Err(ToolError::Verify(ArtifactError::BadSignature(
+                SigError::Malformed,
+            ))))
+        })
+        .collect()
 }
 
 /// Builds the JSON object for a single verified file.
@@ -358,13 +472,20 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
         };
     }
 
+    let outcomes = verify_batch_with_workers(
+        &args.files,
+        &pins,
+        args,
+        batch_worker_count(args.files.len()),
+    );
+
     let mut out = BatchOut::default();
     let mut verified_paths: Vec<PathBuf> = Vec::new();
     let mut failed: Vec<(PathBuf, ToolError)> = Vec::new();
     let mut json_files: Vec<Json> = Vec::new();
 
-    for input in &args.files {
-        match verify_one(input, &pins, args) {
+    for (input, outcome) in args.files.iter().zip(outcomes) {
+        match outcome {
             Ok((sig_path, v)) => {
                 verified_paths.push(input.clone());
                 match mode {
@@ -613,6 +734,117 @@ mod tests {
         assert_eq!(err.stable_kind(), "sig_dir_error");
         assert!(err.is_verify_setup_error());
         assert!(err.to_string().contains("not a directory"), "{err}");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn backend_batch_verify_single_and_multi_worker_match_for_mixed_inputs() {
+        use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
+        use pqvcs_kernel::crypto::{KeyPair, Profile};
+        use pqvcs_kernel::hash::HashAlgorithm;
+
+        let dir =
+            std::env::temp_dir().join(format!("pqvcs-sign-batch-order-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let key = KeyPair::generate(Profile::Default).unwrap();
+        let strict_key = KeyPair::generate(Profile::Strict).unwrap();
+        let unpinned_key = KeyPair::generate(Profile::Default).unwrap();
+        let pins = vec![key.key_id(), strict_key.key_id()];
+
+        let mut files = Vec::new();
+        for i in 0..12usize {
+            let name = format!("item-{i:02}.bin");
+            let path = dir.join(&name);
+            let data = vec![u8::try_from(i).unwrap(); 2048 + i * 31];
+            fs::write(&path, &data).unwrap();
+            let (digest, length) =
+                ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
+            let sig_path = dir.join(format!("{name}.pqsig"));
+            match i {
+                // Missing signature file
+                2 => {}
+                // Malformed signature file
+                5 => {
+                    fs::write(&sig_path, b"not a valid pqsig").unwrap();
+                }
+                // Unpinned signer key
+                8 => {
+                    let sig = SignatureFile::sign(
+                        &unpinned_key,
+                        digest,
+                        length,
+                        Claims::new(100).with_name(name.as_bytes()),
+                    )
+                    .unwrap()
+                    .encode()
+                    .unwrap();
+                    fs::write(&sig_path, sig).unwrap();
+                }
+                // Tampered artifact bytes (digest mismatch)
+                10 => {
+                    let sig = SignatureFile::sign(
+                        &key,
+                        digest,
+                        length,
+                        Claims::new(100).with_name(name.as_bytes()),
+                    )
+                    .unwrap()
+                    .encode()
+                    .unwrap();
+                    fs::write(&sig_path, sig).unwrap();
+                    let mut bad = data;
+                    bad[0] ^= 0xff;
+                    fs::write(&path, bad).unwrap();
+                }
+                // Valid composite or strict artifact
+                _ => {
+                    let signer = if i % 2 == 0 { &key } else { &strict_key };
+                    let sig = SignatureFile::sign(
+                        signer,
+                        digest,
+                        length,
+                        Claims::new(100 + u64::try_from(i).unwrap()).with_name(name.as_bytes()),
+                    )
+                    .unwrap()
+                    .encode()
+                    .unwrap();
+                    fs::write(&sig_path, sig).unwrap();
+                }
+            }
+            files.push(path);
+        }
+
+        let args = VerifyArgs {
+            files: files.clone(),
+            keys: pins.clone(),
+            key_files: Vec::new(),
+            sig: None,
+            sig_dir: None,
+            digest: None,
+            profile: None,
+            name: None,
+            repo: None,
+            revision: None,
+            tag: None,
+            run: None,
+        };
+
+        let seq = verify_batch_with_workers(&files, &pins, &args, 1);
+        let par = verify_batch_with_workers(&files, &pins, &args, 4);
+        assert_eq!(seq.len(), par.len());
+        for (idx, (a, b)) in seq.into_iter().zip(par).enumerate() {
+            match (a, b) {
+                (Ok(va), Ok(vb)) => assert_eq!(va, vb, "mismatch at index {idx}"),
+                (Err(ea), Err(eb)) => {
+                    assert_eq!(ea.stable_kind(), eb.stable_kind(), "kind mismatch at {idx}");
+                    assert_eq!(ea.to_string(), eb.to_string(), "msg mismatch at {idx}");
+                }
+                (a, b) => panic!("outcome mismatch at index {idx}: {a:?} vs {b:?}"),
+            }
+        }
 
         fs::remove_dir_all(&dir).unwrap();
     }
