@@ -8,12 +8,12 @@ use pqvcs_hosted_store::recovery::{
     RestoreAccessControl, SafetyFloorAuthenticator, SafetyFloors, SealedJournalEntry,
     SealedSnapshot, SignedSafetyFloors, WrappedRecoveryKey,
 };
-use pqvcs_server_core::change_proof::sha384;
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_incident::{
+use pqvcs_server_error::StorageFailure;
+use pqvcs_server_ops::hosted_incident::{
     ChecklistItemStatus, EvidenceState, ForwardRecoveryFacts, IncidentRole, RecoveryApproval,
     RecoveryChecklistItem, RecoveryChecklistStep, RolloutControlFacts,
 };
+use pqvcs_server_proofs::change_proof::sha384;
 
 #[allow(dead_code)]
 pub(crate) struct TestKeys {

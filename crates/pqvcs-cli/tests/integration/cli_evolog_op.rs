@@ -17,7 +17,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use crate::common::Sor;
+use crate::common::OrdHarness;
 
 fn stdout(out: &std::process::Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
@@ -59,7 +59,7 @@ fn collect_object_files(root: &Path) -> BTreeSet<PathBuf> {
     out
 }
 
-fn inspect_ops(sor: &Sor) -> Vec<pqvcs_cli::ops::IndexedOp> {
+fn inspect_ops(sor: &OrdHarness) -> Vec<pqvcs_cli::ops::IndexedOp> {
     let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     idx.ops().to_vec()
@@ -67,7 +67,7 @@ fn inspect_ops(sor: &Sor) -> Vec<pqvcs_cli::ops::IndexedOp> {
 
 #[test]
 fn evolog_traces_rewrites_across_save_restore_and_rebase_with_stat_and_json() {
-    let sor = Sor::new("evolog-rewrites");
+    let sor = OrdHarness::new("evolog-rewrites");
     ok(sor.run(["init", "--no-git"]), "init");
 
     // Step 1: initial edit and save (creates saved revision + new working copy).
@@ -189,7 +189,7 @@ fn evolog_traces_rewrites_across_save_restore_and_rebase_with_stat_and_json() {
 
 #[test]
 fn evolog_handles_predecessor_cycles_without_looping_or_panicking() {
-    let sor = Sor::new("evolog-cycle");
+    let sor = OrdHarness::new("evolog-cycle");
     let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
     let key_dir = sor.key_dir();
@@ -303,7 +303,7 @@ fn evolog_handles_predecessor_cycles_without_looping_or_panicking() {
 
 #[test]
 fn op_log_matches_log_ops_and_supports_json() {
-    let sor = Sor::new("op-log-compat");
+    let sor = OrdHarness::new("op-log-compat");
     ok(sor.run(["init", "--no-git"]), "init");
     fs::write(sor.work().join("file.txt"), b"one\n").unwrap();
     ok(sor.run(["save", "-m", "first"]), "save");
@@ -331,7 +331,7 @@ fn op_log_matches_log_ops_and_supports_json() {
 
 #[test]
 fn op_show_and_op_diff_inspect_init_branches_undone_and_stats() {
-    let sor = Sor::new("op-show-diff");
+    let sor = OrdHarness::new("op-show-diff");
     let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
     let key_dir = sor.key_dir();
@@ -599,7 +599,7 @@ fn op_show_and_op_diff_inspect_init_branches_undone_and_stats() {
 
 #[test]
 fn evolog_and_op_commands_are_strictly_read_only() {
-    let sor = Sor::new("evolog-op-readonly");
+    let sor = OrdHarness::new("evolog-op-readonly");
     ok(sor.run(["init", "--no-git"]), "init");
     fs::write(sor.work().join("tracked.txt"), b"v1\n").unwrap();
     ok(sor.run(["save", "-m", "v1"]), "save");
@@ -639,7 +639,7 @@ fn evolog_and_op_commands_are_strictly_read_only() {
 
 #[test]
 fn op_errors_and_json_error_envelopes_are_consistent() {
-    let sor = Sor::new("op-errors");
+    let sor = OrdHarness::new("op-errors");
     ok(sor.run(["init", "--no-git"]), "init");
 
     // Unknown op in text mode.
@@ -689,7 +689,7 @@ fn op_errors_and_json_error_envelopes_are_consistent() {
     );
 
     // Outside a repository: op log --json emits error envelope.
-    let no_repo = Sor::new("op-log-no-repo");
+    let no_repo = OrdHarness::new("op-log-no-repo");
     let no_repo_out = no_repo.run(["op", "log", "--json"]);
     assert_eq!(no_repo_out.status.code(), Some(1));
     assert!(no_repo_out.stdout.is_empty());
@@ -704,7 +704,7 @@ fn op_errors_and_json_error_envelopes_are_consistent() {
 
 #[test]
 fn op_show_and_op_diff_refuse_ambiguous_op_id_prefixes() {
-    let sor = Sor::new("op-ambiguous");
+    let sor = OrdHarness::new("op-ambiguous");
     ok(sor.run(["init", "--no-git"]), "init");
     fs::write(sor.work().join("a.txt"), b"one\n").unwrap();
     ok(sor.run(["save", "-m", "one"]), "save");
