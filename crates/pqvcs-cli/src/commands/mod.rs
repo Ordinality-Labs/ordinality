@@ -60,6 +60,7 @@ use crate::git::sync::ExportSummary;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
+use crate::term::Presentation;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
 use crate::wc::state::WcState;
@@ -83,6 +84,7 @@ pub struct RunContext {
     repo_dir: PathBuf,
     external_dir: PathBuf,
     child_dir: Option<PathBuf>,
+    presentation: Presentation,
 }
 
 impl RunContext {
@@ -136,6 +138,7 @@ impl RunContext {
                 repo_dir: effective.clone(),
                 external_dir: effective.clone(),
                 child_dir: Some(effective),
+                presentation: Presentation::plain(),
             });
         }
         if let Some(repo_path) = repository {
@@ -153,12 +156,14 @@ impl RunContext {
                 repo_dir,
                 external_dir: caller_abs,
                 child_dir: None,
+                presentation: Presentation::plain(),
             });
         }
         Ok(Self {
             repo_dir: caller_abs.clone(),
             external_dir: caller_abs,
             child_dir: None,
+            presentation: Presentation::plain(),
         })
     }
 
@@ -191,6 +196,17 @@ impl RunContext {
         } else {
             self.external_dir.join(path)
         }
+    }
+
+    /// Attaches resolved terminal presentation settings to this run context.
+    pub const fn with_presentation(mut self, presentation: Presentation) -> Self {
+        self.presentation = presentation;
+        self
+    }
+
+    /// Resolved terminal presentation settings (color, pager, and timestamp format).
+    pub const fn presentation(&self) -> Presentation {
+        self.presentation
     }
 }
 
