@@ -2,7 +2,8 @@
 """Verify or synchronize GitHub repository ruleset 29454572 on main.
 
 Shared contract and CLI for enforcing the four unconditional GitHub Actions
-required status checks bound to integration_id 15368 while preserving existing
+required status checks bound to integration_id 15368 with
+strict_required_status_checks_policy enabled while preserving existing
 ruleset protections (deletion, non_fast_forward, enforcement: active, and
 ~DEFAULT_BRANCH targeting).
 """
@@ -34,6 +35,7 @@ EXPECTED_REQUIRED_CHECKS: tuple[str, ...] = (
 EXPECTED_TARGET = "branch"
 EXPECTED_ENFORCEMENT = "active"
 EXPECTED_TARGET_REF = "~DEFAULT_BRANCH"
+EXPECTED_STRICT_REQUIRED_STATUS_CHECKS_POLICY = True
 REQUIRED_NON_CHECK_RULE_TYPES: tuple[str, ...] = (
     "deletion",
     "non_fast_forward",
@@ -110,6 +112,17 @@ def find_ruleset_drift(ruleset: dict[str, Any]) -> list[str]:
         return drift
 
     params = status_rules[0].get("parameters")
+    strict_policy = (
+        params.get("strict_required_status_checks_policy")
+        if isinstance(params, dict)
+        else None
+    )
+    if strict_policy is not EXPECTED_STRICT_REQUIRED_STATUS_CHECKS_POLICY:
+        drift.append(
+            "required_status_checks.parameters.strict_required_status_checks_policy: "
+            f"expected {EXPECTED_STRICT_REQUIRED_STATUS_CHECKS_POLICY!r}, got {strict_policy!r}"
+        )
+
     actual_checks = (
         params.get("required_status_checks") if isinstance(params, dict) else None
     )
@@ -201,7 +214,9 @@ def build_ruleset_update_payload(current_ruleset: dict[str, Any]) -> dict[str, A
             params = rule_copy.get("parameters")
             if not isinstance(params, dict):
                 params = {}
-            params.setdefault("strict_required_status_checks_policy", False)
+            params["strict_required_status_checks_policy"] = (
+                EXPECTED_STRICT_REQUIRED_STATUS_CHECKS_POLICY
+            )
             params["required_status_checks"] = expected_status_checks()
             rule_copy["parameters"] = params
             updated_rules.append(rule_copy)
@@ -221,7 +236,9 @@ def build_ruleset_update_payload(current_ruleset: dict[str, Any]) -> dict[str, A
             {
                 "type": "required_status_checks",
                 "parameters": {
-                    "strict_required_status_checks_policy": False,
+                    "strict_required_status_checks_policy": (
+                        EXPECTED_STRICT_REQUIRED_STATUS_CHECKS_POLICY
+                    ),
                     "required_status_checks": expected_status_checks(),
                 },
             }
@@ -250,6 +267,10 @@ def format_drift_report(
     for item in drift:
         lines.append(f"  - {item}")
     lines.append("")
+    lines.append(
+        "Expected strict_required_status_checks_policy: "
+        f"{EXPECTED_STRICT_REQUIRED_STATUS_CHECKS_POLICY}"
+    )
     lines.append("Expected required_status_checks:")
     for check in expected_status_checks():
         lines.append(
@@ -433,7 +454,9 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"Ruleset {args.ruleset_id} on {args.repo} matches contract "
             f"({len(EXPECTED_REQUIRED_CHECKS)} required checks bound to "
-            f"integration_id {GITHUB_ACTIONS_INTEGRATION_ID})."
+            f"integration_id {GITHUB_ACTIONS_INTEGRATION_ID}, "
+            f"strict_required_status_checks_policy="
+            f"{EXPECTED_STRICT_REQUIRED_STATUS_CHECKS_POLICY})."
         )
         return 0
 
@@ -468,7 +491,9 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"Updated ruleset {args.ruleset_id} on {args.repo}: all "
         f"{len(EXPECTED_REQUIRED_CHECKS)} required checks are now bound to "
-        f"integration_id {GITHUB_ACTIONS_INTEGRATION_ID}."
+        f"integration_id {GITHUB_ACTIONS_INTEGRATION_ID} with "
+        f"strict_required_status_checks_policy="
+        f"{EXPECTED_STRICT_REQUIRED_STATUS_CHECKS_POLICY}."
     )
     return 0
 

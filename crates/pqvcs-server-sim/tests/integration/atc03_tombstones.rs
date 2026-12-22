@@ -1,15 +1,11 @@
 //! AT-C03/V-RED-01-07 tombstone synchronization, crash and anti-resurrection evidence.
 
-use crate::common::closure_backup::{
-    fixture, paths, verification_input, ClosureFixture, HASHER, MARKER_SIG_ALG, RECEIPT_SIG,
-};
+use crate::common::closure_backup::{fixture, paths, verification_input, HASHER};
 use crate::common::tombstones::*;
-use pqvcs_server_core::land_receipt::LandReceiptV1;
 use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_core::{
     CasNonce, CasStore, ClosureBackupError, ClosureBackupStore, Digest48, ObjectHasher,
-    ReceiptSignatureVerifier, RetentionEvidence, StorageFailure, TombstoneAccessOperation,
-    TombstoneError, TombstoneStore,
+    RetentionEvidence, StorageFailure, TombstoneAccessOperation, TombstoneError, TombstoneStore,
 };
 use pqvcs_server_sim::{SimStorageFs, SimStorageOperation};
 
@@ -379,28 +375,7 @@ fn v_red_06_superseded_generation_is_terminal_and_replacement_starts_new_chain()
     );
 }
 
-#[derive(Debug)]
-struct FixtureReceipts {
-    payload: Vec<u8>,
-}
-
-impl ReceiptSignatureVerifier for FixtureReceipts {
-    fn verify_receipt_signature(
-        &self,
-        _receipt: &LandReceiptV1,
-        payload: &[u8],
-        algorithm: &[u8],
-        signature: &[u8],
-    ) -> Option<bool> {
-        Some(algorithm == MARKER_SIG_ALG && signature == RECEIPT_SIG && payload == self.payload)
-    }
-}
-
-fn receipt_verifier(fixture: &ClosureFixture) -> FixtureReceipts {
-    FixtureReceipts {
-        payload: fixture.receipt_item.payload.clone(),
-    }
-}
+use crate::common::closure_backup::receipt_verifier;
 
 #[test]
 fn v_red_07_restore_verification_uses_replayed_tombstone_fence_and_never_resurrects_raw_bytes() {
