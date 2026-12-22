@@ -488,18 +488,99 @@ try {
         }
     }
 
-    if ($env:CI -and -not $CiBuild -and -not $CiStatic -and $CiLane -eq "" -and -not $hadM7OfflineProbeReceipt) {
-        if ($env:ORD_M6_OFFLINE_RUNNER -eq $offlineRunnerPrefix -or $env:ORD_M5_OFFLINE_RUNNER -eq $offlineRunnerPrefix) {
-            $probeReceiptBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
-            $offlineProbeReceiptPath = Join-Path $probeReceiptBase ("ord-m7-probe-receipt-{0}.json" -f [Guid]::NewGuid().ToString("N"))
-            $env:ORD_M7_OFFLINE_PROBE_NONCE = [Guid]::NewGuid().ToString("N")
-            Step "M7 offline isolation preflight probe" { & $offlinePython $offlineRunnerPath probe --receipt-out $offlineProbeReceiptPath }
-            if (-not (Test-Path -LiteralPath $offlineProbeReceiptPath -PathType Leaf)) {
-                Write-Host "FAILED: M7 offline isolation preflight probe (missing probe receipt)" -ForegroundColor Red
-                exit 2
+    $isDeferred8WayArchiveShard = ($CiShard -ne 0 -and $CiLane -eq "" -and $ArchiveFile -ne "" -and $CiShardCount -eq 8)
+
+    function Invoke-M7OfflinePreflightProbe {
+        if ($env:CI -and -not $CiBuild -and -not $CiStatic -and $CiLane -eq "" -and -not $hadM7OfflineProbeReceipt) {
+            if ($env:ORD_M6_OFFLINE_RUNNER -eq $offlineRunnerPrefix -or $env:ORD_M5_OFFLINE_RUNNER -eq $offlineRunnerPrefix) {
+                $probeReceiptBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+                $offlineProbeReceiptPath = Join-Path $probeReceiptBase ("ord-m7-probe-receipt-{0}.json" -f [Guid]::NewGuid().ToString("N"))
+                $script:offlineProbeReceiptPath = $offlineProbeReceiptPath
+                $env:ORD_M7_OFFLINE_PROBE_NONCE = [Guid]::NewGuid().ToString("N")
+                Step "M7 offline isolation preflight probe" { & $offlinePython $offlineRunnerPath probe --receipt-out $offlineProbeReceiptPath }
+                if (-not (Test-Path -LiteralPath $offlineProbeReceiptPath -PathType Leaf)) {
+                    Write-Host "FAILED: M7 offline isolation preflight probe (missing probe receipt)" -ForegroundColor Red
+                    exit 2
+                }
+                $env:ORD_M7_OFFLINE_PROBE_RECEIPT = $offlineProbeReceiptPath
             }
-            $env:ORD_M7_OFFLINE_PROBE_RECEIPT = $offlineProbeReceiptPath
         }
+    }
+
+    function Ensure-OfflineCargoMetadata {
+        # Swatinem/rust-cache removes config.json from sparse registry indices.
+        # Restore it before probing offline metadata so warm shard caches skip fetching.
+        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+        $registryIndexRoot = Join-Path $cargoHome "registry\index"
+        if (Test-Path -LiteralPath $registryIndexRoot -PathType Container) {
+            foreach ($indexDir in (Get-ChildItem -LiteralPath $registryIndexRoot -Directory -Filter "index.crates.io-*" -ErrorAction SilentlyContinue)) {
+                $cacheDir = Join-Path $indexDir.FullName ".cache"
+                $configPath = Join-Path $indexDir.FullName "config.json"
+                if ((Test-Path -LiteralPath $cacheDir -PathType Container) -and -not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
+                    [IO.File]::WriteAllText($configPath, '{"dl":"https://static.crates.io/crates","api":"https://crates.io"}', [Text.UTF8Encoding]::new($false))
+                }
+            }
+        }
+        # The offline AT-C20 test reads the full lock graph, including non-Windows
+        # crates. Probe offline metadata first so warm shard caches skip fetching.
+        $offlineMetadataReady = $false
+        try {
+            $null = & {
+                $PSNativeCommandUseErrorActionPreference = $false
+                cargo metadata @cargoWrapperArgs --format-version 1 --locked --all-features --offline 2>&1
+            }
+            $offlineMetadataReady = ($LASTEXITCODE -eq 0)
+        } catch {
+            $offlineMetadataReady = $false
+        }
+        if ($offlineMetadataReady) {
+            Write-Host "==> offline cargo metadata cache warm; skipping cargo fetch" -ForegroundColor Cyan
+        } else {
+            Step "fetch locked dependencies for offline tests" { cargo fetch @cargoWrapperArgs --locked }
+        }
+    }
+
+    function Get-ShardPreflightRequirements([string]$listJson) {
+        $needsOfflineMetadata = $false
+        $needsM7OfflineProbe = $false
+        $listed = $listJson | ConvertFrom-Json
+        if ($null -ne $listed.'rust-suites') {
+            foreach ($suiteProp in $listed.'rust-suites'.PSObject.Properties) {
+                $suite = $suiteProp.Value
+                if ($suite.status -ne "listed" -or $null -eq $suite.testcases) {
+                    continue
+                }
+                $packageName = if ($suite.'package-name') { [string]$suite.'package-name' } else { "" }
+                $binaryId = if ($suite.'binary-id') { [string]$suite.'binary-id' } else { [string]$suiteProp.Name }
+                $isBuildFirewall = ($packageName -eq "pqvcs-build-firewall" -or $binaryId -eq "pqvcs-build-firewall" -or $binaryId.StartsWith("pqvcs-build-firewall::"))
+                $isServerSim = ($packageName -eq "pqvcs-server-sim" -or $binaryId -eq "pqvcs-server-sim" -or $binaryId.StartsWith("pqvcs-server-sim::"))
+                if (-not $isBuildFirewall -and -not $isServerSim) {
+                    continue
+                }
+                foreach ($tcProp in $suite.testcases.PSObject.Properties) {
+                    $tc = $tcProp.Value
+                    if ($null -ne $tc.'filter-match' -and $tc.'filter-match'.status -eq "matches") {
+                        if ($isBuildFirewall) {
+                            $needsOfflineMetadata = $true
+                        }
+                        if ($isServerSim) {
+                            $testName = [string]$tcProp.Name
+                            if ($testName -match '(^|::)(m6_export|m6_journey|m6_pilot)(::|_|$)') {
+                                $needsM7OfflineProbe = $true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return @{
+            NeedsOfflineMetadata = $needsOfflineMetadata
+            NeedsM7OfflineProbe = $needsM7OfflineProbe
+        }
+    }
+
+    if (-not $isDeferred8WayArchiveShard) {
+        Invoke-M7OfflinePreflightProbe
     }
 
     function Invoke-CargoDenyCheck([string]$metadataPath) {
@@ -646,37 +727,8 @@ try {
         if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
             Record-CargoJsonUnits "record active Cargo units (build firewall)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-build-firewall --no-default-features }
         }
-    } elseif ($CiShard -ne 0 -and $CiLane -eq "") {
-        # Swatinem/rust-cache removes config.json from sparse registry indices.
-        # Restore it before probing offline metadata so warm shard caches skip fetching.
-        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-        $registryIndexRoot = Join-Path $cargoHome "registry\index"
-        if (Test-Path -LiteralPath $registryIndexRoot -PathType Container) {
-            foreach ($indexDir in (Get-ChildItem -LiteralPath $registryIndexRoot -Directory -Filter "index.crates.io-*" -ErrorAction SilentlyContinue)) {
-                $cacheDir = Join-Path $indexDir.FullName ".cache"
-                $configPath = Join-Path $indexDir.FullName "config.json"
-                if ((Test-Path -LiteralPath $cacheDir -PathType Container) -and -not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
-                    [IO.File]::WriteAllText($configPath, '{"dl":"https://static.crates.io/crates","api":"https://crates.io"}', [Text.UTF8Encoding]::new($false))
-                }
-            }
-        }
-        # The offline AT-C20 test reads the full lock graph, including non-Windows
-        # crates. Probe offline metadata first so warm shard caches skip fetching.
-        $offlineMetadataReady = $false
-        try {
-            $null = & {
-                $PSNativeCommandUseErrorActionPreference = $false
-                cargo metadata @cargoWrapperArgs --format-version 1 --locked --all-features --offline 2>&1
-            }
-            $offlineMetadataReady = ($LASTEXITCODE -eq 0)
-        } catch {
-            $offlineMetadataReady = $false
-        }
-        if ($offlineMetadataReady) {
-            Write-Host "==> offline cargo metadata cache warm; skipping cargo fetch" -ForegroundColor Cyan
-        } else {
-            Step "fetch locked dependencies for offline tests" { cargo fetch @cargoWrapperArgs --locked }
-        }
+    } elseif ($CiShard -ne 0 -and $CiLane -eq "" -and -not $isDeferred8WayArchiveShard) {
+        Ensure-OfflineCargoMetadata
     }
     # Check all four interim-backend packages in one invocation to unify dependencies.
     $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
@@ -822,6 +874,17 @@ try {
                     if ($LASTEXITCODE -ne 0) {
                         Write-Host "FAILED: cargo nextest list (archive)$nextestShardSuffix" -ForegroundColor Red
                         exit $LASTEXITCODE
+                    }
+                    $preflight = Get-ShardPreflightRequirements -listJson $listJson
+                    if ($preflight.NeedsOfflineMetadata) {
+                        Ensure-OfflineCargoMetadata
+                    } else {
+                        Write-Host "==> shard $CiShard/$CiShardCount has no pqvcs-build-firewall tests; skipping offline cargo metadata check" -ForegroundColor Cyan
+                    }
+                    if ($preflight.NeedsM7OfflineProbe) {
+                        Invoke-M7OfflinePreflightProbe
+                    } else {
+                        Write-Host "==> shard $CiShard/$CiShardCount has no pqvcs-server-sim offline tests; skipping M7 offline isolation preflight probe" -ForegroundColor Cyan
                     }
                     $shardConfigPath = Join-Path $extractDir "nextest-shard.toml"
                     New-CombinedShardNextestConfig -listJson $listJson -shardedPropertyFilter $nextestShardedPropertyRunFilter -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
