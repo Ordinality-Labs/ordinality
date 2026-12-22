@@ -208,7 +208,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
     }
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let raw_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let expanded_args = match pqvcs_cli::user_config::expand_aliases(raw_args) {
         Ok(args) => args,

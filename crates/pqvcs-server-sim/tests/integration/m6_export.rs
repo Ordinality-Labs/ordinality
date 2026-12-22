@@ -485,6 +485,7 @@ fn retain_and_export() -> RetainedExport {
             &selected,
             SVC_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     let HostOutcome::Accepted(artifact) = created else {
@@ -1116,6 +1117,7 @@ fn m6_export_refuses_incomplete_inventory_and_unsafe_portable_names_before_stora
 fn m6_export_refuses_oversized_selection_before_freeze() {
     let fixture = archive_fixture_for(None);
     let mut archive = HostedArchiveService::new();
+    let mut store = SimArchiveStore::new();
     let mut selected = BTreeSet::new();
     for index in 0..33_u8 {
         let mut proof_id = [0_u8; 48];
@@ -1130,6 +1132,7 @@ fn m6_export_refuses_oversized_selection_before_freeze() {
             &selected,
             SVC_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap_err();
     assert!(
@@ -1156,6 +1159,7 @@ fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
             &selected,
             SVC_CANCEL_MS - 1,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     let HostOutcome::Accepted(frozen_artifact) = before_cancel else {
@@ -1186,6 +1190,7 @@ fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
             &selected,
             cancellation.export_cutoff_ms,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     assert!(matches!(new_export_at_cutoff, HostOutcome::DenyScope));
@@ -1196,6 +1201,7 @@ fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
         &export_request,
         cancellation.export_cutoff_ms,
         &fixture.scopes,
+        &mut store,
     );
     let HostOutcome::InertRetry(downloaded_at_cutoff) = download_at_cutoff else {
         panic!("frozen export at cutoff must download: {download_at_cutoff:?}");
@@ -1210,6 +1216,7 @@ fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
             &selected,
             cancellation.export_cutoff_ms + 1,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     assert!(matches!(late, HostOutcome::DenyScope));
@@ -1219,6 +1226,7 @@ fn m6_export_cancellation_preserves_frozen_export_through_inclusive_cutoff() {
         &export_request,
         cancellation.export_cutoff_ms + 1,
         &fixture.scopes,
+        &mut store,
     );
     assert!(matches!(late_download, HostOutcome::DenyScope));
 }

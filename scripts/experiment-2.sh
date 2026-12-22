@@ -138,19 +138,19 @@ absolute() {
     esac
 }
 
-release_sor() {
-    local target_dir path
+release_bin() {
+    local name="${1:-ord}" target_dir path
     target_dir="${CARGO_TARGET_DIR:-$E2E_ROOT/target}"
     # Git for Windows bash: turn a native C:\ target directory into /c/...
     if command -v cygpath >/dev/null 2>&1 && printf '%s' "$target_dir" | grep -q '^[A-Za-z]:[/\\]'; then
         target_dir="$(cygpath "$target_dir")"
     fi
     target_dir="$(absolute "$target_dir")"
-    path="$target_dir/release/ord"
+    path="$target_dir/release/$name"
     if [ ! -x "$path" ] && [ -x "$path.exe" ]; then
         path="$path.exe"
     fi
-    [ -x "$path" ] || { e2e_error "no release ord binary at $path"; return 1; }
+    [ -x "$path" ] || { e2e_error "no release $name binary at $path"; return 1; }
     printf '%s' "$path"
 }
 
@@ -169,18 +169,13 @@ if [ -n "$sor_bin" ]; then
     [ -n "$fault_bin" ] || e2e_error 'warning: ORD_EXPERIMENT_2_FAULT_BIN is not set; the export fault rows will fail'
 else
     if [ -z "$fault_bin" ]; then
-        # Build the fault-injection binary first and copy it out, so the plain
-        # release build below is the one left in the target directory.
-        e2e_log 'building ord --release --features fault-injection'
-        cargo build --release --locked -p pqvcs-cli --features fault-injection
-        built="$(release_sor)" || exit 1
-        mkdir -p "$tmp/fault-bin"
-        fault_bin="$tmp/fault-bin/$(basename "$built")"
-        cp "$built" "$fault_bin"
+        e2e_log 'building ord-fault --release --features fault-injection'
+        cargo build --release --locked -p pqvcs-cli --bin ord-fault --features fault-injection
+        fault_bin="$(release_bin ord-fault)" || exit 1
     fi
     e2e_log 'building ord --release'
-    cargo build --release --locked -p pqvcs-cli
-    sor_bin="$(release_sor)" || exit 1
+    cargo build --release --locked -p pqvcs-cli --bin ord
+    sor_bin="$(release_bin ord)" || exit 1
 fi
 E2E_SOR_BIN="$(absolute "$sor_bin")"
 export E2E_SOR_BIN
