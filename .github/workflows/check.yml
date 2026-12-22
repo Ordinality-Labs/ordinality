@@ -133,7 +133,7 @@ jobs:
           fi
       - name: Install mold
         if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: mold@3.0.0
       - name: Cache Cargo registry and tools
@@ -184,7 +184,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Build Linux nextest archive
@@ -264,7 +264,7 @@ jobs:
           fi
       - name: Install mold
         if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: mold@3.0.0
       - name: Cache Cargo registry and tools
@@ -315,7 +315,7 @@ jobs:
           fi
       - name: Install cargo-deny
         if: steps.preinstalled.outputs.deny != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: cargo-deny@0.22.3
       - name: Run Linux static checks
@@ -385,7 +385,7 @@ jobs:
           fi
       - name: Install mold
         if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: mold@3.0.0
       - name: Cache Cargo registry and tools
@@ -430,7 +430,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Run scripts/check.sh (--ci-lane ${{ matrix.lane }})
@@ -510,7 +510,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Download Linux nextest archive
@@ -832,7 +832,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Build Windows nextest archive
@@ -976,7 +976,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Build Windows fault nextest archive
@@ -1118,7 +1118,7 @@ jobs:
           fi
       - name: Install cargo-deny
         if: steps.preinstalled.outputs.deny != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: cargo-deny@0.22.3
       - name: Run Windows static checks
@@ -1250,7 +1250,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Run scripts/check.ps1 (-CiLane ${{ matrix.lane }})
@@ -1347,7 +1347,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Download Windows fault nextest archive
@@ -1432,7 +1432,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Download Windows nextest archive

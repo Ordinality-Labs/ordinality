@@ -60,7 +60,7 @@ pub enum AdapterError {
         pqvcs_server_qualification::final_unresolved_register::FinalUnresolvedRegisterError,
     ),
     /// The sans-I/O hosted-policy boundary refused the authenticated facts.
-    HostedPolicy(pqvcs_server_core::hosted_policy::HostedPolicyError),
+    HostedPolicy(pqvcs_wire::hosted_policy::HostedPolicyError),
 }
 
 impl fmt::Display for AdapterError {

@@ -10,7 +10,7 @@ use pqvcs_evidence_gate_adapter::portable::{
     WITNESS_CONTRACT_SCHEMA,
 };
 use pqvcs_evidence_gate_adapter::AdapterError;
-use pqvcs_server_core::change_proof::{decode as decode_proof, sha384};
+use pqvcs_server_proofs::change_proof::{decode as decode_proof, sha384};
 use serde_json::{json, Value};
 
 const POSITIVE_PROOF: &[u8] =
