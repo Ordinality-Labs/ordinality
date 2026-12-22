@@ -1189,6 +1189,7 @@ fn setup_synthetic_scan(
     let scan = RevisionScan {
         changed: Some((new_view, new_rev_id.clone())),
         state: crate::wc::state::WcState::default(),
+        save_state: true,
         report: crate::wc::scan::SnapshotReport::default(),
     };
     (old_view_id, old_rev_id, scan, new_view_id, new_rev_id)

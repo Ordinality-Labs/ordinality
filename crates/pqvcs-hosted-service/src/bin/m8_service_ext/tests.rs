@@ -1,6 +1,6 @@
 use super::*;
 use pqvcs_hosted_store::transaction::ImmutableWriteReceipt;
-use pqvcs_server_core::storage::StoragePath;
+use pqvcs_server_foundation::storage::StoragePath;
 use serde_json::json;
 
 fn stub_write_no_replace(
@@ -165,8 +165,8 @@ mod gate_tests {
     use pqvcs_hosted_store::transaction::{
         FencedResolution, ImmutableObject, ImmutableWriteReceipt,
     };
-    use pqvcs_server_core::hosted_operations::{OperationsObservation, OperationsSinkError};
-    use pqvcs_server_core::storage::StoragePath;
+    use pqvcs_server_foundation::storage::StoragePath;
+    use pqvcs_server_ops::hosted_operations::{OperationsObservation, OperationsSinkError};
 
     struct AcceptHandler;
     impl ServiceHandler for AcceptHandler {
@@ -1570,12 +1570,12 @@ mod gate_tests {
         };
         use pqvcs_kernel::crypto::{KeyPair, Profile};
         use pqvcs_kernel::record::{HostedPolicyRelease, SignedRecord, StoredRecord};
-        use pqvcs_server_core::change_proof::canonical_policy_digest;
-        use pqvcs_server_core::hosted_enrollment::{
+        use pqvcs_server_ops::hosted_incident::{IncidentTrigger, RecoveryApproval};
+        use pqvcs_server_ops::hosted_operations::AuditCheckpoint;
+        use pqvcs_server_proofs::change_proof::canonical_policy_digest;
+        use pqvcs_wire::hosted_enrollment::{
             EvidenceClass, HostedGrant, RetentionTerms, TransferChoices, TransferKind,
         };
-        use pqvcs_server_core::hosted_incident::{IncidentTrigger, RecoveryApproval};
-        use pqvcs_server_core::hosted_operations::AuditCheckpoint;
 
         type IntentKey = (Vec<u8>, Vec<u8>);
         type IntentEntry = (OperationIntent, Option<FencedCommitReceipt>);
@@ -1738,7 +1738,7 @@ mod gate_tests {
             }
             fn write_no_replace(
                 &mut self,
-                _path: &pqvcs_server_core::storage::StoragePath,
+                _path: &pqvcs_server_foundation::storage::StoragePath,
                 bytes: &[u8],
             ) -> Result<pqvcs_hosted_store::transaction::ImmutableWriteReceipt, StorageFailure>
             {
@@ -1751,7 +1751,7 @@ mod gate_tests {
             }
             fn delete_no_replace(
                 &mut self,
-                _path: &pqvcs_server_core::storage::StoragePath,
+                _path: &pqvcs_server_foundation::storage::StoragePath,
                 _expected_generation: u64,
                 _expected_fence: FenceToken,
             ) -> Result<(), StorageFailure> {
@@ -2490,7 +2490,7 @@ mod gate_tests {
         // Replay all AUDIT_SUBJECT rows through AuditChain::replay and
         // verify unbroken linkage, actions, subject digest, and scoped alias.
         let events = decode_audit_payloads(&audit_committer.payloads()).expect("decode all");
-        let chain = pqvcs_server_core::hosted_operations::AuditChain::replay(&events)
+        let chain = pqvcs_server_ops::hosted_operations::AuditChain::replay(&events)
             .expect("AuditChain::replay must succeed over all AUDIT_SUBJECT rows");
         assert_eq!(chain.event_count(), 6);
         assert_eq!(chain.scope_digest(), &scope_digest);
@@ -2560,12 +2560,12 @@ mod gate_tests {
         use pqvcs_kernel::record::{
             HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord,
         };
-        use pqvcs_server_core::change_proof::canonical_policy_digest;
-        use pqvcs_server_core::hosted_enrollment::{
+        use pqvcs_server_ops::hosted_operations::AuditCheckpoint;
+        use pqvcs_server_proofs::change_proof::canonical_policy_digest;
+        use pqvcs_wire::hosted_enrollment::{
             EvidenceClass, HostedGrant, HostedRepositoryIdentity, RetentionTerms, TransferChoices,
             TransferKind,
         };
-        use pqvcs_server_core::hosted_operations::AuditCheckpoint;
 
         type IntentKey = (Vec<u8>, Vec<u8>);
         type IntentEntry = (OperationIntent, Option<FencedCommitReceipt>);
@@ -3211,7 +3211,7 @@ mod gate_tests {
     #[test]
     fn f1_multi_team_lifecycle_only_restart_replays_per_scope_and_rejects_broken_link() {
         use pqvcs_kernel::crypto::Profile;
-        use pqvcs_server_core::hosted_enrollment::HostedRepositoryIdentity;
+        use pqvcs_wire::hosted_enrollment::HostedRepositoryIdentity;
 
         let make_scope = |team: u8| -> (CoreScope, WireScope, [u8; 48]) {
             let core = CoreScope::new(
@@ -3513,7 +3513,7 @@ mod gate_tests {
     #[test]
     fn f1_f2_inline_lifecycle_and_control_plane_streams_reconcile_checkpoints_and_restart() {
         use pqvcs_hosted_service::operations::AuditChainStream;
-        use pqvcs_server_core::hosted_operations::{
+        use pqvcs_server_ops::hosted_operations::{
             commit_scoped_mutation, AuditAction, AuditEventFact, AuditOutcome, ScopedMutationFact,
         };
 
@@ -3964,11 +3964,11 @@ mod gate_tests {
     }
 
     fn fixture_inputs(scope: &CoreScope) -> SignedRevisionInputs {
-        use pqvcs_server_core::hosted_enrollment::EvidenceClass;
-        use pqvcs_server_core::hosted_terms::{
+        use pqvcs_server_ops::hosted_terms::{
             ExternalApprovalV1, ExternalTermsV1, G1Signature, G2Disposition, RolloutAuthority,
             TenantConsent,
         };
+        use pqvcs_wire::hosted_enrollment::EvidenceClass;
 
         let terms = ExternalTermsV1 {
             tenant_id: [0xAA; 16],
@@ -4053,7 +4053,7 @@ mod gate_tests {
 
     #[test]
     fn control_plane_admission_provider_borrows_scope_and_enforces_conflicts() {
-        use pqvcs_server_core::hosted_enrollment::{
+        use pqvcs_wire::hosted_enrollment::{
             EvidenceClass, HostedGrant, RetentionTerms, TransferChoices, TransferKind,
         };
 
@@ -4308,7 +4308,7 @@ mod gate_tests {
         // Build one canonical AuditEvent via AuditEvent::decode and commit
         // enough entries (~390 bytes each) to exceed 16 MiB (MAX_RECORD_BYTES)
         // of cumulative audit data.
-        let mut raw_event = pqvcs_server_core::hosted_operations::AUDIT_EVENT_TAG.to_vec();
+        let mut raw_event = pqvcs_server_ops::hosted_operations::AUDIT_EVENT_TAG.to_vec();
         let _ = put_b(&mut raw_event, &[1u8; 48]);
         let _ = put_b(&mut raw_event, &[2u8; 16]);
         let _ = put_b(&mut raw_event, &[3u8; 48]);

@@ -66,19 +66,19 @@ use pqvcs_hosted_store::transaction::{
 use pqvcs_hosted_store::{HostedAuditReplay, HostedStateStore, PgHostedStore, StoreConfig};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
-use pqvcs_server_core::change_proof::sha384;
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, HostedRepositoryIdentity, HostedScope as CoreScope,
-};
-use pqvcs_server_core::hosted_incident::{IncidentRole, OnCallSchedule, OnCallSlot};
-use pqvcs_server_core::hosted_operations::{
+use pqvcs_server_error::StorageFailure;
+use pqvcs_server_foundation::rec_codec::{put_b, put_u64, Reader};
+use pqvcs_server_foundation::storage::FenceToken;
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_ops::hosted_incident::{IncidentRole, OnCallSchedule, OnCallSlot};
+use pqvcs_server_ops::hosted_operations::{
     AuditAction, AuditAtomicCommitter, AuditChain, AuditCommitReceipt, AuditEvent, AuditEventFact,
     AuditOutcome, HostedOperationsError, OperationsSink, ScopedMutationFact,
 };
-use pqvcs_server_core::rec_codec::{put_b, put_u64, Reader};
-use pqvcs_server_core::storage::FenceToken;
-use pqvcs_server_core::time::TimeIntervalMs;
+use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_wire::hosted_enrollment::{
+    EnrollmentPreview, HostedRepositoryIdentity, HostedScope as CoreScope,
+};
 use serde_json::Value;
 
 const CONFIG_SCHEMA: &str = "pqvcs/m8-production-service-config/v1";
