@@ -28,7 +28,9 @@ use pqvcs_hosted_store::recovery::{
 use pqvcs_server_core::rec_codec::{put_b, put_u64, Reader};
 use std::sync::Arc;
 
-use crate::daemon_config::{hex_encode, read_bounded, write_immutable, write_private_atomic};
+use crate::daemon_config::{
+    create_private_dir_all, hex_encode, read_bounded, write_immutable, write_private_atomic,
+};
 use crate::ingress::canonical_scope_digest;
 
 /// Daemon discriminator accepted in `daemon`.
@@ -169,7 +171,7 @@ impl BackupCustodyDaemon {
         if receipt_secret.len() < 32 || receipt_secret.len() > 256 {
             return Err(rejected("ERR_M8_BACKUP_RECEIPT_KEY"));
         }
-        fs::create_dir_all(&storage_dir)
+        create_private_dir_all(&storage_dir)
             .map_err(|_| rejected("ERR_M8_BACKUP_STORE_UNAVAILABLE"))?;
         Ok(Self {
             storage_dir,
