@@ -296,6 +296,11 @@ impl BridgeContext {
         self.wc_state.as_ref()
     }
 
+    /// Takes the cached [`WcState`], if any.
+    pub fn take_wc_state(&mut self) -> Option<WcState> {
+        self.wc_state.take()
+    }
+
     /// Stores a [`WcState`] for reuse in this command.
     pub fn set_wc_state(&mut self, state: WcState) {
         self.wc_state = Some(state);
@@ -356,16 +361,35 @@ fn prepare_before_snapshot_with_summary(
     key_store: &KeyStore,
 ) -> Result<(ImportSummary, BridgeContext), CliError> {
     crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
-    wc::checkout::retry_pending(repo, idx, signer)?;
-    wc::checkout::resume(repo, idx, signer)?;
+    let (_, mut cached_state) = wc::checkout::retry_pending_with_state(repo, idx, signer)?;
+    if wc::checkout::resume_report(repo, idx, signer)?.is_some() {
+        cached_state = None;
+    }
     let colocated = has_colocated_git(repo);
     if colocated {
+        let ops_before = idx.ops().len();
         crate::git::sync::resume_export(repo, idx, signer)?;
+        if idx.ops().len() != ops_before {
+            cached_state = None;
+        }
     }
+    let ops_before = idx.ops().len();
     agent::close_dead_runs(repo, idx, key_store, signer)?;
+    if idx.ops().len() != ops_before {
+        cached_state = None;
+    }
     let mut ctx = BridgeContext::default();
+    if let Some(state) = cached_state {
+        ctx.set_wc_state(state);
+    }
     let summary = if colocated {
-        crate::git::sync::import_before_snapshot_with_context(repo, idx, signer, &mut ctx)?
+        let ops_before = idx.ops().len();
+        let summary =
+            crate::git::sync::import_before_snapshot_with_context(repo, idx, signer, &mut ctx)?;
+        if idx.ops().len() != ops_before || !summary.is_empty() {
+            ctx.invalidate_wc_state();
+        }
+        summary
     } else {
         ImportSummary::default()
     };
@@ -598,6 +622,263 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clean_prepare_and_finish_load_wc_state_once() {
+        let mut f = crate::ops::test_support::fixture();
+        crate::ops::test_support::init(&mut f);
+        fs::write(f.repo.root().join("a.txt"), b"hello").unwrap();
+        crate::wc::scan::snapshot_with(&f.repo, &mut f.idx, &f.device, &[]).unwrap();
+
+        let meta = fs::metadata(f.repo.root().join("a.txt")).unwrap();
+        let file_mtime_ms = crate::wc::state::mtime_ns(&meta) / 1_000_000;
+        let mut s = WcState::load(&f.repo).unwrap();
+        s.written_ms = file_mtime_ms + 10_000;
+        s.save(&f.repo).unwrap();
+
+        let key_dir = crate::ops::test_support::TestDir::new();
+        let key_store = KeyStore::file(key_dir.0.clone());
+
+        crate::wc::state::reset_load_count();
+        let (report, mut bridge) =
+            prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+        finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut bridge)).unwrap();
+
+        assert_eq!(
+            crate::wc::state::load_count(),
+            1,
+            "clean prepare + finish_with_context must decode wc-state once"
+        );
+        assert!(report.op.is_none());
+        assert!(bridge
+            .wc_state()
+            .is_some_and(|s| s.records.contains_key(&b"a.txt"[..])));
+    }
+
+    #[test]
+    fn prepare_invalidates_cached_wc_state_after_recovery_and_git_import() {
+        use crate::wc::state::{Entry, PathState, WcRecord};
+        use pqvcs_kernel::history::EntryKind;
+        use pqvcs_kernel::object::Blob;
+
+        let key_dir = crate::ops::test_support::TestDir::new();
+        let key_store = KeyStore::file(key_dir.0.clone());
+
+        // 1. retry_pending: pending removal resolved on disk updates returned WcState.
+        {
+            let mut f = crate::ops::test_support::fixture();
+            crate::ops::test_support::init(&mut f);
+            fs::write(f.repo.root().join("gone.txt"), b"old").unwrap();
+            let blob_id = f
+                .repo
+                .store()
+                .put(
+                    &Blob {
+                        content: b"old".to_vec(),
+                    }
+                    .encode()
+                    .unwrap(),
+                )
+                .unwrap();
+            let mut s = WcState::new(10_000);
+            s.records.insert(
+                b"gone.txt".to_vec(),
+                WcRecord {
+                    state: PathState::Pending {
+                        wanted: None,
+                        disk: blob_id,
+                        reason: crate::wc::state::reason::READ_ONLY.to_vec(),
+                    },
+                    size: 3,
+                    mtime_ns: 1,
+                },
+            );
+            s.save(&f.repo).unwrap();
+
+            crate::wc::state::reset_load_count();
+            let (_, bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+            assert!(!f.repo.root().join("gone.txt").exists());
+            assert!(bridge
+                .wc_state()
+                .is_some_and(|s| !s.records.contains_key(&b"gone.txt"[..])));
+            assert_eq!(
+                crate::wc::state::load_count(),
+                1,
+                "retry_pending should pass its updated WcState directly to scan"
+            );
+        }
+
+        // 2. checkout::resume: resuming a recorded checkout updates wc-state on disk
+        //    and invalidates the cached state from retry_pending.
+        {
+            let mut f = crate::ops::test_support::fixture();
+            crate::ops::test_support::init(&mut f);
+            let old_view_id = f.idx.current_view().unwrap().clone();
+            let old_view: View = load_object(&f.repo, &old_view_id).unwrap();
+            let old_change: Change = load_object(&f.repo, &old_view.working_copy).unwrap();
+            let from_tree = old_change.tree.clone();
+
+            let blob_id = f
+                .repo
+                .store()
+                .put(
+                    &Blob {
+                        content: b"resumed".to_vec(),
+                    }
+                    .encode()
+                    .unwrap(),
+                )
+                .unwrap();
+            let mut entries = std::collections::BTreeMap::new();
+            entries.insert(
+                b"resumed.txt".to_vec(),
+                Entry {
+                    kind: EntryKind::File,
+                    target: blob_id,
+                },
+            );
+            let to_tree = crate::wc::tree::build_tree(f.repo.store(), &entries).unwrap();
+            let new_change = Change {
+                id: old_change.id,
+                parents: old_change.parents,
+                predecessors: vec![old_view.working_copy],
+                tree: to_tree.clone(),
+                description: Vec::new(),
+                time: 100,
+            };
+            let new_rev = f.repo.store().put(&new_change.encode().unwrap()).unwrap();
+            let new_view = View::new(new_rev.clone(), Vec::new()).unwrap();
+            crate::ops::record(
+                &f.repo,
+                &mut f.idx,
+                &f.device,
+                op_type::SNAPSHOT,
+                &new_view,
+                std::slice::from_ref(&new_rev),
+                None,
+            )
+            .unwrap();
+            crate::wc::checkout::begin(&f.repo, &from_tree, &to_tree).unwrap();
+
+            crate::wc::state::reset_load_count();
+            let (_, bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+            assert_eq!(
+                fs::read(f.repo.root().join("resumed.txt")).unwrap(),
+                b"resumed"
+            );
+            assert!(bridge
+                .wc_state()
+                .is_some_and(|s| s.records.contains_key(&b"resumed.txt"[..])));
+            assert!(
+                crate::wc::state::load_count() >= 2,
+                "checkout::resume must invalidate cached wc-state so scan reloads from disk"
+            );
+        }
+
+        // 3. close_dead_runs: closing a dead agent run saves wc-state and invalidates cache.
+        {
+            let mut f = crate::ops::test_support::fixture();
+            crate::ops::test_support::init(&mut f);
+            let view_id = f.idx.current_view().unwrap().clone();
+            let view: View = load_object(&f.repo, &view_id).unwrap();
+            let run_id = [0x42u8; 16];
+            let agent_key =
+                pqvcs_kernel::crypto::KeyPair::generate(pqvcs_kernel::crypto::Profile::Default)
+                    .unwrap();
+            let delegation_rec = pqvcs_kernel::record::DelegationRecord {
+                delegator: f.device.key().key_id(),
+                agent_public_key: agent_key.public().clone(),
+                workload: b"local:agent".to_vec(),
+                agent_run: run_id.to_vec(),
+                scopes: vec![pqvcs_kernel::record::DelegationScope {
+                    repository: f.repo.config().repository.to_vec(),
+                    patterns: vec![b"**".to_vec()],
+                    actions: vec![pqvcs_kernel::record::ActionType::Land],
+                }],
+                not_before: 0,
+                expiry: u64::MAX,
+            };
+            let delegation = pqvcs_kernel::record::SignedRecord::sign(
+                &delegation_rec,
+                f.device.key(),
+                pqvcs_kernel::crypto::Profile::Default,
+            )
+            .unwrap();
+            let delegation_id = delegation.entry_id(f.repo.config().hash);
+            let agent_signer = Signer::Agent {
+                key: agent_key,
+                delegation,
+                delegation_id,
+                run: run_id,
+            };
+            let run_dir = f.repo.dir().join("runs").join(hex::encode(run_id));
+            fs::create_dir_all(&run_dir).unwrap();
+            fs::write(run_dir.join("active"), b"").unwrap();
+            crate::ops::record(
+                &f.repo,
+                &mut f.idx,
+                &agent_signer,
+                op_type::RUN_START,
+                &view,
+                &[],
+                None,
+            )
+            .unwrap();
+            fs::write(f.repo.root().join("agent.txt"), b"from-agent").unwrap();
+
+            crate::wc::state::reset_load_count();
+            let (_, bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+            assert!(bridge
+                .wc_state()
+                .is_some_and(|s| s.records.contains_key(&b"agent.txt"[..])));
+            assert!(
+                crate::wc::state::load_count() >= 2,
+                "close_dead_runs must invalidate cached wc-state so scan reloads from disk"
+            );
+        }
+
+        // 4. colocated Git import: importing a new Git commit invalidates cached wc-state.
+        {
+            let home = crate::git::binary::test_support::TestDir::new("prepare-git-home");
+            let mut env = crate::git::binary::test_support::EnvGuard::new();
+            crate::git::binary::test_support::isolate_git_env(&mut env, home.path());
+
+            let mut f = crate::ops::test_support::fixture();
+            crate::ops::test_support::init(&mut f);
+            let root = f.repo.root().to_path_buf();
+            let run_git = |args: &[&str]| {
+                let out = crate::git::binary::test_support::real_git(&root, args);
+                assert!(out.status.success(), "git {args:?}: {out:?}");
+            };
+            run_git(&["init", "-q"]);
+            run_git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+            fs::write(
+                f.repo.dir().join("git").join("config"),
+                b"format = 1\nobject_format = sha1\n",
+            )
+            .unwrap_or_else(|_| {
+                fs::create_dir_all(f.repo.dir().join("git")).unwrap();
+                fs::write(
+                    f.repo.dir().join("git").join("config"),
+                    b"format = 1\nobject_format = sha1\n",
+                )
+                .unwrap();
+            });
+            fs::write(root.join("git.txt"), b"v1").unwrap();
+            run_git(&["add", "git.txt"]);
+            run_git(&["-c", "maintenance.auto=false", "commit", "-qm", "initial"]);
+
+            crate::wc::state::reset_load_count();
+            let (_, bridge) = prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+            assert!(bridge
+                .wc_state()
+                .is_some_and(|s| s.records.contains_key(&b"git.txt"[..])));
+            assert!(
+                crate::wc::state::load_count() >= 2,
+                "colocated Git import must invalidate cached wc-state so scan reloads from disk"
+            );
+        }
     }
 
     #[test]

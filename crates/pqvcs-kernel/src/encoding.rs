@@ -210,6 +210,19 @@ impl Encoder {
         }
     }
 
+    /// Writes a list from an [`ExactSizeIterator`] without requiring a slice
+    /// (Requirement 1.3).
+    pub fn list_iter<I>(&mut self, items: I, mut f: impl FnMut(&mut Self, I::Item))
+    where
+        I: ExactSizeIterator,
+    {
+        if self.prefix(items.len()) {
+            for item in items {
+                f(self, item);
+            }
+        }
+    }
+
     /// Writes an absent field: a zero-length byte string (Requirement 1.4).
     pub fn absent(&mut self) {
         self.bytes(&[]);
@@ -657,6 +670,22 @@ mod tests {
             .unwrap()
             .is_empty());
         d.finish().unwrap();
+    }
+
+    #[test]
+    fn list_iter_matches_list_encoding() {
+        let items = [10u64, 20, 30];
+        let mut from_slice = Encoder::new(DomainTag::BLOB);
+        from_slice.list(&items, |e, v| e.u64(*v));
+        let mut from_iter = Encoder::new(DomainTag::BLOB);
+        from_iter.list_iter(items.iter().copied(), |e, v| e.u64(v));
+        assert_eq!(from_slice.finish().unwrap(), from_iter.finish().unwrap());
+
+        let mut empty_slice = Encoder::new(DomainTag::BLOB);
+        empty_slice.list::<u64>(&[], |e, v| e.u64(*v));
+        let mut empty_iter = Encoder::new(DomainTag::BLOB);
+        empty_iter.list_iter(std::iter::empty::<u64>(), |e, v| e.u64(v));
+        assert_eq!(empty_slice.finish().unwrap(), empty_iter.finish().unwrap());
     }
 
     #[test]
