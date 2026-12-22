@@ -8,13 +8,18 @@
 use crate::golden::header;
 use crate::vector_file;
 
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
 use pqvcs_kernel::crypto::{KeyId, PublicKey, SigAlgorithm, Signature};
-use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::encoding::{Canonical, DomainTag};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::record::{
     compute_use_key, previous_operation_hash, ActionRecord, ActionScope, ActionType,
     AgentChangeWarrant, ApprovalRecord, ApproverRole, Base, DelegationRecord, DelegationScope,
-    IdentityChange, IdentityRecord, LocalOperationRecord, Payload, Signable, SignedRecord,
+    HostedPolicyDecision, HostedPolicyRelease, IdentityChange, IdentityRecord,
+    LocalOperationRecord, Payload, Signable, SignedRecord,
 };
 use vector_file::{be_u64, parse, Case};
 
@@ -312,4 +317,124 @@ fn agent_change_warrant_vectors() {
             },
         );
     }
+}
+
+#[test]
+fn hosted_policy_release_vectors() {
+    let cases = parse(include_str!(
+        "../../vectors/records/hosted-policy-release.txt"
+    ));
+    assert_eq!(cases.len(), 2);
+    for case in &cases {
+        let record = HostedPolicyRelease {
+            team_id: case.one("team_id").to_vec(),
+            repository: case.one("repository").to_vec(),
+            branch_or_target: case.one("branch_or_target").to_vec(),
+            policy_id: case.one("policy_id").to_vec(),
+            epoch: case.u64("epoch"),
+            version: case.u64("version"),
+            policy_digest: case.one("policy_digest").to_vec(),
+            predecessor_policy_digest: case.one("predecessor_policy_digest").to_vec(),
+            policy_bytes: case.one("policy_bytes").to_vec(),
+        };
+        check(
+            case,
+            Payload {
+                header: header(case),
+                record,
+            },
+        );
+    }
+}
+
+#[test]
+fn hosted_policy_decision_vectors() {
+    let cases = parse(include_str!(
+        "../../vectors/records/hosted-policy-decision.txt"
+    ));
+    assert_eq!(cases.len(), 2);
+    for case in &cases {
+        let record = HostedPolicyDecision {
+            repository: case.one("repository").to_vec(),
+            branch_or_target: case.one("branch_or_target").to_vec(),
+            policy_id: case.one("policy_id").to_vec(),
+            epoch: case.u64("epoch"),
+            version: case.u64("version"),
+            policy_digest: case.one("policy_digest").to_vec(),
+            proposal_digest: case.one("proposal_digest").to_vec(),
+            decision_frames: case
+                .all("decision_frame")
+                .into_iter()
+                .map(<[u8]>::to_vec)
+                .collect(),
+        };
+        check(
+            case,
+            Payload {
+                header: header(case),
+                record,
+            },
+        );
+    }
+}
+
+fn collect_vector_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect_vector_files(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("txt") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn all_domain_tags_have_golden_vectors() {
+    let vectors_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("vectors");
+    let mut files = Vec::new();
+    collect_vector_files(&vectors_dir, &mut files);
+    assert!(!files.is_empty(), "expected golden vector files");
+
+    let tag_prefixes: Vec<(DomainTag, String)> = DomainTag::ALL
+        .iter()
+        .map(|&tag| {
+            let mut raw = tag.name().as_bytes().to_vec();
+            raw.push(0);
+            (tag, hex::encode(raw))
+        })
+        .collect();
+
+    let mut covered: BTreeSet<&'static str> = BTreeSet::new();
+    for path in &files {
+        let content = fs::read_to_string(path).unwrap();
+        for line in content.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let key = key.trim();
+            if key == "tcId" {
+                continue;
+            }
+            let value = value.trim();
+            for (tag, prefix) in &tag_prefixes {
+                if value.starts_with(prefix) {
+                    covered.insert(tag.name());
+                }
+            }
+        }
+    }
+
+    let missing: Vec<&str> = DomainTag::ALL
+        .iter()
+        .map(DomainTag::name)
+        .filter(|name| !covered.contains(name))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "DomainTag::ALL entries missing golden vector files under crates/pqvcs-kernel/vectors/: {missing:?}"
+    );
 }
