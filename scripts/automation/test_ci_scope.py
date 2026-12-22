@@ -1424,7 +1424,7 @@ elif "files" in payload:
             "run: scripts/ci-scope.sh",
         )
 
-        for job_name in ("linux_scope", "windows_scope"):
+        for job_name in ("scope",):
             with self.subTest(job=job_name):
                 job_match = re.search(
                     rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
@@ -1466,6 +1466,66 @@ elif "files" in payload:
                         step_lines,
                         f"{job_name} Classify changed paths step missing: {expected}",
                     )
+
+    def test_check_workflow_parallelizes_linux_scripts_from_scope(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        self.assertIsNone(
+            re.search(r"^  (linux_scope|windows_scope):\n", workflow_text, flags=re.MULTILINE),
+            "check.yml should not define duplicate linux_scope or windows_scope jobs",
+        )
+
+        scope_match = re.search(
+            r"^  scope:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(scope_match, "missing job scope in check.yml")
+        assert scope_match is not None
+        scope_body = scope_match.group(1)
+        self.assertNotIn("Test worker helpers", scope_body)
+        self.assertNotIn("Test M8 lab harness", scope_body)
+        self.assertNotIn("Check M4 review risks", scope_body)
+
+        scripts_match = re.search(
+            r"^  linux_scripts:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(scripts_match, "missing job linux_scripts in check.yml")
+        assert scripts_match is not None
+        scripts_body = scripts_match.group(1)
+        self.assertIn("needs: [scope]", scripts_body)
+        self.assertIn("if: needs.scope.outputs.skip != 'true'", scripts_body)
+        self.assertIn("Test worker helpers", scripts_body)
+        self.assertIn("Test M8 lab harness", scripts_body)
+        self.assertIn("Check M4 review risks", scripts_body)
+
+        linux_match = re.search(
+            r"^  linux:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(linux_match, "missing job linux in check.yml")
+        assert linux_match is not None
+        linux_body = linux_match.group(1)
+        self.assertIn(
+            "needs: [scope, linux_scripts, linux_build, linux_static, linux_secondary, linux_shard]",
+            linux_body,
+        )
+        self.assertIn("LINUX_SCRIPTS_RESULT: ${{ needs.linux_scripts.result }}", linux_body)
+
+        windows_match = re.search(
+            r"^  windows:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(windows_match, "missing job windows in check.yml")
+        assert windows_match is not None
+        self.assertIn(
+            "needs: [scope, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard]",
+            windows_match.group(1),
+        )
 
     def test_codeql_workflow_scope_job_passes_push_env_inputs(self) -> None:
         workflow_text = CODEQL_WORKFLOW.read_text(encoding="utf-8")

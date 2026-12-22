@@ -20,8 +20,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
-  linux_scope:
-    name: check (linux scope)
+  scope:
+    name: check (scope)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -47,18 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.skip != 'true'
         with:
-          # The PR merge result and its first parent are enough for review prompts.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - name: Test worker helpers
-        if: steps.gate.outputs.skip != 'true'
-        run: python3 -m unittest discover -s scripts/automation
-      - name: Test M8 lab harness
-        if: steps.gate.outputs.skip != 'true'
-        run: python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'
-      - name: Check M4 review risks
-        if: steps.gate.outputs.skip != 'true' && github.event_name == 'pull_request'
-        run: |
-          python3 scripts/automation/review_check.py --base HEAD^1 --head HEAD >> "$GITHUB_STEP_SUMMARY"
+          fetch-depth: 1
       - name: Classify changed paths
         id: scope
         if: steps.gate.outputs.skip != 'true'
@@ -75,10 +64,30 @@ jobs:
           CURRENT_RUN_ID: ${{ github.run_id }}
         run: scripts/ci-scope.sh
 
+  linux_scripts:
+    name: check (linux scripts)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The PR merge result and its first parent are enough for review prompts.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - name: Test worker helpers
+        run: python3 -m unittest discover -s scripts/automation
+      - name: Test M8 lab harness
+        run: python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+      - name: Check M4 review risks
+        if: github.event_name == 'pull_request'
+        run: |
+          python3 scripts/automation/review_check.py --base HEAD^1 --head HEAD >> "$GITHUB_STEP_SUMMARY"
+
   linux_build:
     name: check (linux build)
-    needs: [linux_scope]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.rust == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.rust == 'true'
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
@@ -203,8 +212,8 @@ jobs:
 
   linux_static:
     name: check (linux static)
-    needs: [linux_scope]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.rust == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.rust == 'true'
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
@@ -312,8 +321,8 @@ jobs:
 
   linux_secondary:
     name: check (linux ${{ matrix.lane }})
-    needs: [linux_scope]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.rust == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.rust == 'true'
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
@@ -432,8 +441,8 @@ jobs:
 
   linux_shard:
     name: check (linux shard ${{ matrix.shard }})
-    needs: [linux_scope, linux_build]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.rust == 'true'
+    needs: [scope, linux_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.rust == 'true'
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
@@ -526,7 +535,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [linux_scope, linux_build, linux_static, linux_secondary, linux_shard]
+    needs: [scope, linux_scripts, linux_build, linux_static, linux_secondary, linux_shard]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -535,35 +544,53 @@ jobs:
         id: gate
         shell: bash
         env:
-          LINUX_SCOPE_RESULT: ${{ needs.linux_scope.result }}
-          LINUX_SCOPE_SKIP: ${{ needs.linux_scope.outputs.skip }}
-          LINUX_SCOPE_RUST: ${{ needs.linux_scope.outputs.rust }}
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
+          SCOPE_RUST: ${{ needs.scope.outputs.rust }}
+          LINUX_SCRIPTS_RESULT: ${{ needs.linux_scripts.result }}
           LINUX_BUILD_RESULT: ${{ needs.linux_build.result }}
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
           LINUX_SHARD_RESULT: ${{ needs.linux_shard.result }}
         run: |
-          echo "linux_scope result: $LINUX_SCOPE_RESULT (skip=$LINUX_SCOPE_SKIP, rust=$LINUX_SCOPE_RUST)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, rust=$SCOPE_RUST)"
+          echo "linux_scripts result: $LINUX_SCRIPTS_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
           echo "linux_shard result: $LINUX_SHARD_RESULT"
-          if [[ "$LINUX_SCOPE_RESULT" != "success" ]]; then
-            echo "Linux scope classification failed, was cancelled, or did not complete."
+          if [[ "$SCOPE_RESULT" != "success" ]]; then
+            echo "Scope classification failed, was cancelled, or did not complete."
             exit 1
           fi
-          if [[ "$LINUX_SCOPE_SKIP" == "true" || "$LINUX_SCOPE_RUST" != "true" ]]; then
+          if [[ "$SCOPE_SKIP" == "true" ]]; then
+            if [[ ( "$LINUX_SCRIPTS_RESULT" == "skipped" || "$LINUX_SCRIPTS_RESULT" == "success" ) &&
+                  ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
+                  ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
+                  ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
+                  ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) ]]; then
+              echo "Linux checks were skipped for this draft PR."
+              echo "verify=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          if [[ "$LINUX_SCRIPTS_RESULT" != "success" ]]; then
+            echo "linux_scripts failed, was cancelled, or did not complete (result=$LINUX_SCRIPTS_RESULT)."
+            exit 1
+          fi
+          if [[ "$SCOPE_RUST" != "true" ]]; then
             if [[ ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) ]]; then
-              echo "Linux checks were skipped because this run did not require Rust checks."
+              echo "Linux Rust checks were skipped because this run did not require Rust checks."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           fi
           failed=0
           for pair in \
+            "linux_scripts:$LINUX_SCRIPTS_RESULT" \
             "linux_build:$LINUX_BUILD_RESULT" \
             "linux_static:$LINUX_STATIC_RESULT" \
             "linux_secondary:$LINUX_SECONDARY_RESULT" \
@@ -598,54 +625,10 @@ jobs:
           chmod +x "${RUNNER_TEMP}/adapter/pqvcs-feature-qualification-adapter"
           "${RUNNER_TEMP}/adapter/pqvcs-feature-qualification-adapter" --verify-evidence "${RUNNER_TEMP}/qualification-evidence"
 
-  windows_scope:
-    name: check (windows scope)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      skip: ${{ steps.gate.outputs.skip }}
-      rust: ${{ steps.scope.outputs.rust }}
-    steps:
-      - name: Draft PR fast-exit
-        id: gate
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          IS_DRAFT: ${{ github.event.pull_request.draft }}
-        run: |
-          if [[ "$EVENT_NAME" == "pull_request" && "$IS_DRAFT" == "true" ]]; then
-            echo "Draft PR: skipping full check suite until marked ready for review."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.gate.outputs.skip != 'true'
-        with:
-          fetch-depth: 1
-      - name: Classify changed paths
-        id: scope
-        if: steps.gate.outputs.skip != 'true'
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_FORCED: ${{ github.event.forced }}
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-          GH_REPO: ${{ github.repository }}
-          GITHUB_TOKEN: ${{ github.token }}
-          WORKFLOW_FILE: check.yml
-          REF_NAME: ${{ github.ref_name }}
-          CURRENT_RUN_ID: ${{ github.run_id }}
-        run: scripts/ci-scope.sh
-
   windows_build:
     name: check (windows build)
-    needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -781,8 +764,8 @@ jobs:
 
   windows_fault_build:
     name: check (windows fault build)
-    needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -916,8 +899,8 @@ jobs:
 
   windows_static:
     name: check (windows static)
-    needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -1043,8 +1026,8 @@ jobs:
 
   windows_secondary:
     name: check (windows ${{ matrix.lane }})
-    needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -1168,8 +1151,8 @@ jobs:
 
   windows_fault:
     name: check (windows fault shard ${{ matrix.shard }})
-    needs: [windows_scope, windows_fault_build]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    needs: [scope, windows_fault_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -1292,8 +1275,8 @@ jobs:
 
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})
-    needs: [windows_scope, windows_build]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.rust == 'true'
+    needs: [scope, windows_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -1416,7 +1399,7 @@ jobs:
 
   windows:
     name: check (windows)
-    needs: [windows_scope, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard]
+    needs: [scope, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1424,9 +1407,9 @@ jobs:
       - name: Require Windows checks to pass
         shell: bash
         env:
-          WINDOWS_SCOPE_RESULT: ${{ needs.windows_scope.result }}
-          WINDOWS_SCOPE_SKIP: ${{ needs.windows_scope.outputs.skip }}
-          WINDOWS_SCOPE_RUST: ${{ needs.windows_scope.outputs.rust }}
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
+          SCOPE_RUST: ${{ needs.scope.outputs.rust }}
           WINDOWS_BUILD_RESULT: ${{ needs.windows_build.result }}
           WINDOWS_FAULT_BUILD_RESULT: ${{ needs.windows_fault_build.result }}
           WINDOWS_STATIC_RESULT: ${{ needs.windows_static.result }}
@@ -1434,18 +1417,18 @@ jobs:
           WINDOWS_FAULT_RESULT: ${{ needs.windows_fault.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
         run: |
-          echo "windows_scope result: $WINDOWS_SCOPE_RESULT (skip=$WINDOWS_SCOPE_SKIP, rust=$WINDOWS_SCOPE_RUST)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, rust=$SCOPE_RUST)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_fault_build result: $WINDOWS_FAULT_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
           echo "windows_secondary result: $WINDOWS_SECONDARY_RESULT"
           echo "windows_fault result: $WINDOWS_FAULT_RESULT"
           echo "windows_shard result: $WINDOWS_SHARD_RESULT"
-          if [[ "$WINDOWS_SCOPE_RESULT" != "success" ]]; then
-            echo "Windows scope classification failed, was cancelled, or did not complete."
+          if [[ "$SCOPE_RESULT" != "success" ]]; then
+            echo "Scope classification failed, was cancelled, or did not complete."
             exit 1
           fi
-          if [[ "$WINDOWS_SCOPE_SKIP" == "true" || "$WINDOWS_SCOPE_RUST" != "true" ]]; then
+          if [[ "$SCOPE_SKIP" == "true" || "$SCOPE_RUST" != "true" ]]; then
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_FAULT_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
