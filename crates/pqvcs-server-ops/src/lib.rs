@@ -1,0 +1,71 @@
+//! `pqvcs-server-ops`: Sans-I/O server foundation-only operations: CAS, envelopes, merge, quota, holds, hosted incident and operations.
+
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+#![forbid(unsafe_code)]
+#![warn(missing_docs, missing_debug_implementations)]
+
+pub mod bound_time;
+pub mod cas;
+pub mod check_stmt;
+#[doc(hidden)]
+pub mod checkpoint_validation;
+pub mod ci_coordinator;
+pub mod ci_retries;
+pub mod conditional_companion;
+pub mod dag_bases;
+pub mod envelope_v2;
+pub mod evidence_manifest;
+pub mod fork_evidence;
+pub mod group_boundary;
+pub mod history_horizon;
+pub mod hold_approval;
+pub mod hold_subject;
+pub mod hosted_incident;
+pub mod hosted_operations;
+pub mod hosted_terms;
+pub mod intent;
+pub mod land_receipt;
+pub mod legal_hold;
+pub mod legal_hold_order;
+pub mod locator;
+pub mod log_bootstrap;
+pub mod m8_cutover;
+pub mod merge;
+pub mod merge_conflict;
+pub mod monitor_state;
+pub mod operations_automation;
+#[doc(hidden)]
+pub mod path;
+pub mod persistence_checkpoint;
+pub mod policy_receipt;
+pub mod profile_promotion;
+pub mod protected_admission_checkpoint;
+pub mod protected_proof;
+pub mod quota;
+pub mod redacted;
+pub mod redaction;
+pub mod release_manifest;
+pub mod reserved;
+pub mod reserved_checkpoint;
+pub mod reserved_hash;
+pub mod reserved_work;
+pub mod review_verdict;
+pub mod rule_manifest;
+pub mod scan_evidence;
+pub mod scan_input;
+pub mod scheduler;
+pub mod strict_witness;
+pub mod transport_negotiation;
+pub mod trusted_workflow;
+pub mod unpublished_work;

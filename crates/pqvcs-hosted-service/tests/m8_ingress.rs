@@ -33,21 +33,21 @@ use pqvcs_hosted_store::transaction::{
     ImmutableWriteReceipt, OperationIntent, OperationRequest, TransactionCoordinator,
     TransactionCoverage, TransactionDisposition, TransactionFailure,
 };
-use pqvcs_server_core::change_proof::sha384;
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    RetentionTerms, TransferChoices, TransferKind,
-};
-use pqvcs_server_core::hosted_scope::{
+use pqvcs_server_error::StorageFailure;
+use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_scope::{
     HostOutcome, HostedOperation, HostedRequestId, HostedScopeService,
 };
-use pqvcs_server_core::hosted_terms::{
+use pqvcs_server_ops::hosted_terms::{
     ExternalApprovalV1, ExternalTermsV1, G1Signature, G2Disposition, RolloutAuthority,
     TenantConsent,
 };
-use pqvcs_server_core::storage::{FenceToken, StoragePath};
-use pqvcs_server_core::time::TimeIntervalMs;
+use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_wire::hosted_enrollment::{
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
+    RetentionTerms, TransferChoices, TransferKind,
+};
 
 #[path = "support/real_proof.rs"]
 mod real_proof;
@@ -575,6 +575,8 @@ fn m8_ingress_fenced_store_exact_retry_conflict_and_coverage() {
             audit: b"audit-v1".to_vec(),
             outbox: Vec::new(),
             quota: Vec::new(),
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         },
     };
     let first = coord.execute(make_req([0x11; 48])).unwrap();
