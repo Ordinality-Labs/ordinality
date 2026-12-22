@@ -2,18 +2,21 @@
 # Path-scoping classifier shared by GitHub Actions and local Git hooks.
 # Decides whether changed files can affect Rust checks (rust), dependency /
 # build-firewall / policy checks (deps), GitHub Actions workflows/actions
-# (actions), action SHA pin validation (action_pins), or automation / hook
-# scripts (automation). Fails open when the diff cannot be read or classified
-# so a checkout or history problem never becomes a silent skipped check.
+# (actions), action SHA pin validation (action_pins), automation / hook
+# scripts (automation), or CI cache-pruning workflows/scripts (cache_pruning).
+# Fails open when the diff cannot be read or classified so a checkout or
+# history problem never becomes a silent skipped check.
 #
 # Modes:
 #   scripts/ci-scope.sh [--mode check|codeql]
-#                                       GitHub Actions mode (writes rust=<bool> and
-#                                       actions=<bool> to GITHUB_OUTPUT)
+#                                       GitHub Actions mode (writes rust=<bool>,
+#                                       actions=<bool>, and cache_pruning=<bool>
+#                                       to GITHUB_OUTPUT)
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
 #                                       Reads newline-delimited paths from stdin and prints
 #                                       rust=<bool>, deps=<bool>, actions=<bool>,
-#                                       action_pins=<bool>, and automation=<bool> to stdout.
+#                                       action_pins=<bool>, automation=<bool>, and
+#                                       cache_pruning=<bool> to stdout.
 set -euo pipefail
 
 mode="${SCOPE_MODE:-check}"
@@ -70,6 +73,7 @@ classify_paths() {
     actions=true
     action_pins=true
     automation=true
+    cache_pruning=true
 
     if [[ -z "$changed" ]]; then
         return 0
@@ -81,6 +85,7 @@ classify_paths() {
     actions=false
     action_pins=false
     automation=false
+    cache_pruning=false
     while IFS= read -r path; do
         path="${path%$'\r'}"
         [[ -z "${path//[[:space:]]/}" ]] && continue
@@ -96,8 +101,13 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            scripts/automation/*|scripts/m8-lab/*|.githooks/*|scripts/ci-scope.sh|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml)
+            scripts/automation/*|scripts/m8-lab/*|.githooks/*|scripts/check.ps1|scripts/ci-scope.sh|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/restore-git-mtime.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml)
                 automation=true
+                ;;
+        esac
+        case "$path" in
+            .github/workflows/check.yml|scripts/check.ps1|scripts/check.sh|scripts/prune-target-cache.py|scripts/prune-gha-target-caches.py)
+                cache_pruning=true
                 ;;
         esac
         if [[ "$mode" == "codeql" ]]; then
@@ -140,6 +150,7 @@ classify_paths() {
         actions=true
         action_pins=true
         automation=true
+        cache_pruning=true
     fi
 }
 
@@ -152,8 +163,9 @@ if [[ "$classify_stdin" == true ]]; then
         actions=true
         action_pins=true
         automation=true
+        cache_pruning=true
     fi
-    printf 'rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\n' "$rust" "$deps" "$actions" "$action_pins" "$automation"
+    printf 'rust=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\ncache_pruning=%s\n' "$rust" "$deps" "$actions" "$action_pins" "$automation" "$cache_pruning"
     exit 0
 fi
 
@@ -200,6 +212,7 @@ resolve_main_push_base() {
 rust=true
 deps=true
 actions=true
+cache_pruning=true
 if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; then
     changed=""
     can_diff=true
@@ -262,11 +275,13 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
     if [[ -z "$changed" ]]; then
         rust=true
         actions=true
+        cache_pruning=true
     else
         classify_paths "$changed"
     fi
 fi
 
-echo "Changed scope (mode=$mode): rust=$rust actions=$actions"
+echo "Changed scope (mode=$mode): rust=$rust actions=$actions cache_pruning=$cache_pruning"
 echo "rust=$rust" >> "$GITHUB_OUTPUT"
 echo "actions=$actions" >> "$GITHUB_OUTPUT"
+echo "cache_pruning=$cache_pruning" >> "$GITHUB_OUTPUT"

@@ -108,6 +108,7 @@ class CiScopeTest(unittest.TestCase):
             "actions": "true",
             "action_pins": "true",
             "automation": "true",
+            "cache_pruning": "true",
         }
         self.assertEqual(self.run_classify_stdin("", mode="codeql"), expected)
         self.assertEqual(self.run_classify_stdin("\n  \n", mode="codeql"), expected)
@@ -121,6 +122,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "true",
+                "cache_pruning": "false",
             },
         )
 
@@ -133,14 +135,15 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "false",
                 "action_pins": "false",
                 "automation": "true",
+                "cache_pruning": "false",
             },
         )
 
     def test_classify_stdin_scripts_in_codeql_and_check_modes(self) -> None:
-        for path, expected_automation in (
-            ("scripts/check.ps1", "false"),
-            ("scripts/check.sh", "false"),
-            ("scripts/ci-scope.sh", "true"),
+        for path, expected_automation, expected_cache_pruning in (
+            ("scripts/check.ps1", "true", "true"),
+            ("scripts/check.sh", "false", "true"),
+            ("scripts/ci-scope.sh", "true", "false"),
         ):
             with self.subTest(path=path):
                 self.assertEqual(
@@ -151,6 +154,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": expected_automation,
+                        "cache_pruning": expected_cache_pruning,
                     },
                 )
                 self.assertEqual(
@@ -161,6 +165,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": expected_automation,
+                        "cache_pruning": expected_cache_pruning,
                     },
                 )
 
@@ -177,6 +182,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": "false",
+                        "cache_pruning": "false",
                     },
                 )
 
@@ -189,6 +195,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "true",
+                "cache_pruning": "true",
             },
         )
         self.assertEqual(
@@ -199,6 +206,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "true",
+                "cache_pruning": "true",
             },
         )
         self.assertEqual(
@@ -209,6 +217,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "false",
+                "cache_pruning": "false",
             },
         )
         self.assertEqual(
@@ -219,6 +228,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "false",
                 "action_pins": "false",
                 "automation": "false",
+                "cache_pruning": "false",
             },
         )
 
@@ -245,10 +255,10 @@ class CiScopeTest(unittest.TestCase):
                 self.assertEqual(out["action_pins"], "false")
                 self.assertEqual(out["automation"], "true")
 
-        for path in (
-            "scripts/prune-gha-target-caches.py",
-            "scripts/prune-target-cache.py",
-            "scripts/restore-git-mtime.py",
+        for path, expected_cache_pruning in (
+            ("scripts/prune-gha-target-caches.py", "true"),
+            ("scripts/prune-target-cache.py", "true"),
+            ("scripts/restore-git-mtime.py", "false"),
         ):
             with self.subTest(cache_or_mtime_script=path):
                 self.assertEqual(
@@ -259,6 +269,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": "true",
+                        "cache_pruning": expected_cache_pruning,
                     },
                 )
                 self.assertEqual(
@@ -269,6 +280,7 @@ class CiScopeTest(unittest.TestCase):
                         "actions": "false",
                         "action_pins": "false",
                         "automation": "true",
+                        "cache_pruning": expected_cache_pruning,
                     },
                 )
 
@@ -282,6 +294,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "false",
                 "action_pins": "false",
                 "automation": "true",
+                "cache_pruning": "false",
             },
         )
 
@@ -311,6 +324,7 @@ class CiScopeTest(unittest.TestCase):
                             "actions": "false",
                             "action_pins": "false",
                             "automation": "true",
+                            "cache_pruning": "false",
                         },
                     )
 
@@ -324,6 +338,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
                 {
                     "rust": "false",
@@ -331,6 +346,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
             ),
             (
@@ -341,6 +357,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
                 {
                     "rust": "false",
@@ -348,6 +365,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
             ),
             (
@@ -358,6 +376,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "cache_pruning": "true",
                 },
                 {
                     "rust": "false",
@@ -365,6 +384,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "cache_pruning": "true",
                 },
             ),
             (
@@ -375,6 +395,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
                 {
                     "rust": "false",
@@ -382,6 +403,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
             ),
             (
@@ -392,6 +414,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
                 {
                     "rust": "false",
@@ -399,6 +422,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
             ),
             (
@@ -409,6 +433,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
                 {
                     "rust": "true",
@@ -416,6 +441,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
             ),
             (
@@ -426,6 +452,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
                 {
                     "rust": "false",
@@ -433,6 +460,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
             ),
             (
@@ -443,6 +471,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "true",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
                 {
                     "rust": "false",
@@ -450,6 +479,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "true",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
             ),
             (
@@ -460,6 +490,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
                 {
                     "rust": "false",
@@ -467,6 +498,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "true",
                     "action_pins": "true",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
             ),
             (
@@ -477,6 +509,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
                 {
                     "rust": "true",
@@ -484,6 +517,7 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "cache_pruning": "false",
                 },
             ),
         )
@@ -509,6 +543,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions": "true",
                 "action_pins": "true",
                 "automation": "false",
+                "cache_pruning": "false",
             },
         )
 
@@ -661,7 +696,7 @@ class CiScopeTest(unittest.TestCase):
                         "HEAD_SHA": head,
                     },
                 )
-                self.assertEqual(out, {"rust": "true", "actions": "true"})
+                self.assertEqual(out, {"rust": "true", "actions": "true", "cache_pruning": "true"})
 
     def test_push_zero_before_sha_and_force_push_fail_open(self) -> None:
         repo, base = self.init_repo()
@@ -680,7 +715,7 @@ class CiScopeTest(unittest.TestCase):
                 "HEAD_SHA": head,
             },
         )
-        self.assertEqual(normal, {"rust": "false", "actions": "false"})
+        self.assertEqual(normal, {"rust": "false", "actions": "false", "cache_pruning": "false"})
 
         # All-zero before SHA fails open.
         zero_before = self.run_gha_mode(
@@ -692,7 +727,7 @@ class CiScopeTest(unittest.TestCase):
                 "HEAD_SHA": head,
             },
         )
-        self.assertEqual(zero_before, {"rust": "true", "actions": "true"})
+        self.assertEqual(zero_before, {"rust": "true", "actions": "true", "cache_pruning": "true"})
 
         # Force push fails open even when diff looks docs-only.
         forced = self.run_gha_mode(
@@ -704,7 +739,7 @@ class CiScopeTest(unittest.TestCase):
                 "HEAD_SHA": head,
             },
         )
-        self.assertEqual(forced, {"rust": "true", "actions": "true"})
+        self.assertEqual(forced, {"rust": "true", "actions": "true", "cache_pruning": "true"})
 
         # Empty diff (base == head) fails open.
         empty = self.run_gha_mode(
@@ -716,7 +751,7 @@ class CiScopeTest(unittest.TestCase):
                 "HEAD_SHA": head,
             },
         )
-        self.assertEqual(empty, {"rust": "true", "actions": "true"})
+        self.assertEqual(empty, {"rust": "true", "actions": "true", "cache_pruning": "true"})
 
     def test_push_workflow_edit_runs_actions_only(self) -> None:
         repo, base = self.init_repo()
@@ -736,7 +771,7 @@ class CiScopeTest(unittest.TestCase):
                 "HEAD_SHA": head,
             },
         )
-        self.assertEqual(out, {"rust": "false", "actions": "true"})
+        self.assertEqual(out, {"rust": "false", "actions": "true", "cache_pruning": "true"})
 
     def test_gh_api_fallback_and_300_file_ceiling(self) -> None:
         repo, head = self.init_repo()
@@ -760,12 +795,12 @@ class CiScopeTest(unittest.TestCase):
         # Under 300 files: classifies API response.
         stub_output.write_text(".github/workflows/check.yml\t\n", encoding="utf-8")
         under = self.run_gha_mode(repo, base_env)
-        self.assertEqual(under, {"rust": "false", "actions": "true"})
+        self.assertEqual(under, {"rust": "false", "actions": "true", "cache_pruning": "true"})
 
         # Rename from Rust file to docs via previous_filename still triggers rust=true.
         stub_output.write_text("docs/moved.md\tcrates/pqvcs-kernel/src/lib.rs\n", encoding="utf-8")
         renamed = self.run_gha_mode(repo, base_env)
-        self.assertEqual(renamed, {"rust": "true", "actions": "false"})
+        self.assertEqual(renamed, {"rust": "true", "actions": "false", "cache_pruning": "false"})
 
         # Exactly 300 files hits compare ceiling and fails open.
         stub_output.write_text(
@@ -773,7 +808,7 @@ class CiScopeTest(unittest.TestCase):
             encoding="utf-8",
         )
         ceiling = self.run_gha_mode(repo, base_env)
-        self.assertEqual(ceiling, {"rust": "true", "actions": "true"})
+        self.assertEqual(ceiling, {"rust": "true", "actions": "true", "cache_pruning": "true"})
 
     def test_check_mode_push_docs_only_and_fail_open(self) -> None:
         repo, base = self.init_repo()
@@ -795,7 +830,7 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(docs_only, {"rust": "false", "actions": "false"})
+        self.assertEqual(docs_only, {"rust": "false", "actions": "false", "cache_pruning": "false"})
 
         # Force push fails open in check mode even for docs-only diffs.
         forced = self.run_gha_mode(
@@ -808,7 +843,7 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(forced, {"rust": "true", "actions": "true"})
+        self.assertEqual(forced, {"rust": "true", "actions": "true", "cache_pruning": "true"})
 
         # All-zero BASE_SHA fails open in check mode.
         zero_base = self.run_gha_mode(
@@ -821,7 +856,7 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(zero_base, {"rust": "true", "actions": "true"})
+        self.assertEqual(zero_base, {"rust": "true", "actions": "true", "cache_pruning": "true"})
 
     def test_check_mode_push_rust_and_check_workflow_edits(self) -> None:
         repo, base = self.init_repo()
@@ -842,7 +877,7 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(rust_out, {"rust": "true", "actions": "false"})
+        self.assertEqual(rust_out, {"rust": "true", "actions": "false", "cache_pruning": "false"})
 
         wf_dir = repo / ".github" / "workflows"
         wf_dir.mkdir(parents=True)
@@ -861,7 +896,7 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(wf_out, {"rust": "true", "actions": "true"})
+        self.assertEqual(wf_out, {"rust": "true", "actions": "true", "cache_pruning": "true"})
 
     def install_gh_json_stub(self) -> tuple[Path, Path, Path]:
         bin_dir = self.tmp_root / f"gh_bin_{len(list(self.tmp_root.iterdir()))}"
@@ -1035,7 +1070,7 @@ elif "files" in payload:
                     },
                     mode=mode,
                 )
-                self.assertEqual(out, {"rust": "true", "actions": "false"})
+                self.assertEqual(out, {"rust": "true", "actions": "false", "cache_pruning": "false"})
                 logged = log_path.read_text(encoding="utf-8").strip().splitlines()
                 self.assertEqual(len(logged), 1)
                 self.assertIn(
@@ -1106,7 +1141,7 @@ elif "files" in payload:
             },
             mode="codeql",
         )
-        self.assertEqual(out, {"rust": "true", "actions": "true"})
+        self.assertEqual(out, {"rust": "true", "actions": "true", "cache_pruning": "true"})
 
     def test_main_push_cumulative_diff_skips_failed_run_and_allows_clean_docs_skip(
         self,
@@ -1171,7 +1206,7 @@ elif "files" in payload:
             },
             mode="check",
         )
-        self.assertEqual(after_failure, {"rust": "true", "actions": "false"})
+        self.assertEqual(after_failure, {"rust": "true", "actions": "false", "cache_pruning": "false"})
 
         # Successful run on rust_sha allows docs-only push to skip heavy jobs.
         for mode, workflow_file in (("check", "check.yml"), ("codeql", "codeql.yml")):
@@ -1211,7 +1246,7 @@ elif "files" in payload:
                     },
                     mode=mode,
                 )
-                self.assertEqual(clean_docs, {"rust": "false", "actions": "false"})
+                self.assertEqual(clean_docs, {"rust": "false", "actions": "false", "cache_pruning": "false"})
 
     def test_main_push_cumulative_diff_fail_open_conditions(self) -> None:
         repo, base_sha = self.init_repo()
@@ -1286,7 +1321,7 @@ elif "files" in payload:
             with self.subTest(case=label):
                 config_path.write_text(json.dumps(cfg), encoding="utf-8")
                 out = self.run_gha_mode(repo, base_env, mode="check")
-                self.assertEqual(out, {"rust": "true", "actions": "true"})
+                self.assertEqual(out, {"rust": "true", "actions": "true", "cache_pruning": "true"})
 
         # Shallow checkout where compare API reports status == "ahead" with docs-only files skips.
         config_path.write_text(
@@ -1315,7 +1350,7 @@ elif "files" in payload:
             encoding="utf-8",
         )
         ahead_docs = self.run_gha_mode(repo, base_env, mode="check")
-        self.assertEqual(ahead_docs, {"rust": "false", "actions": "false"})
+        self.assertEqual(ahead_docs, {"rust": "false", "actions": "false", "cache_pruning": "false"})
 
     def test_pull_request_event_ignores_workflow_runs_api(self) -> None:
         repo, base_sha = self.init_repo()
@@ -1345,7 +1380,7 @@ elif "files" in payload:
             },
             mode="check",
         )
-        self.assertEqual(out, {"rust": "false", "actions": "false"})
+        self.assertEqual(out, {"rust": "false", "actions": "false", "cache_pruning": "false"})
         self.assertEqual(log_path.read_text(encoding="utf-8").strip(), "")
 
     def test_windows_check_ps1_passes_active_units_file_as_named_parameter(self) -> None:
@@ -1564,6 +1599,155 @@ elif "files" in payload:
             "- crates/pqvcs-evidence-gate-adapter/**",
         ):
             self.assertIn(expected, config_lines)
+
+    def test_classify_stdin_cache_pruning_scope(self) -> None:
+        trigger_paths = (
+            ".github/workflows/check.yml",
+            "scripts/check.ps1",
+            "scripts/check.sh",
+            "scripts/prune-target-cache.py",
+            "scripts/prune-gha-target-caches.py",
+        )
+        for path in trigger_paths:
+            with self.subTest(trigger_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["cache_pruning"], "true")
+
+        non_trigger_paths = (
+            "crates/pqvcs-kernel/src/lib.rs",
+            "crates/pqvcs-cli/src/main.rs",
+            "docs/architecture.md",
+            "scripts/ci-scope.sh",
+            "scripts/restore-git-mtime.py",
+            ".github/workflows/codeql.yml",
+        )
+        for path in non_trigger_paths:
+            with self.subTest(non_trigger_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["cache_pruning"], "false")
+
+        # Empty input fails open to cache_pruning=true.
+        self.assertEqual(self.run_classify_stdin("", mode="check")["cache_pruning"], "true")
+
+    def test_check_workflow_scoped_cache_pruning_dry_run_contract(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        def get_job_body(job_name: str) -> str:
+            job_match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+            assert job_match is not None
+            return job_match.group(1)
+
+        # Scope jobs must expose cache_pruning.
+        for scope_job in ("linux_scope", "windows_scope"):
+            body = get_job_body(scope_job)
+            self.assertIn(
+                "cache_pruning: ${{ steps.scope.outputs.cache_pruning }}",
+                body,
+                f"{scope_job} must expose cache_pruning output",
+            )
+
+        # All seven compile jobs must run Prepare & Prune on PRs with cache_pruning == 'true'
+        # in --dry-run mode, while keeping Save target cache strictly main-push-only.
+        compile_jobs = (
+            ("linux_build", "linux_scope"),
+            ("linux_static", "linux_scope"),
+            ("linux_secondary", "linux_scope"),
+            ("windows_build", "windows_scope"),
+            ("windows_fault_build", "windows_scope"),
+            ("windows_static", "windows_scope"),
+            ("windows_secondary", "windows_scope"),
+        )
+        for job_name, scope_name in compile_jobs:
+            with self.subTest(compile_job=job_name):
+                body = get_job_body(job_name)
+                pr_clause = (
+                    f"(github.event_name == 'pull_request' && "
+                    f"needs.{scope_name}.outputs.cache_pruning == 'true')"
+                )
+
+                prep_match = re.search(
+                    r"^      - name: Prepare target cache pruning\n(.*?)(?=^      - |\Z)",
+                    body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(prep_match, f"{job_name} missing Prepare target cache pruning")
+                assert prep_match is not None
+                self.assertIn(pr_clause, prep_match.group(1))
+                self.assertIn("--prepare", prep_match.group(1))
+                if job_name.startswith("windows_"):
+                    self.assertIn("CARGO_ACTIVE_UNITS_FILE=", prep_match.group(1))
+
+                prune_match = re.search(
+                    r"^      - name: Prune stale target artifacts\n(.*?)(?=^      - |\Z)",
+                    body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(prune_match, f"{job_name} missing Prune stale target artifacts")
+                assert prune_match is not None
+                self.assertIn(pr_clause, prune_match.group(1))
+                self.assertIn("--dry-run", prune_match.group(1))
+
+                save_match = re.search(
+                    r"^      - name: Save target cache\n(.*?)(?=^      - |\Z)",
+                    body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(save_match, f"{job_name} missing Save target cache")
+                assert save_match is not None
+                save_if = next(
+                    (
+                        line.strip()
+                        for line in save_match.group(1).splitlines()
+                        if line.strip().startswith("if:")
+                    ),
+                    "",
+                )
+                self.assertEqual(
+                    save_if,
+                    "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'",
+                )
+
+        # Read-only PR dry-run cache pruning job must not request actions: write.
+        dry_run_body = get_job_body("prune_target_caches_dry_run")
+        self.assertIn(
+            "if: github.event_name == 'pull_request' && needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.cache_pruning == 'true'",
+            dry_run_body,
+        )
+        perm_match = re.search(
+            r"^    permissions:\n(.*?)(?=^    [A-Za-z0-9_-]+:|\Z)",
+            dry_run_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(perm_match)
+        assert perm_match is not None
+        perm_lines = {
+            line.strip() for line in perm_match.group(1).splitlines() if line.strip()
+        }
+        self.assertEqual(
+            perm_lines,
+            {"actions: read", "contents: read", "pull-requests: read"},
+        )
+        self.assertNotIn("actions: write", dry_run_body)
+        self.assertIn(
+            "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run",
+            dry_run_body,
+        )
+
+        # Live prune_target_caches job must remain push-to-main only.
+        live_prune_body = get_job_body("prune_target_caches")
+        self.assertIn(
+            "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            live_prune_body,
+        )
+
+        # Linux aggregator must depend on and enforce prune_target_caches_dry_run.
+        linux_body = get_job_body("linux")
+        self.assertIn("prune_target_caches_dry_run", linux_body)
 
 
 if __name__ == "__main__":
