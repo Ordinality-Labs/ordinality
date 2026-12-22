@@ -262,9 +262,40 @@ try {
         if (Test-Path (Join-Path $gitBin "git.exe")) { $env:PATH = "$gitBin;$env:PATH" }
     }
 
-    if (-not $originalLinker -and (Get-Command lld-link -CommandType Application -ErrorAction SilentlyContinue)) {
-        $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "lld-link"
-        Write-Host "==> using lld-link" -ForegroundColor Cyan
+    if (-not $originalLinker) {
+        $linkerPath = $null
+        if (Get-Command lld-link -CommandType Application -ErrorAction SilentlyContinue) {
+            $linkerPath = "lld-link"
+        } elseif (Get-Command rustc -CommandType Application -ErrorAction SilentlyContinue) {
+            $sysroot = $null
+            try {
+                $sysrootOutput = & {
+                    $PSNativeCommandUseErrorActionPreference = $false
+                    & rustc --print sysroot 2>$null
+                }
+                if ($LASTEXITCODE -eq 0 -and $sysrootOutput) {
+                    $sysroot = ($sysrootOutput -join "`n").Trim()
+                }
+            } catch {
+                $sysroot = $null
+            }
+            if ($sysroot) {
+                $sysrootBin = Join-Path $sysroot "lib\rustlib\x86_64-pc-windows-msvc\bin"
+                foreach ($candidate in @(
+                    (Join-Path $sysrootBin "gcc-ld\lld-link.exe"),
+                    (Join-Path $sysrootBin "rust-lld.exe")
+                )) {
+                    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                        $linkerPath = $candidate
+                        break
+                    }
+                }
+            }
+        }
+        if ($linkerPath) {
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $linkerPath
+            Write-Host "==> using $linkerPath" -ForegroundColor Cyan
+        }
     }
 
     # ord-check: detects-rustc-wrapper (scripts/windows-check.sh keeps the SSH
