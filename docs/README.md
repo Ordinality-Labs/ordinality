@@ -19,6 +19,11 @@ commands, and preview limitations.
 - [Git colocation user guide](m3/README.md) — running `ord` alongside `.git`,
   export and import behavior, drift and parked commits, line endings,
   submodules, sparse checkouts, and documented Git differences.
+- [Revision integration and conflict resolution guide](guides/integration-and-conflicts.md) —
+  `ord rebase`, `ord merge`, `ord duplicate`, and `ord resolve` workflows.
+- [Proof bundles and local hosted-policy guide](guides/proofs-and-hosted.md) —
+  `ord proof` creation, warrants, offline verification, and strictly local
+  `ord hosted` configuration.
 - [Signing CLI user guide](onramp/README.md) — signing and verifying release
   files and CI artifacts with `pqvcs-sign`.
 - [GitHub Action source and usage](../actions/sign/README.md) — source-available
