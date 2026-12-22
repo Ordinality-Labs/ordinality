@@ -33,12 +33,12 @@ use crate::wc::state::{mtime_ns, Entry, PathState, WcState};
 use crate::wc::tree::{build_tree, flatten, join, EmptyDirs};
 
 use super::integrate::{
-    dedup_preserving_order, descendants_of, load_change, reachable_children, resolve_single,
-    rev_prefix, topo_sort,
+    after_snapshot, dedup_preserving_order, descendants_of, load_change, reachable_children,
+    resolve_single, rev_prefix, topo_sort,
 };
 use super::mergetool;
 use super::rebase::replay_revision;
-use super::save::{paths_for_repo, print_snapshot_warnings, write_stdout};
+use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
 use super::RunContext;
 
 /// Which side of a conflict to inspect or apply.
@@ -1038,7 +1038,7 @@ fn rewrite_and_replay(
             (name.clone(), updated)
         })
         .collect();
-    let next_view = View::new(next_wc.clone(), next_branches)?;
+    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
     let new_wc_tree = load_change(repo, &next_wc)?.tree;
 
     Ok(RewritePlan {
@@ -1932,20 +1932,4 @@ fn render_resolved_details(
         }
     }
     out
-}
-
-fn id_prefix(id: &ObjectId) -> String {
-    let hex = hex::encode(id.digest());
-    let prefix: String = hex.chars().take(12).collect();
-    format!("{}:{prefix}", id.alg().name())
-}
-
-fn after_snapshot(snapshot: Option<&ObjectId>, error: CliError) -> CliError {
-    match snapshot {
-        Some(op) => CliError::RecordedThenFailed {
-            op: id_prefix(op),
-            source: Box::new(error),
-        },
-        None => error,
-    }
 }

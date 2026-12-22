@@ -8,8 +8,8 @@ use pqvcs_server_core::proof_preimage::NativeHasher;
 use pqvcs_server_core::rec_codec::HashAlg;
 use pqvcs_server_core::redacted::Redacted;
 use pqvcs_server_core::{
-    Digest48, FenceToken, FloorStorageFs, ObjectHasher, PublishMode, PublishReceipt, RequestScope,
-    StorageFailure, StorageFs, StorageObjectMetadata, StoragePath, WorkCharge,
+    Digest48, FenceToken, FloorStorageFs, ObjectHasher, RequestScope, StorageFailure, StorageFs,
+    StorageObjectMetadata, StoragePath, WorkCharge,
 };
 use pqvcs_server_sim::{SimFs, SimStorageCounts, SimStorageFs, SimStorageOperation};
 use std::cell::RefCell;
@@ -124,14 +124,7 @@ impl SharedStorage<SimFs> {
 }
 
 impl<F: StorageFs> StorageFs for SharedStorage<F> {
-    fn read_at(
-        &mut self,
-        path: &StoragePath,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        self.inner.borrow_mut().read_at(path, offset, buf)
-    }
+    super::storage::delegate_storage_fs!(read_at => self.inner.borrow_mut());
 
     fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
         let mut storage = self.inner.borrow_mut();
@@ -142,14 +135,7 @@ impl<F: StorageFs> StorageFs for SharedStorage<F> {
         self.inner.borrow_mut().create_exclusive(path, bytes)
     }
 
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        self.inner.borrow_mut().publish(path, bytes, mode)
-    }
+    super::storage::delegate_storage_fs!(publish => self.inner.borrow_mut());
 
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.inner.borrow_mut().sync_dir(path)

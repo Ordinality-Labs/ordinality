@@ -7,8 +7,9 @@
 //! generated record has a distinct client time, so every payload, and so every
 //! Entry_ID, is distinct unless a property repeats one on purpose.
 
+use crate::fixtures::{action, reference_checkpoint, with_keys};
 use crate::reference;
-use crate::spec_records;
+use crate::spec_records::alg_name;
 use crate::test_dir;
 
 use std::sync::Arc;
@@ -22,14 +23,13 @@ use pqvcs_kernel::log::{
     StoredEntry,
 };
 use pqvcs_kernel::record::{
-    ActionRecord, ActionScope, ActionType, DelegationRecord, DelegationScope, IdentityChange,
-    IdentityRecord, Signable, SignedRecord,
+    ActionRecord, ActionType, DelegationRecord, DelegationScope, IdentityChange, IdentityRecord,
+    Signable, SignedRecord,
 };
 use pqvcs_kernel::{DelegationError, KernelError};
 use proptest::prelude::*;
-use reference::encoding::{checkpoint_fields, encode_record, envelope_fields};
+use reference::encoding::{encode_record, envelope_fields};
 use reference::hash::digest_by_name;
-use reference::keys as spec_keys;
 use reference::merkle;
 use test_dir::TestDir;
 
@@ -89,22 +89,6 @@ thread_local! {
     static POOLS: [Keys; 2] = [Keys::new(Profile::Default), Keys::new(Profile::Strict)];
 }
 
-fn with_keys<R>(profile: Profile, f: impl FnOnce(&Keys) -> R) -> R {
-    POOLS.with(|p| {
-        f(match profile {
-            Profile::Default => &p[0],
-            Profile::Strict => &p[1],
-        })
-    })
-}
-
-fn spec_name(alg: HashAlgorithm) -> &'static str {
-    match alg {
-        HashAlgorithm::Sha384 => "sha384",
-        HashAlgorithm::Sha512 => "sha512",
-    }
-}
-
 /// A payload and its signature, ready to append.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
@@ -140,25 +124,6 @@ fn step() -> impl Strategy<Value = Step> {
         1 => (0usize..2, 0usize..2).prop_map(|(device, agent)| Step::Delegation { device, agent }),
         2 => (0usize..2).prop_map(|agent| Step::AgentAction { agent }),
     ]
-}
-
-fn action(actor: &KeyPair, delegation: Option<Vec<u8>>, client_time: u64) -> ActionRecord {
-    ActionRecord {
-        action_type: ActionType::Land,
-        actor: actor.key_id(),
-        device: b"device".to_vec(),
-        agent_run: delegation.as_ref().map(|_| b"run".to_vec()),
-        delegation,
-        scope: ActionScope {
-            repository: REPO.to_vec(),
-            paths: vec![format!("src/{client_time}.rs").into_bytes()],
-        },
-        base: None,
-        inputs: vec![],
-        outputs: vec![],
-        intent: None,
-        client_time,
-    }
 }
 
 /// An agent action under delegation `id`, for that delegation's agent run and
@@ -233,7 +198,7 @@ impl<'k> Builder<'k> {
                 let key = &k.devices[device];
                 let rec = delegation(key, &k.agents[agent], t);
                 let e = Entry::signed(&rec, key, p);
-                let id = digest_by_name(spec_name(self.alg), &e.payload);
+                let id = digest_by_name(alg_name(self.alg), &e.payload);
                 self.delegations[agent] = Some((id, rec.agent_run));
                 (e, key)
             }
@@ -297,8 +262,8 @@ proptest! {
         alg in prop_oneof![Just(HashAlgorithm::Sha384), Just(HashAlgorithm::Sha512)],
         steps in prop::collection::vec((step(), 0u64..WINDOW, valid_position()), 1..=10),
     ) {
-        with_keys(profile, |keys| -> Result<(), TestCaseError> {
-            let name = spec_name(alg);
+        with_keys(&POOLS, profile, |keys| -> Result<(), TestCaseError> {
+            let name = alg_name(alg);
             let clock = Arc::new(FixedClock::new(T0));
             let mut log = memory_log(profile, alg, &clock);
             let mut b = Builder::new(keys, profile, alg);
@@ -420,7 +385,7 @@ proptest! {
         position in valid_position(),
         probe in probe(),
     ) {
-        with_keys(profile, |keys| -> Result<(), TestCaseError> {
+        with_keys(&POOLS, profile, |keys| -> Result<(), TestCaseError> {
             let clock = Arc::new(FixedClock::new(T0));
             let mut log = memory_log(profile, alg, &clock);
             let mut b = Builder::new(keys, profile, alg);
@@ -459,13 +424,13 @@ proptest! {
                     (e, Box::new(|r| matches!(r, Err(KernelError::Signature(_)))))
                 }
                 Probe::OtherProfile(device) => {
-                    let e = with_keys(other(profile), |k| {
+                    let e = with_keys(&POOLS, other(profile), |k| {
                         Entry::signed(&action(&k.devices[*device], None, t), &k.devices[*device], other(profile))
                     });
                     (e, Box::new(move |r| matches!(r, Err(KernelError::ProfileMismatch { expected, .. }) if *expected == profile)))
                 }
                 Probe::MissingDelegation(seed) => {
-                    let missing = digest_by_name(spec_name(alg), seed);
+                    let missing = digest_by_name(alg_name(alg), seed);
                     let e = sign(&action(&keys.agents[0], Some(missing), t), &keys.agents[0]);
                     (e, Box::new(|r| matches!(r, Err(KernelError::Delegation(DelegationError::Missing)))))
                 }
@@ -574,30 +539,6 @@ fn open_file(
     ActionLog::open(storage, config(profile, alg), Box::new(clock.clone())).unwrap()
 }
 
-/// The `pqvcs/checkpoint/v1` payload the spec gives for `log_key` signing
-/// `(log_id, size, root, time)`, from the reference encoder and reference
-/// Key_IDs (design.md Data Models).
-fn reference_checkpoint(
-    log_key: &KeyPair,
-    log_id: &[u8],
-    size: u64,
-    root: &[u8],
-    time: u64,
-) -> Vec<u8> {
-    let pk = log_key.public();
-    let alg_id = spec_records::sig_alg_id(pk.alg());
-    let encoded = pk.encode();
-    let key_id = if alg_id == spec_keys::ALG_STRICT {
-        spec_keys::component_key_id(spec_keys::COMPONENT_MLDSA, &encoded)
-    } else {
-        spec_keys::composite_key_id(alg_id, pk.mldsa(), pk.ecdsa().unwrap())
-    };
-    let mut fields =
-        spec_keys::header_fields(spec_records::profile_id(pk.profile()), alg_id, &encoded);
-    fields.extend(checkpoint_fields(log_id, size, root, time, &key_id));
-    encode_record("pqvcs/checkpoint/v1", &fields)
-}
-
 /// Closes a batch on both logs and checks that they agree with each other and
 /// with the reference models: the checkpoint payload (signature bytes differ
 /// between signings, so each signature is verified instead), the root, every
@@ -619,7 +560,7 @@ fn check_batch_close(
         .map(|i| memory.get(i).unwrap().envelope)
         .collect();
     let size = envelopes.len() as u64;
-    let name = spec_name(memory.alg());
+    let name = alg_name(memory.alg());
     let root = merkle::mth(name, &envelopes);
     let expected = reference_checkpoint(&keys.log_key, b"repo", size, &root, now);
     if m.payload != expected || f.payload != expected {
@@ -664,7 +605,7 @@ proptest! {
         ops in prop::collection::vec(op(), 1..=12),
         position in valid_position(),
     ) {
-        with_keys(profile, |keys| -> Result<(), TestCaseError> {
+        with_keys(&POOLS, profile, |keys| -> Result<(), TestCaseError> {
             let dir = TestDir::new("prop17");
             let path = dir.path().join("repo.log");
             let clock = Arc::new(FixedClock::new(T0));
