@@ -25,7 +25,7 @@ from qualify_common import expect_condition as _expect  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 CONTRACT_PATH = REPO / "docs" / "m7" / "operations-contract.json"
-RUST_MODULE_PATH = REPO / "crates" / "pqvcs-server-core" / "src" / "hosted_operations.rs"
+RUST_MODULE_PATH = REPO / "crates" / "pqvcs-server-ops" / "src" / "hosted_operations.rs"
 TEST_PATH = REPO / "docs" / "m7" / "test_m7_operations_contract.py"
 DOC_PATH = REPO / "docs" / "m7" / "operations-telemetry.md"
 
@@ -195,8 +195,8 @@ def _common_errors(contract: dict[str, Any]) -> list[str]:
     _expect_equal(errors, contract.get("verificationLabels"), ["SIGNALS", "FIREWALL"], "verification labels")
 
     implementation = contract.get("implementation", {})
-    _expect_equal(errors, implementation.get("rustModule"), "crates/pqvcs-server-core/src/hosted_operations.rs", "Rust module path")
-    _expect_equal(errors, implementation.get("rustPackage"), "pqvcs-server-core", "Rust package")
+    _expect_equal(errors, implementation.get("rustModule"), "crates/pqvcs-server-ops/src/hosted_operations.rs", "Rust module path")
+    _expect_equal(errors, implementation.get("rustPackage"), "pqvcs-server-ops", "Rust package")
     _expect_equal(errors, implementation.get("testPrefix"), "m7sig", "Rust test prefix")
     _expect_equal(errors, implementation.get("workerFilter"), "test(m7sig)", "worker filter")
     _expect_equal(errors, implementation.get("sansIo"), True, "sans-I/O implementation flag")
