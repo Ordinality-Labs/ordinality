@@ -786,7 +786,7 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{fake_git, isolate_git_env, real_git, EnvGuard, TestDir};
+    use super::test_support::{fake_git, real_git, EnvGuard, TestDir};
     use super::*;
     use std::fs;
 
@@ -906,6 +906,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn check_discovery_succeeds_under_symlinked_parent_directory() {
+        use super::test_support::isolate_git_env;
         use std::os::unix::fs::symlink;
 
         let dir = TestDir::new("discovery-symlink-parent");
