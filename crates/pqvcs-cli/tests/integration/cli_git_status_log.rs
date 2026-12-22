@@ -259,17 +259,17 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn init_git_does_not_spawn_duplicate_rev_parse_or_config_list() {
-        let sor = Sor::new("git-init-spawn-budget");
-        init_git(&sor, "false");
-        fs::write(sor.work().join("a.txt"), b"hello\n").unwrap();
-        assert!(git(&sor, ["add", "a.txt"]).status.success());
-        assert!(git(&sor, ["commit", "-q", "-m", "initial"])
+        let ord = OrdHarness::new("git-init-spawn-budget");
+        init_git(&ord, "false");
+        fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
+        assert!(git(&ord, ["add", "a.txt"]).status.success());
+        assert!(git(&ord, ["commit", "-q", "-m", "initial"])
             .status
             .success());
 
-        let log_path = sor.dir().join("init-git-spawns.log");
-        let wrapper = make_counting_git_wrapper(sor.dir(), &log_path);
-        let mut cmd = sor_command(&sor, &["init", "--git"]);
+        let log_path = ord.dir().join("init-git-spawns.log");
+        let wrapper = make_counting_git_wrapper(ord.dir(), &log_path);
+        let mut cmd = ord_command(&ord, &["init", "--git"]);
         cmd.env("ORD_GIT", &wrapper);
         ok(cmd);
 
@@ -309,35 +309,35 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn clean_reftable_status_spawns_at_most_two_git_processes() {
-        let sor = Sor::new("git-reftable-status-spawn-budget");
-        let init_reftable = git(&sor, ["init", "-q", "--ref-format=reftable"]);
+        let ord = OrdHarness::new("git-reftable-status-spawn-budget");
+        let init_reftable = git(&ord, ["init", "-q", "--ref-format=reftable"]);
         if !init_reftable.status.success() {
             // Git older than 2.45 does not support reftable; skip cleanly.
             return;
         }
-        assert!(git(&sor, ["config", "user.name", "Test"]).status.success());
-        assert!(git(&sor, ["config", "user.email", "test@ord.invalid"])
+        assert!(git(&ord, ["config", "user.name", "Test"]).status.success());
+        assert!(git(&ord, ["config", "user.email", "test@ord.invalid"])
             .status
             .success());
-        fs::write(sor.work().join("a.txt"), b"hello\n").unwrap();
-        assert!(git(&sor, ["add", "a.txt"]).status.success());
-        assert!(git(&sor, ["commit", "-q", "-m", "initial"])
+        fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
+        assert!(git(&ord, ["add", "a.txt"]).status.success());
+        assert!(git(&ord, ["commit", "-q", "-m", "initial"])
             .status
             .success());
 
-        ok(sor_command(&sor, &["init", "--git"]));
+        ok(ord_command(&ord, &["init", "--git"]));
 
-        let log_path = sor.dir().join("status-reftable-spawns.log");
-        let wrapper = make_counting_git_wrapper(sor.dir(), &log_path);
+        let log_path = ord.dir().join("status-reftable-spawns.log");
+        let wrapper = make_counting_git_wrapper(ord.dir(), &log_path);
 
         // Warm config-cache with wrapper path once.
-        let mut warm = sor_command(&sor, &["status"]);
+        let mut warm = ord_command(&ord, &["status"]);
         warm.env("ORD_GIT", &wrapper);
         ok(warm);
         fs::write(&log_path, b"").unwrap();
 
         // Clean warm status on Reftable must spawn at most 2 Git processes.
-        let mut status = sor_command(&sor, &["status"]);
+        let mut status = ord_command(&ord, &["status"]);
         status.env("ORD_GIT", &wrapper);
         ok(status);
 

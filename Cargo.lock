@@ -939,7 +939,6 @@ dependencies = [
  "fastcdc",
  "hex",
  "pqvcs-dev-feature-unify",
- "pqvcs-kernel",
  "proptest",
  "rand",
  "rustix",
@@ -953,7 +952,6 @@ version = "0.1.0"
 dependencies = [
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
- "pqvcs-keystore",
  "proptest",
  "rand",
  "rustix",
@@ -1120,6 +1118,7 @@ dependencies = [
  "pqvcs-evidence-gate-adapter",
  "pqvcs-kernel",
  "pqvcs-server-core",
+ "pqvcs-wire-test-support",
  "serde_json",
 ]
 

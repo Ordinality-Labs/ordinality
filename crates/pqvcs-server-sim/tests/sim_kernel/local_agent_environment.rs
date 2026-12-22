@@ -1,14 +1,7 @@
-//! Moved from `pqvcs-server-core/src/local_agent_environment/tests.rs` to
-//! decouple `pqvcs-server-core` from `pqvcs-kernel`.
-
 use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
-use pqvcs_server_core::local_agent_environment::{
-    construct_agent_environment, AgentEnvironment, AgentRunMaterial, EnvironmentError,
-    EnvironmentErrorKind, GitConfigSetting, LaunchEssentials, LaunchMode, LaunchRequest,
-    PassThroughRequest, Platform, AGENT_KEY_PREFIX, AGENT_KEY_VAR, AGENT_RUN_VAR,
-    ENVIRONMENT_ASSURANCE_CODE, MAX_EXECUTABLE_DIRS, MAX_PASS_THROUGH_REQUESTS,
-};
+use pqvcs_server_core::local_agent_environment::*;
 
+const RUN: [u8; 16] = [0x42; 16];
 const ENV_PATH: &str = "PATH";
 const ENV_HOME: &str = "HOME";
 const ENV_TMPDIR: &str = "TMPDIR";
@@ -22,16 +15,14 @@ const ENV_SYSTEMROOT: &str = "SYSTEMROOT";
 const ENV_PATHEXT: &str = "PATHEXT";
 const WINDOWS_PATHEXT: &[u8] = b".COM;.EXE;.BAT;.CMD";
 
-const RUN: [u8; 16] = [0x42; 16];
-
 fn hex_lower(bytes: &[u8]) -> Vec<u8> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = Vec::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        encoded.push(HEX[usize::from(byte >> 4)]);
-        encoded.push(HEX[usize::from(byte & 0x0f)]);
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = Vec::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(DIGITS[usize::from(b >> 4)]);
+        out.push(DIGITS[usize::from(b & 0x0f)]);
     }
-    encoded
+    out
 }
 
 fn key_text() -> Vec<u8> {
