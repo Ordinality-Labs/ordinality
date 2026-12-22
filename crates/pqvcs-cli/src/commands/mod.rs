@@ -642,6 +642,7 @@ mod tests {
         ctx.set_mapping(&f.idx, Mapping::empty());
         ctx.set_git_state(GitState {
             head: HeadState::Unborn(b"refs/heads/main".to_vec()),
+            head_commit: None,
             refs: std::collections::BTreeMap::new(),
             raw_tag_oids: std::collections::BTreeMap::new(),
         });
