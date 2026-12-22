@@ -40,7 +40,7 @@ use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, Conflict, EntryKind, Tree, View};
+use pqvcs_kernel::history::{Change, ChangeId, EntryKind, MultiConflict, Tree, View};
 use pqvcs_kernel::object::ObjectKind;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
@@ -1626,8 +1626,8 @@ impl<'a> Ctx<'a> {
     /// The content a conflict entry writes, as stored, or `None` for no file.
     fn conflict_content(&self, target: &ObjectId) -> Result<Option<(ObjectId, Vec<u8>)>, CliError> {
         let store = self.store();
-        let c = Conflict::decode(&store.get(target)?).map_err(KernelError::from)?;
-        match conflict::render(store, &c)? {
+        let c = MultiConflict::decode_any(&store.get(target)?).map_err(KernelError::from)?;
+        match conflict::render_multi(store, &c)? {
             Some(bytes) => {
                 let id = store_file(store, self.repo.config().hash, &bytes, &self.params)?;
                 Ok(Some((id, bytes)))
