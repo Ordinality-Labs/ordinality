@@ -131,6 +131,7 @@ class ProtectedJourneyEvidenceTests(unittest.TestCase):
                 "--substitute",
                 "--v1-proof", V1_PROOF,
                 "--base-descriptor", base / "descriptor.bin",
+                "--base-reconciliation", base / "reconciliation.bin",
                 "--donor-request", donor / "request.bin",
                 "--donor-receipt", donor / "receipt.bin",
                 "--source-objects", base / "objects",

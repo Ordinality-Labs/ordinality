@@ -262,6 +262,41 @@ for pkg in meta["packages"]:
     cargo test --locked --doc "${doctest_pkg_args[@]}" ${feature_args[@]+"${feature_args[@]}"} "$@"
 }
 
+run_wire_table_checks() {
+    step "M4 wire table check" "$python" docs/m4/gen_wire_table.py --check
+    step "M7 wire table check" "$python" docs/m7/gen_wire_table.py --check
+}
+
+run_static_conformance_suites() {
+    local suite_dir suite_path
+    local m8_static_suites=()
+    for suite_dir in docs/m4 docs/m5 docs/m6 docs/m7; do
+        step "conformance suites ($suite_dir)" "$python" -m unittest discover -s "$suite_dir" -p 'test_*.py'
+    done
+    while IFS= read -r suite_path; do
+        [[ -n "$suite_path" ]] && m8_static_suites+=("$suite_path")
+    done < <(LC_ALL=C find docs/m8 -maxdepth 1 -type f -name 'test_*.py' ! -name 'test_qualification_cases.py' | LC_ALL=C sort)
+    if [[ ${#m8_static_suites[@]} -eq 0 ]]; then
+        echo "No static conformance suites found in docs/m8." >&2
+        exit 1
+    fi
+    step "conformance suites (docs/m8 static)" "$python" -m unittest "${m8_static_suites[@]}"
+}
+
+run_binary_conformance_suites() {
+    local target_dir ord_bin
+    target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
+    ord_bin="${ORD_M8_REPLAY_BIN:-}"
+    if [[ -z "$ord_bin" && -x "${target_dir%/}/debug/ord" ]]; then
+        ord_bin="${target_dir%/}/debug/ord"
+    fi
+    if [[ -n "$ord_bin" ]]; then
+        step "conformance suites (docs/m8 binary)" env ORD_M8_REPLAY_BIN="$ord_bin" "$python" -m unittest docs/m8/test_qualification_cases.py
+    else
+        step "conformance suites (docs/m8 binary)" "$python" -m unittest docs/m8/test_qualification_cases.py
+    fi
+}
+
 run_onramp_action_tests() {
     if [[ "$(uname -s)" != Linux ]]; then
         return 0
@@ -352,8 +387,8 @@ if [[ -n "$ci_static" ]]; then
     # interim-backend binaries, crates, or integration tests are added.
     step "cargo clippy (fault-injection, hosted-client)" cargo clippy --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection,hosted-client -- -D warnings
     step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
-    step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
-    step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
+    run_wire_table_checks
+    run_static_conformance_suites
     step "M8 lab harness unit tests" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
     step_tests "cargo test (hosted-client)" cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
     step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
@@ -378,6 +413,7 @@ if [[ -n "$ci_lane" ]]; then
         fi
         step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter -- ${e5_adapter_args[@]+"${e5_adapter_args[@]}"} ${feature_args[@]+"${feature_args[@]}"}
         step "cargo test --doc" run_doctests
+        run_binary_conformance_suites
     else
         target_evidence_dir="${evidence_dir:-${PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR:-}}"
         if [[ -z "$target_evidence_dir" ]]; then
@@ -525,8 +561,9 @@ if [[ -n "$compile_only" ]]; then
     step "cargo test --doc (compile only)" run_doctests -- --list
     exit 0
 fi
-step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
-step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
+run_wire_table_checks
+run_static_conformance_suites
+run_binary_conformance_suites
 step "M8 lab harness unit tests" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
 step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
 run_onramp_action_tests

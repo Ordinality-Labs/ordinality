@@ -122,7 +122,7 @@ classify_paths() {
             esac
         else
             case "$path" in
-                .github/workflows/check.yml) rust=true ;;
+                .github/workflows/check.yml|docs/m4/*|docs/m5/*|docs/m6/*|docs/m7/*|docs/m8/*) rust=true ;;
                 .github/workflows/*|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|LICENSE*|NOTICE|.gitignore|.mergify.yml) ;;
                 *) rust=true ;;
             esac

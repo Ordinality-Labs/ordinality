@@ -221,6 +221,44 @@ class CiScopeTest(unittest.TestCase):
                 "automation": "false",
             },
         )
+        self.assertEqual(
+            self.run_classify_stdin("docs/architecture.md\nREADME.md\n", mode="check"),
+            {
+                "rust": "false",
+                "deps": "false",
+                "actions": "false",
+                "action_pins": "false",
+                "automation": "false",
+            },
+        )
+        for conformance_path in (
+            "docs/m4/wire_table_data.py",
+            "docs/m5/test_proof_fixtures.py",
+            "docs/m6/test_local_baseline.py",
+            "docs/m7/wire-vectors/manifest.json",
+            "docs/m8/compatibility-manifest.json",
+        ):
+            with self.subTest(path=conformance_path):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{conformance_path}\n", mode="check"),
+                    {
+                        "rust": "true",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                    },
+                )
+                self.assertEqual(
+                    self.run_classify_stdin(f"{conformance_path}\n", mode="codeql"),
+                    {
+                        "rust": "false",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                    },
+                )
 
     def test_classify_stdin_action_pins_and_automation_paths(self) -> None:
         for path, expected_automation in (

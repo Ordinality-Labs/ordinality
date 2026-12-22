@@ -526,7 +526,10 @@ def run_binary_rows(historical: dict[str, Any], candidate: dict[str, Any], work:
 
 
 def execute(args: argparse.Namespace) -> dict[str, Any]:
-    compatibility.validate_manifest(compatibility.load_manifest(REPO), REPO)
+    try:
+        compatibility.validate_manifest(compatibility.load_manifest(REPO), REPO)
+    except compatibility.ManifestError as error:
+        fail("ERR_M8_MATRIX_MANIFEST", str(error), "$.manifest")
     expected_corpus = vector_generator.render(vector_generator.build())
     corpus_path = REPO / "docs/m8/compatibility-vectors/manifest.json"
     if not corpus_path.is_file() or corpus_path.read_text(encoding="utf-8") != expected_corpus:
