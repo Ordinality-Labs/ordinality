@@ -8,7 +8,7 @@
 use pqvcs_hosted_net::{HostedRequest, HostedResponse, HostedScope as WireScope, TransportError};
 use pqvcs_hosted_store::transaction::{FencedResolution, FencedTransactionStore};
 use pqvcs_hosted_store::PgHostedStore;
-use pqvcs_server_core::rec_codec::put_b;
+use pqvcs_server_foundation::rec_codec::put_b;
 
 /// Operations handled by [`handle_witness_protected_request`].
 pub const WITNESS_PROTECTED_OPERATIONS: &[&str] =
