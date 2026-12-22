@@ -12,9 +12,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli::commands::verify::verify_repo;
-use pqvcs_cli::keys::{delegation_path, Signer};
+use pqvcs_cli::keys::{delegation_path, device_signer, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::wc::scan;
 use pqvcs_cli::CliError;
 use pqvcs_kernel::chunk::{read_file, ChunkerParams, CHUNKER_ID};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -30,7 +31,7 @@ use pqvcs_kernel::record::{
     op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord, StoredRecord,
 };
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::device_entry_name;
+use pqvcs_keystore::{device_entry_name, KeyStore};
 
 use super::{join, key_store, Sor};
 
@@ -75,6 +76,44 @@ impl Hist {
             repo: Some(repo),
             idx: Some(idx),
             device: Signer::Device(KeyPair::generate(profile).unwrap()),
+            profile,
+        }
+    }
+
+    /// `Repo::init` in `sor.work()` using `sor`'s device key store, so
+    /// subsequent `ord` subprocesses share the same device identity.
+    pub(crate) fn for_sor(sor: &Sor) -> Self {
+        Self::with_sor(sor, HashAlgorithm::Sha384, Profile::Default)
+    }
+
+    /// [`Hist::for_sor`] with explicit hash algorithm and profile.
+    pub(crate) fn with_sor(sor: &Sor, hash: HashAlgorithm, profile: Profile) -> Self {
+        let repo = Repo::init(&sor.work(), hash, profile).unwrap();
+        let (idx, _) = OpIndex::open(&repo).unwrap();
+        let keys = KeyStore::file(sor.key_dir());
+        let device = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+        Self {
+            root: sor.work(),
+            repo: Some(repo),
+            idx: Some(idx),
+            device,
+            profile,
+        }
+    }
+
+    /// Opens an existing repository in `sor.work()` under a write lock with
+    /// `sor`'s device key.
+    pub(crate) fn open_sor(sor: &Sor) -> Self {
+        let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+        let profile = repo.config().profile;
+        let (idx, _) = OpIndex::open(&repo).unwrap();
+        let keys = KeyStore::file(sor.key_dir());
+        let device = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+        Self {
+            root: sor.work(),
+            repo: Some(repo),
+            idx: Some(idx),
+            device,
             profile,
         }
     }
@@ -242,6 +281,49 @@ impl Hist {
         });
         let view = View::new(rev.clone(), vec![]).unwrap();
         self.record(None, op_type::INIT, &view, &[rev], None)
+            .unwrap()
+    }
+
+    /// Records the init Operation and captures the initial working-copy state,
+    /// matching `ord init --no-git` in-process.
+    pub(crate) fn init_wc(&mut self) -> ObjectId {
+        let op = self.init();
+        let repo = self.repo.as_ref().unwrap();
+        let idx = self.idx.as_mut().unwrap();
+        scan::snapshot_with(repo, idx, &self.device, &[]).unwrap();
+        op
+    }
+
+    /// Scans the working copy, records a snapshot if changed, and saves the
+    /// current working-copy change with `message`, matching `ord save -m`
+    /// in-process (without Git export).
+    pub(crate) fn save_worktree(&mut self, message: &str) -> ObjectId {
+        {
+            let repo = self.repo.as_ref().unwrap();
+            let idx = self.idx.as_mut().unwrap();
+            scan::snapshot_with(repo, idx, &self.device, &[]).unwrap();
+        }
+        let view = self.view();
+        let current: Change = self.get(&view.working_copy);
+        let tree = current.tree.clone();
+        let described = self.put(&Change {
+            predecessors: vec![view.working_copy.clone()],
+            description: message.as_bytes().to_vec(),
+            ..current
+        });
+        let next = self.put(&Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![described.clone()],
+            predecessors: vec![],
+            tree,
+            description: vec![],
+            time: 0,
+        });
+        let mut branches = view.branches().to_vec();
+        branches.retain(|(name, _)| name.as_slice() != b"main");
+        branches.push((b"main".to_vec(), described.clone()));
+        let next_view = View::new(next.clone(), branches).unwrap();
+        self.record(None, op_type::SAVE, &next_view, &[described, next], None)
             .unwrap()
     }
 

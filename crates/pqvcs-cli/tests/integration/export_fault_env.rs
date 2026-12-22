@@ -17,7 +17,7 @@ const MARKER: &str = ".sor/git/export-pending";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn colocated(name: &str) -> Sor {
-    let sor = Sor::new(name);
+    let sor = Sor::shared(name);
     init_git(&sor, "false");
     ok(sor_command(&sor, &["init"]));
     fs::write(sor.work().join("note.txt"), "first\n").unwrap();
@@ -86,7 +86,7 @@ fn head_written_exits_after_undoing_a_git_head_move() {
 
 #[test]
 fn head_written_exits_after_undoing_a_git_head_move_with_autocrlf() {
-    let sor = Sor::new("export-fault-env-head-written-autocrlf");
+    let sor = Sor::shared("export-fault-env-head-written-autocrlf");
     init_git(&sor, "true");
     ok(sor_command(&sor, &["init"]));
     fs::write(sor.work().join("note.txt"), "first\n").unwrap();

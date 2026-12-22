@@ -208,7 +208,7 @@ fn inject_checkout_states(sor: &Sor) {
 
 #[test]
 fn status_snapshots_and_shows_each_kind_of_change_against_the_parent() {
-    let sor = Sor::new("status-changes");
+    let sor = Sor::shared("status-changes");
     fs::write(sor.work().join("base.txt"), b"before\n").unwrap();
     fs::write(sor.work().join("delete.txt"), b"delete\n").unwrap();
     fs::write(sor.work().join("kind.txt"), b"kind\n").unwrap();
@@ -253,7 +253,7 @@ fn status_snapshots_and_shows_each_kind_of_change_against_the_parent() {
 
 #[test]
 fn crlf_bytes_are_stored_exactly_and_a_crlf_only_change_is_labelled() {
-    let sor = Sor::new("status-crlf");
+    let sor = Sor::shared("status-crlf");
     fs::write(sor.work().join("crlf.txt"), b"a\nb\n").unwrap();
     init(&sor);
     save_fixture(&sor);
@@ -281,7 +281,7 @@ fn crlf_bytes_are_stored_exactly_and_a_crlf_only_change_is_labelled() {
 
 #[test]
 fn status_shows_conflicts_special_paths_large_files_rescues_and_portability() {
-    let sor = Sor::new("status-sections");
+    let sor = Sor::shared("status-sections");
     init(&sor);
     rescue_fixture(&sor);
     inject_checkout_states(&sor);
@@ -324,7 +324,7 @@ fn status_shows_conflicts_special_paths_large_files_rescues_and_portability() {
 
 #[test]
 fn status_without_changes_reports_none() {
-    let sor = Sor::new("status-clean");
+    let sor = Sor::shared("status-clean");
     init(&sor);
     save_fixture(&sor);
     let out = sor.run(["status"]);
