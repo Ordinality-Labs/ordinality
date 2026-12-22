@@ -178,6 +178,8 @@ pub(super) fn moved_error(error: &CliError) -> bool {
             || stderr.contains("reference already exists")
             || stderr.contains("unable to resolve reference")
             || stderr.contains("dangling symref already exists")
+            || stderr.contains("exists; cannot create")
+            || stderr.contains("blocking reference")
             || stderr.contains("but is a regular ref")
             || stderr.contains("expected symref with target")))
         || (stderr.contains("verifying symref target") && stderr.contains("but expected"))
