@@ -1,7 +1,6 @@
 //! Planning Git exports and constructing their objects.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
@@ -335,7 +334,7 @@ impl Exporter<'_> {
         } else {
             let creator = self.idx.creator(revision);
             let key = creator.map_or_else(|| self.signer.key().key_id(), |op| op.signer);
-            let (name, email) = super::objects::commit_identity(self.objects.cfg, key);
+            let (name, email) = identity(self.objects.cfg, key);
             let emit = self.objects.repo.config().git_provenance_trailers;
             let body = commit_body(&NewCommit {
                 tree,
@@ -419,31 +418,8 @@ impl Exporter<'_> {
     }
 }
 
-fn replace_tree_and_parents(body: &[u8], tree: &GitId, parents: &[GitId]) -> Vec<u8> {
-    let lines = body.split_inclusive(|&byte| byte == b'\n').skip(1);
-    let mut out = format!("tree {}\n", git_hex(tree)).into_bytes();
-    for parent in parents {
-        out.extend_from_slice(format!("parent {}\n", git_hex(parent)).as_bytes());
-    }
-    for line in lines.skip_while(|line| line.starts_with(b"parent ")) {
-        out.extend_from_slice(line);
-    }
-    out
-}
-
-fn git_hex(id: &GitId) -> String {
-    hex::encode(id.bytes())
-}
-
-/// Whether the object is present as a loose object file, without starting
-/// `git cat-file`. Packed objects return false here and are read through Git.
-fn loose_object_exists(git: &Git, id: &GitId) -> bool {
-    let hex = git_hex(id);
-    let Some((shard, name)) = hex.split_at_checked(2) else {
-        return false;
-    };
-    fs::metadata(git.git_dir().join("objects").join(shard).join(name)).is_ok()
-}
+mod format;
+use self::format::{git_hex, identity, loose_object_exists, replace_tree_and_parents};
 
 struct Objects<'a> {
     repo: &'a Repo,
@@ -597,7 +573,12 @@ impl TreeBuilder<'_, '_> {
         let prefix = join(&path, b"");
         let parent_git = if let Some(parent) = &parent {
             if let Some(body) = self.objects.read(&parent.git, GitObjectType::Tree)? {
-                if sor == parent.sor.as_ref() && foreign == below(self.inherited, &prefix) {
+                if sor == parent.sor.as_ref()
+                    && foreign == below(self.inherited, &prefix)
+                    && self
+                        .parent_attrs
+                        .is_some_and(|p| self.attrs.reusable_with(p))
+                {
                     for entry in foreign {
                         self.objects.require_foreign(entry)?;
                     }
@@ -1084,7 +1065,10 @@ fn plan_refs(
         .observed
         .refs
         .keys()
-        .filter(|name| !desired_refs.contains_key(*name))
+        .filter(|name| {
+            !desired_refs.contains_key(*name)
+                && !pqvcs_kernel::git::is_remote_tracking_ref_name(name)
+        })
         .cloned()
         .collect();
     let mut updates = Vec::new();

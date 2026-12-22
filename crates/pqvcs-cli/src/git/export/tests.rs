@@ -186,10 +186,14 @@ mod export {
         let mut scratch = Scratch::new();
         let repo = &scratch.fixture.repo;
         let raw = blob(repo, b"raw\r\n");
+        let attrs = blob(repo, b"regular text\nexecutable text\n");
         let subdir = tree(repo, vec![entry(b"raw", EntryKind::File, raw)]);
         let parent_tree = tree(
             repo,
-            vec![entry(b"dir", EntryKind::Directory, subdir.clone())],
+            vec![
+                entry(b".gitattributes", EntryKind::File, attrs.clone()),
+                entry(b"dir", EntryKind::Directory, subdir.clone()),
+            ],
         );
         let parent = scratch.revision(1, &parent_tree, &[]);
         let second_parent = scratch.revision(2, &parent_tree, &[]);
@@ -209,7 +213,7 @@ mod export {
             repo,
             vec![
                 entry(b"dir", EntryKind::Directory, subdir),
-                entry(b".gitattributes", EntryKind::File, blob(repo, b"* text\n")),
+                entry(b".gitattributes", EntryKind::File, attrs),
                 entry(b"regular", EntryKind::File, blob(repo, b"one\r\ntwo\r\n")),
                 entry(
                     b"executable",
@@ -1099,6 +1103,170 @@ mod export {
     }
 
     #[test]
+    fn root_gitattributes_change_reexports_nested_subdirectories_and_preserves_overrides() {
+        let mut scratch = Scratch::new();
+        let repo = &scratch.fixture.repo;
+        let crlf_blob = blob(repo, b"one\r\ntwo\r\n");
+        let keep_blob = blob(repo, b"keep\r\nline\r\n");
+
+        let override_dir = tree(
+            repo,
+            vec![
+                entry(b".gitattributes", EntryKind::File, blob(repo, b"* -text\n")),
+                entry(b"keep.txt", EntryKind::File, keep_blob.clone()),
+            ],
+        );
+        let sub_dir = tree(
+            repo,
+            vec![
+                entry(b"nested.txt", EntryKind::File, crlf_blob.clone()),
+                entry(b"override", EntryKind::Directory, override_dir),
+            ],
+        );
+        let tree1 = tree(
+            repo,
+            vec![
+                entry(b".gitattributes", EntryKind::File, blob(repo, b"* -text\n")),
+                entry(b"root.txt", EntryKind::File, crlf_blob.clone()),
+                entry(b"sub", EntryKind::Directory, sub_dir.clone()),
+            ],
+        );
+        let rev1 = scratch.revision(1, &tree1, &[]);
+        let view1 = scratch.save(&rev1, &[(b"main", &rev1)]);
+        let report1 = scratch.plan();
+        scratch.remember_export(&view1, &report1);
+        let rec1 = scratch.record_of(&report1.commits[0]);
+        let entries1 = scratch.tree_of(&parse_commit_body(FORMAT, &rec1.body).unwrap().tree);
+        let sub1 = scratch.tree_of(&get(&entries1, b"sub").id);
+        let override1 = scratch.tree_of(&get(&sub1, b"override").id);
+        assert_eq!(
+            scratch.raw("blob", &get(&entries1, b"root.txt").id),
+            b"one\r\ntwo\r\n"
+        );
+        assert_eq!(
+            scratch.raw("blob", &get(&sub1, b"nested.txt").id),
+            b"one\r\ntwo\r\n"
+        );
+        assert_eq!(
+            scratch.raw("blob", &get(&override1, b"keep.txt").id),
+            b"keep\r\nline\r\n"
+        );
+
+        scratch.git(&["gc", "--prune=now", "--quiet"]);
+
+        let tree2 = tree(
+            &scratch.fixture.repo,
+            vec![
+                entry(
+                    b".gitattributes",
+                    EntryKind::File,
+                    blob(&scratch.fixture.repo, b"* text\n"),
+                ),
+                entry(b"root.txt", EntryKind::File, crlf_blob),
+                entry(b"sub", EntryKind::Directory, sub_dir),
+            ],
+        );
+        let rev2 = scratch.revision(2, &tree2, std::slice::from_ref(&rev1));
+        scratch.save(&rev2, &[(b"main", &rev2)]);
+        let report2 = scratch.plan();
+        assert!(report2.warnings.is_empty());
+        let rec2 = scratch.record_of(&report2.commits[0]);
+        let entries2 = scratch.tree_of(&parse_commit_body(FORMAT, &rec2.body).unwrap().tree);
+        let sub2 = scratch.tree_of(&get(&entries2, b"sub").id);
+        let override2 = scratch.tree_of(&get(&sub2, b"override").id);
+        assert_eq!(
+            scratch.raw("blob", &get(&entries2, b"root.txt").id),
+            b"one\ntwo\n"
+        );
+        assert_eq!(
+            scratch.raw("blob", &get(&sub2, b"nested.txt").id),
+            b"one\ntwo\n"
+        );
+        assert_eq!(
+            scratch.raw("blob", &get(&override2, b"keep.txt").id),
+            b"keep\r\nline\r\n"
+        );
+        // Unaffected leaf blob under `sub/override/` still reuses its packed parent blob.
+        assert_eq!(
+            get(&override2, b"keep.txt").id,
+            get(&override1, b"keep.txt").id
+        );
+        assert!(!loose_object_exists(
+            &scratch.git,
+            &get(&override2, b"keep.txt").id
+        ));
+    }
+
+    #[test]
+    fn clean_filter_script_change_reexports_unchanged_subdirectory() {
+        let mut scratch = Scratch::new();
+        let root = scratch.fixture.repo.root().to_owned();
+        fs::create_dir(root.join("tools")).unwrap();
+        fs::write(root.join("tools/filter.sh"), b"tr a-z A-Z\n").unwrap();
+        scratch.git(&["config", "filter.custom.clean", "sh tools/filter.sh"]);
+        scratch.git(&["config", "filter.custom.required", "true"]);
+
+        let repo = &scratch.fixture.repo;
+        let attrs_blob = blob(repo, b"*.filt filter=custom\n");
+        let filt_blob = blob(repo, b"hello\n");
+        let plain_blob = blob(repo, b"plain\n");
+        let sub_dir = tree(
+            repo,
+            vec![
+                entry(b"c.filt", EntryKind::File, filt_blob),
+                entry(b"d.bin", EntryKind::File, plain_blob),
+            ],
+        );
+        let tree1 = tree(
+            repo,
+            vec![
+                entry(b".gitattributes", EntryKind::File, attrs_blob.clone()),
+                entry(b"note.txt", EntryKind::File, blob(repo, b"v1\n")),
+                entry(b"sub", EntryKind::Directory, sub_dir.clone()),
+            ],
+        );
+        let rev1 = scratch.revision(1, &tree1, &[]);
+        let view1 = scratch.save(&rev1, &[(b"main", &rev1)]);
+        let report1 = scratch.plan();
+        scratch.remember_export(&view1, &report1);
+        let rec1 = scratch.record_of(&report1.commits[0]);
+        let entries1 = scratch.tree_of(&parse_commit_body(FORMAT, &rec1.body).unwrap().tree);
+        let sub1 = scratch.tree_of(&get(&entries1, b"sub").id);
+        assert_eq!(scratch.raw("blob", &get(&sub1, b"c.filt").id), b"HELLO\n");
+
+        scratch.git(&["gc", "--prune=now", "--quiet"]);
+        fs::write(root.join("tools/filter.sh"), b"printf 'FILTERED\\n'\n").unwrap();
+
+        // Leave `.gitattributes` and `sub/` unchanged in Ordinality; only touch `note.txt`.
+        let tree2 = tree(
+            &scratch.fixture.repo,
+            vec![
+                entry(b".gitattributes", EntryKind::File, attrs_blob),
+                entry(
+                    b"note.txt",
+                    EntryKind::File,
+                    blob(&scratch.fixture.repo, b"v2\n"),
+                ),
+                entry(b"sub", EntryKind::Directory, sub_dir),
+            ],
+        );
+        let rev2 = scratch.revision(2, &tree2, std::slice::from_ref(&rev1));
+        scratch.save(&rev2, &[(b"main", &rev2)]);
+        let report2 = scratch.plan();
+        assert!(report2.warnings.is_empty());
+        let rec2 = scratch.record_of(&report2.commits[0]);
+        let entries2 = scratch.tree_of(&parse_commit_body(FORMAT, &rec2.body).unwrap().tree);
+        let sub2 = scratch.tree_of(&get(&entries2, b"sub").id);
+        assert_eq!(
+            scratch.raw("blob", &get(&sub2, b"c.filt").id),
+            b"FILTERED\n"
+        );
+        // Unaffected sibling `sub/d.bin` still reuses its packed parent blob.
+        assert_eq!(get(&sub2, b"d.bin").id, get(&sub1, b"d.bin").id);
+        assert!(!loose_object_exists(&scratch.git, &get(&sub2, b"d.bin").id));
+    }
+
+    #[test]
     fn rehydrate_commits_preserves_crlf_text_auto_parent_context() {
         let mut scratch = Scratch::new();
         let repo = &scratch.fixture.repo;
@@ -1172,5 +1340,78 @@ mod export {
         .trim()
         .to_owned();
         assert_eq!(rebuilt_tree_hex, git_hex(&parsed2.tree));
+    }
+
+    #[test]
+    fn export_never_writes_or_deletes_remote_tracking_refs() {
+        let mut scratch = Scratch::new();
+        let t1 = tree(
+            &scratch.fixture.repo,
+            vec![entry(
+                b"a.txt",
+                EntryKind::File,
+                blob(&scratch.fixture.repo, b"one\n"),
+            )],
+        );
+        let rev1 = scratch.revision(1, &t1, &[]);
+        let view1 = scratch.save(&rev1, &[(b"main", &rev1)]);
+        let report1 = scratch.plan();
+        scratch.remember_export(&view1, &report1);
+
+        // Simulate a remote-tracking ref present in Git and in the sync record.
+        let main_git = scratch.record_of(&report1.commits[0]).id;
+        let remote_ref = b"refs/remotes/origin/main".to_vec();
+        let hex_id = hex::encode(main_git.bytes());
+        scratch.git(&["update-ref", "refs/remotes/origin/main", &hex_id]);
+        let sync_with_remote = GitSyncRecord::new(
+            FORMAT,
+            HeadState::Attached(b"refs/heads/main".to_vec()),
+            vec![
+                (b"refs/heads/main".to_vec(), main_git.clone()),
+                (remote_ref.clone(), main_git.clone()),
+            ],
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let sync_id = scratch
+            .fixture
+            .repo
+            .store()
+            .put(&sync_with_remote.encode().unwrap())
+            .unwrap();
+        record(
+            &scratch.fixture.repo,
+            &mut scratch.fixture.idx,
+            &scratch.fixture.device,
+            op_type::GIT_IMPORT,
+            &view1,
+            &[sync_id],
+            None,
+        )
+        .unwrap();
+
+        // Create a new local commit on main and plan export.
+        let t2 = tree(
+            &scratch.fixture.repo,
+            vec![entry(
+                b"a.txt",
+                EntryKind::File,
+                blob(&scratch.fixture.repo, b"two\n"),
+            )],
+        );
+        let rev2 = scratch.revision(2, &t2, std::slice::from_ref(&rev1));
+        scratch.save(&rev2, &[(b"main", &rev2)]);
+        let report2 = scratch.plan();
+
+        // Export plan must NEVER contain any ref update or deletion under refs/remotes/.
+        assert!(
+            report2
+                .updates
+                .iter()
+                .all(|u| !u.name.starts_with(b"refs/remotes/")),
+            "export unexpectedly targeted a remote-tracking ref: {:?}",
+            report2.updates
+        );
     }
 }
