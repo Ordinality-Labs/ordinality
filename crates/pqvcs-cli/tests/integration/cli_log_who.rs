@@ -6,43 +6,20 @@
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use pqvcs_cli::keys::{delegation_path, Signer};
-use pqvcs_cli::ops::{record, OpIndex};
+use pqvcs_cli::keys::Signer;
+use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo, LOCK_WAIT_ENV};
-use pqvcs_kernel::crypto::{default_composite_algorithm, KeyPair, Profile};
+use pqvcs_kernel::crypto::{default_composite_algorithm, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::history::{Change, ChangeId, EntryKind, View};
 use pqvcs_kernel::log::MAX_OP_RECORD;
 use pqvcs_kernel::object::Blob;
-use pqvcs_kernel::record::{
-    op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord, StoredRecord,
-};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use crate::common::Sor;
-
-/// Who signs an Operation in a fixture.
-#[derive(Clone, Copy)]
-enum By {
-    /// This test's Device_Key.
-    You,
-    /// Another device's key.
-    Other,
-    /// The agent run at this index of `Built::agents`.
-    Agent(usize),
-}
-
-/// A repository in the test's working directory, open for building.
-struct Built {
-    ord: Sor,
-    repo: Repo,
-    idx: OpIndex,
-    you: Signer,
-    other: Signer,
-    agents: Vec<Signer>,
-}
+use crate::common::fixture::{Built, By};
+use crate::common::{ok_output as ok, Sor};
 
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
 
@@ -54,158 +31,6 @@ fn looks_like_time(s: &str) -> bool {
         && b.get(10) == Some(&b'T')
         && b.last() == Some(&b'Z')
         && s.bytes().filter(u8::is_ascii_digit).count() == 14
-}
-
-impl Built {
-    /// A repository with `profile`; the Device_Key is stored in the key
-    /// directory only when `store_key` is set.
-    fn new(name: &str, profile: Profile, store_key: bool) -> Self {
-        let sor = Sor::new(name);
-        let repo = Repo::init(&sor.work(), ALG, profile).unwrap();
-        let (idx, _) = OpIndex::open(&repo).unwrap();
-        let you = if store_key {
-            let key_dir = sor.key_dir();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&key_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-            }
-            let alg = default_composite_algorithm();
-            let (secret, _) = KeyStore::file(key_dir)
-                .load_or_create(device_entry_name(alg), profile)
-                .unwrap();
-            Signer::Device(secret.key_pair().unwrap())
-        } else {
-            Signer::Device(KeyPair::generate(profile).unwrap())
-        };
-        let other = Signer::Device(KeyPair::generate(profile).unwrap());
-        Self {
-            ord: sor,
-            repo,
-            idx,
-            you,
-            other,
-            agents: Vec::new(),
-        }
-    }
-
-    /// An agent run `run` of workload `workload`, with its Delegation file
-    /// where `ord` reads it.
-    fn agent(&mut self, run: [u8; 16], workload: &[u8]) -> By {
-        let key = KeyPair::generate(self.repo.config().profile).unwrap();
-        let delegation = SignedRecord::sign(
-            &DelegationRecord {
-                delegator: self.you.key().key_id(),
-                agent_public_key: key.public().clone(),
-                workload: workload.to_vec(),
-                agent_run: run.to_vec(),
-                scopes: vec![DelegationScope {
-                    repository: self.repo.config().repository.to_vec(),
-                    patterns: vec![b"**".to_vec()],
-                    actions: vec![ActionType::Land],
-                }],
-                not_before: 0,
-                expiry: u64::MAX,
-            },
-            self.you.key(),
-            self.repo.config().profile,
-        )
-        .unwrap();
-        let path = delegation_path(&self.repo, &run);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &path,
-            StoredRecord::from_signed(&delegation).encode().unwrap(),
-        )
-        .unwrap();
-        let delegation_id = delegation.entry_id(ALG);
-        self.agents.push(Signer::Agent {
-            key,
-            delegation,
-            delegation_id,
-            run,
-        });
-        By::Agent(self.agents.len() - 1)
-    }
-
-    fn put<T: Canonical>(&self, object: &T) -> ObjectId {
-        self.repo.store().put(&object.encode().unwrap()).unwrap()
-    }
-
-    /// A stored Tree of `(name, kind, target)` entries.
-    fn tree(&self, entries: &[(&[u8], EntryKind, &ObjectId)]) -> ObjectId {
-        let entries = entries
-            .iter()
-            .map(|(name, kind, target)| TreeEntry {
-                name: name.to_vec(),
-                kind: *kind,
-                target: (*target).clone(),
-            })
-            .collect();
-        self.put(&Tree::new(entries).unwrap())
-    }
-
-    /// A stored Revision.
-    fn change(
-        &self,
-        id: ChangeId,
-        parent: Option<&ObjectId>,
-        tree: &ObjectId,
-        description: &[u8],
-        time: u64,
-    ) -> ObjectId {
-        self.put(&Change {
-            id,
-            parents: parent.into_iter().cloned().collect(),
-            predecessors: vec![],
-            tree: tree.clone(),
-            description: description.to_vec(),
-            time,
-        })
-    }
-
-    /// The View of the last Operation, unchanged.
-    fn same_view(&self) -> View {
-        let id = self.idx.current_view().unwrap();
-        View::decode(&self.repo.store().get(id).unwrap()).unwrap()
-    }
-
-    /// Records an Operation whose Working_Copy_Change is `wc`.
-    fn record(
-        &mut self,
-        by: By,
-        t: u64,
-        wc: &ObjectId,
-        created: &[ObjectId],
-        second: Option<&ObjectId>,
-    ) -> ObjectId {
-        let view = View::new(wc.clone(), vec![]).unwrap();
-        self.record_view(by, t, &view, created, second)
-    }
-
-    fn record_view(
-        &mut self,
-        by: By,
-        t: u64,
-        view: &View,
-        created: &[ObjectId],
-        second: Option<&ObjectId>,
-    ) -> ObjectId {
-        let signer = match by {
-            By::You => &self.you,
-            By::Other => &self.other,
-            By::Agent(i) => &self.agents[i],
-        };
-        record(&self.repo, &mut self.idx, signer, t, view, created, second).unwrap()
-    }
-
-    /// Releases the repository lock and returns the environment.
-    fn finish(self) -> Sor {
-        let Self { ord, repo, idx, .. } = self;
-        drop(idx);
-        drop(repo);
-        ord
-    }
 }
 
 fn hex12(id: &ObjectId) -> String {
@@ -226,16 +51,6 @@ fn text(out: &Output) -> String {
 
 fn lines(out: &Output) -> Vec<String> {
     text(out).lines().map(str::to_owned).collect()
-}
-
-fn ok(out: Output) -> Output {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    out
 }
 
 /// The text of one `log --ops` line, cut at two or more spaces.

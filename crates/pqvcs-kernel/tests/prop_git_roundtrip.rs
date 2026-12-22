@@ -2,38 +2,27 @@
 
 #[path = "reference/mod.rs"]
 mod reference;
+#[path = "support/spec_git.rs"]
+mod spec_git;
 #[path = "integration/strategies.rs"]
 mod strategies;
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
-    ForeignEntry, GitCommitRecord, GitLink, GitSyncRecord, HeadState, ObjectFormat, Origin,
+    ForeignEntry, GitCommitRecord, GitLink, GitSyncRecord, HeadState, ObjectFormat,
 };
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use proptest::prelude::*;
 use reference::encoding::{object_id as spec_object_id, Field};
 use reference::git as spec;
+use spec_git::{spec_format, spec_head, spec_origin};
 use strategies::{
     git_commit_record, git_id_for, git_link, object_format, object_ids, tree, GitRecord,
 };
 
-fn spec_format(format: ObjectFormat) -> spec::ObjectFormat {
-    match format {
-        ObjectFormat::Sha1 => spec::ObjectFormat::Sha1,
-        ObjectFormat::Sha256 => spec::ObjectFormat::Sha256,
-    }
-}
-
 fn spec_id(id: &ObjectId) -> Vec<Field> {
     spec_object_id(id.alg().name(), id.digest())
-}
-
-fn spec_origin(origin: Origin) -> u64 {
-    match origin {
-        Origin::Exported => spec::ORIGIN_EXPORTED,
-        Origin::Observed => spec::ORIGIN_OBSERVED,
-    }
 }
 
 fn spec_foreign(entries: &[ForeignEntry]) -> Vec<spec::ForeignEntry> {
@@ -45,14 +34,6 @@ fn spec_foreign(entries: &[ForeignEntry]) -> Vec<spec::ForeignEntry> {
             id: entry.id.bytes().to_vec(),
         })
         .collect()
-}
-
-fn spec_head(head: &HeadState) -> spec::HeadState {
-    match head {
-        HeadState::Attached(name) => spec::HeadState::Attached(name.clone()),
-        HeadState::Detached(id) => spec::HeadState::Detached(id.bytes().to_vec()),
-        HeadState::Unborn(name) => spec::HeadState::Unborn(name.clone()),
-    }
 }
 
 /// The independent reference encoding of one generated bridge record.

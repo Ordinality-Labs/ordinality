@@ -6,69 +6,18 @@ use std::process::Output;
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli::wc::scan::snapshot_with;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use crate::common::{inspect, Sor};
-
-fn init_repo(sor: &Sor) {
-    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(sor.key_dir(), fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let key_store = KeyStore::file(sor.key_dir());
-    let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
-    let tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: Vec::new(),
-        predecessors: Vec::new(),
-        tree,
-        description: Vec::new(),
-        time: SystemClock.now(),
-    };
-    let revision = repo.store().put(&change.encode().unwrap()).unwrap();
-    let view = View::new(revision.clone(), Vec::new()).unwrap();
-    record(
-        &repo,
-        &mut idx,
-        &signer,
-        op_type::INIT,
-        &view,
-        std::slice::from_ref(&revision),
-        None,
-    )
-    .unwrap();
-    snapshot_with(&repo, &mut idx, &signer, &[]).unwrap();
-    drop(idx);
-    drop(repo);
-}
-
-fn write(sor: &Sor, path: &str, bytes: &[u8]) {
-    let path = sor.work().join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
-}
-
-fn ok(out: Output) -> Output {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    out
-}
+use crate::common::{
+    init_repo_with_snapshot as init_repo, inspect, ok_output as ok, set_case_insensitive,
+    write_work as write, Sor,
+};
 
 fn stdout(out: &Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
@@ -327,17 +276,6 @@ fn include_is_relative_to_the_command_directory() {
         .output()
         .unwrap());
     assert!(config_path_exists(&sor, "dir/big.bin"));
-}
-
-fn set_case_insensitive(sor: &Sor, ci: bool) {
-    let path = sor.work().join(".ord/config");
-    let text = fs::read_to_string(&path).unwrap();
-    let updated = if ci {
-        text.replace("case_insensitive = false", "case_insensitive = true")
-    } else {
-        text.replace("case_insensitive = true", "case_insensitive = false")
-    };
-    fs::write(path, updated).unwrap();
 }
 
 #[test]

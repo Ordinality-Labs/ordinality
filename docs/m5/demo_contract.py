@@ -1058,6 +1058,30 @@ def run_contract_detailed(mode: str, ord_bin: str, offline_runner: str) -> Contr
 ARCHIVE_SUMMARY_FILE = "m5-demo-summary.json"
 ARCHIVE_TRANSCRIPT_FILE = "m5-demo-transcript.txt"
 ARCHIVE_DIGESTS_FILE = "m5-demo-digests.json"
+ARCHIVE_FILES = (
+    ARCHIVE_SUMMARY_FILE,
+    ARCHIVE_TRANSCRIPT_FILE,
+    ARCHIVE_DIGESTS_FILE,
+)
+
+
+def precheck_archive_dir(archive_dir: Path) -> None:
+    if not archive_dir.exists():
+        return
+    if not archive_dir.is_dir():
+        fail(
+            "ERR_M5_ARCHIVE_WRITE",
+            "archive.dir",
+            f"archive path is not a directory: {archive_dir}",
+        )
+    existing = sorted(name for name in ARCHIVE_FILES if (archive_dir / name).exists())
+    if existing:
+        fail(
+            "ERR_M5_ARCHIVE_EXISTS",
+            "archive.dir",
+            "archive files already exist: " + ", ".join(existing),
+            "pass a fresh archive directory so demo evidence cannot be overwritten",
+        )
 
 
 def write_archive(archive_dir: Path, run: ContractRun) -> None:
@@ -1175,6 +1199,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_test_verify_bundle is not None:
         return self_test_verify_bundle(args.self_test_verify_bundle)
     try:
+        if args.archive_dir is not None:
+            precheck_archive_dir(args.archive_dir)
         run = run_contract_detailed(args.mode, args.ord, args.offline_runner)
         if args.archive_dir is not None:
             write_archive(args.archive_dir, run)

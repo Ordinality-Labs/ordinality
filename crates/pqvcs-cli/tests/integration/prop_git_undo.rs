@@ -25,7 +25,8 @@ use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::{checked, inspect_read_only_clean, join, Rng, Sor};
+use crate::common::fixture::{disk_files as read_disk_files, DiskSkip};
+use crate::common::{checked, inspect_read_only_clean, join, write_work, Rng, Sor};
 use crate::git_common::{git, init_git, isolate_git};
 use crate::reference::undo_model::{FileState, OpKind, UndoModel};
 
@@ -47,12 +48,6 @@ fn sor_ok(sor: &Sor, argv: &[&str]) {
     isolate_git(&mut command, sor);
     command.env_remove("ORD_GIT");
     checked(command.output().unwrap(), "ord", &args(argv));
-}
-
-fn write_work(sor: &Sor, path: &str, bytes: &[u8]) {
-    let path = sor.work().join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
 }
 
 fn remove_work(sor: &Sor, path: &str) {
@@ -77,29 +72,7 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 fn disk_files(root: &Path) -> FileState {
-    let mut out = FileState::new();
-    collect_disk(root, b"", &mut out);
-    out
-}
-
-fn collect_disk(dir: &Path, prefix: &[u8], out: &mut FileState) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        let name = name.to_str().unwrap().as_bytes();
-        if prefix.is_empty() && matches!(name, b".git" | b".ord") {
-            continue;
-        }
-        let path = join(prefix, name);
-        let file_type = entry.file_type().unwrap();
-        if file_type.is_dir() {
-            collect_disk(&entry.path(), &path, out);
-        } else if file_type.is_file() {
-            out.insert(path, fs::read(entry.path()).unwrap());
-        } else {
-            panic!("unexpected non-file entry in the generated working copy: {entry:?}");
-        }
-    }
+    read_disk_files(root, DiskSkip::RootSorAndGit)
 }
 
 fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {

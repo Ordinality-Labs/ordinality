@@ -26,8 +26,8 @@
 //! device key is yours; compare it with `ord who`.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -54,6 +54,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::mapping::Mapping;
+use crate::helpers::read_bounded;
 use crate::json::{self, Json};
 use crate::repo::{LockMode, Repo};
 
@@ -1261,18 +1262,6 @@ fn children(kind: Option<ObjectKind>, bytes: &[u8]) -> Result<Vec<(ObjectId, Exp
         )
         | None => Vec::new(),
     })
-}
-
-/// Reads at most `max` bytes of `path`; a longer file is `InvalidData`.
-fn read_bounded(path: &Path, max: u64) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(max.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if u64::try_from(bytes.len()).map_or(true, |n| n > max) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "file too long"));
-    }
-    Ok(bytes)
 }
 
 fn to_u64(n: usize) -> u64 {

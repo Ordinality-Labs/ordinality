@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use pqvcs_cli::keys::{device_signer, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -19,9 +19,9 @@ use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
-use crate::common::{inspect, Sor};
+use crate::common::fixture::sor_store_snapshot;
+use crate::common::{inspect, key_store, with_write_repo, Sor};
 
 struct InitFixture {
     init_op: ObjectId,
@@ -66,24 +66,6 @@ fn init_repo(sor: &Sor) -> InitFixture {
         init_op,
         init_revision: revision,
     }
-}
-
-fn key_store(sor: &Sor) -> KeyStore {
-    let dir = sor.key_dir();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    KeyStore::file(dir)
-}
-
-fn with_write_repo<T>(sor: &Sor, f: impl FnOnce(&Repo, &mut OpIndex, &Signer) -> T) -> T {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = key_store(sor);
-    let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
-    f(&repo, &mut idx, &signer)
 }
 
 fn snapshot_in(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Option<Recorded> {
@@ -622,47 +604,6 @@ fn undo_dry_run_previews_latest_and_op_without_mutating_oplog_or_working_copy() 
     assert_eq!(read_work(&sor, "modify.txt"), b"v2\n");
     assert!(sor.work().join("added.txt").exists());
     assert!(!sor.work().join("remove_me.txt").exists());
-}
-
-fn collect_dir_bytes(
-    root: &std::path::Path,
-    dir: &std::path::Path,
-    out: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>,
-) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries {
-        let entry = entry.unwrap();
-        let path = entry.path();
-        if path.is_dir() {
-            collect_dir_bytes(root, &path, out);
-        } else {
-            let rel = path.strip_prefix(root).unwrap().to_path_buf();
-            out.insert(rel, fs::read(&path).unwrap());
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct SorStoreSnapshot {
-    oplog: Vec<u8>,
-    wc_state: Option<Vec<u8>>,
-    objects: std::collections::BTreeMap<PathBuf, Vec<u8>>,
-}
-
-fn sor_store_snapshot(sor: &Sor) -> SorStoreSnapshot {
-    let sor_dir = sor.work().join(".ord");
-    let oplog = fs::read(sor_dir.join("oplog")).unwrap();
-    let wc_state = fs::read(sor_dir.join("wc-state")).ok();
-    let mut objects = std::collections::BTreeMap::new();
-    let objects_dir = sor_dir.join("objects");
-    collect_dir_bytes(&objects_dir, &objects_dir, &mut objects);
-    SorStoreSnapshot {
-        oplog,
-        wc_state,
-        objects,
-    }
 }
 
 #[test]

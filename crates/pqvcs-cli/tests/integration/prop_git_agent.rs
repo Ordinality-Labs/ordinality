@@ -10,26 +10,22 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Command;
 use std::sync::LazyLock;
 
 use pqvcs_cli::ops::IndexedOp;
 use pqvcs_cli::repo::Repo;
-use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{
-    Change, Conflict as KernelConflict, ConflictOrigin, ConflictSide, EntryKind, Tree, View,
-};
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::{binary, checked, inspect_read_only_clean, join, Rng, Sor};
+use crate::common::fixture::{disk_files as read_disk_files, DiskSkip};
+use crate::common::{binary, checked, inspect_read_only_clean, run_ok, Rng, Sor};
 use crate::git_common::{git, init_git, isolate_git};
-use crate::reference::undo_run_model::{
-    Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
-};
+use crate::prop_undo_run::tree_in_view;
+use crate::reference::undo_run_model::{FileState, OpKind, ResultTree, UndoRunModel};
 
 const SHARED: &str = "shared.txt";
 const REVERT: &str = "revert.txt";
@@ -359,16 +355,6 @@ fn child_helper() {
     }
 }
 
-fn run_ok(out: Output, command: &str) {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{command} failed\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
 fn sor_command(sor: &Sor, args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> Command {
     let mut command = sor.command(args);
     isolate_git(&mut command, sor);
@@ -477,29 +463,7 @@ fn agent_command(sor: &Sor, plan: &Path) -> Command {
 }
 
 fn disk_files(root: &Path) -> FileState {
-    let mut out = FileState::new();
-    collect_disk(root, b"", &mut out);
-    out
-}
-
-fn collect_disk(dir: &Path, prefix: &[u8], out: &mut FileState) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        let os_name = entry.file_name();
-        let name = os_name.to_str().unwrap().as_bytes();
-        if prefix.is_empty() && (name == b".ord" || name == b".git") {
-            continue;
-        }
-        let path = join(prefix, name);
-        let file_type = entry.file_type().unwrap();
-        if file_type.is_dir() {
-            collect_disk(&entry.path(), &path, out);
-        } else if file_type.is_file() {
-            out.insert(path, fs::read(entry.path()).unwrap());
-        } else {
-            panic!("unexpected non-file entry in the generated working copy: {entry:?}");
-        }
-    }
+    read_disk_files(root, DiskSkip::RootSorAndGit)
 }
 
 fn edit_work(sor: &Sor, before: &FileState, after: &FileState) {
@@ -515,68 +479,6 @@ fn edit_work(sor: &Sor, before: &FileState, after: &FileState) {
 
 fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
     T::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
-fn load_view(repo: &Repo, id: &ObjectId) -> View {
-    load(repo, id)
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Change {
-    load(repo, id)
-}
-
-fn tree_in_view(repo: &Repo, view_id: &ObjectId) -> ResultTree {
-    let view = load_view(repo, view_id);
-    let change = load_change(repo, &view.working_copy);
-    let mut out = ResultTree::default();
-    flatten_tree(repo, &change.tree, b"", &mut out);
-    out
-}
-
-fn flatten_tree(repo: &Repo, tree_id: &ObjectId, prefix: &[u8], out: &mut ResultTree) {
-    let tree = Tree::decode(&repo.store().get(tree_id).unwrap()).unwrap();
-    assert!(prefix.is_empty() || !tree.entries().is_empty());
-    for entry in tree.entries() {
-        let path = join(prefix, &entry.name);
-        match entry.kind {
-            EntryKind::Directory => flatten_tree(repo, &entry.target, &path, out),
-            EntryKind::File => {
-                out.files
-                    .insert(path, read_file(repo.store(), &entry.target).unwrap());
-            }
-            EntryKind::Conflict => {
-                let conflict =
-                    KernelConflict::decode(&repo.store().get(&entry.target).unwrap()).unwrap();
-                assert_eq!(conflict.origin, ConflictOrigin::UndoRun);
-                out.conflicts.insert(
-                    path,
-                    ModelConflict {
-                        base: read_side(repo, &conflict.base),
-                        current: read_side(repo, &conflict.current),
-                        other: read_side(repo, &conflict.other),
-                    },
-                );
-            }
-            other => panic!("the generated trees contain no {other:?} entries"),
-        }
-    }
-}
-
-fn read_side(repo: &Repo, side: &ConflictSide) -> Option<Side> {
-    match (side.kind, &side.target) {
-        (None, None) => None,
-        (Some(EntryKind::File), Some(target)) => {
-            Some(Side::File(read_file(repo.store(), target).unwrap()))
-        }
-        (Some(EntryKind::Directory), Some(target)) => {
-            let mut subtree = ResultTree::default();
-            flatten_tree(repo, target, b"", &mut subtree);
-            assert!(subtree.conflicts.is_empty());
-            assert!(!subtree.files.is_empty());
-            Some(Side::Directory(subtree.files))
-        }
-        _ => panic!("unexpected conflict side: {side:?}"),
-    }
 }
 
 fn indexed_ops(sor: &Sor) -> Vec<IndexedOp> {
