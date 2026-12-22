@@ -362,3 +362,87 @@ fn conflict_sides_must_agree() {
         })
     );
 }
+
+#[test]
+fn multi_conflict_round_trips_and_validates_invariants() {
+    let mc = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![
+            ConflictSide::entry(EntryKind::File, id(1)),
+            ConflictSide::entry(EntryKind::File, id(1)),
+        ],
+        adds: vec![
+            ConflictSide::entry(EntryKind::File, id(2)),
+            ConflictSide::entry(EntryKind::File, id(3)),
+            ConflictSide::absent(),
+        ],
+    };
+    assert!(mc.is_multi_sided());
+    assert!(mc.to_v1().is_none());
+
+    let encoded = mc.encode().unwrap();
+    assert!(encoded.starts_with(b"pqvcs/conflict/v2\0"));
+    assert_eq!(MultiConflict::decode(&encoded).unwrap(), mc);
+    assert_eq!(MultiConflict::decode_any(&encoded).unwrap(), mc);
+    assert_eq!(mc.encode_minimal().unwrap(), encoded);
+
+    // A 3-term MultiConflict encodes minimally as v1 and decodes back via decode_any.
+    let three_term = MultiConflict {
+        origin: ConflictOrigin::Rebase,
+        bases: vec![ConflictSide::entry(EntryKind::File, id(1))],
+        adds: vec![
+            ConflictSide::entry(EntryKind::File, id(2)),
+            ConflictSide::entry(EntryKind::File, id(3)),
+        ],
+    };
+    assert!(!three_term.is_multi_sided());
+    let minimal = three_term.encode_minimal().unwrap();
+    assert!(minimal.starts_with(b"pqvcs/conflict/v1\0"));
+    assert_eq!(MultiConflict::decode_any(&minimal).unwrap(), three_term);
+
+    // Nested EntryKind::Conflict inside any side is refused.
+    let nested = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![ConflictSide::entry(EntryKind::File, id(1))],
+        adds: vec![
+            ConflictSide::entry(EntryKind::Conflict, id(2)),
+            ConflictSide::entry(EntryKind::File, id(3)),
+        ],
+    };
+    assert!(matches!(
+        nested.encode(),
+        Err(KernelError::InvalidParams(_))
+    ));
+
+    // Invalid term counts are rejected on both encode and decode.
+    for (bases, adds) in [
+        (vec![], vec![ConflictSide::absent()]),
+        (vec![ConflictSide::absent()], vec![ConflictSide::absent()]),
+        (
+            vec![ConflictSide::absent()],
+            vec![
+                ConflictSide::absent(),
+                ConflictSide::absent(),
+                ConflictSide::absent(),
+            ],
+        ),
+    ] {
+        let bad = MultiConflict {
+            origin: ConflictOrigin::Merge,
+            bases: bases.clone(),
+            adds: adds.clone(),
+        };
+        assert!(matches!(bad.encode(), Err(KernelError::InvalidParams(_))));
+
+        let mut e = Encoder::new(DomainTag::CONFLICT_V2);
+        e.u64(ConflictOrigin::Merge.code());
+        e.list(&bases, |e, s| s.encode_into(e));
+        e.list(&adds, |e, s| s.encode_into(e));
+        assert!(matches!(
+            MultiConflict::decode(&e.finish().unwrap()),
+            Err(DecodeError::InvalidValue {
+                field: "multi-conflict term counts"
+            })
+        ));
+    }
+}

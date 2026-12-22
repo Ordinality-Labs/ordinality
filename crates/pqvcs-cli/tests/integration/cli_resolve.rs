@@ -1077,6 +1077,142 @@ fn resolve_tool_aborts_on_nonzero_exit_or_remaining_markers_and_cleans_up() {
     );
 }
 
+fn prepend_to_path(dir: &std::path::Path) -> std::ffi::OsString {
+    let mut entries = vec![dir.to_path_buf()];
+    if let Some(existing) = std::env::var_os("PATH") {
+        entries.extend(std::env::split_paths(&existing));
+    }
+    std::env::join_paths(entries).unwrap()
+}
+
+#[test]
+fn resolve_tool_code_preset_launches_shim_on_path() {
+    let sor = OrdHarness::new("resolve-tool-code-shim");
+    create_two_text_conflicts(&sor);
+
+    let bin_dir = TestDir::new("resolve-tool-code-bin");
+    #[cfg(windows)]
+    {
+        // Include an extensionless POSIX sibling script (matching VS Code's
+        // Windows install layout) to ensure PATHEXT selects `code.cmd`.
+        fs::write(bin_dir.path().join("code"), "#!/bin/sh\nexit 99\n").unwrap();
+        fs::write(
+            bin_dir.path().join("code.cmd"),
+            "@echo off\r\n\
+             if not \"%~1\"==\"--wait\" exit /b 2\r\n\
+             if not \"%~2\"==\"--merge\" exit /b 3\r\n\
+             if not exist \"%~3\" exit /b 4\r\n\
+             if not exist \"%~4\" exit /b 5\r\n\
+             if not exist \"%~5\" exit /b 6\r\n\
+             if not exist \"%~6\" exit /b 7\r\n\
+             > \"%~6\" echo merged-by-code-shim\r\n",
+        )
+        .unwrap();
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = bin_dir.path().join("code");
+        fs::write(
+            &script,
+            "#!/bin/sh\nset -e\n\
+             test \"$1\" = \"--wait\"\n\
+             test \"$2\" = \"--merge\"\n\
+             test -f \"$3\" && test -f \"$4\" && test -f \"$5\" && test -f \"$6\"\n\
+             printf 'merged-by-code-shim\\n' > \"$6\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let out = sor
+        .command(["resolve", "--tool", "code", "a.txt"])
+        .env("PATH", prepend_to_path(bin_dir.path()))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let resolved = fs::read_to_string(sor.work().join("a.txt")).unwrap();
+    assert_eq!(resolved.trim(), "merged-by-code-shim");
+    assert_eq!(root_entry_kind(&sor, b"a.txt"), Some(EntryKind::File));
+
+    let verify = sor.run(["verify"]);
+    assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
+}
+
+#[test]
+fn resolve_tool_custom_extensionless_mergetool_launches_shim() {
+    let sor = OrdHarness::new("resolve-tool-custom-shim");
+    create_two_text_conflicts(&sor);
+
+    let bin_dir = TestDir::new("resolve-tool-custom-bin");
+    #[cfg(windows)]
+    {
+        fs::write(
+            bin_dir.path().join("my-merge.cmd"),
+            "@echo off\r\n\
+             if not exist \"%~1\" exit /b 2\r\n\
+             if not exist \"%~2\" exit /b 3\r\n\
+             if not exist \"%~3\" exit /b 4\r\n\
+             if not exist \"%~4\" exit /b 5\r\n\
+             > \"%~4\" echo merged-by-custom-shim\r\n",
+        )
+        .unwrap();
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = bin_dir.path().join("my-merge");
+        fs::write(
+            &script,
+            "#!/bin/sh\nset -e\n\
+             test -f \"$1\" && test -f \"$2\" && test -f \"$3\" && test -f \"$4\"\n\
+             printf 'merged-by-custom-shim\\n' > \"$4\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // 1. Bare extensionless shim name resolved via PATH/PATHEXT.
+    let out_bare = sor
+        .command(["resolve", "--tool", "custom", "a.txt"])
+        .env("PATH", prepend_to_path(bin_dir.path()))
+        .env("ORD_MERGETOOL", "my-merge $BASE $LOCAL $REMOTE $MERGED")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out_bare.status.code(),
+        Some(0),
+        "{}",
+        text(&out_bare.stderr)
+    );
+    let resolved_a = fs::read_to_string(sor.work().join("a.txt")).unwrap();
+    assert_eq!(resolved_a.trim(), "merged-by-custom-shim");
+    assert_eq!(root_entry_kind(&sor, b"a.txt"), Some(EntryKind::File));
+
+    // 2. Explicit extensionless path resolved via PATHEXT on Windows.
+    let explicit_path = bin_dir.path().join("my-merge");
+    let explicit_template = format!("'{}' $BASE $LOCAL $REMOTE $MERGED", explicit_path.display());
+    let out_explicit = sor
+        .command(["resolve", "--tool", "custom", "b.txt"])
+        .env("ORD_MERGETOOL", &explicit_template)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out_explicit.status.code(),
+        Some(0),
+        "{}",
+        text(&out_explicit.stderr)
+    );
+    let resolved_b = fs::read_to_string(sor.work().join("b.txt")).unwrap();
+    assert_eq!(resolved_b.trim(), "merged-by-custom-shim");
+    assert_eq!(root_entry_kind(&sor, b"b.txt"), Some(EntryKind::File));
+
+    let verify = sor.run(["verify"]);
+    assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
+}
+
 #[test]
 fn resolve_tool_rejects_non_text_conflicts_with_actionable_error() {
     let ord = OrdHarness::new("resolve-tool-nontext");

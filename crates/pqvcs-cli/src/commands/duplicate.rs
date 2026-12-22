@@ -13,13 +13,13 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use super::integrate::{
-    after_snapshot, dedup_preserving_order, ensure_no_existing_conflicts, load_change,
-    load_change_from, load_current_view, parents_tree, resolve_revisions, rev_prefix, topo_sort,
+    after_snapshot, dedup_preserving_order, ensure_no_existing_conflicts, format_conflict_summary,
+    load_change, load_change_from, load_current_view, parents_tree, resolve_revisions, rev_prefix,
+    topo_sort,
 };
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
-use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
@@ -54,7 +54,7 @@ struct DuplicatePlan {
     next_view: View,
     created: Vec<ObjectId>,
     summary_lines: Vec<String>,
-    conflicted_paths: Vec<Vec<u8>>,
+    conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
 }
 
 /// Duplicates selected revisions with fresh `ChangeId` values, optionally
@@ -109,14 +109,11 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
         out.push_str(line);
         out.push('\n');
     }
-    if !plan.conflicted_paths.is_empty() {
-        out.push_str("conflicts:\n");
-        for path in &plan.conflicted_paths {
-            out.push_str(&format!("  {}\n", escape(path)));
-        }
-        out.push_str(
-            "hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve\n",
-        );
+    if !plan.conflicted_revs.is_empty() {
+        out.push_str(&format_conflict_summary(
+            &plan.conflicted_revs,
+            plan.next_view.working_copy(repo.workspace())?,
+        ));
     }
 
     write_stdout(&out)
@@ -133,7 +130,8 @@ fn compute_duplicate(
     args: &DuplicateArgs,
 ) -> Result<DuplicatePlan, CliError> {
     let view = load_current_view(repo, idx)?;
-    let old_wc_change = load_change(repo, view.working_copy(repo.workspace())?)?;
+    let wc_rev_id = view.working_copy(repo.workspace())?.clone();
+    let old_wc_change = load_change(repo, &wc_rev_id)?;
     let targets = dedup_preserving_order(resolve_revisions(repo, idx, &args.revisions)?);
     if targets.is_empty() {
         return Err(CliError::Integrate(
@@ -163,6 +161,7 @@ fn compute_duplicate(
                     &mut clean_trees,
                     dest_id,
                     &dest_change,
+                    &wc_rev_id,
                     "duplicate onto",
                 )?;
             }
@@ -179,6 +178,7 @@ fn compute_duplicate(
                 &mut clean_trees,
                 rev_id,
                 &change,
+                &wc_rev_id,
                 "duplicate",
             )?;
         }
@@ -187,7 +187,7 @@ fn compute_duplicate(
         let mut duplicated: HashMap<ObjectId, ObjectId> = HashMap::new();
         let mut created: Vec<ObjectId> = Vec::new();
         let mut summary_lines: Vec<String> = Vec::new();
-        let mut conflicted_paths: Vec<Vec<u8>> = Vec::new();
+        let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
         let mut last_tree = old_wc_change.tree.clone();
 
         for rev_id in &order {
@@ -248,8 +248,10 @@ fn compute_duplicate(
                 rev_prefix(&new_id)
             ));
             duplicated.insert(rev_id.clone(), new_id.clone());
-            created.push(new_id);
-            conflicted_paths.extend(conflicts);
+            created.push(new_id.clone());
+            if !conflicts.is_empty() {
+                conflicted_revs.push((new_id, conflicts));
+            }
             last_tree = new_tree;
         }
 
@@ -261,8 +263,6 @@ fn compute_duplicate(
         // duplicated revision so conflicts appear in `ord resolve --list` and
         // `ord undo` restores the prior working copy and View in one step.
         let next_view = view.with_workspace(repo.workspace().as_bytes().to_vec(), last_created)?;
-        conflicted_paths.sort();
-        conflicted_paths.dedup();
 
         DuplicatePlan {
             old_wc_tree: old_wc_change.tree,
@@ -270,7 +270,7 @@ fn compute_duplicate(
             next_view,
             created,
             summary_lines,
-            conflicted_paths,
+            conflicted_revs,
         }
     };
 

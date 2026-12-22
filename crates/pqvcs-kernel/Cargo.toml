@@ -16,9 +16,6 @@ doctest = false
 default = ["mldsa-context"]
 # Calls AWS-LC's ML-DSA context-string sign/verify through aws-lc-sys (decision E2).
 mldsa-context = ["dep:aws-lc-sys"]
-# Exposes the software TestRootSigner to this crate's integration tests. Never
-# enable it in a release build; the crate root refuses that combination.
-test-utils = []
 
 [dependencies]
 aws-lc-rs.workspace = true
@@ -27,6 +24,7 @@ fastcdc.workspace = true
 thiserror.workspace = true
 hex.workspace = true
 crc32c.workspace = true
+lz4_flex.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]

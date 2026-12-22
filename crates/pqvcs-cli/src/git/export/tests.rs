@@ -3,7 +3,7 @@ mod export {
 
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
     use pqvcs_kernel::git::{GitSyncRecord, ObjectFormat};
-    use pqvcs_kernel::history::{ChangeId, ConflictOrigin, ConflictSide};
+    use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide};
 
     use super::super::*;
     use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};

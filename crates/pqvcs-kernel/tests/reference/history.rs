@@ -40,6 +40,8 @@ pub const TAG_VIEW: &str = "pqvcs/view/v1";
 pub const TAG_VIEW_V3: &str = "pqvcs/view/v3";
 /// `pqvcs/conflict/v1`
 pub const TAG_CONFLICT: &str = "pqvcs/conflict/v1";
+/// `pqvcs/conflict/v2`
+pub const TAG_CONFLICT_V2: &str = "pqvcs/conflict/v2";
 /// `pqvcs/storedrecord/v1`
 pub const TAG_STORED_RECORD: &str = "pqvcs/storedrecord/v1";
 /// `pqvcs/publickey/v1`
@@ -220,6 +222,24 @@ pub fn conflict(origin: u64, base: &Side, current: &Side, other: &Side) -> Vec<u
         fields.extend(side.target.iter().cloned());
     }
     encode_record(TAG_CONFLICT, &fields)
+}
+
+fn side_item(side: &Side) -> Vec<Field> {
+    let mut item = vec![Field::U64(side.kind)];
+    item.extend(side.target.iter().cloned());
+    item
+}
+
+/// A MultiConflict's encoding (`pqvcs/conflict/v2`).
+pub fn multi_conflict(origin: u64, bases: &[Side], adds: &[Side]) -> Vec<u8> {
+    encode_record(
+        TAG_CONFLICT_V2,
+        &[
+            Field::U64(origin),
+            Field::List(bases.iter().map(side_item).collect()),
+            Field::List(adds.iter().map(side_item).collect()),
+        ],
+    )
 }
 
 /// A Stored_Record's encoding.
