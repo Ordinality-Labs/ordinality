@@ -1,13 +1,15 @@
 //! The relation between Git commits and ord revisions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitId, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::Change;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::{colocate, validate};
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::CliError;
@@ -67,31 +69,61 @@ impl Mapping {
     }
 }
 
-/// Replays `syncs` in order from `store`, building a [`Mapping`] while invoking
-/// `on_commit` for each decoded `GitCommitRecord` and `on_sync` for each
-/// decoded `GitSyncRecord` alongside the previous sync (if any).
+/// Replays `syncs` in order from `store`, validating each Git sync and commit
+/// record against the shared bridge invariants while building a [`Mapping`]
+/// and invoking `on_commit` for each decoded `GitCommitRecord` and `on_sync`
+/// for each decoded `GitSyncRecord` alongside the previous sync (if any).
 pub(crate) fn replay_syncs<'a, T, S: ObjectStore>(
+    repo: &Repo,
     store: &S,
-    syncs: impl IntoIterator<Item = (T, &'a ObjectId)>,
+    syncs: impl IntoIterator<Item = (T, u64, &'a ObjectId)>,
     mut on_commit: impl FnMut(&GitSyncRecord, &ObjectId, &GitCommitRecord) -> Result<(), CliError>,
     mut on_sync: impl FnMut(T, Option<&GitSyncRecord>, &GitSyncRecord) -> Result<(), CliError>,
 ) -> Result<Mapping, CliError> {
     let mut mapping = Mapping::empty();
-    for (tag, sync_id) in syncs {
+    let mut expected_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
+    let mut claims: HashMap<GitId, ObjectId> = HashMap::new();
+    for (tag, op_type, sync_id) in syncs {
         let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
+        validate::check_object_format(
+            &mut expected_format,
+            sync.format,
+            format!("git sync record {}", sync_id.render()),
+        )
+        .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
+        let mut sync_git_ids = HashSet::new();
+        let mut decoded_commits = Vec::with_capacity(sync.commits.len());
         for commit_id in &sync.commits {
             let bytes = store.get(commit_id)?;
             let commit = GitCommitRecord::decode(&bytes).map_err(KernelError::from)?;
-            if mapping
-                .revision_for_git(&commit.id)
-                .is_some_and(|revision| revision != &commit.revision)
-            {
-                return Err(CliError::GitData(
-                    "a Git commit maps to multiple revisions in the operation log",
-                ));
-            }
-            mapping.add_commit(commit_id, &commit);
-            on_commit(&sync, commit_id, &commit)?;
+            sync_git_ids.insert(commit.id.clone());
+            decoded_commits.push(commit);
+        }
+        validate::validate_sync_revisions(op_type, &sync, &decoded_commits)
+            .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
+        let expected_origin = validate::expected_origin(op_type);
+        for (commit_id, commit) in sync.commits.iter().zip(&decoded_commits) {
+            let change =
+                Change::decode(&store.get(&commit.revision)?).map_err(KernelError::from)?;
+            let validated = validate::validate_commit_record(
+                commit_id,
+                commit,
+                &mut expected_format,
+                expected_origin,
+                &change,
+                &mapping,
+                &claims,
+            )
+            .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
+            validate::validate_parent_order(
+                &validated.non_boundary_parents,
+                &sync_git_ids,
+                &mapping,
+            )
+            .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
+            claims.insert(commit.id.clone(), commit.revision.clone());
+            mapping.add_commit(commit_id, commit);
+            on_commit(&sync, commit_id, commit)?;
         }
         on_sync(tag, mapping.sync_point(), &sync)?;
         mapping.sync_point = Some(sync);
@@ -104,9 +136,18 @@ pub(crate) fn replay_syncs<'a, T, S: ObjectStore>(
 /// shortcut: O(git operations) object reads per command; cache in .sor/git/ if
 /// logs grow past ~10k syncs.
 pub fn load(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
+    load_prefix(repo, idx, idx.git_sync_entries().len())
+}
+
+/// Loads and validates the first `count` Git sync operations from `idx`.
+pub(crate) fn load_prefix(repo: &Repo, idx: &OpIndex, count: usize) -> Result<Mapping, CliError> {
     replay_syncs(
+        repo,
         repo.store(),
-        idx.git_syncs().iter().map(|id| ((), id)),
+        idx.git_sync_entries()
+            .iter()
+            .take(count)
+            .map(|(op_type, id)| ((), *op_type, id)),
         |_, _, _| Ok(()),
         |(), _, _| Ok(()),
     )

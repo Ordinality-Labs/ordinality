@@ -335,7 +335,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// a single pass over recorded Git sync operations.
     fn ensure_git_metadata(&mut self) -> Result<&GitMetadata, CliError> {
         if self.git.is_none() {
-            let loaded = load_git_metadata(self.store, self.idx, &self.details)?;
+            let loaded = load_git_metadata(self.repo, self.store, self.idx, &self.details)?;
             self.git = Some(loaded);
         }
         self.git
@@ -831,6 +831,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 /// Replays recorded Git sync operations once to populate mapping, observed
 /// identities, and per-operation summaries.
 fn load_git_metadata(
+    repo: &Repo,
     store: &impl ObjectStore,
     idx: &OpIndex,
     details: &[OperationDetails],
@@ -846,11 +847,12 @@ fn load_git_metadata(
             .ok_or(CliError::GitData(
                 "git sync operation has no Git_Sync_Record output",
             ))?;
-        sync_entries.push((op.position, sync_id));
+        sync_entries.push((op.position, op.op_type, sync_id));
     }
     let mut observed = HashMap::new();
     let mut git_operations = HashMap::new();
     let mapping = mapping::replay_syncs(
+        repo,
         store,
         sync_entries,
         |sync, _commit_id, commit| {
@@ -1633,9 +1635,9 @@ mod git_tests {
     #[test]
     fn log_and_who_read_each_git_record_at_most_once() {
         let mut f = fixture();
-        let wc = init(&mut f);
+        let _wc = init(&mut f);
         let tree = store_tree_with_file(&f.repo, b"seen.txt", b"line 1\n");
-        let rev = revision_with_tree(&f.repo, vec![wc], tree, b"imported note", 1_000);
+        let rev = revision_with_tree(&f.repo, vec![], tree, b"imported note", 1_000);
         let (old_git, old_commit) = store_commit(&f, &rev, hostile_commit_body(), Origin::Observed);
         let imported = GitSyncRecord::new(
             FORMAT,

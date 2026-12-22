@@ -1436,10 +1436,18 @@ pub fn git_commit_record_for(format: ObjectFormat) -> impl Strategy<Value = GitC
         object_id(),
         git_origin(),
         foreign_entries_for(format),
+        prop::collection::btree_set(git_id_for(format), 0..4),
     )
-        .prop_map(|(id, body, revision, origin, foreign)| {
-            GitCommitRecord::new(id, body, revision, origin, foreign)
-                .expect("valid generated record")
+        .prop_map(|(id, body, revision, origin, foreign, boundary_parents)| {
+            GitCommitRecord::with_boundary_parents(
+                id,
+                body,
+                revision,
+                origin,
+                foreign,
+                boundary_parents.into_iter().collect(),
+            )
+            .expect("valid generated record")
         })
 }
 
