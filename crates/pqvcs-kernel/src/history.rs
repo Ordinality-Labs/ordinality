@@ -342,14 +342,15 @@ impl Canonical for Change {
     }
 }
 
-/// The Repository's state after an Operation (`pqvcs/view/v1`): the
-/// Working_Copy_Change's Revision and the named branches, sorted by name
-/// with no repeats.
+/// The Repository's state after an Operation (`pqvcs/view/v1` or
+/// `pqvcs/view/v2`): the Working_Copy_Change's Revision, named branches, and
+/// optional lightweight tags, each sorted by name with no repeats.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct View {
     /// The Working_Copy_Change's Revision.
     pub working_copy: ObjectId,
     branches: Vec<(Vec<u8>, ObjectId)>,
+    tags: Vec<(Vec<u8>, ObjectId)>,
 }
 
 fn check_branches(branches: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
@@ -364,18 +365,39 @@ fn check_branches(branches: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
     }
 }
 
+fn check_tags(tags: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
+    if tags.iter().zip(tags.iter().skip(1)).all(|(a, b)| a.0 < b.0) {
+        Ok(())
+    } else {
+        Err(invalid("view tag order"))
+    }
+}
+
 impl View {
-    /// A View with `branches` in any order. They are sorted by name bytes; a
-    /// repeated name is [`DecodeError::InvalidValue`].
+    /// A View with `branches` in any order and no tags. Branches are sorted by
+    /// name bytes; a repeated name is [`DecodeError::InvalidValue`].
     pub fn new(
         working_copy: ObjectId,
+        branches: Vec<(Vec<u8>, ObjectId)>,
+    ) -> Result<Self, KernelError> {
+        Self::new_with_tags(working_copy, branches, Vec::new())
+    }
+
+    /// A View with `branches` and `tags` in any order. Both lists are sorted by
+    /// name bytes; a repeated name in either list is [`DecodeError::InvalidValue`].
+    pub fn new_with_tags(
+        working_copy: ObjectId,
         mut branches: Vec<(Vec<u8>, ObjectId)>,
+        mut tags: Vec<(Vec<u8>, ObjectId)>,
     ) -> Result<Self, KernelError> {
         branches.sort_by(|a, b| a.0.cmp(&b.0));
         check_branches(&branches)?;
+        tags.sort_by(|a, b| a.0.cmp(&b.0));
+        check_tags(&tags)?;
         Ok(Self {
             working_copy,
             branches,
+            tags,
         })
     }
 
@@ -392,34 +414,77 @@ impl View {
             .and_then(|i| self.branches.get(i))
             .map(|(_, id)| id)
     }
+
+    /// The lightweight tags, sorted by name bytes.
+    pub fn tags(&self) -> &[(Vec<u8>, ObjectId)] {
+        &self.tags
+    }
+
+    /// The Revision the tag `name` points at, if it is set.
+    pub fn tag(&self, name: &[u8]) -> Option<&ObjectId> {
+        self.tags
+            .binary_search_by(|(n, _)| n.as_slice().cmp(name))
+            .ok()
+            .and_then(|i| self.tags.get(i))
+            .map(|(_, id)| id)
+    }
 }
 
 impl Canonical for View {
     const TAG: DomainTag = DomainTag::VIEW;
 
     fn encode(&self) -> Result<Vec<u8>, KernelError> {
-        let mut e = Encoder::new(Self::TAG);
+        let tag = if self.tags.is_empty() {
+            DomainTag::VIEW
+        } else {
+            DomainTag::VIEW_V2
+        };
+        let mut e = Encoder::new(tag);
         self.working_copy.encode_into(&mut e);
         e.list(&self.branches, |e, (name, id)| {
             e.bytes(name);
             id.encode_into(e);
         });
+        if !self.tags.is_empty() {
+            e.list(&self.tags, |e, (name, id)| {
+                e.bytes(name);
+                id.encode_into(e);
+            });
+        }
         e.finish()
     }
 
-    /// [`DecodeError::InvalidValue`] if branch names aren't strictly ascending.
+    /// Decodes both `pqvcs/view/v1` (empty tag list) and `pqvcs/view/v2`.
+    /// [`DecodeError::InvalidValue`] if branch or tag names aren't strictly ascending.
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut d = Decoder::new(bytes, Self::TAG)?;
+        let is_v2 = bytes
+            .strip_prefix(DomainTag::VIEW_V2.name().as_bytes())
+            .is_some_and(|rest| rest.first() == Some(&0));
+        let tag = if is_v2 {
+            DomainTag::VIEW_V2
+        } else {
+            DomainTag::VIEW
+        };
+        let mut d = Decoder::new(bytes, tag)?;
         let working_copy = ObjectId::decode_from(&mut d)?;
         let item_len = Decoder::MIN_BYTES_LEN.saturating_add(ObjectId::MIN_ENCODED_LEN);
         let branches = d.list(item_len, |d| {
             Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
         })?;
+        let tags = if is_v2 {
+            d.list(item_len, |d| {
+                Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
+            })?
+        } else {
+            Vec::new()
+        };
         d.finish()?;
         check_branches(&branches)?;
+        check_tags(&tags)?;
         Ok(Self {
             working_copy,
             branches,
+            tags,
         })
     }
 }
@@ -783,8 +848,30 @@ mod tests {
         assert_eq!(v.branches()[0].0, b"a");
         assert_eq!(v.branch(b"main"), Some(&id(2)));
         assert_eq!(v.branch(b"x"), None);
-        assert_eq!(View::decode(&v.encode().unwrap()).unwrap(), v);
+        assert!(v.tags().is_empty());
+        let encoded_v1 = v.encode().unwrap();
+        assert!(encoded_v1.starts_with(b"pqvcs/view/v1\0"));
+        assert_eq!(View::decode(&encoded_v1).unwrap(), v);
         assert!(View::new(id(1), vec![(b"m".to_vec(), id(2)), (b"m".to_vec(), id(2))]).is_err());
+
+        let v2 = View::new_with_tags(
+            id(1),
+            vec![(b"main".to_vec(), id(2))],
+            vec![(b"v2.0".to_vec(), id(4)), (b"v1.0".to_vec(), id(3))],
+        )
+        .unwrap();
+        assert_eq!(v2.tags()[0].0, b"v1.0");
+        assert_eq!(v2.tag(b"v2.0"), Some(&id(4)));
+        assert_eq!(v2.tag(b"missing"), None);
+        let encoded_v2 = v2.encode().unwrap();
+        assert!(encoded_v2.starts_with(b"pqvcs/view/v2\0"));
+        assert_eq!(View::decode(&encoded_v2).unwrap(), v2);
+        assert!(View::new_with_tags(
+            id(1),
+            vec![],
+            vec![(b"v1".to_vec(), id(2)), (b"v1".to_vec(), id(3))]
+        )
+        .is_err());
     }
 
     #[test]

@@ -458,7 +458,11 @@ fn apply_resolution(
             time: SystemClock.now(),
         };
         let resolved_id = repo.store().put(&resolved_change.encode()?)?;
-        let next_view = View::new(resolved_id.clone(), wc.view.branches().to_vec())?;
+        let next_view = View::new_with_tags(
+            resolved_id.clone(),
+            wc.view.branches().to_vec(),
+            wc.view.tags().to_vec(),
+        )?;
         Ok(PreparedResolution {
             resolved_paths,
             current: wc.change,
@@ -766,7 +770,11 @@ fn commit_tool_resolution(
         time: SystemClock.now(),
     };
     let resolved_id = repo.store().put(&resolved_change.encode()?)?;
-    let next_view = View::new(resolved_id.clone(), wc.view.branches().to_vec())?;
+    let next_view = View::new_with_tags(
+        resolved_id.clone(),
+        wc.view.branches().to_vec(),
+        wc.view.tags().to_vec(),
+    )?;
 
     checkout::begin(&repo, &wc.change.tree, &target_tree)?;
     let op = record(
