@@ -23,15 +23,6 @@ pub fn is_w3_ops_dr_operation(operation: &str) -> bool {
     matches!(operation, "w3-restore" | "w3-incident" | "w3-rollout")
 }
 
-/// Encodes a W3 ops/DR request payload.
-#[allow(dead_code)]
-pub fn encode_w3_request(action: u64, encode_fields: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
-    let mut out = Vec::from(W3_OPS_DR_TAG);
-    put_u64(&mut out, action);
-    encode_fields(&mut out);
-    out
-}
-
 /// Handles `w3-restore`, `w3-incident`, and `w3-rollout` requests against the
 /// service's live [`RecoveryCoordinator`] and [`CanaryRolloutController`].
 pub fn handle_w3_ops_dr_request(
