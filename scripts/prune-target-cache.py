@@ -7,9 +7,9 @@ Supports three phases:
 1. Optional `--restore-mtimes` phase (run right after `actions/cache/restore`
    and before the Cargo build):
    - Reads `target/.ci-source-mtimes.json` (saved with the target cache).
-   - Hashes each clean tracked file from `git ls-files -z` and restores its
-     exact `st_mtime_ns` via `os.utime(path, ns=(mtime_ns, mtime_ns))` only
-     when its SHA-256 digest matches the manifest entry.
+   - Hashes each clean tracked Cargo input file from `git ls-files -z -- <pathspecs>`
+     and restores its exact `st_mtime_ns` via `os.utime(path, ns=(mtime_ns, mtime_ns))`
+     only when its SHA-256 digest matches the manifest entry.
    - Fails open with exit code `0` and a warning if `git` is unavailable or
      the manifest is missing, unreadable, or has an unrecognized version.
 
@@ -59,17 +59,31 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 SOURCE_MTIMES_MANIFEST = ".ci-source-mtimes.json"
 SOURCE_MTIMES_VERSION = 1
+
+# Tracked Cargo build inputs plus compile-time `include_str!`-referenced files.
+CARGO_INPUT_PATHSPECS: tuple[str, ...] = (
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    ".cargo",
+    "crates",
+    "sidecars",
+    "src",
+    "artifacts",
+    "docs/m4/operations-guide.md",
+    "scripts/check.sh",
+)
 
 NON_REUSABLE_TOP_DIRS = (
     "doc",
@@ -183,30 +197,39 @@ def remove_file(path: Path, stats: PruneStats, *, dry_run: bool = False) -> None
 def remove_tree(path: Path, stats: PruneStats, *, dry_run: bool = False) -> None:
     if not path.exists() and not path.is_symlink():
         return
-    if path.is_symlink() or path.is_file():
+    if path.is_symlink() or not path.is_dir():
         remove_file(path, stats, dry_run=dry_run)
         return
-    for root, _dirs, files in os.walk(path):
-        for name in files:
-            fpath = Path(root) / name
+
+    def _remove_dir(current: Path) -> None:
+        try:
+            with os.scandir(current) as it:
+                entries = list(it)
+        except OSError:
+            return
+        for entry in entries:
             try:
-                if not fpath.is_symlink():
-                    stats.bytes_freed += fpath.stat().st_size
+                is_link = entry.is_symlink()
+                if not is_link and entry.is_dir(follow_symlinks=False):
+                    _remove_dir(Path(entry.path))
+                    continue
+                size = 0 if is_link else entry.stat(follow_symlinks=False).st_size
+                if not dry_run:
+                    os.unlink(entry.path)
                 stats.files_removed += 1
+                stats.bytes_freed += size
             except OSError:
-                pass
-    dir_count = 0
-    for _root, dirs, _files in os.walk(path):
-        dir_count += len(dirs)
-    if dry_run:
-        stats.dirs_removed += dir_count + 1
-        return
-    try:
-        shutil.rmtree(path)
-        stats.dirs_removed += dir_count + 1
-    except OSError:
-        # Best-effort fallback if a handle is briefly busy on Windows.
-        pass
+                # Best-effort fallback if a handle is briefly busy on Windows.
+                continue
+        try:
+            if not dry_run:
+                os.rmdir(current)
+            stats.dirs_removed += 1
+        except OSError:
+            # Best-effort fallback if a handle is briefly busy on Windows.
+            pass
+
+    _remove_dir(path)
 
 
 def discover_profile_dirs(target_dir: Path) -> list[Path]:
@@ -570,7 +593,10 @@ def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None
         return None
 
 
-def discover_clean_tracked_files(repo: Path) -> tuple[Path, list[str], int, int] | None:
+def discover_clean_tracked_files(
+    repo: Path,
+    pathspecs: Sequence[str] | None = CARGO_INPUT_PATHSPECS,
+) -> tuple[Path, list[str], int, int] | None:
     """Return (repo_root, sorted_clean_posix_paths, total_tracked, dirty_count) or None."""
     top_proc = run_git(repo, "rev-parse", "--show-toplevel")
     if top_proc is None:
@@ -585,7 +611,12 @@ def discover_clean_tracked_files(repo: Path) -> tuple[Path, list[str], int, int]
 
     repo_root = Path(os.fsdecode(top_proc.stdout.rstrip(b"\r\n")))
 
-    ls_proc = run_git(repo_root, "ls-files", "-z")
+    if pathspecs is None:
+        ls_proc = run_git(repo_root, "ls-files", "-z")
+    elif not pathspecs:
+        return repo_root, [], 0, 0
+    else:
+        ls_proc = run_git(repo_root, "ls-files", "-z", "--", *pathspecs)
     if ls_proc is None:
         return None
     if ls_proc.returncode != 0:
@@ -633,10 +664,14 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def write_source_mtimes_manifest(target_dir: Path, repo: Path) -> int:
-    """Write `target/.ci-source-mtimes.json` for all clean tracked regular files."""
+def write_source_mtimes_manifest(
+    target_dir: Path,
+    repo: Path,
+    pathspecs: Sequence[str] | None = CARGO_INPUT_PATHSPECS,
+) -> int:
+    """Write `target/.ci-source-mtimes.json` for clean tracked regular files matching `pathspecs`."""
     start = time.monotonic()
-    discovered = discover_clean_tracked_files(repo)
+    discovered = discover_clean_tracked_files(repo, pathspecs=pathspecs)
     if discovered is None:
         return 0
 
@@ -704,7 +739,11 @@ def write_source_mtimes_manifest(target_dir: Path, repo: Path) -> int:
     return 0
 
 
-def restore_source_mtimes(target_dir: Path, repo: Path) -> int:
+def restore_source_mtimes(
+    target_dir: Path,
+    repo: Path,
+    pathspecs: Sequence[str] | None = CARGO_INPUT_PATHSPECS,
+) -> int:
     """Restore `st_mtime_ns` for clean tracked files matching `target/.ci-source-mtimes.json`."""
     start = time.monotonic()
     manifest_path = target_dir / SOURCE_MTIMES_MANIFEST
@@ -750,7 +789,7 @@ def restore_source_mtimes(target_dir: Path, repo: Path) -> int:
         )
         return 0
 
-    discovered = discover_clean_tracked_files(repo)
+    discovered = discover_clean_tracked_files(repo, pathspecs=pathspecs)
     if discovered is None:
         return 0
 
