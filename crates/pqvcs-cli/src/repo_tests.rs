@@ -1,0 +1,351 @@
+use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A temporary directory, removed on drop (no `tempfile` crate is pinned).
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new() -> Self {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("pqvcs-cli-repo-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn sample() -> Config {
+    Config {
+        format: 1,
+        repository: [0xab; 16],
+        hash: HashAlgorithm::Sha384,
+        profile: Profile::Default,
+        case_insensitive: false,
+        normalization: Normalization::None,
+        max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+        pre_save_hook: None,
+        git_pre_commit_hook: false,
+    }
+}
+
+#[cfg(windows)]
+fn wrong_user_sid() -> crate::windows_owner::Sid {
+    crate::windows_owner::parse_sid("S-1-1-0").unwrap()
+}
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[test]
+fn read_config_accepts_the_size_cap_and_refuses_one_byte_more() {
+    let dir = TestDir::new();
+    let path = dir.0.join("config");
+    let base = sample().render();
+    let zeros = usize::try_from(MAX_CONFIG_LEN).unwrap() - base.len();
+    let padded = base.replace(
+        "max_new_file_size = 1048576\n",
+        &format!("max_new_file_size = {}1048576\n", "0".repeat(zeros)),
+    );
+    assert_eq!(padded.len(), usize::try_from(MAX_CONFIG_LEN).unwrap());
+    fs::write(&path, &padded).unwrap();
+    assert_eq!(read_config(&path).unwrap(), sample());
+
+    fs::write(
+        &path,
+        padded.replace("max_new_file_size = 0", "max_new_file_size = 00"),
+    )
+    .unwrap();
+    let result = read_config(&path);
+    assert!(
+        matches!(result, Err(CliError::Config { ref key, ref value }) if key == "config" && value == "too long"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn windows_owner_rule_accepts_exact_user_or_enabled_admin_only() {
+    use std::cell::Cell;
+
+    let calls = Cell::new(0);
+    let member = |value| {
+        let calls = &calls;
+        move || {
+            calls.set(calls.get() + 1);
+            Ok(value)
+        }
+    };
+
+    assert!(owner_is_trusted(true, false, member(false)).unwrap());
+    assert_eq!(calls.get(), 0, "exact-user ownership needs no token query");
+    assert!(owner_is_trusted(false, true, member(true)).unwrap());
+    assert_eq!(calls.get(), 1);
+    assert!(!owner_is_trusted(false, true, member(false)).unwrap());
+    assert_eq!(calls.get(), 2);
+    assert!(!owner_is_trusted(false, false, member(true)).unwrap());
+    assert_eq!(calls.get(), 2, "other owners need no token query");
+
+    let error =
+        owner_is_trusted(false, true, || Err(io::Error::other("token query failed"))).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+}
+
+#[cfg(unix)]
+#[test]
+fn discovery_refuses_a_parent_repository_owned_by_another_user() {
+    let dir = TestDir::new();
+    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let inner = dir.0.join("inner");
+    fs::create_dir(&inner).unwrap();
+    let uid = rustix::process::geteuid().as_raw().wrapping_add(1);
+    let result = Repo::open_checked(&inner, LockMode::Write, Duration::ZERO, |path, meta| {
+        require_owner(path, meta, uid)
+    });
+    assert!(matches!(
+        result,
+        Err(CliError::Io { path, source })
+            if path == dir.0.join(".sor") && source.kind() == io::ErrorKind::PermissionDenied
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn discovery_refuses_a_parent_repository_owned_by_another_user() {
+    let dir = TestDir::new();
+    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let inner = dir.0.join("inner");
+    fs::create_dir(&inner).unwrap();
+    let wrong_user = wrong_user_sid();
+    let result = Repo::open_checked(&inner, LockMode::Write, Duration::ZERO, |path, _| {
+        require_owner(path, &wrong_user)
+    });
+    assert!(matches!(
+        result,
+        Err(CliError::Io { path, source })
+            if path == dir.0.join(".sor") && source.kind() == io::ErrorKind::PermissionDenied
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
+    let dir = TestDir::new();
+    let sor = dir.0.join(".sor");
+    fs::create_dir(&sor).unwrap();
+    fs::write(sor.join("config"), sample().render()).unwrap();
+    fs::write(sor.join("lock"), b"").unwrap();
+    fs::write(sor.join("oplog"), b"").unwrap();
+
+    let administrators = builtin_administrators_sid().unwrap();
+    let paths = [
+        sor.clone(),
+        sor.join("config"),
+        sor.join("lock"),
+        sor.join("oplog"),
+    ];
+    for path in &paths {
+        if let Err(error) = set_owner(path, &administrators) {
+            println!(
+                "SKIP administrators ownership: cannot assign BUILTIN\\Administrators to {} without elevation: {error}",
+                path.display()
+            );
+            return;
+        }
+    }
+    for path in &paths {
+        assert!(
+            owner_sid_is(path, &administrators).unwrap(),
+            "{} is not Administrators-owned",
+            path.display()
+        );
+    }
+
+    let admin_member = current_token_is_admin_member().unwrap();
+    let open = Repo::open(&dir.0, LockMode::Read);
+    if admin_member {
+        let repo = open.unwrap();
+        assert_eq!(repo.root(), dir.0);
+    } else {
+        assert!(matches!(
+            open,
+            Err(CliError::Io { path, source })
+                if path == sor && source.kind() == io::ErrorKind::PermissionDenied
+        ));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn init_assigns_the_current_user_as_metadata_owner() {
+    let dir = TestDir::new();
+    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let user = crate::windows_owner::current_process_sid().unwrap();
+    for path in [
+        ".sor",
+        ".sor/config",
+        ".sor/lock",
+        ".sor/oplog",
+        ".sor/objects",
+        ".sor/signers",
+        ".sor/runs",
+    ] {
+        assert!(owner_sid_is(&dir.0.join(path), &user).unwrap(), "{path}");
+    }
+}
+
+#[test]
+fn lock_wait_defaults_to_30_seconds_and_the_test_variable_shortens_it() {
+    assert_eq!(lock_wait(None), Duration::from_secs(30));
+    assert_eq!(lock_wait(Some("x")), Duration::from_secs(30));
+    assert_eq!(lock_wait(Some("1500")), Duration::from_millis(1500));
+}
+
+#[test]
+fn a_sor_dir_created_before_the_rename_leaves_no_temporary_directory() {
+    let dir = TestDir::new();
+    let rival = dir.0.join(".sor");
+    let r = Repo::init_with(&dir.0, HashAlgorithm::Sha384, Profile::Default, || {
+        fs::create_dir(&rival).unwrap();
+        fs::write(rival.join("theirs"), b"keep").unwrap();
+    });
+    assert!(matches!(r, Err(CliError::RepositoryExists(_))), "{r:?}");
+    assert_eq!(fs::read(rival.join("theirs")).unwrap(), b"keep");
+    let names: Vec<_> = fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, [std::ffi::OsString::from(".sor")]);
+}
+
+#[test]
+fn an_empty_sor_dir_created_before_the_rename_is_not_replaced() {
+    let dir = TestDir::new();
+    let rival = dir.0.join(".sor");
+    let r = Repo::init_with(&dir.0, HashAlgorithm::Sha384, Profile::Default, || {
+        fs::create_dir(&rival).unwrap();
+    });
+    assert!(matches!(r, Err(CliError::RepositoryExists(_))), "{r:?}");
+    assert!(rival.is_dir());
+    assert_eq!(fs::read_dir(&rival).unwrap().count(), 0, "rival kept empty");
+    let names: Vec<_> = fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, [std::ffi::OsString::from(".sor")]);
+}
+
+#[test]
+fn init_does_not_publish_when_staged_validation_fails() {
+    let dir = TestDir::new();
+    let result = Repo::init_with(&dir.0, HashAlgorithm::Sha384, Profile::Default, || {
+        let staging = fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".sor-init-")
+            })
+            .unwrap();
+        fs::remove_file(staging.join("config")).unwrap();
+    });
+    assert!(matches!(
+        result,
+        Err(CliError::Io { path, source })
+            if path.ends_with("config") && source.kind() == io::ErrorKind::NotFound
+    ));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn open_refuses_an_unknown_config_value_without_waiting_for_the_lock() {
+    let dir = TestDir::new();
+    let held = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let config = dir.0.join(".sor/config");
+    let text = fs::read_to_string(&config)
+        .unwrap()
+        .replace("sha384", "md5");
+    fs::write(&config, text).unwrap();
+    let started = Instant::now();
+    let r = Repo::open_with(&dir.0, LockMode::Write, Duration::from_secs(20));
+    assert!(
+        matches!(r, Err(CliError::Config { ref value, .. }) if value == "md5"),
+        "{r:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+    drop(held);
+}
+
+#[test]
+fn a_second_writer_gives_up_with_locked_and_readers_share() {
+    let dir = TestDir::new();
+    let writer = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let wait = Duration::from_millis(250);
+    let started = Instant::now();
+    assert!(matches!(
+        Repo::open_with(&dir.0, LockMode::Write, wait),
+        Err(CliError::Locked)
+    ));
+    assert!(started.elapsed() >= wait);
+    assert!(matches!(
+        Repo::open_with(&dir.0, LockMode::Read, wait),
+        Err(CliError::Locked)
+    ));
+    drop(writer);
+
+    let r1 = Repo::open_with(&dir.0, LockMode::Read, wait).unwrap();
+    let r2 = Repo::open_with(&dir.0, LockMode::Read, wait).unwrap();
+    assert!(matches!(
+        Repo::open_with(&dir.0, LockMode::Write, wait),
+        Err(CliError::Locked)
+    ));
+    drop((r1, r2));
+    assert!(Repo::open_with(&dir.0, LockMode::Write, wait).is_ok());
+}
+
+#[test]
+fn a_waiting_writer_gets_the_lock_when_the_holder_lets_go() {
+    let dir = TestDir::new();
+    let holder = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let root = dir.0.clone();
+    let waiter = std::thread::spawn(move || {
+        Repo::open_with(&root, LockMode::Write, Duration::from_secs(20)).map(|_| ())
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    drop(holder);
+    waiter.join().unwrap().unwrap();
+}
+
+#[test]
+fn write_config_replaces_atomically_flushes_dir_and_leaves_no_temp_files() {
+    let dir = TestDir::new();
+    let mut repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let _ = dir_flush_log::take();
+
+    let mut updated = repo.config().clone();
+    updated.max_new_file_size = 0;
+    repo.write_config(updated.clone()).unwrap();
+
+    assert_eq!(repo.config(), &updated);
+    let flushed = dir_flush_log::take();
+    assert!(
+        flushed.iter().any(|path| path == repo.dir()),
+        "expected flush_dir on .sor, got {flushed:?}"
+    );
+
+    let raw = fs::read(repo.dir().join("config")).unwrap();
+    let parsed = Config::parse(&raw).unwrap();
+    assert_eq!(parsed, updated);
+
+    let temps: Vec<_> = fs::read_dir(repo.dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("config.tmp-"))
+        .collect();
+    assert!(temps.is_empty(), "leftover temp files: {temps:?}");
+}
