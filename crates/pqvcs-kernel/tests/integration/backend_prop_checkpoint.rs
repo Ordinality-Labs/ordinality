@@ -6,8 +6,9 @@
 //! checkpoint time is in the window. The expected checkpoint bytes come from
 //! the reference encoder and the reference Merkle tree.
 
+use crate::fixtures::reference_checkpoint;
 use crate::reference;
-use crate::spec_records;
+use crate::spec_records::alg_name;
 
 use std::sync::Arc;
 
@@ -26,8 +27,6 @@ use pqvcs_kernel::root::{
     SignedLogKeyCertificate,
 };
 use proptest::prelude::*;
-use reference::encoding::{checkpoint_fields, encode_record};
-use reference::keys as spec_keys;
 use reference::merkle;
 
 fn signing() -> ProptestConfig {
@@ -69,36 +68,6 @@ impl KeyResolver for OneKey {
     fn key_state(&self, _: &KeyId, _: u64) -> KeyState {
         KeyState::Valid
     }
-}
-
-fn spec_name(alg: HashAlgorithm) -> &'static str {
-    match alg {
-        HashAlgorithm::Sha384 => "sha384",
-        HashAlgorithm::Sha512 => "sha512",
-    }
-}
-
-/// The `pqvcs/checkpoint/v1` payload the spec gives for `log_key` signing
-/// `(log_id, size, root, time)`.
-fn reference_checkpoint(
-    log_key: &KeyPair,
-    log_id: &[u8],
-    size: u64,
-    root: &[u8],
-    time: u64,
-) -> Vec<u8> {
-    let pk = log_key.public();
-    let alg_id = spec_records::sig_alg_id(pk.alg());
-    let encoded = pk.encode();
-    let key_id = if alg_id == spec_keys::ALG_STRICT {
-        spec_keys::component_key_id(spec_keys::COMPONENT_MLDSA, &encoded)
-    } else {
-        spec_keys::composite_key_id(alg_id, pk.mldsa(), pk.ecdsa().unwrap())
-    };
-    let mut fields =
-        spec_keys::header_fields(spec_records::profile_id(pk.profile()), alg_id, &encoded);
-    fields.extend(checkpoint_fields(log_id, size, root, time, &key_id));
-    encode_record("pqvcs/checkpoint/v1", &fields)
 }
 
 // ---- Scenarios ----------------------------------------------------------------
@@ -215,7 +184,7 @@ proptest! {
             // encoder and the reference tree give them.
             let envelopes: Vec<Vec<u8>> =
                 (0..log.len()).map(|i| log.get(i).unwrap().envelope).collect();
-            let root = merkle::mth(spec_name(alg), &envelopes);
+            let root = merkle::mth(alg_name(alg), &envelopes);
             prop_assert_eq!(
                 &checkpoint.payload,
                 &reference_checkpoint(log_key, b"repo", entries as u64, &root, time)

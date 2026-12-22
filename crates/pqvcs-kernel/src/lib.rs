@@ -39,6 +39,8 @@ pub mod record;
 pub mod regular_file;
 pub mod root;
 pub mod store;
+#[cfg(test)]
+pub(crate) mod test_helpers;
 pub mod verify;
 
 pub use error::{ArtifactError, DecodeError, DelegationError, KernelError, ProofError, SigError};
