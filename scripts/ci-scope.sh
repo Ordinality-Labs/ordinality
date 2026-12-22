@@ -9,7 +9,8 @@
 # Modes:
 #   scripts/ci-scope.sh [--mode check|codeql]
 #                                       GitHub Actions mode (writes rust=<bool> and
-#                                       actions=<bool> to GITHUB_OUTPUT)
+#                                       actions=<bool> to GITHUB_OUTPUT; in check mode,
+#                                       deps=true promotes rust=true so policy checks run)
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
 #                                       Reads newline-delimited paths from stdin and prints
 #                                       rust=<bool>, deps=<bool>, actions=<bool>,
@@ -123,7 +124,12 @@ classify_paths() {
         else
             case "$path" in
                 .github/workflows/check.yml) rust=true ;;
-                .github/workflows/*|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|LICENSE*|NOTICE|.gitignore|.mergify.yml) ;;
+                .github/workflows/*|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|LICENSE*|NOTICE|.gitignore|.mergify.yml|\
+                .githooks/*|scripts/ci-scope.sh|scripts/privacy-guard.py|scripts/check-action-pins.py|scripts/install-hooks.*|scripts/install-ord.sh|\
+                scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\
+                scripts/experiment-2*|scripts/evidence-gate.*|scripts/final-unresolved-items-register.*|scripts/independent-acceptance.*|scripts/onramp-action-test.sh|scripts/public-release-gate.*|scripts/repro-record.ps1|scripts/update-third-party-notice.py|scripts/verifier-admission-checkpoint.*|\
+                .github/codeql/codeql-config.yml|.github/dependabot.yml|.github/hooks/entire.json|.gitleaks.toml|actions/sign/*|\
+                deny.toml|supply-chain/*) ;;
                 *) rust=true ;;
             esac
         fi
@@ -261,12 +267,18 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
 
     if [[ -z "$changed" ]]; then
         rust=true
+        deps=true
         actions=true
     else
         classify_paths "$changed"
     fi
 fi
 
-echo "Changed scope (mode=$mode): rust=$rust actions=$actions"
-echo "rust=$rust" >> "$GITHUB_OUTPUT"
+gha_rust="$rust"
+if [[ "$mode" == "check" && "$deps" == "true" ]]; then
+    gha_rust=true
+fi
+
+echo "Changed scope (mode=$mode): rust=$gha_rust actions=$actions"
+echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
 echo "actions=$actions" >> "$GITHUB_OUTPUT"
