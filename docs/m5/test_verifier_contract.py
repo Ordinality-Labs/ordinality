@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
@@ -522,6 +523,15 @@ class VerifierContractTest(unittest.TestCase):
 
     def test_json_nesting_budget_is_enforced_before_shape(self) -> None:
         self.assertEqual(verifier_contract.json_nesting_depth(b'{"text":"[[[","x":[]}'), 2)
+        self.assertEqual(verifier_contract.json_nesting_depth(b'{"text":"a\\"[[[\\"b","x":[]}'), 2)
+        self.assertEqual(verifier_contract.json_nesting_depth(b'{"text":"a\\\\","x":[[]]}'), 3)
+        self.assertEqual(verifier_contract.json_nesting_depth(b'{"text":"[[[[['), 1)
+        self.assertEqual(verifier_contract.json_nesting_depth(b'{"text":"[[[\\'), 1)
+        self.assertEqual(verifier_contract.json_nesting_depth(b'{"text":"[[[\\"'), 1)
+        self.assertEqual(
+            verifier_contract.json_nesting_depth(b"[" * (verifier_contract.MAX_NESTING + 10)),
+            verifier_contract.MAX_NESTING + 1,
+        )
         data = json.loads((FIXTURES / "positive-agent-change.json").read_text(encoding="utf-8"))
         nested: object = None
         for _ in range(verifier_contract.MAX_NESTING + 1):
@@ -533,6 +543,52 @@ class VerifierContractTest(unittest.TestCase):
             code, result, _ = self.verify(mutant)
             self.assertEqual((code, result["code"]), (1, "ERR_PCC_RESOURCE_LIMIT"))
             self.assertEqual(result["field"], "fixture")
+
+    def test_fused_tree_refusal_precedence_and_helpers(self) -> None:
+        # Standalone helpers remain callable.
+        self.assertEqual(verifier_contract.json_node_count({"a": [1, 2]}), 4)
+        self.assertFalse(verifier_contract.contains_lone_surrogate({"a": "plain", "b": "caf\u00e9"}))
+        self.assertTrue(verifier_contract.contains_lone_surrogate({"a": "\ud800"}))
+        self.assertTrue(verifier_contract.contains_lone_surrogate({"\ud800": "ok"}))
+        with self.assertRaisesRegex(
+            proof_fixture_reader.FixtureError,
+            r"fixture\.items\[1\]: integer outside unsigned 64-bit width",
+        ):
+            verifier_contract.validate_uint64_width({"items": [True, -1]})
+
+        # Lone surrogate takes precedence over uint64 width errors.
+        surrogate_and_wide = {
+            "a": -1,
+            "b": "\ud800",
+        }
+        with self.assertRaises(proof_fixture_reader.FixtureError) as caught:
+            verifier_contract.load_fixture_bytes(proof_fixture_reader.canonical_json(surrogate_and_wide))
+        report = verifier_contract.structural_failure(caught.exception)
+        self.assertEqual(report["code"], "ERR_PCC_NONCANONICAL")
+        self.assertIn("Unicode scalar data", str(caught.exception))
+
+        # MAX_FRAMED_ITEMS overuse takes precedence over uint64 width errors.
+        with mock.patch.object(verifier_contract, "MAX_FRAMED_ITEMS", 8):
+            over_items_and_wide = {
+                "a": -1,
+                "items": [0] * 8,
+            }
+            with self.assertRaises(proof_fixture_reader.FixtureError) as caught:
+                verifier_contract.load_fixture_bytes(proof_fixture_reader.canonical_json(over_items_and_wide))
+            report = verifier_contract.structural_failure(caught.exception)
+            self.assertEqual(report["code"], "ERR_PCC_RESOURCE_LIMIT")
+            self.assertIn("framed-item bound", str(caught.exception))
+
+            # Lone surrogate takes precedence even when MAX_FRAMED_ITEMS is also exceeded.
+            over_items_and_surrogate = {
+                "items": [0] * 8,
+                "z": "\ud800",
+            }
+            with self.assertRaises(proof_fixture_reader.FixtureError) as caught:
+                verifier_contract.load_fixture_bytes(proof_fixture_reader.canonical_json(over_items_and_surrogate))
+            report = verifier_contract.structural_failure(caught.exception)
+            self.assertEqual(report["code"], "ERR_PCC_NONCANONICAL")
+            self.assertIn("Unicode scalar data", str(caught.exception))
 
     def test_missing_required_witness_is_incomplete_exit(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
