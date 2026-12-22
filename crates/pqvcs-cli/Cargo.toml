@@ -18,6 +18,16 @@ name = "ord"
 path = "src/main.rs"
 test = false
 
+# Fault-injection binary for Experiment 2 export fault rows. Keeping it as a
+# separate target lets `target/release/ord` and `target/release/ord-fault`
+# coexist without relinking on every Experiment 2 run.
+[[bin]]
+name = "ord-fault"
+path = "tests/bin/ord_fault.rs"
+test = false
+bench = false
+required-features = ["fault-injection"]
+
 # Test-only Git shim for the drift property. `required-features` keeps it out
 # of normal builds and installs; the self dev-dependency below enables that
 # feature only while Cargo is building this package's tests.
@@ -38,8 +48,24 @@ bench = false
 required-features = ["test-utils"]
 
 [[test]]
-name = "cli_integration"
-path = "tests/integration/cli_integration.rs"
+name = "cli_core_integration"
+path = "tests/integration/cli_core_integration.rs"
+
+[[test]]
+name = "cli_git_integration"
+path = "tests/integration/cli_git_integration.rs"
+
+[[test]]
+name = "cli_prop_core_integration"
+path = "tests/integration/cli_prop_core_integration.rs"
+
+[[test]]
+name = "cli_prop_git_integration"
+path = "tests/integration/cli_prop_git_integration.rs"
+
+[[test]]
+name = "cli_api_integration"
+path = "tests/integration/cli_api_integration.rs"
 
 [[test]]
 name = "backend_integration"
@@ -53,7 +79,7 @@ required-features = ["fault-injection"]
 [features]
 # Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
 # --no-default-features gives the Interim_Build (interim algorithm ID).
-default = ["mldsa-context"]
+default = ["mldsa-context", "pqvcs-kernel/default", "pqvcs-keystore/default"]
 mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-keystore/mldsa-context"]
 # Test-only hooks that stop a Checkout or an export at chosen points
 # (design.md, "Testing Strategy"), including the ORD_TEST_FAULT process faults
@@ -74,6 +100,7 @@ pqvcs-wire.workspace = true
 pqvcs-hosted-net = { workspace = true, optional = true }
 clap.workspace = true
 fs-mac-unicode = "=0.2.1"
+getrandom.workspace = true
 hex.workspace = true
 thiserror.workspace = true
 unicode-normalization = "=0.1.26"

@@ -12,15 +12,15 @@ use pqvcs_hosted_store::transaction::{
     TransactionDisposition, TransactionFailure,
 };
 use pqvcs_hosted_store::HostedStateStore;
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_enrollment::HostedScope as CoreScope;
-use pqvcs_server_core::hosted_incident::{IncidentRole, OnCallSchedule, OnCallSlot};
-use pqvcs_server_core::hosted_operations::{
+use pqvcs_server_error::StorageFailure;
+use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
+use pqvcs_server_ops::hosted_incident::{IncidentRole, OnCallSchedule, OnCallSlot};
+use pqvcs_server_ops::hosted_operations::{
     AuditAction, AuditAtomicCommitter, AuditCommitReceipt, AuditEvent, AuditEventFact,
     AuditOutcome, HostedOperationsError, OperationsObservation, OperationsSink,
     OperationsSinkError, ScopedMutationFact,
 };
-use pqvcs_server_core::storage::{FenceToken, StoragePath};
+use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 use serde_json::{json, Value};
 
 use super::common::{
@@ -280,6 +280,8 @@ fn execute_store_001(
             audit: b"audit-rev-1".to_vec(),
             outbox: vec![b"outbox-rev-1".to_vec()],
             quota: Vec::new(),
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         },
     };
     let req2 = OperationRequest {
@@ -299,6 +301,8 @@ fn execute_store_001(
             audit: b"audit-rev-1b".to_vec(),
             outbox: vec![b"outbox-rev-1b".to_vec()],
             quota: Vec::new(),
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         },
     };
 
@@ -363,6 +367,8 @@ fn execute_store_001(
             audit: b"audit-dup".to_vec(),
             outbox: Vec::new(),
             quota: Vec::new(),
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         },
     };
     let dup_err = coord_loser
@@ -460,6 +466,8 @@ fn execute_store_002(
             audit: b"audit-002".to_vec(),
             outbox: vec![b"outbox-002".to_vec()],
             quota: Vec::new(),
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         },
     };
 
@@ -579,6 +587,8 @@ fn execute_store_003(
         audit: b"audit-003".to_vec(),
         outbox: Vec::new(),
         quota: Vec::new(),
+        journal_entry: None,
+        journal_backfill: Vec::new(),
     };
 
     // Pre-commit worker reserves intent then dies before commit_operation
@@ -713,6 +723,8 @@ fn execute_store_004(
                     audit: b"audit-gen-1".to_vec(),
                     outbox: Vec::new(),
                     quota: Vec::new(),
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: gen1 commit failed: {err}"))?;
@@ -741,6 +753,8 @@ fn execute_store_004(
                     audit: b"audit-gen-2".to_vec(),
                     outbox: Vec::new(),
                     quota: Vec::new(),
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: gen2 commit failed: {err}"))?;
@@ -768,6 +782,8 @@ fn execute_store_004(
                     audit: b"audit-stale".to_vec(),
                     outbox: Vec::new(),
                     quota: Vec::new(),
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .expect_err("stale writer fence must be refused");
@@ -878,6 +894,8 @@ fn execute_store_005(
                         amount: 100,
                         limit: 100,
                     }],
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: at-limit quota commit failed: {err}"))?;
@@ -909,6 +927,8 @@ fn execute_store_005(
                         amount: 1,
                         limit: 100,
                     }],
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .expect_err("one-over quota must fail with QuotaExceeded")
@@ -947,6 +967,8 @@ fn execute_store_005(
                         amount: 100,
                         limit: 100,
                     }],
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: beta isolated quota failed: {err}"))?
@@ -1029,6 +1051,8 @@ fn execute_store_006(
             audit: b"audit-006".to_vec(),
             outbox: Vec::new(),
             quota: Vec::new(),
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         },
     };
 

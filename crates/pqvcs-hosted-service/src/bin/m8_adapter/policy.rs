@@ -7,19 +7,19 @@ use pqvcs_hosted_store::HostedStateStore;
 use pqvcs_kernel::crypto::keys::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
-use pqvcs_server_core::change_proof::canonical_policy_digest;
-use pqvcs_server_core::hosted_enrollment::{
+use pqvcs_server_foundation::storage::FenceToken;
+use pqvcs_server_hosted::hosted_scope::{
+    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService, ScopedPolicyRelease,
+};
+use pqvcs_server_proofs::change_proof::canonical_policy_digest;
+use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedPolicyPin, HostedScope as CoreScope,
     RetentionTerms, TransferChoices,
 };
-use pqvcs_server_core::hosted_policy::{
+use pqvcs_wire::hosted_policy::{
     evaluate_policy_activation, AuthenticatedPolicyRelease, HostedPolicyReleaseFacts,
     PolicyActivationDecision, PolicyActivationPins,
 };
-use pqvcs_server_core::hosted_scope::{
-    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService, ScopedPolicyRelease,
-};
-use pqvcs_server_core::storage::FenceToken;
 use serde_json::{json, Value};
 
 use super::common::{
@@ -304,6 +304,8 @@ fn execute_pol_001(
                     audit: b"pol-001-activate".to_vec(),
                     outbox: Vec::new(),
                     quota: Vec::new(),
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: policy commit failed: {err}"))?
@@ -505,6 +507,8 @@ fn execute_pol_002(
                     audit: b"pol-002-v2".to_vec(),
                     outbox: Vec::new(),
                     quota: Vec::new(),
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: pol-002 pg commit failed: {err}"))?
@@ -599,6 +603,8 @@ fn execute_pol_003(
             audit: b"pol-003-a".to_vec(),
             outbox: Vec::new(),
             quota: Vec::new(),
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         },
     };
     let req_b = OperationRequest {
@@ -618,6 +624,8 @@ fn execute_pol_003(
             audit: b"pol-003-b".to_vec(),
             outbox: Vec::new(),
             quota: Vec::new(),
+            journal_entry: None,
+            journal_backfill: Vec::new(),
         },
     };
 
@@ -761,6 +769,8 @@ fn execute_pol_004(
                     audit: b"pol-004-v2".to_vec(),
                     outbox: Vec::new(),
                     quota: Vec::new(),
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: pol-004 commit failed: {err}"))?;
@@ -788,6 +798,8 @@ fn execute_pol_004(
                     audit: Vec::new(),
                     outbox: Vec::new(),
                     quota: Vec::new(),
+                    journal_entry: None,
+                    journal_backfill: Vec::new(),
                 },
             })
             .expect_err("warrant naming another pin must be refused")
@@ -859,7 +871,7 @@ pub(crate) fn execute(
 
 #[cfg(test)]
 mod tests {
-    use pqvcs_server_core::hosted_enrollment::HostedRepositoryIdentity;
+    use pqvcs_wire::hosted_enrollment::HostedRepositoryIdentity;
     use serde_json::json;
 
     use super::super::test_support::empty_runtime;

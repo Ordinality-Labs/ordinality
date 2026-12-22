@@ -1,14 +1,25 @@
 [package]
 name = "pqvcs-server-core"
-description = "M4 sans-I/O server core types: log configuration, signing, storage, scheduling and orthogonal verifier status"
+description = "M4 sans-I/O server core compatibility facade re-exporting extracted domain crates"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[lib]
+doctest = false
+
 [dependencies]
 aws-lc-rs.workspace = true
+pqvcs-server-admission.workspace = true
+pqvcs-server-concealment.workspace = true
 pqvcs-server-error.workspace = true
+pqvcs-server-foundation.workspace = true
+pqvcs-server-governance.workspace = true
+pqvcs-server-hosted.workspace = true
+pqvcs-server-identity.workspace = true
+pqvcs-server-ops.workspace = true
+pqvcs-server-proofs.workspace = true
 pqvcs-server-qualification.workspace = true
 pqvcs-wire.workspace = true
 zeroize.workspace = true

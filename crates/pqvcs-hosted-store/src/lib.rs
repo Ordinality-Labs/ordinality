@@ -17,17 +17,15 @@ use std::{fmt, str::FromStr, time::Duration};
 use aws_lc_rs::digest;
 use native_tls::{Certificate, Protocol, TlsConnector};
 use postgres::{config::SslMode, Config as PgConfig};
-use pqvcs_server_core::{
-    error::{BackendError, BackendErrorKind, StorageFailure},
-    floor_custody::FloorStorageFs,
-    hosted_archive::HostedArchiveStore,
-    hosted_enrollment::HostedScope,
+use pqvcs_server_error::{BackendError, BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::{
     seams::{AdapterKind, SeamAdapter},
     storage::{
-        FenceToken, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
-        DEFAULT_MAX_OBJECT_BYTES,
+        FenceToken, FloorStorageFs, HostedArchiveStore, PublishMode, PublishReceipt, StorageFs,
+        StorageObjectMetadata, StoragePath, DEFAULT_MAX_OBJECT_BYTES,
     },
 };
+use pqvcs_wire::hosted_enrollment::HostedScope;
 
 mod pool;
 use pool::{ConnectionPool, DurableTx, PgBackend, PoolSettings, PooledClient};
@@ -49,10 +47,15 @@ pub const MAX_SCOPE_BYTES: usize = 16_384;
 pub const MAX_ID_BYTES: usize = 128;
 /// Maximum state, audit, outbox or result record size.
 pub const MAX_RECORD_BYTES: usize = 16_777_216;
+/// Maximum total byte length of a single export blob stored via `HostedArchiveStore`
+/// (accommodates `MAX_EXPORT_AGGREGATE_BYTES` = 64 MiB plus package framing overhead).
+pub const MAX_EXPORT_BLOB_BYTES: usize = 134_217_728;
 /// Maximum outbox items attached to one commit.
 pub const MAX_OUTBOX_ITEMS: usize = 256;
 /// Default lease duration before an orphaned pending reservation may be reaped.
 pub const DEFAULT_PENDING_RESERVATION_TTL: Duration = Duration::from_secs(30);
+
+const PG_CHUNKED_EXPORT_TAG: &[u8] = b"pqvcs/pg-chunked-export/v1\0";
 
 const SCHEMA_SQL: &str = "
 CREATE SCHEMA IF NOT EXISTS pqvcs_hosted_store;
@@ -584,6 +587,19 @@ impl PgHostedStore {
         StoragePath::parse(&p).map_err(|_| StorageFailure::InvalidPath)
     }
 
+    fn export_part_path(
+        &self,
+        export_digest: &[u8; 48],
+        part_index: u32,
+    ) -> Result<StoragePath, StorageFailure> {
+        let mut p = b"archive/export/".to_vec();
+        for byte in export_digest {
+            p.extend_from_slice(format!("{byte:02x}").as_bytes());
+        }
+        p.extend_from_slice(format!("/part/{part_index:08}").as_bytes());
+        StoragePath::parse(&p).map_err(|_| StorageFailure::InvalidPath)
+    }
+
     fn ensure_scope(&self, scope: &HostedScope) -> Result<(), StorageFailure> {
         if scope == &self.scope {
             Ok(())
@@ -779,6 +795,144 @@ impl HostedArchiveStore for PgHostedStore {
         tx.execute(
             "DELETE FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path IN ($2,$3)",
             &[&&self.scope_key[..], &staged, &published],
+        )?;
+        tx.commit()
+    }
+    fn publish_export_no_replace(
+        &mut self,
+        scope: &HostedScope,
+        export_digest: &[u8; 48],
+        bytes: &[u8],
+    ) -> Result<bool, StorageFailure> {
+        self.ensure_scope(scope)?;
+        if bytes.len() > MAX_EXPORT_BLOB_BYTES {
+            return Err(StorageFailure::BoundsExceeded);
+        }
+        let path = self.package_path("export", export_digest)?;
+        if bytes.len() <= self.config.max_object_bytes {
+            return match self.create_exclusive(&path, bytes) {
+                Ok(()) => Ok(true),
+                Err(StorageFailure::AlreadyExists) => {
+                    let mut fresh = self.checkout()?;
+                    let (_, stored_digest) = self.read_object_metadata(&mut fresh, &path)?;
+                    if stored_digest != sha384(bytes) {
+                        return Err(StorageFailure::AlreadyExists);
+                    }
+                    Ok(true)
+                }
+                Err(e) => Err(e),
+            };
+        }
+        let whole_digest = sha384(bytes);
+        if whole_digest != *export_digest {
+            return Err(StorageFailure::Corrupted);
+        }
+        let chunk_size = self.config.max_object_bytes;
+        let chunks: Vec<&[u8]> = bytes.chunks(chunk_size).collect();
+        let chunk_digests: Vec<[u8; 48]> = chunks.iter().map(|chunk| sha384(chunk)).collect();
+        let manifest =
+            encode_chunked_export_manifest(bytes.len() as u64, whole_digest, &chunk_digests)?;
+        if manifest.len() > self.config.max_object_bytes {
+            return Err(StorageFailure::BoundsExceeded);
+        }
+        let manifest_digest = sha384(&manifest);
+        let manifest_path_bytes = path.as_bytes();
+        let mut client = self.checkout()?;
+        let mut tx = client.begin_durable(self.config.statement_timeout)?;
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let part_index = u32::try_from(idx).map_err(|_| StorageFailure::BoundsExceeded)?;
+            let part_path = self.export_part_path(export_digest, part_index)?;
+            let part_path_bytes = part_path.as_bytes();
+            let part_digest = Self::insert_chunk(&mut tx, &self.scope_key, chunk)?;
+            let fence = fresh_fence(&mut tx)?;
+            tx.execute(
+                "INSERT INTO pqvcs_hosted_store.objects(scope_key,path,digest,generation,fence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope_key,path) DO NOTHING",
+                &[
+                    &&self.scope_key[..],
+                    &part_path_bytes,
+                    &&part_digest[..],
+                    &&0u64.to_be_bytes()[..],
+                    &&fence.to_be_bytes()[..],
+                ],
+            )?;
+        }
+        let stored_manifest_digest = Self::insert_chunk(&mut tx, &self.scope_key, &manifest)?;
+        let fence = fresh_fence(&mut tx)?;
+        let inserted = tx.execute(
+            "INSERT INTO pqvcs_hosted_store.objects(scope_key,path,digest,generation,fence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope_key,path) DO NOTHING",
+            &[
+                &&self.scope_key[..],
+                &manifest_path_bytes,
+                &&stored_manifest_digest[..],
+                &&0u64.to_be_bytes()[..],
+                &&fence.to_be_bytes()[..],
+            ],
+        )?;
+        tx.commit()?;
+        let (_held, mut fresh) = self.checkout_verification(client)?;
+        let (_, observed_digest) = self.read_object_metadata(&mut fresh, &path)?;
+        if inserted == 0 {
+            if observed_digest != manifest_digest {
+                return Err(StorageFailure::AlreadyExists);
+            }
+            return Ok(true);
+        }
+        if observed_digest != manifest_digest {
+            return Err(StorageFailure::Corrupted);
+        }
+        Ok(true)
+    }
+    fn read_export_package(
+        &mut self,
+        scope: &HostedScope,
+        export_digest: &[u8; 48],
+    ) -> Result<Vec<u8>, StorageFailure> {
+        self.ensure_scope(scope)?;
+        let mut fresh = self.checkout()?;
+        let (bytes, _) =
+            self.read_object(&mut fresh, &self.package_path("export", export_digest)?)?;
+        if !bytes.starts_with(PG_CHUNKED_EXPORT_TAG) {
+            return Ok(bytes);
+        }
+        let manifest = decode_chunked_export_manifest(&bytes)?;
+        if manifest.whole_digest != *export_digest {
+            return Err(CORRUPT);
+        }
+        let total_usize = usize::try_from(manifest.total_len).map_err(|_| CORRUPT)?;
+        if total_usize > MAX_EXPORT_BLOB_BYTES {
+            return Err(CORRUPT);
+        }
+        let mut out = Vec::with_capacity(total_usize);
+        for (idx, expected_digest) in manifest.chunk_digests.iter().enumerate() {
+            let part_index = u32::try_from(idx).map_err(|_| CORRUPT)?;
+            let part_path = self.export_part_path(export_digest, part_index)?;
+            let (part_bytes, _) = self.read_object(&mut fresh, &part_path)?;
+            if sha384(&part_bytes) != *expected_digest {
+                return Err(CORRUPT);
+            }
+            if out.len().saturating_add(part_bytes.len()) > total_usize {
+                return Err(CORRUPT);
+            }
+            out.extend_from_slice(&part_bytes);
+        }
+        if out.len() != total_usize || sha384(&out) != manifest.whole_digest {
+            return Err(CORRUPT);
+        }
+        Ok(out)
+    }
+    fn delete_export_package(
+        &mut self,
+        scope: &HostedScope,
+        export_digest: &[u8; 48],
+    ) -> Result<(), StorageFailure> {
+        self.ensure_scope(scope)?;
+        let base = self.package_path("export", export_digest)?.as_bytes();
+        let (lower, upper) = prefix_range_bounds(&base);
+        let mut client = self.checkout()?;
+        let mut tx = client.begin_durable(self.config.statement_timeout)?;
+        tx.execute(
+            "DELETE FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND (path=$2 OR (path>=$3 AND path<$4))",
+            &[&&self.scope_key[..], &base, &lower, &upper],
         )?;
         tx.commit()
     }
@@ -1609,6 +1763,58 @@ fn map_pg_error(error: postgres::Error) -> StorageFailure {
     UNAVAILABLE
 }
 
+fn encode_chunked_export_manifest(
+    total_len: u64,
+    whole_digest: [u8; 48],
+    chunk_digests: &[[u8; 48]],
+) -> Result<Vec<u8>, StorageFailure> {
+    let count = u32::try_from(chunk_digests.len()).map_err(|_| StorageFailure::BoundsExceeded)?;
+    if count == 0 {
+        return Err(StorageFailure::BoundsExceeded);
+    }
+    let mut out = Vec::with_capacity(
+        PG_CHUNKED_EXPORT_TAG.len() + 8 + 48 + 4 + chunk_digests.len().saturating_mul(48),
+    );
+    out.extend_from_slice(PG_CHUNKED_EXPORT_TAG);
+    out.extend_from_slice(&total_len.to_be_bytes());
+    out.extend_from_slice(&whole_digest);
+    out.extend_from_slice(&count.to_be_bytes());
+    for digest in chunk_digests {
+        out.extend_from_slice(digest);
+    }
+    Ok(out)
+}
+
+struct ChunkedExportManifest {
+    total_len: u64,
+    whole_digest: [u8; 48],
+    chunk_digests: Vec<[u8; 48]>,
+}
+
+fn decode_chunked_export_manifest(bytes: &[u8]) -> Result<ChunkedExportManifest, StorageFailure> {
+    let rest = bytes.strip_prefix(PG_CHUNKED_EXPORT_TAG).ok_or(CORRUPT)?;
+    if rest.len() < 8 + 48 + 4 {
+        return Err(CORRUPT);
+    }
+    let total_len = u64::from_be_bytes(rest[0..8].try_into().map_err(|_| CORRUPT)?);
+    let whole_digest: [u8; 48] = rest[8..56].try_into().map_err(|_| CORRUPT)?;
+    let count = u32::from_be_bytes(rest[56..60].try_into().map_err(|_| CORRUPT)?) as usize;
+    if count == 0 || rest.len() != 60usize.saturating_add(count.saturating_mul(48)) {
+        return Err(CORRUPT);
+    }
+    let mut chunk_digests = Vec::with_capacity(count);
+    for idx in 0..count {
+        let start = 60 + idx * 48;
+        let digest: [u8; 48] = rest[start..start + 48].try_into().map_err(|_| CORRUPT)?;
+        chunk_digests.push(digest);
+    }
+    Ok(ChunkedExportManifest {
+        total_len,
+        whole_digest,
+        chunk_digests,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1764,7 +1970,7 @@ mod tests {
 
     #[test]
     fn store_new_pre_parses_pg_config_and_tls_connector() {
-        let repo = pqvcs_server_core::hosted_enrollment::HostedRepositoryIdentity::new(
+        let repo = pqvcs_wire::hosted_enrollment::HostedRepositoryIdentity::new(
             [1u8; 16],
             1,
             b"sha-384".to_vec(),
@@ -1890,7 +2096,7 @@ mod tests {
             16,
         )
         .expect("valid config");
-        let repository = pqvcs_server_core::hosted_enrollment::HostedRepositoryIdentity::new(
+        let repository = pqvcs_wire::hosted_enrollment::HostedRepositoryIdentity::new(
             [0x11; 16],
             1,
             b"sha-384".to_vec(),
@@ -1993,5 +2199,26 @@ mod tests {
         assert!(SCHEMA_SQL.contains("PRIMARY KEY(scope_key,path)"));
         assert!(!SCHEMA_SQL.contains("CREATE INDEX IF NOT EXISTS objects_scope_path"));
         assert!(SCHEMA_SQL.contains("DROP INDEX IF EXISTS pqvcs_hosted_store.objects_scope_path;"));
+    }
+
+    #[test]
+    fn chunked_export_manifest_roundtrip_and_corruption_rejection() {
+        let whole = sha384(b"whole-export-payload");
+        let c0 = sha384(b"chunk-0");
+        let c1 = sha384(b"chunk-1");
+        let manifest = encode_chunked_export_manifest(67_108_864, whole, &[c0, c1]).unwrap();
+        assert!(manifest.starts_with(PG_CHUNKED_EXPORT_TAG));
+        let decoded = decode_chunked_export_manifest(&manifest).unwrap();
+        assert_eq!(decoded.total_len, 67_108_864);
+        assert_eq!(decoded.whole_digest, whole);
+        assert_eq!(decoded.chunk_digests, vec![c0, c1]);
+
+        let mut truncated = manifest.clone();
+        truncated.pop();
+        assert!(decode_chunked_export_manifest(&truncated).is_err());
+
+        let mut trailing = manifest;
+        trailing.push(0);
+        assert!(decode_chunked_export_manifest(&trailing).is_err());
     }
 }
