@@ -364,6 +364,10 @@ resulting history offline against byte-exact golden vectors.
 
 ## Technical documentation
 
+Browse the [documentation hub](docs/README.md) for a topic-indexed guide to all
+user documentation, draft format specifications, and archived engineering
+directories, or jump directly to a guide below:
+
 - [Five-minute proof demo and demand-test kit](docs/m5/demand-test-kit.md)
 - [Local CLI user guide](docs/m2/README.md)
 - [Git colocation user guide](docs/m3/README.md)
