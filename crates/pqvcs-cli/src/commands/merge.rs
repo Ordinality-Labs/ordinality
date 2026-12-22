@@ -43,7 +43,7 @@ pub struct MergeArgs {
     /// Create a merge revision even when fast-forward is possible.
     #[arg(long)]
     pub no_ff: bool,
-    /// Allow merge during a Git operation (reserved for the Git bridge).
+    /// Allow merge during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
 }

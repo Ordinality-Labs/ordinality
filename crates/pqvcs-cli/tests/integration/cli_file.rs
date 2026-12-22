@@ -7,7 +7,7 @@ use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{ChangeId, EntryKind};
+use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind};
 use pqvcs_kernel::record::op_type;
 
 use crate::common::fixture::{Built, By};
@@ -415,6 +415,328 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
 }
 
 #[test]
+fn search_supports_word_boundaries_anchors_and_rejects_unsupported_escapes() {
+    let mut b = Built::new_default("file-search-regex-hardening");
+    let src = b.blob(b"fn main() {}\nfn domain() {}\nmain_helper();\n");
+    let tree = b.tree(&[(b"main.rs", EntryKind::File, &src)]);
+    let r1 = b.change_with_parents(ChangeId([40; 16]), &[], &tree, b"init", 1_700_000_000_000);
+    b.record_wc(By::You, op_type::INIT, &r1);
+    let sor = b.finish();
+
+    let whole_word = sor.run(["file", "search", r"\bmain\b"]);
+    assert_eq!(whole_word.status.code(), Some(0), "{}", stderr(&whole_word));
+    assert_eq!(stdout(&whole_word), "main.rs:1:fn main() {}\n");
+
+    let non_boundary = sor.run(["file", "search", r"\Bmain\b"]);
+    assert_eq!(
+        non_boundary.status.code(),
+        Some(0),
+        "{}",
+        stderr(&non_boundary)
+    );
+    assert_eq!(stdout(&non_boundary), "main.rs:2:fn domain() {}\n");
+
+    let anchored = sor.run(["file", "search", r"\Amain_helper\(\);\z"]);
+    assert_eq!(anchored.status.code(), Some(0), "{}", stderr(&anchored));
+    assert_eq!(stdout(&anchored), "main.rs:3:main_helper();\n");
+
+    let bad_hex = sor.run(["file", "search", "--json", r"\x41"]);
+    assert_eq!(bad_hex.status.code(), Some(1));
+    assert!(stdout(&bad_hex).is_empty(), "{}", stdout(&bad_hex));
+    assert!(
+        stderr(&bad_hex).contains("\"kind\":\"invalid_pattern\""),
+        "{}",
+        stderr(&bad_hex)
+    );
+
+    let bad_unicode = sor.run(["file", "search", "--json", r"\p{L}"]);
+    assert_eq!(bad_unicode.status.code(), Some(1));
+    assert!(
+        stderr(&bad_unicode).contains("\"kind\":\"invalid_pattern\""),
+        "{}",
+        stderr(&bad_unicode)
+    );
+}
+
+#[test]
+fn blame_rejects_binary_files_and_skips_binary_ancestors() {
+    let mut b = Built::new_default("file-blame-binary");
+    let png_blob = b.blob(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR");
+    let bin_tree = b.tree(&[
+        (b"logo.png", EntryKind::File, &png_blob),
+        (b"switched.txt", EntryKind::File, &png_blob),
+    ]);
+    let r1 = b.change_with_parents(
+        ChangeId([41; 16]),
+        &[],
+        &bin_tree,
+        b"add binary",
+        1_700_000_000_000,
+    );
+    b.record_wc(By::You, op_type::INIT, &r1);
+
+    let text_v2 = b.blob(b"first text line\n");
+    let tree_v2 = b.tree(&[
+        (b"logo.png", EntryKind::File, &png_blob),
+        (b"switched.txt", EntryKind::File, &text_v2),
+    ]);
+    let r2 = b.change_with_parents(
+        ChangeId([42; 16]),
+        &[&r1],
+        &tree_v2,
+        b"replace with text",
+        1_700_000_010_000,
+    );
+    b.record_wc(By::You, op_type::SNAPSHOT, &r2);
+
+    let text_v3 = b.blob(b"first text line\nsecond text line\n");
+    let tree_v3 = b.tree(&[
+        (b"logo.png", EntryKind::File, &png_blob),
+        (b"switched.txt", EntryKind::File, &text_v3),
+    ]);
+    let r3 = b.change_with_parents(
+        ChangeId([43; 16]),
+        &[&r2],
+        &tree_v3,
+        b"append line",
+        1_700_000_020_000,
+    );
+    b.record_wc(By::Other, op_type::SNAPSHOT, &r3);
+
+    let sor = b.finish();
+
+    let bin_err = sor.run(["blame", "logo.png"]);
+    assert_eq!(bin_err.status.code(), Some(1));
+    assert!(stdout(&bin_err).is_empty(), "{}", stdout(&bin_err));
+    assert!(
+        stderr(&bin_err).contains("binary file"),
+        "{}",
+        stderr(&bin_err)
+    );
+
+    let bin_json = sor.run(["blame", "--json", "logo.png"]);
+    assert_eq!(bin_json.status.code(), Some(1));
+    assert!(stdout(&bin_json).is_empty(), "{}", stdout(&bin_json));
+    assert!(
+        stderr(&bin_json).contains("\"kind\":\"binary_file\""),
+        "{}",
+        stderr(&bin_json)
+    );
+
+    // Replacing a binary ancestor with text attributes lines cleanly without diffing binary bytes.
+    let switched = sor.run(["blame", "switched.txt"]);
+    assert_eq!(switched.status.code(), Some(0), "{}", stderr(&switched));
+    let switched_text = stdout(&switched);
+    let lines: Vec<&str> = switched_text.lines().collect();
+    assert_eq!(lines.len(), 2, "{switched_text}");
+    assert!(lines[0].contains(&rev_prefix(&r2)), "{}", lines[0]);
+    assert!(lines[1].contains(&rev_prefix(&r3)), "{}", lines[1]);
+}
+
+#[test]
+fn blame_bridges_across_resolved_conflict_ancestors() {
+    let mut b = Built::new_default("file-blame-conflict-bridge");
+    let run = [0xef; 16];
+    let agent = b.agent(run, b"conflict-agent");
+    let you_key = b.you_prefix();
+    let other_key = b.other_prefix();
+
+    let base_blob = b.blob(b"shared header\n");
+    let base_tree = b.tree(&[(b"app.rs", EntryKind::File, &base_blob)]);
+    let r_base = b.change_with_parents(
+        ChangeId([50; 16]),
+        &[],
+        &base_tree,
+        b"base",
+        1_700_000_000_000,
+    );
+    b.record_wc(By::You, op_type::INIT, &r_base);
+
+    let a_blob = b.blob(b"shared header\nfrom branch A\n");
+    let a_tree = b.tree(&[(b"app.rs", EntryKind::File, &a_blob)]);
+    let r_a = b.change_with_parents(
+        ChangeId([51; 16]),
+        &[&r_base],
+        &a_tree,
+        b"branch a",
+        1_700_000_010_000,
+    );
+    b.record_wc(By::You, op_type::SNAPSHOT, &r_a);
+
+    let b_blob = b.blob(b"shared header\nfrom branch B\n");
+    let b_tree = b.tree(&[(b"app.rs", EntryKind::File, &b_blob)]);
+    let r_b = b.change_with_parents(
+        ChangeId([52; 16]),
+        &[&r_base],
+        &b_tree,
+        b"branch b",
+        1_700_000_020_000,
+    );
+    b.record_wc(agent, op_type::SNAPSHOT, &r_b);
+
+    let conflict_id = b.put(&Conflict {
+        origin: ConflictOrigin::Merge,
+        base: ConflictSide::entry(EntryKind::File, base_blob.clone()),
+        current: ConflictSide::entry(EntryKind::File, a_blob.clone()),
+        other: ConflictSide::entry(EntryKind::File, b_blob.clone()),
+    });
+    let conflict_tree = b.tree(&[(b"app.rs", EntryKind::Conflict, &conflict_id)]);
+    let r_conflict = b.change_with_parents(
+        ChangeId([53; 16]),
+        &[&r_a, &r_b],
+        &conflict_tree,
+        b"conflicted merge",
+        1_700_000_030_000,
+    );
+    b.record_wc(By::You, op_type::SNAPSHOT, &r_conflict);
+
+    let resolved_blob = b.blob(b"shared header\nfrom branch A\nfrom branch B\nresolved line\n");
+    let resolved_tree = b.tree(&[(b"app.rs", EntryKind::File, &resolved_blob)]);
+    let r_resolved = b.change_with_parents(
+        ChangeId([54; 16]),
+        &[&r_conflict],
+        &resolved_tree,
+        b"resolve conflict",
+        1_700_000_040_000,
+    );
+    b.record_wc(By::Other, op_type::SNAPSHOT, &r_resolved);
+
+    let sor = b.finish();
+    let out = sor.run(["blame", "app.rs"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 4, "{text}");
+
+    assert!(lines[0].contains(&rev_prefix(&r_base)), "{}", lines[0]);
+    assert!(lines[0].contains(&format!("you {you_key}")), "{}", lines[0]);
+    assert!(lines[0].ends_with("1: shared header"), "{}", lines[0]);
+
+    assert!(lines[1].contains(&rev_prefix(&r_a)), "{}", lines[1]);
+    assert!(lines[1].contains(&format!("you {you_key}")), "{}", lines[1]);
+    assert!(lines[1].ends_with("2: from branch A"), "{}", lines[1]);
+
+    assert!(lines[2].contains(&rev_prefix(&r_b)), "{}", lines[2]);
+    assert!(
+        lines[2].contains("agent efefefef conflict-agent"),
+        "{}",
+        lines[2]
+    );
+    assert!(lines[2].ends_with("3: from branch B"), "{}", lines[2]);
+
+    assert!(lines[3].contains(&rev_prefix(&r_resolved)), "{}", lines[3]);
+    assert!(
+        lines[3].contains(&format!("other device {other_key}")),
+        "{}",
+        lines[3]
+    );
+    assert!(lines[3].ends_with("4: resolved line"), "{}", lines[3]);
+}
+
+#[test]
+fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands() {
+    let mut b = Built::new_default("file-conflict-and-missing-diagnostics");
+    let base_blob = b.blob(b"base\n");
+    let left_blob = b.blob(b"left target\n");
+    let right_blob = b.blob(b"right target\n");
+    let ok_blob = b.blob(b"clean target\n");
+
+    let conflict_id = b.put(&Conflict {
+        origin: ConflictOrigin::Merge,
+        base: ConflictSide::entry(EntryKind::File, base_blob),
+        current: ConflictSide::entry(EntryKind::File, left_blob),
+        other: ConflictSide::entry(EntryKind::File, right_blob),
+    });
+    let tree = b.tree(&[
+        (b"conflict.txt", EntryKind::Conflict, &conflict_id),
+        (b"ok.txt", EntryKind::File, &ok_blob),
+    ]);
+    let r1 = b.change_with_parents(ChangeId([60; 16]), &[], &tree, b"init", 1_700_000_000_000);
+    b.record_wc(By::You, op_type::INIT, &r1);
+    let sor = b.finish();
+
+    // `show` on conflicted path mentions conflict and resolve flags.
+    let show_conflict = sor.run(["file", "show", "conflict.txt"]);
+    assert_eq!(show_conflict.status.code(), Some(1));
+    assert!(
+        stderr(&show_conflict).contains("conflicted"),
+        "{}",
+        stderr(&show_conflict)
+    );
+    assert!(
+        stderr(&show_conflict).contains("ord resolve --list"),
+        "{}",
+        stderr(&show_conflict)
+    );
+    assert!(
+        stderr(&show_conflict).contains("ord resolve --extract"),
+        "{}",
+        stderr(&show_conflict)
+    );
+
+    // `annotate` / `blame` on conflicted path emits path_conflicted under --json.
+    let annotate_conflict = sor.run(["file", "annotate", "conflict.txt"]);
+    assert_eq!(annotate_conflict.status.code(), Some(1));
+    assert!(
+        stderr(&annotate_conflict).contains("ord resolve --extract"),
+        "{}",
+        stderr(&annotate_conflict)
+    );
+
+    let blame_conflict_json = sor.run(["blame", "--json", "conflict.txt"]);
+    assert_eq!(blame_conflict_json.status.code(), Some(1));
+    assert!(
+        stderr(&blame_conflict_json).contains("\"kind\":\"path_conflicted\""),
+        "{}",
+        stderr(&blame_conflict_json)
+    );
+
+    // `list` marks conflicted entries in text and JSON.
+    let list_text = sor.run(["file", "list"]);
+    assert_eq!(list_text.status.code(), Some(0), "{}", stderr(&list_text));
+    assert_eq!(stdout(&list_text), "conflict.txt (conflicted)\nok.txt\n");
+
+    let list_json = sor.run(["file", "list", "--json"]);
+    assert_eq!(list_json.status.code(), Some(0), "{}", stderr(&list_json));
+    let list_json_text = stdout(&list_json);
+    assert!(
+        list_json_text.contains("\"files\":[\"conflict.txt\",\"ok.txt\"]"),
+        "{list_json_text}"
+    );
+    assert!(
+        list_json_text.contains("\"conflicted\":[\"conflict.txt\"]"),
+        "{list_json_text}"
+    );
+
+    // `search` warns on stderr when skipping conflicted files.
+    let search_out = sor.run(["file", "search", "target"]);
+    assert_eq!(search_out.status.code(), Some(0), "{}", stderr(&search_out));
+    assert_eq!(stdout(&search_out), "ok.txt:1:clean target\n");
+    assert!(
+        stderr(&search_out).contains("skipping conflicted path conflict.txt"),
+        "{}",
+        stderr(&search_out)
+    );
+
+    // `list` and `search` return PathNotFound on unmatched explicit path filters.
+    let list_missing = sor.run(["file", "list", "--json", "does-not-exist.rs"]);
+    assert_eq!(list_missing.status.code(), Some(1));
+    assert!(
+        stderr(&list_missing).contains("\"kind\":\"path_not_found\""),
+        "{}",
+        stderr(&list_missing)
+    );
+
+    let search_missing = sor.run(["file", "search", "--json", "target", "does-not-exist.rs"]);
+    assert_eq!(search_missing.status.code(), Some(1));
+    assert!(
+        stderr(&search_missing).contains("\"kind\":\"path_not_found\""),
+        "{}",
+        stderr(&search_missing)
+    );
+}
+
+#[test]
 fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     use pqvcs_cli::display::escape;
     use pqvcs_cli::json::{self, Json};
@@ -456,6 +778,7 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
                     Json::text("utf8.txt"),
                 ]),
             ),
+            ("conflicted", Json::Array(vec![])),
         ]),
     );
     assert_eq!(stdout(&list_out), expected_list);
@@ -558,6 +881,7 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
                     ]),
                 ]),
             ),
+            ("skipped_conflicted", Json::Array(vec![])),
         ]),
     );
     assert_eq!(stdout(&search_out), expected_search);

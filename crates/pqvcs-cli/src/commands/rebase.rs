@@ -55,7 +55,7 @@ pub struct RebaseArgs {
         action = ArgAction::Append
     )]
     pub destination: Vec<String>,
-    /// Allow rebase during a Git operation (reserved for the Git bridge).
+    /// Allow rebase during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
 }
