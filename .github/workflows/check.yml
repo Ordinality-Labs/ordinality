@@ -20,8 +20,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  linux_scope:
-    name: check (linux scope)
+  scope:
+    name: check (scope)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -31,11 +31,13 @@ jobs:
       skip: ${{ steps.gate.outputs.skip }}
       rust: ${{ steps.scope.outputs.rust }}
       linux_rust: ${{ steps.scope.outputs.linux_rust }}
+      windows_rust: ${{ steps.scope.outputs.windows_rust }}
       tier: ${{ steps.scope.outputs.tier }}
       fault: ${{ steps.scope.outputs.fault }}
       no_default: ${{ steps.scope.outputs.no_default }}
       e5: ${{ steps.scope.outputs.e5 }}
       linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}
+      windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -91,8 +93,8 @@ jobs:
 
   linux_build:
     name: check (linux build)
-    needs: [linux_scope]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
@@ -132,7 +134,7 @@ jobs:
           fi
       - name: Install mold
         if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: mold@3.0.0
       - name: Cache Cargo registry and tools
@@ -183,7 +185,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Build Linux nextest archive
@@ -219,8 +221,8 @@ jobs:
 
   linux_static:
     name: check (linux static)
-    needs: [linux_scope]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
@@ -256,7 +258,7 @@ jobs:
           fi
       - name: Install mold
         if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: mold@3.0.0
       - name: Cache Cargo registry and tools
@@ -293,21 +295,22 @@ jobs:
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
-      - name: Cache cargo-deny
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-deny*
-          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
       - name: Check preinstalled cargo-deny
         id: preinstalled
         run: |
           if [[ "$(cargo deny --version 2>/dev/null)" == "cargo-deny 0.22.3" ]]; then
             echo "deny=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Cache cargo-deny
+        id: cargo_deny_cache
+        if: runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny*
+          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
       - name: Install cargo-deny
-        if: steps.preinstalled.outputs.deny != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: cargo-deny@0.22.3
       - name: Run Linux static checks
@@ -328,14 +331,14 @@ jobs:
 
   linux_secondary:
     name: check (linux ${{ matrix.lane }})
-    needs: [linux_scope]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true' && (needs.linux_scope.outputs.fault == 'true' || needs.linux_scope.outputs.no_default == 'true' || needs.linux_scope.outputs.e5 == 'true')
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        lane: ${{ fromJSON(needs.linux_scope.outputs.linux_secondary_lanes || '[]') }}
+        lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}
     env:
       CARGO_INCREMENTAL: 0
       PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
@@ -370,7 +373,7 @@ jobs:
           fi
       - name: Install mold
         if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: mold@3.0.0
       - name: Cache Cargo registry and tools
@@ -415,7 +418,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Run scripts/check.sh (--ci-lane ${{ matrix.lane }})
@@ -449,8 +452,8 @@ jobs:
 
   linux_shard:
     name: check (linux shard ${{ matrix.shard }})
-    needs: [linux_scope, linux_build]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true'
+    needs: [scope, linux_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
@@ -488,7 +491,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Download Linux nextest archive
@@ -519,7 +522,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [linux_scope, linux_automation, linux_build, linux_static, linux_secondary, linux_shard]
+    needs: [scope, linux_automation, linux_build, linux_static, linux_secondary, linux_shard]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -528,30 +531,30 @@ jobs:
         id: gate
         shell: bash
         env:
-          LINUX_SCOPE_RESULT: ${{ needs.linux_scope.result }}
-          LINUX_SCOPE_SKIP: ${{ needs.linux_scope.outputs.skip }}
-          LINUX_SCOPE_LINUX_RUST: ${{ needs.linux_scope.outputs.linux_rust }}
-          LINUX_SCOPE_FAULT: ${{ needs.linux_scope.outputs.fault }}
-          LINUX_SCOPE_NO_DEFAULT: ${{ needs.linux_scope.outputs.no_default }}
-          LINUX_SCOPE_E5: ${{ needs.linux_scope.outputs.e5 }}
-          LINUX_SECONDARY_LANES: ${{ needs.linux_scope.outputs.linux_secondary_lanes }}
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
+          SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}
+          SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
+          SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
+          SCOPE_E5: ${{ needs.scope.outputs.e5 }}
+          LINUX_SECONDARY_LANES: ${{ needs.scope.outputs.linux_secondary_lanes }}
           LINUX_AUTOMATION_RESULT: ${{ needs.linux_automation.result }}
           LINUX_BUILD_RESULT: ${{ needs.linux_build.result }}
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
           LINUX_SHARD_RESULT: ${{ needs.linux_shard.result }}
         run: |
-          echo "linux_scope result: $LINUX_SCOPE_RESULT (skip=$LINUX_SCOPE_SKIP, linux_rust=$LINUX_SCOPE_LINUX_RUST, fault=$LINUX_SCOPE_FAULT, no_default=$LINUX_SCOPE_NO_DEFAULT, e5=$LINUX_SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
           echo "linux_shard result: $LINUX_SHARD_RESULT"
-          if [[ "$LINUX_SCOPE_RESULT" != "success" ]]; then
-            echo "Linux scope classification failed, was cancelled, or did not complete."
+          if [[ "$SCOPE_RESULT" != "success" ]]; then
+            echo "Scope classification failed, was cancelled, or did not complete."
             exit 1
           fi
-          if [[ "$LINUX_SCOPE_SKIP" == "true" ]]; then
+          if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$LINUX_AUTOMATION_RESULT" == "skipped" || "$LINUX_AUTOMATION_RESULT" == "success" ) &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
@@ -561,7 +564,7 @@ jobs:
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-          elif [[ "$LINUX_SCOPE_LINUX_RUST" != "true" ]]; then
+          elif [[ "$SCOPE_LINUX_RUST" != "true" ]]; then
             if [[ "$LINUX_AUTOMATION_RESULT" == "success" &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
@@ -573,9 +576,9 @@ jobs:
             fi
           fi
           for flag_pair in \
-            "fault:$LINUX_SCOPE_FAULT" \
-            "no_default:$LINUX_SCOPE_NO_DEFAULT" \
-            "e5:$LINUX_SCOPE_E5"; do
+            "fault:$SCOPE_FAULT" \
+            "no_default:$SCOPE_NO_DEFAULT" \
+            "e5:$SCOPE_E5"; do
             flag_name="${flag_pair%%:*}"
             flag_val="${flag_pair#*:}"
             if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
@@ -596,7 +599,7 @@ jobs:
               failed=1
             fi
           done
-          if [[ "$LINUX_SCOPE_FAULT" == "true" || "$LINUX_SCOPE_NO_DEFAULT" == "true" || "$LINUX_SCOPE_E5" == "true" ]]; then
+          if [[ "$SCOPE_FAULT" == "true" || "$SCOPE_NO_DEFAULT" == "true" || "$SCOPE_E5" == "true" ]]; then
             if [[ "$LINUX_SECONDARY_RESULT" != "success" ]]; then
               echo "linux_secondary failed, was cancelled, or was unexpectedly skipped (result=$LINUX_SECONDARY_RESULT)."
               failed=1
@@ -610,10 +613,10 @@ jobs:
           if [[ "$failed" -ne 0 ]]; then
             exit "$failed"
           fi
-          if [[ "$LINUX_SCOPE_FAULT" == "true" && "$LINUX_SCOPE_NO_DEFAULT" == "true" ]]; then
+          if [[ "$SCOPE_FAULT" == "true" && "$SCOPE_NO_DEFAULT" == "true" ]]; then
             echo "verify=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Skipping four-lane feature-qualification merge verification because fault=$LINUX_SCOPE_FAULT and no_default=$LINUX_SCOPE_NO_DEFAULT are outside the changed crate closure."
+            echo "Skipping four-lane feature-qualification merge verification because fault=$SCOPE_FAULT and no_default=$SCOPE_NO_DEFAULT are outside the changed crate closure."
             echo "verify=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Download Linux qualification evidence
@@ -635,60 +638,10 @@ jobs:
           chmod +x "${RUNNER_TEMP}/adapter/pqvcs-feature-qualification-adapter"
           "${RUNNER_TEMP}/adapter/pqvcs-feature-qualification-adapter" --verify-evidence "${RUNNER_TEMP}/qualification-evidence"
 
-  windows_scope:
-    name: check (windows scope)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      skip: ${{ steps.gate.outputs.skip }}
-      rust: ${{ steps.scope.outputs.rust }}
-      windows_rust: ${{ steps.scope.outputs.windows_rust }}
-      tier: ${{ steps.scope.outputs.tier }}
-      fault: ${{ steps.scope.outputs.fault }}
-      no_default: ${{ steps.scope.outputs.no_default }}
-      e5: ${{ steps.scope.outputs.e5 }}
-      windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}
-    steps:
-      - name: Draft PR fast-exit
-        id: gate
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          IS_DRAFT: ${{ github.event.pull_request.draft }}
-        run: |
-          if [[ "$EVENT_NAME" == "pull_request" && "$IS_DRAFT" == "true" ]]; then
-            echo "Draft PR: skipping full check suite until marked ready for review."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.gate.outputs.skip != 'true'
-        with:
-          fetch-depth: 1
-      - name: Classify changed paths
-        id: scope
-        if: steps.gate.outputs.skip != 'true'
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_FORCED: ${{ github.event.forced }}
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-          GH_REPO: ${{ github.repository }}
-          GITHUB_TOKEN: ${{ github.token }}
-          WORKFLOW_FILE: check.yml
-          REF_NAME: ${{ github.ref_name }}
-          CURRENT_RUN_ID: ${{ github.run_id }}
-        run: scripts/ci-scope.sh
-
   windows_build:
     name: check (windows build)
-    needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -799,7 +752,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Build Windows nextest archive
@@ -826,8 +779,8 @@ jobs:
 
   windows_fault_build:
     name: check (windows fault build)
-    needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && needs.windows_scope.outputs.fault == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -936,7 +889,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Build Windows fault nextest archive
@@ -963,8 +916,8 @@ jobs:
 
   windows_static:
     name: check (windows static)
-    needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -1056,12 +1009,6 @@ jobs:
           Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
           python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
           "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Cache cargo-deny
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-deny*
-          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
       - name: Check preinstalled cargo-deny
         id: preinstalled
         shell: bash
@@ -1069,9 +1016,16 @@ jobs:
           if [[ "$(cargo deny --version 2>/dev/null)" == "cargo-deny 0.22.3" ]]; then
             echo "deny=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Cache cargo-deny
+        id: cargo_deny_cache
+        if: runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny*
+          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
       - name: Install cargo-deny
-        if: steps.preinstalled.outputs.deny != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: cargo-deny@0.22.3
       - name: Run Windows static checks
@@ -1090,14 +1044,14 @@ jobs:
 
   windows_secondary:
     name: check (windows ${{ matrix.lane }})
-    needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && (needs.windows_scope.outputs.no_default == 'true' || needs.windows_scope.outputs.e5 == 'true')
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        lane: ${{ fromJSON(needs.windows_scope.outputs.windows_secondary_lanes || '[]') }}
+        lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_lanes || '[]') }}
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
@@ -1196,7 +1150,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Run scripts/check.ps1 (-CiLane ${{ matrix.lane }})
@@ -1215,8 +1169,8 @@ jobs:
 
   windows_fault:
     name: check (windows fault shard ${{ matrix.shard }})
-    needs: [windows_scope, windows_fault_build]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && needs.windows_scope.outputs.fault == 'true'
+    needs: [scope, windows_fault_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -1286,7 +1240,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Download Windows fault nextest archive
@@ -1300,8 +1254,8 @@ jobs:
 
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})
-    needs: [windows_scope, windows_build]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    needs: [scope, windows_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -1371,7 +1325,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Download Windows nextest archive
@@ -1385,7 +1339,7 @@ jobs:
 
   windows:
     name: check (windows)
-    needs: [windows_scope, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard]
+    needs: [scope, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1393,16 +1347,16 @@ jobs:
       - name: Require Windows checks to pass
         shell: bash
         env:
-          WINDOWS_SCOPE_RESULT: ${{ needs.windows_scope.result }}
-          WINDOWS_SCOPE_SKIP: ${{ needs.windows_scope.outputs.skip }}
-          WINDOWS_SCOPE_WINDOWS_RUST: ${{ needs.windows_scope.outputs.windows_rust }}
-          WINDOWS_SCOPE_TIER: ${{ needs.windows_scope.outputs.tier }}
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
+          SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}
+          SCOPE_TIER: ${{ needs.scope.outputs.tier }}
           EVENT_NAME: ${{ github.event_name }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
-          WINDOWS_SCOPE_FAULT: ${{ needs.windows_scope.outputs.fault }}
-          WINDOWS_SCOPE_NO_DEFAULT: ${{ needs.windows_scope.outputs.no_default }}
-          WINDOWS_SCOPE_E5: ${{ needs.windows_scope.outputs.e5 }}
-          WINDOWS_SECONDARY_LANES: ${{ needs.windows_scope.outputs.windows_secondary_lanes }}
+          SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
+          SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
+          SCOPE_E5: ${{ needs.scope.outputs.e5 }}
+          WINDOWS_SECONDARY_LANES: ${{ needs.scope.outputs.windows_secondary_lanes }}
           WINDOWS_BUILD_RESULT: ${{ needs.windows_build.result }}
           WINDOWS_FAULT_BUILD_RESULT: ${{ needs.windows_fault_build.result }}
           WINDOWS_STATIC_RESULT: ${{ needs.windows_static.result }}
@@ -1410,18 +1364,18 @@ jobs:
           WINDOWS_FAULT_RESULT: ${{ needs.windows_fault.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
         run: |
-          echo "windows_scope result: $WINDOWS_SCOPE_RESULT (skip=$WINDOWS_SCOPE_SKIP, windows_rust=$WINDOWS_SCOPE_WINDOWS_RUST, tier=$WINDOWS_SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, fault=$WINDOWS_SCOPE_FAULT, no_default=$WINDOWS_SCOPE_NO_DEFAULT, e5=$WINDOWS_SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_fault_build result: $WINDOWS_FAULT_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
           echo "windows_secondary result: $WINDOWS_SECONDARY_RESULT"
           echo "windows_fault result: $WINDOWS_FAULT_RESULT"
           echo "windows_shard result: $WINDOWS_SHARD_RESULT"
-          if [[ "$WINDOWS_SCOPE_RESULT" != "success" ]]; then
-            echo "Windows scope classification failed, was cancelled, or did not complete."
+          if [[ "$SCOPE_RESULT" != "success" ]]; then
+            echo "Scope classification failed, was cancelled, or did not complete."
             exit 1
           fi
-          if [[ "$WINDOWS_SCOPE_SKIP" == "true" || "$WINDOWS_SCOPE_WINDOWS_RUST" != "true" ]]; then
+          if [[ "$SCOPE_SKIP" == "true" || "$SCOPE_WINDOWS_RUST" != "true" ]]; then
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_FAULT_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
@@ -1433,9 +1387,9 @@ jobs:
             fi
           fi
           for flag_pair in \
-            "fault:$WINDOWS_SCOPE_FAULT" \
-            "no_default:$WINDOWS_SCOPE_NO_DEFAULT" \
-            "e5:$WINDOWS_SCOPE_E5"; do
+            "fault:$SCOPE_FAULT" \
+            "no_default:$SCOPE_NO_DEFAULT" \
+            "e5:$SCOPE_E5"; do
             flag_name="${flag_pair%%:*}"
             flag_val="${flag_pair#*:}"
             if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
@@ -1454,7 +1408,7 @@ jobs:
               failed=1
             fi
           done
-          if [[ "$WINDOWS_SCOPE_FAULT" == "true" ]]; then
+          if [[ "$SCOPE_FAULT" == "true" ]]; then
             for pair in \
               "windows_fault_build:$WINDOWS_FAULT_BUILD_RESULT" \
               "windows_fault:$WINDOWS_FAULT_RESULT"; do
@@ -1477,7 +1431,7 @@ jobs:
               fi
             done
           fi
-          if [[ "$WINDOWS_SCOPE_NO_DEFAULT" == "true" || "$WINDOWS_SCOPE_E5" == "true" ]]; then
+          if [[ "$SCOPE_NO_DEFAULT" == "true" || "$SCOPE_E5" == "true" ]]; then
             if [[ "$WINDOWS_SECONDARY_RESULT" != "success" ]]; then
               echo "windows_secondary failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_SECONDARY_RESULT)."
               failed=1

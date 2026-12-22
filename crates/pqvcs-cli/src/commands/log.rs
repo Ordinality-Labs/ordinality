@@ -154,6 +154,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
         .transpose()?;
     let idx = open_index(&repo)?;
+    crate::git::import::warn_if_git_stale(&repo, &idx);
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
     let limit = args
         .count
@@ -605,6 +606,7 @@ impl<'a> Listing<'a> {
         }
 
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         if let Some(view) = &view {
             for (name, rev) in view.branches() {
@@ -616,6 +618,9 @@ impl<'a> Listing<'a> {
             for (name, rev) in view.tags() {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
+        }
+        for (name, rev) in self.mapping.remote_branches() {
+            remote_map.entry(rev).or_default().push(escape(&name));
         }
 
         if query.no_graph {
@@ -667,11 +672,12 @@ impl<'a> Listing<'a> {
                 continue;
             };
             let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
+            let remotes = remote_map.get(id).map_or(&[][..], Vec::as_slice);
             let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
             let is_wc = working_copy.as_ref() == Some(id);
             let row = match query.template {
                 Some(template) => self.render_template(template, id, change, branches, tags, is_wc),
-                None => self.revision_row_with_branches(id, change, branches, tags),
+                None => self.revision_row_with_branches(id, change, branches, remotes, tags),
             };
             let parents = if query.reverse {
                 effective_children.get(id).cloned().unwrap_or_default()
@@ -763,16 +769,17 @@ impl<'a> Listing<'a> {
     /// `<Change_ID prefix> <Revision prefix> <time> <signer>[ [tag]]  <description>`
     /// for a Revision.
     pub(crate) fn revision_row(&mut self, id: &ObjectId, change: &Change) -> String {
-        self.revision_row_with_branches(id, change, &[], &[])
+        self.revision_row_with_branches(id, change, &[], &[], &[])
     }
 
-    /// Formats a revision row with optional escaped branch and tag decorations
-    /// from `View::branches` and `View::tags`.
+    /// Formats a revision row with optional escaped branch, remote-tracking,
+    /// and tag decorations.
     fn revision_row_with_branches(
         &mut self,
         id: &ObjectId,
         change: &Change,
         branches: &[String],
+        remotes: &[String],
         tags: &[String],
     ) -> String {
         let (time, signer, tag) = self.revision_origin(id, change);
@@ -787,13 +794,18 @@ impl<'a> Listing<'a> {
         } else {
             format!(" [{}]", branches.join(", "))
         };
+        let remote_badge = if remotes.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", remotes.join(", "))
+        };
         let tag_badge = if tags.is_empty() {
             String::new()
         } else {
             format!(" [{}]", tags.join(", "))
         };
         let mut row = format!(
-            "{} {}{} {} {}{}{}{}",
+            "{} {}{} {} {}{}{}{}{}",
             prefix(&change.id.render(), CHANGE_PREFIX),
             hex_prefix(id.digest(), HEX_PREFIX),
             git,
@@ -801,6 +813,7 @@ impl<'a> Listing<'a> {
             signer,
             tag,
             branch_badge,
+            remote_badge,
             tag_badge,
         );
         if let Some(identity) = self.observed.get(id) {
@@ -1541,267 +1554,9 @@ fn civil(ms: u64) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn times_are_utc_dates() {
-        assert_eq!(format_time(0), "1970-01-01T00:00:00Z");
-        assert_eq!(format_time(999), "1970-01-01T00:00:00Z");
-        assert_eq!(format_time(1_000_000_000_000), "2001-09-09T01:46:40Z");
-        // A leap day, and the day after it.
-        assert_eq!(format_time(951_782_400_000), "2000-02-29T00:00:00Z");
-        assert_eq!(format_time(951_868_800_000), "2000-03-01T00:00:00Z");
-        // 2100 is not a leap year.
-        assert_eq!(format_time(4_107_542_400_000), "2100-03-01T00:00:00Z");
-        assert_eq!(format_time(4_107_456_000_000), "2100-02-28T00:00:00Z");
-        assert_eq!(format_time(253_402_300_799_999), "9999-12-31T23:59:59Z");
-    }
-
-    #[test]
-    fn times_past_year_9999_and_u64_max_do_not_panic() {
-        assert_eq!(format_time(253_402_300_800_000), "ms:253402300800000");
-        assert_eq!(format_time(u64::MAX), format!("ms:{}", u64::MAX));
-    }
-
-    #[test]
-    fn prefixes_cut_and_never_panic() {
-        assert_eq!(prefix("abcdef", 3), "abc");
-        assert_eq!(prefix("ab", 3), "ab");
-        assert_eq!(hex_prefix(&[0xab, 0xcd, 0xef], 4), "abcd");
-        assert_eq!(hex_prefix(&[], 4), "");
-    }
-
-    #[test]
-    fn type_names_cover_every_type() {
-        for t in 1..=12 {
-            assert!(!type_name(t).starts_with("type "), "type {t}");
-        }
-        assert_eq!(type_name(99), "type 99");
-        assert_eq!(type_name(0), "type 0");
-    }
-}
+#[path = "log_tests.rs"]
+mod tests;
 
 #[cfg(test)]
-mod git_tests {
-    use pqvcs_kernel::git::{
-        git_object_id, GitCommitRecord, GitObjectType, HeadState, ObjectFormat, Origin,
-    };
-    use pqvcs_kernel::history::ChangeId;
-    use pqvcs_kernel::record::op_type;
-
-    use super::*;
-    use crate::ops::record;
-    use crate::ops::test_support::*;
-
-    const FORMAT: ObjectFormat = ObjectFormat::Sha1;
-
-    fn store_commit(
-        f: &Fixture,
-        revision: &ObjectId,
-        body: Vec<u8>,
-        origin: Origin,
-    ) -> (pqvcs_kernel::git::GitId, ObjectId) {
-        let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
-        let commit =
-            GitCommitRecord::new(git.clone(), body, revision.clone(), origin, vec![]).unwrap();
-        let id = f.repo.store().put(&commit.encode().unwrap()).unwrap();
-        (git, id)
-    }
-
-    fn hostile_commit_body() -> Vec<u8> {
-        let mut body = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor ".to_vec();
-        body.extend_from_slice(b"Bad \x1bName <bad@example.invalid> 0 +0000\ncommitter ");
-        body.extend_from_slice(b"C\xffD <cd@example.invalid> 0 +0000\n\nmessage\n");
-        body
-    }
-
-    fn plain_commit_body(message: &str) -> Vec<u8> {
-        format!(
-            "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
-             author Test <test@example.invalid> 0 +0000\n\
-             committer Test <test@example.invalid> 0 +0000\n\n{message}\n"
-        )
-        .into_bytes()
-    }
-
-    fn record_sync(f: &mut Fixture, kind: u64, view: &View, sync: &GitSyncRecord) -> ObjectId {
-        let sync = f.repo.store().put(&sync.encode().unwrap()).unwrap();
-        record(&f.repo, &mut f.idx, &f.device, kind, view, &[sync], None).unwrap()
-    }
-
-    #[test]
-    fn git_revision_rows_show_prefix_and_unverified_claims() {
-        let mut f = fixture();
-        let wc = init(&mut f);
-        let rev = revision(&f.repo, ChangeId([7; 16]), None, b"imported revision");
-        let (git, commit) = store_commit(&f, &rev, hostile_commit_body(), Origin::Observed);
-        let refs = vec![(b"refs/heads/main".to_vec(), git.clone())];
-        let sync = GitSyncRecord::new(
-            FORMAT,
-            HeadState::Attached(b"refs/heads/main".to_vec()),
-            refs,
-            vec![commit],
-            vec![rev.clone()],
-        )
-        .unwrap();
-        let imported_view = view(&wc, Some(&rev));
-        record_sync(&mut f, op_type::GIT_IMPORT, &imported_view, &sync);
-
-        let mut listing = Listing::open(&f.repo, &f.idx, |_| None).unwrap();
-        let change = listing.change(&rev).unwrap();
-        let row = listing.revision_row(&rev, &change);
-        assert!(
-            row.contains(&format!("git:{}", hex_prefix(git.bytes(), HEX_PREFIX))),
-            "{row}"
-        );
-        assert!(
-            row.contains("git author Bad \\x1bName <bad@example.invalid> 0 +0000 (unverified)"),
-            "{row}"
-        );
-        assert!(
-            row.contains("git committer C\\xffD <cd@example.invalid> 0 +0000 (unverified)"),
-            "{row}"
-        );
-        assert!(row.ends_with("imported revision"), "{row}");
-    }
-
-    #[test]
-    fn git_operation_rows_show_counts_and_ref_changes_since_previous_sync() {
-        let mut f = fixture();
-        let wc = init(&mut f);
-        let rev = revision(&f.repo, ChangeId([8; 16]), None, b"imported revision");
-        let (old_git, old_commit) =
-            store_commit(&f, &rev, plain_commit_body("old"), Origin::Observed);
-        let imported = GitSyncRecord::new(
-            FORMAT,
-            HeadState::Attached(b"refs/heads/main".to_vec()),
-            vec![(b"refs/heads/main".to_vec(), old_git.clone())],
-            vec![old_commit],
-            vec![rev.clone()],
-        )
-        .unwrap();
-        let imported_view = view(&wc, Some(&rev));
-        record_sync(&mut f, op_type::GIT_IMPORT, &imported_view, &imported);
-
-        let (new_git, new_commit) =
-            store_commit(&f, &rev, plain_commit_body("new"), Origin::Exported);
-        let exported = GitSyncRecord::new(
-            FORMAT,
-            HeadState::Attached(b"refs/heads/main".to_vec()),
-            vec![
-                (b"refs/heads/main".to_vec(), new_git),
-                (b"refs/heads/topic".to_vec(), old_git),
-            ],
-            vec![new_commit],
-            vec![],
-        )
-        .unwrap();
-        record_sync(&mut f, op_type::GIT_EXPORT, &imported_view, &exported);
-
-        let mut listing = Listing::open(&f.repo, &f.idx, |_| None).unwrap();
-        let rows = listing.operations(&OpsQuery {
-            limit: 10,
-            op_type: None,
-            author: None,
-            since_ms: None,
-            until_ms: None,
-            reverse: false,
-        });
-        assert!(rows.contains("git import  other device"), "{rows}");
-        assert!(
-            rows.contains(
-                "imported 1 commit; ref changes since previous sync: HEAD, refs/heads/main"
-            ),
-            "{rows}"
-        );
-        assert!(rows.contains("git export  other device"), "{rows}");
-        assert!(
-            rows.contains(
-                "exported 1 commit; ref changes since previous sync: refs/heads/main, refs/heads/topic"
-            ),
-            "{rows}"
-        );
-        assert!(!rows.contains("exported 1 commit; changed refs:"), "{rows}");
-    }
-
-    #[test]
-    fn author_filter_matches_unverified_git_author_and_verified_signer() {
-        let mut f = fixture();
-        let wc = init(&mut f);
-        let rev = revision(&f.repo, ChangeId([9; 16]), None, b"imported revision");
-        let (git, commit) = store_commit(&f, &rev, hostile_commit_body(), Origin::Observed);
-        let refs = vec![(b"refs/heads/main".to_vec(), git)];
-        let sync = GitSyncRecord::new(
-            FORMAT,
-            HeadState::Attached(b"refs/heads/main".to_vec()),
-            refs,
-            vec![commit],
-            vec![rev.clone()],
-        )
-        .unwrap();
-        let imported_view = view(&wc, Some(&rev));
-        record_sync(&mut f, op_type::GIT_IMPORT, &imported_view, &sync);
-
-        let mut listing = Listing::open(&f.repo, &f.idx, |_| None).unwrap();
-        // Matches unverified Git author email via both revset `author(...)` and `--author`.
-        let by_revset = listing
-            .revisions(&RevisionQuery {
-                limit: 10,
-                revision: Some("author(\"bad@example.invalid\")"),
-                all: false,
-                no_graph: true,
-                grep: None,
-                author: None,
-                template: None,
-                since_ms: None,
-                until_ms: None,
-                stat: false,
-                name_status: false,
-                reverse: false,
-                paths: &[],
-            })
-            .unwrap();
-        assert!(by_revset.contains("imported revision"), "{by_revset}");
-        assert_eq!(by_revset.lines().count(), 1, "{by_revset}");
-
-        let by_flag = listing
-            .revisions(&RevisionQuery {
-                limit: 10,
-                revision: None,
-                all: true,
-                no_graph: true,
-                grep: None,
-                author: Some("bad@example.invalid"),
-                template: None,
-                since_ms: None,
-                until_ms: None,
-                stat: false,
-                name_status: false,
-                reverse: false,
-                paths: &[],
-            })
-            .unwrap();
-        assert_eq!(by_flag, by_revset);
-
-        // Matches verified signer label ("other device").
-        let by_signer = listing
-            .revisions(&RevisionQuery {
-                limit: 10,
-                revision: Some("author(\"other device\")"),
-                all: false,
-                no_graph: true,
-                grep: None,
-                author: None,
-                template: None,
-                since_ms: None,
-                until_ms: None,
-                stat: false,
-                name_status: false,
-                reverse: false,
-                paths: &[],
-            })
-            .unwrap();
-        assert!(by_signer.contains("imported revision"), "{by_signer}");
-    }
-}
+#[path = "log_git_tests.rs"]
+mod git_tests;

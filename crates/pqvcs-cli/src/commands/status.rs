@@ -1,6 +1,7 @@
 //! `ord status` (Requirements 8.11, 10.8, 11.4).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
@@ -148,7 +149,7 @@ fn render_status(
         .iter()
         .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
         .collect();
-    let tree_paths: Vec<Vec<u8>> = current_entries.keys().cloned().collect();
+    let tree_paths: Vec<&[u8]> = current_entries.keys().map(Vec::as_slice).collect();
     let portable = portability_warnings(repo.root(), &tree_paths);
     let rescues = rescue_lines(repo, idx)?;
 
@@ -255,7 +256,7 @@ fn render_status(
         for (path, problem) in portable {
             line(
                 &mut out,
-                &format!("  {}: {}", escape(&path), problem.reason()),
+                &format!("  {}: {}", escape(path), problem.reason()),
             );
         }
     }
@@ -313,6 +314,16 @@ fn load_tree(repo: &Repo, id: &ObjectId) -> Result<Tree, CliError> {
     Ok(Tree::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
+/// Upstream tracking status for the attached Git branch.
+struct UpstreamStatus {
+    /// Upstream ref name (with `refs/remotes/` stripped when applicable).
+    name: Vec<u8>,
+    /// Commits reachable from local branch but not upstream.
+    ahead: u64,
+    /// Commits reachable from upstream but not local branch.
+    behind: u64,
+}
+
 /// What `ord status` learned about the colocated Git repository.
 enum GitObservation {
     /// The Bridge can read Git.
@@ -321,6 +332,8 @@ enum GitObservation {
         config: Box<GitConfig>,
         /// `HEAD` and the managed refs as Git has them now.
         state: GitState,
+        /// Ahead/behind counts against the configured upstream ref, if any.
+        upstream: Option<UpstreamStatus>,
         /// The Git operation in progress, if one blocks `HEAD` and the index.
         operation: Option<&'static str>,
         /// Paths skip-worktree because of Git's sparse checkout, not the Bridge.
@@ -379,6 +392,7 @@ fn observe_git(
             state
         }
     };
+    let upstream = observe_upstream(&git, &state);
     let operation = index::in_progress(git.git_dir())?;
     let loaded_marked;
     let bridge_marked = match bridge.bridge_marked() {
@@ -402,10 +416,102 @@ fn observe_git(
     Ok(Some(GitObservation::Active {
         config: Box::new(config),
         state,
+        upstream,
         operation,
         sparse,
         pending_index,
     }))
+}
+
+#[cfg(unix)]
+fn os_ref_name(name: &[u8]) -> Option<&OsStr> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(OsStr::from_bytes(name))
+}
+
+#[cfg(not(unix))]
+fn os_ref_name(name: &[u8]) -> Option<&OsStr> {
+    std::str::from_utf8(name).ok().map(OsStr::new)
+}
+
+/// Computes ahead/behind commit counts for the attached local branch against
+/// its configured Git upstream ref, returning `None` when no upstream is set
+/// or the upstream ref does not exist locally yet.
+fn observe_upstream(git: &Git, state: &GitState) -> Option<UpstreamStatus> {
+    let HeadState::Attached(local_ref) = &state.head else {
+        return None;
+    };
+    let local_oid = state.refs.get(local_ref)?;
+    // Fast path: avoid spawning `git` on repositories with no branch upstream
+    // tracking configured (preserves zero-child `ord status` on the no-change path).
+    if let Ok(BoundedFile::Bytes(cfg)) = read_bounded(
+        &git.git_dir().join("config"),
+        crate::git::MAX_GIT_CONFIG_BYTES,
+    ) {
+        let lower = cfg.to_ascii_lowercase();
+        let has_branch_section = lower.windows(b"[branch ".len()).any(|w| w == b"[branch ");
+        let has_merge_key = lower.windows(b"merge".len()).any(|w| w == b"merge");
+        if !has_branch_section || !has_merge_key {
+            return None;
+        }
+    }
+    let local_ref_os = os_ref_name(local_ref)?;
+    let upstream_out = git
+        .run(
+            &[
+                OsStr::new("for-each-ref"),
+                OsStr::new("--format=%(upstream)"),
+                OsStr::new("--"),
+                local_ref_os,
+            ],
+            b"",
+        )
+        .ok()?;
+    let upstream_ref = upstream_out
+        .split(|&b| b == b'\n')
+        .next()
+        .unwrap_or_default();
+    if upstream_ref.is_empty() {
+        return None;
+    }
+    let upstream_oid = state.refs.get(upstream_ref)?;
+    let display_name = upstream_ref
+        .strip_prefix(b"refs/remotes/")
+        .or_else(|| upstream_ref.strip_prefix(b"refs/heads/"))
+        .unwrap_or(upstream_ref)
+        .to_vec();
+    if local_oid == upstream_oid {
+        return Some(UpstreamStatus {
+            name: display_name,
+            ahead: 0,
+            behind: 0,
+        });
+    }
+    let range = format!(
+        "{}...{}",
+        hex::encode(local_oid.bytes()),
+        hex::encode(upstream_oid.bytes())
+    );
+    let counts_out = git
+        .run(
+            &[
+                OsStr::new("rev-list"),
+                OsStr::new("--left-right"),
+                OsStr::new("--count"),
+                OsStr::new(&range),
+            ],
+            b"",
+        )
+        .ok()?;
+    let line = std::str::from_utf8(&counts_out).ok()?.trim();
+    let mut parts = line.split_ascii_whitespace();
+    let ahead: u64 = parts.next()?.parse().ok()?;
+    let behind: u64 = parts.next()?.parse().ok()?;
+    Some(UpstreamStatus {
+        name: display_name,
+        ahead,
+        behind,
+    })
 }
 
 /// Whether `.sor/git/export-pending` records a pending Git index update.
@@ -445,12 +551,13 @@ fn render_git_section(out: &mut String, observation: &GitObservation, view: &Vie
         ),
         GitObservation::Active {
             state,
+            upstream,
             operation,
             sparse,
             pending_index,
             ..
         } => {
-            render_git_head(out, state);
+            render_git_head(out, state, upstream.as_ref());
             render_parked_branches(out, state, view);
             if *pending_index {
                 line(
@@ -471,13 +578,34 @@ fn render_git_section(out: &mut String, observation: &GitObservation, view: &Vie
     }
 }
 
-fn render_git_head(out: &mut String, state: &GitState) {
+fn format_upstream_tracking(upstream: &UpstreamStatus) -> String {
+    let name = escape(&upstream.name);
+    match (upstream.ahead, upstream.behind) {
+        (0, 0) => format!("tracking {name}, up to date"),
+        (ahead, 0) => format!("tracking {name}, ahead {ahead}"),
+        (0, behind) => format!("tracking {name}, behind {behind}"),
+        (ahead, behind) => format!("tracking {name}, ahead {ahead}, behind {behind}"),
+    }
+}
+
+fn render_git_head(out: &mut String, state: &GitState, upstream: Option<&UpstreamStatus>) {
     match &state.head {
         HeadState::Attached(name) => {
             let branch = name
                 .strip_prefix(b"refs/heads/")
                 .map_or(name.as_slice(), |branch| branch);
-            line(out, &format!("  branch: {}", escape(branch)));
+            if let Some(upstream) = upstream {
+                line(
+                    out,
+                    &format!(
+                        "  branch: {} ({})",
+                        escape(branch),
+                        format_upstream_tracking(upstream)
+                    ),
+                );
+            } else {
+                line(out, &format!("  branch: {}", escape(branch)));
+            }
             match state.refs.get(name) {
                 Some(id) => line(out, &format!("  HEAD: {}", git_prefix(id))),
                 None => line(out, "  HEAD: none"),
@@ -780,229 +908,5 @@ fn write_stdout(text: &str) -> Result<(), CliError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use pqvcs_kernel::git::{GitId, ObjectFormat};
-    use pqvcs_kernel::object::Blob;
-
-    use super::*;
-    use crate::git::config::{AutoCrlf, Eol, RefStorage};
-    use crate::ops::test_support::fixture;
-
-    fn test_config(autocrlf: AutoCrlf) -> GitConfig {
-        GitConfig {
-            autocrlf,
-            eol: Eol::Native,
-            symlinks: true,
-            ignorecase: false,
-            name: None,
-            email: None,
-            excludes_file: None,
-            attributes_file: None,
-            object_format: ObjectFormat::Sha1,
-            ref_storage: RefStorage::Files,
-            sparse_checkout: false,
-            worktree: None,
-            bare: false,
-        }
-    }
-
-    fn file_entry(repo: &Repo, bytes: &[u8]) -> Entry {
-        let blob = Blob {
-            content: bytes.to_vec(),
-        };
-        Entry {
-            kind: EntryKind::File,
-            target: repo.store().put(&blob.encode().unwrap()).unwrap(),
-        }
-    }
-
-    fn modification_render(repo: &Repo, before: &[u8], after: &[u8], autocrlf: AutoCrlf) -> String {
-        let path = b"a.txt".to_vec();
-        let mut parent = BTreeMap::new();
-        parent.insert(path.clone(), file_entry(repo, before));
-        let mut current = BTreeMap::new();
-        current.insert(path, file_entry(repo, after));
-        let config = test_config(autocrlf);
-        let tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-        let mut lazy = LazyStatusAttributes::new(repo, &tree, &config);
-        let changes = changed_paths(repo, &parent, &current, Some(&mut lazy)).unwrap();
-        assert_eq!(changes.len(), 1);
-        changes[0].render()
-    }
-
-    #[test]
-    fn exact_git_clean_conversion_marks_crlf_only_changes_in_both_directions() {
-        let f = fixture();
-        for (before, after) in [(&b"a\n"[..], &b"a\r\n"[..]), (&b"a\r\n"[..], &b"a\n"[..])] {
-            assert_eq!(
-                modification_render(&f.repo, before, after, AutoCrlf::True),
-                "  modified a.txt (line endings only (Git sees no change))"
-            );
-        }
-        assert_eq!(
-            modification_render(&f.repo, b"a\n", b"a\r\n", AutoCrlf::False),
-            "  modified a.txt (line endings only)"
-        );
-        assert_eq!(
-            modification_render(&f.repo, b"a\nx", b"a\r\ny", AutoCrlf::True),
-            "  modified a.txt"
-        );
-    }
-
-    #[test]
-    fn unreadable_attributes_file_keeps_plain_line_endings_label() {
-        let f = fixture();
-        std::fs::create_dir(f.repo.root().join("attrs-dir")).unwrap();
-        let mut config = test_config(AutoCrlf::True);
-        config.attributes_file = Some("attrs-dir".into());
-        let tree = f
-            .repo
-            .store()
-            .put(&Tree::empty().encode().unwrap())
-            .unwrap();
-        let attrs = status_attributes(&f.repo, &tree, &config).unwrap();
-        assert!(attrs.is_none());
-        let path = b"a.txt".to_vec();
-        let mut parent = BTreeMap::new();
-        parent.insert(path.clone(), file_entry(&f.repo, b"a\n"));
-        let mut current = BTreeMap::new();
-        current.insert(path, file_entry(&f.repo, b"a\r\n"));
-        let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
-        let changes = changed_paths(&f.repo, &parent, &current, Some(&mut lazy)).unwrap();
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].render(), "  modified a.txt (line endings only)");
-    }
-
-    #[test]
-    fn git_section_escapes_refs_paths_and_reports_git_state() {
-        let f = fixture();
-        let id = GitId::new(ObjectFormat::Sha1, &[0xab; 20]).unwrap();
-        let branch = b"refs/heads/fe\x1bature".to_vec();
-        let mut refs = BTreeMap::new();
-        refs.insert(branch.clone(), id.clone());
-        let parked_ref = b"refs/sor/parked/main/1".to_vec();
-        refs.insert(parked_ref.clone(), id.clone());
-        let revision = ObjectId::of_encoded(f.repo.config().hash, b"revision");
-        let view = View::new(
-            revision.clone(),
-            vec![(b"parked:main:1".to_vec(), revision)],
-        )
-        .unwrap();
-        let observation = GitObservation::Active {
-            config: Box::new(test_config(AutoCrlf::False)),
-            state: GitState {
-                head: HeadState::Attached(branch),
-                refs,
-                raw_tag_oids: BTreeMap::new(),
-            },
-            operation: Some("rebase"),
-            sparse: vec![b"sparse\x1bpath".to_vec()],
-            pending_index: true,
-        };
-        let mut out = String::new();
-        render_git_section(&mut out, &observation, &view);
-        assert!(out.contains("git:\n"), "{out}");
-        assert!(out.contains("  branch: fe\\x1bature\n"), "{out}");
-        assert!(out.contains("  HEAD: abababababab\n"), "{out}");
-        assert!(
-            out.contains("  parked branch parked:main:1: refs/sor/parked/main/1 abababababab\n"),
-            "{out}"
-        );
-        assert!(out.contains("  index update: pending"), "{out}");
-        assert!(out.contains("  git rebase in progress\n"), "{out}");
-        assert!(out.contains("    sparse\\x1bpath\n"), "{out}");
-        assert!(out
-            .bytes()
-            .all(|b| b == b'\n' || (0x20..=0x7e).contains(&b)));
-    }
-
-    #[test]
-    fn pending_index_update_rejects_oversized_and_non_regular_files() {
-        let f = fixture();
-        let path = f.repo.dir().join("git").join("export-pending");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-
-        assert!(!pending_index_update(&f.repo).unwrap());
-
-        std::fs::File::create(&path)
-            .unwrap()
-            .set_len(MAX_EXPORT_MARKER_BYTES + 1)
-            .unwrap();
-        assert!(matches!(
-            pending_index_update(&f.repo),
-            Err(CliError::GitData(_))
-        ));
-        std::fs::remove_file(&path).unwrap();
-
-        #[cfg(unix)]
-        {
-            use rustix::fs::{mkfifoat, Mode, CWD};
-            use std::os::unix::fs::symlink;
-
-            mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
-            assert!(matches!(
-                pending_index_update(&f.repo),
-                Err(CliError::GitData(_))
-            ));
-            std::fs::remove_file(&path).unwrap();
-
-            symlink("/dev/null", &path).unwrap();
-            assert!(matches!(
-                pending_index_update(&f.repo),
-                Err(CliError::GitData(_))
-            ));
-            std::fs::remove_file(&path).unwrap();
-        }
-    }
-
-    #[test]
-    fn lazy_status_attributes_skips_tree_walk_unless_line_ending_only_change() {
-        let f = fixture();
-        let config = test_config(AutoCrlf::True);
-        let tree = f
-            .repo
-            .store()
-            .put(&Tree::empty().encode().unwrap())
-            .unwrap();
-
-        // Clean working copy: no changes -> attributes are never loaded.
-        let empty = BTreeMap::new();
-        let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
-        let changes = changed_paths(&f.repo, &empty, &empty, Some(&mut lazy)).unwrap();
-        assert!(changes.is_empty());
-        assert!(
-            lazy.loaded.is_none(),
-            "clean status must not load Git attributes"
-        );
-
-        // Non-line-ending modification -> attributes are still never loaded.
-        let path = b"a.txt".to_vec();
-        let mut parent = BTreeMap::new();
-        parent.insert(path.clone(), file_entry(&f.repo, b"hello\n"));
-        let mut current = BTreeMap::new();
-        current.insert(path.clone(), file_entry(&f.repo, b"world\n"));
-        let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
-        let changes = changed_paths(&f.repo, &parent, &current, Some(&mut lazy)).unwrap();
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].render(), "  modified a.txt");
-        assert!(
-            lazy.loaded.is_none(),
-            "non-line-ending edits must not load Git attributes"
-        );
-
-        // Line-ending-only modification -> attributes are loaded lazily.
-        let mut crlf_current = BTreeMap::new();
-        crlf_current.insert(path, file_entry(&f.repo, b"hello\r\n"));
-        let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
-        let changes = changed_paths(&f.repo, &parent, &crlf_current, Some(&mut lazy)).unwrap();
-        assert_eq!(changes.len(), 1);
-        assert_eq!(
-            changes[0].render(),
-            "  modified a.txt (line endings only (Git sees no change))"
-        );
-        assert!(
-            lazy.loaded.is_some(),
-            "line-ending-only edit should load Git attributes lazily"
-        );
-    }
-}
+#[path = "status_tests.rs"]
+mod tests;
