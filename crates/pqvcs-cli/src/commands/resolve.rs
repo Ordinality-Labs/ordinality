@@ -24,6 +24,7 @@ use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutReport};
 use crate::wc::conflict;
+use crate::wc::file_kind::{self, ConflictSideKinds};
 use crate::wc::portable::fold_key;
 use crate::wc::scan;
 use crate::wc::state::{mtime_ns, Entry, PathState, WcState};
@@ -430,6 +431,10 @@ fn apply_resolution(
     let result = (|| -> Result<PreparedResolution, CliError> {
         let wc = load_working_copy(&repo, &idx)?;
         let conflicts = conflict_entries(&wc.flat);
+        let wc_state = match mode {
+            ResolutionMode::MarkResolved { .. } => WcState::load(&repo)?,
+            ResolutionMode::Take(_) => WcState::default(),
+        };
 
         let mut target_flat = wc.flat;
         for path in &resolved_paths {
@@ -443,7 +448,15 @@ fn apply_resolution(
                     apply_conflict_side(repo.store(), &mut target_flat, path, side)?;
                 }
                 ResolutionMode::MarkResolved { allow_markers } => {
-                    apply_disk_state(&repo, &mut target_flat, path, allow_markers)?;
+                    let conflict = load_conflict(&repo, &entry.target)?;
+                    apply_disk_state(
+                        &repo,
+                        &mut target_flat,
+                        path,
+                        &conflict,
+                        &wc_state,
+                        allow_markers,
+                    )?;
                 }
             }
         }
@@ -670,16 +683,11 @@ fn prepare_tool_file(ctx: &RunContext, path: &[u8]) -> Result<PreparedToolFile, 
     let other_bytes = load_tool_side_bytes(repo.store(), &conflict.other)?;
     let wc_state = WcState::load(&repo)?;
     let initial_output = load_tool_initial_output(&repo, &wc_state, path, &conflict)?;
-    let resolved_kind = match (
-        conflict.current.kind,
-        conflict.other.kind,
-        conflict.base.kind,
-    ) {
-        (Some(EntryKind::Executable), _, _)
-        | (None, Some(EntryKind::Executable), _)
-        | (None, None, Some(EntryKind::Executable)) => EntryKind::Executable,
-        _ => EntryKind::File,
-    };
+    let resolved_kind = file_kind::classify_regular_file_for_platform(
+        false,
+        false,
+        ConflictSideKinds::from_conflict(&conflict).preferred_kind(),
+    );
 
     Ok(PreparedToolFile {
         conflict_id,
@@ -999,11 +1007,79 @@ fn check_disk_markers(repo: &Repo, path: &[u8]) -> Result<(), CliError> {
     Ok(())
 }
 
+#[derive(Default)]
+struct ConflictDirSides {
+    current: BTreeMap<Vec<u8>, Entry>,
+    other: BTreeMap<Vec<u8>, Entry>,
+    base: BTreeMap<Vec<u8>, Entry>,
+}
+
+impl ConflictDirSides {
+    fn side_kinds(&self, path: &[u8]) -> ConflictSideKinds {
+        ConflictSideKinds {
+            current: self.current.get(path).map(|e| e.kind),
+            other: self.other.get(path).map(|e| e.kind),
+            base: self.base.get(path).map(|e| e.kind),
+        }
+    }
+}
+
+fn flatten_conflict_dir_side(
+    store: &dyn ObjectStore,
+    prefix: &[u8],
+    side: &pqvcs_kernel::history::ConflictSide,
+) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
+    let mut out = BTreeMap::new();
+    if let (Some(EntryKind::Directory), Some(tree_id)) = (side.kind, &side.target) {
+        let tree = Tree::decode(&store.get(tree_id)?).map_err(KernelError::from)?;
+        let mut rel_map = BTreeMap::new();
+        flatten(store, &tree, &mut rel_map, None, EmptyDirs::Omit)?;
+        for (rel, entry) in rel_map {
+            out.insert(join(prefix, &rel), entry);
+        }
+    }
+    Ok(out)
+}
+
+fn flatten_conflict_dir_sides(
+    store: &dyn ObjectStore,
+    prefix: &[u8],
+    conflict: &Conflict,
+) -> Result<ConflictDirSides, CliError> {
+    Ok(ConflictDirSides {
+        current: flatten_conflict_dir_side(store, prefix, &conflict.current)?,
+        other: flatten_conflict_dir_side(store, prefix, &conflict.other)?,
+        base: flatten_conflict_dir_side(store, prefix, &conflict.base)?,
+    })
+}
+
 fn apply_disk_state(
     repo: &Repo,
     target_flat: &mut BTreeMap<Vec<u8>, Entry>,
     path: &[u8],
+    conflict: &Conflict,
+    wc_state: &WcState,
     allow_markers: bool,
+) -> Result<(), CliError> {
+    apply_disk_state_for_platform(
+        repo,
+        target_flat,
+        path,
+        conflict,
+        wc_state,
+        allow_markers,
+        cfg!(unix),
+    )
+}
+
+fn apply_disk_state_for_platform(
+    repo: &Repo,
+    target_flat: &mut BTreeMap<Vec<u8>, Entry>,
+    path: &[u8],
+    conflict: &Conflict,
+    wc_state: &WcState,
+    allow_markers: bool,
+    is_unix: bool,
 ) -> Result<(), CliError> {
     target_flat.remove(path);
     let abs = disk_path(repo.root(), path)?;
@@ -1051,11 +1127,13 @@ fn apply_disk_state(
         if !allow_markers && conflict::contains_markers(&bytes) {
             return Err(conflict_markers_error(path));
         }
-        let kind = if is_executable(&meta) {
-            EntryKind::Executable
-        } else {
-            EntryKind::File
-        };
+        let kind = file_kind::classify_resolved_file_for_platform(
+            is_unix,
+            file_kind::owner_exec_bit(&meta),
+            path,
+            ConflictSideKinds::from_conflict(conflict),
+            wc_state.records.get(path).map(|r| &r.state),
+        )?;
         let target = store_file(
             repo.store(),
             repo.config().hash,
@@ -1066,7 +1144,8 @@ fn apply_disk_state(
         return Ok(());
     }
     if ft.is_dir() {
-        scan_dir_into_flat(repo, &abs, path, target_flat)?;
+        let dir_sides = flatten_conflict_dir_sides(repo.store(), path, conflict)?;
+        scan_dir_into_flat(repo, &abs, path, wc_state, &dir_sides, is_unix, target_flat)?;
         return Ok(());
     }
     Err(CliError::Resolve(format!(
@@ -1079,6 +1158,9 @@ fn scan_dir_into_flat(
     repo: &Repo,
     dir: &Path,
     prefix: &[u8],
+    wc_state: &WcState,
+    dir_sides: &ConflictDirSides,
+    is_unix: bool,
     out: &mut BTreeMap<Vec<u8>, Entry>,
 ) -> Result<(), CliError> {
     let entries = fs::read_dir(dir).map_err(|source| CliError::Io {
@@ -1140,11 +1222,13 @@ fn scan_dir_into_flat(
                 path: child_abs.clone(),
                 source,
             })?;
-            let kind = if is_executable(&meta) {
-                EntryKind::Executable
-            } else {
-                EntryKind::File
-            };
+            let kind = file_kind::classify_resolved_file_for_platform(
+                is_unix,
+                file_kind::owner_exec_bit(&meta),
+                &child_rel,
+                dir_sides.side_kinds(&child_rel),
+                wc_state.records.get(&child_rel).map(|r| &r.state),
+            )?;
             let target = store_file(
                 repo.store(),
                 repo.config().hash,
@@ -1153,7 +1237,9 @@ fn scan_dir_into_flat(
             )?;
             out.insert(child_rel, Entry { kind, target });
         } else if ft.is_dir() {
-            scan_dir_into_flat(repo, &child_abs, &child_rel, out)?;
+            scan_dir_into_flat(
+                repo, &child_abs, &child_rel, wc_state, dir_sides, is_unix, out,
+            )?;
         }
     }
     Ok(())
@@ -1541,17 +1627,6 @@ fn disk_path(root: &Path, rel: &[u8]) -> Result<PathBuf, CliError> {
 }
 
 #[cfg(unix)]
-fn is_executable(meta: &fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    meta.permissions().mode() & 0o111 != 0
-}
-
-#[cfg(not(unix))]
-fn is_executable(_meta: &fs::Metadata) -> bool {
-    false
-}
-
-#[cfg(unix)]
 fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
     use std::os::unix::ffi::OsStrExt;
     Some(s.as_bytes().to_vec())
@@ -1598,4 +1673,256 @@ fn render_resolved(paths: &[Vec<u8>], how: &str, report: Option<&CheckoutReport>
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use pqvcs_kernel::crypto::Profile;
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::history::{ConflictOrigin, ConflictSide};
+
+    use crate::wc::state::WcRecord;
+
+    fn temp_repo(label: &str) -> (PathBuf, Repo) {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "ord-resolve-unit-{label}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let repo = Repo::init(&dir, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        (dir, repo)
+    }
+
+    fn store_bytes(repo: &Repo, bytes: &[u8]) -> ObjectId {
+        store_file(
+            repo.store(),
+            repo.config().hash,
+            bytes,
+            &ChunkerParams::default(),
+        )
+        .unwrap()
+    }
+
+    fn side(kind: EntryKind, target: ObjectId) -> ConflictSide {
+        ConflictSide {
+            kind: Some(kind),
+            target: Some(target),
+        }
+    }
+
+    fn empty_side() -> ConflictSide {
+        ConflictSide {
+            kind: None,
+            target: None,
+        }
+    }
+
+    #[test]
+    fn apply_disk_state_non_unix_preserves_executable_for_file_conflict() {
+        let (dir, repo) = temp_repo("file-exec");
+        let id_a = store_bytes(&repo, b"#!/bin/sh\necho a\n");
+        let id_b = store_bytes(&repo, b"#!/bin/sh\necho b\n");
+        let conflict = Conflict {
+            base: side(EntryKind::Executable, id_a.clone()),
+            current: side(EntryKind::Executable, id_a),
+            other: side(EntryKind::File, id_b),
+            origin: ConflictOrigin::Merge,
+        };
+
+        fs::write(repo.root().join("deploy.sh"), b"#!/bin/sh\necho merged\n").unwrap();
+        let mut flat = BTreeMap::new();
+        apply_disk_state_for_platform(
+            &repo,
+            &mut flat,
+            b"deploy.sh",
+            &conflict,
+            &WcState::default(),
+            false,
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(
+            flat.get(b"deploy.sh".as_slice()).unwrap().kind,
+            EntryKind::Executable
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_disk_state_non_unix_preserves_executable_in_dir_conflict() {
+        let (dir, repo) = temp_repo("dir-exec");
+        let script_id = store_bytes(&repo, b"#!/bin/sh\necho run\n");
+        let note_id = store_bytes(&repo, b"readme\n");
+
+        let mut cur_entries = BTreeMap::new();
+        cur_entries.insert(
+            b"deploy.sh".to_vec(),
+            Entry {
+                kind: EntryKind::Executable,
+                target: script_id.clone(),
+            },
+        );
+        cur_entries.insert(
+            b"notes.txt".to_vec(),
+            Entry {
+                kind: EntryKind::File,
+                target: note_id.clone(),
+            },
+        );
+        let cur_tree = build_tree(repo.store(), &cur_entries).unwrap();
+
+        let mut other_entries = BTreeMap::new();
+        other_entries.insert(
+            b"sub/helper.sh".to_vec(),
+            Entry {
+                kind: EntryKind::Executable,
+                target: script_id,
+            },
+        );
+        let other_tree = build_tree(repo.store(), &other_entries).unwrap();
+
+        let conflict = Conflict {
+            base: empty_side(),
+            current: side(EntryKind::Directory, cur_tree),
+            other: side(EntryKind::Directory, other_tree),
+            origin: ConflictOrigin::Merge,
+        };
+
+        fs::create_dir_all(repo.root().join("scripts/sub")).unwrap();
+        fs::write(
+            repo.root().join("scripts/deploy.sh"),
+            b"#!/bin/sh\necho merged\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.root().join("scripts/sub/helper.sh"),
+            b"#!/bin/sh\necho helper\n",
+        )
+        .unwrap();
+        fs::write(repo.root().join("scripts/notes.txt"), b"updated\n").unwrap();
+
+        let mut flat = BTreeMap::new();
+        apply_disk_state_for_platform(
+            &repo,
+            &mut flat,
+            b"scripts",
+            &conflict,
+            &WcState::default(),
+            false,
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(
+            flat.get(b"scripts/deploy.sh".as_slice()).unwrap().kind,
+            EntryKind::Executable
+        );
+        assert_eq!(
+            flat.get(b"scripts/sub/helper.sh".as_slice()).unwrap().kind,
+            EntryKind::Executable
+        );
+        assert_eq!(
+            flat.get(b"scripts/notes.txt".as_slice()).unwrap().kind,
+            EntryKind::File
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
+        let (dir, repo) = temp_repo("symlink-fallback");
+        let target_a = store_bytes(&repo, b"target-a");
+        let target_b = store_bytes(&repo, b"target-b");
+
+        // 1. Symlink-only conflict resolves plain file as EntryKind::Symlink.
+        let symlink_conflict = Conflict {
+            base: empty_side(),
+            current: side(EntryKind::Symlink, target_a.clone()),
+            other: side(EntryKind::Symlink, target_b.clone()),
+            origin: ConflictOrigin::Merge,
+        };
+        fs::write(repo.root().join("link"), b"target-merged").unwrap();
+        let mut flat = BTreeMap::new();
+        apply_disk_state_for_platform(
+            &repo,
+            &mut flat,
+            b"link",
+            &symlink_conflict,
+            &WcState::default(),
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            flat.get(b"link".as_slice()).unwrap().kind,
+            EntryKind::Symlink
+        );
+
+        // 2. PathState::SymlinkAsFile in WcState preserves EntryKind::Symlink.
+        let mut wc_state = WcState::default();
+        wc_state.records.insert(
+            b"link-from-state".to_vec(),
+            WcRecord {
+                state: PathState::SymlinkAsFile {
+                    target: target_a.clone(),
+                },
+                size: 8,
+                mtime_ns: 0,
+            },
+        );
+        let empty_conflict = Conflict {
+            base: empty_side(),
+            current: empty_side(),
+            other: empty_side(),
+            origin: ConflictOrigin::Merge,
+        };
+        fs::write(repo.root().join("link-from-state"), b"target-a").unwrap();
+        apply_disk_state_for_platform(
+            &repo,
+            &mut flat,
+            b"link-from-state",
+            &empty_conflict,
+            &wc_state,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            flat.get(b"link-from-state".as_slice()).unwrap().kind,
+            EntryKind::Symlink
+        );
+
+        // 3. Mixed symlink-vs-file conflict returns an actionable error.
+        let mixed_conflict = Conflict {
+            base: empty_side(),
+            current: side(EntryKind::Symlink, target_a),
+            other: side(EntryKind::File, target_b),
+            origin: ConflictOrigin::Merge,
+        };
+        fs::write(repo.root().join("mixed"), b"plain contents").unwrap();
+        let err = apply_disk_state_for_platform(
+            &repo,
+            &mut flat,
+            b"mixed",
+            &mixed_conflict,
+            &WcState::default(),
+            false,
+            false,
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("ord resolve --take"),
+            "expected guidance to use ord resolve --take, got: {msg}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
