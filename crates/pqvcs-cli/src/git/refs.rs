@@ -1340,16 +1340,13 @@ fn transaction_input(updates: &[RefUpdate]) -> Vec<u8> {
 }
 
 fn moved_error(error: &CliError) -> bool {
-    let CliError::Git { stderr, .. } = error else {
-        return false;
-    };
-    stderr.contains("cannot lock ref")
+    matches!(error, CliError::Git { stderr, .. } if stderr.contains("cannot lock ref")
         && (stderr.contains("but expected")
             || stderr.contains("reference already exists")
             || stderr.contains("unable to resolve reference")
             || stderr.contains("dangling symref already exists")
             || stderr.contains("exists; cannot create")
-            || stderr.contains("blocking reference"))
+            || stderr.contains("blocking reference")))
 }
 
 fn ref_error(error: CliError) -> RefError {
