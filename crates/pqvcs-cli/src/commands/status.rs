@@ -107,10 +107,10 @@ fn render_status(
         "status needs the init operation first",
     ))?;
     let view = load_view(repo.store(), view_id)?;
-    let change = load_change(repo, &view.working_copy)?;
+    let change = load_change(repo.store(), &view.working_copy)?;
     let (parent_revision, parent_tree_id) = match change.parents.first() {
         Some(parent) => {
-            let parent_change = load_change(repo, parent)?;
+            let parent_change = load_change(repo.store(), parent)?;
             (Some(parent.clone()), Some(parent_change.tree))
         }
         None => (None, None),
@@ -1027,11 +1027,11 @@ fn rescue_entries(
     let mut out = Vec::new();
     for op in idx.ops().iter().filter(|op| op.op_type == op_type::RESCUE) {
         for revision in &op.created {
-            let change = load_change(repo, revision)?;
+            let change = load_change(repo.store(), revision)?;
             let count = match &op.input_view {
                 Some(input_view) => {
                     let before_view = load_view(repo.store(), input_view)?;
-                    let before_change = load_change(repo, &before_view.working_copy)?;
+                    let before_change = load_change(repo.store(), &before_view.working_copy)?;
                     let mut changed = BTreeSet::new();
                     cache.diff_paths_into(&before_change.tree, &change.tree, &mut changed)?;
                     changed.len()

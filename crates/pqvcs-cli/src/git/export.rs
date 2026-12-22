@@ -17,7 +17,7 @@ use super::attributes::Attributes;
 use super::binary::Git;
 use super::config::{self, GitConfig};
 use super::convert::{self, AttributeScratch, Cleaned};
-use super::drift::{branch_for_ref, ref_for_tag, tag_for_ref};
+use super::drift::{branch_for_ref, ref_for_branch, ref_for_tag, tag_for_ref};
 use super::mapping::Mapping;
 use super::objects::{
     commit_body, loose_object_exists, parse_tree, read_blob_source, tree_body, CatFile,
@@ -311,11 +311,10 @@ impl Exporter<'_> {
         let (body, boundary_parents) = if let Some(old) = old {
             self.rebuild_body(old, &tree, &change.parents, &parents)?
         } else {
-            let key = self
-                .idx
-                .creator(revision)
-                .map_or_else(|| self.signer.key().key_id(), |op| op.signer);
+            let creator = self.idx.creator(revision);
+            let key = creator.map_or_else(|| self.signer.key().key_id(), |op| op.signer);
             let (name, email) = identity(self.objects.cfg, key);
+            let emit = self.objects.repo.config().git_provenance_trailers;
             let body = commit_body(&NewCommit {
                 tree,
                 parents,
@@ -324,6 +323,8 @@ impl Exporter<'_> {
                 time_ms: change.time,
                 change_id: change.id,
                 message: change.description,
+                ord_signer: emit.then_some(key),
+                ord_agent_run: creator.filter(|_| emit).and_then(|op| op.run.clone()),
             })?;
             (body, Vec::new())
         };
@@ -1033,18 +1034,6 @@ fn mode(kind: EntryKind) -> u64 {
 
 const MAIN_REF: &[u8] = b"refs/heads/main";
 
-fn ref_name(branch: &[u8]) -> Vec<u8> {
-    if let Some(parked) = branch.strip_prefix(b"parked:") {
-        let mut parts = parked.rsplitn(2, |&byte| byte == b':');
-        if let (Some(number), Some(name)) = (parts.next(), parts.next()) {
-            if !name.is_empty() && !number.is_empty() && number.iter().all(u8::is_ascii_digit) {
-                return [b"refs/sor/parked/", name, b"/", number].concat();
-            }
-        }
-    }
-    [b"refs/heads/", branch].concat()
-}
-
 fn planned<'a>(
     resolved: &'a Resolved,
     id: &ObjectId,
@@ -1136,7 +1125,7 @@ fn plan_refs(
 ) -> Result<(), CliError> {
     let mut branches = BTreeMap::new();
     for (branch, revision) in view.branches() {
-        let name = ref_name(branch);
+        let name = ref_for_branch(branch);
         let target = match planned(resolved, revision)? {
             Ok(git) => Some(git.clone()),
             Err(reason) => {
