@@ -494,3 +494,69 @@ impl EolSpec {
         }
     }
 }
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .to_path_buf()
+}
+
+fn target_profile_dir() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    if let Some(deps_dir) = exe.parent() {
+        if deps_dir.file_name().is_some_and(|name| name == "deps") {
+            if let Some(profile_dir) = deps_dir.parent() {
+                return profile_dir.to_path_buf();
+            }
+        }
+    }
+    for ancestor in exe.ancestors().skip(1) {
+        if ancestor.file_name().is_some_and(|name| name == "debug") {
+            return ancestor.to_path_buf();
+        }
+    }
+    workspace_root().join("target/debug")
+}
+
+/// Locates a helper binary from `pqvcs-test-git-shim` (e.g. `race_git` or
+/// `fake_git`), building it on demand if invoked via a single-package test run.
+pub fn test_git_shim(name: &str) -> PathBuf {
+    let nextest_var = format!("NEXTEST_BIN_EXE_{name}");
+    let cargo_var = format!("CARGO_BIN_EXE_{name}");
+    if let Some(path) = std::env::var_os(&nextest_var).or_else(|| std::env::var_os(&cargo_var)) {
+        return PathBuf::from(path);
+    }
+    let filename = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
+    let binary = target_profile_dir().join(filename);
+    if !binary.is_file() {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+        let status = Command::new(cargo)
+            .args([
+                "build",
+                "--locked",
+                "-p",
+                "pqvcs-test-git-shim",
+                "--bin",
+                name,
+            ])
+            .current_dir(workspace_root())
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "cargo build --locked -p pqvcs-test-git-shim --bin {name} failed"
+        );
+    }
+    assert!(
+        binary.is_file(),
+        "{name} binary is missing at {}",
+        binary.display()
+    );
+    binary
+}

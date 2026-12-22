@@ -4,6 +4,7 @@ mod cli_agent_inspect;
 mod cli_context_and_config;
 mod cli_diff_show;
 mod cli_file;
+mod cli_gc;
 mod cli_hooks;
 mod cli_hosted;
 mod cli_init;

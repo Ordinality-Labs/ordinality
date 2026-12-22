@@ -27,6 +27,7 @@ use pqvcs_cli::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPat
 use pqvcs_cli::commands::diff::{self, DiffArgs};
 use pqvcs_cli::commands::duplicate::{self, DuplicateArgs};
 use pqvcs_cli::commands::file::{self, FileAnnotateArgs, FileCommand};
+use pqvcs_cli::commands::gc::{self, GcArgs};
 use pqvcs_cli::commands::git::{self, GitCommand};
 use pqvcs_cli::commands::hosted::{self, HostedCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
@@ -34,6 +35,7 @@ use pqvcs_cli::commands::log::{self, LogArgs};
 use pqvcs_cli::commands::merge::{self, MergeArgs};
 use pqvcs_cli::commands::proof_show::{self, ProofCommand};
 use pqvcs_cli::commands::rebase::{self, RebaseArgs};
+use pqvcs_cli::commands::rehearse::{self, RehearseCommand};
 use pqvcs_cli::commands::resolve::{self, ResolveArgs};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
@@ -110,6 +112,8 @@ enum Command {
     Who(WhoArgs),
     /// Check the whole repository offline.
     Verify(VerifyArgs),
+    /// Pack loose objects into compressed packfiles and clean up stale files.
+    Gc(GcArgs),
     /// Inspect or update repository configuration in `.sor/config`.
     #[command(subcommand)]
     Config(ConfigCommand),
@@ -136,6 +140,9 @@ enum Command {
     /// Create, list, or delete lightweight tags.
     #[command(subcommand)]
     Tag(TagCommand),
+    /// Rehearse integrating several candidates without changing anything.
+    #[command(subcommand)]
+    Rehearse(RehearseCommand),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,6 +248,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Log(a) => log::log(a, &ctx),
         Command::Who(a) => who::who(a, &ctx),
         Command::Verify(a) => verify::verify(a, &ctx),
+        Command::Gc(a) => gc::gc(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
         Command::Version(a) => version::version(a),
@@ -250,6 +258,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
         Command::Tag(command) => tag::tag(command, &ctx),
+        Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
     }
 }
 
@@ -259,6 +268,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Verify(args) if args.json => Some("verify"),
         Command::Diff(args) if args.json => Some("diff"),
         Command::Show(args) if args.json => Some("show"),
+        Command::Gc(args) if args.json => Some("gc"),
         Command::Config(command) => match command {
             ConfigCommand::List(args) if args.json => Some("config list"),
             ConfigCommand::Get(args) if args.json => Some("config get"),
@@ -286,6 +296,9 @@ fn json_command(command: &Command) -> Option<&'static str> {
         },
         Command::Blame(args) if args.json => Some("file annotate"),
         Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
+        Command::Rehearse(RehearseCommand::Inventory(args)) if args.json => {
+            Some("rehearse inventory")
+        }
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),
