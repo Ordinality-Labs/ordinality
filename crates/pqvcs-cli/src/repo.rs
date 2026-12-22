@@ -19,6 +19,7 @@ use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::store::FsStore;
 
 use crate::error::CliError;
+use crate::temp_name;
 use crate::wc::portable::{NameFolding, Normalization};
 
 /// The repository directory's name (`Repo_Dir`).
@@ -37,8 +38,6 @@ const LOCK_WAIT: Duration = Duration::from_secs(30);
 const LOCK_POLL: Duration = Duration::from_millis(100);
 /// Test-only: the lock wait in milliseconds, in place of 30 seconds.
 pub const LOCK_WAIT_ENV: &str = "ORD_TEST_LOCK_WAIT_MS";
-/// Attempts at a fresh temporary directory name before `init` gives up.
-const INIT_TRIES: u32 = 16;
 
 /// How a command holds the repository lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,16 +66,22 @@ pub struct Config {
     pub normalization: Normalization,
     /// The size above which new untracked files are skipped; 0 means no limit.
     pub max_new_file_size: u64,
+    /// Optional shell command executed before `ord save` snapshots and records.
+    pub pre_save_hook: Option<String>,
+    /// Whether colocated repositories also execute their Git `pre-commit` hook
+    /// before `ord save` (opt-in, default `false`).
+    pub git_pre_commit_hook: bool,
 }
 
 impl Config {
-    /// The config text: the keys of Requirement 6.2 in order, LF endings.
+    /// The config text: the keys of Requirement 6.2 in order, LF endings,
+    /// followed by any non-default optional hook settings.
     pub fn render(&self) -> String {
         let profile = match self.profile {
             Profile::Default => "default",
             Profile::Strict => "strict",
         };
-        format!(
+        let mut rendered = format!(
             "format = {}\nrepository = {}\nhash = {}\nprofile = {}\ncase_insensitive = {}\nnormalization = {}\nmax_new_file_size = {}\n",
             self.format,
             hex::encode(self.repository),
@@ -85,7 +90,16 @@ impl Config {
             self.case_insensitive,
             self.normalization.as_str(),
             self.max_new_file_size,
-        )
+        );
+        if let Some(command) = &self.pre_save_hook {
+            rendered.push_str("pre_save_hook = ");
+            rendered.push_str(command);
+            rendered.push('\n');
+        }
+        if self.git_pre_commit_hook {
+            rendered.push_str("git_pre_commit_hook = true\n");
+        }
+        rendered
     }
 
     /// How names compare on the Working_Copy's disk.
@@ -115,6 +129,8 @@ impl Config {
         let mut case_insensitive = None;
         let mut normalization = None;
         let mut max_new_file_size = None;
+        let mut pre_save_hook = None;
+        let mut git_pre_commit_hook = None;
         for line in body.split('\n') {
             let Some((key, value)) = line.split_once(" = ") else {
                 return Err(bad(line, ""));
@@ -138,11 +154,7 @@ impl Config {
                     })
                     .is_some(),
                 "case_insensitive" => case_insensitive
-                    .replace(match value {
-                        "true" => true,
-                        "false" => false,
-                        _ => return Err(invalid()),
-                    })
+                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
                     .is_some(),
                 "normalization" => normalization
                     .replace(match value {
@@ -154,6 +166,12 @@ impl Config {
                     .is_some(),
                 "max_new_file_size" => max_new_file_size
                     .replace(parse_size(value).ok_or_else(invalid)?)
+                    .is_some(),
+                "pre_save_hook" => pre_save_hook
+                    .replace(parse_hook_command(value).ok_or_else(invalid)?)
+                    .is_some(),
+                "git_pre_commit_hook" => git_pre_commit_hook
+                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
                     .is_some(),
                 _ => return Err(invalid()),
             };
@@ -170,6 +188,8 @@ impl Config {
             case_insensitive: case_insensitive.ok_or_else(|| missing("case_insensitive"))?,
             normalization: normalization.unwrap_or_default(),
             max_new_file_size: max_new_file_size.ok_or_else(|| missing("max_new_file_size"))?,
+            pre_save_hook,
+            git_pre_commit_hook: git_pre_commit_hook.unwrap_or(false),
         })
     }
 }
@@ -196,6 +216,23 @@ pub(crate) fn parse_size(s: &str) -> Option<u64> {
     (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
         .then(|| s.parse().ok())
         .flatten()
+}
+
+/// Strict lowercase boolean (`"true"` or `"false"`).
+pub(crate) fn parse_bool_setting(s: &str) -> Option<bool> {
+    match s {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// A single-line non-empty pre-save hook command without line breaks or NUL bytes.
+pub(crate) fn parse_hook_command(s: &str) -> Option<String> {
+    if s.trim().is_empty() || s.bytes().any(|b| matches!(b, b'\n' | b'\r' | 0)) {
+        return None;
+    }
+    Some(s.to_owned())
 }
 
 /// An opened repository: its root, config, object store and lock.
@@ -259,6 +296,44 @@ impl Repo {
             return Err(e);
         }
         Self::open_dir(root, &target, LockMode::Write, lock_wait(None))
+    }
+
+    /// Discovers the nearest `.sor` repository directory above `cwd` without
+    /// opening `.sor/config` or acquiring a lock. Returns `Ok(None)` when not
+    /// inside a repository.
+    pub fn discover_dir(cwd: &Path) -> Result<Option<PathBuf>, CliError> {
+        #[cfg(unix)]
+        let check_owner = |path: &Path, metadata: &fs::Metadata| {
+            require_owner(path, metadata, rustix::process::geteuid().as_raw())
+        };
+        #[cfg(windows)]
+        let user = crate::windows_owner::current_process_sid().map_err(|e| io_err(cwd, e))?;
+        #[cfg(windows)]
+        let check_owner = |path: &Path, _: &fs::Metadata| require_owner(path, &user);
+        #[cfg(not(any(unix, windows)))]
+        let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
+        Self::discover_dir_checked(cwd, check_owner)
+    }
+
+    fn discover_dir_checked(
+        cwd: &Path,
+        check_owner: impl Fn(&Path, &fs::Metadata) -> Result<(), CliError>,
+    ) -> Result<Option<PathBuf>, CliError> {
+        let cwd = std::path::absolute(cwd).map_err(|e| io_err(cwd, e))?;
+        for root in cwd.ancestors() {
+            let dir = root.join(REPO_DIR);
+            let Ok(metadata) = fs::symlink_metadata(&dir) else {
+                continue;
+            };
+            if !metadata.is_dir()
+                || fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none())
+            {
+                continue;
+            }
+            check_layout_owner(&dir, &metadata, check_owner)?;
+            return Ok(Some(dir));
+        }
+        Ok(None)
     }
 
     /// Opens the repository nearest to `cwd`, walking up through its parents,
@@ -345,6 +420,11 @@ impl Repo {
         &self.store
     }
 
+    /// How this repository handle holds `.sor/lock`.
+    pub fn lock_mode(&self) -> LockMode {
+        self.mode
+    }
+
     /// Atomically replaces `.sor/config` under the repository's write lock.
     ///
     /// Renders `config` via [`Config::render`], verifies it round-trips through
@@ -360,6 +440,9 @@ impl Repo {
         }
         let rendered = config.render();
         let bytes = rendered.as_bytes();
+        if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_CONFIG_LEN) {
+            return Err(bad("config", "too long"));
+        }
         Config::parse(bytes)?;
 
         let (temp, mut file) = make_config_temp(&self.dir)?;
@@ -383,21 +466,8 @@ impl Repo {
 
 /// Creates a unique sibling temporary file in `.sor` for atomic config writes.
 fn make_config_temp(repo_dir: &Path) -> Result<(PathBuf, File), CliError> {
-    for _ in 0..INIT_TRIES {
-        let path = repo_dir.join(format!("config.tmp-{}", hex::encode(random16()?)));
-        match File::create_new(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io_err(&path, e)),
-        }
-    }
-    Err(io_err(
-        repo_dir,
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free temporary config file name",
-        ),
-    ))
+    temp_name::create_temp_file(repo_dir, |suffix| format!("config.tmp-{suffix}"))
+        .map_err(|(path, source)| io_err(&path, source))
 }
 
 fn check_layout_owner(
@@ -636,17 +706,14 @@ pub(crate) mod dir_flush_log {
 }
 
 /// Finds out whether names under `dir` are case-insensitive: creates
-/// `case-probe-<random lowercase letters>` there, looks up its uppercase form,
+/// `case-probe-<lowercase letters>` there, looks up its uppercase form,
 /// and removes it (Requirement 6.4).
 pub fn case_probe(dir: &Path) -> Result<bool, CliError> {
-    let letters: String = random16()?
-        .iter()
-        .map(|b| char::from(b'a'.wrapping_add(b.wrapping_rem(26))))
-        .collect();
-    let name = format!("case-probe-{letters}");
-    let path = dir.join(&name);
-    File::create_new(&path).map_err(|e| io_err(&path, e))?;
-    let upper = dir.join(name.to_uppercase());
+    let (path, file, letters) =
+        temp_name::create_temp_file_alpha(dir, |letters| format!("case-probe-{letters}"))
+            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+    drop(file);
+    let upper = dir.join(format!("case-probe-{letters}").to_uppercase());
     let found = match fs::symlink_metadata(&upper) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -663,12 +730,10 @@ pub fn case_probe(dir: &Path) -> Result<bool, CliError> {
 /// decomposition table excludes the CJK compatibility ideographs. Both probe
 /// files are removed (Requirement 6.4).
 pub fn normalization_probe(dir: &Path) -> Result<Normalization, CliError> {
-    let letters: String = random16()?
-        .iter()
-        .map(|b| char::from(b'a'.wrapping_add(b.wrapping_rem(26))))
-        .collect();
-    let path = dir.join(format!("norm-probe-{letters}-\u{e9}"));
-    File::create_new(&path).map_err(|e| io_err(&path, e))?;
+    let (path, file, letters) =
+        temp_name::create_temp_file_alpha(dir, |letters| format!("norm-probe-{letters}-\u{e9}"))
+            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+    drop(file);
     let decomposed = dir.join(format!("norm-probe-{letters}-e\u{301}"));
     let latin = match fs::symlink_metadata(&decomposed) {
         Ok(_) => Ok(true),
@@ -680,8 +745,10 @@ pub fn normalization_probe(dir: &Path) -> Result<Normalization, CliError> {
         return Ok(Normalization::None);
     }
 
-    let path = dir.join(format!("norm-probe-{letters}-\u{f900}"));
-    File::create_new(&path).map_err(|e| io_err(&path, e))?;
+    let (path, file, letters) =
+        temp_name::create_temp_file_alpha(dir, |letters| format!("norm-probe-{letters}-\u{f900}"))
+            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+    drop(file);
     let unified = dir.join(format!("norm-probe-{letters}-\u{8c48}"));
     let cjk = match fs::symlink_metadata(&unified) {
         Ok(_) => Ok(true),
@@ -725,23 +792,10 @@ fn unclaim(target: &Path) {
     let _ = fs::remove_dir(target);
 }
 
-/// Creates a new `.sor-init-<random>` directory in `root`, never reusing one.
+/// Creates a new `.sor-init-<suffix>` directory in `root`, never reusing one.
 fn make_init_dir(root: &Path) -> Result<PathBuf, CliError> {
-    for _ in 0..INIT_TRIES {
-        let path = root.join(format!("{INIT_PREFIX}{}", hex::encode(random16()?)));
-        match fs::create_dir(&path) {
-            Ok(()) => return Ok(path),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io_err(&path, e)),
-        }
-    }
-    Err(io_err(
-        root,
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free temporary directory name",
-        ),
-    ))
+    temp_name::create_temp_dir(root, |suffix| format!("{INIT_PREFIX}{suffix}"))
+        .map_err(|(path, source)| io_err(&path, source))
 }
 
 /// Builds and flushes the empty layout inside `temp`.
@@ -754,6 +808,8 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
         case_insensitive: case_probe(temp)?,
         normalization: normalization_probe(temp)?,
         max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+        pre_save_hook: None,
+        git_pre_commit_hook: false,
     };
     create_flushed(&temp.join("config"), config.render().as_bytes())?;
     // An empty file is an empty Operation_Log.
@@ -879,6 +935,8 @@ mod tests {
             case_insensitive: false,
             normalization: Normalization::None,
             max_new_file_size: DEFAULT_MAX_NEW_FILE_SIZE,
+            pre_save_hook: None,
+            git_pre_commit_hook: false,
         }
     }
 
@@ -1059,6 +1117,55 @@ mod tests {
             Config::parse(both.as_bytes()),
             "normalization",
             "hfs"
+        ));
+    }
+
+    #[test]
+    fn config_hook_settings_round_trip_and_reject_invalid_values() {
+        let with_hooks = Config {
+            pre_save_hook: Some("cargo fmt --all -- --check".to_owned()),
+            git_pre_commit_hook: true,
+            ..sample()
+        };
+        let rendered = with_hooks.render();
+        assert!(rendered.contains("pre_save_hook = cargo fmt --all -- --check\n"));
+        assert!(rendered.contains("git_pre_commit_hook = true\n"));
+        assert_eq!(Config::parse(rendered.as_bytes()).unwrap(), with_hooks);
+
+        // Explicit git_pre_commit_hook = false parses and normalizes to default.
+        let explicit_false = format!("{}git_pre_commit_hook = false\n", sample().render());
+        assert_eq!(Config::parse(explicit_false.as_bytes()).unwrap(), sample());
+
+        // Invalid boolean value for git_pre_commit_hook is rejected.
+        let bad_bool = format!("{}git_pre_commit_hook = yes\n", sample().render());
+        assert!(is_config_error(
+            Config::parse(bad_bool.as_bytes()),
+            "git_pre_commit_hook",
+            "yes"
+        ));
+
+        // Empty or whitespace-only pre_save_hook is rejected.
+        for bad_cmd in ["", "   "] {
+            let text = format!("{}pre_save_hook = {bad_cmd}\n", sample().render());
+            assert!(is_config_error(
+                Config::parse(text.as_bytes()),
+                "pre_save_hook",
+                bad_cmd
+            ));
+        }
+
+        // Duplicate hook keys are rejected.
+        let dup = format!("{rendered}pre_save_hook = true\n");
+        assert!(is_config_error(
+            Config::parse(dup.as_bytes()),
+            "pre_save_hook",
+            "true"
+        ));
+        let dup_git = format!("{rendered}git_pre_commit_hook = false\n");
+        assert!(is_config_error(
+            Config::parse(dup_git.as_bytes()),
+            "git_pre_commit_hook",
+            "false"
         ));
     }
 

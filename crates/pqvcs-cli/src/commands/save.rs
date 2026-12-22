@@ -43,18 +43,43 @@ pub struct SaveArgs {
     /// Save even when nothing changed.
     #[arg(long)]
     pub allow_empty: bool,
+    /// Skip pre-save hooks (allowed for human device signers only; refused in `ord agent` runs).
+    #[arg(long)]
+    pub no_verify: bool,
 }
 
 /// Describes the working-copy change and starts a new one.
 pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let key_store = KeyStore::device_default()?;
+    let (repo_root, config, colocated, signer) = {
+        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+        (
+            repo.root().to_path_buf(),
+            repo.config().clone(),
+            crate::git::colocate::is_colocated(&repo),
+            signer,
+        )
+    };
+    let signer_kind = match &signer {
+        crate::keys::Signer::Device(_) => crate::hooks::SignerKind::Device,
+        crate::keys::Signer::Agent { .. } => crate::hooks::SignerKind::Agent,
+    };
+    if args.no_verify {
+        if signer_kind == crate::hooks::SignerKind::Agent {
+            return Err(CliError::AgentNoVerify);
+        }
+        eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
+    } else {
+        crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+    }
+
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let (mut idx, _) = OpIndex::open(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
-    let (proof_path, report) = match &signer {
+    let (proof_path, report, mut bridge) = match &signer {
         crate::keys::Signer::Agent { .. } => {
-            super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+            let bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
             let intent = args.message.as_deref().unwrap_or("").as_bytes();
             let captured = proof::capture_working_copy(
                 &repo,
@@ -76,11 +101,11 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
             })?;
             let proof_path = create_agent_proof(&repo, &signer, &key_store, &captured.snapshot)?;
             let report = crate::wc::scan::record_scan(&repo, &mut idx, &signer, captured.scan)?;
-            (Some(proof_path), report)
+            (Some(proof_path), report, bridge)
         }
         crate::keys::Signer::Device(_) => {
-            let report = super::prepare(&repo, &mut idx, &signer, &key_store, &include)?;
-            (None, report)
+            let (report, bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &include)?;
+            (None, report, bridge)
         }
     };
     print_snapshot_warnings(&report);
@@ -128,7 +153,7 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     text.push('\n');
     write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),

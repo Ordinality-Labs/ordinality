@@ -18,6 +18,16 @@ name = "ord"
 path = "src/main.rs"
 test = false
 
+# Fault-injection binary for Experiment 2 export fault rows. Keeping it as a
+# separate target lets `target/release/ord` and `target/release/ord-fault`
+# coexist without relinking on every Experiment 2 run.
+[[bin]]
+name = "ord-fault"
+path = "tests/bin/ord_fault.rs"
+test = false
+bench = false
+required-features = ["fault-injection"]
+
 # Test-only Git shim for the drift property. `required-features` keeps it out
 # of normal builds and installs; the self dev-dependency below enables that
 # feature only while Cargo is building this package's tests.
@@ -74,6 +84,7 @@ pqvcs-wire.workspace = true
 pqvcs-hosted-net = { workspace = true, optional = true }
 clap.workspace = true
 fs-mac-unicode = "=0.2.1"
+getrandom.workspace = true
 hex.workspace = true
 thiserror.workspace = true
 unicode-normalization = "=0.1.26"
@@ -86,7 +97,9 @@ rustix = { workspace = true, features = ["process"] }
 windows-sys.workspace = true
 
 [dev-dependencies]
+pqvcs-dev-feature-unify.workspace = true
 proptest.workspace = true
+rand.workspace = true
 aws-lc-rs.workspace = true
 # Activates `test-utils` only for test builds without turning the default
 # signature backend back on in `--no-default-features` runs.

@@ -33,7 +33,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use crate::common::{Rng, Sor};
+use crate::common::{OrdHarness, Rng};
 
 const HASH: HashAlgorithm = HashAlgorithm::Sha384;
 const PROFILE: Profile = Profile::Default;
@@ -118,11 +118,11 @@ fn object_rel(repo: &Repo, id: &ObjectId) -> PathBuf {
 }
 
 fn build_template() -> Template {
-    let sor = Sor::new("no-panic-template");
-    let repo = Repo::init(&sor.work(), HASH, PROFILE).unwrap();
+    let ord = OrdHarness::new("no-panic-template");
+    let repo = Repo::init(&ord.work(), HASH, PROFILE).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
     let entry = device_entry_name(default_composite_algorithm());
-    let (secret, _) = KeyStore::file(sor.key_dir())
+    let (secret, _) = KeyStore::file(ord.key_dir())
         .load_or_create(entry, PROFILE)
         .unwrap();
     let device = Signer::Device(secret.key_pair().unwrap());
@@ -196,8 +196,8 @@ fn build_template() -> Template {
 
     // Scan a matching working copy so `.sor/wc-state` is a real non-empty
     // WC_State file rather than only an empty encoding.
-    fs::write(sor.work().join("file.txt"), SMALL_CONTENT).unwrap();
-    fs::write(sor.work().join("big.bin"), &big).unwrap();
+    fs::write(ord.work().join("file.txt"), SMALL_CONTENT).unwrap();
+    fs::write(ord.work().join("big.bin"), &big).unwrap();
     scan::snapshot(&repo, &mut idx, &device).unwrap();
 
     // Add a Conflict entry after the scan, so the current View genuinely has
@@ -315,11 +315,11 @@ fn build_template() -> Template {
     drop(idx);
     drop(repo);
     let template = Template {
-        sor_files: capture_tree(&sor.work().join(".sor")),
-        key_files: capture_tree(&sor.key_dir()),
+        sor_files: capture_tree(&ord.work().join(".sor")),
+        key_files: capture_tree(&ord.key_dir()),
         paths,
     };
-    drop(sor);
+    drop(ord);
     template
 }
 
@@ -463,17 +463,17 @@ impl Command {
         }
     }
 
-    fn run(self, sor: &Sor) -> Output {
+    fn run(self, ord: &OrdHarness) -> Output {
         match self {
-            Self::Status => sor.run(["status"]),
-            Self::Log => sor.run(["log"]),
-            Self::LogOps => sor.run(["log", "--ops"]),
-            Self::Verify => sor.run(["verify"]),
-            Self::WhoFile => sor.run(["who", "file.txt"]),
-            Self::RestoreFile => sor.run(["restore", "--from", "@", "file.txt"]),
-            Self::RestoreBig => sor.run(["restore", "--from", "@", "big.bin"]),
-            Self::RestoreConflict => sor.run(["restore", "--from", "@", "conflicted.txt"]),
-            Self::Save => sor.run(["save", "--allow-empty", "-m", "probe"]),
+            Self::Status => ord.run(["status"]),
+            Self::Log => ord.run(["log"]),
+            Self::LogOps => ord.run(["log", "--ops"]),
+            Self::Verify => ord.run(["verify"]),
+            Self::WhoFile => ord.run(["who", "file.txt"]),
+            Self::RestoreFile => ord.run(["restore", "--from", "@", "file.txt"]),
+            Self::RestoreBig => ord.run(["restore", "--from", "@", "big.bin"]),
+            Self::RestoreConflict => ord.run(["restore", "--from", "@", "conflicted.txt"]),
+            Self::Save => ord.run(["save", "--allow-empty", "-m", "probe"]),
         }
     }
 }
@@ -565,13 +565,13 @@ fn find_file<'a>(files: &'a [FileBytes], rel: &Path) -> &'a [u8] {
         .as_slice()
 }
 
-fn instantiate(seed: u64, input: &[u8], target: Target) -> Sor {
+fn instantiate(seed: u64, input: &[u8], target: Target) -> OrdHarness {
     let t = template();
-    let sor = Sor::new("no-panic-case");
-    let sor_root = sor.work().join(".sor");
+    let ord = OrdHarness::new("no-panic-case");
+    let sor_root = ord.work().join(".sor");
     write_tree(&sor_root, &t.sor_files);
-    write_tree(&sor.key_dir(), &t.key_files);
-    protect_key_dir(&sor.key_dir(), &t.key_files);
+    write_tree(&ord.key_dir(), &t.key_files);
+    protect_key_dir(&ord.key_dir(), &t.key_files);
     let path = sor_root.join(target.rel(t));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, input).unwrap_or_else(|e| {
@@ -581,7 +581,7 @@ fn instantiate(seed: u64, input: &[u8], target: Target) -> Sor {
             path.display()
         )
     });
-    sor
+    ord
 }
 
 fn check_output(seed: u64, target: Target, command: Command, input: &[u8], out: &Output) {
@@ -623,7 +623,7 @@ fn no_decoder_panic(seed: u64, decoder: &'static str, input: &[u8], f: impl FnOn
     }
 }
 
-fn decode_in_process(seed: u64, input: &[u8], sor: &Sor) {
+fn decode_in_process(seed: u64, input: &[u8], ord: &OrdHarness) {
     no_decoder_panic(seed, "Blob", input, || {
         let _ = Blob::decode(input);
     });
@@ -675,7 +675,7 @@ fn decode_in_process(seed: u64, input: &[u8], sor: &Sor) {
     // recovery rules, Stored_Record decoder and Local_Operation_Record decoder
     // exactly as a repository open does. Do it in the writable and read-only
     // modes; either may return a corruption error, but neither may panic.
-    let path = sor.dir().join(format!("oplog-input-{seed}"));
+    let path = ord.dir().join(format!("oplog-input-{seed}"));
     fs::write(&path, input).unwrap();
     no_decoder_panic(seed, "Operation_Log open", input, || {
         let _ = OpLogFile::open(&path);
@@ -692,21 +692,27 @@ fn run_case(seed: u64) {
     let valid = find_file(&t.sor_files, &target.rel(t));
     let input = input_for(seed, valid);
     let command = command_for(target, seed);
-    let sor = instantiate(seed, &input, target);
+    let ord = instantiate(seed, &input, target);
 
-    decode_in_process(seed, &input, &sor);
+    decode_in_process(seed, &input, &ord);
 
-    let out = command.run(&sor);
+    let out = command.run(&ord);
     check_output(seed, target, command, &input, &out);
 }
 
 const NO_PANIC_SHARDS: usize = 8;
+const NO_PANIC_SHARD_OFFSET: usize = 6;
 
 fn run_no_panic_shard(shard: usize) {
     // Contiguous balanced ranges keep every `seed % 8` mutation mode present
     // in every shard while partitioning all 100 deterministic cases with zero
     // overlap, respecting `ORD_TEST_WORKERS` and `NEXTEST` concurrency.
-    let range = crate::common::shard_range(cases(), shard, NO_PANIC_SHARDS);
+    let range = crate::common::shard_range_with_offset(
+        cases(),
+        shard,
+        NO_PANIC_SHARDS,
+        NO_PANIC_SHARD_OFFSET,
+    );
     if range.is_empty() {
         return;
     }

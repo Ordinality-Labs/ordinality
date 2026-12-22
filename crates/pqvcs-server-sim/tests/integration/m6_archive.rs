@@ -338,6 +338,7 @@ fn m6_archive_positive_stage_verify_reread_export_and_local_verify() {
         receipt.proof_id,
         SVC_T6_ARCHIVE_INTAKE_MS,
         &fixture.scopes,
+        &mut store,
     );
     let HostOutcome::Accepted(retained) = read else {
         panic!("expected retained proof read, got {read:?}");
@@ -357,6 +358,7 @@ fn m6_archive_positive_stage_verify_reread_export_and_local_verify() {
             &selected,
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     let HostOutcome::Accepted(artifact) = created else {
@@ -370,6 +372,7 @@ fn m6_archive_positive_stage_verify_reread_export_and_local_verify() {
             &selected,
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     assert!(matches!(retry, HostOutcome::InertRetry(_)));
@@ -379,6 +382,7 @@ fn m6_archive_positive_stage_verify_reread_export_and_local_verify() {
         &request("export-1"),
         SVC_T6_ARCHIVE_INTAKE_MS,
         &fixture.scopes,
+        &mut store,
     );
     assert!(matches!(download, HostOutcome::InertRetry(_)));
     assert_eq!(archive.mutation_count(&fixture.alpha), 2);
@@ -482,6 +486,7 @@ fn m6_archive_negative_scope_closure_digest_proof_and_budget_fail_closed() {
             retained.proof_id,
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
+            &mut store,
         ),
         HostOutcome::DenyScope
     ));
@@ -494,6 +499,7 @@ fn m6_archive_negative_scope_closure_digest_proof_and_budget_fail_closed() {
             &too_many_exports,
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap_err();
     assert_eq!(
@@ -859,6 +865,7 @@ fn m6_archive_reconcile_parent_sync_failure_keeps_entry_pending() {
             fixture.proof_id(),
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
+            &mut store,
         ),
         HostOutcome::Indeterminate
     ));
@@ -1051,6 +1058,7 @@ fn m6_archive_decode_export_rejects_case_only_collisions_across_proof_sets() {
             &BTreeSet::from([receipt.proof_id]),
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap()
     {
@@ -1108,6 +1116,7 @@ fn m6_archive_expiry_deletion_restore_and_tombstones_fail_closed() {
                 &selected,
                 SVC_T6_ARCHIVE_INTAKE_MS,
                 &fixture.scopes,
+                &mut store,
             )
             .unwrap(),
         HostOutcome::Accepted(_)
@@ -1123,6 +1132,7 @@ fn m6_archive_expiry_deletion_restore_and_tombstones_fail_closed() {
             receipt.proof_id,
             expires,
             &fixture.scopes,
+            &mut store,
         ),
         HostOutcome::Accepted(_)
     ));
@@ -1134,6 +1144,7 @@ fn m6_archive_expiry_deletion_restore_and_tombstones_fail_closed() {
             receipt.proof_id,
             after_expiry,
             &fixture.scopes,
+            &mut store,
         ),
         HostOutcome::RetentionExpired
     ));
@@ -1144,6 +1155,7 @@ fn m6_archive_expiry_deletion_restore_and_tombstones_fail_closed() {
             &request("export-expiry"),
             after_expiry,
             &fixture.scopes,
+            &mut store,
         ),
         HostOutcome::RetentionExpired
     ));
@@ -1189,6 +1201,7 @@ fn m6_archive_expiry_deletion_restore_and_tombstones_fail_closed() {
             receipt.proof_id,
             restore_now,
             &fixture.scopes,
+            &mut store,
         ),
         HostOutcome::RetentionExpired
     ));
@@ -1235,6 +1248,7 @@ fn m6_archive_cancellation_window_denies_hosted_access_but_not_offline_verify() 
             &selected,
             SVC_T7_CANCEL_MS - 1,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     let HostOutcome::Accepted(artifact) = created_before_cancel else {
@@ -1275,6 +1289,7 @@ fn m6_archive_cancellation_window_denies_hosted_access_but_not_offline_verify() 
             &selected,
             cutoff,
             &fixture.scopes,
+            &mut store,
         )
         .unwrap();
     assert!(
@@ -1288,6 +1303,7 @@ fn m6_archive_cancellation_window_denies_hosted_access_but_not_offline_verify() 
             &request("export-cancel"),
             cutoff,
             &fixture.scopes,
+            &mut store,
         ),
         HostOutcome::InertRetry(_)
     ));
@@ -1298,6 +1314,7 @@ fn m6_archive_cancellation_window_denies_hosted_access_but_not_offline_verify() 
             &request("export-cancel"),
             cutoff + 1,
             &fixture.scopes,
+            &mut store,
         ),
         HostOutcome::DenyScope
     ));
@@ -1308,6 +1325,7 @@ fn m6_archive_cancellation_window_denies_hosted_access_but_not_offline_verify() 
             receipt.proof_id,
             cutoff + 1,
             &fixture.scopes,
+            &mut store,
         ),
         HostOutcome::DenyScope
     ));
@@ -1639,6 +1657,7 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
                 &BTreeSet::from([alpha_receipt.proof_id]),
                 SVC_T6_ARCHIVE_INTAKE_MS,
                 &fixture.scopes,
+                &mut store,
             )
             .unwrap(),
         HostOutcome::Accepted(_)
@@ -1668,6 +1687,7 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
                 &BTreeSet::from([peer_receipt.proof_id]),
                 SVC_T6_ARCHIVE_INTAKE_MS,
                 &fixture.scopes,
+                &mut store,
             )
             .unwrap(),
         HostOutcome::Accepted(_)
@@ -1717,6 +1737,7 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
             peer_receipt.proof_id,
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
+            &mut store,
         ),
         HostOutcome::Accepted(_)
     ));
@@ -1727,6 +1748,7 @@ fn m6_archive_multi_scope_deletion_isolation_preserves_other_scopes() {
             &request("peer-export"),
             SVC_T6_ARCHIVE_INTAKE_MS,
             &fixture.scopes,
+            &mut store,
         ),
         HostOutcome::InertRetry(_)
     ));
@@ -1784,6 +1806,7 @@ fn m6_archive_deletion_report_ordering_is_deterministic_and_purges_only_affected
                 &BTreeSet::from([expiring_ids[0], expiring_ids[2]]),
                 SVC_T6_ARCHIVE_INTAKE_MS,
                 &fixture.scopes,
+                &mut store,
             )
             .unwrap(),
         HostOutcome::Accepted(_)
@@ -1797,6 +1820,7 @@ fn m6_archive_deletion_report_ordering_is_deterministic_and_purges_only_affected
                 &BTreeSet::from([fresh_receipt.proof_id]),
                 fresh_intake_ms,
                 &fixture.scopes,
+                &mut store,
             )
             .unwrap(),
         HostOutcome::Accepted(_)
@@ -1818,6 +1842,7 @@ fn m6_archive_deletion_report_ordering_is_deterministic_and_purges_only_affected
             &request("export-expired"),
             delete_now,
             &fixture.scopes,
+            &mut store,
         ),
         HostOutcome::Incomplete
     ));
@@ -1828,6 +1853,7 @@ fn m6_archive_deletion_report_ordering_is_deterministic_and_purges_only_affected
             &request("export-fresh"),
             delete_now,
             &fixture.scopes,
+            &mut store,
         ),
         HostOutcome::InertRetry(_)
     ));

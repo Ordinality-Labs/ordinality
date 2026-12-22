@@ -12,7 +12,7 @@ configured for one profile and accepts only payloads that declare it
 | Profile | Profile ID (ASCII) | Length | Hex | Algorithms |
 | --- | --- | --- | --- | --- |
 | Default | `pqvcs-profile-default-v1` | 24 | `70717663732d70726f66696c652d64656661756c742d7631` | the two composite algorithms |
-| Strict (CNSA 2.0) | `pqvcs-profile-strict-v1` | 23 | `70717663732d70726f66696c652d7374726963742d7631` | ML-DSA-87 only |
+| Strict | `pqvcs-profile-strict-v1` | 23 | `70717663732d70726f66696c652d7374726963742d7631` | ML-DSA-87 only |
 
 ## 3.2 Signature algorithm IDs
 
@@ -35,13 +35,13 @@ Component algorithm IDs, used only inside component Key_IDs (3.5):
 `ECDSA-P384` is never a signature algorithm on its own: ECDSA alone is not a
 profile.
 
-The interim ID exists because some builds (the `aws-lc-rs` backend, and the
-FIPS module, which ignores ML-DSA context strings) cannot sign with a context.
-Such a build MUST tag its composite signatures with the interim ID and MUST
-NOT tag them with the RFC ID (Req. 6.5, 6.6). Verifiers accept the interim ID
-indefinitely. A verifier that cannot verify ML-DSA with a context MUST reject
-every RFC-ID signature (fail closed); it MUST NOT try the empty context
-instead.
+The interim ID exists because some builds (the `aws-lc-rs` backend, and
+upstream FIPS modules that ignore ML-DSA context strings) cannot sign with a
+context; Ordinality does not ship a FIPS-validated build. Such a build MUST tag
+its composite signatures with the interim ID and MUST NOT tag them with the RFC
+ID (Req. 6.5, 6.6). Verifiers accept the interim ID indefinitely. A verifier
+that cannot verify ML-DSA with a context MUST reject every RFC-ID signature
+(fail closed); it MUST NOT try the empty context instead.
 
 ## 3.3 Public key encodings
 
@@ -234,7 +234,7 @@ For P-384, every length fits in one byte, so the largest encoding is
 
 M1 gets this behavior from AWS-LC's `ECDSA_P384_SHA384_ASN1` verifier, which
 rejects every non-DER form the kernel's tests try
-(`crates/pqvcs-kernel/tests/malleability.rs`).
+(`crates/pqvcs-kernel/tests/integration/backend_malleability.rs`).
 
 ### Worked example: the RFC vector's ECDSA half
 

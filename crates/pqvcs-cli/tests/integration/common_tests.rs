@@ -12,8 +12,8 @@ mod test_dir_tests {
     #[cfg(target_os = "linux")]
     use crate::common::disk_tmp_requested;
     use crate::common::{
-        disk_tmp_disabled, shard_indices, shard_indices_with_offset, shard_range, workers_from,
-        Sor, TestDir,
+        disk_tmp_disabled, shard_indices, shard_indices_with_offset, shard_range,
+        shard_range_with_offset, workers_from, OrdHarness, TestDir,
     };
 
     #[test]
@@ -88,11 +88,11 @@ mod test_dir_tests {
         drop(dir);
         assert!(!path.exists());
 
-        let sor = Sor::new_executable("sor-executable-check");
-        let sor_path = sor.dir().to_path_buf();
-        assert!(sor_path.starts_with(std::env::temp_dir()));
-        drop(sor);
-        assert!(!sor_path.exists());
+        let ord = OrdHarness::new_executable("ord-executable-check");
+        let ord_path = ord.dir().to_path_buf();
+        assert!(ord_path.starts_with(std::env::temp_dir()));
+        drop(ord);
+        assert!(!ord_path.exists());
     }
 
     #[cfg(target_os = "linux")]
@@ -227,6 +227,96 @@ mod test_dir_tests {
         assert!(shard_range(1, 1, 4).is_empty());
         assert!(shard_range(1, 2, 4).is_empty());
         assert!(shard_range(1, 3, 4).is_empty());
+    }
+
+    #[test]
+    fn shard_range_with_offset_rotates_remainder_and_preserves_contiguous_seed_modes() {
+        for shards in [4usize, 8] {
+            for offset in [0usize, 1, 2, 4, 6, 7, 11] {
+                for total in [0u32, 1, 3, 4, 8, 10, 100, 256] {
+                    let mut combined = Vec::new();
+                    let mut prev_end = 0u64;
+                    for step in 0..shards {
+                        let shard = (offset + step) % shards;
+                        let range = shard_range_with_offset(total, shard, shards, offset);
+                        assert_eq!(
+                            range.start, prev_end,
+                            "non-contiguous shard {shard} (step {step}) for shards={shards}, offset={offset}, total={total}"
+                        );
+                        prev_end = range.end;
+                        combined.extend(range);
+                    }
+                    let expected: Vec<u64> = (0..u64::from(total)).collect();
+                    assert_eq!(
+                        combined, expected,
+                        "shards={shards}, offset={offset}, total={total}"
+                    );
+                }
+            }
+        }
+
+        // Verify remainder rotation and contiguous seed residues for 100 cases across 8 shards.
+        for offset in [0usize, 2, 4, 6] {
+            for shard in 0..8 {
+                let range = shard_range_with_offset(100, shard, 8, offset);
+                let rotated = (shard + 8 - (offset % 8)) % 8;
+                let expected_len = if rotated < 4 { 13 } else { 12 };
+                assert_eq!(
+                    range.clone().count(),
+                    expected_len,
+                    "offset={offset}, shard={shard}"
+                );
+                let mut seen_mod8 = [false; 8];
+                let mut seen_mod2 = [false; 2];
+                for seed in range {
+                    seen_mod8[(seed % 8) as usize] = true;
+                    seen_mod2[(seed % 2) as usize] = true;
+                }
+                assert!(
+                    seen_mod8.into_iter().all(|seen| seen),
+                    "offset={offset}, shard={shard} missed a seed % 8 mutation mode"
+                );
+                assert!(
+                    seen_mod2.into_iter().all(|seen| seen),
+                    "offset={offset}, shard={shard} missed a seed % 2 mode"
+                );
+            }
+        }
+
+        // Verify the staggered offsets across all 21 sharded 100-case property modules
+        // (19 strided + 2 contiguous) balance every shard to 262 or 263 cases.
+        let strided_offsets: [usize; 19] = [
+            0, 2, 4, // prop_git_export, prop_git_index, prop_git_import
+            0, 2, 4, 6,
+            0, // prop_git_agent, prop_git_drift, prop_git_ignore, prop_git_smudge, prop_git_undo
+            2, 4, 6, 2, // prop_git_clean, prop_git_objects, prop_git_verify, prop_git_wc
+            0, 4, // prop_undo, prop_undo_run
+            0, 2, 4, // prop_roundtrip, prop_unmaterialized, prop_verify
+            0, 4, // backend_prop_git_crash, prop_checkout_safety
+        ];
+        let contiguous_offsets: [usize; 2] = [
+            6, 6, // prop_git_no_panic, backend_prop_no_panic
+        ];
+        let mut totals = [0usize; 8];
+        for (shard, total) in totals.iter_mut().enumerate() {
+            let strided: usize = strided_offsets
+                .iter()
+                .map(|&offset| shard_indices_with_offset(100, shard, 8, offset).len())
+                .sum();
+            let contiguous: usize = contiguous_offsets
+                .iter()
+                .map(|&offset| shard_range_with_offset(100, shard, 8, offset).count())
+                .sum();
+            *total = strided + contiguous;
+        }
+        let min_cases = *totals.iter().min().unwrap();
+        let max_cases = *totals.iter().max().unwrap();
+        assert_eq!(min_cases, 262, "unexpected per-shard totals: {totals:?}");
+        assert_eq!(max_cases, 263, "unexpected per-shard totals: {totals:?}");
+        assert!(
+            max_cases - min_cases <= 1,
+            "shard spread exceeded 1 case: {totals:?}"
+        );
     }
 }
 

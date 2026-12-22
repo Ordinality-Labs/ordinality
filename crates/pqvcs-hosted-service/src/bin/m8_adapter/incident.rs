@@ -11,7 +11,8 @@ use pqvcs_hosted_service::daemon_telemetry::{
     TELEMETRY_RESPONSE_TAG,
 };
 use pqvcs_hosted_service::recovery::{RecoveryCoordinator, RoutingPin};
-use pqvcs_server_core::hosted_incident::{
+use pqvcs_server_foundation::rec_codec::put_b;
+use pqvcs_server_ops::hosted_incident::{
     evaluate_acknowledgement, evaluate_incident_closure, evaluate_promotion_control,
     evaluate_scoped_write, prepare_notification, route_incident, AcknowledgementOutcome,
     EvidenceState, IncidentRole, IncidentTimeline, IncidentTrigger, NotificationTemplate,
@@ -19,12 +20,11 @@ use pqvcs_server_core::hosted_incident::{
     RolloutControlFacts, ScopedAccessDecision, ScopedWriteFreeze, SimulatedRecipient,
     WriteFreezeReason, SEV1_ACKNOWLEDGEMENT_DRILL_MS, SEV2_ACKNOWLEDGEMENT_DRILL_MS,
 };
-use pqvcs_server_core::hosted_operations::{
+use pqvcs_server_ops::hosted_operations::{
     evaluate_readiness, AlertSeverity, AuditAction, AuditOutcome, DependencyHealth, Deployment,
     MetricObservation, MetricPhase, MetricValue, OperationOutcome, OperationsObservation,
     ReadinessProbe, ServiceOperation, ServiceReadiness,
 };
-use pqvcs_server_core::rec_codec::put_b;
 use serde_json::{json, Value};
 
 use super::common::{
