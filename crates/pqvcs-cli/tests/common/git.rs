@@ -87,8 +87,14 @@ static GIT_VERSION_VERIFIED: LazyLock<()> = LazyLock::new(|| {
 
 /// Resolves the system Git executable on `PATH` once per test binary, reusing
 /// `pqvcs_cli::git::binary::find_on_path` so Windows unwraps `Git\cmd\git.exe`.
-fn git_executable() -> &'static Path {
+pub fn git_executable() -> &'static Path {
     RESOLVED_GIT.as_path()
+}
+
+/// Verifies once per test binary that the resolved Git executable is at least
+/// version 2.34.
+pub fn verify_git_version() {
+    LazyLock::force(&GIT_VERSION_VERIFIED);
 }
 
 /// Runs Git in the scratch work tree with isolated config and a fixed identity.
@@ -101,7 +107,7 @@ pub fn git(sor: &Sor, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Outp
 
 /// Initializes the scratch Git repository and sets its local core.autocrlf.
 pub fn init_git(sor: &Sor, autocrlf: &str) {
-    LazyLock::force(&GIT_VERSION_VERIFIED);
+    verify_git_version();
 
     for args in [
         &["init", "--quiet", "--template="][..],
@@ -239,4 +245,70 @@ impl EolSpec {
             Self::Crlf => Eol::Crlf,
         }
     }
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .to_path_buf()
+}
+
+fn target_profile_dir() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    if let Some(deps_dir) = exe.parent() {
+        if deps_dir.file_name().is_some_and(|name| name == "deps") {
+            if let Some(profile_dir) = deps_dir.parent() {
+                return profile_dir.to_path_buf();
+            }
+        }
+    }
+    for ancestor in exe.ancestors().skip(1) {
+        if ancestor.file_name().is_some_and(|name| name == "debug") {
+            return ancestor.to_path_buf();
+        }
+    }
+    workspace_root().join("target/debug")
+}
+
+/// Locates a helper binary from `pqvcs-test-git-shim` (e.g. `race_git` or
+/// `fake_git`), building it on demand if invoked via a single-package test run.
+pub fn test_git_shim(name: &str) -> PathBuf {
+    let nextest_var = format!("NEXTEST_BIN_EXE_{name}");
+    let cargo_var = format!("CARGO_BIN_EXE_{name}");
+    if let Some(path) = std::env::var_os(&nextest_var).or_else(|| std::env::var_os(&cargo_var)) {
+        return PathBuf::from(path);
+    }
+    let filename = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
+    let binary = target_profile_dir().join(filename);
+    if !binary.is_file() {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+        let status = Command::new(cargo)
+            .args([
+                "build",
+                "--locked",
+                "-p",
+                "pqvcs-test-git-shim",
+                "--bin",
+                name,
+            ])
+            .current_dir(workspace_root())
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "cargo build --locked -p pqvcs-test-git-shim --bin {name} failed"
+        );
+    }
+    assert!(
+        binary.is_file(),
+        "{name} binary is missing at {}",
+        binary.display()
+    );
+    binary
 }

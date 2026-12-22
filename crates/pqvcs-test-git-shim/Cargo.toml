@@ -1,6 +1,6 @@
 [package]
 name = "pqvcs-test-git-shim"
-description = "Dev-only Git shim binary used by pqvcs-cli drift property tests"
+description = "Dev-only Git shim binaries used by pqvcs-cli property tests"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -9,5 +9,11 @@ license.workspace = true
 [[bin]]
 name = "race_git"
 path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "fake_git"
+path = "src/fake_git.rs"
 test = false
 bench = false

@@ -56,6 +56,10 @@ debug = 1
 # do not burn unoptimized debug CPU. Line-tables-only keeps file/line info for
 # panic backtraces while skipping full DWARF variable info; set
 # CARGO_PROFILE_DEV_DEBUG=2 when attaching a debugger to inspect locals.
+# On Linux, scripts/cargo-env.sh exports CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=unpacked
+# and CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=unpacked when unset (override with `=off`
+# for embedded DWARF); split-debuginfo is intentionally not set here because
+# Windows MSVC only supports `packed` and Windows GNU only supports `off`.
 [profile.dev]
 debug = "line-tables-only"
 debug-assertions = true
@@ -69,6 +73,9 @@ opt-level = 1
 
 [profile.dev.package.pqvcs-sign]
 opt-level = 1
+
+[profile.dev.package.pqvcs-build-firewall]
+opt-level = 2
 
 # Test and check builds skip debuginfo for external crates and optimize only the
 # hot crypto, chunking, and checksum dependencies, including AWS-LC's C code.
