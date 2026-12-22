@@ -7,6 +7,7 @@ mod cli_git_status_log;
 mod cli_git_verify;
 mod cli_integrate;
 mod cli_resolve;
+mod cli_tag;
 #[allow(dead_code)]
 #[path = "../common/mod.rs"]
 mod common;
