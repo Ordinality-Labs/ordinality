@@ -66,11 +66,31 @@ G1 remains closed and no external tenant data is in scope.
   timestamp, revocation mechanism, or completeness proof.
 - The default composite profile is not represented as CNSA 2.0 compliant, and
   no FIPS-validated build or cryptographic certification is offered.
-- macOS is not a supported platform for the local CLI in this preview. Linux
-  and Windows-specific behavior is implemented, but this remains preview
-  software.
+- macOS is not a supported platform for native local CLI builds in this
+  preview. Linux and Windows-specific behavior is implemented, and macOS
+  evaluators can run the Linux CLI inside the evaluation container below, but
+  this remains preview software.
 - No binaries, release tags, packages, Marketplace listings, or production
   migration path are published as part of this source snapshot.
+
+## Evaluate in a container
+
+If you want to evaluate `ord` and `pqvcs-sign` on macOS, Linux, or Windows
+without installing Rust 1.100.1 or MSVC Build Tools locally, build and run the
+Linux evaluation container from the repository root. Native macOS CLI builds
+remain unsupported; macOS evaluation runs inside this Linux container.
+
+```console
+docker build -t ordinality-eval .
+docker run --rm ordinality-eval ord version --json
+docker run --rm -it ordinality-eval
+```
+
+The container builds `pqvcs-cli` and `pqvcs-sign` with the pinned Rust 1.100.1
+toolchain and includes `ord`, `ordinality`, `pqvcs-sign`, `git`, `bash`, and
+`python3` ready for the disposable-repository quickstart. VS Code Dev
+Containers and GitHub Codespaces users can also open the repository directly
+using `.devcontainer/devcontainer.json`.
 
 ## Build from source
 
@@ -79,10 +99,13 @@ Prerequisites:
 - A Rust toolchain managed by [rustup](https://rustup.rs/). The repository
   pins Rust 1.100.1 in `rust-toolchain.toml` and rustup uses that pin.
 - Git 2.34 or newer for Git colocation.
+- Python 3 (`python3`) for the Linux quickstart JSON parsing and validation
+  checks.
 - On Linux, Bash for the validation scripts.
 - On native Windows, Visual Studio 2022 Build Tools with the **Desktop
   development with C++** workload, including the MSVC x64 compiler and linker,
-  plus PowerShell 7 (`pwsh`) for `scripts/check.ps1`.
+  plus PowerShell 7 (`pwsh`) for `scripts/install-ord.ps1` and
+  `scripts/check.ps1`.
 - `cargo-deny` for the complete validation script. `cargo-nextest` is used
   when installed; the scripts fall back to `cargo test` when it is absent.
 
@@ -103,20 +126,29 @@ target\release\pqvcs-sign.exe   # Windows
 ```
 
 `ord` is a short name that may already be used by unrelated software. Invoke
-the freshly built binary by path, or use the collision-aware installer on a
-POSIX system. The installer never overwrites or shadows an unrelated `ord`; it
-can install only the explicit `ordinality` invocation name:
+the freshly built binary by path, or use the collision-aware installer. The
+installer never overwrites or shadows an unrelated `ord`; it can install only
+the explicit `ordinality` invocation name:
+
+On Linux / POSIX:
 
 ```console
 scripts/install-ord.sh --alias-only
 ordinality version --json
 ```
 
-`scripts/install-ord.sh` is POSIX-only. On native Windows, evaluate or install
-the tools by invoking `target\release\ord.exe` and
-`target\release\pqvcs-sign.exe` directly, or by copying those executables into
-a directory on your `PATH`. If an unrelated `ord` already resolves first on
-`PATH`, do not replace it; use the exact binary path instead.
+On native Windows (PowerShell 7):
+
+```powershell
+pwsh scripts/install-ord.ps1 -AliasOnly
+ordinality version --json
+```
+
+`scripts/install-ord.ps1` installs into `%LOCALAPPDATA%\Ordinality\bin` by
+default (override with `-Prefix DIR`), supports `-Bin PATH` and `-Upgrade`,
+verifies binary identity through `ord version --json`, and refuses to overwrite
+or shadow an unrelated `ord` on `PATH`. If `%LOCALAPPDATA%\Ordinality\bin` is
+not yet on your `PATH`, add it or invoke the installed binary by its full path.
 
 Run the complete local validation suite on Linux with:
 
@@ -187,7 +219,7 @@ git commit -q -m "git-side edit"
 
 # Sign and verify a release-like file with a disposable key.
 printf 'release bytes\n' > artifact.txt
-KEY_ID="$("$PQSIGN" keygen --out preview-key --json | jq -r '.data.key_id')"
+KEY_ID="$("$PQSIGN" keygen --out preview-key --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["key_id"])')"
 "$PQSIGN" sign --key-file preview-key --tag v0.0-preview artifact.txt
 "$PQSIGN" verify artifact.txt --key "$KEY_ID" --tag v0.0-preview
 
@@ -252,9 +284,8 @@ Remove-Item Env:PQVCS_KEY_DIR
 
 For installation-independent evaluation, prefer invoking binaries by their
 full build paths as shown. If another `ord` exists on `PATH`, do not replace
-it; use `ordinality` or the exact binary path. On native Windows, copying the
-executables into a `PATH` directory is the simple install path; the POSIX
-installer script does not apply.
+it; use `ordinality` (via `scripts/install-ord.sh --alias-only` on POSIX or
+`pwsh scripts/install-ord.ps1 -AliasOnly` on Windows) or the exact binary path.
 
 ## Technical documentation
 
