@@ -112,6 +112,7 @@ pub(crate) fn export_with_config(
             reader: None,
             checker: None,
         },
+        scratch: AttributeScratch::new(repo, cfg),
         idx,
         signer,
         mapping,
@@ -184,6 +185,7 @@ enum Visit {
 
 struct Exporter<'a> {
     objects: Objects<'a>,
+    scratch: AttributeScratch,
     idx: &'a OpIndex,
     signer: &'a Signer,
     mapping: &'a Mapping,
@@ -319,14 +321,15 @@ impl Exporter<'_> {
             .and_then(|parent| parent.sor.as_ref())
             .map(|tree| Attributes::from_tree(self.objects.repo, tree, self.objects.cfg))
             .transpose()?;
-        let mut scratch = AttributeScratch::new(self.objects.repo, self.objects.cfg);
         let mut trees = TreeBuilder {
             objects: &mut self.objects,
             attrs: &attrs,
             parent_attrs: parent_attrs.as_ref(),
-            scratch: &mut scratch,
+            scratch: &mut self.scratch,
             inherited,
             kept: Vec::new(),
+            pending_clean: Vec::new(),
+            pending_trees: Vec::new(),
         };
         let tree = trees.directory(b"", Some(&change.tree), parent, foreign)?;
         let kept = trees.kept;
@@ -552,6 +555,30 @@ struct ParentDir {
     git: GitId,
 }
 
+struct PendingClean {
+    path: Vec<u8>,
+    bytes: Vec<u8>,
+}
+
+enum DeferredEntry {
+    Ready(GitTreeEntry),
+    PendingClean {
+        mode: u64,
+        name: Vec<u8>,
+        clean_index: usize,
+    },
+    PendingDir {
+        name: Vec<u8>,
+        tree_index: usize,
+    },
+}
+
+enum LeafOutcome {
+    Omit,
+    Ready(GitId),
+    PendingClean(usize),
+}
+
 struct TreeBuilder<'a, 'repo> {
     objects: &'a mut Objects<'repo>,
     attrs: &'a Attributes,
@@ -559,6 +586,8 @@ struct TreeBuilder<'a, 'repo> {
     scratch: &'a mut AttributeScratch,
     inherited: &'a [ForeignEntry],
     kept: Vec<ForeignEntry>,
+    pending_clean: Vec<PendingClean>,
+    pending_trees: Vec<Vec<DeferredEntry>>,
 }
 
 enum EnterDir<'f> {
@@ -577,7 +606,8 @@ struct DirFrame<'f> {
     parent_git: BTreeMap<Vec<u8>, GitTreeEntry>,
     foreign: &'f [ForeignEntry],
     foreign_rest: &'f [ForeignEntry],
-    entries: Vec<GitTreeEntry>,
+    entries: Vec<DeferredEntry>,
+    has_pending: bool,
 }
 
 impl TreeBuilder<'_, '_> {
@@ -636,6 +666,7 @@ impl TreeBuilder<'_, '_> {
             foreign,
             foreign_rest: foreign,
             entries: Vec::new(),
+            has_pending: false,
         }))
     }
 
@@ -692,14 +723,23 @@ impl TreeBuilder<'_, '_> {
                         ));
                         break;
                     }
-                    if let Some(id) =
-                        self.leaf(&child_path, entry, frame.parent_sor.get(&entry.name), had)?
-                    {
-                        frame.entries.push(GitTreeEntry {
-                            mode: mode(entry.kind),
-                            name: entry.name.clone(),
-                            id,
-                        });
+                    match self.leaf(&child_path, entry, frame.parent_sor.get(&entry.name), had)? {
+                        LeafOutcome::Omit => {}
+                        LeafOutcome::Ready(id) => {
+                            frame.entries.push(DeferredEntry::Ready(GitTreeEntry {
+                                mode: mode(entry.kind),
+                                name: entry.name.clone(),
+                                id,
+                            }));
+                        }
+                        LeafOutcome::PendingClean(clean_index) => {
+                            frame.has_pending = true;
+                            frame.entries.push(DeferredEntry::PendingClean {
+                                mode: mode(entry.kind),
+                                name: entry.name.clone(),
+                                clean_index,
+                            });
+                        }
                     }
                 }
                 if next_child.is_none() {
@@ -727,11 +767,11 @@ impl TreeBuilder<'_, '_> {
                                 )?;
                                 self.objects.require_foreign(entry)?;
                                 self.kept.push(entry.clone());
-                                frame.entries.push(GitTreeEntry {
+                                frame.entries.push(DeferredEntry::Ready(GitTreeEntry {
                                     mode: u64::from(entry.mode),
                                     name: name.to_vec(),
                                     id: entry.id.clone(),
-                                });
+                                }));
                             }
                         } else {
                             let child_prefix = join(&child_path, b"");
@@ -776,11 +816,11 @@ impl TreeBuilder<'_, '_> {
                 )? {
                     EnterDir::Reused(id) => {
                         if let Some(parent) = stack.last_mut() {
-                            parent.entries.push(GitTreeEntry {
+                            parent.entries.push(DeferredEntry::Ready(GitTreeEntry {
                                 mode: mode(EntryKind::Directory),
                                 name,
                                 id,
-                            });
+                            }));
                         }
                     }
                     EnterDir::Frame(child) => stack.push(child),
@@ -790,23 +830,105 @@ impl TreeBuilder<'_, '_> {
             let Some(frame) = stack.pop() else {
                 return Err(CliError::GitData("empty export tree stack").into());
             };
+            if frame.has_pending {
+                let tree_index = self.pending_trees.len();
+                self.pending_trees.push(frame.entries);
+                if let Some(parent) = stack.last_mut() {
+                    let name = frame
+                        .parent_name
+                        .ok_or(CliError::GitData("missing directory entry name"))?;
+                    parent.has_pending = true;
+                    parent
+                        .entries
+                        .push(DeferredEntry::PendingDir { name, tree_index });
+                } else {
+                    return self.finish_pending_trees();
+                }
+            } else {
+                let entries: Vec<GitTreeEntry> = frame
+                    .entries
+                    .into_iter()
+                    .map(|entry| match entry {
+                        DeferredEntry::Ready(entry) => Ok(entry),
+                        DeferredEntry::PendingClean { .. } | DeferredEntry::PendingDir { .. } => {
+                            Err(CliError::GitData("unexpected pending entry in ready tree"))
+                        }
+                    })
+                    .collect::<Result<_, _>>()?;
+                let id = self
+                    .objects
+                    .writer
+                    .write(GitObjectType::Tree, &tree_body(&entries)?)?;
+                if let Some(parent) = stack.last_mut() {
+                    let name = frame
+                        .parent_name
+                        .ok_or(CliError::GitData("missing directory entry name"))?;
+                    parent.entries.push(DeferredEntry::Ready(GitTreeEntry {
+                        mode: mode(EntryKind::Directory),
+                        name,
+                        id,
+                    }));
+                } else {
+                    return Ok(id);
+                }
+            }
+        }
+    }
+
+    fn finish_pending_trees(&mut self) -> BuildResult<GitId> {
+        let items: Vec<(&[u8], &[u8])> = self
+            .pending_clean
+            .iter()
+            .map(|item| (item.path.as_slice(), item.bytes.as_slice()))
+            .collect();
+        let cleaned_ids = convert::clean_batch_with_git(
+            self.objects.git,
+            self.scratch,
+            self.attrs,
+            self.objects.cfg.object_format,
+            &items,
+        )?;
+        self.pending_clean.clear();
+        let pending_trees = std::mem::take(&mut self.pending_trees);
+        let mut resolved_trees: Vec<GitId> = Vec::with_capacity(pending_trees.len());
+        for deferred_entries in pending_trees {
+            let mut entries = Vec::with_capacity(deferred_entries.len());
+            for entry in deferred_entries {
+                match entry {
+                    DeferredEntry::Ready(entry) => entries.push(entry),
+                    DeferredEntry::PendingClean {
+                        mode,
+                        name,
+                        clean_index,
+                    } => {
+                        let id = cleaned_ids
+                            .get(clean_index)
+                            .ok_or(CliError::GitData("missing cleaned blob ID"))?
+                            .clone();
+                        entries.push(GitTreeEntry { mode, name, id });
+                    }
+                    DeferredEntry::PendingDir { name, tree_index } => {
+                        let id = resolved_trees
+                            .get(tree_index)
+                            .ok_or(CliError::GitData("missing resolved child tree ID"))?
+                            .clone();
+                        entries.push(GitTreeEntry {
+                            mode: mode(EntryKind::Directory),
+                            name,
+                            id,
+                        });
+                    }
+                }
+            }
             let id = self
                 .objects
                 .writer
-                .write(GitObjectType::Tree, &tree_body(&frame.entries)?)?;
-            if let Some(parent) = stack.last_mut() {
-                let name = frame
-                    .parent_name
-                    .ok_or(CliError::GitData("missing directory entry name"))?;
-                parent.entries.push(GitTreeEntry {
-                    mode: mode(EntryKind::Directory),
-                    name,
-                    id,
-                });
-            } else {
-                return Ok(id);
-            }
+                .write(GitObjectType::Tree, &tree_body(&entries)?)?;
+            resolved_trees.push(id);
         }
+        resolved_trees
+            .pop()
+            .ok_or_else(|| CliError::GitData("missing root resolved tree ID").into())
     }
 
     fn reuse_parent_blob(
@@ -835,7 +957,7 @@ impl TreeBuilder<'_, '_> {
         entry: &TreeEntry,
         parent_sor: Option<&TreeEntry>,
         parent: Option<&GitTreeEntry>,
-    ) -> BuildResult<Option<GitId>> {
+    ) -> BuildResult<LeafOutcome> {
         let store = self.objects.repo.store();
         let body = match entry.kind {
             EntryKind::File | EntryKind::Executable => {
@@ -843,16 +965,18 @@ impl TreeBuilder<'_, '_> {
                 if let (Some(prev), Some(had), Some(parent_attrs)) =
                     (parent_sor, parent, self.parent_attrs)
                 {
+                    let attrs_match = if attrs.filter.is_some() {
+                        parent_attrs.tree_files() == self.attrs.tree_files()
+                    } else {
+                        parent_attrs.tree_files() == self.attrs.tree_files()
+                            || parent_attrs.for_path(path)? == attrs
+                    };
                     if (prev.kind, &prev.target) == (entry.kind, &entry.target)
                         && had.mode == mode(entry.kind)
-                        && !attrs.filter
-                        && !attrs.ident
-                        && !attrs.encoding
-                        && (parent_attrs.tree_files() == self.attrs.tree_files()
-                            || parent_attrs.for_path(path)? == attrs)
+                        && attrs_match
                         && self.objects.exists(&had.id, GitObjectType::Blob)?
                     {
-                        return Ok(Some(had.id.clone()));
+                        return Ok(LeafOutcome::Ready(had.id.clone()));
                     }
                 }
                 let bytes = read_blob_source(store, &entry.target)?;
@@ -868,31 +992,28 @@ impl TreeBuilder<'_, '_> {
                 match convert::clean(&attrs, self.objects.cfg, &bytes, parent_blob.as_deref())? {
                     Cleaned::Bytes(bytes) => bytes,
                     Cleaned::AskGit => {
-                        let id = convert::clean_with_git(
-                            self.objects.git,
-                            self.scratch,
-                            self.attrs,
-                            self.objects.cfg.object_format,
-                            path,
-                            &bytes,
-                        )?;
-                        return Ok(Some(id));
+                        let clean_index = self.pending_clean.len();
+                        self.pending_clean.push(PendingClean {
+                            path: path.to_vec(),
+                            bytes,
+                        });
+                        return Ok(LeafOutcome::PendingClean(clean_index));
                     }
                 }
             }
             EntryKind::Symlink => {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_sor, parent)? {
-                    return Ok(Some(id));
+                    return Ok(LeafOutcome::Ready(id));
                 }
                 read_blob_source(store, &entry.target)?
             }
             EntryKind::Conflict => {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_sor, parent)? {
-                    return Ok(Some(id));
+                    return Ok(LeafOutcome::Ready(id));
                 }
                 let conflict = load::<Conflict>(self.objects.repo, &entry.target)?;
                 let Some(bytes) = conflict::render(store, &conflict)? else {
-                    return Ok(None);
+                    return Ok(LeafOutcome::Omit);
                 };
                 bytes
             }
@@ -903,11 +1024,13 @@ impl TreeBuilder<'_, '_> {
                         CliError::GitData("submodule object format does not match Git").into(),
                     );
                 }
-                return Ok(Some(link.id));
+                return Ok(LeafOutcome::Ready(link.id));
             }
             EntryKind::Directory => return Err(CliError::GitData("expected a tree leaf").into()),
         };
-        Ok(Some(self.objects.writer.write(GitObjectType::Blob, &body)?))
+        Ok(LeafOutcome::Ready(
+            self.objects.writer.write(GitObjectType::Blob, &body)?,
+        ))
     }
 }
 
@@ -1128,6 +1251,7 @@ pub(crate) fn rehydrate_commits(
         reader: None,
         checker: None,
     };
+    let mut scratch = AttributeScratch::new(repo, cfg);
     for record_id in commit_records {
         let record: GitCommitRecord = load(repo, record_id)?;
         if objects.read(&record.id, GitObjectType::Commit)?.is_some() {
@@ -1169,7 +1293,6 @@ pub(crate) fn rehydrate_commits(
             Err(err) => return Err(err),
         };
         let attrs = Attributes::from_tree(repo, &change.tree, cfg)?;
-        let mut scratch = AttributeScratch::new(repo, cfg);
         let built = {
             let mut trees = TreeBuilder {
                 objects: &mut objects,
@@ -1178,6 +1301,8 @@ pub(crate) fn rehydrate_commits(
                 scratch: &mut scratch,
                 inherited: &[],
                 kept: Vec::new(),
+                pending_clean: Vec::new(),
+                pending_trees: Vec::new(),
             };
             trees.directory(b"", Some(&change.tree), None, record.foreign_entries())
         };
@@ -1924,6 +2049,8 @@ mod tests {
                 scratch: &mut scratch_attr,
                 inherited: &[],
                 kept: Vec::new(),
+                pending_clean: Vec::new(),
+                pending_trees: Vec::new(),
             };
             let direct_err = builder
                 .directory(b"", Some(&subtree), None, &[])
@@ -1988,6 +2115,8 @@ mod tests {
                 scratch: &mut scratch_attr,
                 inherited: &[],
                 kept: Vec::new(),
+                pending_clean: Vec::new(),
+                pending_trees: Vec::new(),
             };
             let direct_err = builder
                 .directory(b"", Some(&subtree), None, &[])
@@ -2338,6 +2467,162 @@ mod tests {
                 &scratch.git,
                 &get(&entries2, b"d.bin").id
             ));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn export_reuses_unchanged_filtered_parent_blobs_and_batches_clean() {
+            let mut scratch = Scratch::new();
+            let root = scratch.fixture.repo.root().to_owned();
+            fs::create_dir(root.join("tools")).unwrap();
+            fs::write(root.join("tools/upper.sh"), b"tr a-z A-Z\n").unwrap();
+            scratch.git(&["config", "filter.upper.clean", "sh tools/upper.sh"]);
+            scratch.git(&["config", "filter.upper.required", "true"]);
+
+            let log_path = scratch.fixture.repo.dir().join("export-git.log");
+            let wrapper_dir = scratch.fixture.repo.dir().join("wrapper-bin");
+            fs::create_dir(&wrapper_dir).unwrap();
+            let real_git_path = crate::git::binary::find_on_path().unwrap();
+            let wrapper = crate::git::binary::test_support::fake_git(
+                &wrapper_dir,
+                "git",
+                &format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+                    crate::git::binary::test_support::shell_quote(&log_path),
+                    crate::git::binary::test_support::shell_quote(&real_git_path),
+                ),
+                "",
+            );
+            scratch._env.set("ORD_GIT", &wrapper);
+            scratch.git = Git::find(&root).unwrap();
+
+            let utf16le: Vec<u8> = "hi\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let rules = b"*.id ident\n*.enc working-tree-encoding=UTF-16LE\n*.up filter=upper\n";
+            let repo = &scratch.fixture.repo;
+
+            // Commit 1: 11 ident files + 1 encoded + 1 filtered file -> 1 batched hash-object --stdin-paths call.
+            let mut entries_v1 = vec![
+                entry(b".gitattributes", EntryKind::File, blob(repo, rules)),
+                entry(b"doc.enc", EntryKind::File, blob(repo, &utf16le)),
+                entry(b"doc.up", EntryKind::File, blob(repo, b"hello\n")),
+            ];
+            let mut ident_blobs = Vec::new();
+            for i in 0..11 {
+                let b = blob(
+                    repo,
+                    format!("file {i} $Id: 0000000000000000000000000000000000000000 $\n")
+                        .as_bytes(),
+                );
+                ident_blobs.push(b.clone());
+                entries_v1.push(entry(format!("f_{i:02}.id").as_bytes(), EntryKind::File, b));
+            }
+            let tree1 = tree(repo, entries_v1);
+            let rev1 = scratch.revision(1, &tree1, &[]);
+            let view1 = scratch.save(&rev1, &[(b"main", &rev1)]);
+            let report1 = scratch.plan();
+            assert!(report1.warnings.is_empty());
+            scratch.remember_export(&view1, &report1);
+
+            let rec1 = scratch.record_of(&report1.commits[0]);
+            let git_entries1 =
+                scratch.tree_of(&parse_commit_body(FORMAT, &rec1.body).unwrap().tree);
+            assert_eq!(
+                scratch.raw("blob", &get(&git_entries1, b"doc.enc").id),
+                b"hi\n"
+            );
+            assert_eq!(
+                scratch.raw("blob", &get(&git_entries1, b"doc.up").id),
+                b"HELLO\n"
+            );
+            assert_eq!(
+                scratch.raw("blob", &get(&git_entries1, b"f_00.id").id),
+                b"file 0 $Id$\n"
+            );
+
+            let log1 = fs::read_to_string(&log_path).unwrap();
+            let batch_clean_1 = log1
+                .lines()
+                .filter(|line| line.contains("hash-object -w --stdin-paths"))
+                .count();
+            let single_clean_1 = log1
+                .lines()
+                .filter(|line| line.contains("hash-object -w --stdin "))
+                .count();
+            let scratch_config_1 = log1
+                .lines()
+                .filter(|line| line.contains("config -z --list") && !line.contains("--show-origin"))
+                .count();
+            assert_eq!(
+                batch_clean_1, 1,
+                "expected 1 batched hash-object call\n{log1}"
+            );
+            assert_eq!(
+                single_clean_1, 0,
+                "expected 0 single hash-object calls\n{log1}"
+            );
+            assert_eq!(
+                scratch_config_1, 0,
+                "expected 0 AttributeScratch config -z --list calls\n{log1}"
+            );
+
+            // Commit 2: edit 1 of the 11 ident files; 10 ident + doc.enc + doc.up are unchanged.
+            fs::write(&log_path, b"").unwrap();
+            let repo = &scratch.fixture.repo;
+            let mut entries_v2 = vec![
+                entry(b".gitattributes", EntryKind::File, blob(repo, rules)),
+                entry(b"doc.enc", EntryKind::File, blob(repo, &utf16le)),
+                entry(b"doc.up", EntryKind::File, blob(repo, b"hello\n")),
+            ];
+            for (i, orig_blob) in ident_blobs.iter().enumerate() {
+                let b = if i == 0 {
+                    blob(
+                        repo,
+                        b"edited 0 $Id: 1111111111111111111111111111111111111111 $\n",
+                    )
+                } else {
+                    orig_blob.clone()
+                };
+                entries_v2.push(entry(format!("f_{i:02}.id").as_bytes(), EntryKind::File, b));
+            }
+            let tree2 = tree(repo, entries_v2);
+            let rev2 = scratch.revision(2, &tree2, std::slice::from_ref(&rev1));
+            scratch.save(&rev2, &[(b"main", &rev2)]);
+            let report2 = scratch.plan();
+            assert!(report2.warnings.is_empty());
+
+            let rec2 = scratch.record_of(&report2.commits[0]);
+            let git_entries2 =
+                scratch.tree_of(&parse_commit_body(FORMAT, &rec2.body).unwrap().tree);
+            assert_eq!(
+                scratch.raw("blob", &get(&git_entries2, b"f_00.id").id),
+                b"edited 0 $Id$\n"
+            );
+            // All 10 unchanged ident siblings, doc.enc, and doc.up reused their parent blobs.
+            for i in 1..11 {
+                let name = format!("f_{i:02}.id");
+                assert_eq!(
+                    get(&git_entries2, name.as_bytes()).id,
+                    get(&git_entries1, name.as_bytes()).id
+                );
+            }
+            assert_eq!(
+                get(&git_entries2, b"doc.enc").id,
+                get(&git_entries1, b"doc.enc").id
+            );
+            assert_eq!(
+                get(&git_entries2, b"doc.up").id,
+                get(&git_entries1, b"doc.up").id
+            );
+
+            let log2 = fs::read_to_string(&log_path).unwrap();
+            let hash_object_calls_2 = log2
+                .lines()
+                .filter(|line| line.contains("hash-object"))
+                .count();
+            assert_eq!(
+                hash_object_calls_2, 1,
+                "expected exactly 1 hash-object call for 1-file edit\n{log2}"
+            );
         }
     }
 }

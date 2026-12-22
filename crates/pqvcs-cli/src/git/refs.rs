@@ -1277,6 +1277,7 @@ mod tests {
             sparse_checkout: false,
             worktree: None,
             bare: false,
+            filters: std::collections::BTreeMap::new(),
         }
     }
 

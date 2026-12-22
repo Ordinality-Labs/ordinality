@@ -84,9 +84,9 @@ impl AttrKind {
             text,
             eol: None,
             crlf: None,
-            filter: false,
+            filter: None,
             ident: false,
-            encoding: false,
+            encoding: None,
         };
         match self {
             Self::None => plain(Text::Unspecified),
@@ -136,11 +136,11 @@ impl AttrKind {
             },
             Self::Binary => plain(Text::Unset),
             Self::Filter => PathAttrs {
-                filter: true,
+                filter: Some(b"test".to_vec()),
                 ..plain(Text::Unspecified)
             },
             Self::FilterAuto => PathAttrs {
-                filter: true,
+                filter: Some(b"test".to_vec()),
                 ..plain(Text::Auto)
             },
             Self::Ident => PathAttrs {
@@ -148,7 +148,7 @@ impl AttrKind {
                 ..plain(Text::Unspecified)
             },
             Self::Encoding => PathAttrs {
-                encoding: true,
+                encoding: Some(b"UTF-16".to_vec()),
                 ..plain(Text::Unspecified)
             },
         }
@@ -400,6 +400,7 @@ fn conversion_config(autocrlf: AutoCrlfSpec, eol: EolSpec) -> GitConfig {
         sparse_checkout: false,
         worktree: None,
         bare: false,
+        filters: std::collections::BTreeMap::new(),
     }
 }
 

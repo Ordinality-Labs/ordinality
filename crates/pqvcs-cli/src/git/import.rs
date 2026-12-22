@@ -498,7 +498,7 @@ struct Conversion<'a> {
     budget_cache: &'a mut TreeBudgetCache,
     /// The first parent's foreign entries, carried into reused directories.
     inherited: &'a [ForeignEntry],
-    scratch: AttributeScratch,
+    scratch: &'a mut AttributeScratch,
     foreign: Vec<ForeignEntry>,
     warnings: Vec<String>,
 }
@@ -538,17 +538,21 @@ impl Conversion<'_> {
         path: &[u8],
         entry: &super::objects::GitTreeEntry,
     ) -> Result<ObjectId, CliError> {
-        let blob = object(self.reader, &entry.id, GitObjectType::Blob)?;
         let attrs = self.attrs.for_path(path)?;
-        let bytes = match convert::smudge(&attrs, self.cfg, &blob)? {
-            Smudged::Bytes(bytes) => bytes,
-            Smudged::AskGit => convert::smudge_with_attributes(
-                self.git,
-                &mut self.scratch,
-                self.attrs,
-                path,
-                &entry.id,
-            )?,
+        let bytes = if convert::asks_git(&attrs) {
+            convert::smudge_with_attributes(self.git, self.scratch, self.attrs, path, &entry.id)?
+        } else {
+            let blob = object(self.reader, &entry.id, GitObjectType::Blob)?;
+            match convert::smudge(&attrs, self.cfg, &blob)? {
+                Smudged::Bytes(bytes) => bytes,
+                Smudged::AskGit => convert::smudge_with_attributes(
+                    self.git,
+                    self.scratch,
+                    self.attrs,
+                    path,
+                    &entry.id,
+                )?,
+            }
         };
         Ok(store_file(
             self.repo.store(),
@@ -910,6 +914,7 @@ fn checkout_tree_for_move(
     checkout: CheckoutMove<'_>,
     probe_cache: &mut ProbeCache,
     budget_cache: &mut TreeBudgetCache,
+    scratch: &mut AttributeScratch,
 ) -> Result<ObjectId, CliError> {
     let old_git_tree = match checkout.old_commit {
         None => None,
@@ -947,7 +952,7 @@ fn checkout_tree_for_move(
         reader,
         budget_cache,
         inherited: &[],
-        scratch: AttributeScratch::new(repo, cfg),
+        scratch,
         foreign: Vec::new(),
         warnings: Vec::new(),
     };
@@ -1661,6 +1666,7 @@ fn prepare_import(
     let empty_tree = store(repo, &Tree::empty())?;
     let mut probe_cache: ProbeCache = HashMap::new();
     let mut budget_cache: TreeBudgetCache = HashMap::new();
+    let mut scratch = AttributeScratch::new(repo, cfg);
     let mut imported: HashMap<GitId, ObjectId> = HashMap::new();
     let mut imported_foreign: HashMap<GitId, Vec<ForeignEntry>> = HashMap::new();
     let mut latest = latest_revisions(repo, idx)?;
@@ -1762,7 +1768,7 @@ fn prepare_import(
             reader: &mut reader,
             budget_cache: &mut budget_cache,
             inherited: &inherited,
-            scratch: AttributeScratch::new(repo, cfg),
+            scratch: &mut scratch,
             foreign: Vec::new(),
             warnings: Vec::new(),
         };
@@ -1866,6 +1872,7 @@ fn prepare_import(
                 },
                 &mut probe_cache,
                 &mut budget_cache,
+                &mut scratch,
             )?;
             let revision = store(
                 repo,
@@ -3523,6 +3530,7 @@ mod tests {
         let c3 = commit_empty(&f, "c3");
         let c3_id = GitId::new(cfg.object_format, &hex::decode(&c3).unwrap()).unwrap();
         let mut budget_cache = TreeBudgetCache::new();
+        let mut scratch = AttributeScratch::new(&f.repo, &cfg);
         let wc_tree = checkout_tree_for_move(
             &f.repo,
             &git_bin,
@@ -3537,6 +3545,7 @@ mod tests {
             },
             &mut cache,
             &mut budget_cache,
+            &mut scratch,
         )
         .unwrap();
         let wc_flat = flat(&f, &wc_tree);
@@ -3895,5 +3904,109 @@ mod tests {
             ));
             fs::remove_file(&shallow_path).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn filtered_import_batches_cat_file_and_skips_config_list() {
+        let (mut f, mut env) = start_repo("batch-import-counts");
+        let root = root(&f);
+        fs::write(root.join(".gitattributes"), b"*.txt ident\n").unwrap();
+        for i in 0..20 {
+            fs::write(
+                root.join(format!("file_{i:02}.txt")),
+                format!("v1 {i} $Id$\n"),
+            )
+            .unwrap();
+        }
+        git(&root, &["add", "-A"]);
+        commit_empty(&f, "c1: 20 ident files");
+
+        // Second commit keeps the exact same .gitattributes and edits 2 files.
+        fs::write(root.join("file_00.txt"), b"v2 0 $Id$\n").unwrap();
+        fs::write(root.join("file_01.txt"), b"v2 1 $Id$\n").unwrap();
+        git(&root, &["add", "-A"]);
+        commit_empty(&f, "c2: same gitattributes");
+
+        // Third commit changes .gitattributes and edits 1 file.
+        fs::write(root.join(".gitattributes"), b"*.txt ident\n*.extra ident\n").unwrap();
+        fs::write(root.join("file_02.txt"), b"v3 2 $Id$\n").unwrap();
+        git(&root, &["add", "-A"]);
+        commit_empty(&f, "c3: changed gitattributes");
+
+        super::super::colocate::colocate(&f.repo).unwrap();
+
+        let log_path = f.repo.dir().join("git-invocations.log");
+        let wrapper_dir = f.repo.dir().join("wrapper-bin");
+        fs::create_dir(&wrapper_dir).unwrap();
+        let real_git_path = crate::git::binary::find_on_path().unwrap();
+        let wrapper = crate::git::binary::test_support::fake_git(
+            &wrapper_dir,
+            "git",
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+                crate::git::binary::test_support::shell_quote(&log_path),
+                crate::git::binary::test_support::shell_quote(&real_git_path),
+            ),
+            "",
+        );
+        env.set("ORD_GIT", &wrapper);
+
+        import_now(&mut f);
+
+        // Verify all 20 ident files in HEAD were smudged accurately.
+        let sync = latest_sync(&f);
+        let head_record: GitCommitRecord = object(&f, sync.commits.last().unwrap());
+        let head_change = change(&f, &head_record.revision);
+        let head_flat = flat(&f, &head_change.tree);
+        for i in 0..20 {
+            let name = format!("file_{i:02}.txt");
+            let blob_hex = text(&git(&root, &["rev-parse", &format!("HEAD:{name}")]));
+            let content =
+                pqvcs_kernel::chunk::read_file(f.repo.store(), &head_flat[name.as_bytes()].target)
+                    .unwrap();
+            let prefix = match i {
+                0 => "v2 0",
+                1 => "v2 1",
+                2 => "v3 2",
+                _ => &format!("v1 {i}"),
+            };
+            assert_eq!(
+                content,
+                format!("{prefix} $Id: {blob_hex} $\n").into_bytes()
+            );
+        }
+
+        let log = fs::read_to_string(&log_path).unwrap();
+        let batch_filters_count = log
+            .lines()
+            .filter(|line| line.contains("cat-file --batch --filters"))
+            .count();
+        let single_filters_count = log
+            .lines()
+            .filter(|line| line.contains("cat-file --filters"))
+            .count();
+        let scratch_config_list_count = log
+            .lines()
+            .filter(|line| line.contains("config -z --list") && !line.contains("--show-origin"))
+            .count();
+
+        // At most 1 batch reader per distinct .gitattributes state (2 states across 3 commits).
+        assert!(
+            batch_filters_count <= 2,
+            "expected <= 2 cat-file --batch --filters spawns, got {batch_filters_count}\nlog:\n{log}"
+        );
+        assert!(
+            batch_filters_count >= 1,
+            "expected at least 1 cat-file --batch --filters spawn\nlog:\n{log}"
+        );
+        assert_eq!(
+            single_filters_count, 0,
+            "expected 0 per-file cat-file --filters spawns\nlog:\n{log}"
+        );
+        assert_eq!(
+            scratch_config_list_count, 0,
+            "expected 0 AttributeScratch config -z --list spawns\nlog:\n{log}"
+        );
     }
 }

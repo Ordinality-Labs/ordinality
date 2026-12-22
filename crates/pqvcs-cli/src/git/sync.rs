@@ -1008,15 +1008,20 @@ impl RescueTreeImporter<'_> {
                     target,
                 }
             } else if matches!(kind, 0o100000 | 0o120000) {
-                let blob = self.object(&entry.id, GitObjectType::Blob)?;
                 let (kind, target) = if kind == 0o120000 {
+                    let blob = self.object(&entry.id, GitObjectType::Blob)?;
                     (EntryKind::Symlink, store_blob(self.repo.store(), &blob)?)
                 } else {
                     let attrs = self.attrs.for_path(&path)?;
-                    let bytes = match convert::smudge(&attrs, self.cfg, &blob)? {
-                        Smudged::Bytes(bytes) => bytes,
-                        Smudged::AskGit => {
-                            convert::smudge_with_git(self.git, git_path(&path)?, &entry.id)?
+                    let bytes = if convert::asks_git(&attrs) {
+                        convert::smudge_with_git(self.git, git_path(&path)?, &entry.id)?
+                    } else {
+                        let blob = self.object(&entry.id, GitObjectType::Blob)?;
+                        match convert::smudge(&attrs, self.cfg, &blob)? {
+                            Smudged::Bytes(bytes) => bytes,
+                            Smudged::AskGit => {
+                                convert::smudge_with_git(self.git, git_path(&path)?, &entry.id)?
+                            }
                         }
                     };
                     let kind = if entry.mode == 0o100755 {
