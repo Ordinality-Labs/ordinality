@@ -259,7 +259,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn init_git_does_not_spawn_duplicate_rev_parse_or_config_list() {
-        let sor = Sor::new("git-init-spawn-budget");
+        let sor = OrdHarness::new("git-init-spawn-budget");
         init_git(&sor, "false");
         fs::write(sor.work().join("a.txt"), b"hello\n").unwrap();
         assert!(git(&sor, ["add", "a.txt"]).status.success());
@@ -309,7 +309,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn clean_reftable_status_spawns_at_most_two_git_processes() {
-        let sor = Sor::new("git-reftable-status-spawn-budget");
+        let sor = OrdHarness::new("git-reftable-status-spawn-budget");
         let init_reftable = git(&sor, ["init", "-q", "--ref-format=reftable"]);
         if !init_reftable.status.success() {
             // Git older than 2.45 does not support reftable; skip cleanly.
