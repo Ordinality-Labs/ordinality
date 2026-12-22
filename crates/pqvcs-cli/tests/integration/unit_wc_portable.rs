@@ -168,32 +168,28 @@ fn clash_examples() {
 fn warning_examples() {
     let root = Path::new("/r");
     let long = format!("{}/{}", "d".repeat(130), "f".repeat(130));
-    let paths: Vec<Vec<u8>> = [
-        "README",
-        "readme",
-        "src/nul.txt",
-        "Docs/a",
-        "docs/b",
-        "ok/file",
-        long.as_str(),
-    ]
-    .iter()
-    .map(|p| p.as_bytes().to_vec())
-    .collect();
+    let paths: Vec<&[u8]> = vec![
+        b"README",
+        b"readme",
+        b"src/nul.txt",
+        b"Docs/a",
+        b"docs/b",
+        b"ok/file",
+        long.as_bytes(),
+    ];
     let got = portability_warnings(root, &paths);
-    let want: Vec<(Vec<u8>, Problem)> = vec![
-        (b"readme".to_vec(), Problem::CaseClash),
-        (b"src/nul.txt".to_vec(), Problem::ReservedName),
-        (b"docs/b".to_vec(), Problem::CaseClash),
-        (long.as_bytes().to_vec(), Problem::PathTooLong),
+    let want: Vec<(&[u8], Problem)> = vec![
+        (b"readme", Problem::CaseClash),
+        (b"src/nul.txt", Problem::ReservedName),
+        (b"docs/b", Problem::CaseClash),
+        (long.as_bytes(), Problem::PathTooLong),
     ];
     assert_eq!(got, want);
     // `/r` is two units and the join separator is one, so a 257-unit
     // tree path fills the joined path exactly to the 260-unit limit.
-    let at_limit = vec!["a".repeat(100) + "/" + &"b".repeat(156)];
-    let at_limit: Vec<Vec<u8>> = at_limit.into_iter().map(String::into_bytes).collect();
-    assert_eq!(at_limit.first().map(Vec::len), Some(257));
-    assert!(portability_warnings(root, &at_limit).is_empty());
+    let at_limit = "a".repeat(100) + "/" + &"b".repeat(156);
+    assert_eq!(at_limit.len(), 257);
+    assert!(portability_warnings(root, &[at_limit.as_bytes()]).is_empty());
 }
 
 #[test]
@@ -201,11 +197,11 @@ fn path_length_includes_the_repository_root() {
     // The root is 201 units. Joining adds one separator unit, so tree
     // paths of 58 and 59 units land exactly at and just over the limit.
     let root = PathBuf::from(format!("/{}", "r".repeat(200)));
-    let at = vec!["a".repeat(58).into_bytes()];
-    assert!(portability_warnings(&root, &at).is_empty());
-    let over = vec!["a".repeat(59).into_bytes()];
-    let got = portability_warnings(&root, &over);
-    assert_eq!(got, vec![(over[0].clone(), Problem::PathTooLong)]);
+    let at = "a".repeat(58);
+    assert!(portability_warnings(&root, &[at.as_bytes()]).is_empty());
+    let over = "a".repeat(59);
+    let got = portability_warnings(&root, &[over.as_bytes()]);
+    assert_eq!(got, vec![(over.as_bytes(), Problem::PathTooLong)]);
 }
 
 #[test]
@@ -217,14 +213,13 @@ fn path_length_counts_utf16_units_exactly() {
     // the verdict.
     let root = Path::new("/r");
     let bmp = format!("{}/{}/x", "é".repeat(127), "é".repeat(127));
-    assert!(portability_warnings(root, &[bmp.into_bytes()]).is_empty());
+    assert!(portability_warnings(root, &[bmp.as_bytes()]).is_empty());
     let astral = format!("{}/{}/xxx", "\u{1F600}".repeat(63), "\u{1F600}".repeat(63));
-    assert!(portability_warnings(root, &[astral.into_bytes()]).is_empty());
+    assert!(portability_warnings(root, &[astral.as_bytes()]).is_empty());
     let over = format!("{}/{}/xxxx", "\u{1F600}".repeat(63), "\u{1F600}".repeat(63));
-    let over_bytes = over.into_bytes();
     assert_eq!(
-        portability_warnings(root, std::slice::from_ref(&over_bytes)),
-        vec![(over_bytes, Problem::PathTooLong)]
+        portability_warnings(root, &[over.as_bytes()]),
+        vec![(over.as_bytes(), Problem::PathTooLong)]
     );
 }
 
@@ -240,9 +235,123 @@ fn non_utf8_root_bytes_are_not_collapsed() {
     root_bytes.extend_from_slice("r".repeat(198).as_bytes());
     root_bytes.extend_from_slice(b"\xe2\x82");
     let root = Path::new(OsStr::from_bytes(&root_bytes));
-    let at = vec!["a".repeat(58).into_bytes()];
-    assert!(portability_warnings(root, &at).is_empty());
-    let over = vec!["a".repeat(59).into_bytes()];
-    let got = portability_warnings(root, &over);
-    assert_eq!(got, vec![(over[0].clone(), Problem::PathTooLong)]);
+    let at = "a".repeat(58);
+    assert!(portability_warnings(root, &[at.as_bytes()]).is_empty());
+    let over = "a".repeat(59);
+    let got = portability_warnings(root, &[over.as_bytes()]);
+    assert_eq!(got, vec![(over.as_bytes(), Problem::PathTooLong)]);
+}
+
+#[test]
+fn reserved_name_ascii_case_variants() {
+    for reserved in [
+        "con",
+        "Con",
+        "CON",
+        "prn",
+        "PrN.log",
+        "aux",
+        "AuX.tar.gz",
+        "nul",
+        "NuL.txt",
+        "com0",
+        "CoM9.bin",
+        "com\u{b9}",
+        "cOm\u{b2}.txt",
+        "COM\u{b3}",
+        "lpt0",
+        "LpT5",
+        "lpt\u{b9}",
+        "Lpt\u{b2}.doc",
+        "LPT\u{b3}",
+    ] {
+        assert_eq!(problem(reserved), Some(Problem::ReservedName), "{reserved}");
+    }
+    for fine in [
+        "com",
+        "lpt",
+        "com10",
+        "lpt10",
+        "coma",
+        "lpt_",
+        "com\u{b9}1",
+        "éé",
+        "éa",
+        "nul_",
+        "acon",
+        "",
+    ] {
+        assert_eq!(problem(fine), None, "{fine}");
+    }
+}
+
+#[test]
+fn path_length_handles_trailing_separators_empty_root_and_edge_paths() {
+    // Root `/` already ends in a separator, so joining adds no extra unit:
+    // 1 + 259 = 260 (ok), 1 + 260 = 261 (too long).
+    let slash = Path::new("/");
+    let at_259 = format!("{}/{}", "a".repeat(129), "b".repeat(129));
+    let at_260 = format!("{}/{}", "a".repeat(130), "b".repeat(129));
+    assert!(portability_warnings(slash, &[at_259.as_bytes()]).is_empty());
+    assert_eq!(
+        portability_warnings(slash, &[at_260.as_bytes()]),
+        vec![(at_260.as_bytes(), Problem::PathTooLong)]
+    );
+
+    // Trailing separator on `/r/` should match `/r` (3 base units).
+    let trailing = Path::new("/r/");
+    let at_257 = format!("{}/{}", "a".repeat(100), "b".repeat(156));
+    let at_258 = format!("{}/{}", "a".repeat(100), "b".repeat(157));
+    assert!(portability_warnings(trailing, &[at_257.as_bytes()]).is_empty());
+    assert_eq!(
+        portability_warnings(trailing, &[at_258.as_bytes()]),
+        vec![(at_258.as_bytes(), Problem::PathTooLong)]
+    );
+
+    // Empty root has 0 base units: 260 ok, 261 too long.
+    let empty_root = Path::new("");
+    let at_261 = format!("{}/{}", "a".repeat(130), "b".repeat(130));
+    assert!(portability_warnings(empty_root, &[at_260.as_bytes()]).is_empty());
+    assert_eq!(
+        portability_warnings(empty_root, &[at_261.as_bytes()]),
+        vec![(at_261.as_bytes(), Problem::PathTooLong)]
+    );
+
+    // Empty path and leading-slash path fall back to `path_too_long`.
+    let long_root = PathBuf::from(format!("/{}", "r".repeat(260)));
+    assert_eq!(
+        portability_warnings(&long_root, &[b""]),
+        vec![(b"".as_slice(), Problem::PathTooLong)]
+    );
+    assert!(portability_warnings(&long_root, &[b"/short"]).is_empty());
+}
+
+#[test]
+fn precedence_across_shared_directories() {
+    let root = PathBuf::from(format!("/{}", "r".repeat(240)));
+    let long_clashing_child = format!("docs/{}", "f".repeat(30));
+    let paths: Vec<&[u8]> = vec![
+        b"Docs/ok",
+        // Parent `docs` loses a case clash, but child `nul` has a
+        // `windows_name_problem` which takes precedence over `CaseClash`.
+        b"docs/nul",
+        // Parent `docs` loses a case clash and total path exceeds 260;
+        // `CaseClash` takes precedence over `PathTooLong`.
+        long_clashing_child.as_bytes(),
+        // Shared bad ancestor `con` (ReservedName) takes precedence over
+        // child `a.` (TrailingDotOrSpace) because components are checked
+        // from root to leaf.
+        b"con/a.",
+        b"con/ok",
+    ];
+    let got = portability_warnings(&root, &paths);
+    assert_eq!(
+        got,
+        vec![
+            (b"docs/nul".as_slice(), Problem::ReservedName),
+            (long_clashing_child.as_bytes(), Problem::CaseClash),
+            (b"con/a.".as_slice(), Problem::ReservedName),
+            (b"con/ok".as_slice(), Problem::ReservedName),
+        ]
+    );
 }
