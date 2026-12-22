@@ -20,7 +20,7 @@ use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout::{self, CheckoutReport};
-use crate::wc::portable::fold_key;
+use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
 use crate::wc::tree::{build_tree, flatten, EmptyDirs};
 
@@ -69,14 +69,9 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     if paths.is_empty() {
         target = source;
     } else {
-        let case_insensitive = repo.config().case_insensitive;
+        let folding = repo.config().name_folding();
         for path in &paths {
-            resolved_paths.push(resolve_restore_path(
-                &current_flat,
-                &source,
-                path,
-                case_insensitive,
-            )?);
+            resolved_paths.push(resolve_restore_path(&current_flat, &source, path, folding)?);
         }
         for path in &resolved_paths {
             replace_path(&mut target, &source, path);
@@ -139,16 +134,16 @@ fn load_flat(repo: &Repo, tree: &ObjectId) -> Result<BTreeMap<Vec<u8>, Entry>, C
 
 /// Resolves a user restore path against `current` and `source`.
 /// Empty paths (representing `.`) are returned unchanged.
-/// On case-sensitive repositories, returns `path` if it exists in `source` or
+/// On volumes without name folding, returns `path` if it exists in `source` or
 /// `current`, and errors with [`CliError::PathNotFound`] otherwise.
-/// On case-insensitive repositories, prefers an exact match in `source` or
-/// `current`; otherwise falls back to an unambiguous case-folded match,
-/// erroring if no path matches or if multiple distinct spellings match.
+/// On volumes that fold case or Unicode normalization, prefers an exact match
+/// in `source` or `current`; otherwise falls back to an unambiguous folded
+/// match, erroring if no path matches or if multiple distinct spellings match.
 fn resolve_restore_path(
     current: &BTreeMap<Vec<u8>, Entry>,
     source: &BTreeMap<Vec<u8>, Entry>,
     path: &[u8],
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Result<Vec<u8>, CliError> {
     if path.is_empty() {
         return Ok(Vec::new());
@@ -156,18 +151,18 @@ fn resolve_restore_path(
     if has_exact_path(source, path) || has_exact_path(current, path) {
         return Ok(path.to_vec());
     }
-    if !case_insensitive {
+    if !folding.any() {
         return Err(CliError::PathNotFound(path.to_vec()));
     }
-    let wanted = component_matchers(current, source, path);
+    let wanted = component_matchers(current, source, path, folding);
     let mut matches = BTreeSet::new();
-    collect_case_matches(source, &wanted, &mut matches);
-    collect_case_matches(current, &wanted, &mut matches);
+    collect_case_matches(source, &wanted, folding, &mut matches);
+    collect_case_matches(current, &wanted, folding, &mut matches);
     match matches.len() {
         0 => Err(CliError::PathNotFound(path.to_vec())),
         1 => {
             let resolved = matches.into_iter().next().unwrap_or_else(|| path.to_vec());
-            if has_ancestor_case_clash(current, source, &resolved) {
+            if has_ancestor_case_clash(current, source, &resolved, folding) {
                 return Err(CliError::Kernel(KernelError::InvalidParams(
                     "ambiguous path differing only in case; pass the exact spelling",
                 )));
@@ -184,6 +179,7 @@ fn has_ancestor_case_clash(
     current: &BTreeMap<Vec<u8>, Entry>,
     source: &BTreeMap<Vec<u8>, Entry>,
     resolved: &[u8],
+    folding: NameFolding,
 ) -> bool {
     if !has_exact_path(source, resolved) {
         return false;
@@ -194,10 +190,10 @@ fn has_ancestor_case_clash(
         wanted.extend(
             ancestor
                 .split(|&b| b == b'/')
-                .map(|c| Component::Folded(fold_key(c))),
+                .map(|c| Component::Folded(folding.key(c))),
         );
         let mut spellings = BTreeSet::new();
-        collect_case_matches(current, &wanted, &mut spellings);
+        collect_case_matches(current, &wanted, folding, &mut spellings);
         if spellings.iter().any(|s| s.as_slice() != ancestor) {
             return true;
         }
@@ -213,36 +209,37 @@ fn has_exact_path(map: &BTreeMap<Vec<u8>, Entry>, path: &[u8]) -> bool {
     map.range(lo..hi).next().is_some()
 }
 
-/// One component of a requested path: matched exactly or case-folded.
+/// One component of a requested path: matched exactly or folded via `NameFolding`.
 enum Component {
     Exact(Vec<u8>),
     Folded(Vec<u8>),
 }
 
 impl Component {
-    fn matches(&self, comp: &[u8]) -> bool {
+    fn matches(&self, comp: &[u8], folding: NameFolding) -> bool {
         match self {
             Self::Exact(exact) => comp == exact.as_slice(),
-            Self::Folded(key) => fold_key(comp) == *key,
+            Self::Folded(key) => folding.key(comp) == *key,
         }
     }
 }
 
 /// Builds the per-component matchers for 'path', resolving ancestors
 /// component by component. A component is pinned to its exact spelling when
-/// one tree holds both that spelling and another case variant of it at the
-/// same level (case-distinct siblings such as 'Docs' and 'docs'), so matching
-/// stays on the branch the request named. Otherwise it is case-folded.
+/// one tree holds both that spelling and another folded variant of it at the
+/// same level (distinct siblings such as 'Docs' and 'docs'), so matching
+/// stays on the branch the request named. Otherwise it is folded.
 fn component_matchers(
     current: &BTreeMap<Vec<u8>, Entry>,
     source: &BTreeMap<Vec<u8>, Entry>,
     path: &[u8],
+    folding: NameFolding,
 ) -> Vec<Component> {
     let mut out: Vec<Component> = Vec::new();
     for comp in path.split(|&b| b == b'/') {
-        let key = fold_key(comp);
-        let pinned = has_sibling_case_variant(current, &out, comp, &key)
-            || has_sibling_case_variant(source, &out, comp, &key);
+        let key = folding.key(comp);
+        let pinned = has_sibling_case_variant(current, &out, comp, &key, folding)
+            || has_sibling_case_variant(source, &out, comp, &key, folding);
         out.push(if pinned {
             Component::Exact(comp.to_vec())
         } else {
@@ -262,14 +259,15 @@ fn has_sibling_case_variant(
     parents: &[Component],
     comp: &[u8],
     key: &[u8],
+    folding: NameFolding,
 ) -> bool {
     let mut seen: BTreeMap<&[u8], (bool, bool)> = BTreeMap::new();
     for path in map.keys() {
-        let Some((prefix, found)) = component_after(path, parents) else {
+        let Some((prefix, found)) = component_after(path, parents, folding) else {
             continue;
         };
         let is_exact = found == comp;
-        if !is_exact && fold_key(found).as_slice() != key {
+        if !is_exact && folding.key(found).as_slice() != key {
             continue;
         }
         let flags = seen.entry(prefix).or_insert((false, false));
@@ -287,13 +285,17 @@ fn has_sibling_case_variant(
 
 /// The exact parent prefix of 'path' matching 'parents' (without a trailing
 /// separator) and the component right after it.
-fn component_after<'a>(path: &'a [u8], parents: &[Component]) -> Option<(&'a [u8], &'a [u8])> {
+fn component_after<'a>(
+    path: &'a [u8],
+    parents: &[Component],
+    folding: NameFolding,
+) -> Option<(&'a [u8], &'a [u8])> {
     let mut start = 0usize;
     for parent in parents {
         let rest = path.get(start..)?;
         let sep = rest.iter().position(|&b| b == b'/')?;
         let end = start.saturating_add(sep);
-        if !parent.matches(path.get(start..end)?) {
+        if !parent.matches(path.get(start..end)?, folding) {
             return None;
         }
         start = end.saturating_add(1);
@@ -307,23 +309,28 @@ fn component_after<'a>(path: &'a [u8], parents: &[Component]) -> Option<(&'a [u8
 fn collect_case_matches(
     map: &BTreeMap<Vec<u8>, Entry>,
     wanted: &[Component],
+    folding: NameFolding,
     out: &mut BTreeSet<Vec<u8>>,
 ) {
     for key in map.keys() {
-        if let Some(prefix) = folded_prefix_spelling(key, wanted) {
+        if let Some(prefix) = folded_prefix_spelling(key, wanted, folding) {
             out.insert(prefix.to_vec());
         }
     }
 }
 
-fn folded_prefix_spelling<'a>(key: &'a [u8], wanted: &[Component]) -> Option<&'a [u8]> {
+fn folded_prefix_spelling<'a>(
+    key: &'a [u8],
+    wanted: &[Component],
+    folding: NameFolding,
+) -> Option<&'a [u8]> {
     let mut start = 0usize;
     for (i, want) in wanted.iter().enumerate() {
         let rest = key.get(start..)?;
         let sep = rest.iter().position(|&b| b == b'/');
         let end = start.saturating_add(sep.unwrap_or(rest.len()));
         let comp = key.get(start..end)?;
-        if !want.matches(comp) {
+        if !want.matches(comp, folding) {
             return None;
         }
         if i.saturating_add(1) == wanted.len() {
@@ -454,32 +461,51 @@ mod tests {
         paths.iter().map(|p| (p.to_vec(), entry(p))).collect()
     }
 
+    use crate::wc::portable::Normalization;
+
+    const EXACT: NameFolding = NameFolding {
+        case: false,
+        normalization: Normalization::None,
+    };
+    const NTFS: NameFolding = NameFolding {
+        case: true,
+        normalization: Normalization::None,
+    };
+    const APFS: NameFolding = NameFolding {
+        case: true,
+        normalization: Normalization::Canonical,
+    };
+    const HFSX: NameFolding = NameFolding {
+        case: false,
+        normalization: Normalization::Hfs,
+    };
+
     #[test]
     fn case_sensitive_keeps_exact_bytes() {
         let current = flat(&[b"Notes.txt", b"Dir/File.txt"]);
         let source = current.clone();
         assert_eq!(
-            resolve_restore_path(&current, &source, b"Notes.txt", false).unwrap(),
+            resolve_restore_path(&current, &source, b"Notes.txt", EXACT).unwrap(),
             b"Notes.txt"
         );
         assert_eq!(
-            resolve_restore_path(&current, &source, b"Dir", false).unwrap(),
+            resolve_restore_path(&current, &source, b"Dir", EXACT).unwrap(),
             b"Dir"
         );
         assert_eq!(
-            resolve_restore_path(&current, &source, b"", false).unwrap(),
+            resolve_restore_path(&current, &source, b"", EXACT).unwrap(),
             b""
         );
         assert!(matches!(
-            resolve_restore_path(&current, &source, b"notes.txt", false),
+            resolve_restore_path(&current, &source, b"notes.txt", EXACT),
             Err(CliError::PathNotFound(ref p)) if p == b"notes.txt"
         ));
         assert!(matches!(
-            resolve_restore_path(&current, &source, b"dir", false),
+            resolve_restore_path(&current, &source, b"dir", EXACT),
             Err(CliError::PathNotFound(ref p)) if p == b"dir"
         ));
         assert!(matches!(
-            resolve_restore_path(&current, &source, b"missing.txt", false),
+            resolve_restore_path(&current, &source, b"missing.txt", EXACT),
             Err(CliError::PathNotFound(ref p)) if p == b"missing.txt"
         ));
     }
@@ -490,27 +516,27 @@ mod tests {
         let current = flat(&[b"Notes.txt", b"Added.txt", b"Dir/Sub/Item.txt"]);
 
         assert_eq!(
-            resolve_restore_path(&current, &source, b"notes.txt", true).unwrap(),
+            resolve_restore_path(&current, &source, b"notes.txt", NTFS).unwrap(),
             b"Notes.txt"
         );
         assert_eq!(
-            resolve_restore_path(&current, &source, b"deleted.txt", true).unwrap(),
+            resolve_restore_path(&current, &source, b"deleted.txt", NTFS).unwrap(),
             b"Deleted.txt"
         );
         assert_eq!(
-            resolve_restore_path(&current, &source, b"added.txt", true).unwrap(),
+            resolve_restore_path(&current, &source, b"added.txt", NTFS).unwrap(),
             b"Added.txt"
         );
         assert_eq!(
-            resolve_restore_path(&current, &source, b"dir/sub", true).unwrap(),
+            resolve_restore_path(&current, &source, b"dir/sub", NTFS).unwrap(),
             b"Dir/Sub"
         );
         assert!(matches!(
-            resolve_restore_path(&current, &source, b"missing.txt", true),
+            resolve_restore_path(&current, &source, b"missing.txt", NTFS),
             Err(CliError::PathNotFound(ref p)) if p == b"missing.txt"
         ));
         assert_eq!(
-            resolve_restore_path(&current, &source, b"", true).unwrap(),
+            resolve_restore_path(&current, &source, b"", NTFS).unwrap(),
             b""
         );
     }
@@ -521,14 +547,14 @@ mod tests {
         let current = flat(&[b"Notes.txt"]);
 
         assert_eq!(
-            resolve_restore_path(&current, &source, b"Notes.txt", true).unwrap(),
+            resolve_restore_path(&current, &source, b"Notes.txt", NTFS).unwrap(),
             b"Notes.txt"
         );
         assert_eq!(
-            resolve_restore_path(&current, &source, b"notes.txt", true).unwrap(),
+            resolve_restore_path(&current, &source, b"notes.txt", NTFS).unwrap(),
             b"notes.txt"
         );
-        let err = resolve_restore_path(&current, &source, b"NOTES.TXT", true).unwrap_err();
+        let err = resolve_restore_path(&current, &source, b"NOTES.TXT", NTFS).unwrap_err();
         assert!(
             matches!(err, CliError::Kernel(KernelError::InvalidParams(msg)) if msg.contains("ambiguous")),
             "unexpected error: {err:?}"
@@ -540,7 +566,7 @@ mod tests {
         let source = flat(&[b"Dir/a.txt", b"Dir/b.txt"]);
         let current = flat(&[b"dir/b.txt"]);
 
-        let err = resolve_restore_path(&current, &source, b"dir/a.txt", true).unwrap_err();
+        let err = resolve_restore_path(&current, &source, b"dir/a.txt", NTFS).unwrap_err();
         assert!(
             matches!(err, CliError::Kernel(KernelError::InvalidParams(msg)) if msg.contains("ambiguous")),
             "unexpected error: {err:?}"
@@ -553,7 +579,7 @@ mod tests {
         let current = flat(&[b"dir/b.txt", b"dir/New.txt"]);
 
         assert_eq!(
-            resolve_restore_path(&current, &source, b"dir/new.txt", true).unwrap(),
+            resolve_restore_path(&current, &source, b"dir/new.txt", NTFS).unwrap(),
             b"dir/New.txt"
         );
     }
@@ -563,14 +589,14 @@ mod tests {
         let source = flat(&[b"Docs/keep.txt"]);
         let current = flat(&[b"Docs/keep.txt", b"docs/New.txt"]);
 
-        let err = resolve_restore_path(&current, &source, b"Docs/new.txt", true).unwrap_err();
+        let err = resolve_restore_path(&current, &source, b"Docs/new.txt", NTFS).unwrap_err();
         assert!(
             matches!(err, CliError::PathNotFound(ref p) if p == b"Docs/new.txt"),
             "unexpected error: {err:?}"
         );
 
         assert_eq!(
-            resolve_restore_path(&current, &source, b"docs/new.txt", true).unwrap(),
+            resolve_restore_path(&current, &source, b"docs/new.txt", NTFS).unwrap(),
             b"docs/New.txt"
         );
     }
@@ -584,7 +610,7 @@ mod tests {
             b"docs/Sub/keep.txt",
         ]);
 
-        let resolved = resolve_restore_path(&current, &source, b"DOCS/Sub/new.txt", true).unwrap();
+        let resolved = resolve_restore_path(&current, &source, b"DOCS/Sub/new.txt", NTFS).unwrap();
         assert_eq!(resolved, b"Docs/sub/New.txt");
 
         let mut target = current.clone();
@@ -603,10 +629,59 @@ mod tests {
             b"docs/Sub/New.txt",
         ]);
 
-        let err = resolve_restore_path(&current, &source, b"DOCS/Sub/new.txt", true).unwrap_err();
+        let err = resolve_restore_path(&current, &source, b"DOCS/Sub/new.txt", NTFS).unwrap_err();
         assert!(
             matches!(err, CliError::Kernel(KernelError::InvalidParams(msg)) if msg.contains("ambiguous")),
             "unexpected error: {err:?}"
         );
+    }
+
+    #[test]
+    fn normalization_folding_resolves_nfc_and_nfd_across_ntfs_apfs_and_hfsx() {
+        let nfc = "Caf\u{00e9}/R\u{00e9}sum\u{00e9}.txt".as_bytes();
+        let nfd_lower = "cafe\u{0301}/re\u{0301}sume\u{0301}.txt".as_bytes();
+        let nfd_same_case = "Cafe\u{0301}/Re\u{0301}sume\u{0301}.txt".as_bytes();
+        let source = flat(&[nfc]);
+        let current = flat(&[nfc]);
+
+        // NTFS folds case only, never Unicode normalization.
+        assert!(matches!(
+            resolve_restore_path(&current, &source, nfd_same_case, NTFS),
+            Err(CliError::PathNotFound(_))
+        ));
+
+        // APFS folds both case and canonical Unicode normalization.
+        assert_eq!(
+            resolve_restore_path(&current, &source, nfd_lower, APFS).unwrap(),
+            nfc
+        );
+
+        // HFSX folds HFS+ normalization while remaining case-sensitive.
+        assert_eq!(
+            resolve_restore_path(&current, &source, nfd_same_case, HFSX).unwrap(),
+            nfc
+        );
+        assert!(matches!(
+            resolve_restore_path(&current, &source, nfd_lower, HFSX),
+            Err(CliError::PathNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn apfs_and_hfsx_detect_ancestor_normalization_clash() {
+        let nfc_a = "Caf\u{00e9}/a.txt".as_bytes();
+        let nfc_b = "Caf\u{00e9}/b.txt".as_bytes();
+        let nfd_b = "Cafe\u{0301}/b.txt".as_bytes();
+        let nfd_a = "Cafe\u{0301}/a.txt".as_bytes();
+        let source = flat(&[nfc_a, nfc_b]);
+        let current = flat(&[nfd_b]);
+
+        for folding in [APFS, HFSX] {
+            let err = resolve_restore_path(&current, &source, nfd_a, folding).unwrap_err();
+            assert!(
+                matches!(err, CliError::Kernel(KernelError::InvalidParams(msg)) if msg.contains("ambiguous")),
+                "unexpected error for {folding:?}: {err:?}"
+            );
+        }
     }
 }

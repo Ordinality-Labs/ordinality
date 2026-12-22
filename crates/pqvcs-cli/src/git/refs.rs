@@ -12,6 +12,7 @@ use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use super::binary::Git;
 use super::config::{GitConfig, RefStorage};
 use crate::repo::flush_dir;
+use crate::wc::portable::fold_key;
 use crate::CliError;
 
 /// The Git state observed by the bridge.
@@ -245,11 +246,21 @@ impl LooseRefBudget {
     }
 }
 
+fn files_ignorecase(cfg: &GitConfig) -> bool {
+    matches!(cfg.ref_storage, RefStorage::Files) && cfg.ignorecase
+}
+
+fn find_folded_ref<'a>(refs: &'a BTreeMap<Vec<u8>, GitId>, target: &[u8]) -> Option<&'a Vec<u8>> {
+    let wanted = fold_key(target);
+    refs.keys().find(|name| fold_key(name) == wanted)
+}
+
 fn scan_loose_dir(
     dir: &Path,
     prefix: &[u8],
     format: ObjectFormat,
     refs: &mut BTreeMap<Vec<u8>, GitId>,
+    mut folded_keys: Option<&mut BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     budget: &mut LooseRefBudget,
 ) -> Result<bool, CliError> {
     match fs::symlink_metadata(dir) {
@@ -334,6 +345,17 @@ fn scan_loose_dir(
                 let Some(id) = parse_git_id(format, line) else {
                     return Ok(true);
                 };
+                if let Some(folded) = folded_keys.as_deref_mut() {
+                    let key = fold_key(&ref_name);
+                    if let Some(existing) = folded.remove(&key) {
+                        for old_name in existing {
+                            if old_name != ref_name {
+                                refs.remove(&old_name);
+                            }
+                        }
+                    }
+                    folded.insert(key, vec![ref_name.clone()]);
+                }
                 refs.insert(ref_name, id);
             } else {
                 return Err(CliError::GitData("Git loose ref is not a regular file"));
@@ -347,20 +369,36 @@ fn scan_loose_refs(
     git_dir: &Path,
     format: ObjectFormat,
     refs: &mut BTreeMap<Vec<u8>, GitId>,
+    mut folded_keys: Option<&mut BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     budget: &mut LooseRefBudget,
 ) -> Result<bool, CliError> {
     let heads = git_dir.join("refs").join("heads");
-    if scan_loose_dir(&heads, b"refs/heads", format, refs, budget)? {
+    if scan_loose_dir(
+        &heads,
+        b"refs/heads",
+        format,
+        refs,
+        folded_keys.as_deref_mut(),
+        budget,
+    )? {
         return Ok(true);
     }
     let parked = git_dir.join("refs").join("sor").join("parked");
-    scan_loose_dir(&parked, b"refs/sor/parked", format, refs, budget)
+    scan_loose_dir(
+        &parked,
+        b"refs/sor/parked",
+        format,
+        refs,
+        folded_keys,
+        budget,
+    )
 }
 
 fn parse_files_head(
     data: &[u8],
     format: ObjectFormat,
     refs: &BTreeMap<Vec<u8>, GitId>,
+    ignorecase: bool,
 ) -> Option<HeadState> {
     let lines = byte_lines(data);
     if lines.len() != 1 {
@@ -373,6 +411,12 @@ fn parse_files_head(
         }
         if refs.contains_key(target) {
             Some(HeadState::Attached(target.to_vec()))
+        } else if ignorecase {
+            if let Some(canonical) = find_folded_ref(refs, target) {
+                Some(HeadState::Attached(canonical.clone()))
+            } else {
+                Some(HeadState::Unborn(target.to_vec()))
+            }
         } else {
             Some(HeadState::Unborn(target.to_vec()))
         }
@@ -381,10 +425,15 @@ fn parse_files_head(
     }
 }
 
-fn read_files_state(git_dir: &Path, format: ObjectFormat) -> Result<FastRead, CliError> {
+fn read_files_state(
+    git_dir: &Path,
+    format: ObjectFormat,
+    ignorecase: bool,
+) -> Result<FastRead, CliError> {
     read_files_state_with_limits(
         git_dir,
         format,
+        ignorecase,
         MAX_PACKED_REFS_BYTES,
         &mut LooseRefBudget::default(),
     )
@@ -393,6 +442,7 @@ fn read_files_state(git_dir: &Path, format: ObjectFormat) -> Result<FastRead, Cl
 fn read_files_state_with_limits(
     git_dir: &Path,
     format: ObjectFormat,
+    ignorecase: bool,
     max_packed_refs_bytes: u64,
     budget: &mut LooseRefBudget,
 ) -> Result<FastRead, CliError> {
@@ -409,7 +459,16 @@ fn read_files_state_with_limits(
         Ok(BoundedFile::TooLarge) => return Ok(FastRead::Fallback),
         Err(e) => return Err(io_err(&packed_path, e)),
     };
-    if scan_loose_refs(git_dir, format, &mut refs, budget)? {
+    let mut folded_keys = if ignorecase {
+        let mut map: BTreeMap<Vec<u8>, Vec<Vec<u8>>> = BTreeMap::new();
+        for name in refs.keys() {
+            map.entry(fold_key(name)).or_default().push(name.clone());
+        }
+        Some(map)
+    } else {
+        None
+    };
+    if scan_loose_refs(git_dir, format, &mut refs, folded_keys.as_mut(), budget)? {
         return Ok(FastRead::Fallback);
     }
     let head_path = git_dir.join("HEAD");
@@ -426,7 +485,7 @@ fn read_files_state_with_limits(
         }
         Err(e) => return Err(io_err(&head_path, e)),
     };
-    let Some(head) = parse_files_head(&head_data, format, &refs) else {
+    let Some(head) = parse_files_head(&head_data, format, &refs, ignorecase) else {
         return Ok(FastRead::Fallback);
     };
     Ok(FastRead::State(GitState { head, refs }))
@@ -585,12 +644,19 @@ fn read_head_fallback(
 ) -> Result<HeadState, CliError> {
     match read_head_link(git_dir, cfg, git)? {
         HeadLink::Symbolic(target) => {
-            let exists = if is_managed_ref_name(&target) {
-                refs.contains_key(target.as_slice())
-            } else {
-                head_ref_exists(git, &target)?
-            };
-            if exists {
+            if is_managed_ref_name(&target) {
+                if refs.contains_key(target.as_slice()) {
+                    Ok(HeadState::Attached(target))
+                } else if files_ignorecase(cfg) {
+                    if let Some(canonical) = find_folded_ref(refs, &target) {
+                        Ok(HeadState::Attached(canonical.clone()))
+                    } else {
+                        Ok(HeadState::Unborn(target))
+                    }
+                } else {
+                    Ok(HeadState::Unborn(target))
+                }
+            } else if head_ref_exists(git, &target)? {
                 Ok(HeadState::Attached(target))
             } else {
                 Ok(HeadState::Unborn(target))
@@ -617,8 +683,9 @@ fn read_state_fallback(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<Git
 pub(crate) fn read_files_state_fast(
     git_dir: &Path,
     format: ObjectFormat,
+    ignorecase: bool,
 ) -> Result<Option<GitState>, CliError> {
-    Ok(match read_files_state(git_dir, format)? {
+    Ok(match read_files_state(git_dir, format, ignorecase)? {
         FastRead::State(state) => Some(state),
         FastRead::Fallback => None,
     })
@@ -628,7 +695,7 @@ pub(crate) fn read_files_state_fast(
 pub fn read_state(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<GitState, CliError> {
     match &cfg.ref_storage {
         RefStorage::Reftable => read_state_fallback(git_dir, cfg, git),
-        RefStorage::Files => match read_files_state(git_dir, cfg.object_format)? {
+        RefStorage::Files => match read_files_state(git_dir, cfg.object_format, cfg.ignorecase)? {
             FastRead::State(state) => Ok(state),
             FastRead::Fallback => read_state_fallback(git_dir, cfg, git),
         },
@@ -650,12 +717,58 @@ fn loose_ref_path(git_dir: &Path, name: &[u8]) -> Result<PathBuf, CliError> {
     Ok(path)
 }
 
+// Verifies that every `/`-separated component of `name` exists on disk under
+// `git_dir` with exact byte spelling, so case-insensitive filesystems do not
+// treat a differently-cased loose ref as an exact match.
+fn exact_loose_ref_spelling(git_dir: &Path, name: &[u8]) -> Result<bool, CliError> {
+    let mut dir = git_dir.to_path_buf();
+    for component in name.split(|&b| b == b'/') {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(false);
+            }
+            Err(e) => return Err(io_err(&dir, e)),
+        };
+        let mut found = false;
+        for entry in entries {
+            let entry = entry.map_err(|e| io_err(&dir, e))?;
+            if os_bytes(&entry.file_name()).as_deref() == Some(component) {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Ok(false);
+        }
+        let Some(os) = os_name(component) else {
+            return Err(CliError::GitData("Git ref name is not representable"));
+        };
+        dir.push(os);
+    }
+    Ok(true)
+}
+
 // A symbolic ref whose target is missing still has its loose file, though
-// `for-each-ref` leaves it out.
-fn files_ref_present(git_dir: &Path, name: &[u8]) -> Result<bool, CliError> {
+// `for-each-ref` leaves it out. On case-insensitive filesystems, verify exact
+// on-disk component spelling so a case-colliding loose ref does not trigger
+// false `RefError::Moved` retry loops.
+fn files_ref_present(git_dir: &Path, name: &[u8], ignorecase: bool) -> Result<bool, CliError> {
     let path = loose_ref_path(git_dir, name)?;
     match fs::symlink_metadata(&path) {
-        Ok(meta) => Ok(!meta.is_dir()),
+        Ok(meta) if meta.is_dir() => Ok(false),
+        Ok(_) => {
+            if ignorecase {
+                exact_loose_ref_spelling(git_dir, name)
+            } else {
+                Ok(true)
+            }
+        }
         Err(e)
             if matches!(
                 e.kind(),
@@ -687,7 +800,7 @@ fn reftable_symbolic_ref_present(git: &Git, name: &[u8]) -> Result<bool, CliErro
 
 fn raw_ref_present(cfg: &GitConfig, git: &Git, name: &[u8]) -> Result<bool, CliError> {
     match &cfg.ref_storage {
-        RefStorage::Files => files_ref_present(git.git_dir(), name),
+        RefStorage::Files => files_ref_present(git.git_dir(), name, cfg.ignorecase),
         RefStorage::Reftable => reftable_symbolic_ref_present(git, name),
     }
 }
@@ -793,20 +906,25 @@ fn read_head_now(cfg: &GitConfig, git: &Git) -> Result<HeadNow, CliError> {
 
 // Attached and unborn compare only the branch name: whether that branch
 // exists is a ref value, checked by the branch transaction.
-fn head_link_matches(link: &HeadLink, state: &HeadState) -> bool {
+fn head_link_matches(link: &HeadLink, state: &HeadState, ignorecase: bool) -> bool {
     match (link, state) {
         (HeadLink::Symbolic(now), HeadState::Attached(name) | HeadState::Unborn(name)) => {
-            now == name
+            now == name || (ignorecase && fold_key(now) == fold_key(name))
         }
         (HeadLink::Detached(now), HeadState::Detached(id)) => now == id,
         _ => false,
     }
 }
 
-fn head_matches(now: &HeadNow, target: &HeadState) -> bool {
+fn head_matches(now: &HeadNow, target: &HeadState, ignorecase: bool) -> bool {
     match target {
         HeadState::Attached(name) | HeadState::Unborn(name) => {
             now.symbolic.as_deref() == Some(name.as_slice())
+                || (ignorecase
+                    && now
+                        .symbolic
+                        .as_deref()
+                        .is_some_and(|sym| fold_key(sym) == fold_key(name)))
         }
         HeadState::Detached(id) => now.symbolic.is_none() && now.commit.as_ref() == Some(id),
     }
@@ -818,12 +936,13 @@ fn update_head(
     update: &HeadUpdate,
     message: &str,
 ) -> Result<(), RefError> {
+    let ignorecase = files_ignorecase(cfg);
     let now = read_head_now(cfg, git).map_err(RefError::Cli)?;
-    if !head_matches(&now, &update.old) {
+    if !head_matches(&now, &update.old, ignorecase) {
         return Err(RefError::Moved);
     }
     let target = &update.new;
-    if head_matches(&now, target) {
+    if head_matches(&now, target, false) {
         return Ok(());
     }
     let reason = OsString::from(message);
@@ -897,7 +1016,7 @@ fn update_head(
         }
     }
     let after = read_head_now(cfg, git).map_err(RefError::Cli)?;
-    if head_matches(&after, target) {
+    if head_matches(&after, target, false) {
         Ok(())
     } else {
         Err(RefError::Moved)
@@ -1076,7 +1195,7 @@ pub fn transaction(
     }
     if let Some(update) = head {
         let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-        if !head_link_matches(&link, &update.old) {
+        if !head_link_matches(&link, &update.old, files_ignorecase(cfg)) {
             return Err(RefError::Moved);
         }
     }
@@ -1290,7 +1409,7 @@ mod tests {
 
     fn files_state(scratch: &Scratch) -> GitState {
         let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
-        match read_files_state(&scratch.git_dir(), cfg.object_format).unwrap() {
+        match read_files_state(&scratch.git_dir(), cfg.object_format, false).unwrap() {
             FastRead::State(state) => state,
             FastRead::Fallback => panic!("files backend needed the fallback"),
         }
@@ -1376,7 +1495,7 @@ mod tests {
         );
         let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
         assert!(matches!(
-            read_files_state(&scratch.git_dir(), cfg.object_format).unwrap(),
+            read_files_state(&scratch.git_dir(), cfg.object_format, false).unwrap(),
             FastRead::Fallback
         ));
     }
@@ -1402,7 +1521,7 @@ mod tests {
             let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
             assert!(
                 matches!(
-                    read_files_state(&scratch.git_dir(), cfg.object_format).unwrap(),
+                    read_files_state(&scratch.git_dir(), cfg.object_format, false).unwrap(),
                     FastRead::Fallback
                 ),
                 "{file_name} must need the fallback"
@@ -2084,11 +2203,11 @@ commit: ok
         dangle_release(&scratch, &hex::encode(first.bytes()));
         fs::create_dir_all(scratch.git_dir().join("refs/heads/emptied")).unwrap();
         let git_dir = scratch.git_dir();
-        assert!(files_ref_present(&git_dir, b"refs/heads/release").unwrap());
-        assert!(files_ref_present(&git_dir, b"refs/heads/main").unwrap());
-        assert!(!files_ref_present(&git_dir, b"refs/heads/absent").unwrap());
-        assert!(!files_ref_present(&git_dir, b"refs/heads/emptied").unwrap());
-        assert!(!files_ref_present(&git_dir, b"refs/heads/main/below").unwrap());
+        assert!(files_ref_present(&git_dir, b"refs/heads/release", false).unwrap());
+        assert!(files_ref_present(&git_dir, b"refs/heads/main", false).unwrap());
+        assert!(!files_ref_present(&git_dir, b"refs/heads/absent", false).unwrap());
+        assert!(!files_ref_present(&git_dir, b"refs/heads/emptied", false).unwrap());
+        assert!(!files_ref_present(&git_dir, b"refs/heads/main/below", false).unwrap());
     }
 
     #[test]
@@ -2107,7 +2226,7 @@ commit: ok
             new: None,
             old: None,
         }];
-        let present = |name: &[u8]| files_ref_present(&scratch.git_dir(), name);
+        let present = |name: &[u8]| files_ref_present(&scratch.git_dir(), name, false);
         for updates in [&create, &verify] {
             assert!(!expected_absence_holds(updates, present).unwrap());
         }
@@ -2349,7 +2468,7 @@ commit: ok
             git_ok(&scratch, checkout);
             let link = read_files_head_link(&scratch.git_dir()).unwrap();
             assert!(
-                !head_link_matches(&link, &observed),
+                !head_link_matches(&link, &observed, false),
                 "{case}: a HEAD-only change must not match the observed HEAD"
             );
             let Some(git) = find_git(&scratch) else {
@@ -2484,7 +2603,7 @@ commit: ok
         let _ = fs::remove_file(&packed_path);
         make_fifo(&packed_path);
 
-        let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
         assert!(
             matches!(
                 fast,
@@ -2516,7 +2635,7 @@ commit: ok
         fs::remove_file(&head_path).unwrap();
         make_fifo(&head_path);
 
-        let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
         assert!(
             matches!(
                 fast,
@@ -2543,7 +2662,7 @@ commit: ok
         let fifo_ref = scratch.git_dir().join("refs/heads/fifo-branch");
         make_fifo(&fifo_ref);
 
-        let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
         assert!(
             matches!(
                 fast,
@@ -2566,7 +2685,7 @@ commit: ok
         // Symlinked loose ref file
         let loose_sym = scratch.git_dir().join("refs/heads/sym-branch");
         symlink(&target, &loose_sym).unwrap();
-        let loose_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        let loose_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
         assert!(
             matches!(
                 loose_res,
@@ -2579,7 +2698,7 @@ commit: ok
         // Symlinked packed-refs
         let packed_sym = scratch.git_dir().join("packed-refs");
         symlink(&target, &packed_sym).unwrap();
-        let packed_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        let packed_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
         assert!(
             matches!(
                 packed_res,
@@ -2593,7 +2712,7 @@ commit: ok
         let head_path = scratch.git_dir().join("HEAD");
         fs::remove_file(&head_path).unwrap();
         symlink(&target, &head_path).unwrap();
-        let head_state_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        let head_state_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
         assert!(
             matches!(
                 head_state_res,
@@ -2619,7 +2738,7 @@ commit: ok
 
         let loose_path = scratch.git_dir().join("refs/heads/huge");
         fs::write(&loose_path, &oversized).unwrap();
-        let loose_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        let loose_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
         assert!(
             matches!(
                 loose_res,
@@ -2631,7 +2750,7 @@ commit: ok
 
         let head_path = scratch.git_dir().join("HEAD");
         fs::write(&head_path, &oversized).unwrap();
-        let head_state_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+        let head_state_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
         assert!(
             matches!(
                 head_state_res,
@@ -2663,6 +2782,7 @@ commit: ok
         let res = read_files_state_with_limits(
             &scratch.git_dir(),
             ObjectFormat::Sha1,
+            false,
             packed_len - 1,
             &mut budget,
         )
@@ -2684,7 +2804,7 @@ commit: ok
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("leaf"), format!("{}\n", hex::encode(id.bytes()))).unwrap();
 
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1).unwrap();
+        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "deeply nested loose ref directories must fall back, got {res:?}"
@@ -2707,6 +2827,7 @@ commit: ok
         let res = read_files_state_with_limits(
             &scratch.git_dir(),
             ObjectFormat::Sha1,
+            false,
             MAX_PACKED_REFS_BYTES,
             &mut tight_budget,
         )
@@ -2715,5 +2836,102 @@ commit: ok
             matches!(res, FastRead::Fallback),
             "exhausted loose ref entry budget must fall back, got {res:?}"
         );
+    }
+
+    #[test]
+    fn ignorecase_files_state_deduplicates_loose_over_packed_and_resolves_mixed_case_head() {
+        let scratch = init_scratch("ignorecase-packed-loose-head");
+        let first = commit_file(&scratch, "x", "first");
+        let second = commit_file(&scratch, "x", "second");
+        let first_hex = hex::encode(first.bytes());
+        let second_hex = hex::encode(second.bytes());
+
+        // Pack `refs/heads/main` at `first`, then write a loose `refs/heads/Main`
+        // at `second` and point `HEAD` at `refs/heads/MAIN`.
+        git_ok(&scratch, &["update-ref", "refs/heads/main", &first_hex]);
+        git_ok(&scratch, &["pack-refs", "--all"]);
+        let loose_main = scratch.git_dir().join("refs/heads/Main");
+        fs::write(&loose_main, format!("{second_hex}\n")).unwrap();
+        fs::write(scratch.git_dir().join("HEAD"), b"ref: refs/heads/MAIN\n").unwrap();
+
+        // With `ignorecase = true`, loose `refs/heads/Main` replaces packed
+        // `refs/heads/main` and `HEAD` resolves to `Attached(refs/heads/Main)`.
+        let FastRead::State(state) =
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, true).unwrap()
+        else {
+            panic!("expected FastRead::State");
+        };
+        assert_eq!(state.refs.len(), 1, "{:?}", state.refs);
+        assert_eq!(ref_get(&state.refs, b"refs/heads/Main"), Some(&second));
+        assert_eq!(ref_get(&state.refs, b"refs/heads/main"), None);
+        assert_eq!(state.head, HeadState::Attached(b"refs/heads/Main".to_vec()));
+
+        // With `ignorecase = false`, exact-byte behavior keeps both entries and
+        // treats `refs/heads/MAIN` as unborn.
+        let FastRead::State(exact) =
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap()
+        else {
+            panic!("expected FastRead::State");
+        };
+        assert_eq!(exact.head, HeadState::Unborn(b"refs/heads/MAIN".to_vec()));
+    }
+
+    #[test]
+    fn ignorecase_read_head_fallback_resolves_mixed_case_head_on_files_only() {
+        let scratch = init_scratch("ignorecase-head-fallback");
+        let first = commit_file(&scratch, "x", "first");
+        fs::write(scratch.git_dir().join("HEAD"), b"ref: refs/heads/Main\n").unwrap();
+        let Some(git) = find_git(&scratch) else {
+            return;
+        };
+        let mut refs = BTreeMap::new();
+        refs.insert(b"refs/heads/main".to_vec(), first);
+
+        let mut files_cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+        files_cfg.ignorecase = true;
+        assert_eq!(
+            read_head_fallback(&scratch.git_dir(), &files_cfg, &git, &refs).unwrap(),
+            HeadState::Attached(b"refs/heads/main".to_vec())
+        );
+
+        let mut exact_cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+        exact_cfg.ignorecase = false;
+        assert_eq!(
+            read_head_fallback(&scratch.git_dir(), &exact_cfg, &git, &refs).unwrap(),
+            HeadState::Unborn(b"refs/heads/Main".to_vec())
+        );
+    }
+
+    #[test]
+    fn files_ref_present_verifies_exact_component_spelling_when_ignorecase() {
+        let scratch = init_scratch("ignorecase-ref-present");
+        let first = commit_file(&scratch, "x", "first");
+        let git_dir = scratch.git_dir();
+        fs::create_dir_all(git_dir.join("refs/heads/Topic")).unwrap();
+        fs::write(
+            git_dir.join("refs/heads/Topic/Main"),
+            format!("{}\n", hex::encode(first.bytes())),
+        )
+        .unwrap();
+
+        assert!(files_ref_present(&git_dir, b"refs/heads/Topic/Main", true).unwrap());
+        assert!(!files_ref_present(&git_dir, b"refs/heads/topic/main", true).unwrap());
+        assert!(!files_ref_present(&git_dir, b"refs/heads/Topic/main", true).unwrap());
+        assert!(!files_ref_present(&git_dir, b"refs/heads/topic/Main", true).unwrap());
+    }
+
+    #[test]
+    fn head_link_and_now_match_mixed_case_only_when_ignorecase() {
+        let link = HeadLink::Symbolic(b"refs/heads/Main".to_vec());
+        let state = HeadState::Attached(b"refs/heads/main".to_vec());
+        assert!(head_link_matches(&link, &state, true));
+        assert!(!head_link_matches(&link, &state, false));
+
+        let now = HeadNow {
+            symbolic: Some(b"refs/heads/Main".to_vec()),
+            commit: Some(fixed_id(1)),
+        };
+        assert!(head_matches(&now, &state, true));
+        assert!(!head_matches(&now, &state, false));
     }
 }

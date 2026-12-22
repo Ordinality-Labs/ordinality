@@ -26,7 +26,7 @@ use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
-use crate::wc::portable::{fold_key, is_hfs_repository_alias, portability_warnings, Problem};
+use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding, Problem};
 use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
 use crate::wc::tree::{build_tree, flatten, join, validate, EmptyDirs};
 
@@ -362,16 +362,26 @@ fn scan_revision_with_store_and_preserved(
     )?;
     let old_state = WcState::load(repo)?;
 
-    let resolved_include: Vec<Vec<u8>> = if repo.config().case_insensitive {
+    let folding = repo.config().name_folding();
+    let resolved_include: Vec<Vec<u8>> = if folding.any() {
         include
             .iter()
-            .map(|p| resolve_include_path(repo.root(), p))
+            .map(|p| resolve_include_path(repo.root(), p, folding))
             .collect()
     } else {
         include.to_vec()
     };
     let git_rules = git_wc_rules(repo)?;
     let mut skip_paths: BTreeSet<Vec<u8>> = git_rules.sparse.iter().cloned().collect();
+    let mut skip_folded: BTreeSet<Vec<u8>> = if folding.any() {
+        git_rules
+            .sparse
+            .iter()
+            .map(|p| folded_path_key(folding, p))
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut kept = git_rules.sparse;
     for path in preserve_conflicts {
         if old
@@ -380,8 +390,8 @@ fn scan_revision_with_store_and_preserved(
         {
             kept.push(path.clone());
             skip_paths.insert(path.clone());
-            if repo.config().case_insensitive {
-                skip_paths.insert(resolve_include_path(repo.root(), path));
+            if folding.any() {
+                skip_folded.insert(folded_path_key(folding, path));
             }
         }
     }
@@ -395,7 +405,9 @@ fn scan_revision_with_store_and_preserved(
         old_state: &old_state,
         rules: IgnoreRules::new(),
         symlinks_as_files: git_rules.symlinks_as_files,
+        folding,
         skip_paths,
+        skip_folded,
         new: BTreeMap::new(),
         new_state: WcState::new(started),
         seen: HashSet::new(),
@@ -468,12 +480,24 @@ fn shown_path(root: &Path, path: &Path) -> Vec<u8> {
     bytes
 }
 
+/// Folds each `/`-separated component of `path` using `folding`.
+fn folded_path_key(folding: NameFolding, path: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(path.len());
+    for (i, comp) in path.split(|&b| b == b'/').enumerate() {
+        if i > 0 {
+            out.push(b'/');
+        }
+        out.extend_from_slice(&folding.key(comp));
+    }
+    out
+}
+
 /// Resolves one `include` path against actual on-disk directory entries for
-/// case-insensitive repositories: prefers an exact match per component and
-/// falls back to an unambiguous case-folded match. Leaves the path unchanged
-/// when no unambiguous match exists or when an intermediate component is not
-/// a real directory (never traverses symlinks).
-fn resolve_include_path(root: &Path, path: &[u8]) -> Vec<u8> {
+/// volumes that fold names (case-insensitive or Unicode-normalizing): prefers
+/// an exact match per component and falls back to an unambiguous folded match.
+/// Leaves the path unchanged when no unambiguous match exists or when an
+/// intermediate component is not a real directory (never traverses symlinks).
+fn resolve_include_path(root: &Path, path: &[u8], folding: NameFolding) -> Vec<u8> {
     if path.is_empty() {
         return Vec::new();
     }
@@ -490,10 +514,10 @@ fn resolve_include_path(root: &Path, path: &[u8]) -> Vec<u8> {
         {
             (comp, os)
         } else {
-            let wanted = fold_key(comp);
+            let wanted = folding.key(comp);
             let mut folded = entries.iter().filter_map(|(name, os)| {
                 let name = name.as_deref()?;
-                (fold_key(name) == wanted).then_some((name, os))
+                (folding.key(name) == wanted).then_some((name, os))
             });
             let Some(first) = folded.next() else {
                 return path.to_vec();
@@ -625,10 +649,14 @@ struct Scan<'a> {
     rules: IgnoreRules,
     /// Whether plain files written for symlinks read back as symlinks.
     symlinks_as_files: bool,
+    /// How names compare on the working copy's volume.
+    folding: NameFolding,
     /// Paths kept from the previous Tree without reading disk (Git sparse
     /// checkout skip-worktree paths and targeted conflict paths preserved for
     /// `ord resolve`).
     skip_paths: BTreeSet<Vec<u8>>,
+    /// Folded keys of `skip_paths` when `folding.any()` is true.
+    skip_folded: BTreeSet<Vec<u8>>,
     /// The new Tree, by path.
     new: BTreeMap<Vec<u8>, Entry>,
     new_state: WcState,
@@ -810,12 +838,27 @@ impl Scan<'_> {
         Ok(())
     }
 
+    /// Whether `path` matches a skip-worktree or preserved-conflict entry
+    /// (exact or under the volume's `NameFolding`).
+    fn is_skipped(&self, path: &[u8]) -> bool {
+        if self.skip_paths.is_empty() {
+            return false;
+        }
+        if self.skip_paths.contains(path) {
+            return true;
+        }
+        self.folding.any()
+            && self
+                .skip_folded
+                .contains(&folded_path_key(self.folding, path))
+    }
+
     /// Step 3 for one directory entry.
     fn entry(&mut self, abs: &Path, path: Vec<u8>, ignored: bool) -> Result<(), CliError> {
         // Git's sparse checkout or `ord resolve`'s preserved conflict list owns
         // this path. It is added back from the Tree in step 4, whatever is or
         // is not on disk here.
-        if self.skip_paths.contains(&path) {
+        if self.is_skipped(&path) {
             return Ok(());
         }
         let meta = match fs::symlink_metadata(abs) {
@@ -1772,9 +1815,13 @@ mod tests {
         if !linked {
             return;
         }
+        let ntfs = NameFolding {
+            case: true,
+            normalization: crate::wc::portable::Normalization::None,
+        };
         // Must not follow `Link` to discover `Secret.bin`.
         assert_eq!(
-            resolve_include_path(&root(&f), b"link/secret.bin"),
+            resolve_include_path(&root(&f), b"link/secret.bin", ntfs),
             b"link/secret.bin"
         );
     }
@@ -2807,5 +2854,156 @@ mod tests {
                 .iter()
                 .any(|w| matches!(w, Warning::Unreadable { .. })));
         }
+    }
+
+    #[test]
+    fn resolve_include_path_uses_name_folding_for_ntfs_apfs_and_hfsx() {
+        use crate::wc::portable::Normalization;
+
+        const NTFS: NameFolding = NameFolding {
+            case: true,
+            normalization: Normalization::None,
+        };
+        const APFS: NameFolding = NameFolding {
+            case: true,
+            normalization: Normalization::Canonical,
+        };
+        const HFSX: NameFolding = NameFolding {
+            case: false,
+            normalization: Normalization::Hfs,
+        };
+
+        let f = setup();
+        let nfc_dir = "Caf\u{00e9}";
+        let nfc_file = "Caf\u{00e9}/R\u{00e9}sum\u{00e9}.txt";
+        write(&f, nfc_file, b"ok");
+        // Verify the exact directory/file spelling written by the host OS.
+        let disk_path = resolve_include_path(&root(&f), nfc_file.as_bytes(), APFS);
+        assert!(
+            !disk_path.is_empty(),
+            "expected on-disk entry for {nfc_dir}"
+        );
+
+        let nfd_lower = "cafe\u{0301}/re\u{0301}sume\u{0301}.txt".as_bytes();
+        let nfd_same_case = "Cafe\u{0301}/Re\u{0301}sume\u{0301}.txt".as_bytes();
+
+        // APFS folds both case and canonical Unicode normalization.
+        assert_eq!(resolve_include_path(&root(&f), nfd_lower, APFS), disk_path);
+        // HFSX folds HFS+ normalization while remaining case-sensitive.
+        assert_eq!(
+            resolve_include_path(&root(&f), nfd_same_case, HFSX),
+            disk_path
+        );
+        assert_eq!(resolve_include_path(&root(&f), nfd_lower, HFSX), nfd_lower);
+        // NTFS folds case only (no Unicode normalization).
+        assert_eq!(
+            resolve_include_path(
+                &root(&f),
+                "CAF\u{00c9}/R\u{00c9}SUM\u{00c9}.TXT".as_bytes(),
+                NTFS
+            ),
+            disk_path
+        );
+    }
+
+    #[test]
+    fn folded_skip_paths_match_case_and_normalization_variants_without_duplicates() {
+        use crate::wc::portable::Normalization;
+
+        const NTFS: NameFolding = NameFolding {
+            case: true,
+            normalization: Normalization::None,
+        };
+        const APFS: NameFolding = NameFolding {
+            case: true,
+            normalization: Normalization::Canonical,
+        };
+        const HFSX: NameFolding = NameFolding {
+            case: false,
+            normalization: Normalization::Hfs,
+        };
+
+        // Direct folded_path_key + skip-table invariants across NTFS, APFS, HFSX.
+        assert_eq!(
+            folded_path_key(NTFS, b"Sparse/File.txt"),
+            folded_path_key(NTFS, b"sparse/file.txt")
+        );
+        assert_ne!(
+            folded_path_key(NTFS, "Caf\u{00e9}/a.txt".as_bytes()),
+            folded_path_key(NTFS, "Cafe\u{0301}/a.txt".as_bytes())
+        );
+        assert_eq!(
+            folded_path_key(APFS, "Caf\u{00e9}/File.txt".as_bytes()),
+            folded_path_key(APFS, "cafe\u{0301}/file.txt".as_bytes())
+        );
+        assert_eq!(
+            folded_path_key(HFSX, "Caf\u{00e9}/File.txt".as_bytes()),
+            folded_path_key(HFSX, "Cafe\u{0301}/File.txt".as_bytes())
+        );
+        assert_ne!(
+            folded_path_key(HFSX, "Caf\u{00e9}/File.txt".as_bytes()),
+            folded_path_key(HFSX, "cafe\u{0301}/file.txt".as_bytes())
+        );
+
+        // End-to-end sparse checkout scan: a sparse skip-worktree entry `Sparse/Hidden.txt`
+        // with a differently-cased file `sparse/hidden.txt` on disk must be skipped during
+        // `walk` under NTFS NameFolding and preserved once during `add_back` (no duplicates).
+        let home = GitTestDir::new("scan-sparse-folding-home");
+        let mut env = EnvGuard::new();
+        isolate_git_env(&mut env, home.path());
+        let mut f = setup();
+        init_git_repo(&f);
+        write(&f, ".sor/git/config", b"format = 1\nobject_format = sha1\n");
+        write(&f, "Sparse/Hidden.txt", b"original");
+        write(&f, "visible.txt", b"shown");
+        assert!(snap(&mut f).warnings.is_empty());
+
+        let run_git = |args: &[&str]| {
+            let out = crate::git::binary::test_support::real_git(&root(&f), args);
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        run_git(&["config", "core.sparseCheckout", "true"]);
+        run_git(&["add", "Sparse/Hidden.txt", "visible.txt"]);
+        run_git(&["commit", "-q", "-m", "initial"]);
+        run_git(&["update-index", "--skip-worktree", "Sparse/Hidden.txt"]);
+
+        // Reopen fixture with NTFS NameFolding enabled.
+        let Fixture {
+            _dir,
+            repo,
+            idx,
+            device,
+        } = f;
+        let root_path = repo.root().to_path_buf();
+        drop(repo);
+        let config_path = root_path.join(".sor/config");
+        let text = fs::read_to_string(&config_path).unwrap();
+        fs::write(
+            &config_path,
+            text.replace("case_insensitive = false", "case_insensitive = true"),
+        )
+        .unwrap();
+        let repo = Repo::open(&root_path, crate::repo::LockMode::Write).unwrap();
+        let mut f = Fixture {
+            _dir,
+            repo,
+            idx,
+            device,
+        };
+
+        // Remove the original on-disk file and create a differently-cased file.
+        let _ = fs::remove_file(root(&f).join("Sparse/Hidden.txt"));
+        let _ = fs::remove_dir(root(&f).join("Sparse"));
+        write(&f, "sparse/hidden.txt", b"stale wrong-case on disk");
+
+        let report = snap(&mut f);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let scanned = tree(&f);
+        assert!(scanned.contains_key("Sparse/Hidden.txt"), "{scanned:?}");
+        assert!(
+            !scanned.contains_key("sparse/hidden.txt"),
+            "sparse skip-worktree path must not produce a duplicate case-colliding entry: {scanned:?}"
+        );
+        assert_eq!(scanned.len(), 2, "{scanned:?}");
     }
 }

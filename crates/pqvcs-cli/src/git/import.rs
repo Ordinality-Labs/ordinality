@@ -64,7 +64,9 @@ fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Opt
     {
         return None;
     }
-    refs::read_files_state_fast(&git_dir, format).ok().flatten()
+    refs::read_files_state_fast(&git_dir, format, repo.config().case_insensitive)
+        .ok()
+        .flatten()
 }
 
 fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {

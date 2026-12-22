@@ -2232,6 +2232,43 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Removes an empty wrong-case or normalization-alias ancestor directory so
+    /// the target spelling can be created in its place. Never touches a
+    /// non-empty directory; returns `false` if removal fails.
+    fn clear_alias_dir(&mut self, path: &[u8]) -> Result<bool, CliError> {
+        let Some(abs) = abs_path(self.root(), path) else {
+            return Ok(false);
+        };
+        let mut waits = BACKOFF_MS.iter();
+        loop {
+            self.persist_dirty_parent(path)?;
+            match fs::remove_dir(&abs) {
+                Ok(()) => {
+                    self.note_dirty_parent(&abs);
+                    self.note_listing(path, false);
+                    self.listings.remove(path);
+                    return Ok(true);
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    self.note_listing(path, false);
+                    self.listings.remove(path);
+                    return Ok(true);
+                }
+                Err(e) if is_busy(&e) => {
+                    if self.retry {
+                        if let Some(&ms) = waits.next() {
+                            fault::hit(Point::RetryWait(path.to_vec()))?;
+                            wait_for_retry(ms);
+                            continue;
+                        }
+                    }
+                    return Ok(false);
+                }
+                Err(_) => return Ok(false),
+            }
+        }
+    }
+
     /// Makes every parent of `path` a real directory (Requirement 9.3):
     /// a missing one is created with `create_dir`; anything else is removed
     /// first, as a link and never through it. `Err(reason)` when it can't.
@@ -2246,7 +2283,17 @@ impl<'a> Ctx<'a> {
                     if self.is_alias(a)? {
                         return Ok(Err(reason_of(Problem::ShortNameAlias)));
                     }
-                    continue;
+                    if self.folding.any() {
+                        if let Some(other) = self.other_alias_of(a, &abs)? {
+                            if !self.clear_alias_dir(&other)? {
+                                return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
+                            }
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        continue;
+                    }
                 }
                 Ok(_) => {
                     if !self.clear_in_the_way(a)? {
@@ -6185,6 +6232,81 @@ mod tests {
             assert!(r.removed.is_empty(), "{r:?}");
             assert!(!snap(&mut f));
             assert_eq!(current_tree(&f), to);
+        }
+    }
+
+    #[test]
+    fn make_parents_handles_ancestor_aliases_across_ntfs_apfs_and_hfsx() {
+        // Test both empty and non-empty wrong-case / normalization-alias
+        // ancestor directories using NTFS, APFS, and HFSX NameFolding fixtures.
+        let cases: [(&str, NameFolding, &str, &str); 3] = [
+            ("ntfs-case", NTFS, "Dir", "dir"),
+            ("apfs-nfd", APFS, "Caf\u{00e9}", "cafe\u{0301}"),
+            ("hfsx-nfd", HFSX, "Caf\u{00e9}", "Cafe\u{0301}"),
+        ];
+        for (label, folding, old_dir, new_dir) in cases {
+            let mut f = with_folding(setup(), folding);
+            let old_file = format!("{old_dir}/file.txt");
+            let new_file = format!("{new_dir}/file.txt");
+            write(&f, &old_file, b"v1");
+            assert!(snap(&mut f), "{label}");
+
+            let on_disk_aliases =
+                same_entry(&root(&f).join(old_dir), &root(&f).join(new_dir)).unwrap_or(false);
+
+            // 1) Empty alias ancestor directory: checkout renames `old_dir/file.txt`
+            //    to `new_dir/file.txt`. On a volume that aliases the two spellings,
+            //    `make_parents` clears the empty wrong-spelling directory and creates
+            //    `new_dir` with the target spelling.
+            let mut map = current_flat(&f);
+            let old_entry = map.remove(old_file.as_bytes()).unwrap();
+            map.insert(new_file.as_bytes().to_vec(), old_entry.clone());
+            let to = tree_of(&f, &map);
+            let r = go(&mut f, &to);
+            assert!(r.unmaterialized.is_empty(), "{label}: {r:?}");
+            assert_eq!(read(&f, &new_file).unwrap(), b"v1", "{label}");
+            let listed: Vec<Vec<u8>> = fs::read_dir(root(&f))
+                .unwrap()
+                .filter_map(|e| os_bytes(&e.unwrap().file_name()))
+                .collect();
+            assert!(
+                listed.iter().any(|n| n.as_slice() == new_dir.as_bytes()),
+                "{label}: expected {new_dir:?} on disk, got {listed:?}"
+            );
+
+            // 2) Non-empty alias ancestor directory: place an untracked file inside
+            //    `old_dir` (switching back to `old_dir` if needed). On a volume that
+            //    aliases the two spellings, `make_parents` must refuse to write into
+            //    the wrong-spelling non-empty directory and record `PATH_IN_THE_WAY`.
+            let mut f2 = with_folding(setup(), folding);
+            write(&f2, &old_file, b"v1");
+            assert!(snap(&mut f2), "{label}");
+            let untracked = format!("{old_dir}/untracked.txt");
+            write(&f2, &untracked, b"keep me");
+
+            let mut map2 = current_flat(&f2);
+            let entry2 = map2.remove(old_file.as_bytes()).unwrap();
+            map2.insert(new_file.as_bytes().to_vec(), entry2);
+            let to2 = tree_of(&f2, &map2);
+            let r2 = go(&mut f2, &to2);
+            assert_eq!(read(&f2, &untracked).unwrap(), b"keep me", "{label}");
+            if on_disk_aliases {
+                assert_eq!(
+                    with_reasons(&f2, &r2.unmaterialized),
+                    vec![(
+                        new_file.as_bytes().to_vec(),
+                        reason::PATH_IN_THE_WAY.to_vec()
+                    )],
+                    "{label}: expected PATH_IN_THE_WAY when alias dir is non-empty"
+                );
+                assert!(!root(&f2).join(&new_file).exists(), "{label}");
+            } else {
+                // On a case-/normalization-sensitive host volume, `new_dir` is a
+                // distinct directory from `old_dir`, so `other_alias_of` returns None
+                // and checkout succeeds cleanly without touching `old_dir`.
+                assert!(r2.unmaterialized.is_empty(), "{label}: {r2:?}");
+                assert_eq!(read(&f2, &new_file).unwrap(), b"v1", "{label}");
+            }
         }
     }
 }

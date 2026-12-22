@@ -17,7 +17,7 @@ use pqvcs_kernel::KernelError;
 
 use super::attributes::Attributes;
 use super::binary::Git;
-use super::config::{self, GitConfig};
+use super::config::{self, GitConfig, RefStorage};
 use super::convert::{self, AttributeScratch, Cleaned};
 use super::drift::branch_for_ref;
 use super::mapping::Mapping;
@@ -31,6 +31,7 @@ use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::conflict;
+use crate::wc::portable::fold_key;
 use crate::wc::tree::{validate_ord_tree_budget, TreeBudget};
 use crate::CliError;
 
@@ -130,6 +131,7 @@ pub(crate) fn export_with_config(
         repo,
         idx,
         mapping,
+        cfg,
         &view,
         wc.parents.first(),
         &exporter.resolved,
@@ -1035,10 +1037,12 @@ fn repository_deletion_intent(
     Ok(deletions)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_refs(
     repo: &Repo,
     idx: &OpIndex,
     mapping: &Mapping,
+    cfg: &GitConfig,
     view: &View,
     head_parent: Option<&ObjectId>,
     resolved: &Resolved,
@@ -1055,6 +1059,9 @@ fn plan_refs(
             }
         };
         branches.insert(name, target);
+    }
+    if matches!(cfg.ref_storage, RefStorage::Files) && cfg.ignorecase {
+        filter_case_colliding_refs(&mut branches, report);
     }
     let mut candidates: BTreeSet<_> = report
         .observed
@@ -1226,6 +1233,69 @@ fn target_head(
         HeadState::Attached(MAIN_REF.to_vec())
     } else {
         HeadState::Detached(git.clone())
+    }
+}
+
+fn filter_case_colliding_refs(
+    branches: &mut BTreeMap<Vec<u8>, Option<GitId>>,
+    report: &mut ExportReport,
+) {
+    let mut observed_by_fold: BTreeMap<Vec<u8>, Vec<Vec<u8>>> = BTreeMap::new();
+    for name in report.observed.refs.keys() {
+        observed_by_fold
+            .entry(fold_key(name))
+            .or_default()
+            .push(name.clone());
+    }
+    let mut groups: BTreeMap<Vec<u8>, Vec<Vec<u8>>> = BTreeMap::new();
+    for (name, target) in branches.iter() {
+        if target.is_some() {
+            groups.entry(fold_key(name)).or_default().push(name.clone());
+        }
+    }
+    let mut skipped: Vec<(Vec<u8>, String)> = Vec::new();
+    for (folded, names) in groups {
+        let winner = names
+            .iter()
+            .find(|name| report.observed.refs.contains_key(*name))
+            .or_else(|| names.first())
+            .cloned();
+        let Some(winner) = winner else {
+            continue;
+        };
+        for name in &names {
+            if *name != winner {
+                skipped.push((
+                    name.clone(),
+                    format!(
+                        "skipped {}: case collision with {} on case-insensitive Git files ref backend",
+                        escape(name),
+                        escape(&winner)
+                    ),
+                ));
+            }
+        }
+        if !report.observed.refs.contains_key(&winner) {
+            if let Some(existing) = observed_by_fold
+                .get(&folded)
+                .and_then(|list| list.iter().find(|obs| *obs != &winner))
+            {
+                skipped.push((
+                    winner.clone(),
+                    format!(
+                        "skipped {}: case collision with existing ref {} on case-insensitive Git files ref backend",
+                        escape(&winner),
+                        escape(existing)
+                    ),
+                ));
+            }
+        }
+    }
+    for (name, warning) in skipped {
+        if let Some(slot) = branches.get_mut(&name) {
+            *slot = None;
+        }
+        report.warnings.push(warning);
     }
 }
 
@@ -2338,6 +2408,149 @@ mod tests {
                 &scratch.git,
                 &get(&entries2, b"d.bin").id
             ));
+        }
+
+        #[test]
+        fn plan_refs_skips_case_colliding_branches_on_ignorecase_files_backend() {
+            let mut scratch = Scratch::new();
+            let repo = &scratch.fixture.repo;
+            let tree1 = tree(
+                repo,
+                vec![entry(b"a.txt", EntryKind::File, blob(repo, b"one\n"))],
+            );
+            let tree2 = tree(
+                repo,
+                vec![entry(b"a.txt", EntryKind::File, blob(repo, b"two\n"))],
+            );
+            let rev1 = scratch.revision(1, &tree1, &[]);
+            let rev2 = scratch.revision(2, &tree2, std::slice::from_ref(&rev1));
+            scratch.save(&rev2, &[(b"Feature", &rev1), (b"feature", &rev2)]);
+
+            let mut cfg = config::read(&scratch.git, &scratch.fixture.repo).unwrap();
+            cfg.ref_storage = RefStorage::Files;
+            cfg.ignorecase = true;
+            let mapping = mapping::Mapping::empty();
+            let report = export_with_config(
+                &scratch.fixture.repo,
+                &mut scratch.fixture.idx,
+                &scratch.fixture.device,
+                &mapping,
+                &scratch.git,
+                &cfg,
+            )
+            .unwrap();
+
+            // Exactly one of the two colliding branches is planned; the other is
+            // skipped with a case-collision warning.
+            assert_eq!(report.updates.len(), 1, "{:?}", report.updates);
+            assert_eq!(report.updates[0].name, b"refs/heads/Feature");
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("refs/heads/feature") && w.contains("case collision")),
+                "{:?}",
+                report.warnings
+            );
+
+            // Reftable stores ref names case-sensitively even when ignorecase is true.
+            cfg.ref_storage = RefStorage::Reftable;
+            let mut reftable_report = ExportReport {
+                observed: GitState {
+                    head: HeadState::Unborn(MAIN_REF.to_vec()),
+                    refs: BTreeMap::new(),
+                },
+                updates: Vec::new(),
+                head: None,
+                head_commit: None,
+                commits: Vec::new(),
+                warnings: Vec::new(),
+            };
+            let view: View = load(
+                &scratch.fixture.repo,
+                scratch.fixture.idx.current_view().unwrap(),
+            )
+            .unwrap();
+            let wc: Change = load(&scratch.fixture.repo, &view.working_copy).unwrap();
+            let mut resolved = HashMap::new();
+            resolved.insert(rev1.clone(), Ok(GitId::new(FORMAT, &[1; 20]).unwrap()));
+            resolved.insert(rev2.clone(), Ok(GitId::new(FORMAT, &[2; 20]).unwrap()));
+            plan_refs(
+                &scratch.fixture.repo,
+                &scratch.fixture.idx,
+                &mapping,
+                &cfg,
+                &view,
+                wc.parents.first(),
+                &resolved,
+                &mut reftable_report,
+            )
+            .unwrap();
+            assert_eq!(reftable_report.updates.len(), 2);
+            assert!(reftable_report.warnings.is_empty());
+        }
+
+        #[test]
+        fn plan_refs_skips_new_branch_colliding_with_existing_ref_on_ignorecase_files() {
+            let mut scratch = Scratch::new();
+            let repo = &scratch.fixture.repo;
+            let tree1 = tree(
+                repo,
+                vec![entry(b"a.txt", EntryKind::File, blob(repo, b"one\n"))],
+            );
+            let rev1 = scratch.revision(1, &tree1, &[]);
+            scratch.save(&rev1, &[(b"Main", &rev1)]);
+
+            let mut cfg = config::read(&scratch.git, &scratch.fixture.repo).unwrap();
+            cfg.ref_storage = RefStorage::Files;
+            cfg.ignorecase = true;
+            let mapping = mapping::Mapping::empty();
+            let view: View = load(
+                &scratch.fixture.repo,
+                scratch.fixture.idx.current_view().unwrap(),
+            )
+            .unwrap();
+            let wc: Change = load(&scratch.fixture.repo, &view.working_copy).unwrap();
+            let mut observed_refs = BTreeMap::new();
+            observed_refs.insert(
+                b"refs/heads/main".to_vec(),
+                GitId::new(FORMAT, &[9; 20]).unwrap(),
+            );
+            let mut report = ExportReport {
+                observed: GitState {
+                    head: HeadState::Attached(b"refs/heads/main".to_vec()),
+                    refs: observed_refs,
+                },
+                updates: Vec::new(),
+                head: None,
+                head_commit: None,
+                commits: Vec::new(),
+                warnings: Vec::new(),
+            };
+            let mut resolved = HashMap::new();
+            resolved.insert(rev1.clone(), Ok(GitId::new(FORMAT, &[1; 20]).unwrap()));
+            plan_refs(
+                &scratch.fixture.repo,
+                &scratch.fixture.idx,
+                &mapping,
+                &cfg,
+                &view,
+                wc.parents.first(),
+                &resolved,
+                &mut report,
+            )
+            .unwrap();
+
+            assert!(report.updates.is_empty(), "{:?}", report.updates);
+            assert!(
+                report.warnings.iter().any(|w| {
+                    w.contains("refs/heads/Main")
+                        && w.contains("refs/heads/main")
+                        && w.contains("case collision")
+                }),
+                "{:?}",
+                report.warnings
+            );
         }
     }
 }
