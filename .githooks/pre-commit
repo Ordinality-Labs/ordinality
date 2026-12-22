@@ -121,6 +121,7 @@ run_staged_rustfmt() {
     "$1" - <<'PY'
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -306,7 +307,7 @@ def main():
         if blob_res.returncode != 0:
             return 2
         fmt_res = subprocess.run(
-            ["rustfmt", "--edition", "2021", "--check"],
+            [shutil.which("rustfmt") or "rustfmt", "--edition", "2021", "--check"],
             input=blob_res.stdout,
             capture_output=True,
         )
