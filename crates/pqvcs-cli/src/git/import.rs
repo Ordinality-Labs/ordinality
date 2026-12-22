@@ -1788,6 +1788,7 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
     if !super::colocate::is_colocated(repo) {
         return Ok(false);
     }
+    super::colocate::validate_dot_git(repo.root())?;
     let mapping = super::mapping::load_read_only(repo, idx)?;
     let effective_sync = mapping.sync_point();
     let mut fast_fallback = None;
@@ -1806,7 +1807,7 @@ pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, Cli
         Ok(git) => git,
         Err(_) => return Ok(false),
     };
-    let cfg = match config::read_cache_valid(repo) {
+    let cfg = match config::read_cache_valid(repo)? {
         Some(cfg) => cfg,
         None => match config::read_uncached(&git) {
             Ok(cfg) => cfg,
@@ -1855,6 +1856,7 @@ fn import_impl(
     if !super::colocate::is_colocated(repo) {
         return Ok(None);
     }
+    super::colocate::validate_dot_git(repo.root())?;
     let mapping = match ctx.as_deref_mut().and_then(|c| c.take_mapping(idx)) {
         Some(mapping) => mapping,
         None => super::mapping::load(repo, idx)?,
