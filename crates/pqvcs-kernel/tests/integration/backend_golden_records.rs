@@ -5,30 +5,18 @@
 //! byte. The expected bytes were produced outside the kernel. These files are
 //! part of the open format spec: if this test fails, the format changed.
 
+use crate::golden::header;
 use crate::vector_file;
 
-use pqvcs_kernel::crypto::{KeyId, Profile, SigAlgorithm};
-use pqvcs_kernel::crypto::{PublicKey, Signature};
+use pqvcs_kernel::crypto::{KeyId, PublicKey, SigAlgorithm, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::record::{
     previous_operation_hash, ActionRecord, ActionScope, ActionType, ApprovalRecord, ApproverRole,
     Base, DelegationRecord, DelegationScope, IdentityChange, IdentityRecord, LocalOperationRecord,
-    Payload, Signable, SignedHeader, SignedRecord,
+    Payload, Signable, SignedRecord,
 };
 use vector_file::{be_u64, parse, Case};
-
-fn header(case: &Case) -> SignedHeader {
-    SignedHeader {
-        profile: Profile::from_id(case.one("profile_id")).unwrap(),
-        alg: SigAlgorithm::from_id(case.one("alg_id")).unwrap(),
-        component_key_ids: case
-            .all("header_key_id")
-            .into_iter()
-            .map(|b| KeyId::from_slice(b).unwrap())
-            .collect(),
-    }
-}
 
 fn opt(b: &[u8]) -> Option<Vec<u8>> {
     (!b.is_empty()).then(|| b.to_vec())

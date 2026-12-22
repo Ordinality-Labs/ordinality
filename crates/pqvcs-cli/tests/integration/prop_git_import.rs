@@ -5,10 +5,7 @@
 //! exact objects, refs, commit topology and trees real Git wrote.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::OsStr;
 use std::fs;
-use std::io::Write;
-use std::process::{Command, Output, Stdio};
 
 use pqvcs_cli::git::objects::parse_tree;
 use pqvcs_cli::ops::OpIndex;
@@ -26,8 +23,9 @@ use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
 use crate::cli_git_colocate::{ok, GitProbe};
+use crate::common::git::git_stdin;
 use crate::common::{self, checked, Rng, Sor};
-use crate::git_common::{git, git_executable, init_git, isolate_git};
+use crate::git_common::{git, init_git};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -37,29 +35,6 @@ fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
 
 fn git_text(sor: &Sor, args: &[&str]) -> String {
     String::from_utf8(git_ok(sor, args).trim_ascii_end().to_vec()).unwrap()
-}
-
-fn git_stdin<I, S>(sor: &Sor, args: I, input: &[u8]) -> Output
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let mut command = Command::new(git_executable());
-    command
-        .current_dir(sor.work())
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    isolate_git(&mut command, sor);
-    let mut child = command.spawn().expect("spawn Git with piped input");
-    child
-        .stdin
-        .take()
-        .expect("Git stdin")
-        .write_all(input)
-        .expect("write Git stdin");
-    child.wait_with_output().expect("wait for Git")
 }
 
 fn write_worktree(sor: &Sor, path: &str, bytes: &[u8]) {

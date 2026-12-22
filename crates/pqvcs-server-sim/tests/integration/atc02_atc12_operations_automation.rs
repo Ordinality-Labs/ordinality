@@ -3,7 +3,6 @@
 use aws_lc_rs::digest;
 use pqvcs_server_core::closure_backup::ClosureBackupStore;
 use pqvcs_server_core::config::Profile;
-use pqvcs_server_core::land_receipt::LandReceiptV1;
 use pqvcs_server_core::offline_bundle::{
     read_offline_capsule, stream_encode_capsule, OfflineBundleBudget, OfflineBundleChunkSink,
     OfflineBundleInput, OfflineBundleSectionInput, SliceBundleBytes,
@@ -17,8 +16,8 @@ use pqvcs_server_core::operations_automation::{
 };
 use pqvcs_server_core::rec_codec::TypedId;
 use pqvcs_server_core::{
-    BackupInstallOutcome, ClosureBackupError, ReceiptSignatureVerifier, RestoreOutcome,
-    StorageFailure, StorageFs, StoragePath,
+    BackupInstallOutcome, ClosureBackupError, RestoreOutcome, StorageFailure, StorageFs,
+    StoragePath,
 };
 use pqvcs_server_sim::SimStorageFs;
 
@@ -26,29 +25,6 @@ use crate::common::closure_backup::*;
 
 use crate::common::AcceptMarkers;
 static ACCEPT_MARKERS: AcceptMarkers = AcceptMarkers;
-
-#[derive(Debug)]
-struct FixtureReceipts {
-    payload: Vec<u8>,
-}
-
-impl ReceiptSignatureVerifier for FixtureReceipts {
-    fn verify_receipt_signature(
-        &self,
-        _receipt: &LandReceiptV1,
-        payload: &[u8],
-        algorithm: &[u8],
-        signature: &[u8],
-    ) -> Option<bool> {
-        Some(algorithm == MARKER_SIG_ALG && signature == RECEIPT_SIG && payload == self.payload)
-    }
-}
-
-fn receipt_verifier(fixture: &ClosureFixture) -> FixtureReceipts {
-    FixtureReceipts {
-        payload: fixture.receipt_item.payload.clone(),
-    }
-}
 
 fn sha384(parts: &[&[u8]]) -> [u8; 48] {
     let mut context = digest::Context::new(&digest::SHA384);
@@ -626,18 +602,7 @@ impl ExportOperation for FileExportOperation {
     }
 }
 
-pub(crate) fn export_floor() -> CertainFloor {
-    CertainFloor {
-        floor_fence: 9,
-        pinned_hwm: pqvcs_server_core::group_boundary::Tuple {
-            count: 7,
-            end: 700,
-            root: vec![0x51; 48],
-        },
-        quorum_operators: 3,
-        intersection_operators: 2,
-    }
-}
+pub(crate) use crate::common::operations::export_floor;
 
 #[test]
 fn atc12_export_backoff_history_is_finite_and_dry_run_is_isolated() {
