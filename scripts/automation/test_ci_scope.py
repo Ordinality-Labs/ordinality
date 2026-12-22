@@ -113,6 +113,8 @@ class CiScopeTest(unittest.TestCase):
         git(cls._template_repo, "config", "user.name", "Scope Test")
         git(cls._template_repo, "config", "user.email", "scope-test@example.invalid")
         git(cls._template_repo, "config", "commit.gpgsign", "false")
+        git(cls._template_repo, "config", "maintenance.auto", "false")
+        git(cls._template_repo, "config", "gc.auto", "0")
         (cls._template_repo / "README.md").write_text("init\n", encoding="utf-8")
         git(cls._template_repo, "add", "README.md")
         git(cls._template_repo, "commit", "-m", "initial")
@@ -2532,9 +2534,10 @@ elif "files" in payload:
         cases = (
             ("sim_tests_only", ["crates/pqvcs-server-sim/tests/pr545.rs"], False, False, False),
             ("bench_crate_only", ["crates/pqvcs-bench/src/lib.rs"], False, False, False),
-            ("hosted_service_doctest", ["crates/pqvcs-hosted-service/src/lib.rs"], False, False, True),
-            ("hosted_store_doctest", ["crates/pqvcs-hosted-store/src/lib.rs"], False, False, True),
-            ("sim_lib_dev_dep_of_doctest", ["crates/pqvcs-server-sim/src/lib.rs"], False, False, True),
+            ("hosted_service_no_doctest", ["crates/pqvcs-hosted-service/src/lib.rs"], False, False, False),
+            ("hosted_store_no_doctest", ["crates/pqvcs-hosted-store/src/lib.rs"], False, False, False),
+            ("sim_lib_no_doctest", ["crates/pqvcs-server-sim/src/lib.rs"], False, False, False),
+            ("server_core_e5_only", ["crates/pqvcs-server-core/src/lib.rs"], False, False, True),
             ("sign_no_default_only", ["crates/pqvcs-sign/src/lib.rs"], False, True, False),
             ("cli_fault_and_no_default", ["crates/pqvcs-cli/src/main.rs"], True, True, False),
             ("kernel_all_closures", ["crates/pqvcs-kernel/src/lib.rs"], True, True, True),
