@@ -33,7 +33,8 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
 use std::ops::Bound::{Excluded, Included};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::JoinHandle;
 #[cfg(any(test, not(feature = "fault-injection")))]
 use std::time::Duration;
 
@@ -44,7 +45,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, Conflict, EntryKind, Tree, View};
 use pqvcs_kernel::object::{check_object, ObjectKind};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
 use pqvcs_kernel::{DecodeError, KernelError};
 
 use crate::error::CliError;
@@ -88,12 +89,14 @@ pub mod reason {
 
 const REPOSITORY_ALIAS: &[u8] = b"repository directory alias";
 
-/// Maximum number of same-depth write entries staged before running parallel
-/// `File::sync_all()` calls, capping open file descriptors and temporary files.
+/// Maximum number of same-depth write entries staged before running the
+/// Phase 1 durability barrier (`syncfs` on Linux, pooled `File::sync_all()`
+/// elsewhere), capping open file descriptors and temporary files.
 const WRITE_BATCH_SIZE: usize = 64;
 
-/// Maximum number of scoped worker threads used to overlap `sync_all()` calls
-/// for staged files and dirty directories.
+/// Maximum number of persistent worker threads in `Ctx`'s lazily initialized
+/// `SyncPool` used to overlap `sync_all()` calls on non-Linux platforms or
+/// when Linux `syncfs` returns `ENOSYS`/`EPERM`.
 const SYNC_WORKERS: usize = 16;
 
 /// One rescue Operation.
@@ -1326,9 +1329,16 @@ struct Ctx<'a> {
     /// Working-copy directories whose entries this checkout changed. They are
     /// flushed before WC_State and marker removal may commit the checkout.
     dirty_dirs: BTreeSet<PathBuf>,
-    /// Active `.sor/checkout-pending` marker while Step 4 runs, so a directory
+    /// Active `.ord/checkout-pending` marker while Step 4 runs, so a directory
     /// recreated after planning persists its parent before `create_dir`.
     marker: Option<Marker>,
+    /// Lazily initialized, bounded worker pool reused across all write batches
+    /// and `flush_dirty_dirs` on non-Linux platforms or Linux `syncfs` fallback.
+    sync_pool: Option<SyncPool>,
+    /// Set on Linux once `syncfs` returns `ENOSYS` or `EPERM`, so subsequent
+    /// barriers go directly to `sync_pool` without retrying `syncfs`.
+    #[cfg(target_os = "linux")]
+    syncfs_unavailable: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -1378,6 +1388,9 @@ impl<'a> Ctx<'a> {
             temp_seq: 0,
             dirty_dirs: BTreeSet::new(),
             marker: None,
+            sync_pool: None,
+            #[cfg(target_os = "linux")]
+            syncfs_unavailable: false,
         })
     }
 
@@ -1481,71 +1494,128 @@ impl<'a> Ctx<'a> {
     /// Flushes every working-copy directory whose entries changed. Until this
     /// barrier and the WC_State write both succeed, the checkout marker stays
     /// in place and recovery remains responsible for the materialization.
-    fn flush_dirty_dirs(&self) -> Result<(), CliError> {
-        let mut surviving: Vec<&PathBuf> = Vec::with_capacity(self.dirty_dirs.len());
-        for dir in &self.dirty_dirs {
-            match fs::symlink_metadata(dir) {
-                Ok(metadata) if is_real_dir(&metadata) => surviving.push(dir),
-                // A later checkout step can replace or remove a directory
-                // whose entries changed earlier. Its own parent is recorded
-                // for that later mutation, so only still-existing directories
-                // need a barrier here.
-                Ok(_) => {}
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) => {}
-                Err(e) => return Err(io_err(dir, e)),
+    fn flush_dirty_dirs(&mut self) -> Result<(), CliError> {
+        #[cfg(target_os = "linux")]
+        let surviving: Vec<(PathBuf, u64)> = {
+            use std::os::unix::fs::MetadataExt;
+
+            let mut out = Vec::with_capacity(self.dirty_dirs.len());
+            for dir in &self.dirty_dirs {
+                match fs::symlink_metadata(dir) {
+                    Ok(metadata) if is_real_dir(&metadata) => {
+                        out.push((dir.clone(), metadata.dev()))
+                    }
+                    // A later checkout step can replace or remove a directory
+                    // whose entries changed earlier. Its own parent is recorded
+                    // for that later mutation, so only still-existing directories
+                    // need a barrier here.
+                    Ok(_) => {}
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) => {}
+                    Err(e) => return Err(io_err(dir, e)),
+                }
             }
-        }
+            out
+        };
+
+        #[cfg(not(target_os = "linux"))]
+        let surviving: Vec<PathBuf> = {
+            let mut out = Vec::with_capacity(self.dirty_dirs.len());
+            for dir in &self.dirty_dirs {
+                match fs::symlink_metadata(dir) {
+                    Ok(metadata) if is_real_dir(&metadata) => out.push(dir.clone()),
+                    // A later checkout step can replace or remove a directory
+                    // whose entries changed earlier. Its own parent is recorded
+                    // for that later mutation, so only still-existing directories
+                    // need a barrier here.
+                    Ok(_) => {}
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) => {}
+                    Err(e) => return Err(io_err(dir, e)),
+                }
+            }
+            out
+        };
+
         if surviving.is_empty() {
             return Ok(());
         }
-        if let [only] = surviving.as_slice() {
-            return flush_dir(only);
+
+        #[cfg(all(test, target_os = "linux"))]
+        for (dir, _) in &surviving {
+            crate::repo::dir_flush_log::record(dir);
         }
-        #[cfg(test)]
+        #[cfg(all(test, not(target_os = "linux")))]
         for dir in &surviving {
             crate::repo::dir_flush_log::record(dir);
         }
-        let mut queue_items: Vec<(usize, &Path)> = surviving
-            .iter()
-            .enumerate()
-            .map(|(idx, dir)| (idx, dir.as_path()))
-            .collect();
-        queue_items.reverse();
-        let workers = queue_items.len().min(SYNC_WORKERS);
-        let queue = Mutex::new(queue_items);
-        let first_err: Mutex<Option<(usize, CliError)>> = Mutex::new(None);
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                scope.spawn(|| loop {
-                    if first_err
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .is_some()
-                    {
-                        break;
+
+        #[cfg(target_os = "linux")]
+        {
+            if !self.syncfs_unavailable {
+                let mut seen_devs: HashSet<u64> = HashSet::new();
+                let mut fell_back = false;
+                for (dir, dev) in &surviving {
+                    if !seen_devs.insert(*dev) {
+                        continue;
                     }
-                    let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop();
-                    let Some((idx, dir)) = item else {
-                        break;
-                    };
-                    if let Err(err) = crate::repo::flush_dir_raw(dir) {
-                        let mut guard = first_err.lock().unwrap_or_else(|e| e.into_inner());
-                        if guard.as_ref().is_none_or(|(prev, _)| idx < *prev) {
-                            *guard = Some((idx, err));
+                    let handle = File::open(dir).map_err(|e| io_err(dir, e))?;
+                    if let Err(err) = syncfs_dir(&handle) {
+                        if is_syncfs_unsupported(&err) {
+                            self.syncfs_unavailable = true;
+                            fell_back = true;
+                            break;
                         }
-                        break;
+                        return Err(io_err(dir, err));
                     }
-                });
+                }
+                if !fell_back {
+                    return Ok(());
+                }
             }
-        });
-        if let Some((_, err)) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
-            return Err(err);
+            let dirs: Vec<PathBuf> = surviving.into_iter().map(|(dir, _)| dir).collect();
+            self.flush_dirs_pool(dirs)
         }
-        Ok(())
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.flush_dirs_pool(surviving)
+        }
+    }
+
+    fn flush_dirs_pool(&mut self, dirs: Vec<PathBuf>) -> Result<(), CliError> {
+        if dirs.is_empty() {
+            return Ok(());
+        }
+        if let [only] = dirs.as_slice() {
+            return crate::repo::flush_dir_raw(only);
+        }
+        let tasks: Vec<(usize, SyncTask)> = dirs
+            .into_iter()
+            .enumerate()
+            .map(|(idx, dir)| (idx, SyncTask::Dir { dir }))
+            .collect();
+        self.run_sync_tasks(tasks)
+    }
+
+    fn run_sync_tasks(&mut self, mut tasks: Vec<(usize, SyncTask)>) -> Result<(), CliError> {
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        if tasks.len() == 1 {
+            if let Some((_, task)) = tasks.pop() {
+                return task.run();
+            }
+            return Ok(());
+        }
+        let pool = self.sync_pool.get_or_insert_with(SyncPool::new);
+        pool.run_batch(tasks)
     }
 
     /// The name the disk lists for `path` on a disk that folds names, when it
@@ -1662,6 +1732,7 @@ impl<'a> Ctx<'a> {
     /// record whose size and modification time still match give the content.
     fn content(
         &self,
+        store: &dyn ObjectStore,
         path: &[u8],
         abs: &Path,
         m: &Metadata,
@@ -1689,7 +1760,7 @@ impl<'a> Ctx<'a> {
         };
         match data {
             Some(d) => Ok(Some(store_file(
-                self.store(),
+                store,
                 self.repo.config().hash,
                 &d,
                 &self.params,
@@ -1711,6 +1782,17 @@ impl<'a> Ctx<'a> {
     /// Looks at the disk at `path`, walking its parents without following
     /// any link. `with_content` also stores what a file or link holds.
     fn inspect(&self, path: &[u8], with_content: bool) -> Result<Disk, CliError> {
+        self.inspect_with_store(self.store(), path, with_content)
+    }
+
+    /// Like [`Self::inspect`], routing any content writes through `store`
+    /// (for example an [`FsStoreBatch`] during Step 3 prepass or Step 4 rescue).
+    fn inspect_with_store(
+        &self,
+        store: &dyn ObjectStore,
+        path: &[u8],
+        with_content: bool,
+    ) -> Result<Disk, CliError> {
         let root = self.root();
         for a in ancestors(path) {
             let Some(abs) = abs_path(root, a) else {
@@ -1744,7 +1826,7 @@ impl<'a> Ctx<'a> {
             Disk::Link {
                 stat,
                 content: if with_content {
-                    self.content(path, &abs, &m, true)?
+                    self.content(store, path, &abs, &m, true)?
                 } else {
                     None
                 },
@@ -1756,7 +1838,7 @@ impl<'a> Ctx<'a> {
             Disk::File {
                 stat,
                 content: if with_content {
-                    self.content(path, &abs, &m, false)?
+                    self.content(store, path, &abs, &m, false)?
                 } else {
                     None
                 },
@@ -1769,7 +1851,14 @@ impl<'a> Ctx<'a> {
 
     /// The content a conflict entry writes, as stored, or `None` for no file.
     fn conflict_content(&self, target: &ObjectId) -> Result<Option<(ObjectId, Vec<u8>)>, CliError> {
-        let store = self.store();
+        self.conflict_content_with_store(self.store(), target)
+    }
+
+    fn conflict_content_with_store(
+        &self,
+        store: &dyn ObjectStore,
+        target: &ObjectId,
+    ) -> Result<Option<(ObjectId, Vec<u8>)>, CliError> {
         let c = Conflict::decode(&store.get(target)?).map_err(KernelError::from)?;
         match conflict::render(store, &c)? {
             Some(bytes) => {
@@ -1782,7 +1871,13 @@ impl<'a> Ctx<'a> {
 
     /// Whether `disk` holds `entry` (`None`: nothing). `exact` also compares
     /// the execute bit where the platform has one.
-    fn holds(&self, disk: &Disk, entry: Option<&Entry>, exact: bool) -> Result<bool, CliError> {
+    fn holds_with_store(
+        &self,
+        store: &dyn ObjectStore,
+        disk: &Disk,
+        entry: Option<&Entry>,
+        exact: bool,
+    ) -> Result<bool, CliError> {
         let Some(e) = entry else {
             return Ok(matches!(
                 disk,
@@ -1813,7 +1908,7 @@ impl<'a> Ctx<'a> {
                     content: Some(id), ..
                 },
             ) => !cfg!(unix) && *id == e.target,
-            (EntryKind::Conflict, d) => match self.conflict_content(&e.target)? {
+            (EntryKind::Conflict, d) => match self.conflict_content_with_store(store, &e.target)? {
                 Some((want, _)) => d.content() == Some(&want) && matches!(d, Disk::File { .. }),
                 None => d.is_absent(),
             },
@@ -1910,18 +2005,32 @@ impl<'a> Ctx<'a> {
     /// (Requirement 9.4). Nothing for no items. A crash after that append is
     /// idempotent: recovery reuses the already recorded rescue of the same
     /// Tree instead of appending a duplicate.
+    #[cfg(test)]
     fn rescue(&mut self, items: Vec<(Vec<u8>, Entry)>) -> Result<(), CliError> {
+        let batch = self.repo.store().batch();
+        self.rescue_with_batch(batch, items)
+    }
+
+    /// Like [`Self::rescue`], completing `batch` (which holds any blobs staged
+    /// during inspection plus the rescue Tree nodes and Change) before
+    /// `record(...)` appends the `RESCUE` Operation.
+    fn rescue_with_batch(
+        &mut self,
+        batch: FsStoreBatch<'a>,
+        items: Vec<(Vec<u8>, Entry)>,
+    ) -> Result<(), CliError> {
         if items.is_empty() {
+            batch.finish()?;
             return Ok(());
         }
-        let store = self.store();
         let mut tree = self.from.clone();
         for (p, e) in &items {
             put_path(&mut tree, p.clone(), e.clone());
         }
-        let root = build_tree(store, &tree)?;
+        let root = build_tree(&batch, &tree)?;
         let paths: Vec<Vec<u8>> = items.iter().map(|(p, _)| p.clone()).collect();
         if let Some(mut rescued) = self.recorded_rescue(&root)? {
+            batch.finish()?;
             for (p, e) in &items {
                 self.known.insert(p.clone(), e.target.clone());
             }
@@ -1939,13 +2048,14 @@ impl<'a> Ctx<'a> {
             description: RESCUE_DESCRIPTION.to_vec(),
             time: SystemClock.now(),
         };
-        let revision = store.put(&change.encode()?)?;
+        let revision = batch.put(&change.encode()?)?;
+        batch.finish()?;
         let view_id = self
             .idx
             .current_view()
             .cloned()
             .ok_or(KernelError::InvalidParams("rescue needs a current view"))?;
-        let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
+        let view = View::decode(&self.store().get(&view_id)?).map_err(KernelError::from)?;
         let op = record(
             self.repo,
             self.idx,
@@ -2002,7 +2112,8 @@ impl<'a> Ctx<'a> {
         if !retrying {
             fault::hit(Point::BeforeReplace(path.to_vec()))?;
         }
-        let disk = self.inspect(path, true)?;
+        let batch = self.repo.store().batch();
+        let disk = self.inspect_with_store(&batch, path, true)?;
         match &disk {
             Disk::File { content, .. } | Disk::Link { content, .. } => {
                 let Some(id) = content.clone() else {
@@ -2010,7 +2121,10 @@ impl<'a> Ctx<'a> {
                 };
                 if !self.is_stored(path, &id) {
                     let entry = self.disk_entry(path, &disk);
-                    self.rescue(entry.map(|e| (path.to_vec(), e)).into_iter().collect())?;
+                    self.rescue_with_batch(
+                        batch,
+                        entry.map(|e| (path.to_vec(), e)).into_iter().collect(),
+                    )?;
                 }
                 self.known.insert(path.to_vec(), id);
                 Ok(Some(disk))
@@ -2277,7 +2391,12 @@ impl<'a> Ctx<'a> {
     /// `sync_all()` yet, returning the temporary path and open `File` handle
     /// so the caller can flush a batch concurrently before renaming
     /// (Requirements 9.2, 9.9). Removes the temporary file if staging fails.
-    fn stage_file(&mut self, abs: &Path, bytes: &[u8], exec: bool) -> io::Result<(PathBuf, File)> {
+    fn stage_file(
+        &mut self,
+        abs: &Path,
+        bytes: &[u8],
+        exec: bool,
+    ) -> io::Result<(PathBuf, PendingSync)> {
         let temp = self.temp_path(abs);
         let result = File::create_new(&temp).and_then(|mut f| {
             f.write_all(bytes)?;
@@ -2285,7 +2404,20 @@ impl<'a> Ctx<'a> {
             Ok(f)
         });
         match result {
-            Ok(file) => Ok((temp, file)),
+            Ok(file) => {
+                #[cfg(target_os = "linux")]
+                {
+                    // Close the file descriptor immediately on Linux so open
+                    // handles stay bounded; Phase 1 uses `syncfs` (or reopens
+                    // `temp` in the `SyncPool` fallback on `ENOSYS`/`EPERM`).
+                    drop(file);
+                    Ok((temp.clone(), PendingSync::Path(temp)))
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    Ok((temp, PendingSync::Handle(file)))
+                }
+            }
             Err(e) => {
                 let _ = fs::remove_file(&temp);
                 Err(e)
@@ -2295,7 +2427,7 @@ impl<'a> Ctx<'a> {
 
     #[cfg(not(unix))]
     fn stage_file_synced(&mut self, abs: &Path, bytes: &[u8], exec: bool) -> io::Result<PathBuf> {
-        let (temp, file) = self.stage_file(abs, bytes, exec)?;
+        let (temp, PendingSync::Handle(file)) = self.stage_file(abs, bytes, exec)?;
         let res = file.sync_all();
         drop(file);
         if let Err(e) = res {
@@ -2746,12 +2878,11 @@ impl<'a> Ctx<'a> {
             pending_sync,
         } = &mut prepared
         {
-            if let Some(file) = pending_sync.take() {
-                let res = file.sync_all();
-                drop(file);
+            if let Some(pending) = pending_sync.take() {
+                let res = pending.sync_one(abs);
                 if let Err(err) = res {
                     staged.cleanup();
-                    return Err(io_err(abs, err));
+                    return Err(err);
                 }
             }
         }
@@ -2759,16 +2890,17 @@ impl<'a> Ctx<'a> {
     }
 
     /// Stages a bounded batch of same-depth writes on the main thread, runs
-    /// `File::sync_all()` concurrently across the batch, and commits each item
-    /// in deterministic order on the main thread. Any early error cleans up all
-    /// remaining staged temporary files in the batch.
+    /// the Phase 1 durability barrier (`syncfs` per unique `st_dev` on Linux,
+    /// or `SyncPool` `File::sync_all()` on other platforms and Linux fallback),
+    /// and commits each item in deterministic order on the main thread. Any
+    /// early error cleans up all remaining staged temporary files in the batch.
     fn write_batch(
         &mut self,
         batch: &[(Vec<u8>, Entry)],
         actions: &HashMap<Vec<u8>, Action>,
     ) -> Result<(), CliError> {
         let mut guard = BatchGuard(VecDeque::with_capacity(batch.len()));
-        let mut pending_syncs: Vec<(usize, PathBuf, File)> = Vec::new();
+        let mut pending_syncs: Vec<(usize, PathBuf, PendingSync)> = Vec::new();
 
         for (idx, (path, e)) in batch.iter().enumerate() {
             let mut prepared = match actions.get(path) {
@@ -2780,14 +2912,14 @@ impl<'a> Ctx<'a> {
                 abs, pending_sync, ..
             } = &mut prepared
             {
-                if let Some(file) = pending_sync.take() {
-                    pending_syncs.push((idx, abs.clone(), file));
+                if let Some(pending) = pending_sync.take() {
+                    pending_syncs.push((idx, abs.clone(), pending));
                 }
             }
             guard.0.push_back(prepared);
         }
 
-        sync_staged_files(pending_syncs)?;
+        self.sync_staged_files(pending_syncs)?;
 
         for (path, e) in batch {
             if let Some(prepared) = guard.0.pop_front() {
@@ -2796,6 +2928,346 @@ impl<'a> Ctx<'a> {
             self.path_done()?;
         }
         Ok(())
+    }
+
+    /// Runs the Phase 1 durability barrier for a batch of staged temporary
+    /// files before any of them are renamed into place.
+    fn sync_staged_files(
+        &mut self,
+        pending: Vec<(usize, PathBuf, PendingSync)>,
+    ) -> Result<(), CliError> {
+        if pending.is_empty() {
+            return Ok(());
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+
+            if !self.syncfs_unavailable {
+                let mut seen_parents: HashSet<&Path> = HashSet::new();
+                let mut seen_devs: HashSet<u64> = HashSet::new();
+                let mut unique_fs: Vec<(&Path, &Path)> = Vec::new();
+                for (_, abs, item) in &pending {
+                    let PendingSync::Path(temp) = item;
+                    let parent = temp.parent().unwrap_or_else(|| self.root());
+                    if !seen_parents.insert(parent) {
+                        continue;
+                    }
+                    let meta = fs::symlink_metadata(parent).map_err(|e| io_err(abs, e))?;
+                    if seen_devs.insert(meta.dev()) {
+                        unique_fs.push((abs.as_path(), parent));
+                    }
+                }
+                let mut fell_back = false;
+                for (abs, parent) in unique_fs {
+                    let dir = File::open(parent).map_err(|e| io_err(abs, e))?;
+                    if let Err(err) = syncfs_dir(&dir) {
+                        if is_syncfs_unsupported(&err) {
+                            self.syncfs_unavailable = true;
+                            fell_back = true;
+                            break;
+                        }
+                        return Err(io_err(abs, err));
+                    }
+                }
+                if !fell_back {
+                    return Ok(());
+                }
+            }
+        }
+
+        let tasks: Vec<(usize, SyncTask)> = pending
+            .into_iter()
+            .map(|(idx, abs, item)| (idx, item.into_task(abs)))
+            .collect();
+        self.run_sync_tasks(tasks)
+    }
+}
+
+enum PendingSync {
+    #[cfg(not(target_os = "linux"))]
+    Handle(File),
+    #[cfg(target_os = "linux")]
+    Path(PathBuf),
+}
+
+impl PendingSync {
+    fn sync_one(self, abs: &Path) -> Result<(), CliError> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Handle(file) => {
+                let res = file.sync_all();
+                drop(file);
+                res.map_err(|err| io_err(abs, err))
+            }
+            #[cfg(target_os = "linux")]
+            Self::Path(temp) => File::open(&temp)
+                .and_then(|file| file.sync_all())
+                .map_err(|err| io_err(abs, err)),
+        }
+    }
+
+    fn into_task(self, abs: PathBuf) -> SyncTask {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Handle(file) => SyncTask::FileHandle { abs, file },
+            #[cfg(target_os = "linux")]
+            Self::Path(temp) => SyncTask::FilePath { abs, temp },
+        }
+    }
+}
+
+enum SyncTask {
+    #[cfg(not(target_os = "linux"))]
+    FileHandle {
+        abs: PathBuf,
+        file: File,
+    },
+    #[cfg(target_os = "linux")]
+    FilePath {
+        abs: PathBuf,
+        temp: PathBuf,
+    },
+    Dir {
+        dir: PathBuf,
+    },
+}
+
+impl SyncTask {
+    fn run(self) -> Result<(), CliError> {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::FileHandle { abs, file } => {
+                let res = file.sync_all();
+                drop(file);
+                res.map_err(|err| io_err(&abs, err))
+            }
+            #[cfg(target_os = "linux")]
+            Self::FilePath { abs, temp } => File::open(&temp)
+                .and_then(|file| file.sync_all())
+                .map_err(|err| io_err(&abs, err)),
+            Self::Dir { dir } => crate::repo::flush_dir_raw(&dir),
+        }
+    }
+}
+
+struct SyncPoolState {
+    queue: Vec<(usize, SyncTask)>,
+    in_flight: usize,
+    first_err: Option<(usize, CliError)>,
+    shutdown: bool,
+}
+
+struct SyncPoolShared {
+    state: Mutex<SyncPoolState>,
+    work_available: Condvar,
+    batch_done: Condvar,
+}
+
+/// Persistent, lazily grown, bounded worker pool owned by `Ctx` and joined on
+/// drop. Reused across all depth slices, write batches, and `flush_dirty_dirs`
+/// on non-Linux platforms or when Linux `syncfs` returns `ENOSYS`/`EPERM`.
+struct SyncPool {
+    shared: Arc<SyncPoolShared>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl SyncPool {
+    fn new() -> Self {
+        Self {
+            shared: Arc::new(SyncPoolShared {
+                state: Mutex::new(SyncPoolState {
+                    queue: Vec::new(),
+                    in_flight: 0,
+                    first_err: None,
+                    shutdown: false,
+                }),
+                work_available: Condvar::new(),
+                batch_done: Condvar::new(),
+            }),
+            workers: Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    fn worker_count(&self) -> usize {
+        self.workers.len()
+    }
+
+    fn ensure_workers(&mut self, desired: usize) {
+        let target = desired.min(SYNC_WORKERS);
+        while self.workers.len() < target {
+            let shared = Arc::clone(&self.shared);
+            match std::thread::Builder::new()
+                .name(format!("ord-sync-{}", self.workers.len()))
+                .spawn(move || sync_worker_loop(shared))
+            {
+                Ok(handle) => self.workers.push(handle),
+                Err(_) => break,
+            }
+        }
+    }
+
+    fn run_batch(&mut self, mut tasks: Vec<(usize, SyncTask)>) -> Result<(), CliError> {
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        if tasks.len() == 1 {
+            if let Some((_, task)) = tasks.pop() {
+                return task.run();
+            }
+            return Ok(());
+        }
+        self.ensure_workers(tasks.len());
+        if self.workers.is_empty() {
+            // Fallback if OS refused all thread spawns: execute inline in
+            // ascending index order to preserve deterministic error reporting.
+            for (_, task) in tasks {
+                task.run()?;
+            }
+            return Ok(());
+        }
+        tasks.reverse();
+        let mut state = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.queue = tasks;
+        state.first_err = None;
+        self.shared.work_available.notify_all();
+        while !state.queue.is_empty() || state.in_flight > 0 {
+            state = self
+                .shared
+                .batch_done
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        if let Some((_, err)) = state.first_err.take() {
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SyncPool {
+    fn drop(&mut self) {
+        {
+            let mut state = self
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            state.shutdown = true;
+            state.queue.clear();
+            self.shared.work_available.notify_all();
+        }
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn sync_worker_loop(shared: Arc<SyncPoolShared>) {
+    loop {
+        let item = {
+            let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if state.first_err.is_none() {
+                    if let Some(item) = state.queue.pop() {
+                        state.in_flight = state.in_flight.saturating_add(1);
+                        break Some(item);
+                    }
+                }
+                if state.shutdown {
+                    break None;
+                }
+                state = shared
+                    .work_available
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        let Some((idx, task)) = item else {
+            break;
+        };
+        let res = task.run();
+        let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(err) = res {
+            if state.first_err.as_ref().is_none_or(|(prev, _)| idx < *prev) {
+                state.first_err = Some((idx, err));
+            }
+            // Stop starting remaining items in this batch and drop any held
+            // file handles promptly.
+            state.queue.clear();
+        }
+        state.in_flight = state.in_flight.saturating_sub(1);
+        if state.in_flight == 0 && (state.queue.is_empty() || state.first_err.is_some()) {
+            shared.batch_done.notify_one();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_syncfs_unsupported(err: &io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(code)
+            if code == rustix::io::Errno::NOSYS.raw_os_error()
+                || code == rustix::io::Errno::PERM.raw_os_error()
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn syncfs_dir(dir: &File) -> io::Result<()> {
+    #[cfg(test)]
+    syncfs_hook::before_call()?;
+    rustix::fs::syncfs(dir).map_err(io::Error::from)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod syncfs_hook {
+    use std::cell::RefCell;
+    use std::io;
+
+    #[derive(Default)]
+    struct State {
+        calls: usize,
+        fail_on_call: Option<(usize, i32)>,
+    }
+
+    thread_local! {
+        static STATE: RefCell<State> = RefCell::new(State::default());
+    }
+
+    pub(super) fn reset() {
+        STATE.with(|s| *s.borrow_mut() = State::default());
+    }
+
+    pub(super) fn fail_on_call(call_index: usize, raw_os_error: i32) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = 0;
+            state.fail_on_call = Some((call_index, raw_os_error));
+        });
+    }
+
+    pub(super) fn calls() -> usize {
+        STATE.with(|s| s.borrow().calls)
+    }
+
+    pub(super) fn before_call() -> io::Result<()> {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = state.calls.saturating_add(1);
+            if let Some((target, errno)) = state.fail_on_call {
+                if state.calls == target {
+                    return Err(io::Error::from_raw_os_error(errno));
+                }
+            }
+            Ok(())
+        })
     }
 }
 
@@ -2842,7 +3314,7 @@ enum PreparedWrite {
     Staged {
         abs: PathBuf,
         staged: Staged,
-        pending_sync: Option<File>,
+        pending_sync: Option<PendingSync>,
     },
 }
 
@@ -2868,57 +3340,6 @@ impl Drop for BatchGuard {
             item.cleanup();
         }
     }
-}
-
-/// Flushes a batch of staged temporary files concurrently using a bounded
-/// `std::thread::scope` worker pool, closing each handle as its sync completes.
-fn sync_staged_files(mut pending: Vec<(usize, PathBuf, File)>) -> Result<(), CliError> {
-    if pending.is_empty() {
-        return Ok(());
-    }
-    if pending.len() == 1 {
-        if let Some((_, abs, file)) = pending.pop() {
-            let res = file.sync_all();
-            drop(file);
-            return res.map_err(|err| io_err(&abs, err));
-        }
-        return Ok(());
-    }
-    pending.reverse();
-    let workers = pending.len().min(SYNC_WORKERS);
-    let queue = Mutex::new(pending);
-    let first_err: Mutex<Option<(usize, PathBuf, io::Error)>> = Mutex::new(None);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                if first_err
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .is_some()
-                {
-                    break;
-                }
-                let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop();
-                let Some((idx, abs, file)) = item else {
-                    break;
-                };
-                let res = file.sync_all();
-                drop(file);
-                if let Err(err) = res {
-                    let mut guard = first_err.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.as_ref().is_none_or(|(prev, _, _)| idx < *prev) {
-                        *guard = Some((idx, abs, err));
-                    }
-                    break;
-                }
-            });
-        }
-    });
-    drop(queue);
-    if let Some((_, abs, err)) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
-        return Err(io_err(&abs, err));
-    }
-    Ok(())
 }
 
 /// The Rescue_Revisions' parent: the Working_Copy_Change's Revision before
@@ -3130,6 +3551,7 @@ fn run(
     empty_dirs.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| b.cmp(a)));
 
     // Step 3: the rescue pre-pass.
+    let rescue_batch = repo.store().batch();
     let mut actions: HashMap<Vec<u8>, Action> = HashMap::new();
     let mut rescue = Vec::new();
     let mut looked: HashSet<Vec<u8>> = HashSet::new();
@@ -3138,7 +3560,7 @@ fn run(
         .map(|p| (p, None))
         .chain(writes.iter().map(|(p, e)| (p, Some(e))));
     for (path, want) in changes {
-        let disk = ctx.inspect(path, true)?;
+        let disk = ctx.inspect_with_store(&rescue_batch, path, true)?;
         let other_case_path = if !disk.is_absent() {
             ctx.actual_disk_path(path)?
         } else {
@@ -3169,9 +3591,10 @@ fn run(
                 }
             }
             (None, _) => {
-                if ctx.holds(&disk, want, true)? {
+                if ctx.holds_with_store(&rescue_batch, &disk, want, true)? {
                     Action::Done
-                } else if (mode == Mode::Resume && !ctx.holds(&disk, had.as_ref(), false)?)
+                } else if (mode == Mode::Resume
+                    && !ctx.holds_with_store(&rescue_batch, &disk, had.as_ref(), false)?)
                     || ctx.prepass_content(path, &disk, &mut rescue).is_none()
                 {
                     Action::Left
@@ -3191,9 +3614,9 @@ fn run(
                     Some(Action::Left) => true,
                     Some(Action::Proceed) => false,
                     _ => {
-                        let in_way = ctx.inspect(&a, true)?;
+                        let in_way = ctx.inspect_with_store(&rescue_batch, &a, true)?;
                         let had_a = ctx.from.get(&a).filter(|_| ctx.was_materialized(&a));
-                        !ctx.holds(&in_way, had_a, false)?
+                        !ctx.holds_with_store(&rescue_batch, &in_way, had_a, false)?
                     }
                 };
                 if leave_blocker {
@@ -3217,13 +3640,13 @@ fn run(
         // Something that isn't a directory where a directory must go.
         if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action) {
             if looked.insert(a.clone()) {
-                let in_way = ctx.inspect(a, true)?;
+                let in_way = ctx.inspect_with_store(&rescue_batch, a, true)?;
                 // What can't be stored there stays, and the write is refused later.
                 let _ = ctx.prepass_content(a, &in_way, &mut rescue);
             }
         }
     }
-    ctx.rescue(rescue)?;
+    ctx.rescue_with_batch(rescue_batch, rescue)?;
 
     // Persist the parent directories of planned Step 4 mutations before
     // touching the working copy so recovery flushes only directories that may
@@ -6119,6 +6542,386 @@ mod tests {
         }
         assert!(!snap(&mut f));
         assert_eq!(current_tree(&f), to_v3);
+    }
+
+    #[cfg(target_os = "linux")]
+    struct SyncfsHookGuard;
+
+    #[cfg(target_os = "linux")]
+    impl SyncfsHookGuard {
+        fn new() -> Self {
+            syncfs_hook::reset();
+            Self
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for SyncfsHookGuard {
+        fn drop(&mut self) {
+            syncfs_hook::reset();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_two_phase_syncfs_uses_one_barrier_per_batch_and_flush_without_pool() {
+        let _hook = SyncfsHookGuard::new();
+        let mut f = setup();
+        let mut target = BTreeMap::new();
+        let count = WRITE_BATCH_SIZE + 6;
+        for i in 0..count {
+            let path = format!("d{}/sub/f{i:03}.txt", i % 4);
+            let content = format!("payload-{i}");
+            target = with(target, &path, Some(file(&f, content.as_bytes())));
+        }
+        let to = tree_of(&f, &target);
+        let from = record_restore(&mut f, &to);
+
+        syncfs_hook::reset();
+        crate::repo::dir_flush_log::take();
+        let report = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
+        let flushed = crate::repo::dir_flush_log::take();
+
+        // Two same-depth batches (64 + 6) => 2 Phase 1 syncfs calls + 1 Phase 2
+        // flush_dirty_dirs syncfs call on a single filesystem.
+        assert_eq!(syncfs_hook::calls(), 3);
+        assert_eq!(report.written.len(), count);
+        assert!(!marker_path(&f.repo).exists());
+        assert_no_temp_files(&root(&f));
+
+        for i in 0..count {
+            let path = format!("d{}/sub/f{i:03}.txt", i % 4);
+            assert_eq!(read(&f, &path).unwrap(), format!("payload-{i}").as_bytes());
+        }
+
+        // Every dirty directory must be recorded before `.ord` (WC_State::save,
+        // which is the second-to-last flush of `repo.dir()`, immediately before
+        // `remove_marker`).
+        let repo_flushes: Vec<usize> = flushed
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, p)| (p == f.repo.dir()).then_some(idx))
+            .collect();
+        assert!(
+            repo_flushes.len() >= 2,
+            "WC_State::save and marker removal must flush repo dir: {flushed:?}"
+        );
+        let wc_state_flush_pos = repo_flushes[repo_flushes.len() - 2];
+        for d in 0..4 {
+            let sub = root(&f).join(format!("d{d}/sub"));
+            let pos = flushed
+                .iter()
+                .position(|p| p == &sub)
+                .unwrap_or_else(|| panic!("missing dir_flush_log entry for {}", sub.display()));
+            assert!(
+                pos < wc_state_flush_pos,
+                "dirty dir {} must flush before WC_State::save",
+                sub.display()
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_syncfs_phase1_io_error_aborts_before_rename_and_cleans_temps() {
+        let _hook = SyncfsHookGuard::new();
+        let mut f = setup();
+        write(&f, "a/one.txt", b"old-1");
+        write(&f, "b/two.txt", b"old-2");
+        assert!(snap(&mut f));
+
+        let mut target = current_flat(&f);
+        target = with(target, "a/one.txt", Some(file(&f, b"new-1")));
+        target = with(target, "b/two.txt", Some(file(&f, b"new-2")));
+        let to = tree_of(&f, &target);
+        let from = record_restore(&mut f, &to);
+
+        syncfs_hook::fail_on_call(1, rustix::io::Errno::IO.raw_os_error());
+        let err = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap_err();
+        assert!(
+            matches!(err, CliError::Io { .. }),
+            "unexpected error: {err:?}"
+        );
+
+        // Neither file may be renamed before Phase 1 completes, and BatchGuard
+        // must remove all staged temporary files.
+        assert_eq!(read(&f, "a/one.txt").unwrap(), b"old-1");
+        assert_eq!(read(&f, "b/two.txt").unwrap(), b"old-2");
+        assert_no_temp_files(&root(&f));
+        assert!(marker_path(&f.repo).exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_syncfs_phase2_io_error_blocks_wc_state_save_and_keeps_marker() {
+        let _hook = SyncfsHookGuard::new();
+        let mut f = setup();
+        write(&f, "a/one.txt", b"old-1");
+        assert!(snap(&mut f));
+        let state_before = WcState::load(&f.repo).unwrap();
+
+        let target = with(current_flat(&f), "a/one.txt", Some(file(&f, b"new-1")));
+        let to = tree_of(&f, &target);
+        let from = record_restore(&mut f, &to);
+
+        // Call #1 is Phase 1 write_batch; call #2 is Phase 2 flush_dirty_dirs.
+        syncfs_hook::fail_on_call(2, rustix::io::Errno::IO.raw_os_error());
+        let err = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap_err();
+        assert!(
+            matches!(err, CliError::Io { .. }),
+            "unexpected error: {err:?}"
+        );
+
+        assert_eq!(WcState::load(&f.repo).unwrap(), state_before);
+        assert!(marker_path(&f.repo).exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_syncfs_enosys_and_eperm_fall_back_to_persistent_sync_pool() {
+        for errno in [
+            rustix::io::Errno::NOSYS.raw_os_error(),
+            rustix::io::Errno::PERM.raw_os_error(),
+        ] {
+            let _hook = SyncfsHookGuard::new();
+            let mut f = setup();
+            let from_tree = current_tree(&f);
+            let old = WcState::load(&f.repo).unwrap();
+            let parent = rescue_parent(f.repo.store(), &f.idx).unwrap();
+            let mut ctx = Ctx::new(
+                &f.repo, &mut f.idx, &f.device, old, parent, &from_tree, true, None,
+            )
+            .unwrap();
+
+            let count = WRITE_BATCH_SIZE + 8;
+            let mut writes: Vec<(Vec<u8>, Entry)> = Vec::with_capacity(count);
+            let mut actions: HashMap<Vec<u8>, Action> = HashMap::new();
+            for i in 0..count {
+                let rel = format!("g{}/f{i:03}.txt", i % 4).into_bytes();
+                let entry = Entry {
+                    kind: EntryKind::File,
+                    target: store_file(
+                        f.repo.store(),
+                        f.repo.config().hash,
+                        format!("fallback-{i}").as_bytes(),
+                        &ChunkerParams::default(),
+                    )
+                    .unwrap(),
+                };
+                actions.insert(rel.clone(), Action::Proceed);
+                writes.push((rel, entry));
+            }
+
+            syncfs_hook::fail_on_call(1, errno);
+            crate::repo::dir_flush_log::take();
+
+            for batch in writes.chunks(WRITE_BATCH_SIZE) {
+                ctx.write_batch(batch, &actions).unwrap();
+            }
+            ctx.flush_dirty_dirs().unwrap();
+            let flushed = crate::repo::dir_flush_log::take();
+
+            // `syncfs` was tried once, failed with ENOSYS/EPERM, and was not
+            // retried on the second write_batch or flush_dirty_dirs.
+            assert_eq!(syncfs_hook::calls(), 1);
+            assert!(ctx.syncfs_unavailable);
+            let pool = ctx
+                .sync_pool
+                .as_ref()
+                .expect("fallback must lazily initialize SyncPool");
+            assert_eq!(pool.worker_count(), SYNC_WORKERS);
+
+            for i in 0..count {
+                let rel = format!("g{}/f{i:03}.txt", i % 4);
+                assert_eq!(
+                    fs::read(f.repo.root().join(&rel)).unwrap(),
+                    format!("fallback-{i}").as_bytes()
+                );
+            }
+            for g in 0..4 {
+                assert!(flushed.contains(&f.repo.root().join(format!("g{g}"))));
+            }
+            drop(ctx);
+            assert_no_temp_files(&root(&f));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_syncfs_phase2_enosys_falls_back_to_persistent_sync_pool() {
+        let _hook = SyncfsHookGuard::new();
+        let mut f = setup();
+        let mut target = BTreeMap::new();
+        for d in 0..4 {
+            let path = format!("p{d}/file.txt");
+            target = with(target, &path, Some(file(&f, format!("v{d}").as_bytes())));
+        }
+        let to = tree_of(&f, &target);
+        let from = record_restore(&mut f, &to);
+
+        // Call #1 (Phase 1 write_batch) succeeds; call #2 (Phase 2
+        // flush_dirty_dirs) returns ENOSYS and falls back to SyncPool.
+        syncfs_hook::fail_on_call(2, rustix::io::Errno::NOSYS.raw_os_error());
+        crate::repo::dir_flush_log::take();
+        let report = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
+        let flushed = crate::repo::dir_flush_log::take();
+
+        assert_eq!(syncfs_hook::calls(), 2);
+        assert_eq!(report.written.len(), 4);
+        assert!(!marker_path(&f.repo).exists());
+        for d in 0..4 {
+            assert!(flushed.contains(&root(&f).join(format!("p{d}"))));
+        }
+    }
+
+    #[test]
+    fn sync_pool_reports_lowest_index_error_and_reuses_workers() {
+        let f = setup();
+        let ok0 = root(&f).join("ok0");
+        let ok2 = root(&f).join("ok2");
+        fs::create_dir(&ok0).unwrap();
+        fs::create_dir(&ok2).unwrap();
+
+        let mut pool = SyncPool::new();
+        assert_eq!(pool.worker_count(), 0);
+
+        #[cfg(unix)]
+        {
+            let missing1 = root(&f).join("missing-idx-1");
+            let missing3 = root(&f).join("missing-idx-3");
+            let err = pool
+                .run_batch(vec![
+                    (0, SyncTask::Dir { dir: ok0.clone() }),
+                    (
+                        1,
+                        SyncTask::Dir {
+                            dir: missing1.clone(),
+                        },
+                    ),
+                    (2, SyncTask::Dir { dir: ok2.clone() }),
+                    (
+                        3,
+                        SyncTask::Dir {
+                            dir: missing3.clone(),
+                        },
+                    ),
+                ])
+                .unwrap_err();
+            match err {
+                CliError::Io { path, .. } => assert_eq!(path, missing1),
+                other => panic!("expected CliError::Io for lowest index, got {other:?}"),
+            }
+            assert!(pool.worker_count() > 0 && pool.worker_count() <= SYNC_WORKERS);
+        }
+
+        // The same pool remains healthy for subsequent batches and joins cleanly
+        // on drop.
+        pool.run_batch(vec![
+            (0, SyncTask::Dir { dir: ok0 }),
+            (1, SyncTask::Dir { dir: ok2 }),
+        ])
+        .unwrap();
+        assert!(pool.worker_count() > 0 && pool.worker_count() <= SYNC_WORKERS);
+    }
+
+    #[test]
+    fn rescue_batches_prepass_and_step4_objects_durably_before_record() {
+        let mut f = setup();
+        for i in 0..20 {
+            write(
+                &f,
+                &format!("src/d{}/f{i}.txt", i % 4),
+                format!("base-{i}").as_bytes(),
+            );
+        }
+        assert!(snap(&mut f));
+
+        let mut target = BTreeMap::new();
+        for i in 0..20 {
+            let path = format!("src/d{}/f{i}.txt", i % 4);
+            // Dirty every file on disk so Step 3 prepass must rescue all 20.
+            write(&f, &path, format!("dirty-{i}").as_bytes());
+            target = with(
+                target,
+                &path,
+                Some(file(&f, format!("next-{i}").as_bytes())),
+            );
+        }
+        let to = tree_of(&f, &target);
+
+        // Also mutate one file during Step 4 BeforeReplace to exercise Step 4
+        // batched rescue durability.
+        let step4_path = b"src/d0/f0.txt".to_vec();
+        let step4_disk = root(&f).join("src/d0/f0.txt");
+        let mut mutated = false;
+        fault::set(move |p| {
+            if !mutated && matches!(p, Point::BeforeReplace(path) if path == &step4_path) {
+                mutated = true;
+                fs::write(&step4_disk, b"step4-late-edit").unwrap();
+            }
+            false
+        });
+        let report = go(&mut f, &to);
+        fault::clear();
+
+        assert_eq!(report.rescues.len(), 2, "expected Step 3 + Step 4 rescues");
+        let prepass_rev = &report.rescues[0].revision;
+        let step4_rev = &report.rescues[1].revision;
+
+        for i in 0..20 {
+            let path = format!("src/d{}/f{i}.txt", i % 4);
+            assert_eq!(
+                content_in(&f, prepass_rev, &path).unwrap(),
+                format!("dirty-{i}").as_bytes()
+            );
+            assert_eq!(read(&f, &path).unwrap(), format!("next-{i}").as_bytes());
+        }
+        assert_eq!(
+            content_in(&f, step4_rev, "src/d0/f0.txt").unwrap(),
+            b"step4-late-edit"
+        );
+    }
+
+    #[test]
+    fn multi_dir_checkout_records_all_surviving_dirty_dirs_before_wc_state_save() {
+        let mut f = setup();
+        let mut target = BTreeMap::new();
+        for d in 0..5 {
+            let path = format!("dir_{d}/nested/item.txt");
+            target = with(target, &path, Some(file(&f, format!("val-{d}").as_bytes())));
+        }
+        let to = tree_of(&f, &target);
+        let from = record_restore(&mut f, &to);
+
+        crate::repo::dir_flush_log::take();
+        checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
+        let flushed = crate::repo::dir_flush_log::take();
+
+        let repo_flushes: Vec<usize> = flushed
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, p)| (p == f.repo.dir()).then_some(idx))
+            .collect();
+        assert!(
+            repo_flushes.len() >= 2,
+            "WC_State::save and marker removal must flush .ord: {flushed:?}"
+        );
+        let wc_state_flush_pos = repo_flushes[repo_flushes.len() - 2];
+        for d in 0..5 {
+            let parent = root(&f).join(format!("dir_{d}"));
+            let nested = root(&f).join(format!("dir_{d}/nested"));
+            for dir in [&parent, &nested] {
+                let pos = flushed
+                    .iter()
+                    .position(|p| p == dir)
+                    .unwrap_or_else(|| panic!("expected {} in dir_flush_log", dir.display()));
+                assert!(
+                    pos < wc_state_flush_pos,
+                    "{} must be recorded before WC_State::save",
+                    dir.display()
+                );
+            }
+        }
     }
 
     /// Signature-dependent tests for the M3 submodule checkout rules: they
