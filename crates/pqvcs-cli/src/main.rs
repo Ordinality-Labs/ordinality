@@ -35,11 +35,12 @@ use pqvcs_cli::commands::rebase::{self, RebaseArgs};
 use pqvcs_cli::commands::resolve::{self, ResolveArgs};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
 use pqvcs_cli::commands::save::{self, SaveArgs};
+use pqvcs_cli::commands::status::{self, StatusArgs};
 use pqvcs_cli::commands::undo::{self, UndoArgs};
 use pqvcs_cli::commands::verify::VerifyArgs;
 use pqvcs_cli::commands::version::{self, VersionArgs};
 use pqvcs_cli::commands::who::{self, WhoArgs};
-use pqvcs_cli::commands::{status, undo_run, verify, RunContext};
+use pqvcs_cli::commands::{undo_run, verify, RunContext};
 use pqvcs_cli::CliError;
 
 /// Signed, undoable version control for one computer. Every change is
@@ -75,7 +76,7 @@ enum Command {
     /// Create a repository in the current or target directory.
     Init(InitArgs),
     /// Show what changed in the working copy.
-    Status,
+    Status(StatusArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
@@ -123,7 +124,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
     let ctx = RunContext::resolve(&cli.change_dir, cli.repository.as_deref())?;
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
-        Command::Status => status::status(&ctx),
+        Command::Status(a) => status::status(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
@@ -148,6 +149,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
 
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
+        Command::Status(args) if args.json => Some("status"),
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
         Command::Config(command) => match command {

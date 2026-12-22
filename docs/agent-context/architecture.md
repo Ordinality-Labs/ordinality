@@ -9,7 +9,9 @@
 - `crates/pqvcs-server-core/` - sans-I/O server and proof composition logic.
 - `crates/pqvcs-server-error/` - shared server error types.
 - `crates/pqvcs-server-qualification/` - server qualification contracts.
+- `crates/pqvcs-wire/` - shared wire protocol encoding and framing primitives.
 - `crates/pqvcs-server-sim/` - integration simulation and scenarios.
+- `crates/pqvcs-nextest-adapter-common/` - shared nextest adapter execution and parsing helpers.
 - `crates/pqvcs-hosted-net/` - mTLS 1.3 hosted transport layer.
 - `crates/pqvcs-hosted-store/` - fenced PostgreSQL hosted store and custody adapters.
 - `crates/pqvcs-hosted-service/` - hosted service dispatch, admission, and standalone daemon binaries.

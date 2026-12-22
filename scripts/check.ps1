@@ -407,6 +407,8 @@ try {
         StandaloneFormat = "static"
         M5Corpus = "static"
         M8Lab = "static"
+        Automation = "static"
+        SnapshotDrift = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
         CargoDeny = "static"
@@ -418,7 +420,7 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab")) {
+            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab" -or $name -eq "Automation" -or $name -eq "SnapshotDrift")) {
                 return $false
             }
             return $true
@@ -712,6 +714,14 @@ try {
     if (Test-StepEnabled "M8Lab") {
         $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
         Step "M8 lab harness unit tests" { & $pythonCommand -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
+    }
+    if (Test-StepEnabled "Automation") {
+        $pythonCommand = Resolve-PythonCommand "the automation and snapshot contract tests"
+        Step "automation and snapshot contract tests" { & $pythonCommand -m unittest discover -s scripts/automation }
+    }
+    if (Test-StepEnabled "SnapshotDrift") {
+        $pythonCommand = Resolve-PythonCommand "the context doc and snapshot drift check"
+        Step "context doc and snapshot drift check" { & $pythonCommand scripts/automation/stitch_snapshot.py check }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
