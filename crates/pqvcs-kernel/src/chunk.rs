@@ -246,7 +246,9 @@ pub fn store_file(
 /// - the chunker ID is [`CHUNKER_ID`] and the parameters pass
 ///   [`ChunkerParams::validate`];
 /// - the total length is at least [`CHUNK_THRESHOLD`] (a smaller file is a blob);
-/// - every chunk length is greater than zero.
+/// - every chunk length is greater than zero;
+/// - the chunk count is at most `floor(total_length / params.min) + 1`
+///   (allowing one final FastCDC chunk shorter than `params.min`).
 ///
 /// Any failure is [`KernelError::InvalidParams`]. The decoder accepts such
 /// manifests, so stored objects keep decoding; reading refuses them.
@@ -269,6 +271,40 @@ fn check_manifest(manifest: &FileManifest) -> Result<(), KernelError> {
     }
     if manifest.chunks.iter().any(|(_, len)| *len == 0) {
         return Err(KernelError::InvalidParams("manifest lists an empty chunk"));
+    }
+    // One final FastCDC chunk may be shorter than the minimum.
+    let max_chunks = manifest
+        .total_length
+        .div_euclid(u64::from(manifest.params.min))
+        .saturating_add(1);
+    if u64::try_from(manifest.chunks.len()).map_or(true, |n| n > max_chunks) {
+        return Err(KernelError::InvalidParams(
+            "too many chunks for file length",
+        ));
+    }
+    Ok(())
+}
+
+/// Checks that every declared chunk length is at most `manifest.params.max`
+/// and that the declared lengths sum to `manifest.total_length` without `u64`
+/// overflow.
+fn check_manifest_chunk_lengths(
+    manifest: &FileManifest,
+    mut on_error: impl FnMut(&'static str) -> KernelError,
+) -> Result<(), KernelError> {
+    let max = u64::from(manifest.params.max);
+    let declared = manifest.chunks.iter().try_fold(0_u64, |total, (_, len)| {
+        if *len > max {
+            return Err(on_error("manifest lists a chunk longer than params.max"));
+        }
+        total
+            .checked_add(*len)
+            .ok_or_else(|| on_error("manifest chunk lengths overflow u64"))
+    })?;
+    if declared != manifest.total_length {
+        return Err(on_error(
+            "manifest chunk lengths do not sum to total_length",
+        ));
     }
     Ok(())
 }
@@ -300,26 +336,8 @@ pub fn read_file(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, Kern
             if manifest.total_length > isize::MAX as u64 {
                 return Err(KernelError::InvalidParams("file cannot fit in memory"));
             }
-            // One final FastCDC chunk may be shorter than the minimum.
-            let max_chunks = manifest
-                .total_length
-                .div_euclid(u64::from(manifest.params.min))
-                .saturating_add(1);
-            if u64::try_from(manifest.chunks.len()).map_or(true, |n| n > max_chunks) {
-                return Err(KernelError::InvalidParams(
-                    "too many chunks for file length",
-                ));
-            }
             let bad = || KernelError::Integrity(id.clone());
-            let declared = manifest.chunks.iter().try_fold(0_u64, |total, (_, len)| {
-                if *len > u64::from(manifest.params.max) {
-                    return Err(bad());
-                }
-                total.checked_add(*len).ok_or_else(bad)
-            })?;
-            if declared != manifest.total_length {
-                return Err(bad());
-            }
+            check_manifest_chunk_lengths(&manifest, |_| bad())?;
             // Grow as chunks arrive: the manifest's lengths are not trusted for allocation.
             let mut out = Vec::new();
             let mut total: u64 = 0;
@@ -381,14 +399,16 @@ pub fn read_file(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, Kern
 ///
 /// [`KernelError::Integrity`] (naming the expected chunk) if the bytes don't
 /// hash to the entry's Object_ID or the content length differs from the
-/// entry's length; [`KernelError::InvalidParams`] if `index` is out of range
-/// or the manifest fails the checks of [`check_manifest`] (Requirement 4.9).
+/// entry's length; [`KernelError::InvalidParams`] if `index` is out of range,
+/// the manifest fails [`check_manifest`] (Requirement 4.9), or its declared
+/// chunk lengths exceed `params.max` or fail to sum to `total_length`.
 pub fn verify_chunk(
     manifest: &FileManifest,
     index: usize,
     chunk_encoded: &[u8],
 ) -> Result<(), KernelError> {
     check_manifest(manifest)?;
+    check_manifest_chunk_lengths(manifest, KernelError::InvalidParams)?;
     let (id, len) = manifest
         .chunks
         .get(index)
@@ -582,7 +602,10 @@ mod tests {
         let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &enc);
         let m = FileManifest {
             chunker_id: CHUNKER_ID.into(),
-            params: ChunkerParams::default(),
+            params: ChunkerParams {
+                max: 2 * MIB as u32,
+                ..ChunkerParams::default()
+            },
             total_length: MIB as u64 + 1,
             chunks: vec![(id, MIB as u64 + 1)],
         };
@@ -803,5 +826,105 @@ mod tests {
             matches!(err, KernelError::NotFound(ref missing_id) if missing_id == c1),
             "expected NotFound({c1}), got {err:?}"
         );
+    }
+
+    #[test]
+    fn read_file_and_verify_chunk_enforce_manifest_bounds() {
+        let store = MemoryStore::new(HashAlgorithm::Sha384);
+        let params = ChunkerParams::default();
+        let min = params.min as usize;
+        let max = params.max as usize;
+
+        // 16 chunks of `params.min` (1 MiB) plus one final shorter chunk (100 B)
+        // sits right on the `floor(total_length / params.min) + 1` boundary.
+        let min_chunk_bytes = encode_chunk(&filler(min)).unwrap();
+        let min_cid = store.put(&min_chunk_bytes).unwrap();
+        let tail_chunk_bytes = encode_chunk(&filler(100)).unwrap();
+        let tail_cid = store.put(&tail_chunk_bytes).unwrap();
+
+        let mut boundary_chunks = vec![(min_cid.clone(), min as u64); 16];
+        boundary_chunks.push((tail_cid.clone(), 100));
+        let boundary_manifest = FileManifest {
+            chunker_id: CHUNKER_ID.into(),
+            params,
+            total_length: MIB as u64 + 100,
+            chunks: boundary_chunks,
+        };
+        let boundary_id = store.put(&boundary_manifest.encode().unwrap()).unwrap();
+        assert_eq!(read_file(&store, &boundary_id).unwrap().len(), MIB + 100);
+        verify_chunk(&boundary_manifest, 0, &min_chunk_bytes).unwrap();
+        verify_chunk(&boundary_manifest, 16, &tail_chunk_bytes).unwrap();
+
+        // One more chunk exceeds `floor(total_length / params.min) + 1`:
+        // both read_file and verify_chunk reject with InvalidParams.
+        let half_min = (min / 2) as u64;
+        let too_many = FileManifest {
+            chunker_id: CHUNKER_ID.into(),
+            params,
+            total_length: MIB as u64,
+            chunks: vec![(min_cid.clone(), half_min); 32],
+        };
+        let too_many_id = store.put(&too_many.encode().unwrap()).unwrap();
+        assert!(matches!(
+            read_file(&store, &too_many_id),
+            Err(KernelError::InvalidParams(_))
+        ));
+        assert!(matches!(
+            verify_chunk(&too_many, 0, &min_chunk_bytes),
+            Err(KernelError::InvalidParams(_))
+        ));
+
+        // A declared chunk length above `params.max`:
+        // read_file rejects with Integrity(manifest_id) before fetching chunks;
+        // verify_chunk rejects with InvalidParams (not Integrity for the chunk).
+        let over_max_chunk = encode_chunk(&filler(max + 1)).unwrap();
+        let over_max_cid = store.put(&over_max_chunk).unwrap();
+        let over_max = FileManifest {
+            chunker_id: CHUNKER_ID.into(),
+            params,
+            total_length: (max + 1) as u64,
+            chunks: vec![(over_max_cid, (max + 1) as u64)],
+        };
+        let over_max_id = store.put(&over_max.encode().unwrap()).unwrap();
+        assert!(matches!(
+            read_file(&store, &over_max_id),
+            Err(KernelError::Integrity(ref found)) if *found == over_max_id
+        ));
+        assert!(matches!(
+            verify_chunk(&over_max, 0, &over_max_chunk),
+            Err(KernelError::InvalidParams(_))
+        ));
+
+        // Inconsistent declared length sum (both under-sum and over-sum):
+        // read_file rejects with Integrity(manifest_id); verify_chunk rejects with InvalidParams.
+        let full_chunk = encode_chunk(&filler(max)).unwrap();
+        let full_cid = store.put(&full_chunk).unwrap();
+        for (chunk_len, total_length) in
+            [(max as u64 - 1, max as u64), (max as u64, max as u64 + 1)]
+        {
+            let bad_sum = FileManifest {
+                chunker_id: CHUNKER_ID.into(),
+                params,
+                total_length,
+                chunks: vec![(full_cid.clone(), chunk_len)],
+            };
+            let bad_sum_id = store.put(&bad_sum.encode().unwrap()).unwrap();
+            assert!(matches!(
+                read_file(&store, &bad_sum_id),
+                Err(KernelError::Integrity(ref found)) if *found == bad_sum_id
+            ));
+            assert!(matches!(
+                verify_chunk(&bad_sum, 0, &full_chunk),
+                Err(KernelError::InvalidParams(_))
+            ));
+        }
+
+        // Known non-file object kinds (e.g., M2 Tree) fail read_file with InvalidParams.
+        let tree = crate::history::Tree::new(vec![]).unwrap();
+        let tree_id = store.put(&tree.encode().unwrap()).unwrap();
+        assert!(matches!(
+            read_file(&store, &tree_id),
+            Err(KernelError::InvalidParams(_))
+        ));
     }
 }

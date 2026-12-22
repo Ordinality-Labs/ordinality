@@ -14,7 +14,7 @@ use std::process::Output;
 
 use pqvcs_cli::keys::{device_signer, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -24,9 +24,11 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
-use crate::common::{self, inspect_read_only, join, Rng, Sor};
+use crate::common::fixture::{disk_files as read_disk_files, DiskSkip};
+use crate::common::{
+    self, inspect_read_only, join, key_store, with_write_repo, write_work, Rng, Sor,
+};
 use crate::reference::undo_model::{FileState, OpKind, UndoModel};
 
 const PATHS: &[&str] = &[
@@ -79,24 +81,6 @@ fn init_repo(sor: &Sor) -> InitFixture {
         op: init_op,
         view: init_view,
     }
-}
-
-fn key_store(sor: &Sor) -> KeyStore {
-    let dir = sor.key_dir();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    KeyStore::file(dir)
-}
-
-fn with_write_repo<T>(sor: &Sor, f: impl FnOnce(&Repo, &mut OpIndex, &Signer) -> T) -> T {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = key_store(sor);
-    let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
-    f(&repo, &mut idx, &signer)
 }
 
 fn load_view(repo: &Repo, id: &ObjectId) -> View {
@@ -195,40 +179,12 @@ fn path_bytes(path: &str) -> Vec<u8> {
     path.as_bytes().to_vec()
 }
 
-fn write_work(sor: &Sor, path: &str, bytes: &[u8]) {
-    let path = sor.work().join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
-}
-
 fn remove_work(sor: &Sor, path: &str) {
     fs::remove_file(sor.work().join(path)).unwrap();
 }
 
 fn disk_files(root: &Path) -> FileState {
-    let mut out = FileState::new();
-    collect_disk(root, b"", &mut out);
-    out
-}
-
-fn collect_disk(dir: &Path, prefix: &[u8], out: &mut FileState) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        let os_name = entry.file_name();
-        let name = os_name.to_str().unwrap().as_bytes().to_vec();
-        if name == b".sor" || name == b".git" {
-            continue;
-        }
-        let path = join(prefix, &name);
-        let file_type = entry.file_type().unwrap();
-        if file_type.is_dir() {
-            collect_disk(&entry.path(), &path, out);
-        } else if file_type.is_file() {
-            out.insert(path, fs::read(entry.path()).unwrap());
-        } else {
-            panic!("unexpected non-file entry in the generated working copy: {entry:?}");
-        }
-    }
+    read_disk_files(root, DiskSkip::AnySorAndGit)
 }
 
 fn files_in_view(repo: &Repo, view_id: &ObjectId) -> FileState {
@@ -672,9 +628,11 @@ fn run_case(case: u64) -> bool {
     redo_seen
 }
 
+const UNDO_SHARD_OFFSET: usize = 0;
+
 fn undo_restores_the_state_before_the_undone_operation_shard(shard: usize) {
     let total = common::cases(100);
-    let cases = common::shard_indices(total, shard, 8);
+    let cases = common::shard_indices_with_offset(total, shard, 8, UNDO_SHARD_OFFSET);
     let cases_with_redo = std::sync::atomic::AtomicUsize::new(0);
     common::run_parallel(
         &cases,

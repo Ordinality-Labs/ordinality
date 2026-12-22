@@ -16,18 +16,18 @@
 //! run the same checks. These files are part of the open format spec: if a
 //! test fails, the format changed.
 
+use crate::golden::{check_reference, header, ids, one_spec_id, spec_header, spec_ids, Out};
 use crate::reference;
 use crate::vector_file;
 
-use pqvcs_kernel::crypto::{KeyId, Profile, PublicKey, SigAlgorithm, Signature};
+use pqvcs_kernel::crypto::{KeyId, PublicKey, SigAlgorithm, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{
     Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, TreeEntry, View,
 };
 use pqvcs_kernel::record::{
-    op_id, op_type, LocalOperationRecord, Payload, PublicKeyFile, SignedHeader, SignedRecord,
-    StoredRecord,
+    op_id, op_type, LocalOperationRecord, Payload, PublicKeyFile, SignedRecord, StoredRecord,
 };
 use reference::encoding::{encode_record, object_id, Field};
 use reference::hash::{digest_by_name, lower_hex};
@@ -38,6 +38,7 @@ use vector_file::{parse, Case};
 const TREE: &str = include_str!("../../vectors/history/tree.txt");
 const CHANGE: &str = include_str!("../../vectors/history/change.txt");
 const VIEW: &str = include_str!("../../vectors/history/view.txt");
+const VIEW_V2: &str = include_str!("../../vectors/history/view-v2.txt");
 const CONFLICT: &str = include_str!("../../vectors/history/conflict.txt");
 const STORED_RECORD: &str = include_str!("../../vectors/history/stored-record.txt");
 const PUBLIC_KEY: &str = include_str!("../../vectors/history/public-key.txt");
@@ -49,48 +50,12 @@ fn ascii(b: &[u8]) -> &str {
     std::str::from_utf8(b).unwrap()
 }
 
-/// The Object_IDs listed under `<prefix>_alg` and `<prefix>_digest`; an empty
-/// algorithm stands for an absent Object_ID.
-fn ids(case: &Case, prefix: &str) -> Vec<Option<ObjectId>> {
-    let algs = case.all(&format!("{prefix}_alg"));
-    let digests = case.all(&format!("{prefix}_digest"));
-    assert_eq!(algs.len(), digests.len(), "{}: {prefix}", case.id);
-    algs.iter()
-        .zip(&digests)
-        .map(|(a, d)| {
-            (!a.is_empty())
-                .then(|| ObjectId::from_digest(HashAlgorithm::from_name(a).unwrap(), d).unwrap())
-        })
-        .collect()
-}
-
 fn present_ids(case: &Case, prefix: &str) -> Vec<ObjectId> {
     ids(case, prefix).into_iter().map(Option::unwrap).collect()
 }
 
 fn one_id(case: &Case, prefix: &str) -> Option<ObjectId> {
     let mut all = ids(case, prefix);
-    assert_eq!(all.len(), 1, "{}: {prefix}", case.id);
-    all.remove(0)
-}
-
-/// The same Object_IDs in the reference encoder's vocabulary.
-fn spec_ids(case: &Case, prefix: &str) -> Vec<Vec<Field>> {
-    case.all(&format!("{prefix}_alg"))
-        .into_iter()
-        .zip(case.all(&format!("{prefix}_digest")))
-        .map(|(a, d)| {
-            if a.is_empty() {
-                spec::absent_id()
-            } else {
-                object_id(ascii(a), d)
-            }
-        })
-        .collect()
-}
-
-fn one_spec_id(case: &Case, prefix: &str) -> Vec<Field> {
-    let mut all = spec_ids(case, prefix);
     assert_eq!(all.len(), 1, "{}: {prefix}", case.id);
     all.remove(0)
 }
@@ -115,21 +80,6 @@ fn check_object<T: Canonical + PartialEq + std::fmt::Debug>(case: &Case, value: 
             "{}: {key}",
             case.id
         );
-    }
-}
-
-/// Checks the reference encoding and the reference IDs against the case.
-fn check_reference(case: &Case, reference: &[u8]) {
-    assert_eq!(
-        lower_hex(reference),
-        lower_hex(case.one("encoding")),
-        "{}: reference encoding",
-        case.id
-    );
-    for key in ["sha384", "sha512"] {
-        if case.all(key).len() == 1 {
-            assert_eq!(digest_by_name(key, reference), case.one(key), "{}", case.id);
-        }
     }
 }
 
@@ -250,6 +200,31 @@ fn view_vectors() {
 }
 
 #[test]
+fn view_v2_vectors() {
+    let cases = parse(VIEW_V2);
+    assert_eq!(cases.len(), 2);
+    for case in &cases {
+        let branch_names = case.all("branch_name");
+        let tag_names = case.all("tag_name");
+        let view = View::new_with_tags(
+            one_id(case, "working_copy").unwrap(),
+            branch_names
+                .iter()
+                .map(|n| n.to_vec())
+                .zip(present_ids(case, "branch"))
+                .collect(),
+            tag_names
+                .iter()
+                .map(|n| n.to_vec())
+                .zip(present_ids(case, "tag"))
+                .collect(),
+        )
+        .unwrap();
+        check_object(case, &view);
+    }
+}
+
+#[test]
 fn conflict_vectors() {
     let cases = parse(CONFLICT);
     assert_eq!(cases.len(), 2);
@@ -351,31 +326,6 @@ fn public_key_vectors() {
             case.id
         );
     }
-}
-
-fn header(case: &Case) -> SignedHeader {
-    SignedHeader {
-        profile: Profile::from_id(case.one("profile_id")).unwrap(),
-        alg: SigAlgorithm::from_id(case.one("alg_id")).unwrap(),
-        component_key_ids: case
-            .all("header_key_id")
-            .into_iter()
-            .map(|b| KeyId::from_slice(b).unwrap())
-            .collect(),
-    }
-}
-
-fn spec_header(case: &Case) -> Vec<Field> {
-    vec![
-        Field::Bytes(case.one("profile_id").to_vec()),
-        Field::Bytes(case.one("alg_id").to_vec()),
-        Field::List(
-            case.all("header_key_id")
-                .into_iter()
-                .map(|id| vec![Field::Bytes(id.to_vec())])
-                .collect(),
-        ),
-    ]
 }
 
 fn opt(b: &[u8]) -> Option<Vec<u8>> {
@@ -499,62 +449,6 @@ fn operation_vectors() {
 
 const KEY_IDS: &str = include_str!("../../vectors/keys/key-ids.txt");
 
-/// Builds one vector file.
-struct Out(String);
-
-impl Out {
-    fn new(header: &str) -> Self {
-        let mut s = String::new();
-        for line in header.lines() {
-            s.push_str(&format!("# {line}\n").replace("# \n", "#\n"));
-        }
-        Self(s)
-    }
-
-    fn case(&mut self, id: &str, comment: &str) {
-        self.0.push_str(&format!("\ntcId = {id}\n"));
-        for line in comment.lines() {
-            self.0.push_str(&format!("# {line}\n"));
-        }
-    }
-
-    fn kv(&mut self, key: &str, value: &[u8]) {
-        let hex = lower_hex(value);
-        if hex.is_empty() {
-            self.0.push_str(&format!("{key} =\n"));
-        } else {
-            self.0.push_str(&format!("{key} = {hex}\n"));
-        }
-    }
-
-    fn id(&mut self, prefix: &str, id: &Option<(&str, Vec<u8>)>) {
-        match id {
-            Some((alg, digest)) => {
-                self.kv(&format!("{prefix}_alg"), alg.as_bytes());
-                self.kv(&format!("{prefix}_digest"), digest);
-            }
-            None => {
-                self.kv(&format!("{prefix}_alg"), b"");
-                self.kv(&format!("{prefix}_digest"), b"");
-            }
-        }
-    }
-
-    fn ids_of(&mut self, encoding: &[u8]) {
-        self.kv("encoding", encoding);
-        self.kv("sha384", &digest_by_name("sha384", encoding));
-        self.kv("sha512", &digest_by_name("sha512", encoding));
-    }
-
-    fn write(self, name: &str) {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("vectors/history")
-            .join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, self.0).unwrap();
-    }
-}
-
 type RefId = (&'static str, Vec<u8>);
 
 fn fields(id: &RefId) -> Vec<Field> {
@@ -643,7 +537,7 @@ Object_ID (one empty byte string when the kind is 0). Side targets are SHA-384 O
         }
         out.ids_of(&enc);
     }
-    out.write("conflict.txt");
+    out.write("vectors/history", "conflict.txt");
 
     // ---- tree.txt
     let every_kind: Vec<(&[u8], u64, RefId)> = vec![
@@ -708,7 +602,7 @@ version doesn't define (an illustrative pqvcs/sealed/v1 object): a Tree accepts 
         }
         out.ids_of(&enc);
     }
-    out.write("tree.txt");
+    out.write("vectors/history", "tree.txt");
 
     // ---- change.txt
     let root_id: Vec<u8> = (0u8..16).collect();
@@ -775,7 +669,7 @@ Its Tree is tree.txt's every-kind case.",
     out.kv("description", b"Add docs\n");
     out.kv("time", &(T0 + 1000).to_be_bytes());
     out.ids_of(&with_parent);
-    out.write("change.txt");
+    out.write("vectors/history", "change.txt");
 
     // ---- view.txt
     let mut out = Out::new(&format!(
@@ -802,7 +696,7 @@ branch_alg and branch_digest. The Revisions are change.txt's cases.
         &fields(&id_of("sha384", &with_parent)),
         &[(b"main".to_vec(), fields(&id_of("sha384", &root)))],
     ));
-    out.write("view.txt");
+    out.write("vectors/history", "view.txt");
 
     // ---- public-key.txt
     let keys = parse(KEY_IDS);
@@ -827,7 +721,7 @@ are vectors/keys/key-ids.txt's. These files are neither hashed nor signed.
         out.kv("key_id", case.one("key_id"));
         out.kv("encoding", &spec::public_key_file(alg, &encoded));
     }
-    out.write("public-key.txt");
+    out.write("vectors/history", "public-key.txt");
 
     // ---- operations.txt
     let strict = keys.iter().find(|c| c.id == "strict").unwrap();
@@ -924,7 +818,7 @@ zero hash for its first). Fields with an empty value are absent.
         last.insert(agent, spec::op_id("sha384", &enc));
         encodings.insert(name, enc);
     }
-    out.write("operations.txt");
+    out.write("vectors/history", "operations.txt");
 
     // ---- stored-record.txt
     let payload = &encodings["snapshot"];
@@ -947,5 +841,5 @@ CRC32C (Castagnoli) of encoding. Stored_Records are neither hashed nor signed.
     out.kv("sig_bytes", &sig);
     out.kv("encoding", &stored);
     out.kv("frame", &spec::frame(&stored));
-    out.write("stored-record.txt");
+    out.write("vectors/history", "stored-record.txt");
 }
