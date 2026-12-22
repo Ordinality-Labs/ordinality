@@ -718,6 +718,106 @@ fn fs_store_put_batch_rename_failure_leaves_no_temp_files() {
 }
 
 #[test]
+fn pack_objects_and_transparent_reads_after_removing_loose_copies() {
+    let dir = TestDir::new("fs-pack-transparent");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let b1 = encoded_blob(&b"alpha ".repeat(512));
+    let b2 = encoded_blob(&b"beta ".repeat(512));
+    let b3 = encoded_blob(b"short");
+    let id1 = store.put(&b1).unwrap();
+    let id2 = store.put(&b2).unwrap();
+    let id3 = store.put(&b3).unwrap();
+
+    let loose = store.list_loose_objects().unwrap();
+    assert_eq!(loose.len(), 3);
+
+    let summary = store
+        .pack_objects(&[id1.clone(), id2.clone(), id3.clone()])
+        .unwrap();
+    assert_eq!(summary.object_count, 3);
+    assert!(summary.pack_bytes < summary.uncompressed_bytes);
+    assert!(store.pack_contains(&id1).unwrap());
+    assert!(store.pack_contains(&id2).unwrap());
+    assert!(store.pack_contains(&id3).unwrap());
+
+    let removed = store
+        .remove_loose_objects(&[id1.clone(), id2.clone(), id3.clone()])
+        .unwrap();
+    assert_eq!(removed.files_removed, 3);
+    assert!(store.list_loose_objects().unwrap().is_empty());
+
+    // Transparent reads and contains succeed from packfile.
+    assert!(store.contains(&id1).unwrap());
+    assert!(store.contains(&id2).unwrap());
+    assert!(store.contains(&id3).unwrap());
+    assert_eq!(store.get(&id1).unwrap(), b1);
+    assert_eq!(store.get(&id2).unwrap(), b2);
+    assert_eq!(store.get(&id3).unwrap(), b3);
+
+    // Re-putting an already-packed object does not recreate a loose copy.
+    assert_eq!(store.put(&b1).unwrap(), id1);
+    assert!(store.list_loose_objects().unwrap().is_empty());
+}
+
+#[test]
+fn pack_objects_transparent_batch_reads_and_dedup_writes() {
+    let dir = TestDir::new("fs-pack-batch");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let objects: Vec<Vec<u8>> = (0..6)
+        .map(|i| encoded_blob(format!("packed-batch-{i}").as_bytes()))
+        .collect();
+    let refs: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
+    let ids = store.put_batch(&refs).unwrap();
+    store.pack_objects(&ids).unwrap();
+    store.remove_loose_objects(&ids).unwrap();
+    assert!(store.list_loose_objects().unwrap().is_empty());
+
+    // Batch reads transparently serve packed objects.
+    let id_refs: Vec<&ObjectId> = ids.iter().collect();
+    assert_eq!(store.get_batch(&id_refs).unwrap(), objects);
+
+    // Re-putting packed objects via FsStore::put_batch or FsStoreBatch::put_batch
+    // does not recreate loose copies.
+    assert_eq!(store.put_batch(&refs).unwrap(), ids);
+    assert!(store.list_loose_objects().unwrap().is_empty());
+
+    let batch = store.batch();
+    assert_eq!(batch.put_batch(&refs).unwrap(), ids);
+    assert_eq!(batch.get_batch(&id_refs).unwrap(), objects);
+    batch.finish().unwrap();
+    assert!(store.list_loose_objects().unwrap().is_empty());
+}
+
+#[test]
+fn simulated_crash_before_pack_publication_leaves_loose_objects_readable() {
+    let dir = TestDir::new("fs-pack-crash");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let b1 = encoded_blob(b"crash-safe object one");
+    let b2 = encoded_blob(b"crash-safe object two");
+    let id1 = store.put(&b1).unwrap();
+    let id2 = store.put(&b2).unwrap();
+
+    pack::publish_hook::fail_before_idx();
+    assert!(store.pack_objects(&[id1.clone(), id2.clone()]).is_err());
+
+    // Loose objects remain intact and readable.
+    assert_eq!(store.list_loose_objects().unwrap().len(), 2);
+    assert_eq!(store.get(&id1).unwrap(), b1);
+    assert_eq!(store.get(&id2).unwrap(), b2);
+
+    // Orphaned .pack file is listed as a temp file and can be removed.
+    let temps = store.list_temp_files().unwrap();
+    assert_eq!(temps.len(), 1);
+    let paths: Vec<PathBuf> = temps.into_iter().map(|(p, _)| p).collect();
+    let stats = store.remove_files(&paths).unwrap();
+    assert_eq!(stats.files_removed, 1);
+    assert!(store.list_temp_files().unwrap().is_empty());
+}
+
+#[test]
 fn publish_immutable_object_succeeds_and_removes_temp_when_target_already_exists() {
     let dir = TestDir::new("fs-publish-existing-target");
     let temp = dir.path().join(".tmp-1");

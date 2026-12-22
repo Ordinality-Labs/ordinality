@@ -480,6 +480,14 @@ license = "MIT OR Apache-2.0"
 features = []
 
 [[package]]
+name = "lz4_flex"
+version = "0.14.2"
+kind = "registry"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
+license = "MIT"
+features = ["alloc", "checked-decode", "safe-decode", "safe-encode", "std"]
+
+[[package]]
 name = "md-5"
 version = "0.11.0"
 kind = "registry"

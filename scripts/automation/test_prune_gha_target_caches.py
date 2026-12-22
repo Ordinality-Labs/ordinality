@@ -39,7 +39,8 @@ def write_executable(path: Path, content: str) -> None:
         if sh_exe:
             cmd_path = path.with_suffix(".cmd")
             with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as handle:
-                handle.write(f'@echo off\n"{sh_exe}" "%~dp0{path.name}" %*\n')
+                # MSYS sh crashes (0xC0000005) expanding glob-like args such as ".a[]"; disable globbing.
+                handle.write(f'@echo off\nset MSYS=noglob\n"{sh_exe}" "%~dp0{path.name}" %*\n')
 
 
 class PruneGhaTargetCachesTest(unittest.TestCase):
