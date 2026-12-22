@@ -248,6 +248,108 @@ class HarnessValidationTests(unittest.TestCase):
             self.assertFalse(archive.exists())
             refusal = json.loads(stderr.getvalue())
             self.assertEqual(refusal["code"], "ERR_M5_COMMAND_MISSING")
+            self.assertIn(
+                "cargo build --locked --release -p pqvcs-cli -p pqvcs-sign",
+                refusal["next_action"],
+            )
+
+    def test_select_ord_bin_prefers_release_over_debug(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            root = Path(temp_name)
+            release_bin = root / "target" / "release" / "ord"
+            debug_bin = root / "target" / "debug" / "ord"
+            release_bin.parent.mkdir(parents=True)
+            debug_bin.parent.mkdir(parents=True)
+            release_bin.write_text("", encoding="utf-8")
+            debug_bin.write_text("", encoding="utf-8")
+            selected = demo_contract.select_ord_bin(
+                None, env={}, is_windows=False, base_dir=root
+            )
+            self.assertEqual(selected, str(release_bin))
+
+    def test_select_ord_bin_falls_back_to_debug_when_release_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            root = Path(temp_name)
+            debug_bin = root / "target" / "debug" / "ord"
+            debug_bin.parent.mkdir(parents=True)
+            debug_bin.write_text("", encoding="utf-8")
+            selected = demo_contract.select_ord_bin(
+                None, env={}, is_windows=False, base_dir=root
+            )
+            self.assertEqual(selected, str(debug_bin))
+
+    def test_select_ord_bin_handles_windows_exe_candidates(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            root = Path(temp_name)
+            release_exe = root / "target" / "release" / "ord.exe"
+            debug_exe = root / "target" / "debug" / "ord.exe"
+            debug_exe.parent.mkdir(parents=True)
+            debug_exe.write_text("", encoding="utf-8")
+            self.assertEqual(
+                demo_contract.select_ord_bin(None, env={}, is_windows=True, base_dir=root),
+                str(debug_exe),
+            )
+            release_exe.parent.mkdir(parents=True)
+            release_exe.write_text("", encoding="utf-8")
+            self.assertEqual(
+                demo_contract.select_ord_bin(None, env={}, is_windows=True, base_dir=root),
+                str(release_exe),
+            )
+
+    def test_select_ord_bin_precedence_cli_over_env_over_autodetect(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            root = Path(temp_name)
+            release_bin = root / "target" / "release" / "ord"
+            release_bin.parent.mkdir(parents=True)
+            release_bin.write_text("", encoding="utf-8")
+            self.assertEqual(
+                demo_contract.select_ord_bin(
+                    "/explicit/ord",
+                    env={"ORD_BIN": "/env/ord"},
+                    is_windows=False,
+                    base_dir=root,
+                ),
+                "/explicit/ord",
+            )
+            self.assertEqual(
+                demo_contract.select_ord_bin(
+                    None,
+                    env={"ORD_BIN": "/env/ord"},
+                    is_windows=False,
+                    base_dir=root,
+                ),
+                "/env/ord",
+            )
+            self.assertEqual(
+                demo_contract.select_ord_bin(
+                    None,
+                    env={"ORD_BIN": ""},
+                    is_windows=False,
+                    base_dir=root,
+                ),
+                str(release_bin),
+            )
+
+    def test_render_human_fallback_includes_key_summary_fields(self) -> None:
+        summary = {
+            "production_evidence": True,
+            "proof_digest": "sha384:" + "0" * 96,
+            "negative_code": "ERR_ACW_SCOPE",
+            "offline_identical": True,
+            "elapsed_seconds": 1.25,
+            "time_budget_seconds": 300,
+            "steps": [{"step": 1, "name": "fresh repository and disposable key store", "status": "passed"}],
+        }
+        rendered = demo_contract.render_human(summary)
+        for required in (
+            "proof fingerprint (SHA-384 digest): sha384:",
+            "durable receipt: present",
+            "negative refusal: ERR_ACW_SCOPE",
+            "zero durable acceptance mutations: yes",
+            "zero Git publication mutations: yes",
+            "offline copied-bundle verification identical: true",
+        ):
+            self.assertIn(required, rendered)
 
 
 class HarnessArtifactTests(unittest.TestCase):

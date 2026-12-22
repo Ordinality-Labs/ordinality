@@ -1,6 +1,6 @@
-# M3 colocated Git user guide
+# Git colocation user guide
 
-M3 lets one project have both a `ord` repository and a real Git repository at the same root:
+Git colocation lets one project have both an `ord` repository and a real Git repository at the same root:
 
 ```text
 project/

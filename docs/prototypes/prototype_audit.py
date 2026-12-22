@@ -27,6 +27,25 @@ from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
 ASSET_FILES = ("index.html", "styles.css", "fixtures.js", "app.js", "README.md")
+HOME_WORKBENCH_FILES = ("Home.html", "home-fixtures.js", "home-workbench.js")
+
+CANNED_SWAP_PATTERNS = (
+    ("canned_sim_tab", re.compile(r"(?<![a-zA-Z0-9-])sim-tab(?![a-zA-Z0-9-])")),
+    ("canned_verb_btn", re.compile(r"(?<![a-zA-Z0-9-])verb-btn(?![a-zA-Z0-9-])")),
+    ("canned_graph_toggle", re.compile(r"(?<![a-zA-Z0-9-])graph-toggle-btn(?![a-zA-Z0-9-])")),
+    ("canned_sim_data", re.compile(r"\bsimData\b")),
+    ("canned_verb_copy", re.compile(r"\bverbCopy\b")),
+)
+
+HOME_DIRECT_CONTROLS = (
+    ("repo-selector", 'id="repo-selector"'),
+    ("command-palette", 'id="command-palette-input"'),
+    ("working-copy-list", 'id="file-tree-list"'),
+    ("unified-diff-view", 'id="diff-container"'),
+    ("ord-verb-toolbar", 'class="ord-verb-btn'),
+    ("clickable-dag-nodes", 'class="dag-node'),
+    ("timeline-scrubber", 'id="timeline-scrubber"'),
+)
 
 CLUTTER_PATTERNS: dict[str, re.Pattern[str]] = {
     "backdrop-blur": re.compile(r"backdrop-blur[\w-]*"),
@@ -161,6 +180,61 @@ def run_audit(targets: list[Path]) -> tuple[list[FileAudit], int, int, int]:
     return results, total_clutter, total_sor, total_unshipped
 
 
+def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
+    legacy_hits: list[dict[str, object]] = []
+    honesty_hits: list[dict[str, object]] = []
+    clutter_hits: list[dict[str, object]] = []
+    canned_swap_hits: list[dict[str, object]] = []
+    missing_files: list[str] = []
+
+    for rel_name in HOME_WORKBENCH_FILES:
+        path = prototype_dir / rel_name
+        if not path.exists():
+            missing_files.append(rel_name)
+            continue
+        text = path.read_text(encoding="utf-8")
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in LEGACY_PATTERNS:
+                if pattern.search(line):
+                    legacy_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+            for rule, pattern in HONESTY_PATTERNS:
+                if pattern.search(line):
+                    honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+            for rule, pattern in CANNED_SWAP_PATTERNS:
+                if pattern.search(line):
+                    canned_swap_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+            if rel_name == "Home.html":
+                for rule, pattern in SUITE_CLUTTER_PATTERNS:
+                    if pattern.search(line):
+                        clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+
+    home_path = prototype_dir / "Home.html"
+    home_text = home_path.read_text(encoding="utf-8") if home_path.exists() else ""
+    present_controls = [name for name, marker in HOME_DIRECT_CONTROLS if marker in home_text]
+    missing_controls = [name for name, marker in HOME_DIRECT_CONTROLS if marker not in home_text]
+
+    passed = (
+        len(missing_files) == 0
+        and len(legacy_hits) == 0
+        and len(honesty_hits) == 0
+        and len(clutter_hits) == 0
+        and len(canned_swap_hits) == 0
+        and len(missing_controls) == 0
+    )
+
+    return {
+        "passed": passed,
+        "missing_files": missing_files,
+        "direct_controls_present": present_controls,
+        "direct_controls_missing": missing_controls,
+        "canned_swap_count": len(canned_swap_hits),
+        "canned_swap_hits": canned_swap_hits,
+        "legacy_naming_count": len(legacy_hits),
+        "honesty_violation_count": len(honesty_hits),
+        "decorative_clutter_count": len(clutter_hits),
+    }
+
+
 def audit() -> dict[str, object]:
     legacy_hits: list[dict[str, object]] = []
     honesty_hits: list[dict[str, object]] = []
@@ -201,12 +275,15 @@ def audit() -> dict[str, object]:
         if required_token not in html_text:
             a11y_errors.append(f"missing accessibility/semantic token in index.html: {required_token}")
 
+    home_report = audit_home_workbench(PROTOTYPE_DIR)
+
     passed = (
         len(legacy_hits) == 0
         and len(honesty_hits) == 0
         and len(clutter_hits) == 0
         and len(missing_views) == 0
         and len(a11y_errors) == 0
+        and bool(home_report["passed"])
     )
 
     return {
@@ -218,6 +295,7 @@ def audit() -> dict[str, object]:
             "views": covered_views,
             "missing": missing_views,
         },
+        "home_workbench": home_report,
         "legacy_naming_count": len(legacy_hits),
         "legacy_naming_hits": legacy_hits,
         "honesty_violation_count": len(honesty_hits),
