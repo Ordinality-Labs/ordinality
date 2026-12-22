@@ -1,10 +1,10 @@
-//! Revision resolution: `@`, local branches, prefixes, and first-parent offsets
+//! Revision resolution: `@`, local branches, prefixes, and parent offsets
 //! (Requirements 11.6, 11.7).
 //!
 //! - `@` is the Working_Copy_Change's Revision in the current View.
 //! - Any branch name in [`View::branches`] resolves to its Revision; exact
 //!   branch matching runs before suffix splitting and before prefix matching,
-//!   so names containing `-`, `~`, `/`, `:` or `k`–`z` letters resolve directly.
+//!   so names containing `-`, `~`, `^`, `/`, `:` or `k`–`z` letters resolve directly.
 //! - A Change_ID prefix (letters `k` to `z`, at least 4) names that Change's
 //!   latest Revision among all Revisions the Operation_Log names as created,
 //!   Rescue_Revisions included.
@@ -12,8 +12,9 @@
 //!   Repository's hash name and a colon, such as `sha384:`) names the
 //!   Revision whose digest starts with it.
 //! - Any base revision may be followed by repeated `-` suffixes (such as `@-`,
-//!   `@--`, `topic-`) or `~N` offsets with `N >= 1` (such as `@~2`, `main~3`),
-//!   walking `Change.parents.first()` for each step.
+//!   `@--`, `topic-`), `~N` offsets with `N >= 1` (such as `@~2`, `main~3`)
+//!   walking `Change.parents.first()`, or `^` / `^N` parent selectors with
+//!   `N >= 1` (such as `@^`, `@^1`, `@^2`) selecting the 1-indexed parent.
 //!
 //! An unknown name or out-of-bounds parent walk is [`CliError::UnknownRevision`];
 //! a prefix that matches more than one is [`CliError::AmbiguousRevision`] with
@@ -22,19 +23,22 @@
 //! shortcut: prefixes read every created Revision's Change from the store on
 //! each call; add a Change_ID index to [`OpIndex`] if that shows in timings.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{ChangeId, View};
+use pqvcs_kernel::history::{ChangeId, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::commands::integrate::load_change;
+use crate::commands::tree_path::{self, TreeEntry};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
+use crate::wc::tree_merge;
 
 /// Shortest Change_ID prefix accepted.
 pub const MIN_CHANGE_PREFIX: usize = 4;
@@ -42,6 +46,15 @@ pub const MIN_CHANGE_PREFIX: usize = 4;
 pub const MIN_REVISION_PREFIX: usize = 6;
 /// Most candidates listed for an ambiguous prefix.
 const MAX_CANDIDATES: usize = 5;
+
+/// One parent-selection suffix step parsed from a single-revision expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ParentStep {
+    /// Walk `Change.parents.first()` this many times (`-` or `~N`).
+    First(usize),
+    /// Select the 1-indexed parent `Change.parents[n - 1]` (`^` or `^N`).
+    Nth(usize),
+}
 
 /// The Revision `expr` names.
 pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliError> {
@@ -51,16 +64,16 @@ pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliEr
     }
     let view = current_view(repo, idx)?;
     let mut remaining = expr;
-    let mut steps: usize = 0;
+    let mut steps: Vec<ParentStep> = Vec::new();
     loop {
         if let Some(base) = resolve_exact_base(view.as_ref(), remaining) {
-            return walk_first_parents(repo, base, steps, expr);
+            return walk_parents(repo, base, &steps, expr);
         }
         if let Some(prefix) = remaining.strip_suffix('-') {
             if prefix.is_empty() {
                 return Err(unknown());
             }
-            steps = steps.checked_add(1).ok_or_else(unknown)?;
+            steps.push(ParentStep::First(1));
             remaining = prefix;
             continue;
         }
@@ -68,12 +81,20 @@ pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliEr
             if prefix.is_empty() {
                 return Err(unknown());
             }
-            steps = steps.checked_add(count).ok_or_else(unknown)?;
+            steps.push(ParentStep::First(count));
+            remaining = prefix;
+            continue;
+        }
+        if let Some((prefix, parent_idx)) = strip_caret_offset(remaining) {
+            if prefix.is_empty() {
+                return Err(unknown());
+            }
+            steps.push(ParentStep::Nth(parent_idx));
             remaining = prefix;
             continue;
         }
         let base = resolve_prefix_base(repo, idx, remaining, expr)?;
-        return walk_first_parents(repo, base, steps, expr);
+        return walk_parents(repo, base, &steps, expr);
     }
 }
 
@@ -103,6 +124,19 @@ fn strip_tilde_offset(expr: &str) -> Option<(&str, usize)> {
     (count > 0).then_some((prefix, count))
 }
 
+/// Strips a trailing `^` (parent 1) or `^N` offset with `N >= 1` (ASCII digits only).
+fn strip_caret_offset(expr: &str) -> Option<(&str, usize)> {
+    if let Some(prefix) = expr.strip_suffix('^') {
+        return Some((prefix, 1));
+    }
+    let (prefix, digits) = expr.rsplit_once('^')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let parent_idx: usize = digits.parse().ok()?;
+    (parent_idx > 0).then_some((prefix, parent_idx))
+}
+
 /// Resolves a Change_ID or Revision prefix base.
 fn resolve_prefix_base(
     repo: &Repo,
@@ -120,19 +154,36 @@ fn resolve_prefix_base(
     Err(CliError::UnknownRevision(full_expr.to_owned()))
 }
 
-/// Walks `steps` first-parent hops from `start`.
-fn walk_first_parents(
+/// Applies parent steps (stored in reverse right-to-left strip order) starting
+/// from `start`.
+fn walk_parents(
     repo: &Repo,
     mut current: ObjectId,
-    steps: usize,
+    reversed_steps: &[ParentStep],
     expr: &str,
 ) -> Result<ObjectId, CliError> {
-    for _ in 0..steps {
-        current = load_change(repo, &current)?
-            .parents
-            .into_iter()
-            .next()
-            .ok_or_else(|| CliError::UnknownRevision(expr.to_owned()))?;
+    for &step in reversed_steps.iter().rev() {
+        match step {
+            ParentStep::First(count) => {
+                for _ in 0..count {
+                    current = load_change(repo, &current)?
+                        .parents
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| CliError::UnknownRevision(expr.to_owned()))?;
+                }
+            }
+            ParentStep::Nth(parent_idx) => {
+                let zero_idx = parent_idx
+                    .checked_sub(1)
+                    .ok_or_else(|| CliError::UnknownRevision(expr.to_owned()))?;
+                current = load_change(repo, &current)?
+                    .parents
+                    .into_iter()
+                    .nth(zero_idx)
+                    .ok_or_else(|| CliError::UnknownRevision(expr.to_owned()))?;
+            }
+        }
     }
     Ok(current)
 }
@@ -219,15 +270,31 @@ fn current_view(repo: &Repo, idx: &OpIndex) -> Result<Option<View>, CliError> {
     Ok(Some(View::decode(&bytes).map_err(KernelError::from)?))
 }
 
-/// Metadata lookup used by revset predicates such as `author(...)`.
+/// Metadata lookup used by revset predicates such as `author(...)`, `mine()`,
+/// and `agent(...)`.
 pub trait RevsetContext {
     /// Text fields searched by `author(text)` for `id` (such as the verified
     /// signer label and any unverified Git author metadata).
     fn author_fields(&mut self, id: &ObjectId) -> Result<Vec<String>, CliError>;
+
+    /// Whether `id` was created by an Operation signed by this computer's
+    /// local `Device_Key` (never true for agent runs or unverified Git author
+    /// metadata).
+    fn is_mine(&mut self, _id: &ObjectId) -> Result<bool, CliError> {
+        Ok(false)
+    }
+
+    /// Agent metadata for `id` when it was created by an Operation signed
+    /// under an `Agent_Run` (never matches unverified Git author metadata).
+    /// Returns `Some(fields)` containing the run ID hex, escaped workload ID
+    /// (when available), and agent signer label; returns `None` for non-agent
+    /// revisions.
+    fn agent_fields(&mut self, _id: &ObjectId) -> Result<Option<Vec<String>>, CliError> {
+        Ok(None)
+    }
 }
 
-/// A [`RevsetContext`] that provides no author metadata (used when author
-/// matching is not needed).
+/// A [`RevsetContext`] that provides no author, device-key, or agent metadata.
 #[derive(Debug, Default)]
 pub struct NoAuthorContext;
 
@@ -235,6 +302,300 @@ impl RevsetContext for NoAuthorContext {
     fn author_fields(&mut self, _id: &ObjectId) -> Result<Vec<String>, CliError> {
         Ok(Vec::new())
     }
+}
+
+/// Parsed UTC timestamp or relative duration used by `after(...)`,
+/// `before(...)`, `--since`, and `--until`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DateSpec {
+    /// Exact UTC timestamp in milliseconds since Unix epoch.
+    ExactMs(u64),
+    /// Calendar date in UTC (`YYYY-MM-DD`); stores `00:00:00.000Z` in ms.
+    DateOnlyStartMs(u64),
+    /// Relative duration in milliseconds before `now`.
+    RelativeAgoMs(u64),
+    /// Start of the current UTC day (`00:00:00.000Z`).
+    Today,
+    /// Start of yesterday in UTC (`00:00:00.000Z`).
+    Yesterday,
+}
+
+/// Whether a date-only [`DateSpec`] resolves to the start or end of its UTC day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DateBound {
+    /// `00:00:00.000Z` of that UTC date.
+    Start,
+    /// `23:59:59.999Z` of that UTC date.
+    End,
+}
+
+const MS_PER_SECOND: u64 = 1_000;
+const MS_PER_MINUTE: u64 = 60_000;
+const MS_PER_HOUR: u64 = 3_600_000;
+const MS_PER_DAY: u64 = 86_400_000;
+const MS_PER_WEEK: u64 = 604_800_000;
+
+impl DateSpec {
+    /// Resolves this specification to a UTC millisecond timestamp relative to
+    /// `now_ms`.
+    pub(crate) fn to_millis(self, now_ms: u64, bound: DateBound) -> u64 {
+        let day_end = |start: u64| start.saturating_add(MS_PER_DAY.saturating_sub(1));
+        match self {
+            Self::ExactMs(ms) => ms,
+            Self::DateOnlyStartMs(start) => match bound {
+                DateBound::Start => start,
+                DateBound::End => day_end(start),
+            },
+            Self::RelativeAgoMs(delta) => now_ms.saturating_sub(delta),
+            Self::Today => {
+                let start = now_ms
+                    .checked_div(MS_PER_DAY)
+                    .and_then(|d| d.checked_mul(MS_PER_DAY))
+                    .unwrap_or(0);
+                match bound {
+                    DateBound::Start => start,
+                    DateBound::End => day_end(start),
+                }
+            }
+            Self::Yesterday => {
+                let today_start = now_ms
+                    .checked_div(MS_PER_DAY)
+                    .and_then(|d| d.checked_mul(MS_PER_DAY))
+                    .unwrap_or(0);
+                let start = today_start.saturating_sub(MS_PER_DAY);
+                match bound {
+                    DateBound::Start => start,
+                    DateBound::End => day_end(start),
+                }
+            }
+        }
+    }
+}
+
+/// Parses a UTC date/timestamp or relative duration string without external
+/// crates.
+///
+/// Supported formats:
+/// - `YYYY-MM-DD`
+/// - `YYYY-MM-DDTHH:MM[:SS[.mmm]][Z]` or `YYYY-MM-DD HH:MM[:SS[.mmm]][Z]`
+/// - `ms:<u64>`
+/// - Relative durations: `<N>s`, `<N>m`, `<N>h`, `<N>d`, `<N>w` (with optional ` ago`)
+/// - Keywords: `now`, `today`, `yesterday`
+pub(crate) fn parse_date_spec(raw: &str) -> Result<DateSpec, CliError> {
+    let trimmed = raw.trim();
+    let invalid = || {
+        CliError::InvalidRevset(format!(
+            "invalid date or duration '{}'",
+            escape(trimmed.as_bytes())
+        ))
+    };
+    if trimmed.is_empty() {
+        return Err(invalid());
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "now" => return Ok(DateSpec::RelativeAgoMs(0)),
+        "today" => return Ok(DateSpec::Today),
+        "yesterday" => return Ok(DateSpec::Yesterday),
+        _ => {}
+    }
+
+    if let Some(ms_str) = lower.strip_prefix("ms:") {
+        if ms_str.is_empty() || !ms_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        let ms: u64 = ms_str.parse().map_err(|_| invalid())?;
+        return Ok(DateSpec::ExactMs(ms));
+    }
+
+    if let Some(rel) = parse_relative_duration(&lower) {
+        return Ok(DateSpec::RelativeAgoMs(rel));
+    }
+
+    parse_utc_datetime(trimmed).ok_or_else(invalid)
+}
+
+fn parse_relative_duration(lower: &str) -> Option<u64> {
+    let body = lower.strip_suffix(" ago").map(str::trim).unwrap_or(lower);
+    if body.len() < 2 {
+        return None;
+    }
+    let unit = *body.as_bytes().last()?;
+    let num_str = body.get(..body.len().checked_sub(1)?)?;
+    if num_str.is_empty() || !num_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let count: u64 = num_str.parse().ok()?;
+    let factor = match unit {
+        b's' => MS_PER_SECOND,
+        b'm' => MS_PER_MINUTE,
+        b'h' => MS_PER_HOUR,
+        b'd' => MS_PER_DAY,
+        b'w' => MS_PER_WEEK,
+        _ => return None,
+    };
+    count.checked_mul(factor)
+}
+
+fn parse_utc_datetime(s: &str) -> Option<DateSpec> {
+    let (date_part, time_part) = if let Some(pair) = s.split_once('T') {
+        (pair.0, Some(pair.1))
+    } else if let Some(pair) = s.split_once('t') {
+        (pair.0, Some(pair.1))
+    } else if let Some(pair) = s.split_once(' ') {
+        (pair.0, Some(pair.1.trim_start()))
+    } else {
+        (s, None)
+    };
+
+    let (year, month, day) = parse_ymd(date_part)?;
+    let days = days_from_civil(year, month, day)?;
+    let day_ms = days.checked_mul(MS_PER_DAY)?;
+
+    let Some(time_raw) = time_part else {
+        return Some(DateSpec::DateOnlyStartMs(day_ms));
+    };
+    let time_no_z = time_raw
+        .strip_suffix('Z')
+        .or_else(|| time_raw.strip_suffix('z'))
+        .unwrap_or(time_raw);
+    let (hms_part, frac_part) = match time_no_z.split_once('.') {
+        Some((hms, frac)) => (hms, Some(frac)),
+        None => (time_no_z, None),
+    };
+    let mut parts = hms_part.split(':');
+    let hour = parse_fixed_u64(parts.next()?, 2)?;
+    let minute = parse_fixed_u64(parts.next()?, 2)?;
+    let second = match parts.next() {
+        Some(sec) => parse_fixed_u64(sec, 2)?,
+        None => 0,
+    };
+    if parts.next().is_some() || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let millis = match frac_part {
+        None => 0,
+        Some(frac) => parse_fractional_ms(frac)?,
+    };
+    let in_day = hour
+        .checked_mul(MS_PER_HOUR)?
+        .checked_add(minute.checked_mul(MS_PER_MINUTE)?)?
+        .checked_add(second.checked_mul(MS_PER_SECOND)?)?
+        .checked_add(millis)?;
+    Some(DateSpec::ExactMs(day_ms.checked_add(in_day)?))
+}
+
+fn parse_ymd(s: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = s.split('-');
+    let year = parse_fixed_u64(parts.next()?, 4)?;
+    let month = parse_fixed_u64(parts.next()?, 2)?;
+    let day = parse_fixed_u64(parts.next()?, 2)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) {
+        return None;
+    }
+    let max_day = days_in_month(year, month)?;
+    if day < 1 || day > max_day {
+        return None;
+    }
+    Some((year, month, day))
+}
+
+fn parse_fixed_u64(s: &str, len: usize) -> Option<u64> {
+    if s.len() != len || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+fn parse_fractional_ms(frac: &str) -> Option<u64> {
+    if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut ms: u64 = 0;
+    let mut weight: u64 = 100;
+    for b in frac.bytes().take(3) {
+        let digit = u64::from(b.checked_sub(b'0')?);
+        ms = ms.checked_add(digit.checked_mul(weight)?)?;
+        weight = weight.checked_div(10)?;
+    }
+    Some(ms)
+}
+
+fn is_leap_year(year: u64) -> bool {
+    let div4 = year.checked_rem(4) == Some(0);
+    let div100 = year.checked_rem(100) == Some(0);
+    let div400 = year.checked_rem(400) == Some(0);
+    div4 && (!div100 || div400)
+}
+
+fn days_in_month(year: u64, month: u64) -> Option<u64> {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => Some(31),
+        4 | 6 | 9 | 11 => Some(30),
+        2 => Some(if is_leap_year(year) { 29 } else { 28 }),
+        _ => None,
+    }
+}
+
+/// Days since 1970-01-01 using Howard Hinnant's `days_from_civil` algorithm
+/// with checked arithmetic.
+fn days_from_civil(year: u64, month: u64, day: u64) -> Option<u64> {
+    let y = if month <= 2 {
+        year.checked_sub(1)?
+    } else {
+        year
+    };
+    let era = y.checked_div(400)?;
+    let yoe = y.checked_sub(era.checked_mul(400)?)?;
+    let m_adj = if month > 2 {
+        month.checked_sub(3)?
+    } else {
+        month.checked_add(9)?
+    };
+    let doy = m_adj
+        .checked_mul(153)?
+        .checked_add(2)?
+        .checked_div(5)?
+        .checked_add(day.checked_sub(1)?)?;
+    let doe = yoe
+        .checked_mul(365)?
+        .checked_add(yoe.checked_div(4)?)?
+        .checked_sub(yoe.checked_div(100)?)?
+        .checked_add(doy)?;
+    era.checked_mul(146_097)?
+        .checked_add(doe)?
+        .checked_sub(719_468)
+}
+
+/// Parses a repository-relative path string for `files(path)` into path
+/// components.
+fn parse_revset_path(raw: &str) -> Result<Vec<Vec<u8>>, CliError> {
+    let trimmed = raw.trim();
+    let invalid = || {
+        CliError::InvalidRevset(format!(
+            "invalid path '{}' in files(...)",
+            escape(trimmed.as_bytes())
+        ))
+    };
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains('\\') {
+        return Err(invalid());
+    }
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    for comp in trimmed.split('/') {
+        match comp {
+            "" | "." => continue,
+            ".." => return Err(invalid()),
+            other => parts.push(other.as_bytes().to_vec()),
+        }
+    }
+    if parts.is_empty() {
+        return Err(invalid());
+    }
+    Ok(parts)
 }
 
 /// All Revisions reachable from `view.working_copy`, every branch in
@@ -284,10 +645,12 @@ pub fn ancestors_of(
 
 /// Evaluates a composable revset expression to its exact set of Revisions.
 ///
-/// Supports single-revision atoms (`@`, exact branches, prefixes, `-`/`~N`
-/// offsets), ranges (`A..B`, `..B`, `A..`), functions (`all()`, `heads()`,
-/// `ancestors(x)`, `description(text)`, `author(text)`), parentheses, and set
-/// operators (`|`, `&`, `~`).
+/// Supports single-revision atoms (`@`, exact branches, prefixes, `-`/`~N`/`^N`
+/// offsets), ranges (`A..B`, `..B`, `A..`), functions (`all()`, `heads([x])`,
+/// `ancestors(x)`, `descendants(x)`, `children(x)`, `parents(x)`,
+/// `conflicts()`, `files(path)`, `empty()`, `merges()`, `description(text)`,
+/// `author(text)`, `agent([query])`, `mine()`, `after(date)`, `before(date)`),
+/// parentheses, and set operators (`|`, `&`, `~`).
 pub fn resolve_set(
     repo: &Repo,
     idx: &OpIndex,
@@ -301,15 +664,17 @@ pub fn resolve_set(
         idx,
         ctx,
         all_cache: None,
+        children_cache: None,
+        now_ms: SystemClock.now(),
     };
     eval.eval(&ast)
 }
 
 /// Evaluates a revset expression for `ord log -r`: a bare single-revision
-/// expression (such as `main`, `@~2`, or `parked:HEAD:1`) expands to
+/// expression (such as `main`, `@~2`, `@^2`, or `parked:HEAD:1`) expands to
 /// `ancestors(rev)` so `ord log -r REV` walks history from `REV`, while
 /// compound expressions (`A..B`, `all()`, `heads()`, `description(...)`,
-/// `author(...)`, `|`, `&`, `~`, etc.) evaluate to their exact set.
+/// `author(...)`, `conflicts()`, `|`, `&`, `~`, etc.) evaluate to their exact set.
 pub fn resolve_log_set(
     repo: &Repo,
     idx: &OpIndex,
@@ -327,6 +692,8 @@ pub fn resolve_log_set(
         idx,
         ctx,
         all_cache: None,
+        children_cache: None,
+        now_ms: SystemClock.now(),
     };
     eval.eval(&effective)
 }
@@ -338,8 +705,19 @@ enum RevsetExpr {
     All,
     Heads(Option<Box<RevsetExpr>>),
     Ancestors(Box<RevsetExpr>),
+    Descendants(Box<RevsetExpr>),
+    Children(Box<RevsetExpr>),
+    Parents(Box<RevsetExpr>),
+    Conflicts,
+    Files(Vec<Vec<u8>>),
+    Empty,
+    Merges,
     Description(String),
     Author(String),
+    Agent(Option<String>),
+    Mine,
+    After(DateSpec),
+    Before(DateSpec),
     Range {
         from: Option<Box<RevsetExpr>>,
         to: Option<Box<RevsetExpr>>,
@@ -379,7 +757,7 @@ fn parse_revset(input: &str, view: Option<&View>) -> Result<RevsetExpr, CliError
 }
 
 /// Whether `word` is an exact branch name in `view` (or an exact branch name
-/// followed by `-` / `~N` parent offsets).
+/// followed by `-` / `~N` / `^` / `^N` parent offsets).
 fn is_exact_branch_or_offset(view: Option<&View>, word: &str) -> bool {
     let Some(view) = view else {
         return false;
@@ -397,6 +775,13 @@ fn is_exact_branch_or_offset(view: Option<&View>, word: &str) -> bool {
             continue;
         }
         if let Some((prefix, _)) = strip_tilde_offset(remaining) {
+            if prefix.is_empty() {
+                return false;
+            }
+            remaining = prefix;
+            continue;
+        }
+        if let Some((prefix, _)) = strip_caret_offset(remaining) {
             if prefix.is_empty() {
                 return false;
             }
@@ -566,16 +951,39 @@ impl<'a> Parser<'a> {
         Ok(RevsetExpr::Symbol(word.to_owned()))
     }
 
+    fn parse_zero_arg(&mut self, name: &str) -> Result<(), CliError> {
+        self.skip_ws();
+        let Some(after) = self.rest.strip_prefix(')') else {
+            return Err(CliError::InvalidRevset(format!(
+                "{name}() does not take arguments"
+            )));
+        };
+        self.rest = after;
+        Ok(())
+    }
+
+    fn parse_single_expr_arg(&mut self, name: &str) -> Result<RevsetExpr, CliError> {
+        self.skip_ws();
+        if self.rest.starts_with(')') {
+            return Err(CliError::InvalidRevset(format!(
+                "{name}(...) requires an argument"
+            )));
+        }
+        let inner = self.parse_union()?;
+        self.skip_ws();
+        let Some(after) = self.rest.strip_prefix(')') else {
+            return Err(CliError::InvalidRevset(format!(
+                "expected ')' after {name}(...) argument"
+            )));
+        };
+        self.rest = after;
+        Ok(inner)
+    }
+
     fn parse_function(&mut self, name: &str) -> Result<RevsetExpr, CliError> {
         match name {
             "all" => {
-                self.skip_ws();
-                let Some(after) = self.rest.strip_prefix(')') else {
-                    return Err(CliError::InvalidRevset(
-                        "all() does not take arguments".to_owned(),
-                    ));
-                };
-                self.rest = after;
+                self.parse_zero_arg("all")?;
                 Ok(RevsetExpr::All)
             }
             "heads" => {
@@ -594,22 +1002,34 @@ impl<'a> Parser<'a> {
                 self.rest = after;
                 Ok(RevsetExpr::Heads(Some(Box::new(inner))))
             }
-            "ancestors" => {
-                self.skip_ws();
-                if self.rest.starts_with(')') {
-                    return Err(CliError::InvalidRevset(
-                        "ancestors(...) requires an argument".to_owned(),
-                    ));
-                }
-                let inner = self.parse_union()?;
-                self.skip_ws();
-                let Some(after) = self.rest.strip_prefix(')') else {
-                    return Err(CliError::InvalidRevset(
-                        "expected ')' after ancestors(...) argument".to_owned(),
-                    ));
-                };
-                self.rest = after;
-                Ok(RevsetExpr::Ancestors(Box::new(inner)))
+            "ancestors" => Ok(RevsetExpr::Ancestors(Box::new(
+                self.parse_single_expr_arg("ancestors")?,
+            ))),
+            "descendants" => Ok(RevsetExpr::Descendants(Box::new(
+                self.parse_single_expr_arg("descendants")?,
+            ))),
+            "children" => Ok(RevsetExpr::Children(Box::new(
+                self.parse_single_expr_arg("children")?,
+            ))),
+            "parents" => Ok(RevsetExpr::Parents(Box::new(
+                self.parse_single_expr_arg("parents")?,
+            ))),
+            "conflicts" => {
+                self.parse_zero_arg("conflicts")?;
+                Ok(RevsetExpr::Conflicts)
+            }
+            "files" => {
+                let raw = self.parse_string_arg("files")?;
+                let parts = parse_revset_path(&raw)?;
+                Ok(RevsetExpr::Files(parts))
+            }
+            "empty" => {
+                self.parse_zero_arg("empty")?;
+                Ok(RevsetExpr::Empty)
+            }
+            "merges" => {
+                self.parse_zero_arg("merges")?;
+                Ok(RevsetExpr::Merges)
             }
             "description" => {
                 let text = self.parse_string_arg("description")?;
@@ -618,6 +1038,34 @@ impl<'a> Parser<'a> {
             "author" => {
                 let text = self.parse_string_arg("author")?;
                 Ok(RevsetExpr::Author(text))
+            }
+            "agent" => {
+                self.skip_ws();
+                if let Some(after) = self.rest.strip_prefix(')') {
+                    self.rest = after;
+                    return Ok(RevsetExpr::Agent(None));
+                }
+                let text = self.parse_string_arg("agent")?;
+                if text.is_empty() {
+                    return Err(CliError::InvalidRevset(
+                        "agent(...) query cannot be empty".to_owned(),
+                    ));
+                }
+                Ok(RevsetExpr::Agent(Some(text)))
+            }
+            "mine" => {
+                self.parse_zero_arg("mine")?;
+                Ok(RevsetExpr::Mine)
+            }
+            "after" => {
+                let raw = self.parse_string_arg("after")?;
+                let spec = parse_date_spec(&raw)?;
+                Ok(RevsetExpr::After(spec))
+            }
+            "before" => {
+                let raw = self.parse_string_arg("before")?;
+                let spec = parse_date_spec(&raw)?;
+                Ok(RevsetExpr::Before(spec))
             }
             other => Err(CliError::InvalidRevset(format!(
                 "unknown revset function '{}'",
@@ -728,7 +1176,7 @@ fn find_diff_tilde(word: &str) -> Option<usize> {
             let valid_offset = has_digit
                 && match bytes.get(j) {
                     None => true,
-                    Some(b'-' | b'~') => true,
+                    Some(b'-' | b'~' | b'^') => true,
                     Some(_) => false,
                 };
             if !valid_offset {
@@ -747,6 +1195,8 @@ struct Evaluator<'a, C: RevsetContext> {
     idx: &'a OpIndex,
     ctx: &'a mut C,
     all_cache: Option<HashSet<ObjectId>>,
+    children_cache: Option<HashMap<ObjectId, Vec<ObjectId>>>,
+    now_ms: u64,
 }
 
 impl<C: RevsetContext> Evaluator<'_, C> {
@@ -757,6 +1207,26 @@ impl<C: RevsetContext> Evaluator<'_, C> {
         let set = all_reachable(self.repo, self.idx)?;
         self.all_cache = Some(set.clone());
         Ok(set)
+    }
+
+    fn children_map(&mut self) -> Result<HashMap<ObjectId, Vec<ObjectId>>, CliError> {
+        if let Some(cached) = &self.children_cache {
+            return Ok(cached.clone());
+        }
+        let universe = self.all()?;
+        let mut map: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+        for rev in &universe {
+            let change = load_change(self.repo, rev)?;
+            for parent in change.parents {
+                map.entry(parent).or_default().push(rev.clone());
+            }
+        }
+        for kids in map.values_mut() {
+            kids.sort_by(|a, b| a.digest().cmp(b.digest()));
+            kids.dedup();
+        }
+        self.children_cache = Some(map.clone());
+        Ok(map)
     }
 
     fn eval(&mut self, expr: &RevsetExpr) -> Result<HashSet<ObjectId>, CliError> {
@@ -791,6 +1261,132 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 let roots = self.eval(inner)?;
                 ancestors_of(self.repo, roots)
             }
+            RevsetExpr::Descendants(inner) => {
+                let seeds = self.eval(inner)?;
+                let children = self.children_map()?.clone();
+                let mut out: HashSet<ObjectId> = HashSet::with_capacity(seeds.len());
+                let mut queue: VecDeque<ObjectId> = VecDeque::with_capacity(seeds.len());
+                for seed in seeds {
+                    if out.insert(seed.clone()) {
+                        queue.push_back(seed);
+                    }
+                }
+                while let Some(cur) = queue.pop_front() {
+                    if let Some(kids) = children.get(&cur) {
+                        for kid in kids {
+                            if out.insert(kid.clone()) {
+                                queue.push_back(kid.clone());
+                            }
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            RevsetExpr::Children(inner) => {
+                let seeds = self.eval(inner)?;
+                let children = self.children_map()?.clone();
+                let mut out = HashSet::new();
+                for seed in &seeds {
+                    if let Some(kids) = children.get(seed) {
+                        for kid in kids {
+                            out.insert(kid.clone());
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            RevsetExpr::Parents(inner) => {
+                let seeds = self.eval(inner)?;
+                let mut out = HashSet::new();
+                for seed in &seeds {
+                    let change = load_change(self.repo, seed)?;
+                    for parent in change.parents {
+                        out.insert(parent);
+                    }
+                }
+                Ok(out)
+            }
+            RevsetExpr::Conflicts => {
+                let universe = self.all()?;
+                let mut matched = HashSet::new();
+                for id in universe {
+                    let change = load_change(self.repo, &id)?;
+                    if tree_merge::first_conflict_path(self.repo.store(), &change.tree)?.is_some() {
+                        matched.insert(id);
+                    }
+                }
+                Ok(matched)
+            }
+            RevsetExpr::Files(path_names) => {
+                let universe = self.all()?;
+                let mut lookup_cache: HashMap<ObjectId, TreeEntry> = HashMap::new();
+                let mut matched = HashSet::new();
+                for id in universe {
+                    let change = load_change(self.repo, &id)?;
+                    let here =
+                        cached_tree_lookup(self.repo, &change.tree, path_names, &mut lookup_cache)?;
+                    let changed = if change.parents.is_empty() {
+                        here.is_some()
+                    } else {
+                        let mut differs_from_all = true;
+                        for parent_id in &change.parents {
+                            let parent_tree = load_change(self.repo, parent_id)?.tree;
+                            let before = cached_tree_lookup(
+                                self.repo,
+                                &parent_tree,
+                                path_names,
+                                &mut lookup_cache,
+                            )?;
+                            if here == before {
+                                differs_from_all = false;
+                                break;
+                            }
+                        }
+                        differs_from_all
+                    };
+                    if changed {
+                        matched.insert(id);
+                    }
+                }
+                Ok(matched)
+            }
+            RevsetExpr::Empty => {
+                let universe = self.all()?;
+                let mut matched = HashSet::new();
+                for id in universe {
+                    let change = load_change(self.repo, &id)?;
+                    let is_empty = if change.parents.is_empty() {
+                        let bytes = self.repo.store().get(&change.tree)?;
+                        let tree = Tree::decode(&bytes).map_err(KernelError::from)?;
+                        tree.entries().is_empty()
+                    } else {
+                        let mut matches_parent = false;
+                        for parent_id in &change.parents {
+                            let parent_tree = load_change(self.repo, parent_id)?.tree;
+                            if change.tree == parent_tree {
+                                matches_parent = true;
+                                break;
+                            }
+                        }
+                        matches_parent
+                    };
+                    if is_empty {
+                        matched.insert(id);
+                    }
+                }
+                Ok(matched)
+            }
+            RevsetExpr::Merges => {
+                let universe = self.all()?;
+                let mut matched = HashSet::new();
+                for id in universe {
+                    let change = load_change(self.repo, &id)?;
+                    if change.parents.len() > 1 {
+                        matched.insert(id);
+                    }
+                }
+                Ok(matched)
+            }
             RevsetExpr::Description(query) => {
                 let needle = query.to_lowercase();
                 let universe = self.all()?;
@@ -814,6 +1410,58 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                         .iter()
                         .any(|field| field.to_lowercase().contains(&needle))
                     {
+                        matched.insert(id);
+                    }
+                }
+                Ok(matched)
+            }
+            RevsetExpr::Agent(query) => {
+                let needle = query.as_ref().map(|q| q.to_lowercase());
+                let universe = self.all()?;
+                let mut matched = HashSet::new();
+                for id in universe {
+                    let Some(fields) = self.ctx.agent_fields(&id)? else {
+                        continue;
+                    };
+                    let ok = match &needle {
+                        None => true,
+                        Some(n) => fields.iter().any(|field| field.to_lowercase().contains(n)),
+                    };
+                    if ok {
+                        matched.insert(id);
+                    }
+                }
+                Ok(matched)
+            }
+            RevsetExpr::Mine => {
+                let universe = self.all()?;
+                let mut matched = HashSet::new();
+                for id in universe {
+                    if self.ctx.is_mine(&id)? {
+                        matched.insert(id);
+                    }
+                }
+                Ok(matched)
+            }
+            RevsetExpr::After(spec) => {
+                let threshold = spec.to_millis(self.now_ms, DateBound::Start);
+                let universe = self.all()?;
+                let mut matched = HashSet::new();
+                for id in universe {
+                    let change = load_change(self.repo, &id)?;
+                    if change.time >= threshold {
+                        matched.insert(id);
+                    }
+                }
+                Ok(matched)
+            }
+            RevsetExpr::Before(spec) => {
+                let threshold = spec.to_millis(self.now_ms, DateBound::Start);
+                let universe = self.all()?;
+                let mut matched = HashSet::new();
+                for id in universe {
+                    let change = load_change(self.repo, &id)?;
+                    if change.time < threshold {
                         matched.insert(id);
                     }
                 }
@@ -856,12 +1504,29 @@ impl<C: RevsetContext> Evaluator<'_, C> {
     }
 }
 
+fn cached_tree_lookup(
+    repo: &Repo,
+    root: &ObjectId,
+    names: &[Vec<u8>],
+    cache: &mut HashMap<ObjectId, TreeEntry>,
+) -> Result<TreeEntry, CliError> {
+    if let Some(entry) = cache.get(root) {
+        return Ok(entry.clone());
+    }
+    let entry = tree_path::lookup(repo, root, names)?;
+    cache.insert(root.clone(), entry.clone());
+    Ok(entry)
+}
+
 /// Signature-dependent tests: they record signed Operations, so they run in
 /// both builds (the `backend_tests` marker of issue #20).
 #[cfg(test)]
 mod backend_tests {
     use super::*;
+    use crate::ops::record;
     use crate::ops::test_support::*;
+    use pqvcs_kernel::history::Change;
+    use pqvcs_kernel::record::op_type;
     #[test]
     fn ambiguous_revision_prefix_lists_at_most_five_candidates() {
         let mut f = fixture();
@@ -880,6 +1545,311 @@ mod backend_tests {
                 assert_eq!(candidates, first);
             }
             other => panic!("expected ambiguity, got {other}"),
+        }
+    }
+    struct FullTestContext {
+        authors: HashMap<ObjectId, Vec<String>>,
+        mine: HashSet<ObjectId>,
+        agents: HashMap<ObjectId, Vec<String>>,
+    }
+
+    impl RevsetContext for FullTestContext {
+        fn author_fields(&mut self, id: &ObjectId) -> Result<Vec<String>, CliError> {
+            Ok(self.authors.get(id).cloned().unwrap_or_default())
+        }
+
+        fn is_mine(&mut self, id: &ObjectId) -> Result<bool, CliError> {
+            Ok(self.mine.contains(id))
+        }
+
+        fn agent_fields(&mut self, id: &ObjectId) -> Result<Option<Vec<String>>, CliError> {
+            Ok(self.agents.get(id).cloned())
+        }
+    }
+
+    fn tree_with_entries(
+        repo: &Repo,
+        entries: &[(&[u8], pqvcs_kernel::history::EntryKind, &[u8])],
+    ) -> ObjectId {
+        let mut flat = std::collections::BTreeMap::new();
+        for &(path, kind, content) in entries {
+            let target = if kind == pqvcs_kernel::history::EntryKind::Conflict {
+                let conflict = pqvcs_kernel::history::Conflict {
+                    origin: pqvcs_kernel::history::ConflictOrigin::Merge,
+                    base: pqvcs_kernel::history::ConflictSide::absent(),
+                    current: pqvcs_kernel::history::ConflictSide::absent(),
+                    other: pqvcs_kernel::history::ConflictSide::absent(),
+                };
+                repo.store().put(&conflict.encode().unwrap()).unwrap()
+            } else {
+                pqvcs_kernel::chunk::store_file(
+                    repo.store(),
+                    repo.config().hash,
+                    content,
+                    &pqvcs_kernel::chunk::ChunkerParams::default(),
+                )
+                .unwrap()
+            };
+            flat.insert(path.to_vec(), crate::wc::state::Entry { kind, target });
+        }
+        crate::wc::build_tree(repo.store(), &flat).unwrap()
+    }
+
+    fn rev_with_tree(
+        repo: &Repo,
+        parents: Vec<ObjectId>,
+        tree: ObjectId,
+        description: &[u8],
+        time: u64,
+    ) -> ObjectId {
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents,
+            predecessors: vec![],
+            tree,
+            description: description.to_vec(),
+            time,
+        };
+        repo.store().put(&change.encode().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn evaluates_new_revset_predicates_and_rejects_bad_args() {
+        use pqvcs_kernel::history::EntryKind;
+
+        let mut f = fixture();
+        init(&mut f);
+
+        // Timestamps:
+        // 2026-11-01T00:00:00Z = 1_793_491_200_000
+        // 2026-12-01T00:00:00Z = 1_796_083_200_000
+        // 2026-12-10T12:00:00Z = 1_796_904_000_000
+        // 2026-12-15T00:00:00Z = 1_797_292_800_000
+        let t_nov = parse_date_spec("2026-11-01T00:00:00Z")
+            .unwrap()
+            .to_millis(0, DateBound::Start);
+        let t_dec1 = parse_date_spec("2026-12-01T00:00:00Z")
+            .unwrap()
+            .to_millis(0, DateBound::Start);
+        let t_dec10 = parse_date_spec("2026-12-10T12:00:00Z")
+            .unwrap()
+            .to_millis(0, DateBound::Start);
+        let t_dec15 = parse_date_spec("2026-12-15T00:00:00Z")
+            .unwrap()
+            .to_millis(0, DateBound::Start);
+
+        let empty_t = tree_with_entries(&f.repo, &[]);
+        let t_a = tree_with_entries(&f.repo, &[(b"src/a.txt", EntryKind::File, b"a1\n")]);
+        let t_b = tree_with_entries(
+            &f.repo,
+            &[
+                (b"src/a.txt", EntryKind::File, b"a1\n"),
+                (b"docs/b.txt", EntryKind::File, b"b1\n"),
+            ],
+        );
+        let t_conflict = tree_with_entries(
+            &f.repo,
+            &[
+                (b"src/a.txt", EntryKind::Conflict, b""),
+                (b"docs/b.txt", EntryKind::File, b"b1\n"),
+            ],
+        );
+
+        let r0 = rev_with_tree(&f.repo, vec![], empty_t.clone(), b"empty root", t_nov);
+        let a1 = rev_with_tree(&f.repo, vec![r0.clone()], t_a.clone(), b"add a", t_dec1);
+        let a2 = rev_with_tree(
+            &f.repo,
+            vec![a1.clone()],
+            t_a.clone(),
+            b"empty child",
+            t_dec10,
+        );
+        let b1 = rev_with_tree(&f.repo, vec![a1.clone()], t_b.clone(), b"add b", t_dec10);
+        let m = rev_with_tree(
+            &f.repo,
+            vec![a2.clone(), b1.clone()],
+            t_conflict,
+            b"merge conflict",
+            t_dec15,
+        );
+
+        for rev in [&r0, &a1, &a2, &b1] {
+            record(
+                &f.repo,
+                &mut f.idx,
+                &f.device,
+                op_type::SNAPSHOT,
+                &view(rev, None),
+                std::slice::from_ref(rev),
+                None,
+            )
+            .unwrap();
+        }
+        let v = View::new(m.clone(), vec![(b"main".to_vec(), a1.clone())]).unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SNAPSHOT,
+            &v,
+            std::slice::from_ref(&m),
+            None,
+        )
+        .unwrap();
+
+        let mut ctx = FullTestContext {
+            authors: HashMap::from([
+                (r0.clone(), vec!["you 111111111111".to_owned()]),
+                (a1.clone(), vec!["you 111111111111".to_owned()]),
+                (a2.clone(), vec!["agent a1a1a1a1 run1".to_owned()]),
+                (
+                    b1.clone(),
+                    vec![
+                        "other device 222222222222".to_owned(),
+                        "agent spoof <agent@example.com>".to_owned(),
+                    ],
+                ),
+                (m.clone(), vec!["you 111111111111".to_owned()]),
+            ]),
+            mine: [r0.clone(), a1.clone(), m.clone()].into_iter().collect(),
+            agents: HashMap::from([(
+                a2.clone(),
+                vec![
+                    "a1a1a1a1".to_owned(),
+                    "run1".to_owned(),
+                    "agent a1a1a1a1 run1".to_owned(),
+                ],
+            )]),
+        };
+
+        let set = |revs: &[&ObjectId]| -> HashSet<ObjectId> {
+            revs.iter().map(|r| (*r).clone()).collect()
+        };
+
+        // descendants, children, parents
+        assert_eq!(
+            resolve_set(&f.repo, &f.idx, "descendants(main)", &mut ctx).unwrap(),
+            set(&[&a1, &a2, &b1, &m])
+        );
+        assert_eq!(
+            resolve_set(&f.repo, &f.idx, "children(main)", &mut ctx).unwrap(),
+            set(&[&a2, &b1])
+        );
+        assert_eq!(
+            resolve_set(&f.repo, &f.idx, "parents(@)", &mut ctx).unwrap(),
+            set(&[&a2, &b1])
+        );
+
+        // conflicts, empty, merges
+        assert_eq!(
+            resolve_set(&f.repo, &f.idx, "conflicts()", &mut ctx).unwrap(),
+            set(&[&m])
+        );
+        assert_eq!(
+            resolve_set(&f.repo, &f.idx, "empty()", &mut ctx).unwrap(),
+            set(&[&r0, &a2])
+        );
+        assert_eq!(
+            resolve_set(&f.repo, &f.idx, "merges()", &mut ctx).unwrap(),
+            set(&[&m])
+        );
+
+        // files(path) matches both file and directory paths.
+        assert_eq!(
+            resolve_set(&f.repo, &f.idx, "files(\"src/a.txt\")", &mut ctx).unwrap(),
+            set(&[&a1, &m])
+        );
+        assert_eq!(
+            resolve_set(&f.repo, &f.idx, "files(docs)", &mut ctx).unwrap(),
+            set(&[&b1])
+        );
+
+        // mine() and agent([query]) strictly respect verified signer metadata (never spoofed Git author).
+        assert_eq!(
+            resolve_set(&f.repo, &f.idx, "mine()", &mut ctx).unwrap(),
+            set(&[&r0, &a1, &m])
+        );
+        assert_eq!(
+            resolve_set(&f.repo, &f.idx, "agent()", &mut ctx).unwrap(),
+            set(&[&a2])
+        );
+        assert_eq!(
+            resolve_set(&f.repo, &f.idx, "agent(run1)", &mut ctx).unwrap(),
+            set(&[&a2])
+        );
+        assert_eq!(
+            resolve_set(&f.repo, &f.idx, "agent(spoof)", &mut ctx).unwrap(),
+            set(&[])
+        );
+
+        // after(date) and before(date)
+        assert_eq!(
+            resolve_set(&f.repo, &f.idx, "after(2026-12-01)", &mut ctx).unwrap(),
+            set(&[&a1, &a2, &b1, &m])
+        );
+        assert_eq!(
+            resolve_set(&f.repo, &f.idx, "before(2026-12-01)", &mut ctx).unwrap(),
+            set(&[&r0])
+        );
+        assert_eq!(
+            resolve_set(
+                &f.repo,
+                &f.idx,
+                "after(2026-12-02) & before(2026-12-15)",
+                &mut ctx
+            )
+            .unwrap(),
+            set(&[&a2, &b1])
+        );
+        assert_eq!(
+            resolve_set(&f.repo, &f.idx, "after(2026-12-10T12:00:00Z)", &mut ctx).unwrap(),
+            set(&[&a2, &b1, &m])
+        );
+
+        // Relative durations parse and resolve cleanly.
+        assert!(parse_date_spec("7d").is_ok());
+        assert!(parse_date_spec("24h ago").is_ok());
+        assert!(parse_date_spec("30m").is_ok());
+        assert!(parse_date_spec("2w").is_ok());
+        assert!(parse_date_spec("now").is_ok());
+        assert!(parse_date_spec("today").is_ok());
+        assert!(parse_date_spec("yesterday").is_ok());
+        assert_eq!(
+            parse_date_spec("2026-12-01")
+                .unwrap()
+                .to_millis(0, DateBound::End)
+                - parse_date_spec("2026-12-01")
+                    .unwrap()
+                    .to_millis(0, DateBound::Start),
+            86_399_999
+        );
+
+        // Invalid arguments for all new functions return InvalidRevset.
+        for bad in [
+            "descendants()",
+            "children()",
+            "parents()",
+            "conflicts(@)",
+            "empty(@)",
+            "merges(@)",
+            "mine(@)",
+            "files()",
+            "files(\"\")",
+            "files(\"../escape\")",
+            "files(\"/abs/path\")",
+            "agent(\"\")",
+            "after()",
+            "before()",
+            "after(not-a-date)",
+            "before(2026-02-30)",
+            "after(2026-13-01)",
+            "after(2026)",
+        ] {
+            let err = resolve_set(&f.repo, &f.idx, bad, &mut ctx).unwrap_err();
+            assert!(
+                matches!(err, CliError::InvalidRevset(_)),
+                "expected InvalidRevset for {bad:?}, got {err:?}"
+            );
         }
     }
 }

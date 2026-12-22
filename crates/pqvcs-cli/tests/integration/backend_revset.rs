@@ -530,3 +530,96 @@ fn resolve_set_rejects_invalid_syntax_cleanly() {
         );
     }
 }
+
+#[test]
+fn resolves_caret_parent_selection_and_preserves_exact_branch_priority() {
+    let mut f = fixture();
+    init(&mut f);
+    let r0 = merge_revision(&f.repo, vec![], b"root", 100);
+    let a1 = merge_revision(&f.repo, vec![r0.clone()], b"a1", 200);
+    let a2 = merge_revision(&f.repo, vec![a1.clone()], b"a2", 300);
+    let b1 = merge_revision(&f.repo, vec![r0.clone()], b"b1", 250);
+    let b2 = merge_revision(&f.repo, vec![b1.clone()], b"b2", 350);
+    let m = merge_revision(&f.repo, vec![a2.clone(), b2.clone()], b"merge", 400);
+    let top = merge_revision(&f.repo, vec![m.clone()], b"top", 500);
+
+    for rev in [&r0, &a1, &a2, &b1, &b2, &m] {
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SNAPSHOT,
+            &view(rev, None),
+            std::slice::from_ref(rev),
+            None,
+        )
+        .unwrap();
+    }
+    let v = View::new(
+        top.clone(),
+        vec![
+            (b"main".to_vec(), m.clone()),
+            (b"feat^1".to_vec(), b2.clone()),
+        ],
+    )
+    .unwrap();
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SNAPSHOT,
+        &v,
+        std::slice::from_ref(&top),
+        None,
+    )
+    .unwrap();
+
+    // Caret parent selection on merge and chained with `-` / `~N`.
+    assert_eq!(resolve(&f.repo, &f.idx, "@^").unwrap(), m);
+    assert_eq!(resolve(&f.repo, &f.idx, "@^1").unwrap(), m);
+    assert_eq!(resolve(&f.repo, &f.idx, "main^").unwrap(), a2);
+    assert_eq!(resolve(&f.repo, &f.idx, "main^1").unwrap(), a2);
+    assert_eq!(resolve(&f.repo, &f.idx, "main^2").unwrap(), b2);
+    assert_eq!(resolve(&f.repo, &f.idx, "main^2-").unwrap(), b1);
+    assert_eq!(resolve(&f.repo, &f.idx, "main^2~2").unwrap(), r0);
+    assert_eq!(resolve(&f.repo, &f.idx, "@-^2").unwrap(), b2);
+    assert_eq!(resolve(&f.repo, &f.idx, "@~1^2").unwrap(), b2);
+    assert_eq!(resolve(&f.repo, &f.idx, "@~1^2-").unwrap(), b1);
+
+    // Exact branch containing `^` resolves directly and accepts trailing offsets.
+    assert_eq!(resolve(&f.repo, &f.idx, "feat^1").unwrap(), b2);
+    assert_eq!(resolve(&f.repo, &f.idx, "feat^1^").unwrap(), b1);
+    assert_eq!(resolve(&f.repo, &f.idx, "feat^1-").unwrap(), b1);
+
+    // `resolve_log_set` expands `@-^2` to ancestors(b2) = {b2, b1, r0}.
+    let mut ctx = NoAuthorContext;
+    let expected: HashSet<ObjectId> = [b2.clone(), b1.clone(), r0.clone()].into_iter().collect();
+    assert_eq!(
+        resolve_log_set(&f.repo, &f.idx, "@-^2", &mut ctx).unwrap(),
+        expected
+    );
+    // `@~1^2` inside compound expressions is not split at `~`.
+    assert_eq!(
+        resolve_set(&f.repo, &f.idx, "@~1^2 | main^1", &mut ctx).unwrap(),
+        [b2, a2].into_iter().collect()
+    );
+
+    // Invalid or out-of-bounds caret selectors fail with UnknownRevision.
+    for bad in [
+        "@^2",
+        "main^3",
+        "main^0",
+        "@^0",
+        "^",
+        "^1",
+        "@^abc",
+        "@^-1",
+        "@^999999999999999999999999999",
+    ] {
+        let err = resolve(&f.repo, &f.idx, bad).unwrap_err();
+        assert!(
+            matches!(err, CliError::UnknownRevision(ref e) if e == bad),
+            "expected UnknownRevision for {bad:?}, got {err:?}"
+        );
+    }
+}
