@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-use crate::common::git::{git, isolate_git, sor_ok};
+use crate::common::git::{git, isolate_git, sor_ok, RepoTemplate};
 use crate::common::{self, checked_args, Sor};
 use pqvcs_cli::git::{colocate, mapping, sync};
 use pqvcs_cli::keys::device_signer;
@@ -217,18 +217,6 @@ struct StagedInput {
 }
 
 fn initialize_case_history(sor: &Sor, seed: u64) {
-    git_ok(
-        sor,
-        &[
-            "init",
-            "--quiet",
-            "--template=",
-            "--object-format=sha1",
-            "-b",
-            "main",
-        ],
-    );
-    sor_ok(sor, &["init", "--no-git"]);
     write_case_files(sor, seed);
     sor_ok(sor, &["save", "-m", "crash property input"]);
 
@@ -493,12 +481,25 @@ fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
     if cases.is_empty() {
         return;
     }
-    let keys = Sor::key_holder("git-crash-keys");
+    let template = RepoTemplate::new("git-crash-template", |sor| {
+        git_ok(
+            sor,
+            &[
+                "init",
+                "--quiet",
+                "--template=",
+                "--object-format=sha1",
+                "-b",
+                "main",
+            ],
+        );
+        sor_ok(sor, &["init", "--no-git"]);
+    });
     common::run_parallel(
         &cases,
         |case| format!("bridge crash safety case seed {case} failed"),
         |&case| {
-            run_case(case, Sor::sharing_keys("git-crash-property", &keys));
+            run_case(case, template.instantiate("git-crash-property"));
             Ok(())
         },
     )
