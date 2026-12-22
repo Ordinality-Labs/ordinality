@@ -545,3 +545,43 @@ fn a_signature_created_after_the_check_is_left_untouched_by_the_cli() {
     }
     panic!("sign placed its file before the test could create one, at every size");
 }
+
+#[test]
+fn batch_sign_32_composite_artifacts_in_shared_out_dir() {
+    let tool = Tool::new("sign-batch-32");
+    let (id, key) = new_key(Profile::Default);
+    let out_dir = tool.dir().join("sigs");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let mut names = Vec::with_capacity(32);
+    let mut paths = Vec::with_capacity(32);
+    for idx in 0..32usize {
+        let name = format!("release-{idx:02}.tar.gz");
+        let payload = vec![u8::try_from(idx).unwrap(); 64 * 1024];
+        let path = write(&tool, &name, &payload);
+        names.push(name);
+        paths.push(path);
+    }
+
+    let mut cli_args: Vec<&str> = Vec::with_capacity(34);
+    cli_args.push("--out-dir");
+    cli_args.push("sigs");
+    for name in &names {
+        cli_args.push(name.as_str());
+    }
+    let out = sign(&tool, &key, &cli_args);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+
+    let stdout_text = String::from_utf8(out.stdout).unwrap();
+    let signed_lines: Vec<&str> = stdout_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("signed "))
+        .collect();
+    assert_eq!(signed_lines, names);
+
+    for (name, path) in names.iter().zip(&paths) {
+        let sig_path = out_dir.join(format!("{name}.pqsig"));
+        verify(&sig_path, path, id, name.as_bytes(), None);
+    }
+    assert!(temporaries(&out_dir).is_empty());
+}
