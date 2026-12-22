@@ -31,6 +31,7 @@ use pqvcs_keystore::KeyStore;
 
 use super::file_diff::match_lines;
 use super::file_search::{is_binary_content, PatternMatcher};
+use super::integrate::load_change;
 use super::log::{
     format_time, hex_prefix, io_err, open_index, prefix, print, warn_unreadable_key, Listing,
     CHANGE_PREFIX, HEX_PREFIX,
@@ -580,7 +581,11 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
         time: SystemClock.now(),
     };
     let untracked = repo.store().put(&untracked_change.encode()?)?;
-    let next_view = View::new(untracked.clone(), view.branches().to_vec())?;
+    let next_view = View::new_with_tags(
+        untracked.clone(),
+        view.branches().to_vec(),
+        view.tags().to_vec(),
+    )?;
     let op = record(
         &repo,
         &mut idx,
@@ -828,11 +833,6 @@ fn resolve_revision(
 fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
     let bytes = repo.store().get(id)?;
     Ok(View::decode(&bytes).map_err(KernelError::from)?)
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    let bytes = repo.store().get(id)?;
-    Ok(Change::decode(&bytes).map_err(KernelError::from)?)
 }
 
 fn has_trailing_separator(path: &Path) -> bool {
