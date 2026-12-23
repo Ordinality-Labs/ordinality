@@ -555,6 +555,42 @@ impl ApplyRefsError {
     }
 }
 
+fn ref_path_collides(a: &[u8], b: &[u8]) -> bool {
+    (a.starts_with(b) && a.get(b.len()) == Some(&b'/'))
+        || (b.starts_with(a) && b.get(a.len()) == Some(&b'/'))
+}
+
+fn split_df_swap_deletions(updates: &[RefUpdate]) -> Option<(Vec<RefUpdate>, Vec<RefUpdate>)> {
+    let has_swap = updates.iter().any(|del| {
+        del.new.is_none()
+            && updates.iter().any(|cre| {
+                cre.new.is_some() && cre.old.is_none() && ref_path_collides(&del.name, &cre.name)
+            })
+    });
+    if !has_swap {
+        return None;
+    }
+    let mut deletes = Vec::new();
+    let mut rest = Vec::new();
+    for update in updates {
+        let is_blocking_delete = update.new.is_none()
+            && updates.iter().any(|cre| {
+                cre.new.is_some() && cre.old.is_none() && ref_path_collides(&update.name, &cre.name)
+            });
+        let cloned = RefUpdate {
+            name: update.name.clone(),
+            old: update.old.clone(),
+            new: update.new.clone(),
+        };
+        if is_blocking_delete {
+            deletes.push(cloned);
+        } else {
+            rest.push(cloned);
+        }
+    }
+    Some((deletes, rest))
+}
+
 fn apply_refs_and_head(
     cfg: &GitConfig,
     git: &Git,
@@ -562,6 +598,13 @@ fn apply_refs_and_head(
     head: Option<HeadUpdate>,
 ) -> Result<(), ApplyRefsError> {
     fault::hit(fault::Point::BeforeRefsTransaction).map_err(ApplyRefsError::Cli)?;
+    let split = split_df_swap_deletions(updates);
+    let updates = if let Some((deletes, rest)) = &split {
+        refs::transaction(cfg, git, deletes, None, "export").map_err(ApplyRefsError::Refs)?;
+        rest.as_slice()
+    } else {
+        updates
+    };
     if !fault::split_refs_and_head()
         && !updates.is_empty()
         && head.is_some()
@@ -1477,7 +1520,7 @@ fn export_once(
     let mut updates = copy_updates(&report.updates);
     apply_carried_deletions(repo, idx, &report, &mut updates, carried_deletions)?;
     let (updates, mut deferred_for_operation) = filter_updates(updates, operation, attached);
-    let stale_observation = !interrupted_export
+    let stale_observation = (!interrupted_export || operation.is_none())
         && match expected {
             Some(expected) => !same_git_state(&report.observed, expected),
             None => first_sync_has_unreconciled_commit(&report.observed),
@@ -1515,13 +1558,39 @@ fn export_once(
 
     let marks_changed = mark_plan(repo)?.changed;
     let first_sync = mapping.sync_point().is_none();
+    let old_marker = if interrupted_export {
+        Some(parse_marker(repo, cfg.object_format)?)
+    } else {
+        None
+    };
+    // An unfinished export's marker still owes the index its reset from where
+    // that export started.
+    let index_base_commit = if let Some(old_marker) = &old_marker {
+        if let Some(commit) = &old_marker.before_head_commit {
+            commit.clone()
+        } else if let Some(from) = &old_marker.from {
+            let sync: GitSyncRecord = load(repo, from)?;
+            head_commit(&sync.head, &sync_ref_map(&sync))
+        } else {
+            None
+        }
+    } else {
+        report.observed.head_commit().cloned()
+    };
+    let pending_index_work = old_marker.as_ref().is_some_and(|old| {
+        old.index.is_some() || index_base_commit != report.observed.head_commit().cloned()
+    });
     if report.commits.is_empty()
         && updates.is_empty()
         && head.is_none()
         && !marks_changed
         && !first_sync
+        && !pending_index_work
     {
         let reconciled = report.warnings.is_empty() && !deferred_for_operation;
+        if interrupted_export && reconciled && operation.is_none() {
+            remove_marker(repo)?;
+        }
         let summary = ExportSummary {
             warnings: report.warnings,
             ..ExportSummary::default()
@@ -1555,21 +1624,6 @@ fn export_once(
         Vec::new(),
     )?;
     let planned_id = store(repo, &planned)?;
-    // An unfinished export's marker still owes the index its reset from where
-    // that export started.
-    let index_base_commit = if interrupted_export {
-        let old_marker = parse_marker(repo, cfg.object_format)?;
-        if let Some(commit) = old_marker.before_head_commit {
-            commit
-        } else if let Some(from) = old_marker.from {
-            let sync: GitSyncRecord = load(repo, &from)?;
-            head_commit(&sync.head, &sync_ref_map(&sync))
-        } else {
-            None
-        }
-    } else {
-        report.observed.head_commit().cloned()
-    };
     let from = idx.git_syncs().last().cloned();
     let mut marker = Marker {
         sync: planned_id,
@@ -2067,11 +2121,47 @@ pub(crate) fn import_before_snapshot_with_context(
     super::import::import_with_context(repo, idx, signer, ctx)
 }
 
+/// Whether `.ord/git/export-pending` is currently present on disk.
+pub(crate) fn has_pending_export(repo: &Repo) -> bool {
+    marker_exists(repo)
+}
+
+fn is_supersedeable_ref_conflict(error: &CliError) -> bool {
+    match error {
+        CliError::GitBusy => true,
+        CliError::Git { stderr, .. } => {
+            stderr.contains("exists; cannot create") || stderr.contains("blocking reference")
+        }
+        _ => false,
+    }
+}
+
 /// Resumes an interrupted export or pending Git index update before import.
 pub fn resume_export(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
+    resume_export_with_policy(repo, idx, signer, false)
+}
+
+/// Resumes an interrupted export for a recovery command (`ord undo`,
+/// `ord tag delete`). If the pending export cannot apply due to an unexportable
+/// reference conflict, warns and leaves `.ord/git/export-pending` on disk so
+/// the recovery command's replacement export can supersede and clear it.
+pub(crate) fn resume_export_for_recovery(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
+    resume_export_with_policy(repo, idx, signer, true)
+}
+
+fn resume_export_with_policy(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    allow_supersede_ref_conflict: bool,
 ) -> Result<(), CliError> {
     if !marker_exists(repo) {
         return Ok(());
@@ -2122,7 +2212,16 @@ pub fn resume_export(
             print_warning(&warning);
         }
         let current = refs::read_state(git.git_dir(), &cfg, &git)?;
-        finish_interrupted_refs(&cfg, &git, &current, previous.as_ref(), &marker, &planned)?
+        match finish_interrupted_refs(&cfg, &git, &current, previous.as_ref(), &marker, &planned) {
+            Ok(interference) => interference,
+            Err(error) if allow_supersede_ref_conflict && is_supersedeable_ref_conflict(&error) => {
+                print_warning(&format!(
+                    "deferred blocked pending Git export ({error}); continuing recovery so the replacement export can supersede it"
+                ));
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        }
     } else {
         let current = refs::read_state(git.git_dir(), &cfg, &git)?;
         detect_interference(

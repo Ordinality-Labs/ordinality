@@ -21,7 +21,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use super::{checked_args, OrdHarness, TestDir};
+use super::{checked, checked_args, OrdHarness, TestDir};
 
 /// Isolates Git configuration for a Git command or an ord command that runs Git.
 pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
@@ -110,13 +110,14 @@ pub fn git(ord: &OrdHarness, args: impl IntoIterator<Item = impl AsRef<OsStr>>) 
 }
 
 /// Initializes the scratch Git repository on `branch` with an empty template
-/// directory, spawning a single `git init` subprocess.
+/// directory, disabling automatic maintenance and GC in `.git/config`.
 pub fn init_git_on_branch(ord: &OrdHarness, branch: &str) {
     verify_git_version();
 
     let args = ["init", "--quiet", "--template=", "-b", branch];
     let out = git(ord, args);
     assert!(out.status.success(), "git {args:?}: {out:?}");
+    append_git_config(ord, "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n");
 }
 
 /// Appends raw Git config text directly to `.git/config` in `ord.work()`.
@@ -189,9 +190,7 @@ pub fn ok(mut command: Command) -> Output {
 }
 
 pub fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    let out = git(ord, args);
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    out.stdout
+    checked(git(ord, args), "git", args)
 }
 
 pub fn git_sync_ids(index: &OpIndex) -> Vec<ObjectId> {
@@ -223,30 +222,17 @@ pub struct GitProbe {
 
 impl GitProbe {
     pub fn new(ord: &OrdHarness) -> Self {
-        #[cfg(windows)]
-        let git_name = "git.exe";
-        #[cfg(not(windows))]
-        let git_name = "git";
-        let real_git = env::split_paths(&env::var_os("PATH").unwrap())
-            .map(|dir| dir.join(git_name))
-            .find(|path| path.is_file())
-            .expect("Git on PATH");
-        let real_git = std::path::absolute(real_git).unwrap();
+        let real_git = git_executable().to_path_buf();
         let exe_dir = TestDir::new_executable("git-probe");
         let bin = exe_dir.path().join("probe bin");
         fs::create_dir(&bin).unwrap();
         #[cfg(windows)]
-        let exe = bin.join("git.bat");
+        let exe = bin.join("git.exe");
         #[cfg(not(windows))]
         let exe = bin.join("git");
-        #[cfg(windows)]
-        fs::write(&exe, PROBE.replace('\n', "\r\n")).unwrap();
-        #[cfg(not(windows))]
-        fs::write(&exe, PROBE).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        let shim = test_git_shim("probe_git");
+        if fs::hard_link(&shim, &exe).is_err() {
+            fs::copy(&shim, &exe).unwrap();
         }
         let trace = ord.dir().join("git-starts");
         fs::write(&trace, "").unwrap();
@@ -286,105 +272,6 @@ impl GitProbe {
         fs::write(&self.trace, "").unwrap();
     }
 }
-
-#[cfg(not(windows))]
-const PROBE: &str = r#"#!/bin/sh
-verb=other
-for arg in "$@"; do
-    case "$arg" in
-        version|config|rev-parse|rev-list|update-ref|write-tree|cat-file|read-tree|update-index|ls-files) verb=$arg; break ;;
-    esac
-done
-printf '%s\n' "$verb" >> "$TEST_GIT_STARTS"
-case "$TEST_GIT_MODE" in
-    old) printf 'git version 2.33.0\n'; exit 0 ;;
-    env)
-        if [ "${GIT_DIR+x}${GIT_INDEX_FILE+x}${ORD_AGENT_KEY+x}" != '' ]; then
-            echo 'caller environment leaked to Git' >> "$TEST_GIT_STARTS"
-            exit 43
-        fi ;;
-    unsafe)
-        if [ "$verb" = rev-parse ] && [ "$1" = rev-parse ]; then
-            echo 'fatal: detected dubious ownership' >&2
-            exit 128
-        fi ;;
-    fail)
-        if [ "$verb" = update-ref ]; then
-            printf 'test ref transaction failed\n' >&2
-            exit 42
-        fi ;;
-    pause)
-        if [ "$verb" = update-ref ]; then
-            : > "$TEST_GIT_READY"
-            attempts=0
-            while [ ! -f "$TEST_GIT_RELEASE" ]; do
-                [ "$attempts" -lt 400 ] || exit 44
-                attempts=$((attempts + 1))
-                sleep 0.05
-            done
-            "$TEST_REAL_GIT" "$@"
-            code=$?
-            : > "$TEST_GIT_RELEASE.done"
-            exit "$code"
-        fi ;;
-esac
-exec "$TEST_REAL_GIT" "$@"
-"#;
-
-#[cfg(windows)]
-const PROBE: &str = r#"@echo off
-setlocal
-set "verb=other"
-set "first=%~1"
-:scan
-if "%~1"=="" goto dispatch
-for %%v in (version config rev-parse rev-list update-ref write-tree cat-file read-tree update-index ls-files) do if "%~1"=="%%v" (
-    set "verb=%%v"
-    goto dispatch
-)
-shift
-goto scan
-:dispatch
->>"%TEST_GIT_STARTS%" echo %verb%
-if "%TEST_GIT_MODE%"=="old" (
-    echo git version 2.33.0
-    exit /b 0
-)
-if "%TEST_GIT_MODE%"=="env" (
-    if defined GIT_DIR goto leak
-    if defined GIT_INDEX_FILE goto leak
-    if defined ORD_AGENT_KEY goto leak
-)
-if "%TEST_GIT_MODE%"=="unsafe" if "%first%"=="rev-parse" (
-    >&2 echo fatal: detected dubious ownership
-    exit /b 128
-)
-if "%verb%"=="update-ref" (
-    if "%TEST_GIT_MODE%"=="fail" (
-        >&2 echo test ref transaction failed
-        exit /b 42
-    )
-    if "%TEST_GIT_MODE%"=="pause" goto pause
-)
-:run
-"%TEST_REAL_GIT%" %*
-exit /b %errorlevel%
-:leak
->>"%TEST_GIT_STARTS%" echo caller environment leaked to Git
-exit /b 43
-:pause
-type nul >"%TEST_GIT_READY%"
-for /l %%n in (1,1,20) do (
-    if exist "%TEST_GIT_RELEASE%" goto paused_run
-    ping -n 2 127.0.0.1 >nul
-)
-exit /b 44
-:paused_run
-"%TEST_REAL_GIT%" %*
-set code=%errorlevel%
-type nul >"%TEST_GIT_RELEASE%.done"
-exit /b %code%
-"#;
 
 /// Runs Git in the scratch work tree with isolated config and `input` piped to
 /// standard input.

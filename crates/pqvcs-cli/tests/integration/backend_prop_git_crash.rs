@@ -16,8 +16,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-use crate::common::git::{git, ord_ok, RepoTemplate};
-use crate::common::{self, checked_args, OrdHarness};
+use crate::common::git::{git_ok, ord_ok, RepoTemplate};
+use crate::common::{self, OrdHarness};
 use pqvcs_cli::commands::save::record_save_commit;
 use pqvcs_cli::commands::verify::verify_repo;
 use pqvcs_cli::git::{colocate, mapping, sync};
@@ -82,10 +82,6 @@ fn isolate_process_environment(ord: &OrdHarness) -> EnvGuard {
         env.remove(variable);
     }
     env
-}
-
-fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    checked_args(git(ord, args), args)
 }
 
 /// Initializes a non-colocated repository in-process, matching `ord init --no-git`.

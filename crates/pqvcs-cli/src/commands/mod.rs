@@ -396,6 +396,12 @@ impl BridgeContext {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExportResumePolicy {
+    Strict,
+    AllowRecoverySupersede,
+}
+
 /// Pre-snapshot recovery and colocated Git import run before scanning the
 /// working copy (M3 design.md, "Architecture"): verify the key store is
 /// outside the repository, retry Pending_Paths, resume a pending Checkout,
@@ -407,14 +413,16 @@ pub fn prepare_before_snapshot(
     signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
 ) -> Result<BridgeContext, CliError> {
-    prepare_before_snapshot_with_summary(repo, idx, signer, key_store).map(|(_, ctx)| ctx)
+    prepare_before_snapshot_with_policy(repo, idx, signer, key_store, ExportResumePolicy::Strict)
+        .map(|(_, ctx)| ctx)
 }
 
-fn prepare_before_snapshot_with_summary(
+fn prepare_before_snapshot_with_policy(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
+    resume_policy: ExportResumePolicy,
 ) -> Result<(ImportSummary, BridgeContext), CliError> {
     crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
     let (_, mut cached_state) = wc::checkout::retry_pending_with_state(repo, idx, signer)?;
@@ -424,7 +432,12 @@ fn prepare_before_snapshot_with_summary(
     let colocated = has_colocated_git(repo);
     if colocated {
         let ops_before = idx.ops().len();
-        crate::git::sync::resume_export(repo, idx, signer)?;
+        match resume_policy {
+            ExportResumePolicy::Strict => crate::git::sync::resume_export(repo, idx, signer)?,
+            ExportResumePolicy::AllowRecoverySupersede => {
+                crate::git::sync::resume_export_for_recovery(repo, idx, signer)?;
+            }
+        }
         if idx.ops().len() != ops_before {
             cached_state = None;
         }
@@ -470,6 +483,28 @@ pub fn prepare(
     Ok((report, ctx))
 }
 
+/// Same pre-command preparation as [`prepare`], but allows recovery commands
+/// (`ord undo`, `ord tag delete`) to proceed when a pending Git export is
+/// blocked by an unexportable reference conflict so their replacement export
+/// can supersede it.
+pub(crate) fn prepare_for_recovery(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    key_store: &KeyStore,
+    include: &[Vec<u8>],
+) -> Result<(SnapshotReport, BridgeContext), CliError> {
+    let (_, mut ctx) = prepare_before_snapshot_with_policy(
+        repo,
+        idx,
+        signer,
+        key_store,
+        ExportResumePolicy::AllowRecoverySupersede,
+    )?;
+    let report = wc::scan::snapshot_with_context(repo, idx, signer, include, &mut ctx)?;
+    Ok((report, ctx))
+}
+
 /// Same pre-command preparation as [`prepare`], returning the Git import
 /// summary for `ord git sync`.
 pub(crate) fn prepare_sync(
@@ -478,8 +513,13 @@ pub(crate) fn prepare_sync(
     signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
 ) -> Result<(SnapshotReport, ImportSummary, BridgeContext), CliError> {
-    let (import_summary, mut ctx) =
-        prepare_before_snapshot_with_summary(repo, idx, signer, key_store)?;
+    let (import_summary, mut ctx) = prepare_before_snapshot_with_policy(
+        repo,
+        idx,
+        signer,
+        key_store,
+        ExportResumePolicy::Strict,
+    )?;
     let snapshot = wc::scan::snapshot_with_context(repo, idx, signer, &[], &mut ctx)?;
     Ok((snapshot, import_summary, ctx))
 }
@@ -534,7 +574,7 @@ fn export_needed(
     mapping: &Mapping,
     ctx: Option<&BridgeContext>,
 ) -> Result<bool, CliError> {
-    if mapping.sync_point().is_none() {
+    if mapping.sync_point().is_none() || crate::git::sync::has_pending_export(repo) {
         return Ok(true);
     }
     let current_id = idx.current_view().ok_or(KernelError::InvalidParams(
@@ -632,4 +672,4 @@ pub(crate) fn finish_sync_with_context(
 }
 
 #[cfg(test)]
-mod mod_tests;
+mod tests;

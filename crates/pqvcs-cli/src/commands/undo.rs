@@ -16,7 +16,7 @@ use pqvcs_keystore::KeyStore;
 use super::integrate::after_snapshot;
 use super::save::id_prefix;
 use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
-use crate::commands::{prepare, RunContext};
+use crate::commands::{prepare, prepare_for_recovery, RunContext};
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::keys::LazySigner;
@@ -133,8 +133,14 @@ pub(crate) fn apply_undo_operation(
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
 
-    // Every writing command starts with `prepare`.
-    let (report, _) = prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    // Every writing command starts with `prepare`; `ord undo` uses recovery
+    // preparation so an unexportable pending Git export cannot block recovery.
+    let (report, _) = match kind {
+        UndoTargetKind::LatestUndo | UndoTargetKind::OpPrefix(_) => {
+            prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?
+        }
+        UndoTargetKind::Redo => prepare(&repo, &mut idx, &signer, &key_store, &[])?,
+    };
     for warning in &report.warnings {
         eprintln!("ord: warning: {warning}");
     }
