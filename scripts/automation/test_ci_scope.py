@@ -428,9 +428,9 @@ class CiScopeTest(unittest.TestCase):
                 self.assertEqual(
                     self.run_classify_stdin(f"{conformance_path}\n", mode="check"),
                     {
-                        "rust": "true",
-                        "linux_rust": "true",
-                        "windows_rust": "true",
+                        "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
                         "deps": "false",
                         "actions": "false",
                         "action_pins": "false",
@@ -440,6 +440,14 @@ class CiScopeTest(unittest.TestCase):
                         "sign_action": "false",
                     },
                 )
+                meta_check = self.run_classify_stdin(
+                    f"{conformance_path}\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(meta_check["conformance"], "true")
+                self.assertEqual(meta_check["binary_conformance"], "false")
+                self.assertEqual(meta_check["macos_rust"], "false")
+                self.assertEqual(meta_check["tier"], "milestone-python")
+                self.assertEqual(meta_check["affected_crates"], "")
                 self.assertEqual(
                     self.run_classify_stdin(f"{conformance_path}\n", mode="codeql"),
                     {
@@ -3042,6 +3050,7 @@ elif "files" in payload:
                     gh_output = Path(tmp) / f"{label}.out"
                     gh_output.write_text("", encoding="utf-8")
                     env = os.environ.copy()
+                    env["LINUX_CONFORMANCE_RESULT"] = "skipped"
                     env.update(env_overrides)
                     env["GITHUB_OUTPUT"] = str(gh_output)
                     proc = subprocess.run(
@@ -3695,6 +3704,7 @@ elif "files" in payload:
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
                     "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_CONFORMANCE": "false",
                     "SCOPE_ACTIONS": "false",
                     "SCOPE_SIGN_ACTION": "false",
                     "SCOPE_FAULT": "false",
@@ -3702,6 +3712,7 @@ elif "files" in payload:
                     "SCOPE_E5": "false",
                     "LINUX_SECONDARY_LANES": "[]",
                     "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_CONFORMANCE_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
@@ -3718,6 +3729,7 @@ elif "files" in payload:
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
                     "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_CONFORMANCE": "false",
                     "SCOPE_ACTIONS": "false",
                     "SCOPE_SIGN_ACTION": "false",
                     "SCOPE_FAULT": "false",
@@ -3725,6 +3737,7 @@ elif "files" in payload:
                     "SCOPE_E5": "true",
                     "LINUX_SECONDARY_LANES": '["E5"]',
                     "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_CONFORMANCE_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "success",
@@ -3741,6 +3754,7 @@ elif "files" in payload:
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
                     "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_CONFORMANCE": "false",
                     "SCOPE_ACTIONS": "false",
                     "SCOPE_SIGN_ACTION": "false",
                     "SCOPE_FAULT": "false",
@@ -3748,6 +3762,7 @@ elif "files" in payload:
                     "SCOPE_E5": "true",
                     "LINUX_SECONDARY_LANES": '["E5"]',
                     "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_CONFORMANCE_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
@@ -3764,6 +3779,7 @@ elif "files" in payload:
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
                     "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_CONFORMANCE": "false",
                     "SCOPE_ACTIONS": "false",
                     "SCOPE_SIGN_ACTION": "false",
                     "SCOPE_FAULT": "true",
@@ -3771,6 +3787,7 @@ elif "files" in payload:
                     "SCOPE_E5": "false",
                     "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection"]',
                     "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_CONFORMANCE_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "success",
@@ -3787,6 +3804,7 @@ elif "files" in payload:
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
                     "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_CONFORMANCE": "false",
                     "SCOPE_ACTIONS": "false",
                     "SCOPE_SIGN_ACTION": "false",
                     "SCOPE_FAULT": "",
@@ -3794,6 +3812,7 @@ elif "files" in payload:
                     "SCOPE_E5": "",
                     "LINUX_SECONDARY_LANES": "",
                     "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_CONFORMANCE_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
@@ -3811,6 +3830,7 @@ elif "files" in payload:
                     "SCOPE_SKIP": "false",
                     "SCOPE_LINUX_RUST": "false",
                     "SCOPE_STATIC_SCRIPTS": "true",
+                    "SCOPE_CONFORMANCE": "false",
                     "SCOPE_ACTIONS": "false",
                     "SCOPE_SIGN_ACTION": "false",
                     "SCOPE_FAULT": "false",
@@ -3818,6 +3838,7 @@ elif "files" in payload:
                     "SCOPE_E5": "false",
                     "LINUX_SECONDARY_LANES": "[]",
                     "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_CONFORMANCE_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
@@ -3835,6 +3856,7 @@ elif "files" in payload:
                     "SCOPE_SKIP": "false",
                     "SCOPE_LINUX_RUST": "false",
                     "SCOPE_STATIC_SCRIPTS": "true",
+                    "SCOPE_CONFORMANCE": "false",
                     "SCOPE_ACTIONS": "false",
                     "SCOPE_SIGN_ACTION": "false",
                     "SCOPE_FAULT": "false",
@@ -3842,6 +3864,7 @@ elif "files" in payload:
                     "SCOPE_E5": "false",
                     "LINUX_SECONDARY_LANES": "[]",
                     "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_CONFORMANCE_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
@@ -3859,6 +3882,7 @@ elif "files" in payload:
                     "SCOPE_SKIP": "false",
                     "SCOPE_LINUX_RUST": "false",
                     "SCOPE_STATIC_SCRIPTS": "true",
+                    "SCOPE_CONFORMANCE": "false",
                     "SCOPE_ACTIONS": "false",
                     "SCOPE_SIGN_ACTION": "false",
                     "SCOPE_FAULT": "false",
@@ -3866,8 +3890,87 @@ elif "files" in payload:
                     "SCOPE_E5": "false",
                     "LINUX_SECONDARY_LANES": "[]",
                     "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_CONFORMANCE_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "failure",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
+            (
+                "conformance_only_with_linux_conformance_success_passes",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_STATIC_SCRIPTS": "false",
+                    "SCOPE_CONFORMANCE": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "LINUX_SECONDARY_LANES": "[]",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_CONFORMANCE_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                0,
+                "verify=false",
+            ),
+            (
+                "conformance_only_with_linux_conformance_skipped_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_STATIC_SCRIPTS": "false",
+                    "SCOPE_CONFORMANCE": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "LINUX_SECONDARY_LANES": "[]",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_CONFORMANCE_RESULT": "skipped",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
+            (
+                "conformance_only_with_linux_conformance_failure_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_STATIC_SCRIPTS": "false",
+                    "SCOPE_CONFORMANCE": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "LINUX_SECONDARY_LANES": "[]",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_CONFORMANCE_RESULT": "failure",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
@@ -4478,6 +4581,186 @@ elif "files" in payload:
                 env_lines = {line.strip() for line in env_match.group(1).splitlines()}
                 self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", env_lines)
                 self.assertIn("CARGO_PROFILE_TEST_DEBUG: 0", env_lines)
+
+    def test_conformance_and_binary_conformance_scope_and_workflow_contract(self) -> None:
+        # Fail-open defaults on empty/whitespace stdin in both check and codeql modes.
+        for mode in ("check", "codeql"):
+            for raw in ("", "\n  \n"):
+                with self.subTest(fail_open_mode=mode, raw=raw):
+                    out = self.run_classify_stdin(raw, mode=mode, include_metadata=True)
+                    self.assertEqual(out["conformance"], "true")
+                    self.assertEqual(out["binary_conformance"], "true")
+                    self.assertEqual(out["rust"], "true")
+
+        # Static milestone files classify as conformance=true, binary_conformance=false,
+        # rust=false, tier=milestone-python.
+        for path in (
+            "docs/m4/operations-guide.md",
+            "docs/m4/wire_table_data.py",
+            "docs/m5/test_proof_fixtures.py",
+            "docs/m6/test_local_baseline.py",
+            "docs/m7/wire-vectors/manifest.json",
+            "docs/m8/compatibility-manifest.json",
+        ):
+            with self.subTest(static_conformance_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["linux_rust"], "false")
+                self.assertEqual(out["windows_rust"], "false")
+                self.assertEqual(out["macos_rust"], "false")
+                self.assertEqual(out["conformance"], "true")
+                self.assertEqual(out["binary_conformance"], "false")
+                self.assertEqual(out["tier"], "milestone-python")
+                self.assertEqual(out["affected_crates"], "")
+
+        # Non-milestone docs do not trigger conformance or binary_conformance.
+        for path in ("docs/architecture.md", "README.md", "docs/m9/README.md"):
+            with self.subTest(non_milestone_doc=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual(out["conformance"], "false")
+                self.assertEqual(out["binary_conformance"], "false")
+                self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["tier"], "docs")
+
+        # Binary conformance trigger paths set binary_conformance=true without
+        # triggering Rust in --classify-stdin, and promote GHA check mode to
+        # linux_rust=true, windows_rust=true, and e5=true.
+        binary_paths = (
+            ("docs/m8/test_qualification_cases.py", "true"),
+            ("docs/m8/qualification-case-registry.json", "true"),
+            ("docs/m8/qualification-evidence-schema.json", "true"),
+            ("docs/m8/disposable-topology-contract.md", "true"),
+            ("docs/m8/tasks.md", "true"),
+            ("scripts/m8-check.py", "false"),
+            ("scripts/m8_replay.py", "false"),
+            ("scripts/m8_matrix.py", "false"),
+        )
+        for path, expected_conformance in binary_paths:
+            with self.subTest(binary_stdin_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["linux_rust"], "false")
+                self.assertEqual(out["windows_rust"], "false")
+                self.assertEqual(out["macos_rust"], "false")
+                self.assertEqual(out["conformance"], expected_conformance)
+                self.assertEqual(out["binary_conformance"], "true")
+                self.assertEqual(out["tier"], "milestone-python")
+
+        # GHA check mode: static conformance PR does NOT trigger Rust builds;
+        # binary conformance PR promotes rust, linux_rust, windows_rust, and e5.
+        repo, base_sha = self.init_repo()
+        # Copy real workspace Cargo manifests so ci-scope-graph.py succeeds.
+        shutil.copy2(ROOT / "Cargo.toml", repo / "Cargo.toml")
+        for member_cargo in (ROOT / "crates").glob("*/Cargo.toml"):
+            rel = member_cargo.relative_to(ROOT)
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(member_cargo, repo / rel)
+
+        static_file = repo / "docs" / "m4" / "operations-guide.md"
+        static_file.parent.mkdir(parents=True, exist_ok=True)
+        static_file.write_text("# Operations Guide\n", encoding="utf-8")
+        git(repo, "add", "docs/m4/operations-guide.md")
+        git(repo, "commit", "-m", "edit static milestone doc")
+        static_sha = git(repo, "rev-parse", "HEAD")
+
+        static_gha = self.run_gha_mode(
+            repo,
+            {
+                "EVENT_NAME": "pull_request",
+                "BASE_SHA": base_sha,
+                "HEAD_SHA": static_sha,
+            },
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(static_gha["rust"], "false")
+        self.assertEqual(static_gha["linux_rust"], "false")
+        self.assertEqual(static_gha["windows_rust"], "false")
+        self.assertEqual(static_gha["macos_rust"], "false")
+        self.assertEqual(static_gha["conformance"], "true")
+        self.assertEqual(static_gha["binary_conformance"], "false")
+        self.assertEqual(static_gha["e5"], "false")
+        self.assertEqual(static_gha["linux_secondary_lanes"], "[]")
+        self.assertEqual(static_gha["windows_secondary_lanes"], "[]")
+        self.assertEqual(static_gha["tier"], "milestone-python")
+
+        qual_file = repo / "docs" / "m8" / "test_qualification_cases.py"
+        qual_file.parent.mkdir(parents=True, exist_ok=True)
+        qual_file.write_text("# binary qualification test\n", encoding="utf-8")
+        git(repo, "add", "docs/m8/test_qualification_cases.py")
+        git(repo, "commit", "-m", "edit binary qualification suite")
+        binary_sha = git(repo, "rev-parse", "HEAD")
+
+        binary_gha = self.run_gha_mode(
+            repo,
+            {
+                "EVENT_NAME": "pull_request",
+                "BASE_SHA": static_sha,
+                "HEAD_SHA": binary_sha,
+            },
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(binary_gha["rust"], "true")
+        self.assertEqual(binary_gha["linux_rust"], "true")
+        self.assertEqual(binary_gha["windows_rust"], "true")
+        self.assertEqual(binary_gha["macos_rust"], "false")
+        self.assertEqual(binary_gha["conformance"], "true")
+        self.assertEqual(binary_gha["binary_conformance"], "true")
+        self.assertEqual(binary_gha["fault"], "false")
+        self.assertEqual(binary_gha["no_default"], "false")
+        self.assertEqual(binary_gha["e5"], "true")
+        self.assertEqual(binary_gha["linux_secondary_lanes"], '["E5"]')
+        self.assertEqual(binary_gha["windows_secondary_lanes"], '["E5"]')
+
+        # Verify workflow_dispatch fails open on conformance and binary_conformance.
+        dispatch_gha = self.run_gha_mode(
+            repo,
+            {"EVENT_NAME": "workflow_dispatch"},
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(dispatch_gha["conformance"], "true")
+        self.assertEqual(dispatch_gha["binary_conformance"], "true")
+        self.assertEqual(dispatch_gha["rust"], "true")
+        self.assertEqual(dispatch_gha["e5"], "true")
+
+        # Verify check.yml wires scope outputs, linux_conformance job, and linux aggregator.
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        def job_block(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            return match.group(1)
+
+        scope_block = job_block("scope")
+        self.assertIn("conformance: ${{ steps.scope.outputs.conformance }}", scope_block)
+        self.assertIn(
+            "binary_conformance: ${{ steps.scope.outputs.binary_conformance }}",
+            scope_block,
+        )
+
+        conformance_block = job_block("linux_conformance")
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.conformance == 'true' && needs.scope.outputs.linux_rust != 'true'",
+            conformance_block,
+        )
+        self.assertIn("python3 docs/m4/gen_wire_table.py --check", conformance_block)
+        self.assertIn("python3 docs/m7/gen_wire_table.py --check", conformance_block)
+        self.assertIn("! -name 'test_qualification_cases.py'", conformance_block)
+
+        linux_block = job_block("linux")
+        self.assertIn("linux_conformance", linux_block)
+        self.assertIn("SCOPE_CONFORMANCE: ${{ needs.scope.outputs.conformance }}", linux_block)
+        self.assertIn(
+            "LINUX_CONFORMANCE_RESULT: ${{ needs.linux_conformance.result }}",
+            linux_block,
+        )
 
 
 if __name__ == "__main__":

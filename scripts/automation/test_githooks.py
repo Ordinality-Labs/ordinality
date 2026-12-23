@@ -106,6 +106,18 @@ class GitHooksTest(unittest.TestCase):
                 "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
             )
 
+        for wire_script in ("docs/m4/gen_wire_table.py", "docs/m7/gen_wire_table.py"):
+            write_text(repo / wire_script, "# no-op wire table check stub\n")
+        for suite_dir in ("docs/m4", "docs/m5", "docs/m6", "docs/m7", "docs/m8"):
+            write_text(
+                repo / suite_dir / "test_sample.py",
+                "import unittest\n\n\nclass SampleConformanceTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+            )
+        write_text(
+            repo / "docs" / "m8" / "test_qualification_cases.py",
+            "import unittest\n\n\nclass BinaryConformanceSentinelTest(unittest.TestCase):\n    def test_must_not_run_locally(self):\n        self.fail('binary conformance suite must not run in local hooks')\n",
+        )
+
     @classmethod
     def setUpClass(cls):
         cls._template_tmp = tempfile.TemporaryDirectory()
@@ -998,6 +1010,9 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("GitHub Actions SHA pinning", res.stdout)
         self.assertIn("automation unit tests", res.stdout)
         self.assertIn("M8 lab unit tests", res.stdout)
+        self.assertIn("M4 wire table check", res.stdout)
+        self.assertIn("M7 wire table check", res.stdout)
+        self.assertIn("conformance suites (docs/m8 static)", res.stdout)
         self.assertEqual(check_log.read_text(encoding="utf-8").strip(), "ran")
 
     def test_pre_commit_targets_owning_automation_module_and_fails_open(self):
@@ -1954,7 +1969,7 @@ class GitHooksTest(unittest.TestCase):
         write_executable(
             self.repo / "scripts" / "ci-scope.sh",
             "#!/usr/bin/env bash\n"
-            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\n'\n",
+            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\nconformance=false\\n'\n",
         )
         cargo_log = self.tmp_root / "cargo_fail_open.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
@@ -2045,7 +2060,7 @@ class GitHooksTest(unittest.TestCase):
         write_executable(
             self.repo / "scripts" / "ci-scope.sh",
             "#!/usr/bin/env bash\n"
-            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\n'\n",
+            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\nconformance=false\\n'\n",
         )
         check_log = self.tmp_root / "push_fail_open.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
@@ -2299,6 +2314,148 @@ class GitHooksTest(unittest.TestCase):
                 self.assertTrue(any("clippy --locked --workspace --all-targets" in c for c in calls), calls)
                 self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
                 self.assertTrue(any("--no-default-features" in c for c in calls), calls)
+
+    def test_conformance_only_hooks_run_static_suites_without_cargo_and_strip_git_env(self):
+        base_sha = self.init_hook_repo(cargo_env_fails=True, real_m8_lab=True)
+        bin_dir = self.make_cargo_stubs()
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        cargo_log = self.tmp_root / "conformance_cargo.log"
+        check_log = self.tmp_root / "conformance_check.log"
+        conformance_log = self.tmp_root / "conformance_runs.log"
+
+        # Instrument wire-table scripts and a static suite to verify GIT_* isolation and execution.
+        for label, rel_script in (
+            ("wire_m4", "docs/m4/gen_wire_table.py"),
+            ("wire_m7", "docs/m7/gen_wire_table.py"),
+        ):
+            write_text(
+                self.repo / rel_script,
+                "import os, sys\n"
+                "leaked = [k for k in os.environ if k.startswith('GIT_')]\n"
+                "if leaked:\n"
+                "    sys.stderr.write(f'leaked git env: {leaked}\\n')\n"
+                "    sys.exit(98)\n"
+                f"with open(os.environ['HOOK_TEST_CONFORMANCE_LOG'], 'a', encoding='utf-8') as fh:\n"
+                f"    fh.write('{label}:' + ' '.join(sys.argv[1:]) + '\\n')\n",
+            )
+        write_text(
+            self.repo / "docs" / "m8" / "test_sample.py",
+            "import os, unittest\n\n\n"
+            "class SampleM8StaticTest(unittest.TestCase):\n"
+            "    def test_isolated_git_env(self):\n"
+            "        leaked = [k for k in os.environ if k.startswith('GIT_')]\n"
+            "        self.assertEqual(leaked, [])\n"
+            "        with open(os.environ['HOOK_TEST_CONFORMANCE_LOG'], 'a', encoding='utf-8') as fh:\n"
+            "            fh.write('m8_static\\n')\n",
+        )
+        git(self.repo, "add", "docs/m4/gen_wire_table.py", "docs/m7/gen_wire_table.py", "docs/m8/test_sample.py")
+        git(self.repo, "commit", "-m", "instrument conformance stubs")
+        instrumented_sha = git(self.repo, "rev-parse", "HEAD")
+
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CARGO_LOG=cargo_log,
+            HOOK_TEST_CHECK_LOG=check_log,
+            HOOK_TEST_CONFORMANCE_LOG=conformance_log,
+        )
+        env["GIT_DIR"] = str(self.repo / ".git")
+        env["GIT_INDEX_FILE"] = str(self.repo / ".git" / "index")
+
+        # Edit a non-Python static milestone file: hooks run wire-table + static conformance without Cargo.
+        write_text(self.repo / "docs" / "m4" / "operations-guide.md", "# Operations Guide\n")
+        git(self.repo, "add", "docs/m4/operations-guide.md")
+
+        pc_res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(pc_res.returncode, 0, pc_res.stdout + pc_res.stderr)
+        self.assertIn("M4 wire table check", pc_res.stdout)
+        self.assertIn("M7 wire table check", pc_res.stdout)
+        for suite_dir in ("docs/m4", "docs/m5", "docs/m6", "docs/m7"):
+            self.assertIn(f"conformance suites ({suite_dir})", pc_res.stdout)
+        self.assertIn("conformance suites (docs/m8 static)", pc_res.stdout)
+        self.assertFalse(cargo_log.exists(), "pre-commit must not invoke cargo for static milestone edits")
+        logged = conformance_log.read_text(encoding="utf-8")
+        self.assertIn("wire_m4:--check", logged)
+        self.assertIn("wire_m7:--check", logged)
+        self.assertIn("m8_static", logged)
+
+        git(self.repo, "commit", "-m", "update m4 operations guide")
+        guide_sha = git(self.repo, "rev-parse", "HEAD")
+        conformance_log.unlink()
+
+        pp_res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {guide_sha} refs/heads/main {instrumented_sha}\n",
+            "origin",
+        )
+        self.assertEqual(pp_res.returncode, 0, pp_res.stdout + pp_res.stderr)
+        self.assertIn("M4 wire table check", pp_res.stdout)
+        self.assertIn("M7 wire table check", pp_res.stdout)
+        self.assertIn("conformance suites (docs/m8 static)", pp_res.stdout)
+        self.assertIn("skipping full check suite", pp_res.stdout)
+        self.assertFalse(cargo_log.exists(), "pre-push must not invoke cargo for static milestone edits")
+        self.assertFalse(check_log.exists(), "pre-push must not invoke check.sh for static milestone edits")
+        logged_push = conformance_log.read_text(encoding="utf-8")
+        self.assertIn("wire_m4:--check", logged_push)
+        self.assertIn("wire_m7:--check", logged_push)
+        self.assertIn("m8_static", logged_push)
+
+        # Failing static conformance suite blocks both pre-commit and pre-push without invoking Cargo.
+        write_text(
+            self.repo / "docs" / "m7" / "test_sample.py",
+            "import unittest\n\n\nclass BrokenConformanceTest(unittest.TestCase):\n    def test_fail(self):\n        self.fail('broken static conformance')\n",
+        )
+        git(self.repo, "add", "docs/m7/test_sample.py")
+        pc_fail = self.run_hook(".githooks/pre-commit", env)
+        self.assertNotEqual(pc_fail.returncode, 0)
+        self.assertIn("FAILED [pre-commit]: conformance suites (docs/m7)", pc_fail.stderr)
+        self.assertFalse(cargo_log.exists())
+
+        git(self.repo, "commit", "-m", "break m7 static conformance")
+        broken_sha = git(self.repo, "rev-parse", "HEAD")
+        pp_fail = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {broken_sha} refs/heads/main {guide_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(pp_fail.returncode, 0)
+        self.assertIn("FAILED [pre-push]: conformance suites (docs/m7)", pp_fail.stderr)
+        self.assertFalse(cargo_log.exists())
+        self.assertFalse(check_log.exists())
+
+        # Omitting conformance from ci-scope.sh fails open in both hooks.
+        write_text(
+            self.repo / "docs" / "m7" / "test_sample.py",
+            "import unittest\n\n\nclass FixedConformanceTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        write_executable(self.repo / "scripts" / "cargo-env.sh", "#!/bin/sh\n")
+        write_executable(
+            self.repo / "scripts" / "ci-scope.sh",
+            "#!/usr/bin/env bash\n"
+            "printf 'rust=false\\nlinux_rust=false\\nwindows_rust=false\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\n'\n",
+        )
+        git(self.repo, "add", "docs/m7/test_sample.py")
+        pc_fail_open = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(pc_fail_open.returncode, 0, pc_fail_open.stdout + pc_fail_open.stderr)
+        self.assertIn("M4 wire table check", pc_fail_open.stdout)
+        self.assertTrue(cargo_log.exists(), "missing conformance output must fail open in pre-commit")
+
+        git(self.repo, "commit", "-m", "fix m7 test")
+        fixed_sha = git(self.repo, "rev-parse", "HEAD")
+        pp_fail_open = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {fixed_sha} refs/heads/main {broken_sha}\n",
+            "origin",
+        )
+        self.assertEqual(pp_fail_open.returncode, 0, pp_fail_open.stdout + pp_fail_open.stderr)
+        self.assertIn("M4 wire table check", pp_fail_open.stdout)
+        self.assertTrue(check_log.exists(), "missing conformance output must fail open in pre-push")
+        self.assertNotEqual(base_sha, fixed_sha)
 
 
 class PrePushLauncherTest(unittest.TestCase):

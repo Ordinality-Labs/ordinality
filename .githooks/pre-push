@@ -83,6 +83,30 @@ run_automation_tests_for_pushed_paths() {
     printf '%s\n' "$pushed_changed_files" | without_hook_git_environment "$python_bin" scripts/automation/run_tests.py --paths-stdin
 }
 
+run_m8_static_conformance_suites() {
+    without_hook_git_environment "$python_bin" -c '
+import pathlib, subprocess, sys
+suites = sorted(
+    str(p)
+    for p in pathlib.Path("docs/m8").glob("test_*.py")
+    if p.is_file() and p.name != "test_qualification_cases.py"
+)
+if not suites:
+    sys.stderr.write("No static conformance suites found in docs/m8.\n")
+    sys.exit(1)
+sys.exit(subprocess.run([sys.executable, "-m", "unittest", *suites]).returncode)
+'
+}
+
+run_conformance_checks() {
+    step "M4 wire table check" without_hook_git_environment "$python_bin" docs/m4/gen_wire_table.py --check
+    step "M7 wire table check" without_hook_git_environment "$python_bin" docs/m7/gen_wire_table.py --check
+    for suite_dir in docs/m4 docs/m5 docs/m6 docs/m7; do
+        step "conformance suites ($suite_dir)" without_hook_git_environment "$python_bin" -m unittest discover -s "$suite_dir" -p 'test_*.py'
+    done
+    step "conformance suites (docs/m8 static)" run_m8_static_conformance_suites
+}
+
 without_hook_git_environment_command() {
     _launcher_python="$1"
     shift
@@ -109,6 +133,7 @@ fail_open_all() {
     needs_action_pins=true
     needs_automation=true
     needs_m8_lab=true
+    needs_conformance=true
     rust_fail_open=true
 }
 
@@ -132,6 +157,7 @@ classify_diff() {
     parsed_action_pins=""
     parsed_automation=""
     parsed_m8_lab=""
+    parsed_conformance=""
     for line in $scope_out; do
         case "$line" in
             rust=true|rust=false) parsed_rust="${line#rust=}" ;;
@@ -141,9 +167,10 @@ classify_diff() {
             action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
             automation=true|automation=false) parsed_automation="${line#automation=}" ;;
             m8_lab=true|m8_lab=false) parsed_m8_lab="${line#m8_lab=}" ;;
+            conformance=true|conformance=false) parsed_conformance="${line#conformance=}" ;;
         esac
     done
-    if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ]; then
+    if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ] || [ -z "$parsed_conformance" ]; then
         return 1
     fi
     if is_windows_host; then
@@ -165,6 +192,9 @@ classify_diff() {
     fi
     if [ "$parsed_m8_lab" = "true" ]; then
         needs_m8_lab=true
+    fi
+    if [ "$parsed_conformance" = "true" ]; then
+        needs_conformance=true
     fi
     return 0
 }
@@ -200,6 +230,7 @@ needs_deps=false
 needs_action_pins=false
 needs_automation=false
 needs_m8_lab=false
+needs_conformance=false
 
 if ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
     fail_open_all
@@ -289,8 +320,8 @@ if [ "$has_non_delete_push" = "true" ]; then
     step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py
 fi
 
-if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ]; then
-    printf '==> [pre-push] no Rust, dependency, workflow, automation, or M8 lab files changed; skipping remaining checks\n'
+if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_conformance" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, or conformance files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -301,7 +332,7 @@ if [ -z "${python_bin:-}" ]; then
     fi
 fi
 
-if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ] || [ "$needs_m8_lab" = "true" ]; then
+if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ] || [ "$needs_m8_lab" = "true" ] || [ "$needs_conformance" = "true" ]; then
     if [ "$needs_action_pins" = "true" ]; then
         step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
     fi
@@ -321,6 +352,9 @@ if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ] || [ "$
     fi
     if [ "$needs_m8_lab" = "true" ]; then
         step "M8 lab unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+    fi
+    if [ "$needs_conformance" = "true" ]; then
+        run_conformance_checks
     fi
 fi
 
