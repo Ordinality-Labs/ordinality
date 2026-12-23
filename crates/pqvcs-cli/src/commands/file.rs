@@ -17,7 +17,12 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{self, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+
+mod blob_cache;
+
+use blob_cache::{BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES};
 
 use clap::{Args, Subcommand};
 use pqvcs_kernel::chunk::{open_file, read_file};
@@ -193,12 +198,6 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
     let target_lines = split_lines(&target_bytes);
     let total_lines = target_lines.len();
 
-    let attributed = if total_lines == 0 {
-        Vec::new()
-    } else {
-        blame_dag(repo, listing, &rev_id, names, total_lines)?
-    };
-
     // Determine inclusive 0-based index slice from optional 1-based `-L START,END`.
     let (start_idx, end_exclusive) = match range {
         None => (0usize, total_lines),
@@ -212,12 +211,19 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
         }
     };
 
+    let attributed = if start_idx >= end_exclusive {
+        Vec::new()
+    } else {
+        blame_dag(repo, listing, &rev_id, names, start_idx..end_exclusive)?
+    };
+
     // Cache revision metadata (Change_ID, time, signer) per originating revision.
     let mut rev_meta: HashMap<ObjectId, RevisionMeta> = HashMap::new();
     let mut rows = Vec::with_capacity(end_exclusive.saturating_sub(start_idx));
     for idx_0 in start_idx..end_exclusive {
+        let attr_idx = idx_0.saturating_sub(start_idx);
         let origin_id = attributed
-            .get(idx_0)
+            .get(attr_idx)
             .and_then(|opt| opt.as_ref())
             .unwrap_or(&rev_id);
         if !rev_meta.contains_key(origin_id) {
@@ -564,15 +570,20 @@ struct BlameNode {
 }
 
 /// Walks the revision DAG in reverse topological order (children before parents)
-/// to attribute every line `0..line_count` of `names` at `target_rev` to the
+/// to attribute every line in `target_range` of `names` at `target_rev` to the
 /// revision that introduced it.
 fn blame_dag<S: ObjectStore>(
     repo: &Repo,
     listing: &Listing<'_, S>,
     target_rev: &ObjectId,
     names: &[Vec<u8>],
-    line_count: usize,
+    target_range: Range<usize>,
 ) -> Result<Vec<Option<ObjectId>>, CliError> {
+    let blame_len = target_range.end.saturating_sub(target_range.start);
+    if blame_len == 0 {
+        return Ok(Vec::new());
+    }
+
     // Phase 1: discover reachable ancestor subgraph where `names` exists as a regular file.
     let mut nodes: HashMap<ObjectId, BlameNode> = HashMap::new();
     let mut in_degree: HashMap<ObjectId, usize> = HashMap::new();
@@ -612,13 +623,13 @@ fn blame_dag<S: ObjectStore>(
     // Phase 2: Kahn's topological traversal propagating unattributed lines to parents.
     let mut active: HashMap<ObjectId, BTreeMap<usize, Vec<usize>>> = HashMap::new();
     let mut initial_lines: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..line_count {
-        initial_lines.insert(i, vec![i]);
+    for line_idx in target_range.clone() {
+        initial_lines.insert(line_idx, vec![line_idx.saturating_sub(target_range.start)]);
     }
     active.insert(target_rev.clone(), initial_lines);
 
-    let mut blame: Vec<Option<ObjectId>> = vec![None; line_count];
-    let mut blob_cache: HashMap<ObjectId, Vec<u8>> = HashMap::new();
+    let mut blame: Vec<Option<ObjectId>> = vec![None; blame_len];
+    let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
 
     let mut ready: VecDeque<ObjectId> = VecDeque::new();
     for (id, &deg) in &in_degree {
@@ -628,6 +639,9 @@ fn blame_dag<S: ObjectStore>(
     }
 
     while let Some(rev_id) = ready.pop_front() {
+        if active.is_empty() {
+            break;
+        }
         let Some(node) = nodes.get(&rev_id) else {
             continue;
         };
@@ -663,44 +677,32 @@ fn blame_dag<S: ObjectStore>(
 
         // Diff against each parent in order; lines matching a parent pass to it.
         if !node.parents.is_empty() {
-            if !blob_cache.contains_key(&node.blob_id) {
-                let bytes = read_file(repo.store(), &node.blob_id)?;
-                blob_cache.insert(node.blob_id.clone(), bytes);
-            }
-            for parent_id in &node.parents {
-                if pending.is_empty() {
-                    break;
-                }
-                let Some(p_node) = nodes.get(parent_id) else {
-                    continue;
-                };
-                if !blob_cache.contains_key(&p_node.blob_id) {
-                    let bytes = read_file(repo.store(), &p_node.blob_id)?;
-                    blob_cache.insert(p_node.blob_id.clone(), bytes);
-                }
-                let Some(child_bytes) = blob_cache.get(&node.blob_id) else {
-                    continue;
-                };
-                if is_binary_content(child_bytes) {
-                    break;
-                }
-                let Some(parent_bytes) = blob_cache.get(&p_node.blob_id) else {
-                    continue;
-                };
-                if is_binary_content(parent_bytes) {
-                    continue;
-                }
-                let parent_lines = split_lines(parent_bytes);
-                let child_lines = split_lines(child_bytes);
-                let matched = match_lines(&parent_lines, &child_lines);
+            let child_bytes = blob_cache.get_or_load(repo.store(), &node.blob_id)?;
+            if !is_binary_content(&child_bytes) {
+                let child_lines = split_lines(&child_bytes);
+                for parent_id in &node.parents {
+                    if pending.is_empty() {
+                        break;
+                    }
+                    let Some(p_node) = nodes.get(parent_id) else {
+                        continue;
+                    };
+                    let parent_bytes = blob_cache.get_or_load(repo.store(), &p_node.blob_id)?;
+                    if is_binary_content(&parent_bytes) {
+                        continue;
+                    }
+                    let parent_lines = split_lines(&parent_bytes);
+                    let matched = match_lines(&parent_lines, &child_lines);
 
-                let parent_entry = active.entry(parent_id.clone()).or_default();
-                for (parent_line_idx, child_line_idx) in matched {
-                    if let Some(targets) = pending.remove(&child_line_idx) {
-                        parent_entry
-                            .entry(parent_line_idx)
-                            .or_default()
-                            .extend(targets);
+                    for (parent_line_idx, child_line_idx) in matched {
+                        if let Some(targets) = pending.remove(&child_line_idx) {
+                            active
+                                .entry(parent_id.clone())
+                                .or_default()
+                                .entry(parent_line_idx)
+                                .or_default()
+                                .extend(targets);
+                        }
                     }
                 }
             }

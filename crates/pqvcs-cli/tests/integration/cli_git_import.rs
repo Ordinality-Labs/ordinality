@@ -11,16 +11,8 @@ mod tests {
     use pqvcs_kernel::store::ObjectStore;
 
     use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, ord_command};
-    use crate::common::OrdHarness;
+    use crate::common::{stderr, stdout, OrdHarness};
     use crate::git_common::git;
-
-    fn stdout(out: &Output) -> String {
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    }
-
-    fn stderr(out: &Output) -> String {
-        String::from_utf8_lossy(&out.stderr).into_owned()
-    }
 
     fn save(ord: &OrdHarness, path: &str, text: &str, message: &str) {
         fs::write(ord.work().join(path), text).unwrap();

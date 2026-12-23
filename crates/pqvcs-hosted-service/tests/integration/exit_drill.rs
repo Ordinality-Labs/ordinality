@@ -10,13 +10,11 @@ use pqvcs_server_hosted::hosted_exit::{
 use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller};
 use pqvcs_wire::hosted_enrollment::HostedGrant;
 
-mod support;
-
-use support::exit_harness::{
+use crate::support::exit_harness::{
     admitted_exit_terms, artifact_from, default_exit_client_grants, exit_fixture, retain_at,
     EXIT_CANCEL_EXPORT_LONG, EXIT_CANCEL_EXPORT_SHORT, EXIT_EXPORTER, EXIT_NOW, EXIT_RETENTION,
 };
-use support::test_store::{input, produced, request, worker, CLIENT};
+use crate::support::test_store::{input, produced, request, worker, CLIENT};
 
 #[test]
 fn m7exit_cutoff_before_expiry_exit_drill() {

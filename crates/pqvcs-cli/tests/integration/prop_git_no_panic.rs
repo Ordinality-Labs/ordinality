@@ -34,8 +34,9 @@ use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload, SignedHeader,
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture;
+use crate::common::git::git_ok;
 use crate::common::{checked_args, OrdHarness, Rng};
-use crate::git_common::{git, git_executable, init_git, isolate_git, test_git_shim};
+use crate::git_common::{git_executable, init_git, isolate_git, test_git_shim};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -223,10 +224,6 @@ fn check_git_data_only(seed: u64, target: &'static str, input: &[u8], result: Cl
         "seed {seed}: {target} returned an unexpected error: {result:?}; input hex {}",
         hex::encode(input)
     );
-}
-
-fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    checked_args(git(ord, args), args)
 }
 
 fn git_stdin(ord: &OrdHarness, args: &[&str], input: &[u8]) -> Vec<u8> {
@@ -698,14 +695,13 @@ fn run_case(seed: u64, template: &Template, helper: &Path) {
 }
 
 const GIT_NO_PANIC_SHARDS: usize = 8;
-const GIT_NO_PANIC_SHARD_OFFSET: usize = 6;
 
 fn run_git_no_panic_shard(shard: usize) {
     let range = crate::common::shard_range_with_offset(
         cases(),
         shard,
         GIT_NO_PANIC_SHARDS,
-        GIT_NO_PANIC_SHARD_OFFSET,
+        crate::common::shard_offset("prop_git_no_panic"),
     );
     if range.is_empty() {
         return;
