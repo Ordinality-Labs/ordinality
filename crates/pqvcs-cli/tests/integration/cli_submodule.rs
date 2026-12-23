@@ -7,9 +7,11 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use std::process::Command;
+    use std::sync::OnceLock;
 
     use crate::cli_git_colocate::{ok, ord_command};
-    use crate::common::{stdout, OrdHarness};
+    use crate::common::git::{colocated_repo, RepoTemplate};
+    use crate::common::{shared_keys, stdout, OrdHarness};
     use crate::git_common::{git, git_executable, init_git, isolate_git};
 
     fn git_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> String {
@@ -24,39 +26,46 @@ mod tests {
         stdout(&out).trim().to_owned()
     }
 
-    /// A Git repository with one submodule at `libs/sub`, committed, with
-    /// Ord initialised on top. Returns the submodule's first commit.
-    fn super_with_submodule(ord: &OrdHarness) -> String {
-        let source = ord.dir().join("subsrc");
-        fs::create_dir_all(&source).unwrap();
-        git_in(ord, &source, &["init", "--quiet", "-b", "main"]);
-        fs::write(source.join("f.txt"), b"sub\n").unwrap();
-        git_in(ord, &source, &["add", "f.txt"]);
-        git_in(ord, &source, &["commit", "--quiet", "-m", "sub one"]);
-        let first = git_in(ord, &source, &["rev-parse", "HEAD"]);
+    static SUPER_WITH_SUBMODULE: OnceLock<(RepoTemplate, String)> = OnceLock::new();
 
-        init_git(ord, "true");
-        fs::write(ord.work().join("top.txt"), b"top\n").unwrap();
-        let url = source.to_string_lossy().into_owned();
-        git_in(
-            ord,
-            &ord.work(),
-            &["submodule", "add", "--quiet", &url, "libs/sub"],
-        );
-        git_in(ord, &ord.work(), &["add", "-A"]);
-        git_in(
-            ord,
-            &ord.work(),
-            &["commit", "--quiet", "-m", "add submodule"],
-        );
-        ok(ord_command(ord, &["init"]));
-        first
+    /// A Git repository with one submodule at `libs/sub`, committed, with
+    /// Ord initialised on top. Returns the harness and the submodule's first commit.
+    fn super_with_submodule(name: &str) -> (OrdHarness, String) {
+        let (template, first) = SUPER_WITH_SUBMODULE.get_or_init(|| {
+            let mut first = String::new();
+            let template = RepoTemplate::sharing_keys("submodule-template", shared_keys(), |ord| {
+                let source = ord.dir().join("subsrc");
+                fs::create_dir_all(&source).unwrap();
+                git_in(ord, &source, &["init", "--quiet", "-b", "main"]);
+                fs::write(source.join("f.txt"), b"sub\n").unwrap();
+                git_in(ord, &source, &["add", "f.txt"]);
+                git_in(ord, &source, &["commit", "--quiet", "-m", "sub one"]);
+                first = git_in(ord, &source, &["rev-parse", "HEAD"]);
+
+                init_git(ord, "true");
+                fs::write(ord.work().join("top.txt"), b"top\n").unwrap();
+                let url = source.to_string_lossy().into_owned();
+                git_in(
+                    ord,
+                    &ord.work(),
+                    &["submodule", "add", "--quiet", &url, "libs/sub"],
+                );
+                git_in(ord, &ord.work(), &["add", "-A"]);
+                git_in(
+                    ord,
+                    &ord.work(),
+                    &["commit", "--quiet", "-m", "add submodule"],
+                );
+                ok(ord_command(ord, &["init"]));
+            });
+            (template, first)
+        });
+        (template.instantiate(name), first.clone())
     }
 
     #[test]
     fn gitlink_and_gitmodules_round_trip_through_save_and_export() {
-        let ord = OrdHarness::new("submodule-round-trip");
-        let first = super_with_submodule(&ord);
+        let (ord, first) = super_with_submodule("submodule-round-trip");
         let gitmodules = git_in(&ord, &ord.work(), &["show", "HEAD:.gitmodules"]);
 
         let status = stdout(&ok(ord_command(&ord, &["status"])));
@@ -82,8 +91,7 @@ mod tests {
 
     #[test]
     fn a_moved_submodule_is_reported_and_its_pointer_and_files_stay_put() {
-        let ord = OrdHarness::new("submodule-moved");
-        let first = super_with_submodule(&ord);
+        let (ord, first) = super_with_submodule("submodule-moved");
         let sub = ord.work().join("libs/sub");
         git_in(
             &ord,
@@ -115,8 +123,7 @@ mod tests {
 
     #[test]
     fn a_submodule_that_is_not_checked_out_is_reported_with_the_git_command() {
-        let ord = OrdHarness::new("submodule-not-checked-out");
-        let first = super_with_submodule(&ord);
+        let (ord, first) = super_with_submodule("submodule-not-checked-out");
         git_in(
             &ord,
             &ord.work(),
@@ -185,9 +192,7 @@ mod tests {
 
     #[test]
     fn an_lfs_pointer_with_a_missing_object_is_reported_and_kept() {
-        let ord = OrdHarness::new("lfs-missing-object");
-        init_git(&ord, "false");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("lfs-missing-object");
         let attributes = "*.bin filter=lfs diff=lfs merge=lfs -text\n";
         fs::write(ord.work().join(".gitattributes"), attributes).unwrap();
         fs::write(ord.work().join("a.bin"), pointer()).unwrap();
