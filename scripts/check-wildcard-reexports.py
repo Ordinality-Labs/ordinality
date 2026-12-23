@@ -241,6 +241,30 @@ def skip_item(tokens: list[tuple[str, str, int]], idx: int) -> int:
     return idx
 
 
+DIRECT_PUB_USE_RE = re.compile(r"\bpub(?:\s*\([^()]*\)\s*|\s+)use\b")
+PUB_COMPLEX_FOLLOW_RE = re.compile(
+    r"\bpub(?:\s*\([^()]*\)\s*(?://|/\*)|\s*(?://|/\*|\([^()]*(?://|/\*|\()))"
+)
+USE_WORD_RE = re.compile(r"\buse\b")
+
+
+def may_contain_wildcard_reexport(source: str) -> bool:
+    """Return True if `source` could possibly contain a `pub [vis] use ... :: *` item.
+
+    This is a sound, comment-safe pre-filter: it may return True for non-code
+    occurrences (comments, string/char literals, or `#[cfg(test)]` blocks),
+    which are then filtered accurately by `tokenize_rust` and `check_file`,
+    but it must never return False for a file with a real wildcard re-export.
+    """
+    if "*" not in source or "::" not in source or "pub" not in source or "use" not in source:
+        return False
+    if DIRECT_PUB_USE_RE.search(source):
+        return True
+    if PUB_COMPLEX_FOLLOW_RE.search(source) and USE_WORD_RE.search(source):
+        return True
+    return False
+
+
 def check_file(path: Path) -> list[str]:
     """Return a list of error strings for wildcard `pub use` statements in `path`."""
     try:
@@ -249,6 +273,8 @@ def check_file(path: Path) -> list[str]:
         rel = path
 
     source = path.read_text(encoding="utf-8")
+    if not may_contain_wildcard_reexport(source):
+        return []
     tokens = tokenize_rust(source)
     errors: list[str] = []
 

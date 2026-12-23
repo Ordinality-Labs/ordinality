@@ -491,6 +491,7 @@ try {
         SnapshotDrift = "static"
         ArtifactSchemas = "static"
         CheckFmtTests = "static"
+        WildcardReexportsTests = "static"
         DocHonesty = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
@@ -506,7 +507,7 @@ try {
             return ($name -in @("Format", "NoPathAttrs", "FileSizeRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
         }
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab" -or $name -eq "SnapshotTests" -or $name -eq "SnapshotDrift" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
+            if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab" -or $name -eq "SnapshotTests" -or $name -eq "SnapshotDrift" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests" -or $name -eq "WildcardReexportsTests")) {
                 return $false
             }
             return $true
@@ -1322,6 +1323,7 @@ try {
             $stepSpecs = @(
                 @{ Prefix = (Join-Path $tmpDir "m9_corpus"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m9", "-p", "test_*.py") },
                 @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_check_fmt.py") },
+                @{ Prefix = (Join-Path $tmpDir "wildcard_reexports_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_check_wildcard_reexports.py") },
                 @{ Prefix = (Join-Path $tmpDir "artifact_schemas"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") },
                 @{ Prefix = (Join-Path $tmpDir "m5_m7"); Exe = $pyCmd; Args = @("-m", "unittest", "docs/m5/test_proof_fixtures.py", "docs/m5/test_verifier_contract.py", "docs/m5/test_demo_contract.py", "docs/m6/test_local_baseline.py", "docs/m7/test_m7_offline.py") },
                 @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $fwBin; Args = @(".") },
@@ -1440,6 +1442,7 @@ try {
             @{ Name = "context doc and snapshot drift check"; Prefix = (Join-Path $staticTmpDir "snapshot_drift") },
             @{ Name = "artifact JSON Schema validation"; Prefix = (Join-Path $staticTmpDir "artifact_schemas") },
             @{ Name = "parallel rustfmt helper unit tests"; Prefix = (Join-Path $staticTmpDir "check_fmt_tests") },
+            @{ Name = "wildcard re-export check unit tests"; Prefix = (Join-Path $staticTmpDir "wildcard_reexports_tests") },
             @{ Name = "documentation honesty check"; Prefix = (Join-Path $staticTmpDir "doc_honesty") },
             @{ Name = "cargo deny check"; Prefix = (Join-Path $staticTmpDir "deny") }
         )
@@ -1866,6 +1869,10 @@ if not fail_closed:
     if (Test-StepEnabled "CheckFmtTests") {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the parallel rustfmt helper unit tests" }
         $localStaticSteps.Add(@{ Name = "parallel rustfmt helper unit tests"; Key = "check_fmt_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_fmt.py") })
+    }
+    if (Test-StepEnabled "WildcardReexportsTests") {
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the wildcard re-export check unit tests" }
+        $localStaticSteps.Add(@{ Name = "wildcard re-export check unit tests"; Key = "wildcard_reexports_tests"; Weight = 1; Args = @("-m", "unittest", "scripts/test_check_wildcard_reexports.py") })
     }
     if (Test-StepEnabled "DocHonesty") {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the documentation honesty checks" }

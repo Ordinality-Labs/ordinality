@@ -120,6 +120,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check-legacy-names.py",
     "scripts/check-no-path-attrs.py",
     "scripts/check-wildcard-reexports.py",
+    "scripts/test_check_wildcard_reexports.py",
     "scripts/check-file-size-ratchet.py",
     "scripts/file-size-ratchet-baseline.json",
     "scripts/check-cli-docs-coverage.py",

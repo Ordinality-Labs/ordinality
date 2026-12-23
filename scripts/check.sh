@@ -694,6 +694,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/automation_tests" "$python" -m unittest discover -s scripts/automation
         bg_pool_launch "$worker_b_jobs" "$static_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports_tests" "$python" -m unittest scripts/test_check_wildcard_reexports.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/experiment2" bash scripts/experiment-2/selftest.sh
         bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" "$firewall_bin" .
@@ -793,6 +794,7 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "context doc and snapshot drift check" "$static_tmp/snapshot_drift" || bg_rc=$?
     flush_bg_step "artifact JSON Schema validation" "$static_tmp/artifact_schemas" || bg_rc=$?
     flush_bg_step "parallel rustfmt helper unit tests" "$static_tmp/check_fmt_tests" || bg_rc=$?
+    flush_bg_step "wildcard re-export check unit tests" "$static_tmp/wildcard_reexports_tests" || bg_rc=$?
     flush_bg_step "documentation honesty check" "$static_tmp/doc_honesty" || bg_rc=$?
     flush_bg_step "experiment-2 harness self-test" "$static_tmp/experiment2" || bg_rc=$?
     if [[ "$onramp_launched" -eq 1 ]]; then
@@ -1262,6 +1264,7 @@ bg_pool_pids=()
 bg_pool_launch "$local_tail_jobs" "$local_tmp/automation_tests" "$python" -m unittest discover -s scripts/automation
 bg_pool_launch "$local_tail_jobs" "$local_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
 bg_pool_launch "$local_tail_jobs" "$local_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
+bg_pool_launch "$local_tail_jobs" "$local_tmp/wildcard_reexports_tests" "$python" -m unittest scripts/test_check_wildcard_reexports.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/experiment2" bash scripts/experiment-2/selftest.sh
 bg_pool_launch "$local_tail_jobs" "$local_tmp/conformance_m8_binary" run_m8_binary_conformance_suite
@@ -1294,6 +1297,7 @@ flush_bg_step "automation and snapshot contract tests" "$local_tmp/automation_te
 flush_bg_step "context doc and snapshot drift check" "$local_tmp/snapshot_drift" || local_tail_rc=$?
 flush_bg_step "artifact JSON Schema validation" "$local_tmp/artifact_schemas" || local_tail_rc=$?
 flush_bg_step "parallel rustfmt helper unit tests" "$local_tmp/check_fmt_tests" || local_tail_rc=$?
+flush_bg_step "wildcard re-export check unit tests" "$local_tmp/wildcard_reexports_tests" || local_tail_rc=$?
 flush_bg_step "documentation honesty check" "$local_tmp/doc_honesty" || local_tail_rc=$?
 flush_bg_step "experiment-2 harness self-test" "$local_tmp/experiment2" || local_tail_rc=$?
 
