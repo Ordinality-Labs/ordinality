@@ -9,7 +9,10 @@ independent review, authorize external admission, or freeze the 1.0 wire unit.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import importlib.util
+import io
 import json
 import os
 import re
@@ -53,7 +56,7 @@ TASKS_PATH = REPO / "docs" / "m8" / "tasks.md"
 M7_MANIFEST_PATH = REPO / "docs" / "m7" / "qualification-case-manifest.json"
 REPLAY_RUNNER_PATH = REPO / "scripts" / "m8_replay.py"
 REPLAY_HELPER_PATH = REPO / "docs" / "m7" / "protected_journey_evidence.py"
-REPLAY_TARGET_DIR = REPO / "target" / "m8-replay"
+REPLAY_TARGET_DIR = REPO / "target"
 
 REGISTRY_SCHEMA = "pqvcs/m8-qualification-case-registry/v1"
 FRAGMENT_SCHEMA = "pqvcs/m8-case-fragment/v1"
@@ -1637,13 +1640,10 @@ def _publication_receipt(proof: Path) -> bytes:
 
 
 def _build_replay_ord() -> tuple[Path, str]:
-    _run_replay_process(
-        ["cargo", "build", "--locked", "-p", "pqvcs-cli", "--target-dir", REPLAY_TARGET_DIR],
-        REPO,
-        "replay ord build",
-        timeout=900,
-    )
-    binary = REPLAY_TARGET_DIR / "debug" / ("ord.exe" if os.name == "nt" else "ord")
+    configured = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    target_dir = (Path(configured) if Path(configured).is_absolute() else REPO / configured) if configured else REPLAY_TARGET_DIR
+    _run_replay_process(["cargo", "build", "--locked", "-p", "pqvcs-cli", "--bin", "ord", "--target-dir", target_dir], REPO, "replay ord build", timeout=900)
+    binary = target_dir / "debug" / ("ord.exe" if os.name == "nt" else "ord")
     if not binary.is_file() or (os.name != "nt" and not os.access(binary, os.X_OK)):
         fail(ERR_PREREQUISITE, "replay ord build did not produce an executable binary", "$.commands.replay.ord")
     return binary, sha384_file(binary)
@@ -1661,6 +1661,29 @@ def _resolve_replay_ord(ord_bin: str | None = None) -> tuple[Path, str]:
             "$.commands.replay.ord",
         )
     return binary, sha384_file(binary)
+
+
+_REPLAY_HELPER_CACHE: tuple[Path, Any] | None = None
+
+
+def _run_replay_helper(argv: list[str]) -> None:
+    global _REPLAY_HELPER_CACHE
+    if _REPLAY_HELPER_CACHE is None or _REPLAY_HELPER_CACHE[0] != REPLAY_HELPER_PATH:
+        spec = importlib.util.spec_from_file_location("protected_journey_evidence", REPLAY_HELPER_PATH)
+        if spec is None or spec.loader is None:
+            fail(ERR_PREREQUISITE, "replay protected-evidence helper could not be loaded", "$.commands.replay")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _REPLAY_HELPER_CACHE = (REPLAY_HELPER_PATH, module)
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = _REPLAY_HELPER_CACHE[1].main(argv)
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
+    if rc != 0:
+        detail = err.getvalue().strip()[-500:] or out.getvalue().strip()[-500:]
+        fail(ERR_PREREQUISITE, f"replay protected-evidence generation failed{f': {detail}' if detail else ''}", "$.commands.replay")
 
 
 def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary: Path) -> Path:
@@ -1687,51 +1710,22 @@ def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary
     git_evidence = case / "git-evidence.bin"
     git_evidence.write_bytes(_publication_receipt(source_proof))
     artifact = case / "artifact"
-    helper_command = [
-        sys.executable,
-        REPLAY_HELPER_PATH,
-        "--v1-proof",
-        source_proof,
-        "--git-evidence",
-        git_evidence,
-        "--output-dir",
-        artifact,
-        "--epoch",
-        "0",
-        "--tree-size",
-        "1",
-        "--evaluation-time",
-        str(REPLAY_EVALUATION_TIME_MS),
-    ]
-    if self_contained:
-        helper_command.append("--self-contained")
-    else:
-        helper_command += ["--object-source", work / ".ord" / "objects" / "sha384"]
-    _run_replay_process(helper_command, case, "replay protected-evidence generation", timeout=120, env=env)
+    _run_replay_helper([
+        "--v1-proof", str(source_proof), "--git-evidence", str(git_evidence), "--output-dir", str(artifact),
+        "--epoch", "0", "--tree-size", "1", "--evaluation-time", str(REPLAY_EVALUATION_TIME_MS),
+        *(["--self-contained"] if self_contained else ["--object-source", str(work / ".ord" / "objects" / "sha384")]),
+    ])
     trust_anchors = artifact / "trust-anchors.bin"
     if not trust_anchors.is_file():
         fail(ERR_PREREQUISITE, "replay protected evidence lacks trust-anchors.bin", "$.commands.replay.exports.trustAnchors")
     protected = case / "protected.ocp"
     protect_command = [
-        binary,
-        "proof",
-        "protect",
-        source_proof,
-        "--descriptor",
-        artifact / "descriptor.bin",
-        "--reconciliation",
-        artifact / "reconciliation.bin",
-        "--repo",
-        work,
-        "--witness-trust-anchors",
-        trust_anchors,
-        "--evaluation-time",
-        str(REPLAY_EVALUATION_TIME_MS),
-        "--output",
-        protected,
+        binary, "proof", "protect", source_proof,
+        "--descriptor", artifact / "descriptor.bin", "--reconciliation", artifact / "reconciliation.bin",
+        "--repo", work, "--witness-trust-anchors", trust_anchors,
+        "--evaluation-time", str(REPLAY_EVALUATION_TIME_MS), "--output", protected,
+        *([] if self_contained else ["--object-root", artifact / "objects"]),
     ]
-    if not self_contained:
-        protect_command += ["--object-root", artifact / "objects"]
     _run_replay_process(protect_command, case, "replay protected proof composition", timeout=120, env=env)
     export.mkdir()
     shutil.copy2(protected, export / "change.ocp")
@@ -1937,7 +1931,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("command", choices=["registry", "matrix", "replay", "audit-wire", "audit-service", "packet", "decision"], help="validator subcommand")
     parser.add_argument("--evidence", help="submitted audit, packet or decision JSON")
     parser.add_argument("--packet", help="submitted packet JSON used to cross-check a decision digest")
-    parser.add_argument("--ord-bin", help="existing candidate ord binary to reuse for replay instead of building target/m8-replay")
+    parser.add_argument("--ord-bin", help="existing candidate ord binary to reuse for replay instead of building into CARGO_TARGET_DIR (default: target/)")
     return parser
 
 

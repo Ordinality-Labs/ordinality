@@ -90,6 +90,11 @@ pub enum CliError {
     /// source revision.
     #[error("path not found: {}", crate::display::escape(.0))]
     PathNotFound(Vec<u8>),
+    /// `ord restore --from` resolved to the working-copy revision (`@`).
+    #[error(
+        "cannot restore from the working copy (@); pass '--from @-' or omit '--from' to restore from the parent revision"
+    )]
+    RestoreFromWorkingCopy,
     /// A file inspection command targeted a conflicted path.
     #[error(
         "path is conflicted: {}; run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
@@ -147,6 +152,9 @@ pub enum CliError {
     /// `ord rebase`, `ord merge`, or `ord duplicate` failed.
     #[error("{0}")]
     Integrate(String),
+    /// `ord apply` failed to parse, validate, or apply a patch.
+    #[error("{0}")]
+    Apply(String),
     /// Launching or reading the interactive description editor failed.
     #[error("{0}")]
     Editor(String),
@@ -309,6 +317,7 @@ impl CliError {
             Self::NothingToUndo => "nothing_to_undo",
             Self::NothingToRedo => "nothing_to_redo",
             Self::PathNotFound(_) => "path_not_found",
+            Self::RestoreFromWorkingCopy => "restore_from_working_copy",
             Self::PathConflicted(_) => "path_conflicted",
             Self::BinaryFile(_) => "binary_file",
             Self::UnknownRevision(_) => "unknown_revision",
@@ -321,6 +330,7 @@ impl CliError {
             Self::NotConflicted { .. } => "not_conflicted",
             Self::Resolve(_) => "resolve_error",
             Self::Integrate(_) => "integration_error",
+            Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
             Self::Key(_) => "key_error",
@@ -486,5 +496,14 @@ mod tests {
         assert!(shown.contains("assets/logo\\x1b[31m\\x0a.png"), "{shown}");
         assert!(!shown.contains(['\n', '\x1b']));
         assert_eq!(err.stable_kind(), "binary_file");
+    }
+
+    #[test]
+    fn restore_from_working_copy_hints_parent_and_has_stable_kind() {
+        let err = CliError::RestoreFromWorkingCopy;
+        let shown = err.to_string();
+        assert!(shown.contains("--from @-"), "{shown}");
+        assert!(shown.contains("omit '--from'"), "{shown}");
+        assert_eq!(err.stable_kind(), "restore_from_working_copy");
     }
 }

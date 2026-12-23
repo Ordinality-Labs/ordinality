@@ -875,14 +875,23 @@ pub mod test_support {
     pub struct TestDir(PathBuf);
 
     impl TestDir {
-        /// Makes a new empty temporary directory for one test.
+        /// Makes a new empty disk-backed temporary directory for one test.
+        ///
+        /// Uses [`pqvcs_cli_core::test_tmp::executable_root`] so executable
+        /// fixture scripts and hooks remain safe when Linux `/dev/shm` is
+        /// mounted `noexec`.
         pub fn new(name: &str) -> Self {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir()
+            let path = pqvcs_cli_core::test_tmp::executable_root()
                 .join(format!("pqvcs-git-test-{}-{n}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();
             Self(path)
+        }
+
+        /// Alias for [`Self::new`] expressing intent for executable fixture scripts.
+        pub fn new_executable(name: &str) -> Self {
+            Self::new(name)
         }
 
         /// The temporary directory's path.

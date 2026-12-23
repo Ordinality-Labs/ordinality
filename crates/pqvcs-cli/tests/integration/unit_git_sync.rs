@@ -43,6 +43,8 @@ impl Scratch {
         fs::create_dir(&home).unwrap();
         isolate_git_env(&mut env, &home);
         env.remove("ORD_GIT");
+        #[cfg(debug_assertions)]
+        env.set(pqvcs_cli::git::sync::INDEX_RETRY_DELAY_ENV, "0");
         init(&mut fixture);
         let root = fixture.repo.root();
         let out = real_git(root, &["init", "--template=", "-qb", "main"]);

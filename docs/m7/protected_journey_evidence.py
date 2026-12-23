@@ -14,10 +14,12 @@ import hashlib
 import json
 import shutil
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 
 import m7_wire as wire  # noqa: E402
 
@@ -376,9 +378,10 @@ class MLDSA87PrivateKey:
             p1, p0 = _ml_power2round(poly)
             t1_vec.append(p1)
             t0_vec.append(p0)
-        self._t0_hat = [_ml_ntt(p) for p in t0_vec]
+        self._t0_vec: list[list[int]] | None = t0_vec
+        self._t0_hat: list[list[int]] | None = None
         self._public = rho + _ml_pack_t1(t1_vec)
-        self._tr = hashlib.shake_256(self._public).digest(64)
+        self._tr: bytes | None = None
 
     @classmethod
     def from_seed_bytes(cls, seed: bytes) -> MLDSA87PrivateKey:
@@ -389,6 +392,12 @@ class MLDSA87PrivateKey:
 
     def sign(self, message: bytes) -> bytes:
         # Pure ML-DSA-87 (FIPS 204 Algorithm 2 with empty context string).
+        if self._tr is None:
+            self._tr = hashlib.shake_256(self._public).digest(64)
+        if self._t0_hat is None:
+            assert self._t0_vec is not None
+            self._t0_hat = [_ml_ntt(p) for p in self._t0_vec]
+            self._t0_vec = None
         m_prime = b"\x00\x00" + message
         mu = hashlib.shake_256(self._tr + m_prime).digest(64)
         rho_pp = hashlib.shake_256(self._k_seed + bytes(32) + mu).digest(64)
@@ -485,9 +494,17 @@ def typed_pk(alg: bytes, pk: bytes) -> bytes:
     return wire.b_bytes(alg) + wire.b_bytes(pk)
 
 
-POLICY_PUBLISHER_SK, POLICY_PUBLISHER_PK = mldsa_keypair("policy-publisher")
-SIGNER = component_key_id(ALG, POLICY_PUBLISHER_PK)
-PUBLISHER_NOTE_SK, PUBLISHER_NOTE_PK = ed25519_keypair("publisher-note")
+def policy_publisher_keys() -> tuple[MLDSA87PrivateKey, bytes]:
+    return mldsa_keypair("policy-publisher")
+
+
+def policy_publisher_signer() -> bytes:
+    _, pk = policy_publisher_keys()
+    return component_key_id(ALG, pk)
+
+
+def publisher_note_keys() -> tuple[Ed25519PrivateKey, bytes]:
+    return ed25519_keypair("publisher-note")
 
 
 def put_obj(root: Path, data: bytes) -> str:
@@ -593,10 +610,12 @@ def encode_strict_item(
 
 
 def encode_witness_trust_anchors(genesis_roster_digest: bytes) -> bytes:
-    note_keys: dict[bytes, bytes] = {PUBLISHER_NOTE_KEY_NAME: PUBLISHER_NOTE_PK}
+    _, policy_publisher_pk = policy_publisher_keys()
+    _, publisher_note_pk = publisher_note_keys()
+    note_keys: dict[bytes, bytes] = {PUBLISHER_NOTE_KEY_NAME: publisher_note_pk}
     for index in range(1, 5):
         for version in (0, 1):
-            _, _, _, _, note_pk = operator_keys(index, version)
+            _, note_pk = ed25519_keypair(f"op{index}-note-v{version}")
             note_keys[operator_note_key_name(index, version)] = note_pk
 
     out = bytearray(WITNESS_TRUST_ANCHORS_TAG)
@@ -604,7 +623,7 @@ def encode_witness_trust_anchors(genesis_roster_digest: bytes) -> bytes:
     out += wire.k48(wire.sha384(ANCHOR_BYTES))
     out += wire.u64(2)  # Profile::Strict
     out += wire.n32(1)
-    out += wire.b_bytes(ALG) + wire.b_bytes(POLICY_PUBLISHER_PK)
+    out += wire.b_bytes(ALG) + wire.b_bytes(policy_publisher_pk)
     out += wire.b_bytes(PUBLISHER_NOTE_KEY_NAME)
     sorted_names = sorted(note_keys.keys())
     out += wire.n32(len(sorted_names))
@@ -644,6 +663,9 @@ def build(args: argparse.Namespace) -> dict[str, object]:
 
     rosters = [wire.encode_roster(x, operators(x), publication_log=PUBLICATION_LOG, origin=ORIGIN) for x in range(epoch + 1)]
     roster_digests = [wire.sha384(x) for x in rosters]
+    policy_publisher_sk, _ = policy_publisher_keys()
+    signer = policy_publisher_signer()
+    publisher_note_sk, publisher_note_pk = publisher_note_keys()
 
     transition_payloads: list[bytes] = []
     transition_ids = [ZERO]
@@ -667,7 +689,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             last_old_receipt=wire.sha384(final_receipt),
             profile=PROFILE,
             algorithm=ALG,
-            component_key_ids=[SIGNER],
+            component_key_ids=[signer],
             domain=DOMAIN,
             journal=JOURNAL,
             repository=REPOSITORY,
@@ -694,20 +716,20 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             effective_cut=0 if policy_epoch == 0 else args.cut_sizes[policy_epoch - 1],
             profile=PROFILE,
             algorithm=ALG,
-            component_key_ids=[SIGNER],
+            component_key_ids=[signer],
             domain=DOMAIN,
             journal=JOURNAL,
             repository=REPOSITORY,
             target_log=PUBLICATION_LOG,
         )
-        policy_sig = POLICY_PUBLISHER_SK.sign(payload)
+        policy_sig = policy_publisher_sk.sign(payload)
         policy_releases.append(wire.encode_policy_release_package(payload, ALG, policy_sig))
         predecessor = POLICY_DIGEST
 
     transitions: list[bytes] = []
     for to_epoch in range(1, epoch + 1):
         payload = transition_payloads[to_epoch - 1]
-        transition_sig = POLICY_PUBLISHER_SK.sign(payload)
+        transition_sig = policy_publisher_sk.sign(payload)
         package = wire.encode_transition_package(
             payload,
             ALG,
@@ -735,7 +757,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         publication_pin=publication_pin,
     )
     note_signers: list[tuple[bytes, Ed25519PrivateKey, bytes]] = [
-        (PUBLISHER_NOTE_KEY_NAME, PUBLISHER_NOTE_SK, PUBLISHER_NOTE_PK)
+        (PUBLISHER_NOTE_KEY_NAME, publisher_note_sk, publisher_note_pk)
     ]
     strict_items: list[bytes] = []
     for index in range(1, 4):
@@ -911,7 +933,7 @@ def build_substituted(args: argparse.Namespace) -> dict[str, object]:
     return metadata
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--v1-proof", required=True)
     parser.add_argument("--git-evidence", required=True)
@@ -929,7 +951,7 @@ def main() -> int:
     parser.add_argument("--source-objects")
     parser.add_argument("--cut-size", dest="cut_sizes", type=int, action="append", default=[])
     parser.add_argument("--prior-receipt", action="append", default=[])
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     while len(args.cut_sizes) < 2:
         args.cut_sizes.append(0)
     try:

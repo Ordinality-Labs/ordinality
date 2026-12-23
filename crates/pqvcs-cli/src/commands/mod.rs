@@ -2,6 +2,7 @@
 //! arguments are defined next to it, so `main.rs` only dispatches.
 
 pub mod agent;
+pub mod apply;
 pub mod bisect;
 pub mod config;
 pub(crate) mod dry_run;

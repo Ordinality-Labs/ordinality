@@ -270,7 +270,8 @@ fn preflight_ownership_refusal_stops_before_the_history_probe() {
         "#!/bin/sh\nfor arg in \"$@\"; do\n    if [ \"$arg\" = version ]; then\n        echo 'git version 2.40.0'\n        exit 0\n    fi\n    if [ \"$arg\" = rev-parse ]; then\n        echo 'fatal: unsafe repository' >&2\n        exit 128\n    fi\n    if [ \"$arg\" = config ] || [ \"$arg\" = rev-list ]; then\n        echo reached > {}\n        exit 0\n    fi\ndone\nexit 0\n",
         shell_quote(&probe)
     );
-    env.set("ORD_GIT", fake_git(dir.path(), "git", &script, ""));
+    let bin_dir = TestDir::new_executable("preflight-ownership-git");
+    env.set("ORD_GIT", fake_git(bin_dir.path(), "git", &script, ""));
 
     match preflight_init(&root) {
         Err(CliError::Git { command, .. }) => assert_eq!(command, "rev-parse"),

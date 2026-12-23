@@ -103,6 +103,7 @@ fn sample_cache() -> Cache {
             ignorecase: false,
             name: None,
             email: None,
+            editor: None,
             excludes_file: None,
             attributes_file: None,
             object_format: ObjectFormat::Sha1,
@@ -680,6 +681,7 @@ fn cache_round_trips_non_ascii_identities_and_paths_in_printable_ascii() {
     let parsed = parse_cache(rendered.as_bytes()).expect("valid cache");
     assert_eq!(parsed.config.name, cache.config.name);
     assert_eq!(parsed.config.email, cache.config.email);
+    assert_eq!(parsed.config.editor, cache.config.editor);
     assert_eq!(parsed.config.excludes_file, cache.config.excludes_file);
     assert_eq!(parsed.config.attributes_file, cache.config.attributes_file);
     assert_eq!(parsed.home, cache.home);
@@ -688,4 +690,48 @@ fn cache_round_trips_non_ascii_identities_and_paths_in_printable_ascii() {
     assert_eq!(parsed.candidates.len(), 1);
     assert_eq!(parsed.candidates[0].path, cache.candidates[0].path);
     assert_eq!(parsed.config.filters, cache.config.filters);
+}
+
+#[test]
+fn git_config_parses_core_editor_and_round_trips_through_cache() {
+    let cfg = effective_from(&[(b"core.editor", b"code --wait")]).unwrap();
+    assert_eq!(cfg.editor.as_deref(), Some(b"code --wait".as_slice()));
+
+    // Later entry wins; empty value clears it.
+    let overridden =
+        effective_from(&[(b"core.editor", b"vim"), (b"Core.Editor", b"nano -w")]).unwrap();
+    assert_eq!(overridden.editor.as_deref(), Some(b"nano -w".as_slice()));
+
+    let cleared = effective_from(&[(b"core.editor", b"vim"), (b"core.editor", b"")]).unwrap();
+    assert_eq!(cleared.editor, None);
+
+    let mut cache = sample_cache();
+    cache.config.editor = Some(b"\"my editor\" --wait".to_vec());
+    let rendered = render_cache(&cache);
+    let parsed = parse_cache(rendered.as_bytes()).expect("valid cache");
+    assert_eq!(parsed.config.editor, cache.config.editor);
+}
+
+#[test]
+fn find_and_read_read_only_reads_core_editor_without_writing_config_cache() {
+    let dir = TestDir::new("git-config-ro-editor");
+    let root = dir.path().join("repo");
+    let repo = init_repos(&root);
+    let set = real_git(&root, &["config", "core.editor", "nano --nowrap"]);
+    assert!(set.status.success(), "{set:?}");
+
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    let cache_path = repo.dir().join("git").join("config-cache");
+    assert!(!cache_path.exists());
+
+    let found = find_and_read_read_only(&repo).unwrap();
+    let FoundGitConfig::Ready(_, cfg) = found else {
+        panic!("expected Ready git config, got {found:?}");
+    };
+    assert_eq!(cfg.editor.as_deref(), Some(b"nano --nowrap".as_slice()));
+    assert!(
+        !cache_path.exists(),
+        "find_and_read_read_only must not create config-cache"
+    );
 }
