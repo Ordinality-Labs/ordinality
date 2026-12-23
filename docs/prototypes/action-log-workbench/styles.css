@@ -39,8 +39,12 @@ button {
   cursor: pointer;
 }
 
+a:focus-visible,
 button:focus-visible,
-[role="button"]:focus-visible {
+input:focus-visible,
+select:focus-visible,
+[role="button"]:focus-visible,
+[tabindex]:focus-visible {
   outline: 2px solid var(--cobalt);
   outline-offset: 1px;
 }
@@ -754,6 +758,11 @@ button:focus-visible,
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 22px;
+}
+
+.diff-scroll:focus-visible {
+  outline: 2px solid var(--cobalt);
+  outline-offset: -2px;
 }
 
 .diff-line {
