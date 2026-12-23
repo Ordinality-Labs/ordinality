@@ -246,7 +246,7 @@ impl Tool {
 pub const WORKLOADS: [&str; 4] = ["status", "log", "diff", "save"];
 
 /// The steps of `workload` for `tool`, or `None` when the tool has no such
-/// command. `ord` has no diff command.
+/// command.
 fn steps(tool: &str, workload: &str) -> Option<Vec<Argv>> {
     Some(match (tool, workload) {
         ("git", "status") => vec![argv(&["status", "--porcelain"])],
@@ -259,6 +259,7 @@ fn steps(tool: &str, workload: &str) -> Option<Vec<Argv>> {
         ("jj", "save") => vec![argv(&["commit", "-m", "bench"])],
         ("ord", "status") => vec![argv(&["status"])],
         ("ord", "log") => vec![argv(&["log", "-n", LOG_COUNT])],
+        ("ord", "diff") => vec![argv(&["--no-pager", "--color=never", "diff"])],
         ("ord", "save") => vec![argv(&["save", "-m", "bench"])],
         _ => return None,
     })
