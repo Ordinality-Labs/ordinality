@@ -64,6 +64,22 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
     );
     assert!(v_text.stderr.is_empty());
 
+    for flag_args in [
+        &["--version"][..],
+        &["-V"],
+        &["-C", ".", "--version"],
+        &["-C", ".", "-V"],
+    ] {
+        let out = ord.run(flag_args);
+        assert_eq!(out.status.code(), Some(0), "ord {flag_args:?}");
+        assert_eq!(out.stdout, v_text.stdout, "ord {flag_args:?}");
+        assert!(out.stderr.is_empty(), "ord {flag_args:?}");
+    }
+
+    // -V is not propagated to subcommands.
+    let sub_v = ord.run(["status", "-V"]);
+    assert_eq!(sub_v.status.code(), Some(2));
+
     let v_json = ord.run(["version", "--json"]);
     assert_eq!(v_json.status.code(), Some(0));
     let v_json_str = String::from_utf8_lossy(&v_json.stdout);
@@ -118,6 +134,13 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
         assert_eq!(out.status.code(), Some(0), "ord {help_args:?}");
         assert!(!out.stdout.is_empty(), "ord {help_args:?}");
         assert!(out.stderr.is_empty(), "ord {help_args:?}");
+        if help_args == ["--help"] {
+            let help_str = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                help_str.contains("-V, --version"),
+                "expected -V, --version in `ord --help`:\n{help_str}"
+            );
+        }
     }
 
     // Fast-path status and config commands inside an initialized repository
