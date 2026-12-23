@@ -22,7 +22,8 @@ use pqvcs_hosted_service::daemon_backup::{
 use pqvcs_hosted_service::daemon_config::{hex_encode, DaemonConfig};
 use pqvcs_hosted_service::daemon_telemetry::{
     encode_observation, encode_request as telemetry_request, TelemetryDaemon, TelemetryService,
-    ACTION_APPEND_AUDIT, ACTION_CHECKPOINT_AUDIT, ACTION_EMIT_OBSERVATION,
+    ACTION_APPEND_AUDIT, ACTION_CHECKPOINT_AUDIT, ACTION_EMIT_OBSERVATION, ACTION_READ_STATUS,
+    TELEMETRY_RESPONSE_TAG,
 };
 use pqvcs_hosted_service::daemon_witness::{
     encode_strict_request, StrictHeadInput, WitnessOperatorDaemon, WitnessOperatorService,
@@ -823,7 +824,7 @@ fn backup_and_telemetry_daemons_enforce_peer_scope_and_payload_scope_binding() {
     )
     .unwrap();
 
-    // Baseline: tenant-b appends an audit event to Scope B.
+    // Baseline: tenant-b appends 2 audit events to Scope B and emits 1 observation.
     let append_audit_b = telemetry_request(ACTION_APPEND_AUDIT, |out| {
         pqvcs_hosted_service::daemon_telemetry::encode_key_field(out, &digest_b);
         let _ = pqvcs_server_foundation::rec_codec::put_b(out, &[2; 16]);
@@ -843,6 +844,102 @@ fn backup_and_telemetry_daemons_enforce_peer_scope_and_payload_scope_binding() {
     )
     .unwrap();
     assert_eq!(tel_b_resp.outcome, "host-accepted");
+
+    let append_audit_b_2 = telemetry_request(ACTION_APPEND_AUDIT, |out| {
+        pqvcs_hosted_service::daemon_telemetry::encode_key_field(out, &digest_b);
+        let _ = pqvcs_server_foundation::rec_codec::put_b(out, &[2; 16]);
+        pqvcs_hosted_service::daemon_telemetry::encode_key_field(out, &[5; 48]);
+        pqvcs_hosted_service::daemon_telemetry::encode_u64_field(out, 8);
+        pqvcs_hosted_service::daemon_telemetry::encode_key_field(out, &[6; 48]);
+        pqvcs_hosted_service::daemon_telemetry::encode_u64_field(out, 2);
+        pqvcs_hosted_service::daemon_telemetry::encode_u64_field(out, 1);
+        pqvcs_hosted_service::daemon_telemetry::encode_u64_field(out, 110);
+    });
+    let tel_b_resp_2 = exchange_scoped(
+        &client_b_tel,
+        scope_b.clone(),
+        "archive",
+        b"req-b-audit-2",
+        append_audit_b_2,
+    )
+    .unwrap();
+    assert_eq!(tel_b_resp_2.outcome, "host-accepted");
+
+    let observation_b = OperationsObservation::Metric(MetricObservation {
+        operation: ServiceOperation::Archive,
+        phase: MetricPhase::Storage,
+        result: OperationOutcome::HostAccepted,
+        deployment: Deployment::Active,
+        severity: AlertSeverity::None,
+        value: MetricValue::DurationMs(12),
+        time_ms: 120,
+    });
+    let encoded_obs_b = encode_observation(&observation_b).unwrap();
+    let emit_obs_b = telemetry_request(ACTION_EMIT_OBSERVATION, |out| {
+        pqvcs_hosted_service::daemon_telemetry::encode_bytes_field(out, &encoded_obs_b);
+    });
+    let tel_b_obs_resp = exchange_scoped(
+        &client_b_tel,
+        scope_b.clone(),
+        "status",
+        b"req-b-obs-1",
+        emit_obs_b,
+    )
+    .unwrap();
+    assert_eq!(tel_b_obs_resp.outcome, "host-accepted");
+
+    // Tenant-scoped status isolation: tenant-a on empty Scope A must observe zero counts and zero spool bytes.
+    let status_req = telemetry_request(ACTION_READ_STATUS, |_out| {});
+    let status_a = exchange_scoped(
+        &client_a_tel,
+        scope_a.clone(),
+        "status",
+        b"a-status-1",
+        status_req.clone(),
+    )
+    .unwrap();
+    assert_eq!(status_a.outcome, "host-accepted");
+    {
+        let mut reader = pqvcs_server_foundation::rec_codec::Reader::new(&status_a.result);
+        reader.tag(TELEMETRY_RESPONSE_TAG).unwrap();
+        assert_eq!(reader.u64().unwrap(), ACTION_READ_STATUS);
+        assert_eq!(
+            reader.u64().unwrap(),
+            0,
+            "tenant-a must not see shared spool bytes"
+        );
+        assert_eq!(
+            reader.u64().unwrap(),
+            0,
+            "tenant-a must not see tenant-b scope count"
+        );
+        assert_eq!(
+            reader.u64().unwrap(),
+            0,
+            "tenant-a must not see tenant-b audit events"
+        );
+        let _digest = reader.k().unwrap();
+        assert_eq!(reader.pos(), status_a.result.len());
+    }
+
+    // Tenant B on Scope B observes only its own scope and 2 audit events, with zero shared spool bytes.
+    let status_b =
+        exchange_scoped(&client_b_tel, scope_b, "status", b"b-status-1", status_req).unwrap();
+    assert_eq!(status_b.outcome, "host-accepted");
+    {
+        let mut reader = pqvcs_server_foundation::rec_codec::Reader::new(&status_b.result);
+        reader.tag(TELEMETRY_RESPONSE_TAG).unwrap();
+        assert_eq!(reader.u64().unwrap(), ACTION_READ_STATUS);
+        assert_eq!(
+            reader.u64().unwrap(),
+            0,
+            "client status must not expose shared spool bytes"
+        );
+        assert_eq!(reader.u64().unwrap(), 1);
+        assert_eq!(reader.u64().unwrap(), 2);
+        let _digest = reader.k().unwrap();
+        assert_eq!(reader.pos(), status_b.result.len());
+    }
 
     // Cross-scope audit append: tenant-a authenticates with Scope A, sends digest_b in payload.
     let err_aud = exchange_scoped(

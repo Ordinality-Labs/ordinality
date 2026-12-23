@@ -5,7 +5,7 @@ use std::rc::Rc;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
-use pqvcs_kernel::object::{check_object, ObjectKind};
+use pqvcs_kernel::object::{check_object, Blob, ObjectKind};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::{DecodeError, KernelError};
 
@@ -461,21 +461,95 @@ impl PatchNode {
     }
 }
 
+/// Default total decoded-blob byte budget retained by [`TreeCache`] for
+/// planning-to-staging handoff (32 MiB).
+pub(crate) const DEFAULT_BLOB_CACHE_BUDGET: usize = 32 * 1024 * 1024;
+
+/// Default maximum decoded size of a single [`Blob`] retained by [`TreeCache`]
+/// (1 MiB, matching the small-file chunking threshold).
+pub(crate) const DEFAULT_MAX_CACHED_BLOB_BYTES: usize = 1024 * 1024;
+
 /// Caches decoded [`Tree`] objects across structural diffs and path lookups so
 /// untouched subtrees are skipped in O(1) and shared ancestors are decoded once.
+/// Also retains a byte-budgeted cache of verified decoded [`Blob`] payloads
+/// inspected during checkout planning for Step 4 staging handoff.
 pub(crate) struct TreeCache<'a> {
     store: &'a dyn ObjectStore,
     trees: HashMap<ObjectId, Option<Rc<Tree>>>,
     kinds: HashMap<ObjectId, Option<ObjectKind>>,
+    blobs: HashMap<ObjectId, Rc<[u8]>>,
+    blob_bytes: usize,
+    blob_budget: usize,
+    max_blob_bytes: usize,
+    #[cfg(test)]
+    peak_blob_bytes: usize,
 }
 
 impl<'a> TreeCache<'a> {
     pub(crate) fn new(store: &'a dyn ObjectStore) -> Self {
+        Self::with_blob_budget(
+            store,
+            DEFAULT_BLOB_CACHE_BUDGET,
+            DEFAULT_MAX_CACHED_BLOB_BYTES,
+        )
+    }
+
+    pub(crate) fn with_blob_budget(
+        store: &'a dyn ObjectStore,
+        blob_budget: usize,
+        max_blob_bytes: usize,
+    ) -> Self {
         Self {
             store,
             trees: HashMap::new(),
             kinds: HashMap::new(),
+            blobs: HashMap::new(),
+            blob_bytes: 0,
+            blob_budget,
+            max_blob_bytes,
+            #[cfg(test)]
+            peak_blob_bytes: 0,
         }
+    }
+
+    /// Returns a cloned handle to a cached decoded [`Blob`] payload, if present.
+    pub(crate) fn get_blob(&self, id: &ObjectId) -> Option<Rc<[u8]>> {
+        self.blobs.get(id).cloned()
+    }
+
+    /// Removes and returns a cached decoded [`Blob`] payload, freeing its
+    /// accounted bytes from the handoff budget.
+    pub(crate) fn take_blob(&mut self, id: &ObjectId) -> Option<Rc<[u8]>> {
+        let bytes = self.blobs.remove(id)?;
+        self.blob_bytes = self.blob_bytes.saturating_sub(bytes.len());
+        Some(bytes)
+    }
+
+    /// Drops any cached [`Blob`] entries for which `keep` returns `false`,
+    /// releasing their accounted bytes immediately.
+    pub(crate) fn retain_blobs(&mut self, mut keep: impl FnMut(&ObjectId) -> bool) {
+        let mut kept_bytes = 0usize;
+        self.blobs.retain(|id, bytes| {
+            if keep(id) {
+                kept_bytes = kept_bytes.saturating_add(bytes.len());
+                true
+            } else {
+                false
+            }
+        });
+        self.blob_bytes = kept_bytes;
+    }
+
+    /// Current total decoded [`Blob`] bytes retained in the handoff cache.
+    #[cfg(test)]
+    pub(crate) fn blob_bytes(&self) -> usize {
+        self.blob_bytes
+    }
+
+    /// Peak total decoded [`Blob`] bytes observed in the handoff cache.
+    #[cfg(test)]
+    pub(crate) fn peak_blob_bytes(&self) -> usize {
+        self.peak_blob_bytes
     }
 
     /// Returns the underlying object store backing this cache.
@@ -542,6 +616,27 @@ impl<'a> TreeCache<'a> {
             Err(DecodeError::UnknownRecord { .. }) => None,
             Err(e) => return Err(KernelError::from(e).into()),
         };
+        if kind == Some(ObjectKind::Blob) && !self.blobs.contains_key(id) {
+            let header_len = Blob::TAG.name().len().saturating_add(5);
+            let est_len = bytes.len().saturating_sub(header_len);
+            if est_len <= self.max_blob_bytes
+                && self.blob_bytes.saturating_add(est_len) <= self.blob_budget
+            {
+                if let Ok(blob) = Blob::decode(&bytes) {
+                    let len = blob.content.len();
+                    if len <= self.max_blob_bytes
+                        && self.blob_bytes.saturating_add(len) <= self.blob_budget
+                    {
+                        self.blob_bytes = self.blob_bytes.saturating_add(len);
+                        #[cfg(test)]
+                        {
+                            self.peak_blob_bytes = self.peak_blob_bytes.max(self.blob_bytes);
+                        }
+                        self.blobs.insert(id.clone(), Rc::from(blob.content));
+                    }
+                }
+            }
+        }
         self.trees.insert(id.clone(), None);
         self.kinds.insert(id.clone(), kind);
         Ok(CachedObject::Other(kind))

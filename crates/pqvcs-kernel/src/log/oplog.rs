@@ -35,6 +35,16 @@ pub const MAX_OP_RECORD: usize = 64 * 1024;
 /// The longest tail the strict rule accepts: one maximum frame.
 const MAX_TAIL: u64 = (MAX_OP_RECORD as u64) + FRAME_OVERHEAD;
 
+/// Canonical prefix of every `StoredRecord` frame body (`DomainTag::STORED_RECORD` + NUL).
+const STORED_RECORD_PREFIX: &[u8] = b"pqvcs/storedrecord/v1\0";
+
+/// Strict tail rule for the Operation_Log: at most one maximum frame and no
+/// hidden `StoredRecord` frame with a valid CRC32C.
+const STRICT_TAIL_RULE: TailRule = TailRule::Strict {
+    max_tail: MAX_TAIL,
+    body_prefix: STORED_RECORD_PREFIX,
+};
+
 /// An open Operation_Log, with every record read into memory.
 #[derive(Debug)]
 pub struct OpLogFile {
@@ -114,11 +124,7 @@ impl OpLogFile {
     ///   or the sidecar can't be written. If the sidecar can't be written the
     ///   log is left as it was.
     pub fn open(path: impl AsRef<Path>) -> Result<(Self, OpenReport), KernelError> {
-        let opened = frames::open(
-            path.as_ref(),
-            TailRule::Strict { max_tail: MAX_TAIL },
-            decode_operation,
-        )?;
+        let opened = frames::open(path.as_ref(), STRICT_TAIL_RULE, decode_operation)?;
         Ok((
             Self {
                 file: Some(opened.file),
@@ -142,11 +148,7 @@ impl OpLogFile {
     pub fn open_with_operations(
         path: impl AsRef<Path>,
     ) -> Result<(Self, OpenReport, Vec<LocalOperationRecord>), KernelError> {
-        let opened = frames::open(
-            path.as_ref(),
-            TailRule::Strict { max_tail: MAX_TAIL },
-            decode_operation_parts,
-        )?;
+        let opened = frames::open(path.as_ref(), STRICT_TAIL_RULE, decode_operation_parts)?;
         let frames::Opened {
             file,
             frames,
@@ -174,11 +176,7 @@ impl OpLogFile {
     /// and reported. [`KernelError::Io`] if the file is missing or can't be
     /// read; it is never created. The result refuses [`append`](Self::append).
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<(Self, ReadReport), KernelError> {
-        let read = frames::read(
-            path.as_ref(),
-            TailRule::Strict { max_tail: MAX_TAIL },
-            decode_operation,
-        )?;
+        let read = frames::read(path.as_ref(), STRICT_TAIL_RULE, decode_operation)?;
         Ok((
             Self {
                 file: None,
@@ -202,11 +200,7 @@ impl OpLogFile {
     pub fn open_read_only_with_operations(
         path: impl AsRef<Path>,
     ) -> Result<(Self, ReadReport, Vec<LocalOperationRecord>), KernelError> {
-        let read = frames::read(
-            path.as_ref(),
-            TailRule::Strict { max_tail: MAX_TAIL },
-            decode_operation_parts,
-        )?;
+        let read = frames::read(path.as_ref(), STRICT_TAIL_RULE, decode_operation_parts)?;
         let frames::ReadOnly { bodies, report } = read;
         let (records, operations) = split_operation_parts(bodies);
         Ok((
@@ -238,11 +232,7 @@ impl OpLogFile {
                 corruption: None,
             }),
             Err(KernelError::Corrupt { .. }) => {
-                let read = frames::read_prefix(
-                    path,
-                    TailRule::Strict { max_tail: MAX_TAIL },
-                    decode_operation,
-                )?;
+                let read = frames::read_prefix(path, STRICT_TAIL_RULE, decode_operation)?;
                 Ok(OpLogPrefix {
                     records: read.bodies,
                     report: read.report,
@@ -899,5 +889,74 @@ mod backend_tests {
             .unwrap_err();
         assert!(matches!(err, KernelError::AppendStateUncertain));
         log.file = Some(fault.file);
+    }
+
+    #[test]
+    fn stored_record_prefix_matches_canonical_domain_tag() {
+        let mut expected = crate::encoding::DomainTag::STORED_RECORD
+            .name()
+            .as_bytes()
+            .to_vec();
+        expected.push(0);
+        assert_eq!(STORED_RECORD_PREFIX, expected.as_slice());
+        assert!(record(0)
+            .encode()
+            .unwrap()
+            .starts_with(STORED_RECORD_PREFIX));
+    }
+
+    #[test]
+    fn read_only_open_handles_64kib_adversarial_repeating_tails_and_detects_hidden_record() {
+        let dir = TestDir::new("oplog-adversarial-tail");
+        let path = log_path(&dir);
+        let (records, _) = write_log(&path, 1);
+        let clean = fs::read(&path).unwrap();
+        let max_tail = usize::try_from(MAX_TAIL).unwrap();
+
+        // 1. 64 KiB repeating tail without STORED_RECORD tag is accepted as unrecovered tail.
+        let mut rep_tail = Vec::with_capacity(max_tail);
+        rep_tail.extend_from_slice(&u32::MAX.to_be_bytes());
+        let pattern = [0x00u8, 0x00, 0x7f, 0xff, 0xaa, 0xbb];
+        while rep_tail.len() < max_tail {
+            let take = (max_tail - rep_tail.len()).min(pattern.len());
+            rep_tail.extend_from_slice(&pattern[..take]);
+        }
+        let mut bytes = clean.clone();
+        bytes.extend_from_slice(&rep_tail);
+        fs::write(&path, &bytes).unwrap();
+        let (log, report) = OpLogFile::open_read_only(&path).unwrap();
+        assert_eq!(log.records(), records);
+        assert_eq!(report.unrecovered_tail_bytes, MAX_TAIL);
+
+        // 2. 64 KiB tag-repeating tail exercises lazy prefix-CRC fallback and is still accepted.
+        let mut tag_chunk = Vec::with_capacity(4 + STORED_RECORD_PREFIX.len());
+        tag_chunk.extend_from_slice(&16384u32.to_be_bytes());
+        tag_chunk.extend_from_slice(STORED_RECORD_PREFIX);
+        let mut tag_tail = Vec::with_capacity(max_tail);
+        tag_tail.extend_from_slice(&u32::MAX.to_be_bytes());
+        while tag_tail.len() < max_tail {
+            let take = (max_tail - tag_tail.len()).min(tag_chunk.len());
+            tag_tail.extend_from_slice(&tag_chunk[..take]);
+        }
+        let mut bytes = clean.clone();
+        bytes.extend_from_slice(&tag_tail);
+        fs::write(&path, &bytes).unwrap();
+        let (log, report) = OpLogFile::open_read_only(&path).unwrap();
+        assert_eq!(log.records(), records);
+        assert_eq!(report.unrecovered_tail_bytes, MAX_TAIL);
+
+        // 3. Embedding a real StoredRecord frame near the end of the tag-repeating tail is Corrupt.
+        let hidden_body = record(2).encode().unwrap();
+        let mut hidden_frame = Vec::with_capacity(hidden_body.len() + 8);
+        hidden_frame.extend_from_slice(&(hidden_body.len() as u32).to_be_bytes());
+        hidden_frame.extend_from_slice(&hidden_body);
+        hidden_frame.extend_from_slice(&crc32c::crc32c(&hidden_body).to_be_bytes());
+        let insert_at = tag_tail.len() - hidden_frame.len() - 7;
+        tag_tail[insert_at..insert_at + hidden_frame.len()].copy_from_slice(&hidden_frame);
+        let mut bytes = clean;
+        bytes.extend_from_slice(&tag_tail);
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(corrupt_read_only_at(&path), 1);
+        assert_eq!(corrupt_at(&path), 1);
     }
 }
