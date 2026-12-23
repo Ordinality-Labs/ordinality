@@ -79,11 +79,29 @@ def load_workspace_packages(
     return workspace_root, members
 
 
+def _find_owning_member(
+    resolved_file: Path,
+    ordered_members: list[MemberPackage],
+) -> MemberPackage | None:
+    """Return the deepest workspace member containing `resolved_file`, if any."""
+    for member in ordered_members:
+        pkg_dir = member.directory.resolve()
+        try:
+            rel_to_member = resolved_file.relative_to(pkg_dir)
+        except ValueError:
+            continue
+        if "target" in rel_to_member.parts:
+            return None
+        return member
+    return None
+
+
 def discover_rust_files(
     workspace_root: Path,
     members: list[MemberPackage],
+    paths: list[str] | None = None,
 ) -> dict[str, list[tuple[str, int]]]:
-    """Walk workspace member directories and collect unique `.rs` files by edition.
+    """Walk workspace member directories (or explicit paths) and collect unique `.rs` files by edition.
 
     Returns a mapping `{edition: [(rel_path_str, size_bytes), ...]}` where each
     relative path is relative to `workspace_root` using forward slashes.
@@ -99,24 +117,72 @@ def discover_rust_files(
     seen_paths: set[str] = set()
     files_by_edition: dict[str, list[tuple[str, int]]] = {}
 
-    for member in ordered_members:
-        pkg_dir = member.directory.resolve()
-        if not pkg_dir.is_dir():
-            continue
-        for dirpath, dirnames, filenames in os.walk(pkg_dir):
-            dirnames[:] = sorted(d for d in dirnames if d != "target")
-            for filename in sorted(filenames):
-                if not filename.endswith(".rs"):
+    if paths:
+        for raw in paths:
+            candidate = Path(raw)
+            if not candidate.is_absolute():
+                candidate = resolved_root / candidate
+            if not candidate.exists():
+                raise FileNotFoundError(f"path not found: {raw}")
+
+            if candidate.is_file():
+                if candidate.suffix != ".rs":
                     continue
-                full_path = Path(dirpath) / filename
-                rel_path = full_path.resolve().relative_to(resolved_root).as_posix()
+                resolved_file = candidate.resolve()
+                member = _find_owning_member(resolved_file, ordered_members)
+                if member is None:
+                    continue
+                try:
+                    rel_path = resolved_file.relative_to(resolved_root).as_posix()
+                except ValueError:
+                    continue
                 if rel_path in seen_paths:
                     continue
                 seen_paths.add(rel_path)
-                size_bytes = full_path.stat().st_size
+                size_bytes = resolved_file.stat().st_size
                 files_by_edition.setdefault(member.edition, []).append(
                     (rel_path, size_bytes)
                 )
+            elif candidate.is_dir():
+                for dirpath, dirnames, filenames in os.walk(candidate):
+                    dirnames[:] = sorted(d for d in dirnames if d != "target")
+                    for filename in sorted(filenames):
+                        if not filename.endswith(".rs"):
+                            continue
+                        resolved_file = (Path(dirpath) / filename).resolve()
+                        member = _find_owning_member(resolved_file, ordered_members)
+                        if member is None:
+                            continue
+                        try:
+                            rel_path = resolved_file.relative_to(resolved_root).as_posix()
+                        except ValueError:
+                            continue
+                        if rel_path in seen_paths:
+                            continue
+                        seen_paths.add(rel_path)
+                        size_bytes = resolved_file.stat().st_size
+                        files_by_edition.setdefault(member.edition, []).append(
+                            (rel_path, size_bytes)
+                        )
+    else:
+        for member in ordered_members:
+            pkg_dir = member.directory.resolve()
+            if not pkg_dir.is_dir():
+                continue
+            for dirpath, dirnames, filenames in os.walk(pkg_dir):
+                dirnames[:] = sorted(d for d in dirnames if d != "target")
+                for filename in sorted(filenames):
+                    if not filename.endswith(".rs"):
+                        continue
+                    full_path = Path(dirpath) / filename
+                    rel_path = full_path.resolve().relative_to(resolved_root).as_posix()
+                    if rel_path in seen_paths:
+                        continue
+                    seen_paths.add(rel_path)
+                    size_bytes = full_path.stat().st_size
+                    files_by_edition.setdefault(member.edition, []).append(
+                        (rel_path, size_bytes)
+                    )
 
     for edition in files_by_edition:
         files_by_edition[edition].sort(key=lambda item: item[0])
@@ -126,10 +192,11 @@ def discover_rust_files(
 
 def discover_workspace_rust_files(
     workspace_dir: Path,
+    paths: list[str] | None = None,
 ) -> tuple[Path, dict[str, list[tuple[str, int]]]]:
-    """Load Cargo metadata and discover all workspace `.rs` files grouped by edition."""
+    """Load Cargo metadata and discover workspace `.rs` files grouped by edition."""
     workspace_root, members = load_workspace_packages(workspace_dir)
-    files_by_edition = discover_rust_files(workspace_root, members)
+    files_by_edition = discover_rust_files(workspace_root, members, paths=paths)
     return workspace_root, files_by_edition
 
 
@@ -297,6 +364,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_MAX_CMD_CHARS,
         help=f"Maximum command-line length per rustfmt call (default: {DEFAULT_MAX_CMD_CHARS}).",
     )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        metavar="path",
+        help="Optional .rs files or crate directories to check (default: all workspace members).",
+    )
     return parser.parse_args(argv)
 
 
@@ -311,7 +384,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         workspace_root, files_by_edition = discover_workspace_rust_files(
-            args.workspace_root
+            args.workspace_root,
+            paths=args.paths or None,
         )
         commands = build_rustfmt_commands(
             files_by_edition,

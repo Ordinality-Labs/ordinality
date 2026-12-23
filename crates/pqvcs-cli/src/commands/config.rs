@@ -3,11 +3,12 @@
 //!
 //! Repository storage configuration in `.ord/config` remains strict: only the
 //! initialization and hook keys are accepted and only `max_new_file_size`,
-//! `git_provenance_trailers`, `mergetool`, `pre_save_hook`, and
-//! `git_pre_commit_hook` are mutable. User preferences (`merge.tool`,
-//! `merge.tool_cmd`, `log.default_revset`, `log.template`,
-//! `agent.default_name`, `agent.default_hours`, `agent.default_scope`,
-//! `agent.deny_paths`, `agent.profile.<name>.<name|hours|scope|deny_paths>`,
+//! `git_provenance_trailers`, `mergetool`, `pre_save_hook`,
+//! `allow_tracked_pre_save_hook`, and `git_pre_commit_hook` are mutable. User
+//! preferences (`merge.tool`, `merge.tool_cmd`, `log.default_revset`,
+//! `log.template`, `agent.default_name`, `agent.default_hours`,
+//! `agent.default_scope`, `agent.deny_paths`,
+//! `agent.profile.<name>.<name|hours|scope|deny_paths>`,
 //! `alias.<name>`, `revset-alias.<name>`) live in separate user-global and
 //! repository-local preference files written atomically.
 
@@ -153,10 +154,11 @@ enum ConfigKey {
     GitProvenanceTrailers,
     Mergetool,
     PreSaveHook,
+    AllowTrackedPreSaveHook,
     GitPreCommitHook,
 }
 
-const ALL_STORAGE_KEYS: [ConfigKey; 11] = [
+const ALL_STORAGE_KEYS: [ConfigKey; 12] = [
     ConfigKey::Format,
     ConfigKey::Repository,
     ConfigKey::Hash,
@@ -167,6 +169,7 @@ const ALL_STORAGE_KEYS: [ConfigKey; 11] = [
     ConfigKey::GitProvenanceTrailers,
     ConfigKey::Mergetool,
     ConfigKey::PreSaveHook,
+    ConfigKey::AllowTrackedPreSaveHook,
     ConfigKey::GitPreCommitHook,
 ];
 
@@ -183,6 +186,7 @@ impl ConfigKey {
             "git_provenance_trailers" => Some(Self::GitProvenanceTrailers),
             "mergetool" => Some(Self::Mergetool),
             "pre_save_hook" => Some(Self::PreSaveHook),
+            "allow_tracked_pre_save_hook" => Some(Self::AllowTrackedPreSaveHook),
             "git_pre_commit_hook" => Some(Self::GitPreCommitHook),
             _ => None,
         }
@@ -200,6 +204,7 @@ impl ConfigKey {
             Self::GitProvenanceTrailers => "git_provenance_trailers",
             Self::Mergetool => "mergetool",
             Self::PreSaveHook => "pre_save_hook",
+            Self::AllowTrackedPreSaveHook => "allow_tracked_pre_save_hook",
             Self::GitPreCommitHook => "git_pre_commit_hook",
         }
     }
@@ -211,6 +216,7 @@ impl ConfigKey {
                 | Self::GitProvenanceTrailers
                 | Self::Mergetool
                 | Self::PreSaveHook
+                | Self::AllowTrackedPreSaveHook
                 | Self::GitPreCommitHook
         )
     }
@@ -235,6 +241,7 @@ impl ConfigKey {
             | Self::GitProvenanceTrailers
             | Self::Mergetool
             | Self::PreSaveHook
+            | Self::AllowTrackedPreSaveHook
             | Self::GitPreCommitHook => None,
         }
     }
@@ -251,6 +258,7 @@ impl ConfigKey {
             Self::GitProvenanceTrailers => config.git_provenance_trailers.to_string(),
             Self::Mergetool => config.mergetool.clone().unwrap_or_default(),
             Self::PreSaveHook => config.pre_save_hook.clone().unwrap_or_default(),
+            Self::AllowTrackedPreSaveHook => config.allow_tracked_pre_save_hook.to_string(),
             Self::GitPreCommitHook => config.git_pre_commit_hook.to_string(),
         }
     }
@@ -267,6 +275,7 @@ impl ConfigKey {
             Self::GitProvenanceTrailers => Json::Bool(config.git_provenance_trailers),
             Self::Mergetool => Json::opt_text(config.mergetool.as_deref()),
             Self::PreSaveHook => Json::opt_text(config.pre_save_hook.as_deref()),
+            Self::AllowTrackedPreSaveHook => Json::Bool(config.allow_tracked_pre_save_hook),
             Self::GitPreCommitHook => Json::Bool(config.git_pre_commit_hook),
         }
     }
@@ -364,6 +373,10 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                     ("mergetool", ConfigKey::Mergetool.json_value(cfg)),
                     ("pre_save_hook", ConfigKey::PreSaveHook.json_value(cfg)),
                     (
+                        "allow_tracked_pre_save_hook",
+                        ConfigKey::AllowTrackedPreSaveHook.json_value(cfg),
+                    ),
+                    (
                         "git_pre_commit_hook",
                         ConfigKey::GitPreCommitHook.json_value(cfg),
                     ),
@@ -420,6 +433,10 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                     ),
                     ("mergetool", ConfigKey::Mergetool.json_value(cfg)),
                     ("pre_save_hook", ConfigKey::PreSaveHook.json_value(cfg)),
+                    (
+                        "allow_tracked_pre_save_hook",
+                        ConfigKey::AllowTrackedPreSaveHook.json_value(cfg),
+                    ),
                     (
                         "git_pre_commit_hook",
                         ConfigKey::GitPreCommitHook.json_value(cfg),
@@ -522,6 +539,7 @@ enum ParsedUpdate {
     GitProvenanceTrailers(bool),
     Mergetool(String),
     PreSaveHook(String),
+    AllowTrackedPreSaveHook(bool),
     GitPreCommitHook(bool),
 }
 
@@ -594,6 +612,9 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ConfigKey::PreSaveHook => ParsedUpdate::PreSaveHook(
                 parse_hook_command(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
             ),
+            ConfigKey::AllowTrackedPreSaveHook => ParsedUpdate::AllowTrackedPreSaveHook(
+                parse_bool_setting(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
             ConfigKey::GitPreCommitHook => ParsedUpdate::GitPreCommitHook(
                 parse_bool_setting(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
             ),
@@ -614,6 +635,9 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
             ParsedUpdate::Mergetool(tool) => updated.mergetool = Some(tool),
             ParsedUpdate::PreSaveHook(command) => updated.pre_save_hook = Some(command),
+            ParsedUpdate::AllowTrackedPreSaveHook(enabled) => {
+                updated.allow_tracked_pre_save_hook = enabled
+            }
             ParsedUpdate::GitPreCommitHook(enabled) => updated.git_pre_commit_hook = enabled,
         }
         repo.write_config(updated)?;
@@ -696,6 +720,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
             ConfigKey::Mergetool => updated.mergetool = None,
             ConfigKey::PreSaveHook => updated.pre_save_hook = None,
+            ConfigKey::AllowTrackedPreSaveHook => updated.allow_tracked_pre_save_hook = false,
             ConfigKey::GitPreCommitHook => updated.git_pre_commit_hook = false,
             _ => {}
         }

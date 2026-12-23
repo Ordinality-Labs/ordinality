@@ -120,8 +120,8 @@
     "path": "crates/pqvcs-build-firewall/Cargo.toml",
     "role": "workspace-member-manifest",
     "required": true,
-    "bytes": 615,
-    "sha384": "sha384:50f2aff2f9fbdb952f4622938507977c5a289f93c6db386978c3da05fab8b5c75ae3aaddc887605e4f7736efaa5459e2",
+    "bytes": 543,
+    "sha384": "sha384:84c3d2a694e26e44c61a8c952782d13b649a6c6e15d2eefcf57bf4965eb2df0006473320611b37c1696f78ac911de24a",
     "notes": "integrator-owned manifest for pqvcs-build-firewall"
    },
    {
@@ -201,8 +201,8 @@
     "path": "crates/pqvcs-hosted-service/Cargo.toml",
     "role": "workspace-member-manifest",
     "required": true,
-    "bytes": 1847,
-    "sha384": "sha384:ea2ad7eaa79f46c46787f0136a1f6a89bc7aa283eb5d0bacf67085ad4da0ea4ed25065023223f0ddd06e0a524d90e9a4",
+    "bytes": 1739,
+    "sha384": "sha384:f42a1619d022397fc23942c8c871fd799e6b772a585e9836e722825e2ccfce9aad1384ed8db442269ede324b1d671e6a",
     "notes": "integrator-owned manifest for pqvcs-hosted-service"
    },
    {

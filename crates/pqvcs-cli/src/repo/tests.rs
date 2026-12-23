@@ -32,6 +32,7 @@ fn sample() -> Config {
         git_provenance_trailers: DEFAULT_GIT_PROVENANCE_TRAILERS,
         mergetool: None,
         pre_save_hook: None,
+        allow_tracked_pre_save_hook: false,
         git_pre_commit_hook: false,
     }
 }
