@@ -518,7 +518,7 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
         capture_dir.mkdir(exist_ok=True)
         log_path = self.tmp_root / "cargo-shard-invocations.jsonl"
 
-        cargo_stub = textwrap.dedent(
+        shared_nextest_body = textwrap.dedent(
             """\
             import json
             import os
@@ -526,10 +526,11 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
             import sys
             from pathlib import Path
 
+            tool = {tool!r}
             args = sys.argv[1:]
             log_file = Path(os.environ["STUB_CARGO_LOG"])
             with log_file.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(args) + "\\n")
+                handle.write(json.dumps({{"tool": tool, "args": args}}) + "\\n")
 
             if len(args) >= 2 and args[0] == "nextest" and args[1] == "list":
                 print(Path(os.environ["STUB_LIST_JSON"]).read_text(encoding="utf-8"))
@@ -545,16 +546,16 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
                 print("Summary [ 0.010s] 1 test run: 1 passed, 0 skipped")
                 raise SystemExit(0)
 
-            if args and args[0] == "metadata":
-                print('{"packages":[]}')
+            if tool == "cargo" and args and args[0] == "metadata":
+                print('{{"packages":[]}}')
                 raise SystemExit(0)
 
             raise SystemExit(0)
             """
         )
-        nextest_stub = "raise SystemExit(0)\n"
-        _write_stub_binary(bin_dir, "cargo", cargo_stub)
-        _write_stub_binary(bin_dir, "cargo-nextest", nextest_stub)
+        _write_stub_binary(bin_dir, "cargo", shared_nextest_body.format(tool="cargo"))
+        _write_stub_binary(bin_dir, "cargo-nextest", shared_nextest_body.format(tool="cargo-nextest"))
+        _write_stub_binary(bin_dir, "rustc", shared_nextest_body.format(tool="rustc"))
         return bin_dir, log_path, capture_dir
 
     def _run_shard(
@@ -597,6 +598,31 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
         self.assertIn("function Get-ShardPreflightRequirements", text)
         self.assertIn("function New-CombinedShardNextestConfig", text)
 
+    def test_check_ps1_pins_toolchain_tests_and_uses_direct_cargo_nextest_for_archives(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertIn('$isPrebuiltArchiveRun = ($ArchiveFile -ne "" -and -not $CiBuild)', text)
+        self.assertIn("if (-not $originalLinker -and -not $isPrebuiltArchiveRun)", text)
+        self.assertIn(
+            "$isToolchainPinned = ($isBuildFirewall -or ($isServerSim -and ($testName -match '(^|::)(m6_export|m6_journey|m6_pilot)(::|_|$)')))",
+            text,
+        )
+        self.assertIn(
+            "if ($CiShard -ne 1 -and ($preflight.NeedsOfflineMetadata -or $preflight.NeedsM7OfflineProbe))",
+            text,
+        )
+        self.assertIn(
+            "cargo-nextest nextest list --archive-file $ArchiveFile",
+            text,
+        )
+        self.assertIn(
+            "cargo-nextest nextest run --cargo-metadata $cargoMetadataPath",
+            text,
+        )
+        self.assertIn(
+            "cargo-nextest nextest run --archive-file $ArchiveFile",
+            text,
+        )
+
     @unittest.skipUnless(
         shutil.which("pwsh"),
         "pwsh is required to execute scripts/check.ps1",
@@ -629,12 +655,33 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
                 for line in shard_log.read_text(encoding="utf-8").splitlines()
                 if line.strip()
             ]
-            list_calls = [cmd for cmd in invocations if cmd[:2] == ["nextest", "list"]]
-            self.assertEqual(len(list_calls), 1, list_calls)
+            rustc_calls = [rec for rec in invocations if rec["tool"] == "rustc"]
+            self.assertEqual(rustc_calls, [], f"archive shard {shard} must not invoke rustc: {rustc_calls}")
+
+            list_calls = [
+                rec["args"]
+                for rec in invocations
+                if rec["tool"] == "cargo-nextest" and rec["args"][:2] == ["nextest", "list"]
+            ]
+            self.assertEqual(len(list_calls), 1, invocations)
             self.assertNotIn("--partition", list_calls[0], "archive list must not use --partition")
             self.assertNotIn("-E", list_calls[0], "archive list must list all tests")
 
-            if any(cmd and cmd[0] == "metadata" for cmd in invocations):
+            run_calls = [
+                rec["args"]
+                for rec in invocations
+                if rec["tool"] == "cargo-nextest" and rec["args"][:2] == ["nextest", "run"]
+            ]
+            self.assertEqual(len(run_calls), 1, invocations)
+
+            cargo_calls = [rec["args"] for rec in invocations if rec["tool"] == "cargo"]
+            if shard != 1:
+                self.assertEqual(
+                    cargo_calls,
+                    [],
+                    f"archive shard {shard} must not invoke cargo: {cargo_calls}",
+                )
+            if any(cmd and cmd[0] == "metadata" for cmd in cargo_calls):
                 firewall_metadata_shards.add(shard)
 
             archive_assignments[shard] = _parse_combined_default_filter(
@@ -664,14 +711,24 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
             )
         self.assertEqual(union_archive, expected)
 
-        # Preflight gating: only the shard containing pqvcs-build-firewall runs cargo metadata --offline.
+        # Preflight gating: pqvcs-build-firewall and m6_{export,journey,pilot} are pinned to shard 1.
         expected_fw_shards = {
             s
             for s, tests in archive_assignments.items()
             if any(b == "pqvcs-build-firewall" for b, _ in tests)
         }
-        self.assertEqual(len(expected_fw_shards), 1)
-        self.assertEqual(firewall_metadata_shards, expected_fw_shards)
+        self.assertEqual(expected_fw_shards, {1})
+        self.assertEqual(firewall_metadata_shards, {1})
+        expected_sim_offline_shards = {
+            s
+            for s, tests in archive_assignments.items()
+            if any(
+                b == "pqvcs-server-sim::integration"
+                and name.startswith(("m6_export::", "m6_journey::", "m6_pilot::"))
+                for b, name in tests
+            )
+        }
+        self.assertEqual(expected_sim_offline_shards, {1})
 
         # Non-archive mode must produce the exact same partition and also avoid --partition.
         non_archive_assignments: dict[int, set[tuple[str, str]]] = {}
@@ -692,8 +749,12 @@ class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
                 for line in shard_log.read_text(encoding="utf-8").splitlines()
                 if line.strip()
             ]
-            list_calls = [cmd for cmd in invocations if cmd[:2] == ["nextest", "list"]]
-            self.assertEqual(len(list_calls), 1, list_calls)
+            list_calls = [
+                rec["args"]
+                for rec in invocations
+                if rec["tool"] == "cargo" and rec["args"][:2] == ["nextest", "list"]
+            ]
+            self.assertEqual(len(list_calls), 1, invocations)
             self.assertNotIn("--partition", list_calls[0], "non-archive list must not use --partition")
             self.assertNotIn("-E", list_calls[0], "non-archive list must list all tests")
 

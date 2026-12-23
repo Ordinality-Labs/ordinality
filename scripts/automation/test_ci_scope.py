@@ -4479,6 +4479,32 @@ elif "files" in payload:
                 self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", env_lines)
                 self.assertIn("CARGO_PROFILE_TEST_DEBUG: 0", env_lines)
 
+    def test_prebuilt_shards_gate_toolchain_to_shard_one_and_probe_cargo_nextest_directly(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        for job_name in ("linux_shard", "windows_shard"):
+            with self.subTest(job=job_name):
+                job_match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    workflow_text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+                assert job_match is not None
+                job_body = job_match.group(1)
+
+                self.assertIn(
+                    "      - name: Setup pinned Rust toolchain\n"
+                    "        if: matrix.shard == 1\n"
+                    "        uses: ./actions/setup-rust-toolchain",
+                    job_body,
+                )
+                self.assertNotIn("Swatinem/rust-cache", job_body)
+                self.assertIn(
+                    'if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest ',
+                    job_body,
+                )
+                self.assertNotIn("cargo nextest --version", job_body)
+
 
 if __name__ == "__main__":
     unittest.main()

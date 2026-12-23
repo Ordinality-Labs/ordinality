@@ -631,7 +631,7 @@ generate_precomputed_test_list() {
     fi
 }
 
-if [[ "$ci_mode_count" -gt 0 || -n "${CI:-}" ]]; then
+if [[ ( "$ci_mode_count" -gt 0 || -n "${CI:-}" ) && ( -z "$ci_shard" || "$ci_shard" == "1" ) ]]; then
     restore_sparse_registry_config
 fi
 
@@ -867,43 +867,19 @@ if [[ -n "$ci_shard" ]]; then
         fi
         export PQVCS_FIREWALL_PRECOMPUTED_GRAPH="$firewall_graph_json"
     fi
-    if [[ -n "$archive_file" && -n "${PQVCS_FIREWALL_PRECOMPUTED_GRAPH:-}" ]]; then
+    if [[ "$ci_shard" != "1" ]]; then
+        printf '\033[36m==> shard %s/4 excludes pqvcs-build-firewall (pinned to shard 1); skipping offline cargo metadata check\033[0m\n' "$ci_shard"
+    elif [[ -n "$archive_file" && -n "${PQVCS_FIREWALL_PRECOMPUTED_GRAPH:-}" ]]; then
         if [[ ! -f "$PQVCS_FIREWALL_PRECOMPUTED_GRAPH" ]]; then
             echo "Precomputed firewall graph not found: $PQVCS_FIREWALL_PRECOMPUTED_GRAPH" >&2
             exit 1
         fi
         printf '\033[36m==> using precomputed firewall graph; skipping offline cargo metadata check\033[0m\n'
     else
-        # Offline AT-C20 firewall tests read the full locked crate graph.
+        # Offline AT-C20 firewall tests (pinned to shard 1) read the full locked crate graph.
         # Probe offline metadata first so warm shard caches skip fetching.
         if cargo metadata --format-version 1 --locked --all-features --offline >/dev/null 2>&1; then
             printf '\033[36m==> offline cargo metadata cache warm; skipping cargo fetch\033[0m\n'
-        elif [[ -n "$archive_file" && "$ci_shard" != "1" ]]; then
-            if list_json="$(cargo nextest list --archive-file "$archive_file" --extract-to "$extract_dir" --workspace-remap "$PWD" --message-format json --partition "count:${ci_shard}/4")"; then
-                archive_extracted=1
-                if printf '%s' "$list_json" | "$python" -c '
-import json, sys
-data = json.load(sys.stdin)
-for suite_name, suite in (data.get("rust-suites") or {}).items():
-    if suite.get("status") != "listed":
-        continue
-    pkg = suite.get("package-name") or ""
-    binary_id = suite.get("binary-id") or suite_name
-    if pkg != "pqvcs-build-firewall" and binary_id != "pqvcs-build-firewall" and not binary_id.startswith("pqvcs-build-firewall::"):
-        continue
-    for tc in (suite.get("testcases") or {}).values():
-        fm = tc.get("filter-match") or {}
-        if fm.get("status") == "matches":
-            sys.exit(0)
-sys.exit(1)
-'; then
-                    step "fetch locked dependencies for offline tests" cargo fetch --locked
-                else
-                    printf '\033[36m==> shard %s/4 has no pqvcs-build-firewall tests; skipping cargo fetch\033[0m\n' "$ci_shard"
-                fi
-            else
-                step "fetch locked dependencies for offline tests" cargo fetch --locked
-            fi
         else
             step "fetch locked dependencies for offline tests" cargo fetch --locked
         fi

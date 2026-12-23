@@ -1575,3 +1575,180 @@ fn precomputed_test_list_fails_closed_on_missing_malformed_or_mismatched_inputs(
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn nextest_program_uses_cargo_nextest_directly_for_archive_runs() {
+    let nextest_run = vec![OsString::from("nextest"), OsString::from("run")];
+    let nextest_list = vec![OsString::from("nextest"), OsString::from("list")];
+    let other_cmd = vec![OsString::from("metadata")];
+
+    assert_eq!(nextest_program(true, &nextest_run), "cargo-nextest");
+    assert_eq!(nextest_program(true, &nextest_list), "cargo-nextest");
+    assert_eq!(nextest_program(true, &other_cmd), "cargo");
+    assert_eq!(nextest_program(false, &nextest_run), "cargo");
+    assert_eq!(nextest_program(false, &nextest_list), "cargo");
+}
+
+#[test]
+fn sharded_default_workspace_pins_build_firewall_to_shard_one_and_verifies_evidence() {
+    let dir = temp_evidence_dir("pinned-firewall-sharded");
+    let extract_dir = dir.join("extracted");
+    let status = Command::new("cargo")
+        .arg("--version")
+        .output()
+        .unwrap()
+        .status;
+
+    let shard_tests = [
+        "pqvcs-server-core::pqvcs_server_core$sharded::t1",
+        "pqvcs-server-core::pqvcs_server_core$sharded::t2",
+        "pqvcs-server-core::pqvcs_server_core$sharded::t3",
+        "pqvcs-server-core::pqvcs_server_core$sharded::t4",
+    ];
+    let firewall_tests = [
+        "pqvcs-build-firewall::pqvcs_build_firewall$tests::at_c20_offline_graph",
+        "pqvcs-build-firewall::pqvcs_build_firewall$tests::approved_graph_matches",
+    ];
+    let all_default_entries = [
+        (shard_tests[0], false),
+        (shard_tests[1], false),
+        (shard_tests[2], false),
+        (shard_tests[3], false),
+        (firewall_tests[0], false),
+        (firewall_tests[1], false),
+        (
+            "pqvcs-server-core::pqvcs_server_core$sharded::ignored_t5",
+            true,
+        ),
+    ];
+
+    for shard_index in 1..=4u32 {
+        let mut seen_run_cmds: Vec<Vec<String>> = Vec::new();
+        let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
+            assert!(extra_env.is_empty());
+            let cmd: Vec<String> = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let stdout = if cmd[1] == "list" {
+                assert!(!libtest_json);
+                list_json_with_ignored(&all_default_entries)
+            } else {
+                assert!(libtest_json);
+                let selector = cmd
+                    .windows(2)
+                    .find(|w| w[0] == "-E")
+                    .map(|w| w[1].as_str())
+                    .unwrap();
+                seen_run_cmds.push(cmd.clone());
+                if selector.contains("!package(=pqvcs-build-firewall)") {
+                    assert!(
+                        cmd.windows(2)
+                            .any(|w| w[0] == "--partition"
+                                && w[1] == format!("count:{shard_index}/4"))
+                    );
+                    let mut out = execution_json(&[shard_tests[(shard_index - 1) as usize]]);
+                    out.push_str(
+                                "{\"type\":\"test\",\"event\":\"started\",\"name\":\"pqvcs-server-core::pqvcs_server_core$sharded::ignored_t5\"}\n\
+                                 {\"type\":\"test\",\"event\":\"ignored\",\"name\":\"pqvcs-server-core::pqvcs_server_core$sharded::ignored_t5\"}\n",
+                            );
+                    out
+                } else if selector.contains("package(=pqvcs-build-firewall)") {
+                    assert_eq!(
+                        shard_index, 1,
+                        "only shard 1 may run pinned pqvcs-build-firewall"
+                    );
+                    assert!(!cmd.iter().any(|arg| arg == "--partition"));
+                    assert!(!cmd.iter().any(|arg| arg == "--archive-file"));
+                    assert!(cmd.iter().any(|arg| arg == "--cargo-metadata"));
+                    execution_json(&firewall_tests)
+                } else {
+                    panic!("unexpected selector in sharded run: {selector}");
+                }
+            };
+            Ok(Output {
+                status,
+                stdout: stdout.into_bytes(),
+                stderr: Vec::new(),
+            })
+        };
+
+        let summary = write_lane_evidence_with_runner(
+            RunKind::DefaultWorkspace,
+            Some(ArchiveSource::Extract {
+                archive_file: Path::new("/tmp/linux-nextest-archive.tar.zst"),
+                extract_to: &extract_dir,
+                workspace_root: Path::new("/workspace"),
+            }),
+            None,
+            Some(PartitionSpec {
+                index: shard_index,
+                total: 4,
+            }),
+            &dir,
+            &[],
+            true,
+            &mut runner,
+        )
+        .unwrap();
+
+        assert_eq!(summary.listed_tests, all_default_entries.len());
+        if shard_index == 1 {
+            assert_eq!(
+                seen_run_cmds.len(),
+                2,
+                "shard 1 should run partitioned + pinned firewall"
+            );
+            assert_eq!(
+                summary.outcomes, 4,
+                "shard 1 should merge 1 partitioned + 1 ignored + 2 firewall outcomes"
+            );
+        } else {
+            assert_eq!(
+                seen_run_cmds.len(),
+                1,
+                "shards 2..4 should run partitioned pass only"
+            );
+            assert_eq!(summary.outcomes, 2);
+        }
+    }
+
+    for lane in [
+        RunKind::ProductionRefusals,
+        RunKind::NoDefaultBackend,
+        RunKind::FaultInjection,
+    ] {
+        let mut runner = |args: Vec<OsString>, _libtest_json: bool, _extra_env: &[(&str, &str)]| {
+            let cmd: Vec<String> = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let selector = cmd
+                .windows(2)
+                .find(|w| w[0] == "-E")
+                .map(|w| w[1].as_str())
+                .unwrap();
+            let tests = selector_tests(selector);
+            let stdout = if cmd[1] == "list" {
+                list_json(&tests)
+            } else {
+                execution_json(&tests)
+            };
+            Ok(Output {
+                status,
+                stdout: stdout.into_bytes(),
+                stderr: Vec::new(),
+            })
+        };
+        write_lane_evidence_with_runner(lane, None, None, None, &dir, &[], true, &mut runner)
+            .unwrap();
+    }
+
+    let verified = verify_evidence_dir(&dir).unwrap();
+    assert_eq!(verified.runs, 4);
+    assert_eq!(verified.selectors, 20);
+    assert_eq!(verified.executable_tests, 19);
+    assert_eq!(verified.ignored_tests, 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}

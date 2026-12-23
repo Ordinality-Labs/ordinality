@@ -504,6 +504,7 @@ jobs:
         with:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
+        if: matrix.shard == 1
         uses: ./actions/setup-rust-toolchain
       - name: Restore cargo-nextest cache
         if: runner.environment == 'github-hosted'
@@ -514,7 +515,7 @@ jobs:
       - name: Check preinstalled cargo-nextest
         id: preinstalled
         run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
+          if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
             echo "nextest=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Install cargo-nextest
@@ -1412,6 +1413,7 @@ jobs:
         with:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
+        if: matrix.shard == 1
         uses: ./actions/setup-rust-toolchain
       - name: Restore cargo-nextest cache
         if: runner.environment == 'github-hosted'
@@ -1423,7 +1425,7 @@ jobs:
         id: preinstalled
         shell: bash
         run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
+          if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
             echo "nextest=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Install cargo-nextest
