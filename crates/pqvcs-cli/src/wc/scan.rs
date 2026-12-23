@@ -27,8 +27,10 @@ use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
 use crate::wc::file_kind;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
-use crate::wc::portable::{fold_key, is_hfs_repository_alias, portability_warnings};
-use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
+use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
+use crate::wc::state::{
+    fingerprint_of_metadata, mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState,
+};
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
 
 mod helpers;
@@ -385,16 +387,26 @@ fn scan_revision_with_store_and_preserved(
     let state_existed = old_state_on_disk.is_some();
     let old_state = old_state_on_disk.unwrap_or_default();
 
-    let resolved_include: Vec<Vec<u8>> = if repo.config().case_insensitive {
+    let folding = repo.config().name_folding();
+    let resolved_include: Vec<Vec<u8>> = if folding.any() {
         include
             .iter()
-            .map(|p| resolve_include_path(repo.root(), p))
+            .map(|p| resolve_include_path(repo.root(), p, folding))
             .collect()
     } else {
         include.to_vec()
     };
     let git_rules = git_wc_rules(repo, ctx)?;
     let mut skip_paths: BTreeSet<Vec<u8>> = git_rules.sparse.iter().cloned().collect();
+    let mut skip_folded: BTreeSet<Vec<u8>> = if folding.any() {
+        git_rules
+            .sparse
+            .iter()
+            .map(|p| folded_path_key(folding, p))
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut kept = git_rules.sparse;
     for path in preserve_conflicts {
         if old
@@ -403,8 +415,8 @@ fn scan_revision_with_store_and_preserved(
         {
             kept.push(path.clone());
             skip_paths.insert(path.clone());
-            if repo.config().case_insensitive {
-                skip_paths.insert(resolve_include_path(repo.root(), path));
+            if folding.any() {
+                skip_folded.insert(folded_path_key(folding, path));
             }
         }
     }
@@ -418,7 +430,9 @@ fn scan_revision_with_store_and_preserved(
         old_state: &old_state,
         rules: IgnoreRules::new(),
         symlinks_as_files: git_rules.symlinks_as_files,
+        folding,
         skip_paths,
+        skip_folded,
         new: BTreeMap::new(),
         new_state: WcState::new(started),
         seen: HashSet::new(),
@@ -517,10 +531,14 @@ struct Scan<'a> {
     rules: IgnoreRules,
     /// Whether plain files written for symlinks read back as symlinks.
     symlinks_as_files: bool,
+    /// How names compare on the working copy's volume.
+    folding: NameFolding,
     /// Paths kept from the previous Tree without reading disk (Git sparse
     /// checkout skip-worktree paths and targeted conflict paths preserved for
     /// `ord resolve`).
     skip_paths: BTreeSet<Vec<u8>>,
+    /// Folded keys of `skip_paths` when `folding.any()` is true.
+    skip_folded: BTreeSet<Vec<u8>>,
     /// The new Tree, by path.
     new: BTreeMap<Vec<u8>, Entry>,
     new_state: WcState,
@@ -606,7 +624,7 @@ impl Scan<'_> {
                 Ok(BoundedFile::NotRegular) => {
                     self.kept.push(Vec::new());
                     self.warn(Warning::Unreadable {
-                        path: shown_path(root, path),
+                        path: shown_path(root, path, self.folding.case),
                         error: "expected a regular file".to_string(),
                     });
                     return false;
@@ -614,7 +632,7 @@ impl Scan<'_> {
                 Ok(BoundedFile::TooLarge) => {
                     self.kept.push(Vec::new());
                     self.warn(Warning::Unreadable {
-                        path: shown_path(root, path),
+                        path: shown_path(root, path, self.folding.case),
                         error: format!("exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"),
                     });
                     return false;
@@ -622,7 +640,7 @@ impl Scan<'_> {
                 Err(e) => {
                     self.kept.push(Vec::new());
                     self.warn(Warning::Unreadable {
-                        path: shown_path(root, path),
+                        path: shown_path(root, path, self.folding.case),
                         error: e.to_string(),
                     });
                     return false;
@@ -746,12 +764,27 @@ impl Scan<'_> {
         Ok(())
     }
 
+    /// Whether `path` matches a skip-worktree or preserved-conflict entry
+    /// (exact or under the volume's `NameFolding`).
+    fn is_skipped(&self, path: &[u8]) -> bool {
+        if self.skip_paths.is_empty() {
+            return false;
+        }
+        if self.skip_paths.contains(path) {
+            return true;
+        }
+        self.folding.any()
+            && self
+                .skip_folded
+                .contains(&folded_path_key(self.folding, path))
+    }
+
     /// Step 3 for one directory entry.
     fn entry(&mut self, abs: &Path, path: Vec<u8>, ignored: bool) -> Result<(), CliError> {
         // Git's sparse checkout or `ord resolve`'s preserved conflict list owns
         // this path. It is added back from the Tree in step 4, whatever is or
         // is not on disk here.
-        if self.skip_paths.contains(&path) {
+        if self.is_skipped(&path) {
             return Ok(());
         }
         let meta = match fs::symlink_metadata(abs) {
@@ -852,6 +885,7 @@ impl Scan<'_> {
                         entry,
                         meta.len(),
                         mtime,
+                        None,
                     );
                     return Ok(());
                 }
@@ -883,6 +917,7 @@ impl Scan<'_> {
             entry,
             meta.len(),
             mtime,
+            None,
         );
         Ok(())
     }
@@ -974,13 +1009,22 @@ impl Scan<'_> {
         }
     }
 
-    fn record(&mut self, path: Vec<u8>, state: PathState, entry: Entry, size: u64, mtime_ns: u64) {
+    fn record(
+        &mut self,
+        path: Vec<u8>,
+        state: PathState,
+        entry: Entry,
+        size: u64,
+        mtime_ns: u64,
+        fingerprint: Option<WcFingerprint>,
+    ) {
         self.new_state.records.insert(
             path.clone(),
             WcRecord {
                 state,
                 size,
                 mtime_ns,
+                fingerprint,
             },
         );
         self.new.insert(path, entry);
@@ -1032,6 +1076,9 @@ impl Scan<'_> {
             Read::Stored(id, size) => (id, size),
             Read::Gone | Read::Failed => return Ok(()),
         };
+        let fp = (size == meta.len())
+            .then(|| fingerprint_of_metadata(meta))
+            .flatten();
         // On Windows, or when Git checks symlinks out as plain files, a file
         // holding exactly the symlink target is still that symlink
         // (Requirement 11.1).
@@ -1044,7 +1091,14 @@ impl Scan<'_> {
             // is only Git's placeholder while the platform rule applies. A
             // normal record makes a later ordinary file read as a file again
             // when `core.symlinks` is enabled.
-            self.record(path, PathState::Normal(entry.clone()), entry, size, mtime);
+            self.record(
+                path,
+                PathState::Normal(entry.clone()),
+                entry,
+                size,
+                mtime,
+                None,
+            );
             return Ok(());
         }
         match state {
@@ -1066,6 +1120,7 @@ impl Scan<'_> {
                         state: carried,
                         size,
                         mtime_ns: mtime,
+                        fingerprint: fp,
                     },
                 );
                 if let Some(w) = wanted {
@@ -1084,7 +1139,7 @@ impl Scan<'_> {
                     conflict: conflict.clone(),
                     written: written.clone(),
                 };
-                self.record(path, carried, entry, size, mtime);
+                self.record(path, carried, entry, size, mtime, fp);
             }
             // A link written as a plain file reads back as the link (Requirement 10.5).
             Some(PathState::SymlinkAsFile { .. }) => {
@@ -1098,11 +1153,19 @@ impl Scan<'_> {
                     entry,
                     size,
                     mtime,
+                    fp,
                 );
             }
             _ => {
                 let entry = Entry { kind, target: id };
-                self.record(path, PathState::Normal(entry.clone()), entry, size, mtime);
+                self.record(
+                    path,
+                    PathState::Normal(entry.clone()),
+                    entry,
+                    size,
+                    mtime,
+                    fp,
+                );
             }
         }
         Ok(())
@@ -1130,6 +1193,7 @@ impl Scan<'_> {
                     // Not looked at now, so never trusted without reading.
                     let rec = WcRecord {
                         mtime_ns: 0,
+                        fingerprint: None,
                         ..r.clone()
                     };
                     self.new_state.records.insert(k, rec);
@@ -1172,6 +1236,7 @@ impl Scan<'_> {
                             },
                             size: 0,
                             mtime_ns: 0,
+                            fingerprint: None,
                         },
                     );
                 }
@@ -1192,6 +1257,7 @@ impl Scan<'_> {
                     },
                     size: 0,
                     mtime_ns: 0,
+                    fingerprint: None,
                 },
             );
         }
@@ -1233,6 +1299,7 @@ impl Scan<'_> {
             if keep {
                 let rec = WcRecord {
                     mtime_ns: 0,
+                    fingerprint: None,
                     ..rec.clone()
                 };
                 self.new_state.records.insert(path.clone(), rec);

@@ -30,7 +30,7 @@ pub(super) fn fast_files_state_with_mapping(
     {
         return FastFilesRead::Skipped;
     }
-    match refs::read_files_state_fast(&git_dir, format, mapping) {
+    match refs::read_files_state_fast(&git_dir, format, repo.config().case_insensitive, mapping) {
         Ok(Some(state)) => FastFilesRead::State(state),
         Ok(None) => FastFilesRead::Fallback { git_dir, format },
         Err(_) => FastFilesRead::Skipped,

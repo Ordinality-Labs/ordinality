@@ -1,0 +1,58 @@
+# Starter GitHub Actions workflow for signing release artifacts with `pqvcs-sign`.
+#
+# Early developer preview: Ordinality is local-first preview software with no
+# server, no daemon, no published release binaries, no release tags, and no
+# GitHub Marketplace listings. File formats are drafts and not frozen, neither
+# the default composite profile nor the strict ML-DSA-87 profile is represented
+# as CNSA 2.0 compliant, and no FIPS-validated build or hardware-backed key is
+# offered. Tested on Linux runners (`ubuntu-latest`) only.
+#
+# Setup:
+# 1. Generate and store your CI signing key secret (`PQVCS_SIGNING_KEY`):
+#      pqvcs-sign setup-ci --repo owner/name
+# 2. Publish the printed Key_ID in your README or SECURITY.md.
+# 3. Copy this file to `.github/workflows/sign-release.yml` in your repository.
+# 4. Replace `<full commit SHA>` below with a full 40-character commit SHA from
+#    https://github.com/danielrwhitaker/ordinality.
+
+name: sign-release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # needed to attach .pqsig files to the GitHub Release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build release artifacts
+        run: make dist
+
+      - name: Sign release artifacts with pqvcs-sign
+        id: sign
+        # Pin to a full 40-character commit SHA from danielrwhitaker/ordinality.
+        uses: danielrwhitaker/ordinality/actions/sign@<full commit SHA>
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+          key: ${{ secrets.PQVCS_SIGNING_KEY }}
+          # Keep `cache: "false"` (default) for clean uncached release builds.
+          # Set `cache: "true"` only on trusted runners if you want to reuse
+          # cached Cargo registry and `pqvcs-sign` target outputs across runs.
+          cache: "false"
+
+      - name: Show signed artifact digests
+        env:
+          KEY_ID: ${{ steps.sign.outputs.key-id }}
+          DIGESTS: ${{ steps.sign.outputs.digests }}
+        run: |
+          echo "Signed with Key_ID: $KEY_ID"
+          printf '%s\n' "$DIGESTS"

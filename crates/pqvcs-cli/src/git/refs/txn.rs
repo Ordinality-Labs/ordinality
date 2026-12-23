@@ -7,9 +7,10 @@ use pqvcs_kernel::git::{GitId, HeadState};
 use super::super::binary::Git;
 use super::super::config::GitConfig;
 use super::{
-    cli_git_status, os_name, read_head_link, rev_parse_head, valid_head_ref_name, HeadLink,
-    HeadUpdate, RefError, RefUpdate, SYMREF_TXN_VERSION,
+    cli_git_status, files_ignorecase, os_name, read_head_link, rev_parse_head, valid_head_ref_name,
+    HeadLink, HeadUpdate, RefError, RefUpdate, SYMREF_TXN_VERSION,
 };
+use crate::wc::portable::fold_key;
 use crate::CliError;
 
 pub(super) enum HeadTxnOp<'a> {
@@ -195,10 +196,10 @@ pub(super) fn ref_error(error: CliError) -> RefError {
 
 // Attached and unborn compare only the branch name: whether that branch
 // exists is a ref value, checked by the branch transaction.
-pub(super) fn head_link_matches(link: &HeadLink, state: &HeadState) -> bool {
+pub(super) fn head_link_matches(link: &HeadLink, state: &HeadState, ignorecase: bool) -> bool {
     match (link, state) {
         (HeadLink::Symbolic(now), HeadState::Attached(name) | HeadState::Unborn(name)) => {
-            now == name
+            now == name || (ignorecase && fold_key(now) == fold_key(name))
         }
         (HeadLink::Detached(now), HeadState::Detached(id)) => now == id,
         _ => false,
@@ -211,12 +212,13 @@ pub(super) fn update_head(
     update: &HeadUpdate,
     message: &str,
 ) -> Result<(), RefError> {
+    let ignorecase = files_ignorecase(cfg);
     let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-    if !head_link_matches(&link, &update.old) {
+    if !head_link_matches(&link, &update.old, ignorecase) {
         return Err(RefError::Moved);
     }
     let target = &update.new;
-    if head_link_matches(&link, target) {
+    if head_link_matches(&link, target, false) {
         return Ok(());
     }
     let reason = OsString::from(message);
@@ -298,7 +300,7 @@ pub(super) fn update_head(
         }
     }
     let after = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-    if head_link_matches(&after, target) {
+    if head_link_matches(&after, target, false) {
         Ok(())
     } else {
         Err(RefError::Moved)

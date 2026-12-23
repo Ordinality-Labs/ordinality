@@ -259,6 +259,88 @@ restore_sparse_registry_config() {
     fi
 }
 
+bg_job_limit() {
+    local cpus=2
+    if command -v nproc >/dev/null 2>&1; then
+        cpus="$(nproc 2>/dev/null || echo 2)"
+    elif command -v getconf >/dev/null 2>&1; then
+        cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+    elif command -v sysctl >/dev/null 2>&1; then
+        cpus="$(sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+    fi
+    if [[ ! "$cpus" =~ ^[0-9]+$ ]] || (( cpus < 1 )); then
+        cpus=1
+    elif (( cpus > 4 )); then
+        cpus=4
+    fi
+    printf '%s\n' "$cpus"
+}
+
+kill_pid_tree() {
+    local pid="$1"
+    if [[ -z "$pid" ]]; then
+        return 0
+    fi
+    if command -v pkill >/dev/null 2>&1; then
+        pkill -P "$pid" 2>/dev/null || true
+    fi
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+}
+
+bg_pool_pids=()
+
+bg_pool_prune() {
+    local still_running=() pid
+    for pid in "${bg_pool_pids[@]+"${bg_pool_pids[@]}"}"; do
+        if kill -0 "$pid" 2>/dev/null; then
+            still_running+=("$pid")
+        else
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
+    bg_pool_pids=("${still_running[@]+"${still_running[@]}"}")
+}
+
+bg_pool_wait_slot() {
+    local max_jobs="$1"
+    bg_pool_prune
+    while (( ${#bg_pool_pids[@]} >= max_jobs )); do
+        if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )); then
+            wait -n 2>/dev/null || true
+            bg_pool_prune
+        else
+            wait "${bg_pool_pids[0]}" 2>/dev/null || true
+            bg_pool_pids=("${bg_pool_pids[@]:1}")
+            bg_pool_prune
+        fi
+    done
+}
+
+bg_pool_launch() {
+    local max_jobs="$1" prefix="$2"
+    shift 2
+    bg_pool_wait_slot "$max_jobs"
+    run_bg_step "$prefix" "$@" &
+    bg_pool_pids+=("$!")
+}
+
+bg_pool_wait_all() {
+    local pid
+    for pid in "${bg_pool_pids[@]+"${bg_pool_pids[@]}"}"; do
+        wait "$pid" 2>/dev/null || true
+    done
+    bg_pool_pids=()
+}
+
+bg_pool_cleanup() {
+    local pid
+    for pid in "${bg_pool_pids[@]+"${bg_pool_pids[@]}"}"; do
+        kill_pid_tree "$pid"
+    done
+    bg_pool_pids=()
+}
+
 run_bg_step() {
     local prefix="$1" rc=0
     shift
@@ -335,6 +417,50 @@ for pkg in meta["packages"]:
         return 1
     fi
     cargo test --locked --doc "${doctest_pkg_args[@]}" ${feature_args[@]+"${feature_args[@]}"} "$@"
+}
+
+run_wire_table_checks() {
+    step "M4 wire table check" "$python" docs/m4/gen_wire_table.py --check
+    step "M7 wire table check" "$python" docs/m7/gen_wire_table.py --check
+}
+
+run_m8_static_conformance_suites() {
+    local suite_path
+    local m8_static_suites=()
+    while IFS= read -r suite_path; do
+        [[ -n "$suite_path" ]] && m8_static_suites+=("$suite_path")
+    done < <(LC_ALL=C find docs/m8 -maxdepth 1 -type f -name 'test_*.py' ! -name 'test_qualification_cases.py' | LC_ALL=C sort)
+    if [[ ${#m8_static_suites[@]} -eq 0 ]]; then
+        echo "No static conformance suites found in docs/m8." >&2
+        return 1
+    fi
+    "$python" -m unittest "${m8_static_suites[@]}"
+}
+
+run_static_conformance_suites() {
+    local suite_dir
+    for suite_dir in docs/m4 docs/m5 docs/m6 docs/m7; do
+        step "conformance suites ($suite_dir)" "$python" -m unittest discover -s "$suite_dir" -p 'test_*.py'
+    done
+    step "conformance suites (docs/m8 static)" run_m8_static_conformance_suites
+}
+
+run_m8_binary_conformance_suite() {
+    local target_dir ord_bin
+    target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
+    ord_bin="${ORD_M8_REPLAY_BIN:-}"
+    if [[ -z "$ord_bin" && -x "${target_dir%/}/debug/ord" ]]; then
+        ord_bin="${target_dir%/}/debug/ord"
+    fi
+    if [[ -n "$ord_bin" ]]; then
+        env ORD_M8_REPLAY_BIN="$ord_bin" "$python" -m unittest docs/m8/test_qualification_cases.py
+    else
+        "$python" -m unittest docs/m8/test_qualification_cases.py
+    fi
+}
+
+run_binary_conformance_suites() {
+    step "conformance suites (docs/m8 binary)" run_m8_binary_conformance_suite
 }
 
 run_onramp_action_tests() {
@@ -471,15 +597,14 @@ if [[ -n "$ci_static" ]]; then
         local pid
         for pid in "${pid_a:-}" "${pid_b:-}" "${pid_onramp_default:-}" "${pid_onramp_strict:-}"; do
             if [[ -n "$pid" ]]; then
-                kill "$pid" 2>/dev/null || true
-                wait "$pid" 2>/dev/null || true
+                kill_pid_tree "$pid"
             fi
         done
         if [[ -n "${static_tmp:-}" ]]; then
             rm -rf "$static_tmp"
         fi
     }
-    trap cleanup_ci_static EXIT
+    trap cleanup_ci_static EXIT INT TERM
 
     target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
     step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall --no-default-features
@@ -493,21 +618,35 @@ if [[ -n "$ci_static" ]]; then
     pid_a=$!
 
     # Worker B: prebuilt firewall binary, Python suites, and experiment-2 selftest.
+    # Run independent checks concurrently with a bounded worker pool (longest first
+    # to avoid straggler tails) while flushing logs in exact deterministic order below.
+    worker_b_jobs="$(bg_job_limit)"
     (
-        run_bg_step "$static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
-        run_bg_step "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
-        run_bg_step "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
-        run_bg_step "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py
-        run_bg_step "$static_tmp/firewall" "$firewall_bin" .
-        run_bg_step "$static_tmp/m4" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
-        run_bg_step "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
-        run_bg_step "$static_tmp/m5_m7" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
-        run_bg_step "$static_tmp/m8_lab" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
-        run_bg_step "$static_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
-        run_bg_step "$static_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py
-        run_bg_step "$static_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
-        run_bg_step "$static_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
-        run_bg_step "$static_tmp/experiment2" bash scripts/experiment-2/selftest.sh
+        bg_pool_pids=()
+        trap bg_pool_cleanup EXIT INT TERM
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/automation_tests" "$python" -m unittest discover -s scripts/automation
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/experiment2" bash scripts/experiment-2/selftest.sh
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" "$firewall_bin" .
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m8_static" run_m8_static_conformance_suites
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m4" "$python" -m unittest discover -s docs/m4 -p 'test_*.py'
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m5" "$python" -m unittest discover -s docs/m5 -p 'test_*.py'
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m6" "$python" -m unittest discover -s docs/m6 -p 'test_*.py'
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m7" "$python" -m unittest discover -s docs/m7 -p 'test_*.py'
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/m8_lab" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m7" "$python" docs/m7/gen_wire_table.py --check
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/snapshot_drift" "$python" scripts/automation/stitch_snapshot.py check
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
+        bg_pool_wait_all
+        trap - EXIT INT TERM
     ) &
     pid_b=$!
 
@@ -571,11 +710,18 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "wildcard re-export check" "$static_tmp/wildcard_reexports" || bg_rc=$?
     flush_bg_step "file-size ratchet" "$static_tmp/file_size_ratchet" || bg_rc=$?
     flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?
-    flush_bg_step "standalone format publication conformance" "$static_tmp/m4" || bg_rc=$?
+    flush_bg_step "M4 wire table check" "$static_tmp/wire_m4" || bg_rc=$?
+    flush_bg_step "M7 wire table check" "$static_tmp/wire_m7" || bg_rc=$?
+    flush_bg_step "conformance suites (docs/m4)" "$static_tmp/conformance_m4" || bg_rc=$?
+    flush_bg_step "conformance suites (docs/m5)" "$static_tmp/conformance_m5" || bg_rc=$?
+    flush_bg_step "conformance suites (docs/m6)" "$static_tmp/conformance_m6" || bg_rc=$?
+    flush_bg_step "conformance suites (docs/m7)" "$static_tmp/conformance_m7" || bg_rc=$?
+    flush_bg_step "conformance suites (docs/m8 static)" "$static_tmp/conformance_m8_static" || bg_rc=$?
     flush_bg_step "CLI user-guide documentation coverage" "$static_tmp/cli_docs" || bg_rc=$?
-    flush_bg_step "M5/M6 mutation, refusal, demo, and baseline corpus" "$static_tmp/m5_m7" || bg_rc=$?
     flush_bg_step "M8 lab harness unit tests" "$static_tmp/m8_lab" || bg_rc=$?
     flush_bg_step "M9 corpus, schema and byte-identical tests" "$static_tmp/m9_corpus" || bg_rc=$?
+    flush_bg_step "automation and snapshot contract tests" "$static_tmp/automation_tests" || bg_rc=$?
+    flush_bg_step "context doc and snapshot drift check" "$static_tmp/snapshot_drift" || bg_rc=$?
     flush_bg_step "artifact JSON Schema validation" "$static_tmp/artifact_schemas" || bg_rc=$?
     flush_bg_step "parallel rustfmt helper unit tests" "$static_tmp/check_fmt_tests" || bg_rc=$?
     flush_bg_step "documentation honesty check" "$static_tmp/doc_honesty" || bg_rc=$?
@@ -611,6 +757,7 @@ if [[ -n "$ci_lane" ]]; then
         fi
         step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter -- ${e5_adapter_args[@]+"${e5_adapter_args[@]}"} ${feature_args[@]+"${feature_args[@]}"}
         step "cargo test --doc" run_doctests
+        run_binary_conformance_suites
     else
         target_evidence_dir="${evidence_dir:-${PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR:-}}"
         if [[ -z "$target_evidence_dir" ]]; then
@@ -797,24 +944,69 @@ else
     printf '\033[33m==> cargo-nextest not found; falling back to cargo test\033[0m\n'
     step_tests "cargo test" cargo test --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
     step_tests "cargo test (no default features, backend_ tests)" cargo test --locked "${interim[@]}" --lib --test integration --test backend_integration backend_
-    step_tests "cargo test (checkout crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration prop_checkout_safety
-    step_tests "cargo test (bridge crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration backend_prop_git_crash
-    step_tests "cargo test (export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration export_fault_env
+    step_tests "cargo test (checkout, bridge and export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env
     step_tests "cargo test (hosted-client)" cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
 fi
 if [[ -n "$compile_only" ]]; then
     step "cargo test --doc (compile only)" run_doctests -- --list
     exit 0
 fi
-step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
-step "CLI user-guide documentation coverage" "$python" scripts/check-cli-docs-coverage.py
-step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
-step "M8 lab harness unit tests" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
-step "M9 corpus, schema and byte-identical tests" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
-step "artifact JSON Schema validation" "$python" -m unittest scripts/test_artifact_schemas.py
-step "parallel rustfmt helper unit tests" "$python" -m unittest scripts/test_check_fmt.py
-step "documentation honesty check" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
-step "experiment-2 harness self-test" bash scripts/experiment-2/selftest.sh
+local_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+local_tmp="$(mktemp -d "${local_tmp_base%/}/ord-local-tail-XXXXXX")"
+cleanup_local_tail() {
+    bg_pool_cleanup
+    if [[ -n "${local_tmp:-}" ]]; then
+        rm -rf "$local_tmp"
+        local_tmp=""
+    fi
+}
+trap cleanup_local_tail EXIT INT TERM
+
+local_tail_jobs="$(bg_job_limit)"
+bg_pool_pids=()
+bg_pool_launch "$local_tail_jobs" "$local_tmp/automation_tests" "$python" -m unittest discover -s scripts/automation
+bg_pool_launch "$local_tail_jobs" "$local_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
+bg_pool_launch "$local_tail_jobs" "$local_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
+bg_pool_launch "$local_tail_jobs" "$local_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py
+bg_pool_launch "$local_tail_jobs" "$local_tmp/experiment2" bash scripts/experiment-2/selftest.sh
+bg_pool_launch "$local_tail_jobs" "$local_tmp/conformance_m8_binary" run_m8_binary_conformance_suite
+bg_pool_launch "$local_tail_jobs" "$local_tmp/conformance_m8_static" run_m8_static_conformance_suites
+bg_pool_launch "$local_tail_jobs" "$local_tmp/conformance_m4" "$python" -m unittest discover -s docs/m4 -p 'test_*.py'
+bg_pool_launch "$local_tail_jobs" "$local_tmp/conformance_m5" "$python" -m unittest discover -s docs/m5 -p 'test_*.py'
+bg_pool_launch "$local_tail_jobs" "$local_tmp/conformance_m6" "$python" -m unittest discover -s docs/m6 -p 'test_*.py'
+bg_pool_launch "$local_tail_jobs" "$local_tmp/conformance_m7" "$python" -m unittest discover -s docs/m7 -p 'test_*.py'
+bg_pool_launch "$local_tail_jobs" "$local_tmp/m8_lab" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+bg_pool_launch "$local_tail_jobs" "$local_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
+bg_pool_launch "$local_tail_jobs" "$local_tmp/wire_m7" "$python" docs/m7/gen_wire_table.py --check
+bg_pool_launch "$local_tail_jobs" "$local_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
+bg_pool_launch "$local_tail_jobs" "$local_tmp/snapshot_drift" "$python" scripts/automation/stitch_snapshot.py check
+bg_pool_launch "$local_tail_jobs" "$local_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
+bg_pool_wait_all
+
+local_tail_rc=0
+flush_bg_step "M4 wire table check" "$local_tmp/wire_m4" || local_tail_rc=$?
+flush_bg_step "M7 wire table check" "$local_tmp/wire_m7" || local_tail_rc=$?
+flush_bg_step "conformance suites (docs/m4)" "$local_tmp/conformance_m4" || local_tail_rc=$?
+flush_bg_step "conformance suites (docs/m5)" "$local_tmp/conformance_m5" || local_tail_rc=$?
+flush_bg_step "conformance suites (docs/m6)" "$local_tmp/conformance_m6" || local_tail_rc=$?
+flush_bg_step "conformance suites (docs/m7)" "$local_tmp/conformance_m7" || local_tail_rc=$?
+flush_bg_step "conformance suites (docs/m8 static)" "$local_tmp/conformance_m8_static" || local_tail_rc=$?
+flush_bg_step "conformance suites (docs/m8 binary)" "$local_tmp/conformance_m8_binary" || local_tail_rc=$?
+flush_bg_step "CLI user-guide documentation coverage" "$local_tmp/cli_docs" || local_tail_rc=$?
+flush_bg_step "M8 lab harness unit tests" "$local_tmp/m8_lab" || local_tail_rc=$?
+flush_bg_step "M9 corpus, schema and byte-identical tests" "$local_tmp/m9_corpus" || local_tail_rc=$?
+flush_bg_step "automation and snapshot contract tests" "$local_tmp/automation_tests" || local_tail_rc=$?
+flush_bg_step "context doc and snapshot drift check" "$local_tmp/snapshot_drift" || local_tail_rc=$?
+flush_bg_step "artifact JSON Schema validation" "$local_tmp/artifact_schemas" || local_tail_rc=$?
+flush_bg_step "parallel rustfmt helper unit tests" "$local_tmp/check_fmt_tests" || local_tail_rc=$?
+flush_bg_step "documentation honesty check" "$local_tmp/doc_honesty" || local_tail_rc=$?
+flush_bg_step "experiment-2 harness self-test" "$local_tmp/experiment2" || local_tail_rc=$?
+
+cleanup_local_tail
+trap - EXIT INT TERM
+if [[ "$local_tail_rc" -ne 0 ]]; then
+    exit "$local_tail_rc"
+fi
 run_onramp_action_tests
 step "cargo deny check" run_cargo_deny
 
