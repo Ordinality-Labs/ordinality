@@ -8,6 +8,7 @@ use pqvcs_cli::error::CliError;
 use pqvcs_cli::git::binary::Git;
 use pqvcs_cli::git::objects::*;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams, CHUNK_THRESHOLD};
+use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::git::{git_object_id, parse_commit_body, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::ChangeId;
@@ -156,6 +157,8 @@ fn cat_file_reuses_one_batch_for_loose_objects_in_both_formats() {
             time_ms: 1_700_000_000_000,
             change_id: ChangeId([0xab; 16]),
             message: b"batch round trip\n".to_vec(),
+            ord_signer: None,
+            ord_agent_run: None,
         })
         .unwrap();
         let commit_id = writer.write(GitObjectType::Commit, &commit).unwrap();
@@ -246,6 +249,8 @@ fn cat_file_check_detects_loose_packed_and_missing_objects() {
             time_ms: 1_700_000_000_000,
             change_id: ChangeId([0xcd; 16]),
             message: b"pack check\n".to_vec(),
+            ord_signer: None,
+            ord_agent_run: None,
         })
         .unwrap();
         let commit_id = writer.write(GitObjectType::Commit, &commit).unwrap();
@@ -368,17 +373,17 @@ fn malformed_tree_body_returns_git_data() {
 fn parse_tree_accepts_unmapped_modes_and_raw_names() {
     let format = ObjectFormat::Sha256;
     let id = git_object_id(format, GitObjectType::Blob, b"foreign");
-    let mut body = b"0100640 .sor\xff\0".to_vec();
+    let mut body = b"0100640 .ord\xff\0".to_vec();
     body.extend_from_slice(id.bytes());
     let parsed = parse_tree(format, &body).unwrap();
     assert_eq!(parsed.len(), 1);
     assert_eq!(parsed[0].mode, 0o100640);
-    assert_eq!(parsed[0].name, b".sor\xff");
+    assert_eq!(parsed[0].name, b".ord\xff");
     assert_eq!(parsed[0].id, id);
 }
 
 #[test]
-fn commit_keeps_parent_order_and_exact_message_with_sor_change() {
+fn commit_keeps_parent_order_and_exact_message_with_ord_change() {
     let format = ObjectFormat::Sha256;
     let commit = NewCommit {
         tree: git_object_id(format, GitObjectType::Tree, b""),
@@ -391,6 +396,8 @@ fn commit_keeps_parent_order_and_exact_message_with_sor_change() {
         time_ms: 1_700_000_000_123,
         change_id: ChangeId([0xab; 16]),
         message: b"raw message\xff".to_vec(),
+        ord_signer: None,
+        ord_agent_run: None,
     };
     let body = commit_body(&commit).unwrap();
     let parsed = parse_commit_body(format, &body).unwrap();
@@ -400,7 +407,7 @@ fn commit_keeps_parent_order_and_exact_message_with_sor_change() {
     assert_eq!(parsed.author, expected_identity);
     assert_eq!(parsed.committer, expected_identity);
     assert_eq!(parsed.committer_time, Some(1_700_000_000));
-    assert_eq!(parsed.sor_change, Some(commit.change_id));
+    assert_eq!(parsed.ord_change, Some(commit.change_id));
     assert_eq!(parsed.message, commit.message);
 }
 
@@ -435,6 +442,8 @@ fn commit_identity_rejects_empty_and_header_breaking_bytes() {
                 time_ms: 0,
                 change_id: ChangeId([0xab; 16]),
                 message: Vec::new(),
+                ord_signer: None,
+                ord_agent_run: None,
             };
             assert!(
                 matches!(
@@ -459,11 +468,71 @@ fn commit_rejects_a_parent_in_a_different_object_format() {
         time_ms: 0,
         change_id: ChangeId([0xab; 16]),
         message: Vec::new(),
+        ord_signer: None,
+        ord_agent_run: None,
     };
     assert!(matches!(
         commit_body(&commit),
         Err(CliError::GitData("commit parent object format"))
     ));
+}
+
+#[test]
+fn commit_appends_provenance_trailers_with_standard_spacing_and_deduplication() {
+    let format = ObjectFormat::Sha256;
+    let tree = git_object_id(format, GitObjectType::Tree, b"");
+    let signer = KeyId::from_slice(&[0x12; 48]).unwrap();
+    let signer_hex = hex::encode(signer.as_bytes());
+    let run = vec![0xab; 16];
+    let run_hex = hex::encode(&run);
+
+    let make = |message: &[u8], ord_signer: Option<KeyId>, ord_agent_run: Option<Vec<u8>>| {
+        let body = commit_body(&NewCommit {
+            tree: tree.clone(),
+            parents: Vec::new(),
+            name: b"Ord Test".to_vec(),
+            email: b"test@ord.invalid".to_vec(),
+            time_ms: 1_700_000_000_000,
+            change_id: ChangeId([0xab; 16]),
+            message: message.to_vec(),
+            ord_signer,
+            ord_agent_run,
+        })
+        .unwrap();
+        parse_commit_body(format, &body).unwrap().message.to_vec()
+    };
+
+    // Normal message gets a blank line before trailers.
+    assert_eq!(
+        make(b"Add feature\n", Some(signer), None),
+        format!("Add feature\n\nOrd-Signer: {signer_hex}\n").into_bytes()
+    );
+    // Agent revision includes both Ord-Signer and Ord-Agent-Run.
+    assert_eq!(
+        make(b"Agent edit", Some(signer), Some(run.clone())),
+        format!("Agent edit\n\nOrd-Signer: {signer_hex}\nOrd-Agent-Run: {run_hex}\n").into_bytes()
+    );
+    // Existing trailer block appends directly without extra blank line.
+    assert_eq!(
+        make(
+            b"Add feature\n\nSigned-off-by: Alice <a@example.com>\n",
+            Some(signer),
+            None
+        ),
+        format!("Add feature\n\nSigned-off-by: Alice <a@example.com>\nOrd-Signer: {signer_hex}\n")
+            .into_bytes()
+    );
+    // Re-exporting a message that already contains the trailers does not duplicate them.
+    let already = format!("Agent edit\n\nOrd-Signer: {signer_hex}\nOrd-Agent-Run: {run_hex}\n");
+    assert_eq!(
+        make(already.as_bytes(), Some(signer), Some(run)),
+        already.into_bytes()
+    );
+    // Empty message gets trailers directly.
+    assert_eq!(
+        make(b"", Some(signer), None),
+        format!("Ord-Signer: {signer_hex}\n").into_bytes()
+    );
 }
 
 #[test]

@@ -41,7 +41,7 @@ mod tests {
 
     #[test]
     fn autocrlf_true_round_trips_with_a_clean_git_status() {
-        let ord = OrdHarness::new("windows-autocrlf-roundtrip");
+        let ord = OrdHarness::shared("windows-autocrlf-roundtrip");
         init_git(&ord, "true");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "a.txt", b"one\r\ntwo\r\n", "crlf one");
@@ -59,7 +59,7 @@ mod tests {
 
     #[test]
     fn filemode_false_keeps_executable_entries() {
-        let ord = OrdHarness::new("windows-filemode-executable");
+        let ord = OrdHarness::shared("windows-filemode-executable");
         init_git(&ord, "false");
         let config = git(&ord, ["config", "--local", "core.filemode", "false"]);
         assert!(config.status.success(), "{config:?}");
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn symlinks_git_writes_as_files_stay_symlinks() {
-        let ord = OrdHarness::new("windows-symlink-file");
+        let ord = OrdHarness::shared("windows-symlink-file");
         init_git(&ord, "false");
         let config = git(&ord, ["config", "--local", "core.symlinks", "false"]);
         assert!(config.status.success(), "{config:?}");
@@ -112,7 +112,7 @@ mod tests {
 
     #[test]
     fn case_only_git_mv_imports_and_verifies() {
-        let ord = OrdHarness::new("windows-case-only-git-mv");
+        let ord = OrdHarness::shared("windows-case-only-git-mv");
         init_git(&ord, "false");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "Name.txt", b"case rename\n", "before rename");
@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn index_lock_held_by_a_second_process_retries_then_completes() {
-        let ord = OrdHarness::new("windows-index-lock-process");
+        let ord = OrdHarness::shared("windows-index-lock-process");
         init_git(&ord, "false");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "note.txt", b"first\r\n", "first");
@@ -182,24 +182,24 @@ mod tests {
 
     #[test]
     fn marker_repo_survives_git_clean_fdx_and_fd_x() {
-        let ord = OrdHarness::new("windows-marker-clean");
+        let ord = OrdHarness::shared("windows-marker-clean");
         init_git(&ord, "false");
         ok(ord_command(&ord, &["init"]));
-        let oplog = ord.work().join(".sor/oplog");
+        let oplog = ord.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
 
         for flag in ["-fdx", "-fdX"] {
             let clean = git(&ord, ["clean", flag]);
             assert!(clean.status.success(), "git clean {flag}: {clean:?}");
             assert_eq!(fs::read(&oplog).unwrap(), before, "git clean {flag}");
-            assert!(ord.work().join(".sor/.git/HEAD").is_file(), "{flag}");
-            assert!(ord.work().join(".sor/git/config").is_file(), "{flag}");
+            assert!(ord.work().join(".ord/.git/HEAD").is_file(), "{flag}");
+            assert!(ord.work().join(".ord/git/config").is_file(), "{flag}");
         }
     }
 
     #[test]
     fn git_for_windows_reads_a_loose_object_written_by_ord() {
-        let ord = OrdHarness::new("windows-loose-object");
+        let ord = OrdHarness::shared("windows-loose-object");
         init_git(&ord, "false");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "loose.txt", b"loose object bytes\r\n", "loose object");
@@ -213,8 +213,177 @@ mod tests {
         );
 
         let body = git_ok(&ord, &["cat-file", "commit", &id]);
-        assert!(body.windows(10).any(|w| w == b"sor-change"), "{body:?}");
+        assert!(body.windows(10).any(|w| w == b"ord-change"), "{body:?}");
         let fsck = git(&ord, ["fsck", "--strict"]);
         assert!(fsck.status.success(), "{fsck:?}");
+    }
+
+    #[test]
+    fn case_only_directory_rename_checkout_replaces_empty_and_protects_non_empty() {
+        let ord = OrdHarness::new("windows-case-dir-rename");
+        init_git(&ord, "false");
+        ok(ord_command(&ord, &["init"]));
+
+        fs::create_dir_all(ord.work().join("Dir")).unwrap();
+        save(&ord, "Dir/file.txt", b"upper dir\r\n", "upper dir");
+
+        // Rename `Dir/file.txt` to `dir/file.txt` via Git and sync into Ordinality.
+        let mv = git(&ord, ["mv", "-f", "Dir/file.txt", "dir/file.txt"]);
+        assert!(mv.status.success(), "{mv:?}");
+        let commit = git(&ord, ["commit", "-q", "-m", "lower dir"]);
+        assert!(commit.status.success(), "{commit:?}");
+        ok(ord_command(&ord, &["git", "sync"]));
+
+        // 1) Empty wrong-case ancestor: restoring back to `@--` replaces empty
+        //    `dir` with `Dir` and writes `Dir/file.txt`.
+        ok(ord_command(&ord, &["restore", "--from", "@--"]));
+        let listed: Vec<String> = fs::read_dir(ord.work())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            listed.iter().any(|name| name == "Dir"),
+            "expected empty ancestor to be replaced with `Dir`, got {listed:?}"
+        );
+        assert_eq!(
+            fs::read(ord.work().join("Dir/file.txt")).unwrap(),
+            b"upper dir\r\n"
+        );
+
+        // 2) Non-empty wrong-case ancestor: place an untracked file in `Dir` and
+        //    restore to the lower-case revision `@-`. Ordinality must preserve the
+        //    untracked file and refuse to write into the wrong-case directory.
+        fs::write(ord.work().join("Dir/untracked.txt"), b"keep untracked\r\n").unwrap();
+        let restored = ok(ord_command(&ord, &["restore", "--from", "@-"]));
+        let stdout = String::from_utf8_lossy(&restored.stdout);
+        assert_eq!(
+            fs::read(ord.work().join("Dir/untracked.txt")).unwrap(),
+            b"keep untracked\r\n"
+        );
+        assert!(
+            !ord.work().join("Dir/file.txt").exists(),
+            "must not write renamed file into wrong-case non-empty Dir; stdout={stdout}"
+        );
+    }
+
+    #[test]
+    fn mixed_case_head_syncs_and_saves_without_git_busy() {
+        let ord = OrdHarness::new("windows-mixed-case-head");
+        init_git(&ord, "false");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "note.txt", b"first\r\n", "first");
+
+        // Point `.git/HEAD` at a mixed-case spelling of `refs/heads/main`.
+        fs::write(ord.work().join(".git/HEAD"), b"ref: refs/heads/Main\n").unwrap();
+
+        ok(ord_command(&ord, &["git", "sync"]));
+        save(&ord, "note.txt", b"second\r\n", "second");
+
+        let head = git_ok(&ord, &["rev-parse", "HEAD"]);
+        let main = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
+        assert_eq!(head, main);
+        assert!(git_ok(&ord, &["status", "--porcelain"]).is_empty());
+    }
+
+    #[test]
+    fn loose_ref_overrides_packed_ref_differing_only_in_case() {
+        let ord = OrdHarness::new("windows-loose-over-packed-case");
+        init_git(&ord, "false");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "a.txt", b"one\r\n", "one");
+        let first = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+        save(&ord, "a.txt", b"two\r\n", "two");
+
+        let pack = git(&ord, ["pack-refs", "--all"]);
+        assert!(pack.status.success(), "{pack:?}");
+        // Write a loose ref with different case from the packed `refs/heads/main`.
+        fs::write(
+            ord.work().join(".git/refs/heads/Main"),
+            format!("{first}\n"),
+        )
+        .unwrap();
+
+        ok(ord_command(&ord, &["git", "sync"]));
+        ok(ord_command(&ord, &["verify"]));
+    }
+
+    #[test]
+    fn case_colliding_branch_export_warns_without_git_busy() {
+        let ord = OrdHarness::new("windows-case-colliding-branches");
+        init_git(&ord, "false");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "a.txt", b"one\r\n", "one");
+        let first = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+        save(&ord, "a.txt", b"two\r\n", "two");
+        let second = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+
+        let pack = git(&ord, ["pack-refs", "--all"]);
+        assert!(pack.status.success(), "{pack:?}");
+        let packed_path = ord.work().join(".git/packed-refs");
+        let mut packed = fs::read_to_string(&packed_path).unwrap();
+        packed.push_str(&format!("{first} refs/heads/Feature\n"));
+        packed.push_str(&format!("{second} refs/heads/feature\n"));
+        fs::write(&packed_path, packed).unwrap();
+
+        // Sync imports both packed branches and warns instead of looping into GitBusy.
+        ok(ord_command(&ord, &["git", "sync"]));
+        let saved = ok(ord_command(
+            &ord,
+            &["save", "--allow-empty", "-m", "after collision"],
+        ));
+        let err_text = stderr(&saved);
+        assert!(
+            !err_text.contains("GitBusy") && !err_text.contains("busy"),
+            "unexpected busy failure: {err_text}"
+        );
+    }
+
+    #[test]
+    fn sparse_checkout_case_folding_avoids_duplicate_entries() {
+        let ord = OrdHarness::new("windows-sparse-case-folding");
+        init_git(&ord, "false");
+        ok(ord_command(&ord, &["init"]));
+        fs::create_dir_all(ord.work().join("Sparse")).unwrap();
+        save(&ord, "Sparse/Hidden.txt", b"original\r\n", "initial sparse");
+        save(&ord, "visible.txt", b"shown\r\n", "visible");
+
+        let cfg_sparse = git(&ord, ["config", "--local", "core.sparseCheckout", "true"]);
+        assert!(cfg_sparse.status.success(), "{cfg_sparse:?}");
+        let skip = git(
+            &ord,
+            ["update-index", "--skip-worktree", "Sparse/Hidden.txt"],
+        );
+        assert!(skip.status.success(), "{skip:?}");
+        fs::remove_file(ord.work().join("Sparse/Hidden.txt")).unwrap();
+        fs::remove_dir(ord.work().join("Sparse")).unwrap();
+        fs::create_dir_all(ord.work().join("sparse")).unwrap();
+        fs::write(
+            ord.work().join("sparse/hidden.txt"),
+            b"wrong-case stale on disk\r\n",
+        )
+        .unwrap();
+
+        ok(ord_command(&ord, &["status"]));
+        ok(ord_command(
+            &ord,
+            &["save", "--allow-empty", "-m", "sparse scan"],
+        ));
+        let names =
+            String::from_utf8(git_ok(&ord, &["ls-tree", "-r", "--name-only", "HEAD"])).unwrap();
+        let lines: Vec<&str> = names.lines().collect();
+        assert!(lines.contains(&"Sparse/Hidden.txt"), "{lines:?}");
+        assert!(
+            !lines.contains(&"sparse/hidden.txt"),
+            "sparse skip-worktree must not create duplicate case-colliding entries: {lines:?}"
+        );
     }
 }

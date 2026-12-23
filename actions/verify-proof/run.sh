@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+# Main runner for actions/verify-proof.
+# Reads inputs exclusively from environment variables so it can be exercised
+# both inside GitHub Actions and locally on Linux:
+#
+#   ORD_BIN                     path to the compiled `ord` binary
+#   INPUT_FILES                 glob patterns or paths of `.ocp` files, one per line
+#   INPUT_REPO                  optional read-only repo path (`--repo`)
+#   INPUT_OBJECT_ROOTS          optional newline-separated object roots (`--object-root`)
+#   INPUT_WITNESS_TRUST_ANCHORS optional pinned witness trust anchors file
+#   INPUT_EVALUATION_TIME       optional logical evaluation time in milliseconds
+#   INPUT_JSON                  true | false
+#   INPUT_CACHE                 true | false
+#   GITHUB_WORKSPACE            workspace root for resolving relative patterns
+#   GITHUB_OUTPUT               output file for status, verified-count, results-json
+#   GITHUB_STEP_SUMMARY         optional step summary markdown file
+set -euo pipefail
+
+fail() {
+    echo "::error::$*" >&2
+    exit 1
+}
+
+validate_only=false
+case "${1-}" in
+"") ;;
+--validate-only)
+    [ "$#" -eq 1 ] || fail "unexpected arguments: $*"
+    validate_only=true
+    ;;
+*)
+    fail "unknown option: $1"
+    ;;
+esac
+
+json_mode="${INPUT_JSON:-false}"
+cache_mode="${INPUT_CACHE:-true}"
+repo_path="${INPUT_REPO-}"
+object_roots_raw="${INPUT_OBJECT_ROOTS-}"
+witness_trust_anchors="${INPUT_WITNESS_TRUST_ANCHORS-}"
+evaluation_time="${INPUT_EVALUATION_TIME-}"
+
+case "$json_mode" in true | false) ;; *) fail "json must be true or false, not '$json_mode'" ;; esac
+case "$cache_mode" in true | false) ;; *) fail "cache must be true or false, not '$cache_mode'" ;; esac
+
+if [ -n "$evaluation_time" ]; then
+    case "$evaluation_time" in
+    *[!0-9]*)
+        fail "evaluation-time must be an unsigned integer in milliseconds, not '$evaluation_time'"
+        ;;
+    esac
+fi
+
+cd "${GITHUB_WORKSPACE:-.}"
+
+if [ -n "$repo_path" ] && [ ! -d "$repo_path" ]; then
+    fail "repo path does not exist or is not a directory: '$repo_path'"
+fi
+
+object_roots=()
+if [ -n "$object_roots_raw" ]; then
+    while IFS= read -r root_entry || [ -n "$root_entry" ]; do
+        root_entry="${root_entry#"${root_entry%%[![:space:]]*}"}"
+        root_entry="${root_entry%"${root_entry##*[![:space:]]}"}"
+        [ -n "$root_entry" ] || continue
+        [ -d "$root_entry" ] || fail "object-root path does not exist or is not a directory: '$root_entry'"
+        object_roots+=("$root_entry")
+    done <<< "$object_roots_raw"
+fi
+
+if [ -n "$witness_trust_anchors" ] && [ ! -f "$witness_trust_anchors" ]; then
+    fail "witness-trust-anchors path does not exist or is not a regular file: '$witness_trust_anchors'"
+fi
+
+# Expand patterns: regular files only, deduplicated, failing if any pattern
+# matches nothing or if no files are provided.
+shopt -s nullglob globstar
+files=()
+declare -A seen=()
+declare -A parent_cache=()
+while IFS= read -r pattern || [ -n "$pattern" ]; do
+    pattern="${pattern#"${pattern%%[![:space:]]*}"}"
+    pattern="${pattern%"${pattern##*[![:space:]]}"}"
+    [ -n "$pattern" ] || continue
+    matched=0
+    IFS=
+    # shellcheck disable=SC2206
+    expanded=($pattern)
+    unset IFS
+    for f in "${expanded[@]}"; do
+        if [ -f "$f" ]; then
+            matched=1
+            if [[ "$f" == */* ]]; then
+                parent="${f%/*}"
+                [ -n "$parent" ] || parent="/"
+                base="${f##*/}"
+            else
+                parent="."
+                base="$f"
+            fi
+            if [ -z "${parent_cache[$parent]+x}" ]; then
+                parent_cache[$parent]="$(cd -P -- "$parent" && pwd -P)"
+            fi
+            canonical_parent="${parent_cache[$parent]}"
+            dedupe_key="${canonical_parent%/}/$base"
+            if [ -z "${seen[$dedupe_key]+x}" ]; then
+                seen[$dedupe_key]=1
+                files+=("$f")
+            fi
+        fi
+    done
+    [ "$matched" = 1 ] || fail "the pattern '$pattern' matches no regular file"
+done <<< "${INPUT_FILES-}"
+[ "${#files[@]}" -gt 0 ] || fail "the files input is empty"
+
+if [ "$validate_only" = true ]; then
+    exit 0
+fi
+
+bin="${ORD_BIN:?ORD_BIN is not set}"
+[ -x "$bin" ] || fail "ord binary is not executable: $bin"
+
+tmp_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ord-verify-proof.XXXXXX")"
+cleanup() {
+    rm -rf -- "$tmp_dir"
+}
+trap cleanup EXIT
+
+base_args=(proof verify --json)
+[ -n "$repo_path" ] && base_args+=("--repo=$repo_path")
+for root_entry in "${object_roots[@]}"; do
+    base_args+=("--object-root=$root_entry")
+done
+[ -n "$witness_trust_anchors" ] && base_args+=("--witness-trust-anchors=$witness_trust_anchors")
+[ -n "$evaluation_time" ] && base_args+=("--evaluation-time=$evaluation_time")
+
+results_ndjson="$tmp_dir/results.ndjson"
+: > "$results_ndjson"
+
+verified_count=0
+first_failure_rc=0
+has_refused=false
+has_incomplete=false
+has_error=false
+
+summary_rows=()
+
+for f in "${files[@]}"; do
+    out_file="$tmp_dir/stdout.txt"
+    err_file="$tmp_dir/stderr.txt"
+    rc=0
+    "$bin" "${base_args[@]}" -- "$f" >"$out_file" 2>"$err_file" || rc=$?
+
+    file_status="error"
+    case "$rc" in
+    0)
+        file_status="accepted"
+        verified_count=$((verified_count + 1))
+        ;;
+    1)
+        file_status="refused"
+        has_refused=true
+        ;;
+    2)
+        if jq -e '.schema == "pqvcs/proof-incomplete/v1"' "$out_file" >/dev/null 2>&1; then
+            file_status="incomplete"
+            has_incomplete=true
+        else
+            file_status="error"
+            has_error=true
+        fi
+        ;;
+    *)
+        file_status="error"
+        has_error=true
+        ;;
+    esac
+
+    if [ "$rc" -ne 0 ] && [ "$first_failure_rc" -eq 0 ]; then
+        first_failure_rc="$rc"
+    fi
+
+    if jq -e . "$out_file" >/dev/null 2>&1; then
+        err_text="$(cat "$err_file")"
+        jq -cn \
+            --arg file "$f" \
+            --arg status "$file_status" \
+            --argjson exit_code "$rc" \
+            --slurpfile result "$out_file" \
+            --arg error "$err_text" \
+            'if $error == "" then {file: $file, status: $status, exit_code: $exit_code, result: $result[0]} else {file: $file, status: $status, exit_code: $exit_code, result: $result[0], error: $error} end' \
+            >> "$results_ndjson"
+    else
+        combined_err="$(cat "$err_file" "$out_file")"
+        jq -cn \
+            --arg file "$f" \
+            --arg status "$file_status" \
+            --argjson exit_code "$rc" \
+            --arg error "$combined_err" \
+            '{file: $file, status: $status, exit_code: $exit_code, result: null, error: $error}' \
+            >> "$results_ndjson"
+    fi
+
+    if [ "$json_mode" = true ]; then
+        if [ -s "$out_file" ]; then
+            cat "$out_file"
+        fi
+        if [ -s "$err_file" ]; then
+            cat "$err_file" >&2
+        fi
+    else
+        if [ "$rc" -eq 0 ]; then
+            echo "accepted: $f"
+        else
+            echo "::error file=$f::proof verification $file_status (exit $rc): $f" >&2
+            if [ -s "$err_file" ]; then
+                cat "$err_file" >&2
+            elif [ -s "$out_file" ]; then
+                cat "$out_file" >&2
+            fi
+        fi
+    fi
+
+    summary_rows+=("| \`$f\` | **$file_status** | \`$rc\` |")
+done
+
+overall_status="accepted"
+if [ "$first_failure_rc" -ne 0 ]; then
+    if [ "$has_refused" = true ]; then
+        overall_status="refused"
+    elif [ "$has_incomplete" = true ]; then
+        overall_status="incomplete"
+    else
+        overall_status="error"
+    fi
+fi
+
+results_json="$(jq -cs '.' "$results_ndjson")"
+
+if [ -n "${GITHUB_OUTPUT-}" ]; then
+    rand_hex="$(od -An -N16 -tx1 /dev/urandom)"
+    rand_hex="${rand_hex//[[:space:]]/}"
+    [ "${#rand_hex}" -eq 32 ] || fail "could not generate output delimiter"
+    delim="ORD_${rand_hex}"
+    {
+        echo "status=$overall_status"
+        echo "verified-count=$verified_count"
+        printf 'results-json<<%s\n' "$delim"
+        printf '%s\n' "$results_json"
+        printf '%s\n' "$delim"
+    } >> "$GITHUB_OUTPUT"
+fi
+
+if [ -n "${GITHUB_STEP_SUMMARY-}" ]; then
+    {
+        echo "### Ordinality offline proof verification"
+        echo ""
+        echo "- **Status:** \`$overall_status\`"
+        echo "- **Verified:** \`$verified_count / ${#files[@]}\`"
+        echo ""
+        echo "| Proof bundle | Status | Exit code |"
+        echo "| --- | --- | --- |"
+        printf '%s\n' "${summary_rows[@]}"
+    } >> "$GITHUB_STEP_SUMMARY"
+fi
+
+echo "verified $verified_count/${#files[@]} proof bundle(s) (status=$overall_status)"
+exit "$first_failure_rc"

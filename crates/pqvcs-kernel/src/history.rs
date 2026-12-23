@@ -184,7 +184,7 @@ impl Canonical for Tree {
 /// Rejected: an empty name; more than [`MAX_NAME_LEN`] bytes; `.` and `..`;
 /// any `/` or zero byte; and any name that, after removing trailing spaces
 /// and periods and folding with [`fold`] (ASCII uppercase when the name isn't
-/// valid UTF-8), is `.SOR` or `.GIT`, or `SOR~` or `GIT~` followed by one or
+/// valid UTF-8), is `.ORD` or `.GIT`, or `ORD~` or `GIT~` followed by one or
 /// more ASCII digits. The last rule keeps a tree from writing into the
 /// repository's own directory, or Git's, on disks that ignore case, trailing
 /// dots and spaces, or use 8.3 short names. It is a format rule: every
@@ -202,7 +202,7 @@ pub fn check_entry_name(name: &[u8]) -> Result<(), DecodeError> {
     }
 }
 
-/// Whether `name` is an alias of `.sor` or `.git` under the rule in
+/// Whether `name` is an alias of `.ord` or `.git` under the rule in
 /// [`check_entry_name`].
 fn is_repository_alias(name: &[u8]) -> bool {
     let end = name
@@ -219,12 +219,12 @@ fn is_repository_alias(name: &[u8]) -> bool {
             .strip_prefix(stem)
             .is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
     };
-    folded == b".SOR" || folded == b".GIT" || short_name(b"SOR~") || short_name(b"GIT~")
+    folded == b".ORD" || folded == b".GIT" || short_name(b"ORD~") || short_name(b"GIT~")
 }
 
 /// Folds each character to its Unicode simple uppercase: the character's
 /// `to_uppercase` when that is exactly one character, otherwise the character
-/// itself. `ſ` becomes `S` and `ı` becomes `I`, so `.ſor` folds to `.SOR`.
+/// itself. `ı` becomes `I`, so `.gıt` folds to `.GIT`.
 ///
 /// The same rule as the CLI's `wc::portable::fold` (M2 Requirement 10.1); a
 /// copy, so the kernel doesn't depend on the CLI.
@@ -615,6 +615,113 @@ impl Canonical for Conflict {
     }
 }
 
+/// A multi-sided per-file conflict (`pqvcs/conflict/v2`).
+///
+/// Represents an ordered conflict-algebra expression with `bases` (removed /
+/// base terms) and `adds` (added / positive terms), preserving the invariant
+/// `bases.len() >= 1` and `adds.len() == bases.len() + 1`. Every individual
+/// [`ConflictSide`] obeys the same rules as `pqvcs/conflict/v1` (in particular,
+/// [`EntryKind::Conflict`] is forbidden inside a side).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MultiConflict {
+    /// Why it was recorded.
+    pub origin: ConflictOrigin,
+    /// Ordered list of base (removed) terms.
+    pub bases: Vec<ConflictSide>,
+    /// Ordered list of added (positive) terms.
+    pub adds: Vec<ConflictSide>,
+}
+
+impl MultiConflict {
+    /// Converts a 3-term `pqvcs/conflict/v1` [`Conflict`] into a [`MultiConflict`].
+    pub fn from_v1(conflict: &Conflict) -> Self {
+        Self {
+            origin: conflict.origin,
+            bases: vec![conflict.base.clone()],
+            adds: vec![conflict.current.clone(), conflict.other.clone()],
+        }
+    }
+
+    /// Converts a 3-term [`MultiConflict`] (`bases.len() == 1 && adds.len() == 2`)
+    /// into a `pqvcs/conflict/v1` [`Conflict`]. Returns `None` for conflicts with
+    /// more than three terms or invalid term counts.
+    pub fn to_v1(&self) -> Option<Conflict> {
+        match (self.bases.as_slice(), self.adds.as_slice()) {
+            ([base], [current, other]) => Some(Conflict {
+                origin: self.origin,
+                base: base.clone(),
+                current: current.clone(),
+                other: other.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when this conflict has more than two added sides (more than
+    /// three total terms).
+    pub fn is_multi_sided(&self) -> bool {
+        self.adds.len() > 2
+    }
+
+    /// Decodes either a `pqvcs/conflict/v1` or `pqvcs/conflict/v2` object into a
+    /// [`MultiConflict`].
+    pub fn decode_any(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let is_v2 = bytes
+            .strip_prefix(Self::TAG.name().as_bytes())
+            .is_some_and(|rest| rest.first() == Some(&0));
+        if is_v2 {
+            Self::decode(bytes)
+        } else {
+            Conflict::decode(bytes).map(|c| Self::from_v1(&c))
+        }
+    }
+
+    /// Encodes as `pqvcs/conflict/v1` when the conflict has 1 base and 2 added
+    /// terms, or as `pqvcs/conflict/v2` otherwise.
+    pub fn encode_minimal(&self) -> Result<Vec<u8>, KernelError> {
+        if let Some(v1) = self.to_v1() {
+            v1.encode()
+        } else {
+            self.encode()
+        }
+    }
+}
+
+impl Canonical for MultiConflict {
+    const TAG: DomainTag = DomainTag::CONFLICT_V2;
+
+    fn encode(&self) -> Result<Vec<u8>, KernelError> {
+        let mut e = Encoder::new(Self::TAG);
+        if self.bases.is_empty() || self.bases.len().checked_add(1) != Some(self.adds.len()) {
+            e.refuse(
+                "a multi-sided conflict needs at least one base term and one more added term than base terms",
+            );
+        }
+        e.u64(self.origin.code());
+        e.list(&self.bases, |e, side| side.encode_into(e));
+        e.list(&self.adds, |e, side| side.encode_into(e));
+        e.finish()
+    }
+
+    /// [`DecodeError::InvalidValue`] for an undefined origin, invalid term counts,
+    /// or any invalid [`ConflictSide`] (including [`EntryKind::Conflict`]).
+    fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut d = Decoder::new(bytes, Self::TAG)?;
+        let origin = ConflictOrigin::from_code(d.u64()?).ok_or(invalid("conflict origin"))?;
+        let bases = d.list(12, ConflictSide::decode_from)?;
+        let adds = d.list(12, ConflictSide::decode_from)?;
+        if bases.is_empty() || bases.len().checked_add(1) != Some(adds.len()) {
+            return Err(invalid("multi-conflict term counts"));
+        }
+        d.finish()?;
+        Ok(Self {
+            origin,
+            bases,
+            adds,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -673,39 +780,38 @@ mod tests {
     #[test]
     fn repository_aliases_are_rejected() {
         for name in [
-            ".sor",
-            ".SOR",
-            ".Sor",
-            "sor~1",
-            "SOR~1",
+            ".ord",
+            ".ORD",
+            ".Ord",
+            "ord~1",
+            "ORD~1",
             "GIT~12",
             "git~0",
             ".git",
             ".git.",
             ".git ",
-            ".sor. .",
-            ".ſor",
+            ".ord. .",
             ".gıt",
-            "ſor~3",
-            "sor~1.",
-            "\u{17f}OR~9",
+            "gıt~3",
+            "ord~1.",
+            "G\u{131}T~9",
         ] {
             assert!(rejected(name.as_bytes()), "{name:?}");
         }
-        assert!(rejected(b".sOr \x20"));
+        assert!(rejected(b".oRd \x20"));
         assert!(rejected(b"Git~7.."));
         for name in [
-            &b".sorx"[..],
-            b"sor",
-            b"sor~",
-            b"sor~a",
-            b"sor~1a",
-            b"x.sor",
-            b".so r",
+            &b".ordx"[..],
+            b"ord",
+            b"ord~",
+            b"ord~a",
+            b"ord~1a",
+            b"x.ord",
+            b".or d",
             b".gitignore",
             b"git~",
-            b".sor\xff",
-            b"sor~\xd9\xa1", // Arabic-Indic digit one: not an ASCII digit
+            b".ord\xff",
+            b"ord~\xd9\xa1", // Arabic-Indic digit one: not an ASCII digit
         ] {
             assert_eq!(check_entry_name(name), Ok(()), "{name:?}");
         }
@@ -715,7 +821,7 @@ mod tests {
     fn legacy_trees_with_hfs_repository_aliases_still_decode() {
         for name in [
             ".g\u{200c}it",
-            ".s\u{feff}or",
+            ".o\u{feff}rd",
             "\u{200e}.GIT",
             ".g\u{206f}i\u{202a}t",
         ] {
@@ -956,5 +1062,89 @@ mod tests {
                 field: "conflict origin"
             })
         );
+    }
+
+    #[test]
+    fn multi_conflict_round_trips_and_validates_invariants() {
+        let mc = MultiConflict {
+            origin: ConflictOrigin::Merge,
+            bases: vec![
+                ConflictSide::entry(EntryKind::File, id(1)),
+                ConflictSide::entry(EntryKind::File, id(1)),
+            ],
+            adds: vec![
+                ConflictSide::entry(EntryKind::File, id(2)),
+                ConflictSide::entry(EntryKind::File, id(3)),
+                ConflictSide::absent(),
+            ],
+        };
+        assert!(mc.is_multi_sided());
+        assert!(mc.to_v1().is_none());
+
+        let encoded = mc.encode().unwrap();
+        assert!(encoded.starts_with(b"pqvcs/conflict/v2\0"));
+        assert_eq!(MultiConflict::decode(&encoded).unwrap(), mc);
+        assert_eq!(MultiConflict::decode_any(&encoded).unwrap(), mc);
+        assert_eq!(mc.encode_minimal().unwrap(), encoded);
+
+        // A 3-term MultiConflict encodes minimally as v1 and decodes back via decode_any.
+        let three_term = MultiConflict {
+            origin: ConflictOrigin::Rebase,
+            bases: vec![ConflictSide::entry(EntryKind::File, id(1))],
+            adds: vec![
+                ConflictSide::entry(EntryKind::File, id(2)),
+                ConflictSide::entry(EntryKind::File, id(3)),
+            ],
+        };
+        assert!(!three_term.is_multi_sided());
+        let minimal = three_term.encode_minimal().unwrap();
+        assert!(minimal.starts_with(b"pqvcs/conflict/v1\0"));
+        assert_eq!(MultiConflict::decode_any(&minimal).unwrap(), three_term);
+
+        // Nested EntryKind::Conflict inside any side is refused.
+        let nested = MultiConflict {
+            origin: ConflictOrigin::Merge,
+            bases: vec![ConflictSide::entry(EntryKind::File, id(1))],
+            adds: vec![
+                ConflictSide::entry(EntryKind::Conflict, id(2)),
+                ConflictSide::entry(EntryKind::File, id(3)),
+            ],
+        };
+        assert!(matches!(
+            nested.encode(),
+            Err(KernelError::InvalidParams(_))
+        ));
+
+        // Invalid term counts are rejected on both encode and decode.
+        for (bases, adds) in [
+            (vec![], vec![ConflictSide::absent()]),
+            (vec![ConflictSide::absent()], vec![ConflictSide::absent()]),
+            (
+                vec![ConflictSide::absent()],
+                vec![
+                    ConflictSide::absent(),
+                    ConflictSide::absent(),
+                    ConflictSide::absent(),
+                ],
+            ),
+        ] {
+            let bad = MultiConflict {
+                origin: ConflictOrigin::Merge,
+                bases: bases.clone(),
+                adds: adds.clone(),
+            };
+            assert!(matches!(bad.encode(), Err(KernelError::InvalidParams(_))));
+
+            let mut e = Encoder::new(DomainTag::CONFLICT_V2);
+            e.u64(ConflictOrigin::Merge.code());
+            e.list(&bases, |e, s| s.encode_into(e));
+            e.list(&adds, |e, s| s.encode_into(e));
+            assert!(matches!(
+                MultiConflict::decode(&e.finish().unwrap()),
+                Err(DecodeError::InvalidValue {
+                    field: "multi-conflict term counts"
+                })
+            ));
+        }
     }
 }
