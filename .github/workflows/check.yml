@@ -663,9 +663,92 @@ jobs:
             "$pqvcs_sign_bin" verify --key "$EXPECTED_KEY_ID" -- "$file"
           done
 
+  linux_verify_proof_action:
+    name: check (linux verify-proof action)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.actions == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Prepare sample valid and refused proof bundles
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -q -p pqvcs-cli --bin ord
+          ord_bin="$PWD/target/debug/ord"
+          smoke_home="$RUNNER_TEMP/verify-proof-home"
+          smoke_repo="$RUNNER_TEMP/verify-proof-repo"
+          rm -rf "$smoke_home" "$smoke_repo"
+          mkdir -p "$smoke_home" "$smoke_repo"
+
+          smoke_dir="$(mktemp -d "${GITHUB_WORKSPACE}/verify-proof-smoke.XXXXXX")"
+          (
+            cd "$smoke_repo"
+            HOME="$smoke_home" "$ord_bin" init --no-git >/dev/null
+            printf 'ordinality verify-proof smoke fixture\n' > hello.txt
+            HOME="$smoke_home" "$ord_bin" proof create -m "smoke test" --output "$smoke_dir/valid.ocp" --json >/dev/null
+          )
+          cp "$smoke_dir/valid.ocp" "$smoke_dir/refused.ocp"
+          python3 - "$smoke_dir/refused.ocp" <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          data = bytearray(path.read_bytes())
+          data[-1] ^= 0xFF
+          path.write_bytes(data)
+          PY
+
+          fixture_dir="$(basename "$smoke_dir")"
+          echo "fixture-dir=$fixture_dir" >> "$GITHUB_OUTPUT"
+      - name: Run actions/verify-proof (accepted path)
+        id: verify_accept
+        uses: ./actions/verify-proof
+        with:
+          files: ${{ steps.prepare.outputs.fixture-dir }}/valid.ocp
+      - name: Run actions/verify-proof (refused path)
+        id: verify_refuse
+        continue-on-error: true
+        uses: ./actions/verify-proof
+        with:
+          files: ${{ steps.prepare.outputs.fixture-dir }}/refused.ocp
+      - name: Verify accepted and refused action outcomes
+        shell: bash
+        env:
+          ACCEPT_STATUS: ${{ steps.verify_accept.outputs.status }}
+          ACCEPT_COUNT: ${{ steps.verify_accept.outputs.verified-count }}
+          ACCEPT_RESULTS: ${{ steps.verify_accept.outputs.results-json }}
+          REFUSE_OUTCOME: ${{ steps.verify_refuse.outcome }}
+          REFUSE_STATUS: ${{ steps.verify_refuse.outputs.status }}
+          REFUSE_COUNT: ${{ steps.verify_refuse.outputs.verified-count }}
+          REFUSE_RESULTS: ${{ steps.verify_refuse.outputs.results-json }}
+        run: |
+          set -euo pipefail
+          if [[ "$ACCEPT_STATUS" != "accepted" || "$ACCEPT_COUNT" != "1" ]]; then
+            echo "Unexpected accepted output: status=$ACCEPT_STATUS verified-count=$ACCEPT_COUNT" >&2
+            exit 1
+          fi
+          printf '%s\n' "$ACCEPT_RESULTS" | jq -e 'length == 1 and .[0].status == "accepted" and .[0].exit_code == 0 and .[0].result.schema == "pqvcs/proof-verify-result/v1"' >/dev/null
+
+          if [[ "$REFUSE_OUTCOME" != "failure" ]]; then
+            echo "Expected refused proof step to fail, got outcome=$REFUSE_OUTCOME" >&2
+            exit 1
+          fi
+          if [[ "$REFUSE_STATUS" != "refused" || "$REFUSE_COUNT" != "0" ]]; then
+            echo "Unexpected refused output: status=$REFUSE_STATUS verified-count=$REFUSE_COUNT" >&2
+            exit 1
+          fi
+          printf '%s\n' "$REFUSE_RESULTS" | jq -e 'length == 1 and .[0].status == "refused" and .[0].exit_code == 1 and .[0].result.schema == "pqvcs/proof-refusal/v1"' >/dev/null
+
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_build, linux_static, linux_secondary, linux_shard, linux_sign_action, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_build, linux_static, linux_secondary, linux_shard, linux_sign_action, linux_verify_proof_action, prune_target_caches_dry_run]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -691,6 +774,7 @@ jobs:
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
           LINUX_SHARD_RESULT: ${{ needs.linux_shard.result }}
           LINUX_SIGN_ACTION_RESULT: ${{ needs.linux_sign_action.result }}
+          LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
           echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, actions=$SCOPE_ACTIONS, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
@@ -700,6 +784,7 @@ jobs:
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
           echo "linux_shard result: $LINUX_SHARD_RESULT"
           echo "linux_sign_action result: $LINUX_SIGN_ACTION_RESULT"
+          echo "linux_verify_proof_action result: $LINUX_VERIFY_PROOF_ACTION_RESULT"
           echo "prune_target_caches_dry_run result: $PRUNE_TARGET_CACHES_DRY_RUN_RESULT"
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "Scope classification failed, was cancelled, or did not complete."
@@ -725,13 +810,28 @@ jobs:
               sign_action_ok=true
             fi
           fi
+          need_verify_proof_action=false
+          if [[ "$SCOPE_ACTIONS" == "true" ]]; then
+            need_verify_proof_action=true
+          fi
+          verify_proof_action_ok=false
+          if [[ "$need_verify_proof_action" == "true" ]]; then
+            if [[ "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ]]; then
+              verify_proof_action_ok=true
+            fi
+          else
+            if [[ "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ]]; then
+              verify_proof_action_ok=true
+            fi
+          fi
           if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$LINUX_AUTOMATION_RESULT" == "skipped" || "$LINUX_AUTOMATION_RESULT" == "success" ) &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
-                  ( "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ) ]]; then
+                  ( "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ) &&
+                  ( "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ) ]]; then
               echo "Linux checks were skipped for draft pull request."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -744,7 +844,8 @@ jobs:
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
-                  "$sign_action_ok" == "true" ]]; then
+                  "$sign_action_ok" == "true" &&
+                  "$verify_proof_action_ok" == "true" ]]; then
               echo "Linux Rust checks were skipped because this run did not require Linux Rust checks."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -754,6 +855,9 @@ jobs:
             fi
             if [[ "$sign_action_ok" != "true" ]]; then
               echo "linux_sign_action failed, was cancelled, or did not complete (result=$LINUX_SIGN_ACTION_RESULT, required=$need_sign_action)."
+            fi
+            if [[ "$verify_proof_action_ok" != "true" ]]; then
+              echo "linux_verify_proof_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROOF_ACTION_RESULT, required=$need_verify_proof_action)."
             fi
             exit 1
           fi
@@ -783,6 +887,10 @@ jobs:
           done
           if [[ "$sign_action_ok" != "true" ]]; then
             echo "linux_sign_action failed, was cancelled, or did not complete (result=$LINUX_SIGN_ACTION_RESULT, required=$need_sign_action)."
+            failed=1
+          fi
+          if [[ "$verify_proof_action_ok" != "true" ]]; then
+            echo "linux_verify_proof_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROOF_ACTION_RESULT, required=$need_verify_proof_action)."
             failed=1
           fi
           if [[ "$SCOPE_FAULT" == "true" || "$SCOPE_NO_DEFAULT" == "true" || "$SCOPE_E5" == "true" ]]; then
@@ -971,151 +1079,6 @@ jobs:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
 
-  windows_fault_build:
-    name: check (windows fault build)
-    needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 60
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
-      RUSTC_WRAPPER: ""
-    steps:
-      - name: Disable Defender real-time scanning
-        shell: pwsh
-        run: |
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            Write-Host "Windows Defender real-time monitoring disabled for this ephemeral runner."
-          } catch {
-            Write-Warning "Could not disable Windows Defender real-time monitoring; adding path exclusions instead. $($_.Exception.Message)"
-            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-            $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-            $sccacheLocal = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Mozilla\sccache" } else { $null }
-            $paths = @(
-              $env:TEMP,
-              $env:TMP,
-              $env:RUNNER_TEMP,
-              $env:GITHUB_WORKSPACE,
-              $cargoHome,
-              $rustupHome,
-              $env:SCCACHE_DIR,
-              $sccacheLocal
-            ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
-            foreach ($path in $paths) {
-              try {
-                Add-MpPreference -ExclusionPath $path -ErrorAction Stop
-                Write-Host "Defender exclusion added: $path"
-              } catch {
-                Write-Warning "Could not add Windows Defender path exclusion '$path'. $($_.Exception.Message)"
-              }
-            }
-          }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by windows_static on main.
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
-      - name: Configure lld-link
-        shell: pwsh
-        run: |
-          $linker = @(Get-Command lld-link.exe -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $linkerPath = $null
-          if ($linker) {
-            $linkerPath = $linker.Source
-          } else {
-            $rustLld = Join-Path (rustc --print sysroot) "lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe"
-            if (Test-Path -LiteralPath $rustLld -PathType Leaf) {
-              $linkerPath = $rustLld
-            }
-          }
-          if ($linkerPath) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linkerPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Host "using linker: $linkerPath"
-          } else {
-            Write-Host "lld-link and rust-lld are unavailable; using the default MSVC linker"
-          }
-      - name: Restore target cache
-        id: target_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target
-          key: rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
-          restore-keys: |
-            rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py') }}-
-            rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Restore source mtimes from target cache
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: python scripts/prune-target-cache.py --restore-mtimes --target target
-      - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        shell: pwsh
-        run: |
-          $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
-          Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
-          python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
-          "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Cache cargo-nextest
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
-      - name: Build Windows fault nextest archive
-        shell: pwsh
-        run: ./scripts/check.ps1 -CiBuild -CiLane FaultTests -ArchiveFile "$env:RUNNER_TEMP\windows-fault-nextest-archive.tar.zst" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
-      - name: Upload Windows fault nextest archive
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-fault-nextest-archive
-          path: ${{ runner.temp }}/windows-fault-nextest-archive.tar.zst
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        shell: pwsh
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          $pruneArgs = @("--target", "target", "--marker", "$env:RUNNER_TEMP\target-cache-marker.json", "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl")
-          if ($env:EVENT_NAME -eq "pull_request") {
-            $pruneArgs += "--dry-run"
-          }
-          python scripts/prune-target-cache.py @pruneArgs
-      - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
-
   windows_static:
     name: check (windows static)
     needs: [scope]
@@ -1257,7 +1220,7 @@ jobs:
   windows_secondary:
     name: check (windows ${{ matrix.lane }})
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -1389,92 +1352,6 @@ jobs:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
 
-  windows_fault:
-    name: check (windows fault shard ${{ matrix.shard }})
-    needs: [scope, windows_fault_build]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-    env:
-      CARGO_INCREMENTAL: 0
-      RUSTC_WRAPPER: ""
-      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
-    steps:
-      - name: Disable Defender real-time scanning
-        shell: pwsh
-        run: |
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            Write-Host "Windows Defender real-time monitoring disabled for this ephemeral runner."
-          } catch {
-            Write-Warning "Could not disable Windows Defender real-time monitoring; adding path exclusions instead. $($_.Exception.Message)"
-            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-            $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-            $sccacheLocal = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Mozilla\sccache" } else { $null }
-            $paths = @(
-              $env:TEMP,
-              $env:TMP,
-              $env:RUNNER_TEMP,
-              $env:GITHUB_WORKSPACE,
-              $cargoHome,
-              $rustupHome,
-              $env:SCCACHE_DIR,
-              $sccacheLocal
-            ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
-            foreach ($path in $paths) {
-              try {
-                Add-MpPreference -ExclusionPath $path -ErrorAction Stop
-                Write-Host "Defender exclusion added: $path"
-              } catch {
-                Write-Warning "Could not add Windows Defender path exclusion '$path'. $($_.Exception.Message)"
-              }
-            }
-          }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_static on main (read-only).
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
-      - name: Restore cargo-nextest cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
-      - name: Download Windows fault nextest archive
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-fault-nextest-archive
-          path: ${{ runner.temp }}
-      - name: Run scripts/check.ps1 (-CiLane FaultTests -CiShard ${{ matrix.shard }} -CiShardCount 4)
-        shell: pwsh
-        run: ./scripts/check.ps1 -CiLane FaultTests -CiShard ${{ matrix.shard }} -CiShardCount 4 -ArchiveFile "$env:RUNNER_TEMP\windows-fault-nextest-archive.tar.zst"
-
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})
     needs: [scope, windows_build]
@@ -1563,7 +1440,7 @@ jobs:
 
   windows:
     name: check (windows)
-    needs: [scope, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard]
+    needs: [scope, windows_build, windows_static, windows_secondary, windows_shard]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1582,18 +1459,14 @@ jobs:
           SCOPE_E5: ${{ needs.scope.outputs.e5 }}
           WINDOWS_SECONDARY_LANES: ${{ needs.scope.outputs.windows_secondary_lanes }}
           WINDOWS_BUILD_RESULT: ${{ needs.windows_build.result }}
-          WINDOWS_FAULT_BUILD_RESULT: ${{ needs.windows_fault_build.result }}
           WINDOWS_STATIC_RESULT: ${{ needs.windows_static.result }}
           WINDOWS_SECONDARY_RESULT: ${{ needs.windows_secondary.result }}
-          WINDOWS_FAULT_RESULT: ${{ needs.windows_fault.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
         run: |
           echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
-          echo "windows_fault_build result: $WINDOWS_FAULT_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
           echo "windows_secondary result: $WINDOWS_SECONDARY_RESULT"
-          echo "windows_fault result: $WINDOWS_FAULT_RESULT"
           echo "windows_shard result: $WINDOWS_SHARD_RESULT"
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "Scope classification failed, was cancelled, or did not complete."
@@ -1601,10 +1474,8 @@ jobs:
           fi
           if [[ "$SCOPE_SKIP" == "true" || "$SCOPE_WINDOWS_RUST" != "true" ]]; then
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_FAULT_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
                   ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
-                  ( "$WINDOWS_FAULT_RESULT" == "skipped" || "$WINDOWS_FAULT_RESULT" == "success" ) &&
                   ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
               echo "Windows checks were skipped because this run did not require Windows Rust checks."
               exit 0
@@ -1632,30 +1503,7 @@ jobs:
               failed=1
             fi
           done
-          if [[ "$SCOPE_FAULT" == "true" ]]; then
-            for pair in \
-              "windows_fault_build:$WINDOWS_FAULT_BUILD_RESULT" \
-              "windows_fault:$WINDOWS_FAULT_RESULT"; do
-              job="${pair%%:*}"
-              result="${pair#*:}"
-              if [[ "$result" != "success" ]]; then
-                echo "$job failed, was cancelled, or was unexpectedly skipped (result=$result)."
-                failed=1
-              fi
-            done
-          else
-            for pair in \
-              "windows_fault_build:$WINDOWS_FAULT_BUILD_RESULT" \
-              "windows_fault:$WINDOWS_FAULT_RESULT"; do
-              job="${pair%%:*}"
-              result="${pair#*:}"
-              if [[ "$result" != "skipped" && "$result" != "success" ]]; then
-                echo "$job failed or was cancelled (result=$result)."
-                failed=1
-              fi
-            done
-          fi
-          if [[ "$SCOPE_NO_DEFAULT" == "true" || "$SCOPE_E5" == "true" ]]; then
+          if [[ "$SCOPE_FAULT" == "true" || "$SCOPE_NO_DEFAULT" == "true" || "$SCOPE_E5" == "true" ]]; then
             if [[ "$WINDOWS_SECONDARY_RESULT" != "success" ]]; then
               echo "windows_secondary failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_SECONDARY_RESULT)."
               failed=1
@@ -1788,7 +1636,7 @@ jobs:
 
   prune_target_caches:
     name: prune target caches
-    needs: [linux_build, linux_static, linux_secondary, windows_build, windows_fault_build, windows_static, windows_secondary, macos]
+    needs: [linux_build, linux_static, linux_secondary, windows_build, windows_static, windows_secondary, macos]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
