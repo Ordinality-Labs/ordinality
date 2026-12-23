@@ -15,6 +15,7 @@ use crate::commands::gc::{self, GcArgs};
 use crate::commands::git::{self, GitCommand};
 use crate::commands::hosted::{self, HostedCommand};
 use crate::commands::init::{self, InitArgs};
+use crate::commands::key::{self, KeyCommand};
 use crate::commands::log::{self, LogArgs};
 use crate::commands::merge::{self, MergeArgs};
 use crate::commands::proof_show::{self, ProofCommand};
@@ -141,6 +142,9 @@ enum Command {
     /// Create, list, or delete lightweight tags.
     #[command(subcommand)]
     Tag(TagCommand),
+    /// Export, list, label, and manage local trust for signer keys.
+    #[command(subcommand)]
+    Key(KeyCommand),
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand)]
     Rehearse(RehearseCommand),
@@ -269,6 +273,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
         Command::Tag(command) => tag::tag(command, &ctx),
+        Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
     }
 }
@@ -306,12 +311,14 @@ fn json_command(command: &Command) -> Option<&'static str> {
         },
         Command::Blame(args) if args.json => Some("file annotate"),
         Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
+        Command::Key(KeyCommand::List(args)) if args.json => Some("key list"),
         Command::Rehearse(RehearseCommand::Inventory(args)) if args.json => {
             Some("rehearse inventory")
         }
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),
+            Some(AgentCommand::Diff(diff_args)) if diff_args.json => Some("agent diff"),
             _ => None,
         },
         _ => None,

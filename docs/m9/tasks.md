@@ -127,10 +127,11 @@ not block M9a.
 - [x] Synthetic cases cover renames, deletions, modes, binary, symlinks,
       submodules, criss-cross, order effects, divergent trees and missing
       objects.
-- [ ] Generator output is byte-identical across two runs and both systems.
+- [x] Generator output is byte-identical across two runs and both systems.
+      (`docs/m9/test_byte_identical.py` runs in the Linux and Windows static lanes.)
 - [x] Bundle size, Gitleaks and privacy guard results recorded; above
       8 MiB the task stops with `question`.
-- [ ] `CORPUS` and `SPEC` pass.
+- [x] `CORPUS` and `SPEC` pass. (`docs/m9/test_corpus_manifest.py` and `test_m9_schemas.py` run in the Linux and Windows static lanes.)
 - [ ] **Done** on native Linux and native Windows.
 
 ### 3. SCRUM-349 - M9c-1: hooks and pre-commit parity
@@ -297,14 +298,14 @@ not block M9a.
   `crates/pqvcs-cli/src/wc/checkout/git_tests.rs` additions, LFS fixtures
   with and without git-lfs installed.
 
-- [ ] Gitlink pointers round-trip through import, export and checkout,
+- [x] Gitlink pointers round-trip through import, export and checkout,
       with `.gitmodules` unchanged.
 - [ ] Nested and moved submodules round-trip; object-format mismatch is
       refused.
-- [ ] Submodule working trees are never written by ord.
-- [ ] An LFS pointer with a missing object is reported, never shown as
+- [x] Submodule working trees are never written by ord.
+- [x] An LFS pointer with a missing object is reported, never shown as
       content, never dropped.
-- [ ] `FROZEN` shows no Tree or tag change.
+- [x] `FROZEN` shows no Tree or tag change.
 - [ ] `RUST-WORKER` passes.
 - [ ] **Done** on native Linux and native Windows.
 

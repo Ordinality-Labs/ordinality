@@ -9,7 +9,7 @@ use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::binary::Git;
-use super::config::{self, GitConfig};
+use super::config::{self, FoundGitConfig, GitConfig};
 use super::MAX_BRIDGE_CONFIG_BYTES;
 use crate::repo::{flush_dir, Repo};
 use crate::CliError;
@@ -239,7 +239,9 @@ fn ensure_dot_git_for_colocate(git: &Git, root: &Path, dot_git: &Path) -> Result
             ".git is a file (a linked worktree or a submodule)",
         )),
         Ok(_) => Err(CliError::NotColocatable(".git is not a directory")),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => git.init(&[], root),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            git.init(&[OsStr::new("-b"), OsStr::new("main")], root)
+        }
         Err(source) => Err(io_err(dot_git, source)),
     }
 }
@@ -264,10 +266,21 @@ pub(crate) fn colocate_with_preflight(
         config::write_probed_cache(repo, &probed)?;
         (git, probed.into_config())
     } else {
-        let git = Git::find(repo.root())
-            .map_err(|unavailable| CliError::NotColocatable(unavailable.0))?;
-        ensure_dot_git_for_colocate(&git, repo.root(), &dot_git)?;
-        let git_config = config::read(&git, repo)?;
+        let (git, git_config) = match fs::symlink_metadata(&dot_git) {
+            Ok(meta) if is_real_dir_metadata(&meta) => match config::find_and_read(repo)? {
+                FoundGitConfig::Ready(git, git_config) => (git, *git_config),
+                FoundGitConfig::Unavailable(unavailable) => {
+                    return Err(CliError::NotColocatable(unavailable.0));
+                }
+            },
+            _ => {
+                let git = Git::find(repo.root())
+                    .map_err(|unavailable| CliError::NotColocatable(unavailable.0))?;
+                ensure_dot_git_for_colocate(&git, repo.root(), &dot_git)?;
+                let git_config = config::read(&git, repo)?;
+                (git, git_config)
+            }
+        };
         if let Some(layout) = UnsupportedLayout::of(&git_config) {
             return Err(CliError::NotColocatable(layout.reason(false)));
         }
