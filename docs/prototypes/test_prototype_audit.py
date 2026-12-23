@@ -12,7 +12,16 @@ PROTOTYPES_DIR = Path(__file__).resolve().parent
 if str(PROTOTYPES_DIR) not in sys.path:
     sys.path.insert(0, str(PROTOTYPES_DIR))
 
-from prototype_audit import audit, audit_home_workbench, audit_html_text, main, run_audit
+from prototype_audit import (
+    ASSET_FILES,
+    audit,
+    audit_home_workbench,
+    audit_html_text,
+    audit_token_contrast,
+    contrast_ratio,
+    main,
+    run_audit,
+)
 
 
 class PrototypeAuditTest(unittest.TestCase):
@@ -34,6 +43,8 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertEqual(report["honesty_violation_count"], 0)
         self.assertEqual(report["decorative_clutter_count"], 0)
         self.assertEqual(report["a11y_error_count"], 0)
+        self.assertEqual(report["contrast_error_count"], 0)
+        self.assertIn("tokens.css", ASSET_FILES)
         self.assertEqual(main(["--json"]), 0)
 
     def test_rejects_each_decorative_clutter_class(self) -> None:
@@ -92,6 +103,52 @@ class PrototypeAuditTest(unittest.TestCase):
             )
             with self.assertRaises(AssertionError):
                 main([str(bad)])
+
+    def test_shipped_tokens_meet_wcag_aa_contrast_minimums(self) -> None:
+        report = audit_token_contrast(PROTOTYPES_DIR / "tokens.css")
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["error_count"], 0)
+        self.assertGreater(report["checked_count"], 0)
+        self.assertAlmostEqual(contrast_ratio("#526075", "#FFFFFF"), 6.39, places=2)
+        self.assertAlmostEqual(contrast_ratio("#526075", "#F2F4F6"), 5.79, places=2)
+        self.assertAlmostEqual(contrast_ratio("#15803D", "#F0FDF4"), 4.79, places=2)
+        self.assertAlmostEqual(contrast_ratio("#B91C1C", "#FEF2F2"), 5.91, places=2)
+
+    def test_rejects_sub_wcag_aa_contrast_token_pair(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_tokens = Path(tmpdir) / "tokens.css"
+            bad_tokens.write_text(
+                ":root {\n"
+                "  --panel: #FFFFFF;\n"
+                "  --surface-low: #F2F4F6;\n"
+                "  --line-num: #94A3B8;\n"
+                "  --ink-subtle: #64748B;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            report = audit_token_contrast(
+                bad_tokens,
+                pairs=(
+                    ("--line-num", "--panel", 4.5),
+                    ("--ink-subtle", "--surface-low", 4.5),
+                ),
+            )
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["error_count"], 2)
+            self.assertTrue(any("--line-num" in err for err in report["errors"]))
+            self.assertTrue(any("--ink-subtle" in err for err in report["errors"]))
+
+    def test_rejects_missing_contrast_token(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            incomplete_tokens = Path(tmpdir) / "tokens.css"
+            incomplete_tokens.write_text(":root { --panel: #FFFFFF; }\n", encoding="utf-8")
+            report = audit_token_contrast(
+                incomplete_tokens,
+                pairs=(("--line-num", "--panel", 4.5),),
+            )
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["error_count"], 1)
+            self.assertIn("--line-num", report["errors"][0])
 
 
 if __name__ == "__main__":
