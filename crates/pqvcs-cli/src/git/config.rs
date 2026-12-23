@@ -1,5 +1,6 @@
 //! Git settings used by the bridge.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -9,7 +10,7 @@ use std::time::UNIX_EPOCH;
 use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
-use super::binary::Git;
+use super::binary::{Git, Unavailable};
 use super::MAX_GIT_CONFIG_BYTES;
 use crate::display::escape;
 use crate::repo::Repo;
@@ -75,25 +76,97 @@ pub struct GitConfig {
     pub worktree: Option<Vec<u8>>,
     /// Whether Git considers the repository bare.
     pub bare: bool,
+    /// Configured `filter.<name>.clean`, `filter.<name>.smudge`, and
+    /// `filter.<name>.process` commands, keyed by the exact config key.
+    pub filters: BTreeMap<Vec<u8>, Vec<u8>>,
+}
+
+/// Result of finding Git and reading its effective configuration in one
+/// `config-cache` validation pass.
+#[derive(Debug)]
+pub(crate) enum FoundGitConfig {
+    /// A supported Git binary and its effective configuration.
+    Ready(Git, Box<GitConfig>),
+    /// No supported Git binary is available.
+    Unavailable(Unavailable),
+}
+
+/// Finds a supported Git binary and reads the repository's effective Git
+/// configuration while validating `config-cache` at most once.
+pub(crate) fn find_and_read(repo: &Repo) -> Result<FoundGitConfig, CliError> {
+    find_and_read_inner(repo, true)
+}
+
+/// Like [`find_and_read`], but strictly read-only: reuses a valid `config-cache`
+/// without writing to `.ord/` on cache miss.
+pub(crate) fn find_and_read_read_only(repo: &Repo) -> Result<FoundGitConfig, CliError> {
+    find_and_read_inner(repo, false)
+}
+
+fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGitConfig, CliError> {
+    let Ok(root) = std::path::absolute(repo.root()) else {
+        return Ok(FoundGitConfig::Unavailable(Unavailable(
+            "repository root unavailable",
+        )));
+    };
+    let Some(exe) = super::binary::selected_executable() else {
+        return Ok(FoundGitConfig::Unavailable(Unavailable("git not found")));
+    };
+    let cache_path = repo.dir().join("git").join("config-cache");
+    let binary = if write_cache_on_miss {
+        Some(stat_key(&exe).map_err(|e| io_err(&exe, e))?)
+    } else {
+        stat_key(&exe).ok()
+    };
+    if let (Some(cache), Some(binary)) = (read_cache(&cache_path), binary.as_ref()) {
+        if cache_key_matches(&cache, binary) {
+            if let Some(git) = Git::from_cached_version(root.clone(), exe.clone(), cache.version) {
+                super::colocate::validate_git_dir(git.git_dir())?;
+                super::colocate::validate_supported_layout(&cache.config)?;
+                return Ok(FoundGitConfig::Ready(git, Box::new(cache.config)));
+            }
+        }
+    }
+    let git = match Git::find_without_config_cache(root, exe) {
+        Ok(git) => git,
+        Err(unavailable) => return Ok(FoundGitConfig::Unavailable(unavailable)),
+    };
+    super::colocate::validate_git_dir(git.git_dir())?;
+    let config = match binary {
+        Some(binary) if write_cache_on_miss => read_fresh(&git, repo, &cache_path, binary)?,
+        _ => read_uncached(&git)?,
+    };
+    Ok(FoundGitConfig::Ready(git, Box::new(config)))
 }
 
 /// Reads the effective Git configuration for the repository.
 pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
+    super::colocate::validate_git_dir(git.git_dir())?;
     let cache_path = repo.dir().join("git").join("config-cache");
     let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
     if let Some(cache) = read_cache(&cache_path) {
         if cache.version == git.version() && cache_key_matches(&cache, &binary) {
+            super::colocate::validate_supported_layout(&cache.config)?;
             return Ok(cache.config);
         }
     }
+    read_fresh(git, repo, &cache_path, binary)
+}
 
-    let probed = probe_uncached(git, repo.root())?;
-    write_cache(&cache_path, &probed.cache)?;
+/// Reads Git configuration directly from `git` and updates `config-cache`.
+fn read_fresh(
+    git: &Git,
+    repo: &Repo,
+    cache_path: &Path,
+    binary: FileKey,
+) -> Result<GitConfig, CliError> {
+    let probed = probe_uncached_with_binary(git, repo.root(), binary)?;
+    write_cache(cache_path, &probed.cache)?;
     Ok(probed.cache.config)
 }
 
 /// A validated Git configuration reading and its cache metadata, captured
-/// before `.sor` exists so [`write_probed_cache`] can persist `config-cache`
+/// before `.ord` exists so [`write_probed_cache`] can persist `config-cache`
 /// without invoking Git a second time.
 #[derive(Debug)]
 pub(crate) struct ProbedConfig {
@@ -113,12 +186,20 @@ impl ProbedConfig {
 }
 
 /// Probes Git discovery and effective configuration without reading or writing
-/// `.sor/git/config-cache`, returning the full cache payload for later reuse.
+/// `.ord/git/config-cache`, returning the full cache payload for later reuse.
 pub(crate) fn probe_uncached(git: &Git, root: &Path) -> Result<ProbedConfig, CliError> {
     let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
+    probe_uncached_with_binary(git, root, binary)
+}
+
+fn probe_uncached_with_binary(
+    git: &Git,
+    root: &Path,
+    binary: FileKey,
+) -> Result<ProbedConfig, CliError> {
     // Refuse non-regular or oversized `.git/config` before invoking Git, which
     // would otherwise block indefinitely on a FIFO or read unbounded config.
-    check_repo_config_regular(git.git_dir())?;
+    check_repo_config_regular(git.git_dir(), super::colocate::is_colocated_at(root))?;
     // A fresh reading first lets Git discover the repository itself, so its
     // ownership check can refuse a repository owned by someone else.
     git.check_discovery()?;
@@ -136,6 +217,7 @@ pub(crate) fn probe_uncached(git: &Git, root: &Path) -> Result<ProbedConfig, Cli
     let files = config_files(&entries, root)?;
     let candidates = config_candidates(git.exe());
     let config = effective_config(&entries)?;
+    super::colocate::validate_supported_layout(&config)?;
     Ok(ProbedConfig {
         cache: Cache {
             version,
@@ -151,7 +233,7 @@ pub(crate) fn probe_uncached(git: &Git, root: &Path) -> Result<ProbedConfig, Cli
     })
 }
 
-/// Persists a previously probed configuration to `.sor/git/config-cache`.
+/// Persists a previously probed configuration to `.ord/git/config-cache`.
 pub(crate) fn write_probed_cache(repo: &Repo, probed: &ProbedConfig) -> Result<(), CliError> {
     let cache_path = repo.dir().join("git").join("config-cache");
     write_cache(&cache_path, &probed.cache)
@@ -163,7 +245,7 @@ pub(crate) fn write_probed_cache(repo: &Repo, probed: &ProbedConfig) -> Result<(
 /// path, size and modification time, and the environment that selects those
 /// files must be unchanged.
 pub(crate) fn cached_version(root: &Path, exe: &Path) -> Option<(u32, u32, u32)> {
-    let cache_path = root.join(".sor").join("git").join("config-cache");
+    let cache_path = root.join(".ord").join("git").join("config-cache");
     let cache = read_cache(&cache_path)?;
     let binary = stat_key(exe).ok()?;
     cache_key_matches(&cache, &binary).then_some(cache.version)
@@ -172,18 +254,28 @@ pub(crate) fn cached_version(root: &Path, exe: &Path) -> Option<(u32, u32, u32)>
 /// Reads a still-valid cached configuration without starting Git. The cache
 /// ties its version to the Git binary's file key, so an unchanged binary and
 /// unchanged configuration inputs make the cached version the binary's
-/// version. Returns `None` when anything does not match; the caller can then
-/// use [`read`] for a fresh reading.
-pub(crate) fn read_cache_valid(repo: &Repo) -> Option<GitConfig> {
+/// version. Returns `Ok(None)` when anything does not match; the caller can
+/// then use [`read`] for a fresh reading. Fails closed if `.git` is invalid or
+/// the cached configuration describes an unsupported layout.
+pub(crate) fn read_cache_valid(repo: &Repo) -> Result<Option<GitConfig>, CliError> {
+    super::colocate::validate_dot_git(repo.root())?;
     let cache_path = repo.dir().join("git").join("config-cache");
-    let cache = read_cache(&cache_path)?;
+    let Some(cache) = read_cache(&cache_path) else {
+        return Ok(None);
+    };
     if let Some(selected) = super::binary::selected_executable() {
         if selected != cache.binary.path {
-            return None;
+            return Ok(None);
         }
     }
-    let binary = stat_key(&cache.binary.path).ok()?;
-    cache_key_matches(&cache, &binary).then_some(cache.config)
+    let Ok(binary) = stat_key(&cache.binary.path) else {
+        return Ok(None);
+    };
+    if !cache_key_matches(&cache, &binary) {
+        return Ok(None);
+    }
+    super::colocate::validate_supported_layout(&cache.config)?;
+    Ok(Some(cache.config))
 }
 
 /// Whether the non-version parts of a cache key still match the filesystem
@@ -205,12 +297,15 @@ fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
 }
 
 /// Reads the effective Git configuration without a Repository or its cache,
-/// for checks that run before `.sor` exists. Like a fresh [`read`], it first
+/// for checks that run before `.ord` exists. Like a fresh [`read`], it first
 /// lets Git discover the repository itself, so its ownership check can
 /// refuse a repository owned by someone else before any repository-controlled
 /// configuration is processed.
 pub fn read_uncached(git: &Git) -> Result<GitConfig, CliError> {
-    check_repo_config_regular(git.git_dir())?;
+    check_repo_config_regular(
+        git.git_dir(),
+        super::colocate::is_colocated_at(git.work_tree()),
+    )?;
     git.check_discovery()?;
     let output = git.run(
         &[
@@ -221,7 +316,9 @@ pub fn read_uncached(git: &Git) -> Result<GitConfig, CliError> {
         ],
         b"",
     )?;
-    effective_config(&parse_config_output(&output)?)
+    let config = effective_config(&parse_config_output(&output)?)?;
+    super::colocate::validate_supported_layout(&config)?;
+    Ok(config)
 }
 
 /// One NUL-terminated origin/key/value pair in `git config -z` output.
@@ -322,8 +419,20 @@ fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
         sparse_checkout: false,
         worktree: None,
         bare: false,
+        filters: BTreeMap::new(),
     };
     for entry in entries {
+        if is_filter_command_key(&entry.key) {
+            // The last value wins, and an empty one disables the filter.
+            if entry.has_value && !entry.value.is_empty() {
+                config
+                    .filters
+                    .insert(entry.key.clone(), entry.value.clone());
+            } else {
+                config.filters.remove(&entry.key);
+            }
+            continue;
+        }
         let key = ascii_lower(&entry.key);
         if key == b"core.autocrlf" {
             config.autocrlf = parse_entry_autocrlf(entry)?;
@@ -534,6 +643,22 @@ fn ascii_lower(bytes: &[u8]) -> Vec<u8> {
     bytes.iter().map(|b| b.to_ascii_lowercase()).collect()
 }
 
+/// Whether `key` names a `filter.<name>.clean`, `.smudge`, or `.process`
+/// command, preserving the case-sensitive `<name>` subsection.
+fn is_filter_command_key(key: &[u8]) -> bool {
+    if key.contains(&b'=') {
+        return false;
+    }
+    let Some(rest) = key.strip_prefix(b"filter.") else {
+        return false;
+    };
+    let name = rest
+        .strip_suffix(b".clean")
+        .or_else(|| rest.strip_suffix(b".smudge"))
+        .or_else(|| rest.strip_suffix(b".process"));
+    name.is_some_and(|name| !name.is_empty())
+}
+
 /// The default global config-data file named by git-config(1).
 fn default_config_file(name: &str) -> Option<PathBuf> {
     if let Some(xdg) = crate::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
@@ -595,11 +720,19 @@ fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
     }
 }
 
-/// Validates `.git/config` is a bounded regular file before invoking Git.
-pub(crate) fn check_repo_config_regular(git_dir: &Path) -> Result<(), CliError> {
+/// Verifies that `git_dir` is a real local directory and `.git/config` is a
+/// bounded regular file (refusing missing `.git/config` when `require_exists`
+/// is true, i.e., for an already-colocated repository).
+pub(crate) fn check_repo_config_regular(
+    git_dir: &Path,
+    require_exists: bool,
+) -> Result<(), CliError> {
+    super::colocate::validate_git_dir(git_dir)?;
     let path = git_dir.join("config");
     match read_bounded(&path, MAX_GIT_CONFIG_BYTES) {
-        Ok(BoundedFile::Bytes(_) | BoundedFile::NotFound) => Ok(()),
+        Ok(BoundedFile::Bytes(_)) => Ok(()),
+        Ok(BoundedFile::NotFound) if !require_exists => Ok(()),
+        Ok(BoundedFile::NotFound) => Err(CliError::GitData(".git/config is missing")),
         Ok(BoundedFile::NotRegular) => Err(CliError::GitData(".git/config is not a regular file")),
         Ok(BoundedFile::TooLarge) => Err(CliError::GitData(".git/config exceeds size limit")),
         Err(source) => Err(io_err(&path, source)),
@@ -628,7 +761,7 @@ fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 /// printable ASCII even when a path or identity is not.
 fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "1");
+    line(&mut out, "format", "2");
     line(
         &mut out,
         "version",
@@ -697,6 +830,13 @@ fn render_cache(cache: &Cache) -> String {
         &render_option_bytes(&cache.config.worktree),
     );
     line(&mut out, "bare", bool_text(cache.config.bare));
+    for (key, command) in &cache.config.filters {
+        line(
+            &mut out,
+            "filter",
+            &format!("{}={}", escape(key), escape(command)),
+        );
+    }
     line(&mut out, "home", &render_option_bytes(&cache.home));
     line(
         &mut out,
@@ -803,11 +943,12 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut userprofile = None;
     let mut files = Vec::new();
     let mut candidates = Vec::new();
+    let mut filters = BTreeMap::new();
 
     for text_line in body.split('\n') {
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "1")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "2")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "autocrlf" => set_once(&mut autocrlf, parse_cache_autocrlf(value)?)?,
@@ -831,6 +972,10 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             "userprofile" => set_once(&mut userprofile, parse_option_bytes(value)?)?,
             "file" => files.push(parse_file_key(value)?),
             "candidate" => candidates.push(parse_candidate(value)?),
+            "filter" => {
+                let (filter_key, filter_cmd) = parse_filter_entry(value)?;
+                filters.insert(filter_key, filter_cmd);
+            }
             _ => return None,
         }
     }
@@ -860,6 +1005,7 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             sparse_checkout: sparse_checkout?,
             worktree: worktree?,
             bare: bare?,
+            filters,
         },
     })
 }
@@ -993,6 +1139,17 @@ fn parse_candidate(value: &str) -> Option<CandidateFile> {
     })
 }
 
+/// Parses `<escaped filter key>=<escaped filter command>`.
+fn parse_filter_entry(value: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (raw_key, raw_cmd) = value.split_once('=')?;
+    let key = unescape(raw_key.as_bytes())?;
+    let cmd = unescape(raw_cmd.as_bytes())?;
+    if !is_filter_command_key(&key) || cmd.is_empty() {
+        return None;
+    }
+    Some((key, cmd))
+}
+
 /// Decodes the exact escaping produced by `display::escape`.
 fn unescape(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(bytes.len());
@@ -1031,5 +1188,4 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 #[cfg(test)]
-#[path = "config_tests.rs"]
 mod tests;

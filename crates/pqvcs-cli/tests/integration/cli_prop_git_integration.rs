@@ -1,7 +1,6 @@
 //! Git bridge property-based integration tests for `pqvcs-cli`.
 
 #[allow(dead_code)]
-#[path = "../common/mod.rs"]
 mod common;
 use common::git as git_common;
 mod prop_git_agent;
@@ -18,5 +17,4 @@ mod prop_git_undo;
 mod prop_git_verify;
 mod prop_git_wc;
 #[allow(dead_code)]
-#[path = "../reference/mod.rs"]
 mod reference;

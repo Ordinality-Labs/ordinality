@@ -24,7 +24,7 @@ use proptest::prelude::*;
 
 use crate::common::git::{git_stdin, ok, GitProbe};
 use crate::common::{self, checked, OrdHarness, Rng};
-use crate::git_common::{git, init_git};
+use crate::git_common::{git, init_git, RepoTemplate};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -126,7 +126,7 @@ impl History {
         let link_blob = String::from_utf8(link_blob.trim_ascii_end().to_vec()).unwrap();
         let module = head_hex(ord);
         for (mode, id, path) in [
-            ("100644", blob.as_str(), format!("docs/sor~1/data-{n}")),
+            ("100644", blob.as_str(), format!("docs/ord~1/data-{n}")),
             ("120000", link_blob.as_str(), format!("link-{n}")),
             ("160000", module.as_str(), format!("sub-{n}")),
         ] {
@@ -563,7 +563,7 @@ fn branch_for_ref(name: &[u8]) -> Option<Vec<u8>> {
     if let Some(branch) = name.strip_prefix(b"refs/heads/") {
         return (!branch.is_empty()).then(|| branch.to_vec());
     }
-    let parked = name.strip_prefix(b"refs/sor/parked/")?;
+    let parked = name.strip_prefix(b"refs/ord/parked/")?;
     let slash = parked.iter().rposition(|b| *b == b'/')?;
     let branch = parked.get(..slash)?;
     let number = parked.get(slash + 1..)?;
@@ -849,7 +849,7 @@ fn validate_import(
             .collect();
         prop_assert_eq!(&change.parents, &parents);
 
-        let takes_working = parsed.sor_change.is_none()
+        let takes_working = parsed.ord_change.is_none()
             && before.wc_first_git.is_some()
             && parsed.parents.first() == before.wc_first_git.as_ref()
             && !working_taken;
@@ -857,7 +857,7 @@ fn validate_import(
             working_taken = true;
         }
         let expected_change = parsed
-            .sor_change
+            .ord_change
             .or_else(|| takes_working.then_some(before.working.id));
         if let Some(expected) = expected_change {
             prop_assert_eq!(change.id, expected);
@@ -889,12 +889,9 @@ fn run_ord(probe: &GitProbe, ord: &OrdHarness, args: &[&str]) {
     ok(probe.command(ord, args));
 }
 
-fn run_case(seed: u64, keys: &OrdHarness) -> Result<(), TestCaseError> {
-    let ord = OrdHarness::sharing_keys("git-import-prop", keys);
-    init_git(&ord, "false");
-    git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+fn run_case(seed: u64, template: &RepoTemplate) -> Result<(), TestCaseError> {
+    let ord = template.instantiate("git-import-prop");
     let probe = GitProbe::new(&ord);
-    run_ord(&probe, &ord, &["init"]);
 
     write_worktree(&ord, "base.txt", format!("base {seed:016x}\n").as_bytes());
     git_ok(&ord, &["add", "--", "base.txt"]);
@@ -973,12 +970,15 @@ fn import_then_export_changes_nothing_in_git_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let keys = OrdHarness::key_holder("git-import-keys");
+    let template = RepoTemplate::new("git-import-template", |ord| {
+        init_git(ord, "false");
+        ok(crate::common::git::ord_command(ord, &["init"]));
+    });
     common::run_property_shard(
         count,
         IMPORT_SHARD_SEEDS[shard],
         || any::<u64>().no_shrink(),
-        |&seed| run_case(seed, &keys),
+        |&seed| run_case(seed, &template),
     )
     .unwrap_or_else(|failure| panic!("{failure}"));
 }

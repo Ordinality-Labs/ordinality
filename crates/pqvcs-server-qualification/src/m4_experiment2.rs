@@ -440,13 +440,13 @@ pub enum RepositoryArea {
     WorkingTree,
     /// `.git` metadata or working-copy control files.
     GitMetadata,
-    /// `.sor/oplog`, the local operation log.
+    /// `.ord/oplog`, the local operation log.
     OrdOperationLog,
-    /// `.sor/objects`, the immutable object store.
+    /// `.ord/objects`, the immutable object store.
     OrdObjects,
-    /// `.sor/remote` or `.sor/remotes` per-remote sidecar state.
+    /// `.ord/remote` or `.ord/remotes` per-remote sidecar state.
     OrdRemoteSidecar,
-    /// Other private `.sor` state.
+    /// Other private `.ord` state.
     OrdPrivate,
 }
 
@@ -476,7 +476,7 @@ pub fn classify_repository_path(platform: ExperimentPlatform, path: &[u8]) -> Re
             }
             continue;
         }
-        if component == b".sor" {
+        if component == b".ord" {
             in_sor = true;
         } else if component == b".git" {
             in_git = true;
@@ -1280,7 +1280,7 @@ mod tests {
             path_observations: vec![PathObservation {
                 actor: PathActor::IdeGitCommand,
                 access: PathAccess::Metadata,
-                path: b".sor".to_vec(),
+                path: b".ord".to_vec(),
             }],
             local_operations: vec![LocalOperationObservation {
                 lane: LocalOperationLane::GitBridge,
@@ -1314,21 +1314,21 @@ mod tests {
     #[test]
     fn windows_sor_case_and_separator_are_private_but_linux_is_exact() {
         assert_eq!(
-            classify_repository_path(ExperimentPlatform::Windows, br"dir\.SOR\oplog"),
+            classify_repository_path(ExperimentPlatform::Windows, br"dir\.ORD\oplog"),
             RepositoryArea::OrdOperationLog
         );
         assert_eq!(
-            classify_repository_path(ExperimentPlatform::Linux, br"dir\.SOR\oplog"),
+            classify_repository_path(ExperimentPlatform::Linux, br"dir\.ORD\oplog"),
             RepositoryArea::WorkingTree
         );
         assert_eq!(
-            classify_repository_path(ExperimentPlatform::Linux, b"dir/.sor/objects/x"),
+            classify_repository_path(ExperimentPlatform::Linux, b"dir/.ord/objects/x"),
             RepositoryArea::OrdObjects
         );
         assert_eq!(
             classify_repository_path(
                 ExperimentPlatform::Windows,
-                b"dir/.sor/remotes/origin/cursor"
+                b"dir/.ord/remotes/origin/cursor"
             ),
             RepositoryArea::OrdRemoteSidecar
         );
@@ -1434,7 +1434,7 @@ mod tests {
         ide_write.path_observations.push(PathObservation {
             actor: PathActor::Ide,
             access: PathAccess::Write,
-            path: br"subdir\.SOR\objects\x".to_vec(),
+            path: br"subdir\.ORD\objects\x".to_vec(),
         });
         assert_eq!(
             check_experiment2_row(&ide_write),

@@ -6,7 +6,6 @@
 //! parser inputs, malformed ref/config/attribute/export-marker files, corrupt
 //! bridge objects, corrupt loose objects and full importer runs.
 
-use std::env;
 use std::fs;
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -36,7 +35,7 @@ use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture;
 use crate::common::{checked_args, OrdHarness, Rng};
-use crate::git_common::{git, git_executable, init_git, isolate_git};
+use crate::git_common::{git, git_executable, init_git, isolate_git, test_git_shim};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -277,10 +276,7 @@ fn check_process(seed: u64, target: &'static str, input: &[u8], output: &Output)
 }
 
 fn fake_git() -> PathBuf {
-    env::var_os("NEXTEST_BIN_EXE_fake_git")
-        .or_else(|| env::var_os("CARGO_BIN_EXE_fake_git"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_fake_git")))
+    test_git_shim("fake_git")
 }
 
 struct Template {
@@ -288,31 +284,9 @@ struct Template {
     commit_hex: String,
 }
 
-fn copy_any(from: &Path, to: &Path) {
-    if from.is_dir() {
-        fixture::copy_dir(from, to);
-    } else {
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::copy(from, to).unwrap();
-    }
-}
-
 fn instantiate(template: &Template, seed: u64) -> OrdHarness {
-    let ord = OrdHarness::new(&format!("git-no-panic-case-{seed}"));
-    fixture::copy_dir(&template.ord.work().join(".sor"), &ord.work().join(".sor"));
-    fixture::copy_dir(&template.ord.work().join(".git"), &ord.work().join(".git"));
-    fixture::copy_dir(&template.ord.key_dir(), &ord.key_dir());
-    fixture::copy_dir(&template.ord.sign_key_dir(), &ord.sign_key_dir());
-    for entry in fs::read_dir(template.ord.work()).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        if name == ".sor" || name == ".git" {
-            continue;
-        }
-        copy_any(&entry.path(), &ord.work().join(name));
-    }
+    let ord = OrdHarness::sharing_keys(&format!("git-no-panic-case-{seed}"), &template.ord);
+    fixture::copy_dir_linking_objects(&template.ord.work(), &ord.work());
     ord
 }
 
@@ -332,7 +306,7 @@ fn write_loose_ref(ord: &OrdHarness, hex: &str) {
 
 fn sync_objects(root: &Path) -> Vec<(ObjectId, Vec<u8>, Vec<ObjectId>)> {
     let repo = Repo::open(root, LockMode::Read).unwrap();
-    let prefix = OpLogFile::scan_read_only_prefix(root.join(".sor/oplog")).unwrap();
+    let prefix = OpLogFile::scan_read_only_prefix(root.join(".ord/oplog")).unwrap();
     let mut out = Vec::new();
     for stored in prefix.records() {
         let op = stored
@@ -506,6 +480,7 @@ fn test_git_config() -> GitConfig {
         sparse_checkout: false,
         worktree: None,
         bare: false,
+        filters: std::collections::BTreeMap::new(),
     }
 }
 
@@ -539,9 +514,9 @@ fn target_attributes(seed: u64, template: &Template) {
 fn target_export_pending(seed: u64, template: &Template) {
     let ord = instantiate(template, seed);
     let input = input_for(seed, &valid_export_marker());
-    write_file(&ord.work().join(".sor/git/export-pending"), &input);
+    write_file(&ord.work().join(".ord/git/export-pending"), &input);
     let output = ord_output(&ord, &["status"]);
-    check_process(seed, ".sor/git/export-pending", &input, &output);
+    check_process(seed, ".ord/git/export-pending", &input, &output);
 }
 
 fn git_write_object(ord: &OrdHarness, kind: &str, body: &[u8]) -> String {
@@ -561,6 +536,11 @@ fn write_raw_loose_object(ord: &OrdHarness, hex: &str, bytes: &[u8]) {
         .join(".git/objects")
         .join(&hex[..2])
         .join(&hex[2..]);
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("unlink loose object {path:?}: {error}"),
+    }
     write_file(&path, bytes);
 }
 

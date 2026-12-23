@@ -135,6 +135,7 @@ fn test_config(sparse_checkout: bool) -> GitConfig {
         sparse_checkout,
         worktree: None,
         bare: false,
+        filters: std::collections::BTreeMap::new(),
     }
 }
 
@@ -1060,7 +1061,7 @@ fn capture_reuses_the_last_index_cache_and_git_add_invalidates_it() {
         "clean capture spawned write-tree: {starts}"
     );
 
-    let state = scratch.work.join(".sor/git/last-index-state");
+    let state = scratch.work.join(".ord/git/last-index-state");
     let text = fs::read_to_string(&state).unwrap();
     let tree_line = text
         .lines()
@@ -1183,6 +1184,210 @@ fn reset_drops_sparse_paths_removed_from_target_tree() {
     )
     .unwrap();
     assert_eq!(resumed, ResetOutcome::Updated);
+}
+
+#[test]
+fn mark_skip_worktree_noop_does_not_rewrite_state_file() {
+    let Some(scratch) = init_scratch("mark-noop-mtime") else {
+        return;
+    };
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    commit_file(&scratch, "a.txt", "a\n");
+    let repo = Repo::init(&scratch.work, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let state = state_path(&repo);
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    fs::write(&state, b"").unwrap();
+    let past = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&state)
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+    let before = fs::metadata(&state).unwrap().modified().unwrap();
+
+    let outcome = mark_with(&git, &repo, &[], &[], &FAST).unwrap();
+    assert_eq!(outcome, MarkOutcome::Applied);
+    let after = fs::metadata(&state).unwrap().modified().unwrap();
+    assert_eq!(
+        before, after,
+        "no-op mark_skip_worktree must not rewrite .ord/git/skip-worktree"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn reset_refreshes_dirc_v2_v3_in_process_and_reports_dirty_edits() {
+    let Some(scratch) = init_scratch("reset-targeted-refresh") else {
+        return;
+    };
+    commit_file(&scratch, "a.txt", "one\n");
+    commit_file(&scratch, "b.txt", "two\n");
+    let first_head = head_id(&scratch);
+    commit_file(&scratch, "a.txt", "three\n");
+    let second_head = head_id(&scratch);
+    // Point index back to first_head while working tree holds second_head's content.
+    let reset = run_git(
+        &scratch,
+        &["read-tree", "--reset", &hex::encode(first_head.bytes())],
+    );
+    assert!(reset.status.success(), "{reset:?}");
+
+    let log_path = scratch.root.join("index-spawns.log");
+    let real_git_path = crate::git::binary::find_on_path().unwrap();
+    let wrapper = crate::git::binary::test_support::fake_git(
+        &scratch.root,
+        "git-index-log",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+            crate::git::binary::test_support::shell_quote(&log_path),
+            crate::git::binary::test_support::shell_quote(&real_git_path),
+        ),
+        "",
+    );
+    let mut env = EnvGuard::new();
+    env.set("ORD_GIT", &wrapper);
+    let git = Git::find(&scratch.work).unwrap();
+    fs::write(&log_path, b"").unwrap();
+
+    let expected = snapshot_index(&scratch.git_dir()).unwrap();
+    let outcome = reset_with(
+        &git,
+        &test_config(false),
+        &ResetTarget::Commit(second_head.clone()),
+        &expected,
+        ResetPlan::Fresh,
+        None,
+    )
+    .unwrap();
+    assert_eq!(outcome, ResetOutcome::Updated);
+
+    let spawns = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        !spawns.contains("update-index"),
+        "DIRC v2/v3 targeted refresh should skip git update-index -q --refresh: {spawns}"
+    );
+    let status = run_git(&scratch, &["status", "--porcelain"]);
+    assert!(status.status.success(), "{status:?}");
+    assert!(
+        status.stdout.is_empty(),
+        "expected clean working tree, got: {}",
+        String::from_utf8_lossy(&status.stdout)
+    );
+
+    // Dirtying a tracked file must never be marked stat-clean.
+    fs::write(scratch.work.join("a.txt"), "dirty\n").unwrap();
+    let reset = run_git(
+        &scratch,
+        &["read-tree", "--reset", &hex::encode(first_head.bytes())],
+    );
+    assert!(reset.status.success(), "{reset:?}");
+    let expected = snapshot_index(&scratch.git_dir()).unwrap();
+    let outcome = reset_with(
+        &git,
+        &test_config(false),
+        &ResetTarget::Commit(second_head),
+        &expected,
+        ResetPlan::Fresh,
+        None,
+    )
+    .unwrap();
+    assert_eq!(outcome, ResetOutcome::Updated);
+    let status = run_git(&scratch, &["status", "--porcelain"]);
+    assert!(status.status.success(), "{status:?}");
+    let text = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        text.contains(" M a.txt"),
+        "expected dirty a.txt, got: {text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn reset_falls_back_to_git_refresh_for_dirc_v4_and_filtered_repos() {
+    let Some(scratch) = init_scratch("reset-fallback-v4-filter") else {
+        return;
+    };
+    commit_file(&scratch, "a.txt", "one\n");
+    let first_head = head_id(&scratch);
+    commit_file(&scratch, "a.txt", "two\n");
+    let second_head = head_id(&scratch);
+
+    let log_path = scratch.root.join("fallback-spawns.log");
+    let real_git_path = crate::git::binary::find_on_path().unwrap();
+    let wrapper = crate::git::binary::test_support::fake_git(
+        &scratch.root,
+        "git-fallback-log",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+            crate::git::binary::test_support::shell_quote(&log_path),
+            crate::git::binary::test_support::shell_quote(&real_git_path),
+        ),
+        "",
+    );
+    let mut env = EnvGuard::new();
+    env.set("ORD_GIT", &wrapper);
+    let git = Git::find(&scratch.work).unwrap();
+
+    // Case 1: DIRC v4 index must fall back to git update-index -q --refresh.
+    let v4 = run_git(&scratch, &["update-index", "--index-version", "4"]);
+    assert!(v4.status.success(), "{v4:?}");
+    let reset = run_git(
+        &scratch,
+        &["read-tree", "--reset", &hex::encode(first_head.bytes())],
+    );
+    assert!(reset.status.success(), "{reset:?}");
+    fs::write(&log_path, b"").unwrap();
+    let expected = snapshot_index(&scratch.git_dir()).unwrap();
+    let outcome = reset_with(
+        &git,
+        &test_config(false),
+        &ResetTarget::Commit(second_head.clone()),
+        &expected,
+        ResetPlan::Fresh,
+        None,
+    )
+    .unwrap();
+    assert_eq!(outcome, ResetOutcome::Updated);
+    let spawns = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        spawns.contains("update-index -q --refresh"),
+        "DIRC v4 index must fall back to git update-index -q --refresh: {spawns}"
+    );
+    let status = run_git(&scratch, &["status", "--porcelain"]);
+    assert!(status.stdout.is_empty(), "{status:?}");
+
+    // Case 2: DIRC v2 index with .gitattributes must fall back to git update-index -q --refresh.
+    let v2 = run_git(&scratch, &["update-index", "--index-version", "2"]);
+    assert!(v2.status.success(), "{v2:?}");
+    commit_file(&scratch, ".gitattributes", "*.txt text\n");
+    let third_head = head_id(&scratch);
+    let reset = run_git(
+        &scratch,
+        &["read-tree", "--reset", &hex::encode(second_head.bytes())],
+    );
+    assert!(reset.status.success(), "{reset:?}");
+    fs::write(&log_path, b"").unwrap();
+    let expected = snapshot_index(&scratch.git_dir()).unwrap();
+    let outcome = reset_with(
+        &git,
+        &test_config(false),
+        &ResetTarget::Commit(third_head),
+        &expected,
+        ResetPlan::Fresh,
+        None,
+    )
+    .unwrap();
+    assert_eq!(outcome, ResetOutcome::Updated);
+    let spawns = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        spawns.contains("update-index -q --refresh"),
+        "filtered/.gitattributes repo must fall back to git update-index -q --refresh: {spawns}"
+    );
+    let status = run_git(&scratch, &["status", "--porcelain"]);
+    assert!(status.stdout.is_empty(), "{status:?}");
 }
 
 #[test]

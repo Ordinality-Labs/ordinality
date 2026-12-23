@@ -18,7 +18,9 @@ Read .entire/agent-guide.md for this repository's workflow, source inspection, a
 ## Checks & hooks
 
 - **Setup once per clone:** `scripts/install-hooks.sh` or `pwsh scripts/install-hooks.ps1` (`core.hooksPath=.githooks`).
+- **Signing action tests (local parity & CI composite smoke):** run `bash scripts/onramp-action-test.sh default` and `bash scripts/onramp-action-test.sh strict` locally on Linux (offline; also run by `scripts/check.sh --ci-static`) to test `actions/sign/run.sh` with a prebuilt `pqvcs-sign` binary and stand-in `gh`. In GitHub Actions, `.github/workflows/check.yml` (`linux_sign_action`) executes `uses: ./actions/sign` end-to-end (input validation, uncached `--release` build, signing, output wiring, and `pqvcs-sign verify`) whenever `actions/sign/*`, `crates/pqvcs-sign/*`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/check.yml`, or workflow/action files change.
 - **CI tier gating (enforced by `.github/workflows/check.yml` + `scripts/ci-scope.sh`):** `tests-only` and `crate-local` PRs skip heavy secondary/fault lanes; `high-risk-core`, `full-ci` label, `mergify/merge-queue/*`, and `main` run everything.
+- **Automation & CI script unit tests:** `python3 -m unittest discover -s scripts/automation` (covers CI scoping, cache-pruning dry-runs, required-check contracts, git hooks, and — when `pwsh` is installed — `scripts/check.ps1 -ActiveUnitsFile` invocation tests).
 - **Required checks contract:** `python3 -m unittest scripts/automation/test_required_checks.py` · live ruleset check/fix: `python3 scripts/automation/ruleset_sync.py --verify` / `--apply`.
 
 <!-- entire-stream:begin -->

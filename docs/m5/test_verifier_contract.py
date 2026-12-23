@@ -164,7 +164,7 @@ class VerifierContractTest(unittest.TestCase):
             },
         )
         self.assertNotIn("proofPath", result)
-        self.assertNotIn(b".sor/proofs", raw)
+        self.assertNotIn(b".ord/proofs", raw)
 
         second = self.verify(FIXTURES / "positive-agent-change.json")[2]
         self.assertEqual(raw, second, "verifier JSON output must be byte deterministic")

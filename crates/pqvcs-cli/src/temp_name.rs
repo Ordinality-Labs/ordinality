@@ -150,17 +150,17 @@ mod tests {
     #[test]
     fn create_temp_dir_retries_on_already_exists() {
         let dir = TestDir::new();
-        let colliding = dir.0.join(".sor-init-dup");
+        let colliding = dir.0.join(".ord-init-dup");
         fs::create_dir(&colliding).unwrap();
 
         let mut suffixes = ["dup", "fresh"].into_iter();
         let path = create_temp_dir_with(
             &dir.0,
             || suffixes.next().unwrap().to_owned(),
-            |s| format!(".sor-init-{s}"),
+            |s| format!(".ord-init-{s}"),
         )
         .unwrap();
-        assert_eq!(path, dir.0.join(".sor-init-fresh"));
+        assert_eq!(path, dir.0.join(".ord-init-fresh"));
         assert!(path.is_dir());
     }
 }

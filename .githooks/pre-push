@@ -1,13 +1,13 @@
 #!/usr/bin/env sh
 # Pre-push hook (T1 by default): runs privacy and hygiene checks on every
 # non-delete push over its pushed commit range, classifies pushed ref ranges
-# with scripts/ci-scope.sh, runs workflow action-pin and automation unit-test
-# checks when relevant paths change, and runs targeted worker checks
-# (scripts/check.sh --worker / pwsh scripts/check.ps1 -Worker with
+# with scripts/ci-scope.sh, runs workflow action-pin checks and path-targeted
+# automation unit tests when relevant paths change, and runs targeted worker
+# checks (scripts/check.sh --worker / pwsh scripts/check.ps1 -Worker with
 # PROPTEST_CASES=16) when Rust paths change. Set ORD_FULL_PREPUSH=1 to run
-# the full workspace validation suite matching CI. Fails open on detached
-# HEAD, ref-resolution errors, empty ranges, or branch creations with no
-# resolvable upstream base.
+# the full automation and workspace validation suite matching CI. Fails open
+# on detached HEAD, ref-resolution errors, empty ranges, or branch creations
+# with no resolvable upstream base.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -39,6 +39,10 @@ without_hook_git_environment() {
     "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
 }
 
+run_automation_tests_for_pushed_paths() {
+    printf '%s\n' "$pushed_changed_files" | without_hook_git_environment "$python_bin" scripts/automation/run_tests.py --paths-stdin
+}
+
 without_hook_git_environment_command() {
     python_bin="$1"
     shift
@@ -57,6 +61,7 @@ fail_open_all() {
     needs_deps=true
     needs_action_pins=true
     needs_automation=true
+    needs_m8_lab=true
 }
 
 classify_diff() {
@@ -69,15 +74,17 @@ classify_diff() {
     parsed_deps=""
     parsed_action_pins=""
     parsed_automation=""
+    parsed_m8_lab=""
     for line in $scope_out; do
         case "$line" in
             rust=true|rust=false) parsed_rust="${line#rust=}" ;;
             deps=true|deps=false) parsed_deps="${line#deps=}" ;;
             action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
             automation=true|automation=false) parsed_automation="${line#automation=}" ;;
+            m8_lab=true|m8_lab=false) parsed_m8_lab="${line#m8_lab=}" ;;
         esac
     done
-    if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ]; then
+    if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ]; then
         return 1
     fi
     if [ "$parsed_rust" = "true" ]; then
@@ -91,6 +98,9 @@ classify_diff() {
     fi
     if [ "$parsed_automation" = "true" ]; then
         needs_automation=true
+    fi
+    if [ "$parsed_m8_lab" = "true" ]; then
+        needs_m8_lab=true
     fi
     return 0
 }
@@ -125,6 +135,7 @@ needs_rust=false
 needs_deps=false
 needs_action_pins=false
 needs_automation=false
+needs_m8_lab=false
 
 if ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
     fail_open_all
@@ -213,8 +224,8 @@ if [ "$has_non_delete_push" = "true" ]; then
     run_privacy_guard
 fi
 
-if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ]; then
-    printf '==> [pre-push] no Rust, dependency, workflow, or automation files changed; skipping remaining checks\n'
+if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, automation, or M8 lab files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -225,16 +236,25 @@ if [ -z "${python_bin:-}" ]; then
     fi
 fi
 
-if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ]; then
+if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ] || [ "$needs_m8_lab" = "true" ]; then
     if [ "$needs_action_pins" = "true" ]; then
         step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
     fi
     if [ "$needs_automation" = "true" ]; then
         if [ -f scripts/automation/run_tests.py ]; then
-            step "automation unit tests" without_hook_git_environment "$python_bin" scripts/automation/run_tests.py
+            if [ "$privacy_fail_open" = "false" ] \
+                && [ "$rust_fail_open" = "false" ] \
+                && [ "${ORD_FULL_PREPUSH:-0}" != "1" ] \
+                && [ -n "$pushed_changed_files" ]; then
+                step "automation unit tests" run_automation_tests_for_pushed_paths
+            else
+                step "automation unit tests" without_hook_git_environment "$python_bin" scripts/automation/run_tests.py
+            fi
         else
             step "automation unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation
         fi
+    fi
+    if [ "$needs_m8_lab" = "true" ]; then
         step "M8 lab unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
     fi
 fi
