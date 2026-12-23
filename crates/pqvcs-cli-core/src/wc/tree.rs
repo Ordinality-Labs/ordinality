@@ -1,3 +1,5 @@
+//! Hierarchical tree building, flattening, diffing, and patching.
+
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
@@ -62,7 +64,8 @@ impl TreeBudget {
         )
     }
 
-    pub(crate) fn enter_raw<I>(
+    /// Accounts for raw entry name lengths at `depth` and `prefix_len`.
+    pub fn enter_raw<I>(
         &mut self,
         depth: usize,
         prefix_len: usize,
@@ -91,18 +94,15 @@ impl TreeBudget {
 /// Aggregated expanded-tree counts for one tree node, used for O(unique nodes)
 /// DAG budget validation before performing per-path I/O.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct TreeStats {
+pub struct TreeStats {
     entries: usize,
     path_bytes: usize,
     max_depth: usize,
 }
 
 impl TreeStats {
-    pub(crate) fn add_entry(
-        &mut self,
-        name_len: usize,
-        child: Option<Self>,
-    ) -> Result<(), CliError> {
+    /// Merges one entry (and optional child subtree stats) into this node's stats.
+    pub fn add_entry(&mut self, name_len: usize, child: Option<Self>) -> Result<(), CliError> {
         let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
         if let Some(child) = child {
             let child_depth = child
@@ -141,7 +141,8 @@ impl TreeStats {
         Ok(())
     }
 
-    pub(crate) fn check_at(self, depth: usize, prefix_len: usize) -> Result<(), CliError> {
+    /// Validates these stats when mounted at `depth` and `prefix_len`.
+    pub fn check_at(self, depth: usize, prefix_len: usize) -> Result<(), CliError> {
         let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
         if depth.saturating_add(self.max_depth) >= MAX_DEPTH {
             return Err(exceeded("working-copy tree depth limit").into());
@@ -162,7 +163,7 @@ impl TreeStats {
 /// Validates that the expanded Ordinality tree rooted at `root_id` fits within
 /// [`TreeBudget`] in O(unique trees) using post-order DAG memoization, caching
 /// decoded [`Tree`] objects in `cache` for subsequent traversals.
-pub(crate) fn validate_ord_tree_budget_cached(
+pub fn validate_ord_tree_budget_cached(
     cache: &mut TreeCache<'_>,
     root_id: &ObjectId,
     prefix: &[u8],
@@ -407,8 +408,12 @@ pub struct TreeDiffEntry {
     pub new: Option<Entry>,
 }
 
-pub(crate) enum EntryClass {
+/// Classification of one [`TreeEntry`] during traversal.
+#[derive(Debug)]
+pub enum EntryClass {
+    /// A directory entry whose target decoded as an expandable [`Tree`].
     ExpandedDir(Rc<Tree>),
+    /// A non-directory leaf or opaque directory entry.
     Leaf,
 }
 
@@ -433,9 +438,11 @@ fn has_path_under(paths: &BTreeSet<Vec<u8>>, prefix: &[u8]) -> bool {
 }
 
 /// Result of inspecting a target object via [`TreeCache::inspect_object`].
-#[derive(Clone)]
-pub(crate) enum CachedObject {
+#[derive(Debug, Clone)]
+pub enum CachedObject {
+    /// Target decoded as a [`Tree`].
     Tree(Rc<Tree>),
+    /// Target was another object kind (or unknown).
     Other(Option<ObjectKind>),
 }
 
@@ -574,11 +581,11 @@ impl<V> BoundedLruMap<V> {
 
 /// Default total decoded-blob byte budget retained by [`TreeCache`] for
 /// planning-to-staging handoff (32 MiB).
-pub(crate) const DEFAULT_BLOB_CACHE_BUDGET: usize = 32 * 1024 * 1024;
+pub const DEFAULT_BLOB_CACHE_BUDGET: usize = 32 * 1024 * 1024;
 
 /// Default maximum decoded size of a single [`Blob`] retained by [`TreeCache`]
 /// (1 MiB, matching the small-file chunking threshold).
-pub(crate) const DEFAULT_MAX_CACHED_BLOB_BYTES: usize = 1024 * 1024;
+pub const DEFAULT_MAX_CACHED_BLOB_BYTES: usize = 1024 * 1024;
 
 /// Caches decoded [`Tree`] objects across structural diffs and path lookups so
 /// untouched subtrees are skipped in O(1) and shared ancestors are decoded once,
@@ -593,7 +600,6 @@ pub struct TreeCache<'a> {
     blob_bytes: usize,
     blob_budget: usize,
     max_blob_bytes: usize,
-    #[cfg(test)]
     peak_blob_bytes: usize,
 }
 
@@ -602,6 +608,7 @@ impl std::fmt::Debug for TreeCache<'_> {
         f.debug_struct("TreeCache")
             .field("cached_trees", &self.trees.len())
             .field("cached_kinds", &self.kinds.len())
+            .field("cached_blobs", &self.blobs.len())
             .finish()
     }
 }
@@ -631,7 +638,8 @@ impl<'a> TreeCache<'a> {
         }
     }
 
-    pub(crate) fn with_blob_budget(
+    /// Creates an empty cache backed by `store` with explicit decoded-blob budgets.
+    pub fn with_blob_budget(
         store: &'a dyn ObjectStore,
         blob_budget: usize,
         max_blob_bytes: usize,
@@ -644,19 +652,18 @@ impl<'a> TreeCache<'a> {
             blob_bytes: 0,
             blob_budget,
             max_blob_bytes,
-            #[cfg(test)]
             peak_blob_bytes: 0,
         }
     }
 
     /// Returns a cloned handle to a cached decoded [`Blob`] payload, if present.
-    pub(crate) fn get_blob(&self, id: &ObjectId) -> Option<Rc<[u8]>> {
+    pub fn get_blob(&self, id: &ObjectId) -> Option<Rc<[u8]>> {
         self.blobs.get(id).cloned()
     }
 
     /// Removes and returns a cached decoded [`Blob`] payload, freeing its
     /// accounted bytes from the handoff budget.
-    pub(crate) fn take_blob(&mut self, id: &ObjectId) -> Option<Rc<[u8]>> {
+    pub fn take_blob(&mut self, id: &ObjectId) -> Option<Rc<[u8]>> {
         let bytes = self.blobs.remove(id)?;
         self.blob_bytes = self.blob_bytes.saturating_sub(bytes.len());
         Some(bytes)
@@ -664,7 +671,7 @@ impl<'a> TreeCache<'a> {
 
     /// Drops any cached [`Blob`] entries for which `keep` returns `false`,
     /// releasing their accounted bytes immediately.
-    pub(crate) fn retain_blobs(&mut self, mut keep: impl FnMut(&ObjectId) -> bool) {
+    pub fn retain_blobs(&mut self, mut keep: impl FnMut(&ObjectId) -> bool) {
         let mut kept_bytes = 0usize;
         self.blobs.retain(|id, bytes| {
             if keep(id) {
@@ -678,14 +685,12 @@ impl<'a> TreeCache<'a> {
     }
 
     /// Current total decoded [`Blob`] bytes retained in the handoff cache.
-    #[cfg(test)]
-    pub(crate) fn blob_bytes(&self) -> usize {
+    pub fn blob_bytes(&self) -> usize {
         self.blob_bytes
     }
 
     /// Peak total decoded [`Blob`] bytes observed in the handoff cache.
-    #[cfg(test)]
-    pub(crate) fn peak_blob_bytes(&self) -> usize {
+    pub fn peak_blob_bytes(&self) -> usize {
         self.peak_blob_bytes
     }
 
@@ -732,7 +737,7 @@ impl<'a> TreeCache<'a> {
 
     /// Reads and validates an object once, returning either a cached [`Tree`]
     /// or its [`ObjectKind`] (`None` for an unknown record tag).
-    pub(crate) fn inspect_object(&mut self, id: &ObjectId) -> Result<CachedObject, CliError> {
+    pub fn inspect_object(&mut self, id: &ObjectId) -> Result<CachedObject, CliError> {
         if let Some(Some(tree)) = self.trees.get(id) {
             return Ok(CachedObject::Tree(Rc::clone(tree)));
         }
@@ -765,10 +770,7 @@ impl<'a> TreeCache<'a> {
                         && self.blob_bytes.saturating_add(len) <= self.blob_budget
                     {
                         self.blob_bytes = self.blob_bytes.saturating_add(len);
-                        #[cfg(test)]
-                        {
-                            self.peak_blob_bytes = self.peak_blob_bytes.max(self.blob_bytes);
-                        }
+                        self.peak_blob_bytes = self.peak_blob_bytes.max(self.blob_bytes);
                         self.blobs.insert(id.clone(), Rc::from(blob.content));
                     }
                 }
@@ -779,7 +781,8 @@ impl<'a> TreeCache<'a> {
         Ok(CachedObject::Other(kind))
     }
 
-    pub(crate) fn classify_entry(&mut self, entry: &TreeEntry) -> Result<EntryClass, CliError> {
+    /// Classifies `entry` under [`EmptyDirs::Keep`] semantics.
+    pub fn classify_entry(&mut self, entry: &TreeEntry) -> Result<EntryClass, CliError> {
         self.classify_entry_with(entry, EmptyDirs::Keep)
     }
 
@@ -817,34 +820,11 @@ impl<'a> TreeCache<'a> {
         new_root: &ObjectId,
         empty_dirs: EmptyDirs,
     ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
-        self.diff_trees_optional_old_with(Some(old_root), new_root, empty_dirs)
-    }
-
-    /// Structurally diffs an optional old root tree (treating `None` as an
-    /// empty tree without writing to the store) against `new_root` under
-    /// [`EmptyDirs::Keep`] semantics.
-    pub fn diff_trees_optional_old(
-        &mut self,
-        old_root: Option<&ObjectId>,
-        new_root: &ObjectId,
-    ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
-        self.diff_trees_optional_old_with(old_root, new_root, EmptyDirs::Keep)
-    }
-
-    fn diff_trees_optional_old_with(
-        &mut self,
-        old_root: Option<&ObjectId>,
-        new_root: &ObjectId,
-        empty_dirs: EmptyDirs,
-    ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
-        let Some(old_id) = old_root else {
-            return self.diff_from_empty_with(new_root, empty_dirs);
-        };
         let mut out = BTreeMap::new();
-        if old_id == new_root {
+        if old_root == new_root {
             return Ok(out);
         }
-        let old = self.load(old_id)?;
+        let old = self.load(old_root)?;
         let new = self.load(new_root)?;
         let budget = TreeBudget::default();
         self.diff_trees_at(
@@ -1194,7 +1174,7 @@ impl<'a> TreeCache<'a> {
     }
 
     /// The flattened entry at `path` under the requested [`EmptyDirs`] semantics.
-    pub(crate) fn flat_entry_at_with(
+    pub fn flat_entry_at_with(
         &mut self,
         root: &ObjectId,
         path: &[u8],
@@ -1274,7 +1254,7 @@ impl<'a> TreeCache<'a> {
 
     /// True when `root` has an entry with `entry.kind == kind` at `path` or any
     /// ancestor of `path`.
-    pub(crate) fn has_entry_kind_at_or_above(
+    pub fn has_entry_kind_at_or_above(
         &mut self,
         root: &ObjectId,
         path: &[u8],
@@ -1458,7 +1438,7 @@ impl<'a> TreeCache<'a> {
     /// (`Some(entry)`), and deleted (`None`) leaf paths, writing only affected
     /// ancestor [`Tree`] objects to `write_store` and enforcing [`TreeBudget`]
     /// inline via expanded DAG [`TreeStats`] aggregation.
-    pub(crate) fn patch_tree(
+    pub fn patch_tree(
         &mut self,
         write_store: &dyn ObjectStore,
         old_root: &ObjectId,
@@ -1734,7 +1714,7 @@ impl<'a> TreeCache<'a> {
     /// True when `flatten(root, empty_dirs)` contains at least one entry
     /// strictly below `path/` that is neither in `excluded_prefixes` nor below
     /// any path in `excluded_prefixes`.
-    pub(crate) fn has_descendant_not_under(
+    pub fn has_descendant_not_under(
         &mut self,
         root: &ObjectId,
         path: &[u8],
@@ -1761,7 +1741,7 @@ impl<'a> TreeCache<'a> {
     /// True when `root` has any directory matching `parts` under `folding`
     /// that contains at least one flattened leaf not at or below any prefix in
     /// `excluded_prefixes`.
-    pub(crate) fn has_folded_descendant_not_under(
+    pub fn has_folded_descendant_not_under(
         &mut self,
         root: &ObjectId,
         parts: &[&[u8]],
@@ -1882,7 +1862,7 @@ impl<'a> TreeCache<'a> {
 
     /// Collects all flattened leaves at or below `path` in `root` under
     /// `empty_dirs` semantics into `out`.
-    pub(crate) fn collect_leaves_at_or_below(
+    pub fn collect_leaves_at_or_below(
         &mut self,
         root: &ObjectId,
         path: &[u8],
@@ -1919,7 +1899,7 @@ impl<'a> TreeCache<'a> {
 
     /// Collects all directories in `root` that contain at least one flattened
     /// leaf under `empty_dirs` not at or below `excluded_prefixes`.
-    pub(crate) fn collect_dirs_not_under(
+    pub fn collect_dirs_not_under(
         &mut self,
         root: &ObjectId,
         empty_dirs: EmptyDirs,
@@ -1996,7 +1976,7 @@ impl<'a> TreeCache<'a> {
     /// Like [`Self::splice`], writing newly created [`Tree`] objects into
     /// `write_store` (for example an [`pqvcs_kernel::store::FsStoreBatch`])
     /// while continuing to read existing ancestor trees through the cache.
-    pub(crate) fn splice_into(
+    pub fn splice_into(
         &mut self,
         write_store: &dyn ObjectStore,
         base_root: &ObjectId,
@@ -2265,7 +2245,6 @@ fn path_at_or_below(prefixes: &BTreeSet<Vec<u8>>, path: &[u8]) -> bool {
 }
 
 /// `prefix/name`, or `name` at the root.
-/// Joins a tree path `prefix` and child `name` with `/`.
 pub fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
     let mut p = Vec::with_capacity(prefix.len().saturating_add(name.len()).saturating_add(1));
     if !prefix.is_empty() {

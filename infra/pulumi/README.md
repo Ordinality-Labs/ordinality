@@ -31,7 +31,11 @@ pulumi env init ordinality/dev
 pulumi env set ordinality/dev --file esc/ordinality-dev.yaml
 ```
 
-Then run local syncs with dynamic secrets:
+Then assemble a compact draft `ordinality.stitch.snapshot.v1` payload locally with ESC variables available for your sync workflow:
 ```powershell
-pulumi env run ordinality/dev -- python scripts/stitch_loop_sync.py --update
+pulumi env run ordinality/dev -- python3 scripts/automation/stitch_snapshot.py build --compact --spannercg-json path/to/spannercg-status.json --output snapshot.json
 ```
+
+`infra/pulumi/esc/ordinality-dev.yaml` defines these ESC environment variables:
+- `SPANNERCG_PROJECT` (`ordinality-spannercg`), `SPANNERCG_INSTANCE` (`spannercg-free`), and `SPANNERCG_REPO_ID` (`danielrwhitaker/ordinality`): used by an external sync wrapper to query SpannerCG status and write the `--spannercg-json` input file (including `files`/`nodes`/`edges` and `references_resolved_pct`).
+- `STITCH_API_KEY`: used only by an external sync wrapper when uploading the generated `snapshot.json` to Stitch; `scripts/automation/stitch_snapshot.py` is offline-only and never reads, logs, or embeds credentials.

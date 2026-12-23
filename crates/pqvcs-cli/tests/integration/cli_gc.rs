@@ -5,14 +5,18 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli::commands::save::record_save_commit;
+use pqvcs_cli::keys::Signer;
+use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::wc::scan::snapshot_with;
 use pqvcs_kernel::chunk::CHUNK_THRESHOLD;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::OrdHarness;
+use crate::common::{self, OrdHarness};
 
 fn dir_usage(root: &Path) -> (u64, u64) {
     let mut bytes = 0u64;
@@ -62,10 +66,26 @@ fn assert_ok(out: &std::process::Output, label: &str) {
     );
 }
 
+fn save_in_process(repo: &Repo, idx: &mut OpIndex, signer: &Signer, message: &str) {
+    snapshot_with(repo, idx, signer, &[]).unwrap();
+    let view = common::current_view(repo, idx);
+    let current = common::load_change(repo, &view.working_copy);
+    record_save_commit(
+        repo,
+        idx,
+        signer,
+        &view,
+        &view.working_copy,
+        &current,
+        message.as_bytes(),
+    )
+    .unwrap();
+}
+
 #[test]
 fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
     let sor = OrdHarness::new("gc-baseline-21-saves");
-    assert_ok(&sor.run(["init"]), "init");
+    common::init_repo(&sor);
 
     // Create a ~400 KiB working tree across 20 source-like files (~20 KiB each).
     let src_dir = sor.work().join("src");
@@ -79,21 +99,23 @@ fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
         }
         fs::write(src_dir.join(format!("mod_{i:02}.rs")), content).unwrap();
     }
-    assert_ok(&sor.run(["save", "-m", "initial 400k tree"]), "save 0");
 
-    // Perform 20 more saves modifying files.
-    for save_idx in 1..=20 {
-        let target = src_dir.join(format!("mod_{:02}.rs", save_idx % 20));
-        let mut text = fs::read_to_string(&target).unwrap();
-        text.push_str(&format!(
-            "// edit in save {save_idx}: deterministic source update\n"
-        ));
-        fs::write(&target, text).unwrap();
-        assert_ok(
-            &sor.run(["save", "-m", &format!("save {save_idx}")]),
-            "incremental save",
-        );
-    }
+    // Build the 21-save baseline in-process under a single write lock, then drop
+    // OpIndex and Repo before invoking CLI subprocesses.
+    common::with_write_repo(&sor, |repo, idx, signer| {
+        save_in_process(repo, idx, signer, "initial 400k tree");
+
+        // Perform 20 more saves modifying files.
+        for save_idx in 1..=20 {
+            let target = src_dir.join(format!("mod_{:02}.rs", save_idx % 20));
+            let mut text = fs::read_to_string(&target).unwrap();
+            text.push_str(&format!(
+                "// edit in save {save_idx}: deterministic source update\n"
+            ));
+            fs::write(&target, text).unwrap();
+            save_in_process(repo, idx, signer, &format!("save {save_idx}"));
+        }
+    });
 
     assert_ok(&sor.run(["verify"]), "verify before gc");
     assert_ok(&sor.run(["log"]), "log before gc");
@@ -141,7 +163,7 @@ fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
 #[test]
 fn gc_handles_files_below_and_above_chunk_threshold() {
     let sor = OrdHarness::new("gc-chunk-threshold");
-    assert_ok(&sor.run(["init"]), "init");
+    assert_ok(&sor.run(["init", "--no-git"]), "init");
     // Allow untracked files larger than 1 MiB to be snapshotted.
     assert_ok(
         &sor.run(["config", "set", "max_new_file_size", "0"]),
@@ -178,7 +200,7 @@ fn gc_handles_files_below_and_above_chunk_threshold() {
 #[test]
 fn gc_dry_run_uses_read_lock_and_modifies_zero_files() {
     let sor = OrdHarness::new("gc-dry-run");
-    assert_ok(&sor.run(["init"]), "init");
+    assert_ok(&sor.run(["init", "--no-git"]), "init");
     fs::write(sor.work().join("a.txt"), b"hello dry run\n".repeat(128)).unwrap();
     assert_ok(&sor.run(["save", "-m", "initial"]), "save");
 
@@ -220,7 +242,7 @@ fn gc_dry_run_uses_read_lock_and_modifies_zero_files() {
 #[test]
 fn gc_cleans_stale_temps_unreachable_objects_and_aged_discarded_sidecars() {
     let sor = OrdHarness::new("gc-cleanup");
-    assert_ok(&sor.run(["init"]), "init");
+    assert_ok(&sor.run(["init", "--no-git"]), "init");
     fs::write(sor.work().join("keep.txt"), b"keep me\n".repeat(64)).unwrap();
     assert_ok(&sor.run(["save", "-m", "keep"]), "save");
 
@@ -271,8 +293,19 @@ fn gc_cleans_stale_temps_unreachable_objects_and_aged_discarded_sidecars() {
 #[test]
 fn status_on_clean_working_copy_does_not_rewrite_wc_state() {
     let sor = OrdHarness::new("status-clean-wc-state");
-    assert_ok(&sor.run(["init"]), "init");
-    fs::write(sor.work().join("hello.txt"), b"hello world\n").unwrap();
+    assert_ok(&sor.run(["init", "--no-git"]), "init");
+    let hello = sor.work().join("hello.txt");
+    fs::write(&hello, b"hello world\n").unwrap();
+    // Backdate past FAST_PATH_MARGIN_NS (2 s): `save` then writes a record that
+    // is already fresh, so a clean `status` has no freshness to gain and must
+    // not rewrite wc-state, however slow process spawns are (Windows).
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    fs::File::options()
+        .write(true)
+        .open(&hello)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
     assert_ok(&sor.run(["save", "-m", "initial"]), "save");
 
     let wc_state_path = sor.work().join(".ord/wc-state");

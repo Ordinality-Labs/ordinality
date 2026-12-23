@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 
 use clap::Args;
-use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::chunk::{open_file, read_file};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
@@ -27,7 +27,7 @@ use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
 use crate::git::{colocate, index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
 use crate::helpers::{load_view, write_warning};
-use crate::keys::{current_signer, ensure_key_store_outside_repo};
+use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
@@ -62,8 +62,7 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
     let key_store = KeyStore::device_default()?;
-    ensure_key_store_outside_repo(repo.root(), &key_store)?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let ops_before = idx.ops().len();
     let snapshot = super::prepare(&repo, &mut idx, &signer, &key_store, &[]);
     let snapshot_op = if idx.ops().len() == ops_before {
@@ -839,7 +838,6 @@ use summary::{
     PathChange, PathChangeKind,
 };
 
-#[path = "status_summary.rs"]
 mod summary;
 
 fn classify_path_change(
@@ -938,17 +936,26 @@ fn line_endings(
     if !file_kind(old.kind) || !file_kind(new.kind) {
         return Ok(LineEndings::No);
     }
-    let Ok(before) = read_file(repo.store(), &old.target) else {
+    let Ok(before) = open_file(repo.store(), &old.target) else {
         return Ok(LineEndings::No);
     };
-    let Ok(after) = read_file(repo.store(), &new.target) else {
+    let Ok(after) = open_file(repo.store(), &new.target) else {
         return Ok(LineEndings::No);
     };
-    if before == after || normalize_crlf(&before) != normalize_crlf(&after) {
+    if !crlf::lengths_compatible(before.total_length(), after.total_length()) {
+        return Ok(LineEndings::No);
+    }
+    if !crlf::readers_differ_only_in_crlf(before, after).unwrap_or(false) {
         return Ok(LineEndings::No);
     }
     if let Some(lazy) = git {
         if let Some((attrs, config)) = lazy.get(cache)? {
+            let (Ok(before), Ok(after)) = (
+                read_file(repo.store(), &old.target),
+                read_file(repo.store(), &new.target),
+            ) else {
+                return Ok(LineEndings::No);
+            };
             if clean_removes_difference(attrs, config, path, &before, &after) == Some(true) {
                 return Ok(LineEndings::GitIgnoresOnly);
             }
@@ -978,20 +985,6 @@ fn clean_removes_difference(
         return None;
     };
     Some(before_clean == after_clean)
-}
-
-fn normalize_crlf(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut input = bytes.iter().copied().peekable();
-    while let Some(byte) = input.next() {
-        if byte == b'\r' && input.peek() == Some(&b'\n') {
-            input.next();
-            out.push(b'\n');
-        } else {
-            out.push(byte);
-        }
-    }
-    out
 }
 
 fn rescue_items(
@@ -1042,6 +1035,7 @@ fn line(out: &mut String, text: &str) {
     out.push('\n');
 }
 
+mod crlf;
 mod status_json;
 mod status_render;
 #[cfg(test)]

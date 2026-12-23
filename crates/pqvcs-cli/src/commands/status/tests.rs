@@ -499,3 +499,211 @@ fn render_status_json_emits_minified_cli_v1_envelope() {
     assert!(rendered.contains("\"status\":\"active\""));
     assert!(rendered.contains("\"branch\":\"main\""));
 }
+
+fn reference_normalize_crlf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut input = bytes.iter().copied().peekable();
+    while let Some(byte) = input.next() {
+        if byte == b'\r' && input.peek() == Some(&b'\n') {
+            input.next();
+            out.push(b'\n');
+        } else {
+            out.push(byte);
+        }
+    }
+    out
+}
+
+fn reference_differs_only_in_crlf(before: &[u8], after: &[u8]) -> bool {
+    before != after && reference_normalize_crlf(before) == reference_normalize_crlf(after)
+}
+
+#[test]
+fn streaming_crlf_matches_reference_across_buffer_sizes_and_edge_cases() {
+    let cases: &[(&[u8], &[u8])] = &[
+        // Empty and single-byte cases
+        (b"", b""),
+        (b"", b"\n"),
+        (b"", b"\r"),
+        (b"", b"\r\n"),
+        (b"\n", b"\r\n"),
+        (b"\r\n", b"\n"),
+        // Identical files (must return false)
+        (b"hello\nworld\n", b"hello\nworld\n"),
+        (b"hello\r\nworld\r\n", b"hello\r\nworld\r\n"),
+        (b"a\rb\r\nc\r", b"a\rb\r\nc\r"),
+        // Split CRLF across buffer boundaries (1, 2, 3, 4, 7, 16 bytes)
+        (b"1234567\r\nabcdef", b"1234567\nabcdef"),
+        (b"1234567\nabcdef", b"1234567\r\nabcdef"),
+        (b"a\r\nb\r\nc\r\nd\r\n", b"a\nb\nc\nd\n"),
+        // Double CR before LF (\r\r\n normalizes to \r\n, NOT \n)
+        (b"\r\r\n", b"\r\n"),
+        (b"\r\n", b"\r\r\n"),
+        (b"\r\r\n", b"\n"),
+        (b"x\r\r\ny", b"x\r\ny"),
+        (b"x\r\r\ny", b"x\ny"),
+        // Lone CR and trailing CR
+        (b"a\rb", b"a\nb"),
+        (b"a\rb", b"a\r\nb"),
+        (b"a\r", b"a\n"),
+        (b"a\r", b"a\r\n"),
+        (b"a\r\n\r", b"a\n\r"),
+        (b"a\n\r", b"a\r\n\r"),
+        // Mixed LF and CRLF of equal raw length
+        (b"a\nb\r\n", b"a\r\nb\n"),
+        (b"a\r\nb\nc\r\nd\n", b"a\nb\r\nc\nd\r\n"),
+        // Binary bytes including NUL
+        (b"\x00\x01\r\n\xff\x00", b"\x00\x01\n\xff\x00"),
+        (b"\x00\x01\r\n\xff\x00", b"\x00\x01\n\xfe\x00"),
+        (b"\x00\r\x00", b"\x00\n\x00"),
+        // Content mismatch after matching CRLF prefix
+        (b"line1\r\nline2\r\nfoo", b"line1\nline2\nbar"),
+        // Extra trailing bytes
+        (b"line1\r\n", b"line1\nextra"),
+        (b"line1\n", b"line1\r\nextra"),
+    ];
+
+    for &(before, after) in cases {
+        let expected = reference_differs_only_in_crlf(before, after);
+        if expected {
+            assert!(
+                crlf::lengths_compatible(before.len() as u64, after.len() as u64),
+                "lengths_compatible rejected valid CRLF-only pair: {before:?} vs {after:?}"
+            );
+        }
+        assert_eq!(
+            crlf::streams_differ_only_in_crlf::<_, _, 1>(before, after).unwrap(),
+            expected,
+            "buf=1 failed for {before:?} vs {after:?}"
+        );
+        assert_eq!(
+            crlf::streams_differ_only_in_crlf::<_, _, 2>(before, after).unwrap(),
+            expected,
+            "buf=2 failed for {before:?} vs {after:?}"
+        );
+        assert_eq!(
+            crlf::streams_differ_only_in_crlf::<_, _, 3>(before, after).unwrap(),
+            expected,
+            "buf=3 failed for {before:?} vs {after:?}"
+        );
+        assert_eq!(
+            crlf::streams_differ_only_in_crlf::<_, _, 4>(before, after).unwrap(),
+            expected,
+            "buf=4 failed for {before:?} vs {after:?}"
+        );
+        assert_eq!(
+            crlf::streams_differ_only_in_crlf::<_, _, 7>(before, after).unwrap(),
+            expected,
+            "buf=7 failed for {before:?} vs {after:?}"
+        );
+        assert_eq!(
+            crlf::streams_differ_only_in_crlf::<_, _, 16>(before, after).unwrap(),
+            expected,
+            "buf=16 failed for {before:?} vs {after:?}"
+        );
+        assert_eq!(
+            crlf::readers_differ_only_in_crlf(before, after).unwrap(),
+            expected,
+            "default buf failed for {before:?} vs {after:?}"
+        );
+    }
+}
+
+#[test]
+fn lengths_compatible_checks_div_ceil_bounds_without_overflow() {
+    assert!(crlf::lengths_compatible(0, 0));
+    assert!(!crlf::lengths_compatible(0, 1));
+    assert!(!crlf::lengths_compatible(1, 0));
+    assert!(crlf::lengths_compatible(1, 2));
+    assert!(crlf::lengths_compatible(2, 1));
+    assert!(!crlf::lengths_compatible(1, 3));
+    assert!(!crlf::lengths_compatible(3, 1));
+    assert!(crlf::lengths_compatible(u64::MAX, u64::MAX));
+    assert!(!crlf::lengths_compatible(u64::MAX, 0));
+}
+
+#[test]
+fn chunked_file_crlf_across_chunk_boundary_and_short_circuit() {
+    use pqvcs_kernel::chunk::{ChunkerParams, CHUNKER_ID, CHUNK_THRESHOLD};
+    use pqvcs_kernel::object::{Chunk, FileManifest};
+
+    let f = fixture();
+    let half = usize::try_from(CHUNK_THRESHOLD / 2).unwrap();
+
+    // Build two 2-chunk manifests where `\r\n` is split directly across the
+    // chunk 0 / chunk 1 boundary in `after`, while `before` has `\n`.
+    let mut before_c0 = vec![b'a'; half];
+    before_c0[half - 1] = b'\n';
+    let before_c1 = vec![b'b'; half];
+
+    let mut after_c0 = vec![b'a'; half];
+    after_c0[half - 1] = b'\r';
+    let mut after_c1 = vec![b'b'; half + 1];
+    after_c1[0] = b'\n';
+
+    let put_chunk = |bytes: Vec<u8>| -> (ObjectId, u64) {
+        let len = bytes.len() as u64;
+        let id = f
+            .repo
+            .store()
+            .put(&Chunk { content: bytes }.encode().unwrap())
+            .unwrap();
+        (id, len)
+    };
+    let put_manifest = |chunks: Vec<(ObjectId, u64)>| -> Entry {
+        let total_length = chunks.iter().map(|(_, len)| *len).sum();
+        let manifest = FileManifest {
+            chunker_id: CHUNKER_ID.to_owned(),
+            params: ChunkerParams::default(),
+            total_length,
+            chunks,
+        };
+        let target = f.repo.store().put(&manifest.encode().unwrap()).unwrap();
+        Entry {
+            kind: EntryKind::File,
+            target,
+        }
+    };
+
+    let before_entry = put_manifest(vec![put_chunk(before_c0.clone()), put_chunk(before_c1)]);
+    let after_entry = put_manifest(vec![put_chunk(after_c0), put_chunk(after_c1)]);
+
+    let path = b"chunked.txt".to_vec();
+    let mut parent = BTreeMap::new();
+    parent.insert(path.clone(), before_entry.clone());
+    let mut current = BTreeMap::new();
+    current.insert(path.clone(), after_entry);
+    let config = test_config(AutoCrlf::True);
+    let tree = f
+        .repo
+        .store()
+        .put(&Tree::empty().encode().unwrap())
+        .unwrap();
+    let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
+    let changes = changed_paths(&f.repo, &parent, &current, Some(&mut lazy)).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        changes[0].render(Style::plain()),
+        "  modified chunked.txt (line endings only (Git sees no change))"
+    );
+    assert!(lazy.loaded.is_some());
+
+    // Now verify short-circuiting on a chunked file with a content mismatch in
+    // chunk 0: chunk 1 is NOT stored in the object store, so reading it would
+    // fail, yet the comparator short-circuits in chunk 0 and never fetches it,
+    // nor does it load Git attributes.
+    let mut diff_c0 = before_c0;
+    diff_c0[0] = b'Z';
+    let missing_chunk_id = ObjectId::of_encoded(f.repo.config().hash, b"missing-chunk-1");
+    let diff_entry = put_manifest(vec![put_chunk(diff_c0), (missing_chunk_id, half as u64)]);
+    let mut diff_current = BTreeMap::new();
+    diff_current.insert(path, diff_entry);
+    let mut lazy = LazyStatusAttributes::new(&f.repo, &tree, &config);
+    let changes = changed_paths(&f.repo, &parent, &diff_current, Some(&mut lazy)).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].render(Style::plain()), "  modified chunked.txt");
+    assert!(
+        lazy.loaded.is_none(),
+        "short-circuited chunked mismatch must not load Git attributes"
+    );
+}

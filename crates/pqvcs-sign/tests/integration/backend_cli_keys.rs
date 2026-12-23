@@ -93,7 +93,7 @@ fn creates_a_laptop_key_once_and_keeps_using_it() {
     assert_eq!(key_id(&second), id);
     assert!(!stderr(&second).contains("Created"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
-    // Only the key file and its durability marker are left in the Key_Store.
+    // Only the key file and its durability confirmation marker are left in the Key_Store.
     let mut names: Vec<_> = std::fs::read_dir(default_store(&tool))
         .unwrap()
         .map(|e| e.unwrap().file_name())

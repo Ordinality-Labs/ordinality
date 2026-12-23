@@ -60,19 +60,18 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+pub use crate::bridge_context::BridgeContext;
 use crate::error::CliError;
 use crate::git::import::ImportSummary;
 use crate::git::mapping::{self, Mapping};
 use crate::git::sync::ExportSummary;
-use crate::keys::Signer;
+use crate::keys::SignerProvider;
 use crate::ops::OpIndex;
+pub(crate) use crate::ops::{open_index_read_only, open_index_write};
 use crate::repo::Repo;
 use crate::term::Presentation;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
-
-pub use crate::bridge_context::BridgeContext;
-pub(crate) use crate::ops::{open_index_read_only, open_index_write};
 
 /// Explicit directory context for running an `ord` command without mutating the
 /// process working directory (`std::env::set_current_dir`).
@@ -249,7 +248,7 @@ enum ExportResumePolicy {
 pub fn prepare_before_snapshot(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
 ) -> Result<BridgeContext, CliError> {
     prepare_before_snapshot_with_policy(repo, idx, signer, key_store, ExportResumePolicy::Strict)
@@ -259,7 +258,7 @@ pub fn prepare_before_snapshot(
 fn prepare_before_snapshot_with_policy(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
     resume_policy: ExportResumePolicy,
 ) -> Result<(ImportSummary, BridgeContext), CliError> {
@@ -313,7 +312,7 @@ fn prepare_before_snapshot_with_policy(
 pub fn prepare(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
     include: &[Vec<u8>],
 ) -> Result<(SnapshotReport, BridgeContext), CliError> {
@@ -329,7 +328,7 @@ pub fn prepare(
 pub(crate) fn prepare_for_recovery(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
     include: &[Vec<u8>],
 ) -> Result<(SnapshotReport, BridgeContext), CliError> {
@@ -349,7 +348,7 @@ pub(crate) fn prepare_for_recovery(
 pub(crate) fn prepare_sync(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     key_store: &KeyStore,
 ) -> Result<(SnapshotReport, ImportSummary, BridgeContext), CliError> {
     let (import_summary, mut ctx) = prepare_before_snapshot_with_policy(
@@ -440,7 +439,11 @@ fn export_needed(
 /// Completes a successful writing command while its repository lock is held:
 /// export to colocated Git when the View, skip-worktree marks, or exportable
 /// revision set requires it. Read-only commands never call this hook.
-pub fn finish(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+pub fn finish(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
     finish_with_context(repo, idx, signer, None)
 }
 
@@ -449,7 +452,7 @@ pub fn finish(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), Cli
 pub(crate) fn finish_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     mut ctx: Option<&mut BridgeContext>,
 ) -> Result<(), CliError> {
     if !has_colocated_git(repo) {
@@ -478,7 +481,7 @@ pub(crate) fn finish_with_context(
 pub fn finish_sync(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
 ) -> Result<ExportSummary, CliError> {
     finish_sync_with_context(repo, idx, signer, None)
 }
@@ -487,7 +490,7 @@ pub fn finish_sync(
 pub(crate) fn finish_sync_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     mut ctx: Option<&mut BridgeContext>,
 ) -> Result<ExportSummary, CliError> {
     if !has_colocated_git(repo) {

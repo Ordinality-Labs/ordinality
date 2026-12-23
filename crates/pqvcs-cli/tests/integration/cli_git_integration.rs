@@ -8,6 +8,7 @@ mod cli_git_verify;
 mod cli_integrate;
 mod cli_provenance;
 mod cli_rehearse;
+mod cli_rehearse_pairs;
 mod cli_resolve;
 mod cli_submodule;
 mod cli_tag;

@@ -1,9 +1,6 @@
 //! Shared zero-panic unified-diff and diffstat engine for `ord diff`,
-//! `ord show`, `ord log -p/--stat`, and `ord status`.
-//!
-//! Reuses [`super::file_diff::match_lines`], [`super::file_search::is_binary_content`],
-//! and [`crate::wc::tree::TreeCache::diff_trees_optional_old`] with no external
-//! diff dependencies.
+//! `ord show`, `ord log -p/--stat`, and `ord status`. Reuses
+//! `file_diff::match_lines`, `file_search::is_binary_content`, and `TreeCache`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -25,7 +22,7 @@ use crate::json::Json;
 use crate::repo::Repo;
 use crate::wc::conflict;
 use crate::wc::state::Entry;
-use crate::wc::tree::{TreeCache, TreeDiffEntry};
+use crate::wc::tree::{EmptyDirs, TreeCache, TreeDiffEntry};
 
 /// Default number of unchanged context lines around each unified diff hunk.
 pub(crate) const DEFAULT_CONTEXT: usize = 3;
@@ -230,7 +227,10 @@ pub(crate) fn diff_trees_with_cache(
     filters: &[Vec<u8>],
     context: usize,
 ) -> Result<DiffReport, CliError> {
-    let raw = cache.diff_trees_optional_old(old_tree, new_tree)?;
+    let raw = match old_tree {
+        Some(old_id) => cache.diff_trees(old_id, new_tree)?,
+        None => cache.diff_from_empty_with(new_tree, EmptyDirs::Keep)?,
+    };
     let mut files = Vec::new();
     let mut total_insertions = 0usize;
     let mut total_deletions = 0usize;
