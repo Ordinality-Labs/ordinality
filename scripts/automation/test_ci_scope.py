@@ -1349,7 +1349,14 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/automation/repair_worker.py"], ["test_repair_worker"]),
             (["scripts/automation/installed_tool.py"], ["test_repair_worker"]),
             (["scripts/automation/resolve_registry.py"], ["test_resolve_registry"]),
+            (["scripts/automation/stitch_snapshot.py"], ["test_stitch_snapshot"]),
             (["scripts/automation/test_diff_pe_summary.py"], ["test_diff_pe_summary"]),
+            (["scripts/sccache-probe.sh"], ["test_ci_runner"]),
+            (["actions/setup-rust-toolchain/action.yml"], ["test_ci_scope"]),
+            (["AGENTS.md"], ["test_stitch_snapshot"]),
+            (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
+            (["Cargo.toml"], ["test_ci_scope", "test_stitch_snapshot"]),
+            (["README.md", "AGENTS.md"], ["test_stitch_snapshot"]),
             (
                 ["README.md", ".github/workflows/privacy-guard.yml"],
                 ["test_required_checks", "test_workflow_concurrency"],
@@ -1375,6 +1382,111 @@ class CiScopeTest(unittest.TestCase):
                 self.assertEqual(
                     run_tests.select_modules_for_paths(paths, discovered),
                     discovered,
+                )
+
+    def test_automation_runner_maps_all_ci_scope_automation_patterns_and_scripts(self) -> None:
+        automation_dir = ROOT / "scripts" / "automation"
+        if str(automation_dir) not in sys.path:
+            sys.path.insert(0, str(automation_dir))
+        import run_tests  # noqa: E402
+
+        discovered = run_tests.discover_test_modules(automation_dir)
+        discovered_set = set(discovered)
+        prefix_map = dict(run_tests.PREFIX_PATH_MODULES)
+
+        ci_scope_text = SCRIPT.read_text(encoding="utf-8")
+        case_blocks = re.findall(
+            r'case "\$path" in\s*\n(.*?)^\s*esac',
+            ci_scope_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        automation_patterns: list[str] = []
+        for block in case_blocks:
+            if not re.search(r"(?m)^\s*automation=true\s*$", block):
+                continue
+            for match in re.finditer(
+                r"^\s*([^\n#]+?)\)\s*\n(.*?)(?=^\s*;;)",
+                block,
+                flags=re.MULTILINE | re.DOTALL,
+            ):
+                pattern_group, body = match.group(1), match.group(2)
+                if not re.search(r"(?m)^\s*automation=true\s*$", body):
+                    continue
+                for raw_pattern in pattern_group.split("|"):
+                    pattern = raw_pattern.strip()
+                    if pattern:
+                        automation_patterns.append(pattern)
+
+        self.assertTrue(
+            automation_patterns,
+            "expected to extract automation=true case patterns from scripts/ci-scope.sh",
+        )
+
+        for pattern in automation_patterns:
+            if pattern == "scripts/automation/*":
+                continue
+            with self.subTest(ci_scope_pattern=pattern):
+                if pattern.endswith("/*") and not any(
+                    ch in pattern[:-2] for ch in "*?["
+                ):
+                    prefix = pattern[:-1]
+                    self.assertIn(
+                        prefix,
+                        prefix_map,
+                        f"{pattern} sets automation=true in scripts/ci-scope.sh but {prefix!r} "
+                        "is missing from PREFIX_PATH_MODULES in scripts/automation/run_tests.py",
+                    )
+                    mapped = sorted(prefix_map[prefix])
+                    self.assertTrue(mapped)
+                    self.assertTrue(set(mapped).issubset(discovered_set))
+                    self.assertEqual(
+                        run_tests.select_modules_for_paths([f"{prefix}sample.txt"], discovered),
+                        mapped,
+                    )
+                elif not any(ch in pattern for ch in "*?["):
+                    self.assertIn(
+                        pattern,
+                        run_tests.EXACT_PATH_MODULES,
+                        f"{pattern} sets automation=true in scripts/ci-scope.sh but is missing "
+                        "from EXACT_PATH_MODULES in scripts/automation/run_tests.py",
+                    )
+                    mapped = sorted(run_tests.EXACT_PATH_MODULES[pattern])
+                    self.assertTrue(mapped)
+                    self.assertTrue(set(mapped).issubset(discovered_set))
+                    self.assertEqual(
+                        run_tests.select_modules_for_paths([pattern], discovered),
+                        mapped,
+                    )
+                else:
+                    self.fail(
+                        f"Unsupported wildcard automation pattern {pattern!r} in scripts/ci-scope.sh; "
+                        "update scripts/automation/run_tests.py and this parity test."
+                    )
+
+        non_test_scripts = sorted(
+            path.relative_to(ROOT).as_posix()
+            for path in automation_dir.rglob("*.py")
+            if "__pycache__" not in path.parts
+            and not path.name.startswith("test_")
+            and path.name != "run_tests.py"
+        )
+        self.assertTrue(
+            non_test_scripts,
+            "expected at least one non-test Python script under scripts/automation/",
+        )
+        for rel_path in non_test_scripts:
+            with self.subTest(automation_script=rel_path):
+                self.assertIn(
+                    rel_path,
+                    run_tests.EXACT_PATH_MODULES,
+                    f"{rel_path} is missing from EXACT_PATH_MODULES in scripts/automation/run_tests.py",
+                )
+                mapped = sorted(run_tests.EXACT_PATH_MODULES[rel_path])
+                self.assertTrue(mapped)
+                self.assertTrue(set(mapped).issubset(discovered_set))
+                self.assertEqual(
+                    run_tests.select_modules_for_paths([rel_path], discovered),
+                    mapped,
                 )
 
     def test_automation_runner_parallel_execution_and_failure_exit(self) -> None:
