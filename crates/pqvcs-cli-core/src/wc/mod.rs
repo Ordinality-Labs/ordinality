@@ -9,6 +9,7 @@ pub mod myers;
 pub mod portable;
 pub mod state;
 pub mod tree;
+mod tree_empty_diff;
 
 /// Builds a hierarchical [`Tree`](pqvcs_kernel::history::Tree) from a flat
 /// path map.

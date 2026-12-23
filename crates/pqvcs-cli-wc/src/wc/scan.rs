@@ -35,7 +35,7 @@ use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
 
 mod helpers;
 use helpers::{list_dir, nested_repository};
-pub use helpers::{SnapshotReport, Warning};
+pub use helpers::{RevisionScan, SnapshotReport, Warning};
 
 /// Reads the working copy and records a snapshot Operation if it changed
 /// (design.md, "CLI: snapshot"). Returns the Op_ID, or `None` when nothing
@@ -164,43 +164,6 @@ pub fn record_scan_returning_state(
         state.save(repo)?;
     }
     Ok((report, state))
-}
-
-/// What [`scan_revision`] found, before any Operation is recorded.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RevisionScan {
-    /// When the Working_Copy's Tree differs: the new View and the new
-    /// Revision it names, both already stored and flushed.
-    pub changed: Option<(View, ObjectId)>,
-    /// The new WC_State, not yet saved. Save it only after the Operation
-    /// naming the Revision is appended: until then it describes files the
-    /// Operation_Log doesn't hold, and Checkout would replace them unrescued.
-    pub state: WcState,
-    /// Whether [`record_scan`] must save `state` to disk: true when the working
-    /// copy changed, `wc-state` did not yet exist on disk, `records` differ, or
-    /// any record newly satisfies [`WcState::is_fresh`] under the new
-    /// `written_ms`.
-    pub(crate) save_state: bool,
-    /// Warnings and too-large files; `op` is `None`.
-    pub report: SnapshotReport,
-}
-
-#[cfg(any(test, debug_assertions))]
-impl RevisionScan {
-    /// Constructs a synthetic [`RevisionScan`] for tests without widening
-    /// `save_state` visibility in production builds.
-    pub fn synthetic(
-        changed: Option<(View, ObjectId)>,
-        state: WcState,
-        report: SnapshotReport,
-    ) -> Self {
-        Self {
-            changed,
-            state,
-            save_state: true,
-            report,
-        }
-    }
 }
 
 /// Steps 1 to 6 of [`snapshot_with`] without recording an Operation or

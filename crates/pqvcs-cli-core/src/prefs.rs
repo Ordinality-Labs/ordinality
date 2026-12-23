@@ -70,6 +70,8 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "restore",
     "undo",
     "log",
+    "evolog",
+    "op",
     "who",
     "verify",
     "config",

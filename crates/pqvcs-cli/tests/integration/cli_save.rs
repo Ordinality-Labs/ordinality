@@ -511,3 +511,34 @@ fn save_tty_launches_editor_releases_lock_and_picks_up_concurrent_edits() {
     assert!(config_path_exists(&ord, "a.txt"));
     assert!(config_path_exists(&ord, "b.txt"));
 }
+
+#[test]
+fn undo_after_save_restores_snapshot_view_with_edits_intact_and_verifies() {
+    let ord = OrdHarness::shared("save-then-undo");
+    init_repo(&ord);
+    write(&ord, "a.txt", b"v1\n");
+    ok(ord.run(["save", "-m", "first"]));
+
+    write(&ord, "a.txt", b"v2\n");
+    write(&ord, "b.txt", b"added\n");
+    ok(ord.run(["save", "-m", "second"]));
+    assert_eq!(
+        op_types(&ord),
+        [
+            op_type::INIT,
+            op_type::SNAPSHOT,
+            op_type::SAVE,
+            op_type::SNAPSHOT,
+            op_type::SAVE,
+        ]
+    );
+
+    // First undo reverts op_type::SAVE back to the op_type::SNAPSHOT view,
+    // leaving working-copy edits intact on disk.
+    ok(ord.run(["undo"]));
+    assert_eq!(fs::read(ord.work().join("a.txt")).unwrap(), b"v2\n");
+    assert_eq!(fs::read(ord.work().join("b.txt")).unwrap(), b"added\n");
+
+    // Repository passes full verification.
+    ok(ord.run(["verify"]));
+}

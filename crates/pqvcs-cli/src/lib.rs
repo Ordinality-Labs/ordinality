@@ -26,6 +26,7 @@ pub mod commands;
 #[cfg(feature = "hosted-client")]
 pub mod hosted_transport;
 pub mod json;
+pub(crate) mod op_resolve;
 pub mod proof;
 pub mod protected_compose;
 pub(crate) mod rehearse;

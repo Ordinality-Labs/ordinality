@@ -119,3 +119,27 @@ pub(crate) fn scan_revision_with_store_at(
         rules,
     )
 }
+
+/// [`scan_revision`] over a caller-supplied object store, reusing cached
+/// [`BridgeContext`] state. Objects written while scanning remain the caller's
+/// responsibility; no batch is finished here.
+pub(crate) fn scan_revision_with_store_and_context(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+    mut ctx: Option<&mut BridgeContext>,
+) -> Result<RevisionScan, CliError> {
+    let cached_wc_state = ctx.as_deref_mut().and_then(BridgeContext::take_wc_state);
+    let rules = git_wc_rules(repo, ctx)?;
+    scan_revision_with_store_and_rules(
+        repo,
+        idx,
+        include,
+        &[],
+        scan_store,
+        None,
+        rules,
+        cached_wc_state,
+    )
+}

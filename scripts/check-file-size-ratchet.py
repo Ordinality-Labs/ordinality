@@ -62,23 +62,66 @@ def count_lines(path: Path) -> int:
     return len(path.read_bytes().splitlines())
 
 
-def iter_production_files(root: Path) -> list[tuple[str, Path]]:
-    """Walk default scan roots and return sorted (posix_rel_path, abs_path) pairs."""
+def iter_production_files(
+    root: Path,
+    paths: list[str] | None = None,
+) -> list[tuple[str, Path]]:
+    """Walk default scan roots (or explicit paths) and return sorted (posix_rel_path, abs_path) pairs."""
+    resolved_root = root.resolve()
     found: list[tuple[str, Path]] = []
-    for top in SCAN_ROOTS:
-        base = root / top
-        if not base.is_dir():
-            continue
-        for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
-            dir_path = Path(dirpath)
-            for name in sorted(filenames):
-                if not (name.endswith(".rs") or name.endswith(".py")):
+    seen: set[str] = set()
+
+    if paths:
+        for raw in paths:
+            candidate = Path(raw)
+            if not candidate.is_absolute():
+                candidate = resolved_root / candidate
+            if not candidate.exists():
+                raise FileNotFoundError(f"path not found: {raw}")
+
+            if candidate.is_file():
+                if not (candidate.name.endswith(".rs") or candidate.name.endswith(".py")):
                     continue
-                full = dir_path / name
-                rel = full.relative_to(root).as_posix()
-                if is_production_source(rel):
-                    found.append((rel, full))
+                resolved = candidate.resolve()
+                try:
+                    rel = resolved.relative_to(resolved_root).as_posix()
+                except ValueError:
+                    continue
+                if rel not in seen and is_production_source(rel):
+                    seen.add(rel)
+                    found.append((rel, resolved))
+            elif candidate.is_dir():
+                for dirpath, dirnames, filenames in os.walk(candidate):
+                    dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+                    dir_path = Path(dirpath)
+                    for name in sorted(filenames):
+                        if not (name.endswith(".rs") or name.endswith(".py")):
+                            continue
+                        full = (dir_path / name).resolve()
+                        try:
+                            rel = full.relative_to(resolved_root).as_posix()
+                        except ValueError:
+                            continue
+                        if rel not in seen and is_production_source(rel):
+                            seen.add(rel)
+                            found.append((rel, full))
+    else:
+        for top in SCAN_ROOTS:
+            base = resolved_root / top
+            if not base.is_dir():
+                continue
+            for dirpath, dirnames, filenames in os.walk(base):
+                dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+                dir_path = Path(dirpath)
+                for name in sorted(filenames):
+                    if not (name.endswith(".rs") or name.endswith(".py")):
+                        continue
+                    full = dir_path / name
+                    rel = full.relative_to(resolved_root).as_posix()
+                    if rel not in seen and is_production_source(rel):
+                        seen.add(rel)
+                        found.append((rel, full))
+
     found.sort(key=lambda item: item[0])
     return found
 
@@ -126,15 +169,16 @@ def check_ratchet(
     root: Path,
     baseline_path: Path,
     max_lines_override: int | None = None,
+    paths: list[str] | None = None,
 ) -> tuple[int, list[str], int]:
-    """Check all production files against the ratchet baseline.
+    """Check production files (full workspace or explicit paths) against the ratchet baseline.
 
     Returns (checked_count, violations, allowlisted_active_count).
     """
     baseline_max, allowlist = load_baseline(baseline_path)
     max_lines = max_lines_override if max_lines_override is not None else baseline_max
 
-    files = iter_production_files(root)
+    files = iter_production_files(root, paths=paths)
     violations: list[str] = []
     allowlisted_active = 0
 
@@ -184,6 +228,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Regenerate the baseline JSON from current production files over --max-lines.",
     )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        metavar="path",
+        help="Optional files or directories to check (check mode only; defaults to full workspace).",
+    )
     return parser.parse_args(argv)
 
 
@@ -197,6 +247,12 @@ def main(argv: list[str]) -> int:
     )
 
     if args.write_baseline:
+        if args.paths:
+            print(
+                "ERROR: --write-baseline cannot be combined with explicit path arguments.",
+                file=sys.stderr,
+            )
+            return 2
         max_lines = args.max_lines if args.max_lines is not None else DEFAULT_MAX_LINES
         return write_baseline(root, baseline_path, max_lines)
 
@@ -208,7 +264,12 @@ def main(argv: list[str]) -> int:
         return 1
 
     try:
-        checked, violations, allowlisted = check_ratchet(root, baseline_path, args.max_lines)
+        checked, violations, allowlisted = check_ratchet(
+            root,
+            baseline_path,
+            args.max_lines,
+            paths=args.paths or None,
+        )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"ERROR: failed to run file-size ratchet: {exc}", file=sys.stderr)
         return 1

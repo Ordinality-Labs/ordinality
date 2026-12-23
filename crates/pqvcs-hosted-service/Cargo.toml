@@ -73,9 +73,5 @@ test = false
 bench = false
 
 [[test]]
-name = "hosted_integration"
-path = "tests/integration/hosted_integration.rs"
-
-[[test]]
-name = "m8_functional_acceptance"
-path = "tests/m8_functional_acceptance.rs"
+name = "integration"
+path = "tests/integration/main.rs"
