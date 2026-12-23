@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::git::refs::GitState;
+use crate::keys::Signer;
 use crate::wc::state::WcState;
 
 #[test]

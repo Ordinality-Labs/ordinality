@@ -2,7 +2,7 @@
 //! [`pqvcs_cli_git::git_wc_rules`].
 
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::keys::Signer;
+use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_git::{git_wc_rules, BridgeContext};
@@ -20,7 +20,7 @@ pub use pqvcs_cli_wc::wc::scan::{
 pub fn snapshot(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
 ) -> Result<Option<ObjectId>, CliError> {
     let report = snapshot_with(repo, idx, signer, &[])?;
     for w in &report.warnings {
@@ -35,7 +35,7 @@ pub fn snapshot(
 pub fn snapshot_with(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     include: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
     let rules = git_wc_rules(repo, None)?;
@@ -49,7 +49,7 @@ pub fn snapshot_with(
 pub(crate) fn snapshot_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     include: &[Vec<u8>],
     ctx: &mut BridgeContext,
 ) -> Result<SnapshotReport, CliError> {
@@ -67,7 +67,7 @@ pub(crate) fn snapshot_with_context(
 pub fn snapshot_preserving_conflicts(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     preserve_conflicts: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
     let rules = git_wc_rules(repo, None)?;

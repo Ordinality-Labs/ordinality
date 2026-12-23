@@ -60,7 +60,7 @@ use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 use crate::wc::tree::{build_tree, flatten};
 use crate::wc::tree::{join, CachedObject, EmptyDirs, TreeBudget, TreeCache, TreePatch};
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::keys::Signer;
+use pqvcs_cli_core::keys::{Signer, SignerProvider};
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
 
@@ -346,18 +346,22 @@ fn remove_marker(repo: &Repo) -> Result<(), CliError> {
 pub fn checkout(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     from: &ObjectId,
     to: &ObjectId,
 ) -> Result<CheckoutReport, CliError> {
     fault::hit(Point::Started)?;
     let marker = read_marker(repo)?;
-    run(repo, idx, signer, from, to, Mode::Normal, marker)
+    run(repo, idx, signer.resolve()?, from, to, Mode::Normal, marker)
 }
 
 /// Finishes or discards a Checkout that a crash interrupted (Requirement
 /// 9.8). With no marker, does nothing. See [`resume_report`].
-pub fn resume(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+pub fn resume(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
     resume_report(repo, idx, signer).map(|_| ())
 }
 
@@ -373,16 +377,13 @@ pub fn resume(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), Cli
 pub fn resume_report(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
 ) -> Result<Option<CheckoutReport>, CliError> {
     let Some(marker) = read_marker(repo)? else {
         return Ok(None);
     };
-    let recorded = match idx.current_view() {
-        Some(view) => {
-            let view = view.clone();
-            working_copy_tree(repo.store(), &view)? == marker.to
-        }
+    let recorded = match idx.current_view().cloned() {
+        Some(view) => working_copy_tree(repo.store(), &view)? == marker.to,
         None => false,
     };
     if !recorded {
@@ -391,13 +392,18 @@ pub fn resume_report(
     }
     let from = marker.from.clone();
     let to = marker.to.clone();
+    let signer = signer.resolve()?;
     run(repo, idx, signer, &from, &to, Mode::Resume, Some(marker)).map(Some)
 }
 
 /// Tries each Pending_Path once more, before the command's Snapshot
 /// (Requirement 9.6). A path whose disk content changed since it became
 /// pending is the user's edit and is left to the Snapshot.
-pub fn retry_pending(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+pub fn retry_pending(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
     retry_pending_report(repo, idx, signer).map(|_| ())
 }
 
@@ -405,7 +411,7 @@ pub fn retry_pending(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
 pub fn retry_pending_report(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
 ) -> Result<CheckoutReport, CliError> {
     retry_pending_with_state(repo, idx, signer).map(|(report, _)| report)
 }
@@ -416,7 +422,7 @@ pub fn retry_pending_report(
 pub fn retry_pending_with_state(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
 ) -> Result<(CheckoutReport, Option<WcState>), CliError> {
     let Some(old) = WcState::load_optional(repo)? else {
         return Ok((CheckoutReport::default(), None));
@@ -437,6 +443,7 @@ pub fn retry_pending_with_state(
     if pending_removals.is_empty() && pending_writes.is_empty() {
         return Ok((CheckoutReport::default(), Some(old)));
     }
+    let signer = signer.resolve()?;
     pending_removals.sort_by(|a, b| depth(&b.0).cmp(&depth(&a.0)).then_with(|| b.0.cmp(&a.0)));
     pending_writes.sort_by(|a, b| depth(&a.0).cmp(&depth(&b.0)).then_with(|| a.0.cmp(&b.0)));
 

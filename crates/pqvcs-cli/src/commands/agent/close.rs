@@ -15,7 +15,9 @@ use crate::commands::RunContext;
 use crate::error::CliError;
 use crate::helpers::corrupt;
 use crate::json::{self, Json};
-use crate::keys::{device_signer, existing_device_signer, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
+use crate::keys::{
+    device_signer, existing_device_signer, Signer, SignerProvider, AGENT_KEY_VAR, AGENT_RUN_VAR,
+};
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc;
@@ -55,7 +57,7 @@ pub fn close_dead_runs(
     repo: &Repo,
     idx: &mut OpIndex,
     key_store: &KeyStore,
-    current_signer: &Signer,
+    current_signer: &(impl SignerProvider + ?Sized),
 ) -> Result<(), CliError> {
     struct OpenRun {
         start: ObjectId,
@@ -93,6 +95,7 @@ pub fn close_dead_runs(
         return Ok(());
     }
 
+    let current_signer = current_signer.resolve()?;
     let existing_device;
     let device = match current_signer {
         Signer::Device(_) => current_signer,

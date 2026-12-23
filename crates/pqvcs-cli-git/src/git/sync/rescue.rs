@@ -20,7 +20,7 @@ use super::{
     RESCUE_DESCRIPTION,
 };
 use pqvcs_cli_core::display::escape;
-use pqvcs_cli_core::keys::Signer;
+use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::portable::is_hfs_repository_alias;
@@ -246,7 +246,7 @@ fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, Cli
 pub(super) fn record_rescue_operation(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     revision: &ObjectId,
 ) -> Result<(), CliError> {
     if idx.creator(revision).is_some() {
@@ -256,7 +256,7 @@ pub(super) fn record_rescue_operation(
     record(
         repo,
         idx,
-        signer,
+        signer.resolve()?,
         op_type::RESCUE,
         &view,
         std::slice::from_ref(revision),
@@ -268,7 +268,7 @@ pub(super) fn record_rescue_operation(
 pub(super) fn ensure_rescue(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     git: &Git,
     cfg: &GitConfig,
     staged_tree: &GitId,
