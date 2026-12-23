@@ -1730,7 +1730,7 @@ fn loose_lightweight_tags_flat_and_nested_use_fast_path() {
     let second_hex = hex::encode(second.bytes());
     let third_hex = hex::encode(third.bytes());
 
-    // Also write a stored-zlib commit via LooseWriter (as `ord` does on export).
+    // Also write a loose commit via LooseWriter (as `ord` does on export).
     let stored_body = format!(
         "tree {}\nauthor Test <test@example.invalid> 1700000000 +0000\ncommitter Test <test@example.invalid> 1700000000 +0000\n\nstored commit\n",
         output_text(&git_ok(&scratch, &["rev-parse", "HEAD^{tree}"]))
@@ -1745,6 +1745,7 @@ fn loose_lightweight_tags_flat_and_nested_use_fast_path() {
             stored_body.as_bytes(),
         )
         .unwrap();
+    writer.flush().unwrap();
     let stored_hex = hex::encode(stored.bytes());
 
     git_ok(&scratch, &["tag", "v1.0", &first_hex]);

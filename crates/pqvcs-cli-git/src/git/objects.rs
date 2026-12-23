@@ -1,11 +1,13 @@
 //! Git loose object writes, batch reads and object body formats.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use pqvcs_kernel::chunk::read_file;
@@ -16,20 +18,47 @@ use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::store::ObjectStore;
 
 use super::binary::{Batch, Git};
-use pqvcs_cli_core::repo::flush_dir;
+#[cfg(unix)]
+use pqvcs_cli_core::repo::flush_dir_raw;
 use pqvcs_cli_core::temp_name;
 use pqvcs_cli_core::CliError;
 
-/// A writer of loose Git objects for one object format.
+/// Maximum concurrent workers for per-file `sync_data` and per-directory
+/// `flush_dir_raw` barriers on non-Linux platforms and Linux `syncfs` fallback.
+const MAX_SYNC_WORKERS: usize = 8;
+
+/// Fast RFC 1950 zlib compression level (level 1: `BestSpeed`).
+const ZLIB_FAST_LEVEL: u8 = 1;
+
+#[derive(Debug)]
+struct StagedObject {
+    temp: PathBuf,
+    target: PathBuf,
+}
+
+#[derive(Debug, Default)]
+struct LooseWriterState {
+    staged: Vec<StagedObject>,
+    staged_ids: HashMap<GitId, (GitObjectType, PathBuf)>,
+    known_dirs: HashSet<PathBuf>,
+    touched_dirs: BTreeSet<PathBuf>,
+    created_parents: BTreeSet<PathBuf>,
+}
+
+/// A batched writer of loose Git objects for one object format.
+///
+/// New objects are compressed with fast zlib (level 1) into temporary files
+/// under `.git/objects/XX` without per-object `fsync`, deduplicated in memory,
+/// and published with a two-phase durability barrier in [`flush`](Self::flush)
+/// before refs or crash markers may reference them.
+///
+/// Dropping an unflushed writer removes any uncommitted temporary files.
+#[must_use = "call flush() to publish and make staged loose objects durable"]
 #[derive(Debug)]
 pub struct LooseWriter {
     objects_dir: PathBuf,
     format: ObjectFormat,
-    /// Object shard directories (and their parents when a shard is new) whose
-    /// entries this writer has published or relied on. They are flushed in
-    /// one batch by [`flush`](Self::flush), before refs or a crash marker may
-    /// depend on the objects.
-    pending_dirs: RefCell<BTreeSet<PathBuf>>,
+    state: RefCell<LooseWriterState>,
 }
 
 impl LooseWriter {
@@ -38,13 +67,20 @@ impl LooseWriter {
         Self {
             objects_dir,
             format,
-            pending_dirs: RefCell::new(BTreeSet::new()),
+            state: RefCell::new(LooseWriterState::default()),
         }
     }
 
-    /// Writes an object and returns its ID without replacing an existing object.
+    /// Stages an object and returns its ID without replacing an existing object.
+    ///
+    /// Call [`flush`](Self::flush) to make staged objects durable and visible
+    /// at their final `.git/objects/XX/<rest>` paths.
     pub fn write(&self, ty: GitObjectType, body: &[u8]) -> Result<GitId, CliError> {
         let id = git_object_id(self.format, ty, body);
+        if self.state.borrow().staged_ids.contains_key(&id) {
+            return Ok(id);
+        }
+
         let hex = hex::encode(id.bytes());
         let (shard, name) = hex
             .split_at_checked(2)
@@ -55,58 +91,415 @@ impl LooseWriter {
             .try_exists()
             .map_err(|source| io_error(&target, source))?
         {
-            // The bytes were made durable by whoever published this object;
-            // what this writer must still confirm before depending on it is
-            // the directory entry. That barrier is deferred to `flush`.
-            self.pending_dirs.borrow_mut().insert(dir);
+            // Prior publication already made this immutable object durable.
             return Ok(id);
         }
 
-        let objects_existed = self.objects_dir.is_dir();
-        let shard_existed = dir.is_dir();
-        fs::create_dir_all(&dir).map_err(|source| io_error(&dir, source))?;
-        if !objects_existed {
-            if let Some(parent) = self.objects_dir.parent() {
-                self.pending_dirs.borrow_mut().insert(parent.to_path_buf());
+        let mut state = self.state.borrow_mut();
+        if !state.known_dirs.contains(&dir) {
+            let existed = dir.try_exists().map_err(|source| io_error(&dir, source))?;
+            if !existed {
+                record_missing_parents(&dir, &mut state.created_parents)
+                    .map_err(|source| io_error(&dir, source))?;
+                fs::create_dir_all(&dir).map_err(|source| io_error(&dir, source))?;
             }
-            self.pending_dirs
-                .borrow_mut()
-                .insert(self.objects_dir.clone());
-        } else if !shard_existed {
-            self.pending_dirs
-                .borrow_mut()
-                .insert(self.objects_dir.clone());
+            state.known_dirs.insert(dir.clone());
         }
+
         let (temp, mut file) = create_temp(&dir)?;
         let header = format!("{} {}\0", ty.as_str(), body.len());
-        let written = write_stored_zlib(&mut file, header.as_bytes(), body)
-            .and_then(|()| file.sync_all())
-            .map_err(|source| io_error(&temp, source));
+        if let Err(source) = write_zlib_object(&mut file, header.as_bytes(), body) {
+            drop(file);
+            let _ = fs::remove_file(&temp);
+            return Err(io_error(&temp, source));
+        }
         drop(file);
 
-        let published = written.and_then(|()| match fs::hard_link(&temp, &target) {
-            Ok(()) => Ok(()),
-            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(source) => Err(io_error(&target, source)),
-        });
-        // Temporary-file cleanup is best effort: it does not change whether
-        // publication happened, and a stale temporary object is not armed.
-        let _ = fs::remove_file(&temp);
-        published?;
-        self.pending_dirs.borrow_mut().insert(dir);
+        state.touched_dirs.insert(dir);
+        state.staged_ids.insert(id.clone(), (ty, temp.clone()));
+        state.staged.push(StagedObject { temp, target });
         Ok(id)
     }
 
-    /// Flushes the directory entries of every object this writer published
-    /// or relied on since the last successful flush. On error the pending set
-    /// is retained, so a retry still performs the complete barrier.
-    pub fn flush(&self) -> Result<(), CliError> {
-        for dir in self.pending_dirs.borrow().iter() {
-            flush_dir(dir)?;
+    /// Returns `Ok(true)` if `id` is staged with type `expected`, `Ok(false)` if not staged,
+    /// or `Err(CliError::GitData)` if staged with a different object type.
+    pub(crate) fn staged_exists(
+        &self,
+        id: &GitId,
+        expected: GitObjectType,
+    ) -> Result<bool, CliError> {
+        match self.state.borrow().staged_ids.get(id).map(|(ty, _)| *ty) {
+            Some(kind) if kind == expected => Ok(true),
+            Some(_) => Err(CliError::GitData(
+                "unexpected Git object type during export",
+            )),
+            None => Ok(false),
         }
-        self.pending_dirs.borrow_mut().clear();
-        Ok(())
     }
+
+    /// Reads and decompresses a staged object if `id` is awaiting [`flush`](Self::flush).
+    pub(crate) fn read_staged(
+        &self,
+        id: &GitId,
+        expected: GitObjectType,
+    ) -> Result<Option<Vec<u8>>, CliError> {
+        let Some((ty, temp)) = self.state.borrow().staged_ids.get(id).cloned() else {
+            return Ok(None);
+        };
+        if ty != expected {
+            return Err(CliError::GitData(
+                "unexpected Git object type during export",
+            ));
+        }
+        let compressed = fs::read(&temp).map_err(|source| io_error(&temp, source))?;
+        let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&compressed)
+            .map_err(|_| CliError::GitData("corrupt staged loose Git object"))?;
+        let nul = raw
+            .iter()
+            .position(|&byte| byte == 0)
+            .ok_or(CliError::GitData(
+                "missing header in staged loose Git object",
+            ))?;
+        let body = raw
+            .get(nul.saturating_add(1)..)
+            .ok_or(CliError::GitData("truncated staged loose Git object"))?
+            .to_vec();
+        Ok(Some(body))
+    }
+
+    /// Publishes all staged objects and executes a two-phase durability barrier
+    /// so payloads and directory entries are durable before refs or crash
+    /// markers reference them.
+    pub fn flush(&self) -> Result<(), CliError> {
+        let (staged, touched_dirs, created_parents) = {
+            let mut state = self.state.borrow_mut();
+            let staged = std::mem::take(&mut state.staged);
+            state.staged_ids.clear();
+            let touched_dirs = std::mem::take(&mut state.touched_dirs);
+            let created_parents = std::mem::take(&mut state.created_parents);
+            (staged, touched_dirs, created_parents)
+        };
+
+        if staged.is_empty() && touched_dirs.is_empty() && created_parents.is_empty() {
+            return Ok(());
+        }
+
+        #[cfg(any(test, debug_assertions))]
+        for dir in touched_dirs.iter().chain(created_parents.iter()) {
+            pqvcs_cli_core::repo::dir_flush_log::record(dir);
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let objects_handle = match File::open(&self.objects_dir) {
+                Ok(handle) => handle,
+                Err(source) => {
+                    cleanup_staged(staged);
+                    return Err(io_error(&self.objects_dir, source));
+                }
+            };
+
+            // Phase 1: make all staged payloads durable before publishing.
+            match syncfs_dir(&objects_handle) {
+                Ok(()) => {
+                    // Phase 2: publish all staged files, then sync directory entries.
+                    publish_staged(staged)?;
+                    match syncfs_dir(&objects_handle) {
+                        Ok(()) => Ok(()),
+                        Err(err) if is_syncfs_unsupported(&err) => {
+                            flush_dirs_fallback(&touched_dirs, &created_parents)
+                        }
+                        Err(err) => Err(io_error(&self.objects_dir, err)),
+                    }
+                }
+                Err(err) if is_syncfs_unsupported(&err) => {
+                    if let Err(sync_err) = sync_files_parallel(&staged) {
+                        cleanup_staged(staged);
+                        return Err(sync_err);
+                    }
+                    publish_staged(staged)?;
+                    flush_dirs_fallback(&touched_dirs, &created_parents)
+                }
+                Err(err) => {
+                    cleanup_staged(staged);
+                    Err(io_error(&self.objects_dir, err))
+                }
+            }
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            if let Err(sync_err) = sync_files_parallel(&staged) {
+                cleanup_staged(staged);
+                return Err(sync_err);
+            }
+            publish_staged(staged)?;
+            flush_dirs_fallback(&touched_dirs, &created_parents)
+        }
+    }
+}
+
+impl Drop for LooseWriter {
+    fn drop(&mut self) {
+        let state = self.state.get_mut();
+        state.staged_ids.clear();
+        for item in state.staged.drain(..) {
+            let _ = fs::remove_file(&item.temp);
+        }
+    }
+}
+
+fn cleanup_staged(staged: impl IntoIterator<Item = StagedObject>) {
+    for item in staged {
+        let _ = fs::remove_file(&item.temp);
+    }
+}
+
+fn publish_staged(staged: Vec<StagedObject>) -> Result<(), CliError> {
+    let mut iter = staged.into_iter();
+    while let Some(item) = iter.next() {
+        let published = match fs::hard_link(&item.temp, &item.target) {
+            Ok(()) => Ok(()),
+            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(source) => Err(io_error(&item.target, source)),
+        };
+        // Temporary-file cleanup is best effort: it does not change whether
+        // publication happened, and a stale temporary object is not armed.
+        let _ = fs::remove_file(&item.temp);
+        if let Err(err) = published {
+            cleanup_staged(iter);
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+fn sync_staged_file(path: &Path) -> Result<(), CliError> {
+    #[cfg(unix)]
+    let res = File::open(path).and_then(|file| file.sync_data());
+    #[cfg(windows)]
+    let res = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.sync_data());
+    res.map_err(|source| io_error(path, source))
+}
+
+fn sync_files_parallel(staged: &[StagedObject]) -> Result<(), CliError> {
+    if staged.len() <= 1 {
+        for item in staged {
+            sync_staged_file(&item.temp)?;
+        }
+        return Ok(());
+    }
+    let workers = staged.len().min(MAX_SYNC_WORKERS);
+    let next = AtomicUsize::new(0);
+    let first_err: Mutex<Option<CliError>> = Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                if first_err
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some()
+                {
+                    break;
+                }
+                let idx = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = staged.get(idx) else {
+                    break;
+                };
+                if let Err(err) = sync_staged_file(&item.temp) {
+                    let mut guard = first_err
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if guard.is_none() {
+                        *guard = Some(err);
+                    }
+                    break;
+                }
+            });
+        }
+    });
+    if let Some(err) = first_err
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn flush_dirs_parallel(dirs: &[&Path]) -> Result<(), CliError> {
+    if dirs.len() <= 1 {
+        for &dir in dirs {
+            flush_dir_raw(dir)?;
+        }
+        return Ok(());
+    }
+    let workers = dirs.len().min(MAX_SYNC_WORKERS);
+    let next = AtomicUsize::new(0);
+    let first_err: Mutex<Option<CliError>> = Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                if first_err
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some()
+                {
+                    break;
+                }
+                let idx = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&dir) = dirs.get(idx) else {
+                    break;
+                };
+                if let Err(err) = flush_dir_raw(dir) {
+                    let mut guard = first_err
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if guard.is_none() {
+                        *guard = Some(err);
+                    }
+                    break;
+                }
+            });
+        }
+    });
+    if let Some(err) = first_err
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn flush_dirs_fallback(
+    touched_dirs: &BTreeSet<PathBuf>,
+    created_parents: &BTreeSet<PathBuf>,
+) -> Result<(), CliError> {
+    let touched: Vec<&Path> = touched_dirs.iter().map(PathBuf::as_path).collect();
+    flush_dirs_parallel(&touched)?;
+
+    // Flush lazily created parent directories deepest-first so each newly
+    // created subdirectory entry is durable in its parent after its own entries.
+    let mut parents: Vec<&Path> = created_parents.iter().map(PathBuf::as_path).collect();
+    parents.sort_by_key(|dir| std::cmp::Reverse(dir.components().count()));
+    let mut idx = 0;
+    while let Some(&first) = parents.get(idx) {
+        let depth = first.components().count();
+        let mut end = idx.saturating_add(1);
+        while parents
+            .get(end)
+            .is_some_and(|dir| dir.components().count() == depth)
+        {
+            end = end.saturating_add(1);
+        }
+        if let Some(level) = parents.get(idx..end) {
+            flush_dirs_parallel(level)?;
+        }
+        idx = end;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn flush_dirs_fallback(
+    _touched_dirs: &BTreeSet<PathBuf>,
+    _created_parents: &BTreeSet<PathBuf>,
+) -> Result<(), CliError> {
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn is_syncfs_unsupported(err: &io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(code)
+            if code == rustix::io::Errno::NOSYS.raw_os_error()
+                || code == rustix::io::Errno::PERM.raw_os_error()
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn syncfs_dir(dir: &File) -> io::Result<()> {
+    #[cfg(test)]
+    syncfs_hook::before_call()?;
+    rustix::fs::syncfs(dir).map_err(io::Error::from)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod syncfs_hook {
+    use std::cell::RefCell;
+    use std::io;
+
+    #[derive(Default)]
+    struct State {
+        calls: usize,
+        fail_on_call: Option<(usize, i32)>,
+    }
+
+    thread_local! {
+        static STATE: RefCell<State> = RefCell::new(State::default());
+    }
+
+    pub(super) fn reset() {
+        STATE.with(|s| *s.borrow_mut() = State::default());
+    }
+
+    pub(super) fn fail_on_call_with_errno(call_index: usize, errno: i32) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = 0;
+            state.fail_on_call = Some((call_index, errno));
+        });
+    }
+
+    pub(super) fn take_count() -> usize {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            let calls = state.calls;
+            state.calls = 0;
+            state.fail_on_call = None;
+            calls
+        })
+    }
+
+    pub(super) fn before_call() -> io::Result<()> {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            let current = state.calls;
+            state.calls = state.calls.saturating_add(1);
+            if let Some((target, errno)) = state.fail_on_call {
+                if target == current {
+                    state.fail_on_call = None;
+                    return Err(io::Error::from_raw_os_error(errno));
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Records every parent directory that will receive a new subdirectory entry
+/// when `dir` is created via [`fs::create_dir_all`], walking up to the first
+/// already-existing ancestor.
+fn record_missing_parents(dir: &Path, parents: &mut BTreeSet<PathBuf>) -> io::Result<()> {
+    let mut cur = dir;
+    while let Some(parent) = cur.parent() {
+        if parent.as_os_str().is_empty() {
+            break;
+        }
+        parents.insert(parent.to_path_buf());
+        if parent.try_exists()? {
+            break;
+        }
+        cur = parent;
+    }
+    Ok(())
 }
 
 fn io_error(path: &Path, source: io::Error) -> CliError {
@@ -121,36 +514,12 @@ fn create_temp(dir: &Path) -> Result<(PathBuf, File), CliError> {
         .map_err(|(path, source)| io_error(&path, source))
 }
 
-fn write_stored_zlib(out: &mut impl Write, header: &[u8], body: &[u8]) -> io::Result<()> {
-    const ADLER_MODULUS: u32 = 65_521;
-
-    // shortcut: objects are stored uncompressed until Git repacks them; add real deflate if loose objects' size matters before gc.
-    out.write_all(&[0x78, 0x01])?;
-    let mut blocks = std::iter::once(header)
-        .chain(body.chunks(usize::from(u16::MAX)))
-        .peekable();
-    let mut first = 1u32;
-    let mut second = 0u32;
-    while let Some(block) = blocks.next() {
-        let length = u16::try_from(block.len()).map_err(io::Error::other)?;
-        let [len_lo, len_hi] = length.to_le_bytes();
-        let [nlen_lo, nlen_hi] = (!length).to_le_bytes();
-        out.write_all(&[
-            u8::from(blocks.peek().is_none()),
-            len_lo,
-            len_hi,
-            nlen_lo,
-            nlen_hi,
-        ])?;
-        out.write_all(block)?;
-        for &byte in block {
-            first = first
-                .wrapping_add(u32::from(byte))
-                .wrapping_rem(ADLER_MODULUS);
-            second = second.wrapping_add(first).wrapping_rem(ADLER_MODULUS);
-        }
-    }
-    out.write_all(&((second << 16) | first).to_be_bytes())
+fn write_zlib_object(out: &mut impl Write, header: &[u8], body: &[u8]) -> io::Result<()> {
+    let mut raw = Vec::with_capacity(header.len().saturating_add(body.len()));
+    raw.extend_from_slice(header);
+    raw.extend_from_slice(body);
+    let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&raw, ZLIB_FAST_LEVEL);
+    out.write_all(&compressed)
 }
 
 /// Reads the complete stored file (including all manifest chunks) for clean conversion.
@@ -566,171 +935,4 @@ fn append_message_with_trailers(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    impl Scratch {
-        fn new() -> Self {
-            let random = hex::encode(ChangeId::random().unwrap().0);
-            let path = std::env::temp_dir().join(format!("sor-git-objects-{random}"));
-            fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    struct Scratch(PathBuf);
-
-    #[test]
-    fn cat_file_rejects_malformed_and_truncated_output() {
-        let id = "1234567890abcdef1234567890abcdef12345678";
-        for output in [
-            String::new(),
-            "x".repeat(CAT_FILE_HEADER_LIMIT),
-            format!("{id} missing"),
-            format!("{id}\n"),
-            format!("{id} missing extra\n"),
-            format!("{} missing\n", "0".repeat(id.len())),
-            format!("{id} unknown 0\n\n"),
-            format!("{id} blob +1\nx\n"),
-            format!("{id} blob 1 extra\nx\n"),
-            format!("{id} blob 18446744073709551616\n"),
-            format!("{id} blob 5\nhi\n"),
-            format!("{id} blob 2\nhi"),
-            format!("{id} blob 1\nhi\n"),
-        ] {
-            assert!(
-                matches!(
-                    read_cat_file_response(&mut output.as_bytes(), id.as_bytes()),
-                    Err(CliError::GitData(_))
-                ),
-                "accepted {output:?}"
-            );
-        }
-
-        let oversized = format!("{id} blob {}\nbody", CAT_FILE_OBJECT_LIMIT + 1);
-        let mut input = oversized.as_bytes();
-        assert!(matches!(
-            read_cat_file_response(&mut input, id.as_bytes()),
-            Err(CliError::GitData(
-                "invalid or oversized cat-file object size"
-            ))
-        ));
-        assert_eq!(input, b"body");
-    }
-
-    #[test]
-    fn cat_file_header_enforces_exact_boundary_limits_and_alignment() {
-        let max_body = vec![b'a'; CAT_FILE_HEADER_LIMIT - 1];
-        let mut at_limit = max_body.clone();
-        at_limit.push(b'\n');
-        at_limit.extend_from_slice(b"next");
-        let mut input = at_limit.as_slice();
-        assert_eq!(read_cat_file_header(&mut input).unwrap(), max_body);
-        assert_eq!(input, b"next");
-
-        let exact_limit_no_nl = vec![b'b'; CAT_FILE_HEADER_LIMIT];
-        let mut input = exact_limit_no_nl.as_slice();
-        assert!(matches!(
-            read_cat_file_header(&mut input),
-            Err(CliError::GitData("cat-file header exceeds size limit"))
-        ));
-
-        let mut over_limit_with_nl = vec![b'c'; CAT_FILE_HEADER_LIMIT];
-        over_limit_with_nl.push(b'\n');
-        let mut input = over_limit_with_nl.as_slice();
-        assert!(matches!(
-            read_cat_file_header(&mut input),
-            Err(CliError::GitData("cat-file header exceeds size limit"))
-        ));
-
-        for truncated in [
-            Vec::new(),
-            b"truncated".to_vec(),
-            vec![b'd'; CAT_FILE_HEADER_LIMIT - 1],
-        ] {
-            let mut input = truncated.as_slice();
-            assert!(
-                matches!(
-                    read_cat_file_header(&mut input),
-                    Err(CliError::GitData("incomplete cat-file header"))
-                ),
-                "unexpected result for truncated header of len {}",
-                truncated.len()
-            );
-        }
-    }
-
-    #[test]
-    fn cat_file_does_not_consume_the_next_response() {
-        let id = "1234567890abcdef1234567890abcdef12345678";
-        let next = format!("{id} missing\n");
-        let mut output = format!("{id} tag 3\n").into_bytes();
-        output.extend_from_slice(b"\0\n\xff\n");
-        output.extend_from_slice(next.as_bytes());
-        let mut input = output.as_slice();
-        assert_eq!(
-            read_cat_file_response(&mut input, id.as_bytes()).unwrap(),
-            Some((GitObjectType::Tag, b"\0\n\xff".to_vec()))
-        );
-        assert_eq!(input, next.as_bytes());
-        assert_eq!(
-            read_cat_file_response(&mut input, id.as_bytes()).unwrap(),
-            None
-        );
-        assert!(input.is_empty());
-    }
-
-    #[test]
-    fn loose_object_directory_entries_are_flushed_in_one_batch() {
-        let scratch = Scratch::new();
-        let objects = scratch.0.join("objects");
-        let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
-        let body = b"batched object";
-        writer.write(GitObjectType::Blob, body).unwrap();
-        assert!(
-            pqvcs_cli_core::repo::dir_flush_log::take().is_empty(),
-            "object publication must defer its directory barrier"
-        );
-
-        writer.flush().unwrap();
-
-        let hex = hex::encode(git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, body).bytes());
-        let shard = objects.join(&hex[..2]);
-        let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
-        assert!(
-            flushed.contains(&objects),
-            "new shard entry was not flushed in {flushed:?}"
-        );
-        assert!(
-            flushed.contains(&shard),
-            "object entry was not flushed in {flushed:?}"
-        );
-    }
-
-    #[test]
-    fn cat_file_response_presizes_body_buffer() {
-        let id = "1234567890abcdef1234567890abcdef12345678";
-
-        let empty_payload = format!("{id} blob 0\n\n");
-        let mut empty_input = empty_payload.as_bytes();
-        let (ty, empty_body) = read_cat_file_response(&mut empty_input, id.as_bytes())
-            .unwrap()
-            .unwrap();
-        assert_eq!(ty, GitObjectType::Blob);
-        assert!(empty_body.is_empty());
-        assert!(empty_input.is_empty());
-
-        let data = vec![b'z'; 65_536];
-        let mut payload = format!("{id} blob {}\n", data.len()).into_bytes();
-        payload.extend_from_slice(&data);
-        payload.push(b'\n');
-        let mut input = payload.as_slice();
-        let (ty, body) = read_cat_file_response(&mut input, id.as_bytes())
-            .unwrap()
-            .unwrap();
-        assert_eq!(ty, GitObjectType::Blob);
-        assert_eq!(body, data);
-        assert!(body.capacity() >= data.len());
-        assert!(input.is_empty());
-    }
-}
+mod tests;

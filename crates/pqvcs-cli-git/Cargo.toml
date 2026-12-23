@@ -24,6 +24,7 @@ pqvcs-cli-core = { path = "../pqvcs-cli-core", default-features = false }
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 getrandom.workspace = true
 hex.workspace = true
+miniz_oxide.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs", "process"] }

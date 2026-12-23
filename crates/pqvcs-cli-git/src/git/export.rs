@@ -451,7 +451,7 @@ impl Objects<'_> {
                 "object ID does not match Git's object format",
             ));
         }
-        if loose_object_exists(self.git, id) {
+        if self.writer.staged_exists(id, expected)? || loose_object_exists(self.git, id) {
             return Ok(true);
         }
         let checker = match &mut self.checker {
@@ -476,6 +476,9 @@ impl Objects<'_> {
         #[cfg(test)]
         if expected == GitObjectType::Tree {
             record_export_git_tree_read();
+        }
+        if let Some(body) = self.writer.read_staged(id, expected)? {
+            return Ok(Some(body));
         }
         let reader = match &mut self.reader {
             Some(reader) => reader,
