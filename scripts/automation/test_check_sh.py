@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"
+PRUNE_SCRIPT = ROOT / "scripts" / "prune-target-cache.py"
 
 
 def _extract_ci_static_block(text: str) -> str:
@@ -98,6 +103,39 @@ class CheckShStaticContractTest(unittest.TestCase):
 
         self.assertIn("trap cleanup_ci_static EXIT INT TERM", self.ci_static_code)
         self.assertIn("trap bg_pool_cleanup EXIT INT TERM", self.ci_static_code)
+
+    def test_prune_preserves_prebuilt_m4_boundary_example(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            target = tmp_root / "target-m4-example"
+            example_bin = target / "debug" / "examples" / "aws_lc_primitive_boundary"
+            example_bin.parent.mkdir(parents=True)
+            example_bin.write_bytes(b"\x7fELFprebuilt")
+            (target / "debug" / ".fingerprint").mkdir(parents=True, exist_ok=True)
+            marker = tmp_root / "m4-example-marker.json"
+
+            prep_proc = subprocess.run(
+                [sys.executable, str(PRUNE_SCRIPT), "--prepare", "--target", str(target), "--marker", str(marker)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(prep_proc.returncode, 0, prep_proc.stdout + prep_proc.stderr)
+
+            time.sleep(0.02)
+            prune_proc = subprocess.run(
+                [sys.executable, str(PRUNE_SCRIPT), "--target", str(target), "--marker", str(marker)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
+            self.assertTrue(
+                example_bin.is_file(),
+                "prune-target-cache must preserve prebuilt target/debug/examples/aws_lc_primitive_boundary",
+            )
 
 
 if __name__ == "__main__":

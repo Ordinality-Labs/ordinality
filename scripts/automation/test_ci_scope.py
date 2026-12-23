@@ -1397,12 +1397,7 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/cargo-env.sh"], ["test_githooks"]),
             (
                 ["scripts/check.sh"],
-                [
-                    "test_check_sh",
-                    "test_check_static_workers",
-                    "test_githooks",
-                    "test_sparse_registry_config",
-                ],
+                ["test_check_sh", "test_check_static_workers", "test_githooks", "test_sparse_registry_config"],
             ),
             (
                 ["scripts/check.ps1"],
@@ -1417,7 +1412,7 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/check-file-size-ratchet.py"], ["test_file_size_ratchet"]),
             (["scripts/file-size-ratchet-baseline.json"], ["test_file_size_ratchet"]),
             (["scripts/privacy-guard.py"], ["test_githooks", "test_privacy_guard"]),
-            (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_prune_target_cache"]),
+            (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_check_sh", "test_prune_target_cache"]),
             (["scripts/prune-gha-target-caches.py"], ["test_prune_gha_target_caches"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary"]),
             (["scripts/automation/pr_brief.py"], ["test_preflight"]),
