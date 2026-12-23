@@ -30,7 +30,7 @@ use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::keys::{ensure_signer_file, Signer};
-use crate::repo::Repo;
+use crate::repo::{LockMode, Repo};
 
 /// One Operation as the index keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +188,12 @@ impl OpIndex {
     /// output View, is [`KernelError::Corrupt`] at its position. Git sync
     /// Operations must also name a decodable Git_Sync_Record.
     pub fn open(repo: &Repo) -> Result<(Self, OpenReport), CliError> {
+        if repo.lock_mode() != LockMode::Write {
+            return Err(KernelError::InvalidParams(
+                "opening the operation log for writing requires LockMode::Write",
+            )
+            .into());
+        }
         let (log, report, operations) = OpLogFile::open_with_operations(repo.dir().join("oplog"))?;
         Ok((Self::replay(repo, log, operations)?, report))
     }

@@ -62,7 +62,7 @@ pub(crate) fn run_dry_run<T>(
 ) -> Result<T, CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     refuse_git_in_progress(&repo, force)?;
-    let idx = super::log::open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     warn_dry_run_preflight(&repo, &idx, command)?;
 
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);

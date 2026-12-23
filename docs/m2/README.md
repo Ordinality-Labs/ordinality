@@ -101,6 +101,7 @@ Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot t
 - `ord agent list` and `ord agent show`;
 - `ord config list`, `ord config get`, and `ord config path`;
 - `ord tag list`;
+- `ord key list` and `ord key export`;
 - `ord git mapping`;
 - `ord resolve --list` and `ord resolve --extract`;
 - `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`) and `ord gc --dry-run`;
@@ -172,6 +173,7 @@ The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 - `ord gc --json`: packfile compaction and stale-artifact cleanup counts (or planned counts under `--dry-run`);
 - `ord config <list|get|set|unset|path> --json`: repository configuration values and updates;
 - `ord tag list --json`: lightweight tags in the current view (`name`, `revision`, and `change_id` under `data.tags`);
+- `ord key list --json`: active device key, repository signers, and local label/trust store entries (`data.keys`);
 - `ord git mapping --json`: the recorded Git-commit/Revision mapping;
 - `ord file <annotate|list|search> --json` and `ord blame --json` (which emits `"command":"file annotate"`): read-only line attribution, tree listing, and text search results;
 - `ord agent <list|show> --json`: recorded agent runs and per-run metadata/changed files;
@@ -700,6 +702,20 @@ Subcommands:
 
 Tags can be referenced in revsets by exact name (when a branch and tag share a name, the branch takes precedence) or unambiguously as `tag:<name>`. `ord log` displays tag badges alongside branch badges.
 
+### `ord key <export | list | label | trust | untrust>`
+
+Manages signer public key export, human-readable labels, and local trust decisions backed by a two-tier local-first trust store (user-global `<device_key_dir>/key-trust` honoring `PQVCS_KEY_DIR`, with optional repo-local overrides in `<repo_dir>/key-trust`).
+
+Subcommands:
+
+- `ord key export [<KEY_ID>] [--output <PATH>]`: exports the active device public key (or a specified repository signer `Key_ID`) in `pqvcs/publickey/v1` format without exposing secret key bytes.
+- `ord key list [--json]`: lists the active device key, repository signers, and local trust store entries with `Key_ID`, label, trust status, and scope. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"key list"`).
+- `ord key label <KEY_ID> <LABEL> [--local]`: assigns a human-readable label in user-global or repo-local (`--local`) scope. Labels are displayed in `ord log`, `ord who`, `ord file annotate`, `ord blame`, and `ord verify`.
+- `ord key trust <KEY_FILE_OR_KEY_ID> [--label <NAME>] [--local]`: marks a signer key as locally trusted from either a `pqvcs/publickey/v1` file path (installing it into the repository `signers/` directory when run inside a repository) or a 96-character hex `Key_ID`, optionally assigning a label at the same time.
+- `ord key untrust <KEY_ID> [--local]`: clears local trust (or records a repo-local untrust override with `--local`) without deleting signer files in `signers/`.
+
+Use `ord verify --trusted-only` to fail verification (exit status `1`) when any verified device signer or agent delegator is not locally trusted.
+
 ### `ord rehearse inventory`
 
 Lists integration candidates and says why each is or is not available. Name pending decision D5. Opens the repository with a shared read lock (`LockMode::Read`) and writes nothing to the working copy, the ord repository directory, `.git`, any ref or any remote.
@@ -723,6 +739,7 @@ Merges every candidate onto one pinned base, then every pair of candidates, in m
 - `--overlay-cap-mib` (default 1024) bounds the new objects held in memory. Reaching it stops the run with `complete: false` and the reason; finished pairs are kept.
 - The same input gives byte-identical output. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse pairs"`) whose `data.schema` is `pqvcs/rehearsal/v1` (`docs/m9/schemas/rehearsal-v1.schema.json`).
 - The corpus replay compares the result with `git merge-tree` and lists every disagreement: `python docs/m9/corpus_tool.py replay --adapter rehearsal [--corpus trail]`.
+||||||| 1f7e7988
 
 ## What `verify` proves
 

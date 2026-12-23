@@ -262,4 +262,20 @@ mod git_tests {
         let _s3 = snapshot(&mut f, change, b"three");
         assert!(f.idx.redo_target().is_none());
     }
+
+    #[test]
+    fn open_rejects_read_lock_mode() {
+        let f = fixture();
+        let root = f.repo.root().to_path_buf();
+        drop(f.idx);
+        drop(f.repo);
+
+        let read_repo =
+            pqvcs_cli::repo::Repo::open(&root, pqvcs_cli::repo::LockMode::Read).unwrap();
+        let err = OpIndex::open(&read_repo).unwrap_err();
+        assert!(
+            matches!(err, CliError::Kernel(KernelError::InvalidParams(_))),
+            "expected InvalidParams when opening OpIndex under LockMode::Read, got {err:?}"
+        );
+    }
 }

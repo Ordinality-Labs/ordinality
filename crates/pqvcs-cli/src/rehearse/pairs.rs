@@ -17,7 +17,7 @@ use super::pairs_types::{
 };
 use super::paths::{changed_paths, conflict_kind};
 use super::types::{Inventory, State};
-use crate::commands::log::open_index;
+use crate::commands::open_index_read_only;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::ops::OpIndex;
@@ -109,7 +109,7 @@ struct Rehearsed {
 /// Rehearses every available candidate alone, then every pair. Writes nothing.
 pub(crate) fn rehearse(repo: &Repo, request: &PairsRequest) -> Result<Rehearsal, CliError> {
     let listing = inventory::collect(repo, &request.candidates)?;
-    let idx = open_index(repo)?;
+    let idx = open_index_read_only(repo)?;
     let git = GitAccess::open(repo);
     let base_head = match &request.base {
         Some(spec) => resolve_base(repo, &idx, &git, spec)?,
