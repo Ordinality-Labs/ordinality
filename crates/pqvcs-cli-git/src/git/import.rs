@@ -35,7 +35,9 @@ use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::state::{Entry, PathState, WcState};
+use pqvcs_cli_core::wc::state::Entry;
+#[cfg(test)]
+use pqvcs_cli_core::wc::state::{PathState, WcState};
 use pqvcs_cli_core::wc::tree::{validate_ord_tree_budget_cached, TreeBudget, TreeCache};
 use pqvcs_cli_core::CliError;
 
@@ -43,11 +45,14 @@ mod overlay_tree;
 mod probe;
 mod tree_budget;
 mod tree_cache;
+mod types;
 
 pub use self::overlay_tree::{convert_git_tree, Converted};
 #[cfg(test)]
 use self::probe::{attribute_probe_tree, take_attribute_probe_tree_reads};
 use self::probe::{attribute_probe_tree_inner, probe_attributes, ProbeCache, ProbeOutcome};
+pub use self::types::ImportSummary;
+use self::types::{filter_wc_state, Prepared};
 #[cfg(test)]
 use tree_budget::take_tree_budget_reads;
 use tree_budget::{validate_git_tree_budget, TreeBudgetCache};
@@ -1181,74 +1186,6 @@ fn update_refs(
     Ok((branches, tags, parked))
 }
 
-fn is_special_path_state(state: &PathState) -> bool {
-    matches!(
-        state,
-        PathState::Unmaterialized { .. }
-            | PathState::Pending { .. }
-            | PathState::ConflictWritten { .. }
-    )
-}
-
-fn filter_wc_state(
-    repo: &Repo,
-    object_store: &dyn ObjectStore,
-    tree: &ObjectId,
-) -> Result<(), CliError> {
-    let mut state = WcState::load(repo)?;
-    if !state
-        .records
-        .values()
-        .any(|record| is_special_path_state(&record.state))
-    {
-        return Ok(());
-    }
-    let mut flat = BTreeMap::new();
-    flatten_tree(object_store, tree, b"", &mut flat)?;
-    let before = state.records.len();
-    state.records.retain(|path, record| {
-        if is_special_path_state(&record.state) {
-            flat.get(path) == record.state.entry().as_ref()
-        } else {
-            true
-        }
-    });
-    if state.records.len() != before {
-        state.save(repo)?;
-    }
-    Ok(())
-}
-
-/// Summary of commits and parked refs imported from colocated Git.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct ImportSummary {
-    /// Number of Git commits imported into the repository.
-    pub commits: usize,
-    /// Parked Git refs created during import (for example, `refs/ord/parked/main/1`).
-    pub parked_refs: Vec<Vec<u8>>,
-}
-
-impl ImportSummary {
-    /// Returns `true` when no commits were imported and no refs were parked.
-    pub fn is_empty(&self) -> bool {
-        self.commits == 0 && self.parked_refs.is_empty()
-    }
-
-    /// Merges another import summary into this one.
-    pub fn extend(&mut self, other: Self) {
-        self.commits = self.commits.saturating_add(other.commits);
-        self.parked_refs.extend(other.parked_refs);
-    }
-}
-
-struct Prepared {
-    view: View,
-    commits: Vec<ObjectId>,
-    revisions: Vec<ObjectId>,
-    parked: Vec<Parked>,
-    conversion_cache: ConversionCache,
-}
-
 #[allow(clippy::too_many_arguments)]
 fn prepare_import(
     repo: &Repo,
@@ -1532,6 +1469,7 @@ fn prepare_import(
     };
     let git_head_changed = sync.is_none_or(|sync| state.head != sync.head) || new_head != old_head;
     let wc_parent_head_matches = wc_first_git == new_head.as_ref();
+    let mut wc_state = None;
     if git_head_changed && !repo_head_changed && !wc_parent_head_matches {
         if let Some(head_git) = &new_head {
             let parent = mapping
@@ -1570,7 +1508,7 @@ fn prepare_import(
                 },
             )?;
             working_copy = revision;
-            filter_wc_state(repo, object_store, &tree)?;
+            wc_state = filter_wc_state(repo, object_store, &tree)?;
         } else if matches!(state.head, HeadState::Unborn(_)) {
             let tree = checkout_tree_for_unborn(
                 object_store,
@@ -1594,7 +1532,7 @@ fn prepare_import(
                 },
             )?;
             working_copy = revision;
-            filter_wc_state(repo, object_store, &tree)?;
+            wc_state = filter_wc_state(repo, object_store, &tree)?;
         }
     } else if git_head_changed && repo_head_changed {
         if let Some(head_git) = &new_head {
@@ -1630,6 +1568,7 @@ fn prepare_import(
         revisions,
         parked,
         conversion_cache,
+        wc_state,
     })
 }
 
@@ -1882,6 +1821,12 @@ fn import_impl(
         std::slice::from_ref(&sync_id),
         None,
     )?;
+    if let Some(wc_state) = prepared.wc_state {
+        wc_state.save(repo)?;
+        if let Some(ctx) = ctx.as_deref_mut() {
+            ctx.set_wc_state(wc_state);
+        }
+    }
     for parked in &prepared.parked {
         print_parked(repo, parked)?;
     }

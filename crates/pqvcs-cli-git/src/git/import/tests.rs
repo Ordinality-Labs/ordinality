@@ -2477,7 +2477,9 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
 
     // 1. Missing wc-state file: zero flatten_tree calls and file is not created.
     let _ = take_flatten_tree_calls();
-    filter_wc_state(&f.repo, f.repo.store(), &tree).unwrap();
+    assert!(filter_wc_state(&f.repo, f.repo.store(), &tree)
+        .unwrap()
+        .is_none());
     assert_eq!(take_flatten_tree_calls(), 0);
     assert!(!wc_state_path.exists());
 
@@ -2516,7 +2518,9 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
         .unwrap();
 
     let _ = take_flatten_tree_calls();
-    filter_wc_state(&f.repo, f.repo.store(), &tree).unwrap();
+    assert!(filter_wc_state(&f.repo, f.repo.store(), &tree)
+        .unwrap()
+        .is_none());
     assert_eq!(take_flatten_tree_calls(), 0);
     assert_eq!(
         fs::metadata(&wc_state_path).unwrap().modified().unwrap(),
@@ -2549,7 +2553,9 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
         .unwrap();
 
     let _ = take_flatten_tree_calls();
-    filter_wc_state(&f.repo, f.repo.store(), &tree).unwrap();
+    assert!(filter_wc_state(&f.repo, f.repo.store(), &tree)
+        .unwrap()
+        .is_none());
     assert_eq!(take_flatten_tree_calls(), 1);
     assert_eq!(
         fs::metadata(&wc_state_path).unwrap().modified().unwrap(),
@@ -2557,7 +2563,8 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
         "wc-state must not be rewritten when no special records are removed"
     );
 
-    // 4. Stale Unmaterialized, Pending, and ConflictWritten records are pruned and saved.
+    // 4. Stale Unmaterialized, Pending, and ConflictWritten records are pruned in memory
+    //    without touching .ord/wc-state on disk.
     state.records.insert(
         b"stale_unmat".to_vec(),
         WcRecord {
@@ -2602,16 +2609,254 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
         },
     );
     state.save(&f.repo).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&wc_state_path)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
 
     let _ = take_flatten_tree_calls();
-    filter_wc_state(&f.repo, f.repo.store(), &tree).unwrap();
+    let filtered = filter_wc_state(&f.repo, f.repo.store(), &tree)
+        .unwrap()
+        .expect("expected filtered WcState when stale special records are pruned");
     assert_eq!(take_flatten_tree_calls(), 1);
-    let reloaded = WcState::load(&f.repo).unwrap();
-    assert!(reloaded.records.contains_key(b"a.txt".as_slice()));
-    assert!(reloaded.records.contains_key(b"link".as_slice()));
-    assert!(!reloaded.records.contains_key(b"stale_unmat".as_slice()));
-    assert!(!reloaded.records.contains_key(b"stale_pending".as_slice()));
-    assert!(!reloaded.records.contains_key(b"stale_conflict".as_slice()));
+    assert!(filtered.records.contains_key(b"a.txt".as_slice()));
+    assert!(filtered.records.contains_key(b"link".as_slice()));
+    assert!(!filtered.records.contains_key(b"stale_unmat".as_slice()));
+    assert!(!filtered.records.contains_key(b"stale_pending".as_slice()));
+    assert!(!filtered.records.contains_key(b"stale_conflict".as_slice()));
+
+    assert_eq!(
+        fs::metadata(&wc_state_path).unwrap().modified().unwrap(),
+        old_time,
+        "filter_wc_state must not write .ord/wc-state to disk"
+    );
+    let on_disk = WcState::load(&f.repo).unwrap();
+    assert!(on_disk.records.contains_key(b"stale_unmat".as_slice()));
+    assert!(on_disk.records.contains_key(b"stale_pending".as_slice()));
+    assert!(on_disk.records.contains_key(b"stale_conflict".as_slice()));
+}
+
+struct FailingSigner;
+
+impl SignerProvider for FailingSigner {
+    fn resolve(&self) -> Result<&pqvcs_cli_core::keys::Signer, CliError> {
+        Err(CliError::Io {
+            path: std::path::PathBuf::from("signer"),
+            source: std::io::Error::other("injected signer failure"),
+        })
+    }
+}
+
+fn seed_special_wc_state(repo: &Repo, before: &BTreeMap<Vec<u8>, Entry>) -> Vec<u8> {
+    let mut state = WcState::new(10);
+    if let Some(entry) = before.get(b"same.txt".as_slice()) {
+        state.records.insert(
+            b"same.txt".to_vec(),
+            WcRecord {
+                state: PathState::Unmaterialized {
+                    entry: entry.clone(),
+                    reason: b"keep".to_vec(),
+                },
+                size: 0,
+                mtime_ns: 0,
+                fingerprint: None,
+            },
+        );
+    }
+    state.records.insert(
+        b"changed.txt".to_vec(),
+        WcRecord {
+            state: PathState::Unmaterialized {
+                entry: before[b"changed.txt".as_slice()].clone(),
+                reason: b"unmat".to_vec(),
+            },
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    state.records.insert(
+        b"pending.txt".to_vec(),
+        WcRecord {
+            state: PathState::Pending {
+                wanted: Some(before[b"pending.txt".as_slice()].clone()),
+                disk: before[b"pending.txt".as_slice()].target.clone(),
+                reason: b"pending".to_vec(),
+            },
+            size: 1,
+            mtime_ns: 1,
+            fingerprint: None,
+        },
+    );
+    state.records.insert(
+        b"conflict.txt".to_vec(),
+        WcRecord {
+            state: PathState::ConflictWritten {
+                conflict: before[b"conflict.txt".as_slice()].target.clone(),
+                written: None,
+            },
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    state.save(repo).unwrap();
+    fs::read(pqvcs_cli_core::wc::state::path(repo)).unwrap()
+}
+
+#[test]
+fn prepare_import_defers_wc_state_save_on_commit_move() {
+    let (mut f, _env) = start_repo("defer-wc-state-move");
+    let root = root(&f);
+    fs::write(root.join("same.txt"), b"same\n").unwrap();
+    fs::write(root.join("changed.txt"), b"before\n").unwrap();
+    fs::write(root.join("pending.txt"), b"before\n").unwrap();
+    fs::write(root.join("conflict.txt"), b"before\n").unwrap();
+    git(&root, &["add", "."]);
+    commit_empty(&f, "base");
+    super::super::colocate::colocate(&f.repo).unwrap();
+    import_now(&mut f);
+
+    let working = change(&f, &current_view(&f).working_copy);
+    let before = flat(&f, &working.tree);
+    let disk_before = seed_special_wc_state(&f.repo, &before);
+
+    fs::write(root.join("changed.txt"), b"after\n").unwrap();
+    fs::write(root.join("pending.txt"), b"after\n").unwrap();
+    fs::write(root.join("conflict.txt"), b"after\n").unwrap();
+    git(
+        &root,
+        &["add", "changed.txt", "pending.txt", "conflict.txt"],
+    );
+    commit_empty(&f, "move head");
+
+    let mapping = super::super::mapping::load(&f.repo, &f.idx).unwrap();
+    let git_bin = Git::find(&root).unwrap();
+    let cfg = config::read(&git_bin, &f.repo).unwrap();
+    let state = refs::read_state(git_bin.git_dir(), &cfg, &git_bin).unwrap();
+    let batch = f.repo.store().batch();
+    let prepared = prepare_import(
+        &f.repo, &batch, &f.idx, &mapping, &git_bin, &cfg, &state, None,
+    )
+    .unwrap();
+
+    let pending = prepared
+        .wc_state
+        .expect("commit move should return pruned WcState");
+    assert!(pending.records.contains_key(b"same.txt".as_slice()));
+    assert!(!pending.records.contains_key(b"changed.txt".as_slice()));
+    assert!(!pending.records.contains_key(b"pending.txt".as_slice()));
+    assert!(!pending.records.contains_key(b"conflict.txt".as_slice()));
+
+    assert_eq!(
+        fs::read(pqvcs_cli_core::wc::state::path(&f.repo)).unwrap(),
+        disk_before,
+        "prepare_import must not overwrite .ord/wc-state on disk before oplog commit"
+    );
+}
+
+#[test]
+fn prepare_import_defers_wc_state_save_on_unborn_branch() {
+    let (mut f, _env) = start_repo("defer-wc-state-unborn");
+    let root = root(&f);
+    fs::write(root.join("changed.txt"), b"before\n").unwrap();
+    fs::write(root.join("pending.txt"), b"before\n").unwrap();
+    fs::write(root.join("conflict.txt"), b"before\n").unwrap();
+    git(&root, &["add", "."]);
+    commit_empty(&f, "base");
+    super::super::colocate::colocate(&f.repo).unwrap();
+    import_now(&mut f);
+
+    let working = change(&f, &current_view(&f).working_copy);
+    let before = flat(&f, &working.tree);
+    let disk_before = seed_special_wc_state(&f.repo, &before);
+
+    git(&root, &["symbolic-ref", "HEAD", "refs/heads/orphan"]);
+
+    let mapping = super::super::mapping::load(&f.repo, &f.idx).unwrap();
+    let git_bin = Git::find(&root).unwrap();
+    let cfg = config::read(&git_bin, &f.repo).unwrap();
+    let state = refs::read_state(git_bin.git_dir(), &cfg, &git_bin).unwrap();
+    let batch = f.repo.store().batch();
+    let prepared = prepare_import(
+        &f.repo, &batch, &f.idx, &mapping, &git_bin, &cfg, &state, None,
+    )
+    .unwrap();
+
+    let pending = prepared
+        .wc_state
+        .expect("unborn branch move should return pruned WcState");
+    assert!(!pending.records.contains_key(b"changed.txt".as_slice()));
+    assert!(!pending.records.contains_key(b"pending.txt".as_slice()));
+    assert!(!pending.records.contains_key(b"conflict.txt".as_slice()));
+
+    assert_eq!(
+        fs::read(pqvcs_cli_core::wc::state::path(&f.repo)).unwrap(),
+        disk_before,
+        "prepare_import on unborn branch must not overwrite .ord/wc-state on disk"
+    );
+}
+
+#[test]
+fn import_failure_before_oplog_commit_leaves_wc_state_intact() {
+    let (mut f, _env) = start_repo("import-fail-wc-state");
+    let root = root(&f);
+    fs::write(root.join("same.txt"), b"same\n").unwrap();
+    fs::write(root.join("changed.txt"), b"before\n").unwrap();
+    fs::write(root.join("pending.txt"), b"before\n").unwrap();
+    fs::write(root.join("conflict.txt"), b"before\n").unwrap();
+    git(&root, &["add", "."]);
+    commit_empty(&f, "base");
+    super::super::colocate::colocate(&f.repo).unwrap();
+    import_now(&mut f);
+
+    let working = change(&f, &current_view(&f).working_copy);
+    let before = flat(&f, &working.tree);
+    let disk_before = seed_special_wc_state(&f.repo, &before);
+    let ops_before = f.idx.ops().len();
+    let view_before = f.idx.current_view().unwrap().clone();
+
+    fs::write(root.join("changed.txt"), b"after\n").unwrap();
+    fs::write(root.join("pending.txt"), b"after\n").unwrap();
+    fs::write(root.join("conflict.txt"), b"after\n").unwrap();
+    git(
+        &root,
+        &["add", "changed.txt", "pending.txt", "conflict.txt"],
+    );
+    commit_empty(&f, "move head");
+
+    let mut ctx = crate::bridge_context::BridgeContext::default();
+    let err = import_with_context(&f.repo, &mut f.idx, &FailingSigner, &mut ctx).unwrap_err();
+    assert!(
+        matches!(err, CliError::Io { .. }),
+        "expected injected signer error, got {err:?}"
+    );
+    assert_eq!(f.idx.ops().len(), ops_before);
+    assert_eq!(f.idx.current_view().unwrap(), &view_before);
+    assert_eq!(
+        fs::read(pqvcs_cli_core::wc::state::path(&f.repo)).unwrap(),
+        disk_before,
+        "failed import before oplog commit must preserve .ord/wc-state on disk"
+    );
+    assert!(ctx.wc_state().is_none());
+
+    // A subsequent successful import commits GIT_IMPORT, persists the pruned wc-state,
+    // and updates BridgeContext to match disk.
+    import_with_context(&f.repo, &mut f.idx, &f.device, &mut ctx).unwrap();
+    let on_disk = WcState::load(&f.repo).unwrap();
+    assert!(on_disk.records.contains_key(b"same.txt".as_slice()));
+    assert!(!on_disk.records.contains_key(b"changed.txt".as_slice()));
+    assert!(!on_disk.records.contains_key(b"pending.txt".as_slice()));
+    assert!(!on_disk.records.contains_key(b"conflict.txt".as_slice()));
+    let cached = ctx
+        .wc_state()
+        .expect("BridgeContext should cache saved WcState after successful import");
+    assert!(cached.records.contains_key(b"same.txt".as_slice()));
+    assert!(!cached.records.contains_key(b"changed.txt".as_slice()));
+    assert!(!cached.records.contains_key(b"pending.txt".as_slice()));
+    assert!(!cached.records.contains_key(b"conflict.txt".as_slice()));
 }
 
 fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
@@ -2621,156 +2866,4 @@ fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Opt
     }
 }
 
-#[test]
-fn delegated_import_reuses_unchanged_subtrees_and_skips_unpruned_probe_when_fingerprint_matches() {
-    let (mut f, _env) = start_repo("import-delegated-fingerprint-reuse");
-    let root = root(&f);
-    fs::create_dir_all(root.join("tools")).unwrap();
-    fs::write(
-        root.join("tools/count_smudge.sh"),
-        b"printf 'hit\\n' >> tools/smudge.log\ntr a-z A-Z\n",
-    )
-    .unwrap();
-    git(&root, &["config", "filter.custom.clean", "cat"]);
-    git(
-        &root,
-        &["config", "filter.custom.smudge", "sh tools/count_smudge.sh"],
-    );
-    git(&root, &["config", "filter.custom.required", "true"]);
-
-    fs::create_dir_all(root.join("sub/deep")).unwrap();
-    fs::write(
-        root.join(".gitattributes"),
-        b"*.filt filter=custom\n*.id ident\n*.enc working-tree-encoding=UTF-16LE\n",
-    )
-    .unwrap();
-    fs::write(root.join("top.txt"), b"v1\n").unwrap();
-    fs::write(root.join("root.filt"), b"top\n").unwrap();
-    fs::write(root.join("sub/a.filt"), b"sub\n").unwrap();
-    fs::write(root.join("sub/deep/b.id"), b"$Id$\n").unwrap();
-    let utf16: Vec<u8> = b"hi\n".iter().flat_map(|&b| [b, 0]).collect();
-    fs::write(root.join("sub/deep/c.enc"), &utf16).unwrap();
-    git(
-        &root,
-        &["add", ".gitattributes", "top.txt", "root.filt", "sub"],
-    );
-    commit_empty(&f, "initial");
-    super::super::colocate::colocate(&f.repo).unwrap();
-
-    fs::write(root.join("tools/smudge.log"), b"").unwrap();
-    let _ = take_attribute_probe_tree_reads();
-    import_now(&mut f);
-
-    let tip1 = branch_revision(&f, b"main");
-    let tree1 = change(&f, &tip1).tree;
-    let flat1 = flat(&f, &tree1);
-    assert_eq!(
-        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat1[b"root.filt".as_slice()].target)
-            .unwrap(),
-        b"TOP\n"
-    );
-    assert_eq!(
-        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat1[b"sub/a.filt".as_slice()].target)
-            .unwrap(),
-        b"SUB\n"
-    );
-    assert_eq!(
-        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat1[b"sub/deep/c.enc".as_slice()].target)
-            .unwrap(),
-        utf16
-    );
-    let hits1 = fs::read_to_string(root.join("tools/smudge.log"))
-        .unwrap()
-        .lines()
-        .count();
-    assert!(
-        hits1 >= 2,
-        "initial import should smudge both filtered files, got {hits1}"
-    );
-
-    // Unrelated edit with unchanged conversion environment: must skip the second
-    // unpruned probe_attributes walk, reuse `sub/` and `root.filt`, and run 0 smudges.
-    fs::write(root.join("tools/smudge.log"), b"").unwrap();
-    fs::write(root.join("top.txt"), b"v2\n").unwrap();
-    git(&root, &["add", "top.txt"]);
-    commit_empty(&f, "unrelated edit");
-    let _ = take_attribute_probe_tree_reads();
-    import_now(&mut f);
-    let probe_reads = take_attribute_probe_tree_reads();
-    assert_eq!(
-        probe_reads, 4,
-        "pruned probe should read only the new and parent root trees for commit import (2) and checkout move (2), not re-walk sub/deep"
-    );
-    let hits2 = fs::read_to_string(root.join("tools/smudge.log"))
-        .unwrap()
-        .lines()
-        .count();
-    assert_eq!(
-        hits2, 0,
-        "unchanged filtered files must not invoke smudge filter when fingerprint matches"
-    );
-    let tip2 = branch_revision(&f, b"main");
-    let tree2 = change(&f, &tip2).tree;
-    let root1: Tree = object(&f, &tree1);
-    let root2: Tree = object(&f, &tree2);
-    assert_eq!(root2.get(b"sub"), root1.get(b"sub"));
-    assert_eq!(root2.get(b"root.filt"), root1.get(b"root.filt"));
-
-    // Changing `filter.*.smudge` config invalidates the fingerprint and re-smudges.
-    git(&root, &["config", "filter.custom.smudge", "sed 's/^/v2:/'"]);
-    fs::write(root.join("top.txt"), b"v3\n").unwrap();
-    git(&root, &["add", "top.txt"]);
-    commit_empty(&f, "smudge config change");
-    import_now(&mut f);
-    let tip3 = branch_revision(&f, b"main");
-    let flat3 = flat(&f, &change(&f, &tip3).tree);
-    assert_eq!(
-        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat3[b"root.filt".as_slice()].target)
-            .unwrap(),
-        b"v2:top\n"
-    );
-    assert_eq!(
-        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat3[b"sub/a.filt".as_slice()].target)
-            .unwrap(),
-        b"v2:sub\n"
-    );
-
-    // Editing `.git/info/attributes` invalidates the fingerprint and re-smudges.
-    fs::write(root.join(".git/info/attributes"), b"*.filt -filter\n").unwrap();
-    fs::write(root.join("top.txt"), b"v4\n").unwrap();
-    git(&root, &["add", "top.txt"]);
-    commit_empty(&f, "info attributes change");
-    import_now(&mut f);
-    let tip4 = branch_revision(&f, b"main");
-    let flat4 = flat(&f, &change(&f, &tip4).tree);
-    assert_eq!(
-        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat4[b"root.filt".as_slice()].target)
-            .unwrap(),
-        b"top\n"
-    );
-    assert_eq!(
-        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat4[b"sub/a.filt".as_slice()].target)
-            .unwrap(),
-        b"sub\n"
-    );
-
-    // Clear `.git/info/attributes` and edit `sub/.gitattributes` to verify subtree
-    // `.gitattributes` changes re-smudge affected paths.
-    fs::write(root.join(".git/info/attributes"), b"").unwrap();
-    fs::write(root.join("sub/.gitattributes"), b"*.filt -filter\n").unwrap();
-    git(&root, &["add", "sub/.gitattributes"]);
-    commit_empty(&f, "subtree attributes change");
-    import_now(&mut f);
-    let tip5 = branch_revision(&f, b"main");
-    let flat5 = flat(&f, &change(&f, &tip5).tree);
-    assert_eq!(
-        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat5[b"root.filt".as_slice()].target)
-            .unwrap(),
-        b"v2:top\n"
-    );
-    assert_eq!(
-        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat5[b"sub/a.filt".as_slice()].target)
-            .unwrap(),
-        b"sub\n"
-    );
-}
+mod conversion_tests;
