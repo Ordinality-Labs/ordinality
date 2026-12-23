@@ -1172,5 +1172,4 @@ impl<S: StorageFs> TombstoneStore<S> {
 }
 
 #[cfg(test)]
-#[path = "tombstones/tests.rs"]
 mod tests;

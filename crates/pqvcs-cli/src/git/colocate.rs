@@ -539,5 +539,4 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 #[cfg(test)]
-#[path = "colocate_tests.rs"]
 mod tests;

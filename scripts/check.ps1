@@ -446,6 +446,7 @@ try {
     # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
         Format = "static"
+        NoPathAttrs = "static"
         WildcardReexports = "static"
         FileSizeRatchet = "static"
         BuildFirewall = "static"
@@ -471,7 +472,7 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if ($Worker) {
-            return ($name -in @("Format", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
+            return ($name -in @("Format", "NoPathAttrs", "FileSizeRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
         }
         if (-not $isCiMode) {
             if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
@@ -931,6 +932,7 @@ try {
                 [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
             }
 
+            Invoke-BgStep (Join-Path $tmpDir "no_path_attrs") { & $pyCmd scripts/check-no-path-attrs.py }
             Invoke-BgStep (Join-Path $tmpDir "wildcard_reexports") { & $pyCmd scripts/check-wildcard-reexports.py }
             Invoke-BgStep (Join-Path $tmpDir "file_size_ratchet") { & $pyCmd scripts/check-file-size-ratchet.py }
             Invoke-BgStep (Join-Path $tmpDir "firewall") { & $fwBin . }
@@ -980,6 +982,7 @@ try {
         $bgExit = 0
         $bgSteps = @(
             @{ Name = "cargo fmt --check"; Prefix = (Join-Path $staticTmpDir "fmt") },
+            @{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs") },
             @{ Name = "wildcard re-export check"; Prefix = (Join-Path $staticTmpDir "wildcard_reexports") },
             @{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet") },
             @{ Name = "locked dependency qualification and build firewall"; Prefix = (Join-Path $staticTmpDir "firewall") },
@@ -1017,6 +1020,10 @@ try {
     if (Test-StepEnabled "Format") {
         $pythonCommand = Resolve-PythonCommand "the parallel rustfmt check"
         Step "cargo fmt --check" { & $pythonCommand scripts/check_fmt.py }
+    }
+    if (Test-StepEnabled "NoPathAttrs") {
+        $pythonCommand = Resolve-PythonCommand "the #[path] attribute check"
+        Step "no #[path] attributes" { & $pythonCommand scripts/check-no-path-attrs.py }
     }
     if (Test-StepEnabled "WildcardReexports") {
         $pythonCommand = Resolve-PythonCommand "the wildcard re-export check"

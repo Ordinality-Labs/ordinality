@@ -843,5 +843,4 @@ fn write_stdout(text: &str) -> Result<(), CliError> {
 }
 
 #[cfg(test)]
-#[path = "undo_run_tests.rs"]
 mod tests;

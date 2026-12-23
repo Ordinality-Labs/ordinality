@@ -774,5 +774,4 @@ pub fn parse_commit_body(format: ObjectFormat, body: &[u8]) -> Result<CommitBody
 }
 
 #[cfg(test)]
-#[path = "git_tests.rs"]
 mod tests;

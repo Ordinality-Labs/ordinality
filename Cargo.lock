@@ -1060,6 +1060,7 @@ dependencies = [
  "pqvcs-evidence-gate-adapter",
  "pqvcs-kernel",
  "pqvcs-server-core",
+ "pqvcs-server-sim",
  "pqvcs-wire-test-support",
  "serde_json",
 ]
@@ -1073,6 +1074,7 @@ dependencies = [
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
+ "pqvcs-sign",
  "proptest",
  "rand",
  "thiserror",

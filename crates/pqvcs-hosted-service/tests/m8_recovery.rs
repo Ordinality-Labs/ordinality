@@ -18,11 +18,10 @@ use pqvcs_server_ops::hosted_incident::{
     RecoveryStrategyDecision,
 };
 
-#[path = "support/recovery_harness.rs"]
-mod recovery_harness;
+mod support;
 
-use recovery_harness::{
-    sign_floors, AllowAccess, MemoryCustodian, MemoryRecoveryStore, TestFloorAuth, TestKeys,
+use support::recovery_harness::{
+    self, sign_floors, AllowAccess, MemoryCustodian, MemoryRecoveryStore, TestFloorAuth, TestKeys,
     TestManifestAuth,
 };
 
