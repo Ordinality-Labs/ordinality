@@ -45,7 +45,7 @@ use scope::{
     enforce_view_diff_scope, write_scope_lines,
 };
 pub(crate) use scope::{enforce_agent_scope, uncovered_paths};
-use verify::run_post_exit_verification;
+use verify::finish_agent_run;
 
 use super::file_diff::{diff_text_lines, DEFAULT_CONTEXT_LINES};
 use super::save::paths_for_repo;
@@ -344,55 +344,17 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         guard.clear_child();
     }
 
-    // Step 5b: run mandatory pre-save hooks (when the agent left un-saved
-    // changes) and any explicit `--check <CMD>` BEFORE acquiring
-    // `LockMode::Write` so verification scripts can invoke `ord` commands
-    // without lock contention.
-    let verification_error = run_post_exit_verification(
+    finish_agent_run(
         ctx,
         &run,
         &start_view,
-        status.success(),
+        expiry,
+        status,
         args.check.as_deref(),
-    )?;
-
-    // Step 6: reopen the repository, take the end Snapshot and record the
-    // end Operation, both as the Agent_Key. When the Delegation expired while
-    // the child ran, nothing more is recorded and the next writing command
-    // closes the run as dead.
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let mut idx = super::open_index_write(&repo)?;
-    let end_result = if SystemClock.now() < expiry {
-        end_run(&repo, &mut idx, &agent)
-    } else {
-        delegation_expired();
-        Ok(())
-    };
-
-    // The key is dropped before the lock is released and before a nonzero
-    // status exits the process.
-    drop(agent);
-    drop(active);
-    drop(idx);
-    drop(repo);
-    drop(signal_guard);
-
-    match (verification_error, end_result) {
-        (Some(verify_err), Ok(())) => Err(CliError::AgentVerificationFailed {
-            run: super::log::prefix(&hex::encode(run), super::log::RUN_PREFIX).to_owned(),
-            source: Box::new(verify_err),
-        }),
-        (Some(verify_err), Err(end_err)) => {
-            let run_hex = hex::encode(run);
-            let run_prefix = super::log::prefix(&run_hex, super::log::RUN_PREFIX);
-            eprintln!(
-                "ord: {verify_err}; run 'ord undo --run {run_prefix}' to revert this agent run"
-            );
-            Err(end_err)
-        }
-        (None, Err(end_err)) => Err(end_err),
-        (None, Ok(())) => Ok(status.code().unwrap_or(1)),
-    }
+        agent,
+        active,
+        signal_guard,
+    )
 }
 
 /// The writing-command preparation needed at `ord agent` start. Pending and
