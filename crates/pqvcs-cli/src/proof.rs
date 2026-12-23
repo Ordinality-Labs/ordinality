@@ -1009,6 +1009,7 @@ pub fn capture_git_publication(
                     &ordinal_change,
                     &prior_mapping,
                     &prior_claims,
+                    None,
                 )
                 .map_err(|violation| match violation {
                     BridgeViolation::FormatMismatch { .. } => ProofSnapshotError::GitFormatMismatch,

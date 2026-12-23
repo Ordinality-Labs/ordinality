@@ -283,7 +283,7 @@ where
         for (commit_id, commit) in sync.commits.iter().zip(&decoded_commits) {
             let change =
                 Change::decode(&store.get(&commit.revision)?).map_err(KernelError::from)?;
-            let validated = validate::validate_commit_record(
+            validate::validate_commit_record(
                 commit_id,
                 commit,
                 expected_format,
@@ -291,12 +291,7 @@ where
                 &change,
                 mapping,
                 claims,
-            )
-            .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
-            validate::validate_parent_order(
-                &validated.non_boundary_parents,
-                &sync_git_ids,
-                mapping,
+                Some(&sync_git_ids),
             )
             .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
             claims.insert(commit.id.clone(), commit.revision.clone());
@@ -919,6 +914,82 @@ mod tests {
                 !cache_path(&f.repo).exists(),
                 "load_single_pass must be strictly read-only"
             );
+        }
+
+        #[test]
+        fn replay_rejects_unmapped_non_boundary_parent_and_allows_boundary_parent() {
+            let mut f = fixture();
+            let wc = init(&mut f);
+
+            let rev1 = revision(&f.repo, ChangeId([51; 16]), None, b"rev1");
+            let unmapped_parent = GitId::new(FORMAT, &[0xab; 20]).unwrap();
+            let (forged_git, forged_rec) = store_commit_with_meta(
+                &f,
+                &rev1,
+                Some(&unmapped_parent),
+                None,
+                "forged unmapped parent",
+                Origin::Observed,
+            );
+            let sync = GitSyncRecord::new(
+                FORMAT,
+                HeadState::Detached(forged_git),
+                vec![],
+                vec![forged_rec],
+                vec![rev1.clone()],
+            )
+            .unwrap();
+            let view1 = view(&wc, Some(&rev1));
+            record_sync(&mut f, op_type::GIT_IMPORT, &view1, &sync);
+
+            let err = load(&f.repo, &f.idx).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    CliError::GitData(
+                        "a Git commit record has mapped parents that do not match its revision"
+                    )
+                ),
+                "unexpected error: {err:?}"
+            );
+
+            // Recording the same unmapped parent in boundary_parents succeeds.
+            let mut f2 = fixture();
+            let wc2 = init(&mut f2);
+            let rev2 = revision(&f2.repo, ChangeId([52; 16]), None, b"rev2");
+            let body = format!(
+                "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
+                 parent {}\n\
+                 author Test <test@example.invalid> 0 +0000\n\
+                 committer Test <test@example.invalid> 0 +0000\n\n\
+                 boundary parent\n",
+                hex::encode(unmapped_parent.bytes())
+            )
+            .into_bytes();
+            let git2 = git_object_id(FORMAT, GitObjectType::Commit, &body);
+            let commit2 = GitCommitRecord::with_boundary_parents(
+                git2.clone(),
+                body,
+                rev2.clone(),
+                Origin::Observed,
+                vec![],
+                vec![unmapped_parent],
+            )
+            .unwrap();
+            let rec2 = f2.repo.store().put(&commit2.encode().unwrap()).unwrap();
+            let sync2 = GitSyncRecord::new(
+                FORMAT,
+                HeadState::Detached(git2.clone()),
+                vec![],
+                vec![rec2],
+                vec![rev2.clone()],
+            )
+            .unwrap();
+            let view2 = view(&wc2, Some(&rev2));
+            record_sync(&mut f2, op_type::GIT_IMPORT, &view2, &sync2);
+
+            let mapping = load(&f2.repo, &f2.idx).unwrap();
+            assert_eq!(mapping.revision_for_git(&git2), Some(&rev2));
         }
     }
 }
