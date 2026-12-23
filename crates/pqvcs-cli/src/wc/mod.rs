@@ -6,6 +6,7 @@ pub mod conflict;
 pub mod file_kind;
 pub mod ignore;
 pub mod merge;
+pub(crate) mod myers;
 pub mod overlay;
 pub mod portable;
 pub mod scan;
