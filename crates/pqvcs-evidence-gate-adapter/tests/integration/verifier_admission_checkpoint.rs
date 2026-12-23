@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-mod common;
+use crate::common;
 
 use pqvcs_evidence_gate_adapter::verifier_admission::verify_verifier_admission_packet;
 use pqvcs_evidence_gate_adapter::AdapterError;

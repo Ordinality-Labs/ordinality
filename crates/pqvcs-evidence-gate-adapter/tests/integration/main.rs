@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+mod common;
+
 mod cli_smoke;
 mod contract_vector_checkpoint;
 mod final_unresolved_register;

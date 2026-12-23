@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-mod common;
+use crate::common;
 
 use pqvcs_evidence_gate_adapter::final_unresolved_register::verify_final_unresolved_register_packet;
 use pqvcs_evidence_gate_adapter::AdapterError;
