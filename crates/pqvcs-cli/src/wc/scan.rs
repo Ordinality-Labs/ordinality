@@ -622,7 +622,7 @@ impl Scan<'_> {
                 Ok(BoundedFile::NotRegular) => {
                     self.kept.push(Vec::new());
                     self.warn(Warning::Unreadable {
-                        path: shown_path(root, path),
+                        path: shown_path(root, path, self.folding.case),
                         error: "expected a regular file".to_string(),
                     });
                     return false;
@@ -630,7 +630,7 @@ impl Scan<'_> {
                 Ok(BoundedFile::TooLarge) => {
                     self.kept.push(Vec::new());
                     self.warn(Warning::Unreadable {
-                        path: shown_path(root, path),
+                        path: shown_path(root, path, self.folding.case),
                         error: format!("exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"),
                     });
                     return false;
@@ -638,7 +638,7 @@ impl Scan<'_> {
                 Err(e) => {
                     self.kept.push(Vec::new());
                     self.warn(Warning::Unreadable {
-                        path: shown_path(root, path),
+                        path: shown_path(root, path, self.folding.case),
                         error: e.to_string(),
                     });
                     return false;
