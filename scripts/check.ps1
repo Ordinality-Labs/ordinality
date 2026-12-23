@@ -445,9 +445,7 @@ try {
 
     # Single-owner Windows CI step assignments:
     # - windows_static (-CiStatic) runs static checks.
-    # - windows_secondary (-CiLane <lane>) runs NoDefaultTests and E5 (including doctests).
-    # - windows_fault_build (-CiBuild -CiLane FaultTests -ArchiveFile <path>) builds the FaultTests archive.
-    # - windows_fault (-CiLane FaultTests -CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs sharded FaultTests from the archive.
+    # - windows_secondary (-CiLane <lane>) runs NoDefaultTests, FaultTests, and E5 (including doctests).
     # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
         Format = "static"
@@ -1720,6 +1718,9 @@ try {
                     } else {
                         Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
                     }
+                }
+                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                    Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration }
                 }
             }
         }
